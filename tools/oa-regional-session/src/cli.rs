@@ -756,6 +756,7 @@ fn feed_state_text(state: oa_display::core::safety::FeedState) -> String {
         FeedState::RegistrationNotConverging { events } => {
             format!("REGISTRATION_NOT_CONVERGING_{events}")
         }
+        FeedState::RegistrationMore { radars } => format!("REGISTRATION_MORE_{radars}"),
     }
 }
 
@@ -1501,6 +1502,8 @@ struct SessionFrameContext<'runtime, 'input, 'data> {
     processed_warmup_frames: usize,
     /// Per-sensor radar counts and feed state, published each frame; `None` with no radar.
     radar: Option<crate::radar_input::RadarFrames<'input>>,
+    /// The radar of the recording and the index of its next row, when the run fuses it.
+    fusion_feed: Option<crate::radar_input::RadarFeed<'input>>,
     /// The input log; every input below is written to it before it is applied.
     log: Option<&'runtime mut FileLog>,
 }
@@ -1880,6 +1883,27 @@ fn load_session_auxiliary(
             },
         )?;
     }
+    // The radar fusion is attached here, after the first-frame preview that clones the runtime,
+    // and its table digest is logged next (OA-REG-098). Without the option nothing is changed.
+    if let Some(side) = request.radar {
+        if let Some(options) = side.fusion() {
+            crate::runtime::regional_attach_radar(
+                runtime,
+                side.sites(),
+                side.sites_sha256(),
+                options,
+            )?;
+            if let Some(log) = log.as_deref_mut() {
+                log.apply_strict(
+                    runtime,
+                    &LogInput::RadarSetup {
+                        sha256: side.sites_sha256(),
+                        registration: options.registration,
+                    },
+                )?;
+            }
+        }
+    }
     // The area file's digest follows (OA-DSP-136), so a replay given another file is refused.
     if let (Some(config), Some(log)) = (&request.options.sua, log.as_deref_mut()) {
         log.apply_strict(
@@ -2008,6 +2032,15 @@ fn optional_config_settings(options: &RegionalSessionOptions) -> String {
         text.push_str(&crate::mci_session::MciSession::settings_text(config));
     }
     text
+}
+
+/// What the settings say the radar of a recording is used for.
+fn radar_use_word(side: &crate::radar_input::RadarSide) -> &'static str {
+    match side.fusion() {
+        None => "COUNTED_NOT_TRACKED",
+        Some(options) if options.registration => "FUSED_REGISTRATION_ON",
+        Some(_) => "FUSED_REGISTRATION_OFF",
+    }
 }
 
 fn build_session_settings(
@@ -2145,9 +2178,10 @@ fn build_session_settings(
     }
     if let Some(side) = request.radar {
         settings.push_str(&format!(
-            "radar_sites_sha256\t{}\nradar_rows\t{}\nradar_use\tCOUNTED_NOT_TRACKED\n",
+            "radar_sites_sha256\t{}\nradar_rows\t{}\nradar_use\t{}\n",
             oa_sha256::to_hex(&side.sites_sha256()),
-            side.row_count()
+            side.row_count(),
+            radar_use_word(side)
         ));
     }
     if let Some(data) = performance_data {
@@ -2255,6 +2289,10 @@ fn render_session_frames<'runtime, 'input, 'data>(
         radar: admission
             .radar
             .map(|side| crate::radar_input::RadarFrames::with_capacity(side, radar_capacity)),
+        fusion_feed: admission
+            .radar
+            .filter(|side| side.fusion().is_some())
+            .map(crate::radar_input::RadarFeed::new),
         log,
     };
     if options.recorded_hour.is_some() {
@@ -2389,6 +2427,7 @@ fn step_cutoff(
     context: &mut SessionFrameContext<'_, '_, '_>,
     batch: &ReceiptBatch,
 ) -> Result<Option<crate::runtime::RegionalFrame>, String> {
+    feed_radar(context, batch.receipt_ns)?;
     if let Some(log) = context.log.as_deref_mut() {
         let input = match context.performance_data {
             Some(data) => LogInput::StepPerformance {
@@ -2412,6 +2451,36 @@ fn step_cutoff(
         ),
         None => crate::runtime::regional_step_optional(context.runtime, batch),
     }
+}
+
+/// Gives the fusion the radar rows received at or before `receipt_ns`, through the input log when
+/// there is one, before the cutoff that applies them (OA-REG-098).
+fn feed_radar(
+    context: &mut SessionFrameContext<'_, '_, '_>,
+    receipt_ns: i64,
+) -> Result<(), String> {
+    let Some(feed) = context.fusion_feed.as_mut() else {
+        return Ok(());
+    };
+    while let Some(rows) = feed.next_record(receipt_ns, crate::input_log::MAX_RADAR_ROWS_PER_RECORD)
+    {
+        let rows = match context.log.as_deref_mut() {
+            Some(log) => {
+                let input = LogInput::Radar(rows);
+                log.apply_strict(context.runtime, &input)?;
+                let LogInput::Radar(rows) = input else {
+                    return Err("radar record changed in the log".into());
+                };
+                rows
+            }
+            None => {
+                crate::runtime::regional_offer_radar(context.runtime, &rows)?;
+                rows
+            }
+        };
+        feed.recycle(rows);
+    }
+    Ok(())
 }
 
 fn run_session_cutoff(
@@ -3681,6 +3750,7 @@ mod recorded_hour_tests {
             processed_frames: 0,
             processed_warmup_frames: 0,
             radar: None,
+            fusion_feed: None,
             log: None,
         };
         let frame = run_session_cutoff(&mut context, &batch)?

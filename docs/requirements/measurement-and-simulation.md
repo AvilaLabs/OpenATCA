@@ -930,7 +930,10 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   hour against the ADS-B truth, against ADS-B plus STARS, and read literally (duplicates counted as
   false, tracks without a code left out), and the wandering keys, those with at least 5 jumps
   between consecutive reports of over 500 m/s implied speed and over 1,500 m apart within 12 s. A second command sets two
-  cards side by side with the change of each figure. The card quotes no row of the file.
+  cards side by side with the change of each figure. The card ends with the number of tracks that carried the two-aircraft
+  flag. `card-session` prints the same card from the fusion the regional session builds (OA-REG-098): the session's sensor
+  profile in place of each site's fitted errors and the session's fusion settings, over the same plots a second at a time.
+  The card quotes no row of the file.
 - **OA-PPB-012** The incident replay (`ppb-run incident`) gives the fused tracks of a recording to the
   session's conflict alert, which is the configuration the session builds for its offline scale profile
   (look-ahead 120 s, hysteresis 3 s, its budgets and limits) with the one volume's minima set to the terminal

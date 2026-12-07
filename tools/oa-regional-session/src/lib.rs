@@ -48,6 +48,8 @@ pub mod input_log_more;
 mod input_log_more_codec_tests;
 #[cfg(test)]
 mod input_log_overlap_tests;
+#[cfg(test)]
+mod input_log_radar_tests;
 mod input_log_state;
 #[cfg(test)]
 mod input_log_state_tests;
@@ -74,6 +76,7 @@ pub mod probe_cycle;
 mod probe_grid;
 mod probe_segments;
 pub mod processor_inventory;
+pub mod radar_fusion;
 pub mod radar_input;
 pub mod radar_merge;
 pub mod raw_fallback;

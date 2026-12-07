@@ -3010,6 +3010,58 @@ pub fn regional_sua_probe_list(runtime: &RegionalRuntime) -> Vec<(String, probe_
         .collect()
 }
 
+/// Replaces the session's tracker by the radar fusion over `sites` (OA-REG-098). Called once,
+/// before the first frame; without it the session is the ADS-B session it was. `sites_sha256` is
+/// the digest of the site table the log records.
+pub fn regional_attach_radar(
+    runtime: &mut RegionalRuntime,
+    sites: &crate::radar_input::RadarSites,
+    sites_sha256: [u8; 32],
+    options: crate::radar_fusion::RadarFusionOptions,
+) -> Result<(), String> {
+    surveillance::surveillance_attach_radar(&mut runtime.surveillance, sites, sites_sha256, options)
+}
+
+/// Gives radar rows to the fusion, to be applied with the cutoff that follows. A session with no
+/// radar refuses them: a log that carries radar is not replayed on a session without it.
+pub fn regional_offer_radar(
+    runtime: &mut RegionalRuntime,
+    rows: &[crate::radar_input::RadarRow],
+) -> Result<(), String> {
+    if surveillance::surveillance_radar(&runtime.surveillance).is_none() {
+        return Err("radar rows were given to a session with no radar fusion".into());
+    }
+    surveillance::surveillance_offer_radar(&mut runtime.surveillance, rows);
+    Ok(())
+}
+
+/// Checks the site table digest and registration setting a log was written under against this
+/// session's. A session with no radar, another table or the other setting refuses and says so.
+pub(crate) fn regional_check_radar(
+    runtime: &RegionalRuntime,
+    logged: &[u8; 32],
+    registration: bool,
+) -> Result<(), String> {
+    match surveillance::surveillance_radar(&runtime.surveillance) {
+        Some(radar)
+            if radar.sites_sha256() == *logged && radar.options().registration == registration =>
+        {
+            Ok(())
+        }
+        Some(radar) => Err(format!(
+            "the log was written under radar site table {} (registration {}) and this session was given {} (registration {})",
+            oa_sha256::to_hex(logged),
+            if registration { "on" } else { "off" },
+            oa_sha256::to_hex(&radar.sites_sha256()),
+            if radar.options().registration { "on" } else { "off" }
+        )),
+        None => Err(format!(
+            "the log was written under radar site table {} and this session was given none",
+            oa_sha256::to_hex(logged)
+        )),
+    }
+}
+
 /// The digest of the special use area file, `None` when the run loaded none.
 pub fn regional_sua_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
     runtime.sua_sha256
@@ -4899,6 +4951,21 @@ pub fn regional_set_log_stopped(runtime: &mut RegionalRuntime, unlogged: Option<
 /// Where the entry chain stands: the position the session expects its log to be at.
 pub fn regional_entry_checkpoint(runtime: &RegionalRuntime) -> Option<oa_audit_core::Checkpoint> {
     runtime.entry_audit.as_ref().map(|audit| audit.checkpoint)
+}
+
+/// The digest of the key changes the last frame applied (OA-REG-100), or none when it applied
+/// none: the evidence of a frame without one is what it always was.
+pub(crate) fn regional_key_rename_evidence(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    surveillance::surveillance_key_rename_evidence(&runtime.surveillance)
+}
+
+/// Every key change the session applied to its per-key state (OA-REG-100), and the count the
+/// record had no room for.
+#[cfg(test)]
+pub(crate) fn regional_key_rename_log(
+    runtime: &RegionalRuntime,
+) -> (&[surveillance::KeyRename], u64) {
+    surveillance::surveillance_key_rename_log(&runtime.surveillance)
 }
 
 /// Appends one entry that never reached the bridge (an expired take) to the entry chain. Returns

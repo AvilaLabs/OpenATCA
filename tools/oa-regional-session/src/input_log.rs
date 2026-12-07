@@ -44,11 +44,11 @@ use crate::runtime::{
     regional_adaptation_sha256, regional_ca_control, regional_clear_selection,
     regional_console_overlay, regional_ctl_apply, regional_deselect, regional_enable_msaw,
     regional_enable_synthetic_msaw, regional_entry_checkpoint, regional_frame_spec,
-    regional_pixels, regional_refuse_row, regional_refuse_unlisted_rows, regional_select,
-    regional_set_entry_audit, regional_set_entry_stamp, regional_step_optional,
-    regional_step_with_performance_optional, regional_take_arm, regional_take_cancel,
-    regional_take_confirm, regional_take_expire, QuarantineMaintenanceReceipt, RegionalFrame,
-    RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
+    regional_key_rename_evidence, regional_pixels, regional_refuse_row,
+    regional_refuse_unlisted_rows, regional_select, regional_set_entry_audit,
+    regional_set_entry_stamp, regional_step_optional, regional_step_with_performance_optional,
+    regional_take_arm, regional_take_cancel, regional_take_confirm, regional_take_expire,
+    QuarantineMaintenanceReceipt, RegionalFrame, RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
 };
 use crate::sectors::{SectorCommand, SectorReceipt, SectorRefusal};
 use crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
@@ -61,6 +61,9 @@ use oa_flight::trajectory::PerformanceEnvelope;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// Most radar rows one `Radar` record carries: a cutoff's worth of a whole-US hour at one second is
+/// under 6,000 plots, 2.7 times that, and 16,384 rows of the 256-byte limit stay under the 8 MiB record.
+pub const MAX_RADAR_ROWS_PER_RECORD: usize = 16_384;
 const MAGIC: &[u8; 8] = b"OAINLOG2";
 /// The first format: a cutoff carried no clock stamp, so a replay could not reproduce the entry
 /// audit records. Refused by name.
@@ -187,6 +190,16 @@ pub enum LogInput {
     },
     /// One special use area set active or inactive (OA-DSP-136).
     Sua(SuaCommand),
+    /// The SHA-256 of the radar site table the run was given and whether registration is on
+    /// (OA-REG-098), logged before the first step so a replay given another table, none, or the
+    /// other setting is refused by name. Written only by a run that has radar.
+    RadarSetup {
+        sha256: [u8; 32],
+        registration: bool,
+    },
+    /// The radar rows of one cutoff, as the sensor sent them (OA-REG-065 form), logged before the
+    /// step that consumes them.
+    Radar(Vec<crate::radar_input::RadarRow>),
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -365,6 +378,31 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_sua_command(enc, command);
             33
         }
+        LogInput::RadarSetup {
+            sha256,
+            registration,
+        } => {
+            enc.raw(sha256);
+            enc.u8(u8::from(*registration));
+            34
+        }
+        LogInput::Radar(rows) => {
+            if rows.len() > MAX_RADAR_ROWS_PER_RECORD {
+                return Err(CodecError::BadValue("radar rows"));
+            }
+            enc.u32(u32::try_from(rows.len()).map_err(|_| CodecError::BadValue("radar rows"))?);
+            for row in rows {
+                enc.i64(row.receipt_ns);
+                enc.u8(row.sac);
+                enc.u8(row.sic);
+                enc.u16(
+                    u16::try_from(row.block.len())
+                        .map_err(|_| CodecError::BadValue("radar block"))?,
+                );
+                enc.raw(&row.block);
+            }
+            35
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -468,6 +506,37 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         31 => LogInput::View(decode_view_command(dec)?),
         32 => LogInput::SuaFile { sha256: dec.arr()? },
         33 => LogInput::Sua(decode_sua_command(dec)?),
+        34 => LogInput::RadarSetup {
+            sha256: dec.arr()?,
+            registration: match dec.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(CodecError::BadValue("radar registration")),
+            },
+        },
+        35 => {
+            let count = usize::try_from(dec.u32()?).map_err(|_| CodecError::BadValue("count"))?;
+            if count > crate::input_log::MAX_RADAR_ROWS_PER_RECORD {
+                return Err(CodecError::BadValue("radar rows"));
+            }
+            let mut rows = Vec::with_capacity(count.min(1024));
+            for _ in 0..count {
+                let receipt_ns = dec.i64()?;
+                let sac = dec.u8()?;
+                let sic = dec.u8()?;
+                let len = usize::from(dec.u16()?);
+                if len > crate::radar_input::MAX_RADAR_BLOCK_BYTES {
+                    return Err(CodecError::BadValue("radar block"));
+                }
+                rows.push(crate::radar_input::RadarRow {
+                    receipt_ns,
+                    sac,
+                    sic,
+                    block: dec.rest(len)?.to_vec(),
+                });
+            }
+            LogInput::Radar(rows)
+        }
         24 => LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
             limit_mm: dec.u32()?,
             raise_after: dec.u8()?,
@@ -1012,11 +1081,19 @@ pub(crate) fn pixel_digest(runtime: &RegionalRuntime, frame: &RegionalFrame) -> 
 
 fn frame_evidence(runtime: &RegionalRuntime, frame: &mut RegionalFrame) -> Evidence {
     let pixels = pixel_digest(runtime, frame);
+    let mut state = state_digest(frame);
+    // The key changes of the frame (OA-REG-100) are part of what a replay must reproduce.
+    if let Some(renames) = regional_key_rename_evidence(runtime) {
+        let mut both = Vec::with_capacity(64);
+        both.extend_from_slice(&state);
+        both.extend_from_slice(&renames);
+        state = oa_sha256::sha256(&both);
+    }
     Evidence::Frame {
         sequence: frame.sequence,
         frame: frame.surveillance.frame_sha256,
         pixels,
-        state: state_digest(frame),
+        state,
         alerts: debug_sha256(&frame.surveillance.ca_open),
         entry: regional_entry_checkpoint(runtime).map_or([0; 32], |checkpoint| checkpoint.tail),
     }
@@ -1152,6 +1229,22 @@ pub fn apply_with(
                 .map(|()| format!("sua file {}", oa_sha256::to_hex(sha256))),
         ),
         LogInput::Sua(command) => apply_sua(runtime, command),
+        LogInput::RadarSetup {
+            sha256,
+            registration,
+        } => done_evidence(
+            crate::runtime::regional_check_radar(runtime, sha256, *registration).map(|()| {
+                format!(
+                    "radar site table {} registration {}",
+                    oa_sha256::to_hex(sha256),
+                    if *registration { "on" } else { "off" }
+                )
+            }),
+        ),
+        LogInput::Radar(rows) => done_evidence(
+            crate::runtime::regional_offer_radar(runtime, rows)
+                .map(|()| format!("radar rows {}", rows.len())),
+        ),
         LogInput::CrdaConfig { sha256 } => done_evidence(
             crate::runtime::regional_check_crda_config(runtime, sha256)
                 .map(|()| format!("crda config {}", oa_sha256::to_hex(sha256))),

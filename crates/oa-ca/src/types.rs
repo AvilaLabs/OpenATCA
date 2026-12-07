@@ -56,6 +56,10 @@ pub const AF_RATE_UNKNOWN: u16 = 64;
 pub const AF_SUPPRESSED: u16 = 128;
 /// Set only on a finished alert-log entry when either endpoint's explicit ground report ended it.
 pub const AF_GROUND_CLOSED: u16 = 256;
+/// Set only on a finished alert-log entry that a change of key ended: the alert lay between the
+/// old and the new key of one aircraft, which a radar-only track and its address track turned out
+/// to be (OA-CA-072).
+pub const AF_SAME_AIRCRAFT: u16 = 512;
 
 /// The vertical limit is widened by this for each aircraft of a pair whose track is coasting or
 /// uncertain, feet: its altitude is then older or less sure than a reported one (M5 rule 4,

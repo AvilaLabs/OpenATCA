@@ -1368,6 +1368,23 @@ frame of their feed has been fed (as the ADS-B table is).
     `tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs`.
   - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry POINT-OUT-SYMBOL-ONLY). A symbol-only block
     carries no `PO` row, so a point-out on such a target is not seen on the scope.
+- **OA-DSP-144** A session that runs radar fusion (OA-REG-098) draws what the fusion raises. A track whose row carries
+  `O_CODE_CONFLICT` or `O_RADARS_SPLIT` has `2AC?` on its block (OA-DSP-131), and the radar notices of
+  `registration_notice` join the scope's feed lines: `REG SUSPECT R<n> <count>` and `REG NOT CONVERGING R<n> <count>`
+  (OA-DSP-073, OA-TRK-445), where `n` is the radar's place in the site table.
+  - **Only with registration on.** The notices are drawn only when the run turned registration on
+    (`--radar-registration`); with it off there is no registration state to show and the feed lines are the five of
+    every session.
+  - **Order and room.** Suspect radars first, then not converging, each in radar order, after the five feeds. The
+    scope has room for 8 feed lines, so at most 3 lines join them. When there are more notices than room, the last line
+    reads `REG NOTICES +N MORE RADARS` and counts the radars it leaves out, so none is dropped without a count; the
+    banner's own
+    rule then applies, `+N MORE STATES NOT SHOWN` when its lines do not fit the frame, in the priority order of
+    `safety.rs`, where a net or feed that is down comes first.
+  - **No radar.** A session with no radar fusion adds no feed line and no tag, and its frames are the frames they were.
+  - **Tests.** `tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs`.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry FUSION-SESSION-HOLES). A radar counted in the
+    `REG NOTICES +N MORE RADARS` line is not named on the scope.
 - **OA-DSP-134** The Mode C intruder alert (MCI) is a pair alert between a controlled track and an untracked Mode C
   target: the two are inside caller-supplied horizontal and vertical limits now, or will be within a look-ahead time
   at their own velocities and climb rates. It is a library (`oa-terminal-aids`, `mci`) and an option of the regional

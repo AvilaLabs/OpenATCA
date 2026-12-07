@@ -546,6 +546,8 @@ fn every_enum_variant_and_option_state_is_distinct_in_the_state_digest() {
             FeedState::RegistrationSuspect { events: 1 },
             FeedState::RegistrationNotConverging { events: 0 },
             FeedState::RegistrationNotConverging { events: 1 },
+            FeedState::RegistrationMore { radars: 0 },
+            FeedState::RegistrationMore { radars: 1 },
         ],
         "feed state",
     );

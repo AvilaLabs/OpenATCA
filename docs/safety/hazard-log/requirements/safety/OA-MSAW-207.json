@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-207",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "A terrain alert that does not follow its aircraft to a new track key would end and open again as a second alert for the same aircraft, with its start and grade lost."
+}

@@ -52,7 +52,10 @@
     "OA-TRK-416",
     "OA-TRK-417",
     "OA-REG-075",
-    "OA-DSP-146"
+    "OA-DSP-146",
+    "OA-REG-098",
+    "OA-DSP-144",
+    "OA-REG-100"
   ],
   "source_refs": [
     {
@@ -535,6 +538,161 @@
       "requirement_id": "OA-DSP-146",
       "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
       "test_name": "a_raw_frame_withholds_the_products_as_tracking_failed_and_keeps_the_pending_pointouts"
+    },
+    {
+      "requirement_id": "OA-REG-098",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "a_conflict_is_alerted_alike_for_address_keyed_and_radar_keyed_tracks"
+    },
+    {
+      "requirement_id": "OA-REG-098",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "the_terrain_warning_alerts_alike_for_an_address_keyed_and_a_radar_keyed_track"
+    },
+    {
+      "requirement_id": "OA-DSP-144",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "two_radars_with_different_codes_on_one_aircraft_draw_the_two_aircraft_tag"
+    },
+    {
+      "requirement_id": "OA-DSP-144",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "notices_past_the_room_of_the_strip_end_in_a_count_of_the_radars_left_out"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "an_alert_goes_on_under_the_address_a_radar_only_aircraft_takes"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "a_terrain_alert_goes_on_under_the_address_a_radar_only_aircraft_takes"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "every_key_change_is_written_to_the_audit_record_with_the_alerts_it_carried"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "the_key_change_is_in_the_evidence_of_its_frame_and_the_same_inputs_give_the_same_record"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "a_terrain_alert_key_change_is_in_the_audit_record"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "a_suppression_of_the_pair_goes_with_the_key_and_keeps_the_alert_suppressed"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "the_state_kept_by_key_goes_with_the_key_and_the_new_keys_own_stands"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "the_newer_altitude_evidence_and_the_earlier_raised_frame_stand"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "a_session_with_no_radar_applies_no_key_change_and_adds_nothing_to_its_evidence"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "a_radar_track_that_ends_into_its_address_track_gives_it_its_alert"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/track_counts.rs",
+      "test_name": "a_track_that_ended_into_its_address_track_is_not_an_alerting_track_dropped"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/track_counts.rs",
+      "test_name": "a_key_change_moves_the_loss_account_to_the_new_key"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/ca_onset.rs",
+      "test_name": "a_renamed_alert_is_one_record_from_its_first_cycle"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/ca_onset.rs",
+      "test_name": "two_entries_of_one_pair_after_a_key_change_keep_the_earlier_start"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/input_log_radar_tests.rs",
+      "test_name": "a_replay_reproduces_the_key_changes_and_its_check_says_when_it_does_not"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "the_suppression_of_a_joined_alert_follows_the_alert_that_stands"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "two_radar_keys_that_resolve_to_one_address_in_a_frame_leave_one_alert_per_pair"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "the_record_of_a_chain_lists_each_alert_carried_joined_and_ended"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "the_record_lists_eight_alerts_and_counts_the_rest"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "the_controls_a_retirement_touches_are_listed_and_the_one_between_the_keys_is_ended"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "an_alert_between_the_two_keys_closes_into_the_frame_log_and_the_onset_ledger"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "every_key_change_given_in_one_frame_is_applied_in_order_and_none_is_lost"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "a_full_record_counts_the_overflow_and_still_applies_every_change"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/key_rename.rs",
+      "test_name": "the_digest_covers_every_field_of_the_record_including_the_listed_alerts_and_controls"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/surveillance/key_rename.rs",
+      "test_name": "a_record_lists_at_most_eight_alerts_and_counts_the_rest"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/ca_onset.rs",
+      "test_name": "the_close_of_the_same_aircraft_is_not_counted_twice"
+    },
+    {
+      "requirement_id": "OA-REG-100",
+      "file": "tools/oa-regional-session/src/ca_onset.rs",
+      "test_name": "two_entries_of_one_pair_are_joined_with_the_worst_of_both"
     }
   ],
   "proof_refs": [

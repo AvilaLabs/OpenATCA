@@ -516,6 +516,37 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   of the checks are those of OA-CA-013: a value one step outside either end of a row is refused by the key's name,
   the end itself is accepted or refused as the row says, and a value that is not finite is refused.
 
+- **OA-CA-072** When the tracker gives an aircraft another key, conflict alert goes on under the new key. Its
+  state is renamed by `ca_rename_key` (`crates/oa-ca/src/rename.rs`): each open alert that names the old key names the
+  new one with its start, peak and counts as they were, and the pair is put in order again (`addr_a` below `addr_b`),
+  which reverses it when the old key was the larger of the pair or the new key passes the partner. The memory of a
+  lost altitude is the new key's too. Where the new key already had an alert with the same partner, one alert stands
+  and takes the worst of both, field by field; the join is counted in `CaRenamed::merged`.
+  - **Join.** The alert with the earlier start is the base (the pair, `start_ns`, `ttl_first_s`); with equal starts
+    the alert of the smaller original key wins (the old key's alert if the old key is below the new one, else the
+    alert the new key had). `end_ns` is the later of the two. `min_h_miss_m` and `min_v_miss_ft` are the smaller (a
+    NaN, no altitude, yields to a number; both NaN stay NaN). The peak (`peak_ns`, `ttl_peak_s`, `h_now_peak_m`,
+    `h_miss_peak_m`, `h_eff_m`, `v_eff_ft`, `alt_ft`, `lat_e7`, `lon_e7`) is that of the alert with the more urgent
+    peak: the smaller `ttl_peak_s`, then the smaller `h_miss_peak_m`, then the earlier `peak_ns`, and the base if all
+    are equal. `flags` and `ground_either` are the union. The three tick counts are cycles of the alert: two alerts
+    whose spans share a cycle (the later start is not after the earlier end) counted that cycle twice, so the larger
+    of each count stands; alerts whose spans are apart counted different cycles, so the counts are summed (saturating).
+  - **Self pair.** An alert between the two keys is one aircraft and ends as a normal close: it is pushed into the
+    alert log with `AF_SAME_AIRCRAFT` (512, "same aircraft after a radar-to-ADS-B match") added to its flags, counted
+    in `self_pairs` and in the totals as closed (and as dropped, with `AlertLog::overflow`, if the log is full). Its
+    onset-ledger entry closes at the same time with a record of the same reason.
+  - **Controls.** The pair and group suppressions that name the old key follow it
+    (`oa_safety::inhibit::controls_rename_key`) with their windows, ids and alert starts, in canonical order. A pair
+    suppression on (old, partner) carried to (new, partner) is kept, because it is the same two aircraft; where its
+    alert joined another, the suppressions that name the start of the alert that goes follow the alert that stands
+    (`controls_move_alert_start`, called by the session before the rename, which finds the joins) and a suppression
+    that names any other start of the pair does not move. A pair suppression between the two keys themselves is one
+    aircraft's: if it is in force at the change it is ended there (its window cut at that time, as an explicit
+    removal does, the record kept), counted in `pairs_removed`; one already ended is left. Each control touched is
+    listed in a `ControlChanges` (id, kind, alert start before and after; at most `CONTROL_CHANGES_MAX`, 8, and the
+    rest counted in `unlisted`). Nothing changes when the keys are equal or the new key is zero.
+  - **Tests.** `crates/oa-ca/tests/rename.rs` and `crates/oa-safety/tests/rename.rs`; the session's use is
+    OA-REG-100.
 ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
 
 Build order step 7 of docs/M5_DESIGN.md. `oa-msaw` is a core crate; the shell lookups of terrain,
@@ -879,6 +910,25 @@ FAA value.
   checks are those of OA-MSAW-001: a value one step outside either end of a row is refused by the key's name, the
   end itself is accepted or refused as the row says, and a value that is not finite is refused. A bound set by
   another key (warning_s, stale_hold_s, terminal_lookahead_s) is compared with that key by the check.
+- **OA-MSAW-207** When the tracker gives an aircraft another key, the terrain warning goes on under the new key.
+  `msaw_rename_key` (`crates/oa-msaw/src/rename.rs`) gives the open alert of the old key to the new one with its
+  start, peak, worst margin and counts as they were, and keeps the open alerts in address order. Where the new key
+  already had an alert, one stands and takes the worst of both, field by field; the join is counted in
+  `MsawRenamed::merged`.
+  - **Join.** The alert with the earlier start is the base (`start_ns` and the first-cycle position, altitude, rate,
+    speed, velocity and ground track); with equal starts the alert of the smaller original key wins (the old key's
+    alert if the old key is below the new one, else the alert the new key had). `end_ns` is the later; `flags` the
+    union; `cycles` the larger; `peak` the higher grade; `caution_ns` and `warning_ns` the earlier of those that are
+    set; `ttv_min_s` the smaller. `worst_margin_ft` is the smaller, and the rest of the worst point
+    (`worst_floor_ft`, `worst_kind`, `worst_lat_e7`, `worst_lon_e7`, `worst_radius_m`, `worst_k`, `worst_ns`,
+    `worst_flags`, `worst_kinds`, `r95_m`) is that of the alert with the smaller margin (the base if equal). A
+    held-open lost-protection state (`end_reason` other than clear) is kept if either alert has it; with both it is
+    the reason of the later `protect_ns` (the base's if equal), and `protect_ns` is the later of the two.
+  - A terrain alert is one track's, so no alert lies between the two keys and none ends. The planned tracks and
+    sample points are made again every cycle and hold no key between cycles. Nothing changes when the keys are equal
+    or the new key is zero.
+  - **Tests.** `crates/oa-msaw/tests/rename.rs` and the unit tests of `crates/oa-msaw/src/rename.rs`; the session's
+    use is OA-REG-100.
 
 ## M5 — Terrain and obstacles
 

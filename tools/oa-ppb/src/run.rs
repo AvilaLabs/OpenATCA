@@ -4,6 +4,7 @@
 
 use crate::reader::{AdsReport, Calib, Capture, PpbPlot};
 use crate::sites::SiteFit;
+use oa_regional_session::radar_fusion::{session_fusion_config, session_site};
 use oa_track::fusion::{
     fusion_adoptions, fusion_adsb, fusion_advance, fusion_assign_log, fusion_clear_adoptions,
     fusion_config, fusion_finish, fusion_new_network, fusion_plots_for_sensor,
@@ -119,6 +120,27 @@ pub fn network_fusion(sites: &[RadarSite]) -> Result<Fusion, FusionError> {
     fusion_new_network(&cfg, sites)
 }
 
+/// The fusion the regional session builds (`oa_regional_session::radar_fusion`): the sites given
+/// the session's sensor profile, the session's fusion settings with registration off, and the
+/// assignment log on, which is only a record. The tracker settings are those of
+/// [`network_fusion`], so the table sizes do not differ between the two engines.
+pub fn session_fusion(sites: &[RadarSite]) -> Result<Fusion, FusionError> {
+    let list: Vec<RadarSite> = sites.iter().map(session_site).collect();
+    let mut base = DEFAULT_CONFIG;
+    base.out_capacity = STEP_OUT_ROWS;
+    base.max_tracks = MAX_TRACKS;
+    let mut cfg = session_fusion_config(&base, &list, false);
+    cfg.log_assign = true;
+    fusion_new_network(&cfg, &list)
+}
+
+/// Which engine a run drives: the one of the offline cards, or the session's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    Offline,
+    Session,
+}
+
 /// Plots of each fitted site as the tracker takes them, in time order.
 pub fn site_plots(cap: &Capture, fits: &[SiteFit], calibrate: bool) -> Vec<Vec<RadarPlot>> {
     let ids: HashMap<u16, usize> = fits
@@ -151,6 +173,18 @@ pub fn run(
     calibrate: bool,
     with_ads: bool,
 ) -> Result<RunResult, FusionError> {
+    run_engine(cap, fits, calibrate, with_ads, Engine::Offline)
+}
+
+/// [`run`] on the chosen engine. Both are fed the same plots and reports the same way, a second
+/// at a time; the session engine differs in the fusion it builds ([`session_fusion`]).
+pub fn run_engine(
+    cap: &Capture,
+    fits: &[SiteFit],
+    calibrate: bool,
+    with_ads: bool,
+    engine: Engine,
+) -> Result<RunResult, FusionError> {
     let sites: Vec<RadarSite> = fits.iter().map(|f| f.site).collect();
     let plots = site_plots(cap, fits, calibrate);
     let mut ads: Vec<&AdsReport> = if with_ads {
@@ -169,7 +203,10 @@ pub fn run(
         .filter_map(|l| l.last().map(|p| p.time_ns))
         .max()
         .unwrap_or(0);
-    let mut f = network_fusion(&sites)?;
+    let mut f = match engine {
+        Engine::Offline => network_fusion(&sites)?,
+        Engine::Session => session_fusion(&sites)?,
+    };
     // The adoption is off by default: this run empties its record every `DRAIN_S` seconds.
     fusion_set_addr_adopt(&mut f, std::env::var_os("OA_PPB_ADOPT_OFF").is_none());
     let (mut adopted, mut window_peak) = (Vec::new(), 0usize);

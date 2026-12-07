@@ -1,0 +1,333 @@
+//! Radar fusion in the regional session (R4, OA-REG-098). Shell (B1, B3, B7).
+//!
+//! The session's tracker is replaced, for a run that names a radar site table, by the network
+//! fusion of `oa_track::fusion`: ADS-B reports and the plots of the radar rows go into one
+//! tracker at the measurement level, so a fused aircraft is one track under its address and a
+//! radar-only aircraft is one track under a radar key (above every address). This module holds
+//! the fusion, decodes the radar rows with the one CAT048 decoder (`oa_track::cat048`) and builds
+//! the registration notices. With no site table nothing here exists and the session is what it
+//! was.
+//!
+//! # Sensor profile `MSSR_EUROCONTROL_1997`
+//!
+//! A site table carries no errors, so every site gets one profile. Source of each value:
+//!
+//! - range sigma 70 m and azimuth sigma 0.08 degree, one sigma: published. The EUROCONTROL 1997
+//!   MSSR standard (SUR.ET1.ST01.1000-STD-01-01) as quoted by NLR-CR-2004-472 section 7.1 Table 4,
+//!   the same row `oa_sensorsim::profile::MSSR_EUROCONTROL_1997` cites; also the values of the
+//!   offline cards of `tools/oa-ppb`, so the session and the cards judge with the same numbers.
+//! - altitude quantum 100 ft: published, Mode C resolution (NLR-CR-2004-472 section 3).
+//! - range quantum 1/256 NM: the I048/040 count of the CAT048 record, exact.
+//! - scan period: the site table's own.
+//!
+//! Not found: published accuracy figures per radar class (terminal ASR-9/ASR-11 against
+//! long-range ARSR-4/CARSR) from a public FAA or manufacturer document were not available to
+//! this work, so no per-class split is made and the single MSSR row stands for every class.
+//! Next step: when such figures are cited, add a class column to the site table and one profile
+//! per class here.
+
+use oa_display::core::safety::FeedStatus;
+use oa_scope_replay::adapt::registration_notice;
+use oa_track::cat048::{cat048_to_plots, SensorPlot, SessionWindow};
+use oa_track::fusion::{
+    fusion_adoptions, fusion_adsb, fusion_advance, fusion_clear_adoptions, fusion_config,
+    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor, fusion_registration,
+    fusion_set_addr_adopt, fusion_stats, fusion_tracker, fusion_tracker_config,
+    fusion_tracker_log_clear, AdoptRecord, Fusion, FusionConfig,
+};
+use oa_track::radar::RadarSite;
+use oa_track::{Measurement, TrackOutput, Tracker, TrackerConfig};
+
+use crate::radar_input::{RadarRow, RadarSites, CAT048_RANGE_QUANTUM_M, RADAR_TIME_WINDOW_NS};
+
+/// Name of the session's sensor profile.
+pub const PROFILE_NAME: &str = "MSSR_EUROCONTROL_1997";
+/// Random range error, one sigma, metres (see the module text for the source).
+pub const SIGMA_RANGE_M: f64 = 70.0;
+/// Random azimuth error, one sigma, degrees.
+pub const SIGMA_AZ_DEG: f64 = 0.08;
+/// Mode C altitude resolution, feet.
+pub const ALT_QUANTUM_FT: u16 = 100;
+
+/// One second, the fusion's bucket, nanoseconds.
+const BUCKET_NS: i64 = 1_000_000_000;
+
+/// Settings of a run's radar fusion. Plain data (A1); A7.2: cold struct (one per session).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RadarFusionOptions {
+    /// Estimate and apply radar registration. Off unless the run asks (OA-TRK-445 records why it
+    /// is not on by default), and the registration notices are drawn only when it is on.
+    pub registration: bool,
+}
+
+/// What a run's offered radar rows did. Plain data (A1); A7.2: cold struct.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OfferCounts {
+    /// Plots given to the fusion.
+    pub plots: u64,
+    /// Rows that gave no plot (service messages, refused or unknown sources, a plot timed after
+    /// its own receipt).
+    pub not_plots: u64,
+}
+
+/// The fusion and what it needs to read radar rows. A7.2: cold struct (one per session).
+pub struct SessionRadar {
+    fusion: Fusion,
+    sites: RadarSites,
+    options: RadarFusionOptions,
+    counts: OfferCounts,
+    sites_sha256: [u8; 32],
+    /// The session's per-frame list of radar tracks with an altitude, kept between frames.
+    pub(crate) altitude_scratch: Vec<(u32, i64, i32)>,
+    /// Notices a test puts where the registration state would have raised them.
+    #[cfg(test)]
+    pub(crate) test_notices: Vec<FeedStatus>,
+}
+
+/// The site as the session's profile has it: the sensor profile's errors, range quantum and
+/// altitude quantum in place of the site's own, its position, period and sensor number kept. A capture's fitted
+/// sites run through this are what a session would be given for the same radars.
+pub fn session_site(site: &RadarSite) -> RadarSite {
+    RadarSite {
+        sigma_range_m: SIGMA_RANGE_M,
+        sigma_az_deg: SIGMA_AZ_DEG,
+        range_quantum_m: CAT048_RANGE_QUANTUM_M,
+        alt_quantum_ft: ALT_QUANTUM_FT,
+        ..*site
+    }
+}
+
+/// The fusion settings of a session over `list` on the tracker settings `base`: the network
+/// profile's, the radars-split detector at its default (on) and registration as asked. The one
+/// place the session's settings are made, so a measurement tool runs the same ones.
+pub fn session_fusion_config(
+    base: &TrackerConfig,
+    list: &[RadarSite],
+    registration: bool,
+) -> FusionConfig {
+    let mut config = fusion_config(fusion_tracker_config(base, list));
+    config.registration = registration;
+    config
+}
+
+impl SessionRadar {
+    /// Builds the network fusion over `sites` on the tracker settings `base` (the session
+    /// profile's), with the radars-split detector at its default (on) and Mode S address
+    /// adoption on, as the offline cards run it. A table of more sites than the network profile
+    /// takes (544) is refused by name.
+    pub fn new(
+        sites: &RadarSites,
+        sites_sha256: [u8; 32],
+        base: &TrackerConfig,
+        options: RadarFusionOptions,
+    ) -> Result<Self, String> {
+        let list = sites.fusion_sites();
+        if list.len() > oa_track::fusion_params::MAX_NETWORK_RADARS {
+            return Err(format!(
+                "radar fusion: the site table has {} sites, more than the {} the network profile takes",
+                list.len(),
+                oa_track::fusion_params::MAX_NETWORK_RADARS
+            ));
+        }
+        let config = session_fusion_config(base, &list, options.registration);
+        let mut fusion =
+            fusion_new_network(&config, &list).map_err(|e| format!("radar fusion: {e}"))?;
+        fusion_set_addr_adopt(&mut fusion, true);
+        Ok(Self {
+            fusion,
+            sites: sites.clone(),
+            options,
+            counts: OfferCounts::default(),
+            sites_sha256,
+            altitude_scratch: Vec::new(),
+            #[cfg(test)]
+            test_notices: Vec::new(),
+        })
+    }
+
+    /// The SHA-256 of the site table the fusion was built over.
+    pub fn sites_sha256(&self) -> [u8; 32] {
+        self.sites_sha256
+    }
+
+    /// The settings the run was started with.
+    pub fn options(&self) -> RadarFusionOptions {
+        self.options
+    }
+
+    /// Gives one ADS-B measurement to the fusion. True when the report was queued; false when the
+    /// fusion refused it (an address out of range, or a full queue that kept the older reports),
+    /// by the fusion's own counters. A full queue that took this report in place of an older one
+    /// counts as queued: the report is in, and the older one is counted in `pending_displaced`.
+    pub fn adsb(&mut self, m: &Measurement) -> bool {
+        let lost = |f: &Fusion| {
+            let st = fusion_stats(f);
+            st.adsb_address_refused + st.pending_refused + st.pending_protected_refused
+        };
+        let before = lost(&self.fusion);
+        fusion_adsb(&mut self.fusion, m);
+        lost(&self.fusion) == before
+    }
+
+    /// Decodes `rows` and gives their plots to the fusion. A CAT034 row is not a plot; a row the
+    /// decoder or the window refuses is counted and gives nothing (R3 counts it per sensor).
+    pub fn offer(&mut self, rows: &[RadarRow]) {
+        for row in rows {
+            if row.block.first() == Some(&34) {
+                self.counts.not_plots += 1;
+                continue;
+            }
+            let (Some(table), Some(_)) = (
+                self.sites.table_of(row.sac),
+                self.sites.sensor(row.sac, row.sic),
+            ) else {
+                self.counts.not_plots += 1;
+                continue;
+            };
+            let Ok(window) = SessionWindow::new(row.receipt_ns, RADAR_TIME_WINDOW_NS) else {
+                self.counts.not_plots += 1;
+                continue;
+            };
+            let mut out = [SensorPlot::EMPTY; 1];
+            let c = cat048_to_plots(&row.block, table, &window, &mut out);
+            match (c.plots, c.records, out.first()) {
+                (1, 1, Some(plot)) if plot.plot.time_ns <= row.receipt_ns => {
+                    if fusion_plots_for_sensor(&mut self.fusion, plot.sensor, &[plot.plot]) {
+                        self.counts.plots += 1;
+                    } else {
+                        self.counts.not_plots += 1;
+                    }
+                }
+                _ => self.counts.not_plots += 1,
+            }
+        }
+    }
+
+    /// Moves the fusion to the frame at `until_ns`; the rows go to `out`. The fusion applies the
+    /// inputs of a one-second bucket when the bucket is complete and runs its tracker to the last
+    /// instant before the boundary, so to have the inputs timed in the frame's own second applied
+    /// and a row stamped at the frame (the session reads only rows stamped at its frame time) it
+    /// is advanced to the end of that second. Plots timed after their receipt are refused in
+    /// [`Self::offer`], so nothing later than the frame is ever applied.
+    pub fn advance(&mut self, until_ns: i64, out: &mut TrackOutput) {
+        fusion_advance(&mut self.fusion, until_ns.saturating_add(BUCKET_NS), out);
+    }
+
+    /// The fusion's tracker, which the session reads as it read its own.
+    pub fn tracker(&self) -> &Tracker {
+        fusion_tracker(&self.fusion)
+    }
+
+    /// The key changes the fusion made since they were last cleared (OA-REG-100), oldest first.
+    pub fn adoptions(&self) -> &[AdoptRecord] {
+        fusion_adoptions(&self.fusion)
+    }
+
+    /// Empties the record of key changes; the session reads it every frame, so it never fills.
+    pub fn clear_adoptions(&mut self) {
+        fusion_clear_adoptions(&mut self.fusion);
+    }
+
+    /// Empties the tracker's log of ended tracks.
+    pub fn log_clear(&mut self) {
+        fusion_tracker_log_clear(&mut self.fusion);
+    }
+
+    /// Calls `each` with the registration notices to draw, one per radar that is suspect or not
+    /// converging: the suspect radars first, then the others, each in radar order. Nothing
+    /// unless the run turned registration on.
+    fn each_notice(&self, each: &mut dyn FnMut(FeedStatus)) {
+        if !self.options.registration {
+            return;
+        }
+        let n = self.sites.rows().len();
+        for suspect_pass in [true, false] {
+            let wanted = |notice: &FeedStatus| {
+                matches!(
+                    notice.state,
+                    oa_display::core::safety::FeedState::RegistrationSuspect { .. }
+                ) == suspect_pass
+            };
+            #[cfg(test)]
+            self.test_notices
+                .iter()
+                .filter(|notice| wanted(notice))
+                .for_each(|notice| each(*notice));
+            for radar in 0..n {
+                if let Some((state, _)) = fusion_registration(&self.fusion, radar) {
+                    if let Some(notice) = registration_notice(radar, state) {
+                        if wanted(&notice) {
+                            each(notice);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// How many notices there are to draw.
+    pub fn notice_count(&self) -> usize {
+        let mut count = 0usize;
+        self.each_notice(&mut |_| count += 1);
+        count
+    }
+
+    /// Appends the first `limit` notices to `out`, which the caller has made room for, so a
+    /// frame makes no allocation of its own for them (OA-REG-081).
+    pub fn push_notices(&self, out: &mut Vec<FeedStatus>, limit: usize) {
+        let mut taken = 0usize;
+        self.each_notice(&mut |notice| {
+            if taken < limit {
+                out.push(notice);
+                taken += 1;
+            }
+        });
+    }
+
+    /// What the offered rows did.
+    pub fn counts(&self) -> OfferCounts {
+        self.counts
+    }
+
+    /// Bytes the fusion shell reserves (the tracker's own buffers and the output table are
+    /// separate bounded allocations).
+    pub fn owned_bytes(&self) -> u64 {
+        fusion_network_owned_bytes(&self.fusion)
+    }
+
+    /// The fusion's tables for the start-time memory check: reserved is what the shell owns
+    /// (`fusion_network_owned_bytes`), and the prefault writes the pages of those reserved by
+    /// capacity alone.
+    pub fn memory_table(&mut self) -> FusionTable<'_> {
+        FusionTable(self)
+    }
+
+    /// The fusion's counters.
+    pub fn stats(&self) -> &oa_track::fusion::FusionStats {
+        fusion_stats(&self.fusion)
+    }
+
+    /// Plots the fusion took in, for a test.
+    pub fn plots_in(&self) -> u64 {
+        fusion_stats(&self.fusion).plots_in
+    }
+}
+
+/// The fusion's reserved tables as one table of the memory guard (OA-REG-098).
+pub struct FusionTable<'a>(&'a mut SessionRadar);
+
+impl crate::memory_guard::Prefault for FusionTable<'_> {
+    fn reserved_bytes(&self) -> usize {
+        usize::try_from(self.0.owned_bytes()).unwrap_or(usize::MAX)
+    }
+
+    fn prefault(&mut self) -> crate::memory_guard::TableReport {
+        let (spare_bytes, writes) = oa_track::fusion::fusion_prefault(&mut self.0.fusion);
+        crate::memory_guard::TableReport {
+            reserved_bytes: usize::try_from(self.0.owned_bytes()).unwrap_or(usize::MAX),
+            spare_bytes,
+            pages: spare_bytes.div_ceil(crate::memory_guard::PAGE_BYTES),
+            writes,
+        }
+    }
+}

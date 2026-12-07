@@ -5,6 +5,7 @@
 //! ppb-run inspect FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME]
 //! ppb-run score   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--calibrate] [--only withheld|included]
 //! ppb-run card LIST
+//! ppb-run card-session LIST
 //! ppb-run card-diff BEFORE AFTER
 //! ppb-run incident FILE --ads NAME[,NAME] (--aircraft CALLSIGN|0xADDR [--with CALLSIGN|0xADDR] | --event TIME)
 //!                  [--from TIME] [--to TIME] [--h-nm 3] [--v-ft 1000] [--pre-min 12] [--post-min 5] [--window-min 5]
@@ -13,7 +14,9 @@
 //! ```
 //!
 //! `card` prints the scorecard of each capture of LIST (lines of name, file and ADS-B names
-//! separated by tabs; keep the list local); `card-diff` sets two such outputs side by side.
+//! separated by tabs; keep the list local); `card-session` is the same card with the fusion the regional session builds
+//! (the session's sensor profile and settings) in place of the offline one, and `card-diff` sets two such outputs
+//! side by side. Each block ends with the tracks that carry the two-aircraft flag.
 //!
 //! `TIME` is the file's own form, such as `Apr 12 2024 20:00:00.000`. `score` runs the fusion on
 //! the radar plots alone and again with the ADS-B reports added, and prints each scored. The data
@@ -25,15 +28,16 @@ use oa_ppb::inspect::{counts_report, sites_report};
 use oa_ppb::plane::PlaneMap;
 use oa_ppb::reader::{read_capture, Options};
 use oa_ppb::row::parse_time;
-use oa_ppb::run::run;
+use oa_ppb::run::{run, run_engine, Engine};
 use oa_ppb::score::{render, score, DEFAULT_SCORE};
 use oa_ppb::sites::fit_sites;
+use oa_track::{O_CODE_CONFLICT, O_RADARS_SPLIT};
 use std::io::{BufReader, Read};
 use std::path::Path;
 
 /// The card of one capture of the list: the network fusion without the ADS-B reports, scored
 /// against them.
-fn card_of(e: &card::Entry) -> Result<String, Box<dyn std::error::Error>> {
+fn card_of(e: &card::Entry, engine: Engine) -> Result<String, Box<dyn std::error::Error>> {
     let opts = Options {
         ads_sensors: e.ads.split(',').map(str::to_owned).collect(),
         ..Options::default()
@@ -43,11 +47,21 @@ fn card_of(e: &card::Entry) -> Result<String, Box<dyn std::error::Error>> {
     let map = PlaneMap::fit(cap.header.ref_lat_deg, cap.header.ref_lon_deg, &cap.plane)
         .ok_or("plane map fit failed")?;
     let fits = fit_sites(&cap, &map);
-    let res = run(&cap, &fits, false, false)?;
-    Ok(card::block(
-        &e.name,
-        &score(&cap, &map, &fits, &res, &DEFAULT_SCORE),
-    ))
+    let res = run_engine(&cap, &fits, false, false, engine)?;
+    let mut block = card::block(&e.name, &score(&cap, &map, &fits, &res, &DEFAULT_SCORE));
+    // Distinct tracks that ever carried the two-aircraft flag (code conflict or radars split).
+    let mut flagged: Vec<u32> = res
+        .out
+        .addr
+        .iter()
+        .zip(&res.out.flags)
+        .filter(|(_, f)| **f & (O_CODE_CONFLICT | O_RADARS_SPLIT) != 0)
+        .map(|(a, _)| *a)
+        .collect();
+    flagged.sort_unstable();
+    flagged.dedup();
+    block.push_str(&format!("two-aircraft flag, tracks\t{}\n", flagged.len()));
+    Ok(block)
 }
 
 /// A text file read through the sealed opener.
@@ -74,10 +88,15 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         print!("{}", card::diff(&read_text(x)?, &read_text(y)?));
         return Ok(());
     }
-    if cmd == "card" {
-        let list = args.get(1).ok_or("usage: ppb-run card LIST")?;
+    if cmd == "card" || cmd == "card-session" {
+        let list = args.get(1).ok_or("usage: ppb-run card|card-session LIST")?;
+        let engine = if cmd == "card" {
+            Engine::Offline
+        } else {
+            Engine::Session
+        };
         for e in card::parse_list(&read_text(list)?)? {
-            print!("{}", card_of(&e)?);
+            print!("{}", card_of(&e, engine)?);
         }
         return Ok(());
     }

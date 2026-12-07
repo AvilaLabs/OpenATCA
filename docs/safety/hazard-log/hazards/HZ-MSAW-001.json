@@ -60,7 +60,8 @@
     "OA-MSAW-084",
     "OA-MSAW-092",
     "OA-MSAW-093",
-    "OA-MSAW-206"
+    "OA-MSAW-206",
+    "OA-MSAW-207"
   ],
   "source_refs": [
     {
@@ -553,6 +554,46 @@
       "requirement_id": "OA-MSAW-206",
       "file": "crates/oa-msaw/tests/keys.rs",
       "test_name": "msaw_check_gives_the_result_of_the_original_checks_on_boundary_values"
+    },
+    {
+      "requirement_id": "OA-MSAW-207",
+      "file": "crates/oa-msaw/tests/rename.rs",
+      "test_name": "an_alert_goes_on_under_the_new_key_with_its_start_and_figures"
+    },
+    {
+      "requirement_id": "OA-MSAW-207",
+      "file": "crates/oa-msaw/tests/rename.rs",
+      "test_name": "a_key_with_no_alert_or_a_rename_to_itself_or_zero_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-MSAW-207",
+      "file": "crates/oa-msaw/tests/rename.rs",
+      "test_name": "two_alerts_of_one_track_become_one_with_the_earlier_start_and_the_worse_figures"
+    },
+    {
+      "requirement_id": "OA-MSAW-207",
+      "file": "crates/oa-msaw/tests/rename.rs",
+      "test_name": "the_earlier_warning_time_stands_when_both_alerts_had_one"
+    },
+    {
+      "requirement_id": "OA-MSAW-207",
+      "file": "crates/oa-msaw/src/rename.rs",
+      "test_name": "a_joined_alert_has_the_worst_of_both_the_earlier_start_and_the_later_end"
+    },
+    {
+      "requirement_id": "OA-MSAW-207",
+      "file": "crates/oa-msaw/src/rename.rs",
+      "test_name": "each_field_of_a_joined_alert_takes_the_worse_on_either_side"
+    },
+    {
+      "requirement_id": "OA-MSAW-207",
+      "file": "crates/oa-msaw/src/rename.rs",
+      "test_name": "with_equal_starts_the_alert_of_the_smaller_original_key_stands"
+    },
+    {
+      "requirement_id": "OA-MSAW-207",
+      "file": "crates/oa-msaw/src/rename.rs",
+      "test_name": "a_held_open_lost_protection_state_is_kept_with_the_later_time"
     }
   ],
   "proof_refs": [

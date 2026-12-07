@@ -58,7 +58,7 @@ pub const MAX_SITE_TABLE_BYTES: usize = 524_288;
 /// Most bytes in `radar-frames.tsv`.
 pub const MAX_RADAR_FRAMES_BYTES: usize = 268_435_456;
 /// One I048/040 range count in metres (1/256 NM, exact).
-const CAT048_RANGE_QUANTUM_M: f64 = 7.234375;
+pub const CAT048_RANGE_QUANTUM_M: f64 = 7.234375;
 /// How far a record's time of day may be from the receipt of its row, nanoseconds. GUESS: 10 s,
 /// a little over one en-route scan (12 s) either side; no source states a plot latency bound.
 pub const RADAR_TIME_WINDOW_NS: i64 = 10_000_000_000;
@@ -333,6 +333,28 @@ impl RadarSites {
     /// The decoder table of SAC `sac`, if any site has it.
     pub(crate) fn table_of(&self, sac: u8) -> Option<&RadarSiteTable> {
         self.tables.iter().find(|(s, _)| *s == sac).map(|(_, t)| t)
+    }
+
+    /// The sites as the fusion takes them, in table order, with the sensor profile of
+    /// [`crate::radar_fusion`] (the sensor number of a site is its index, as in the decoder
+    /// tables). The site table names no errors, so every site gets the one profile's.
+    pub fn fusion_sites(&self) -> Vec<RadarSite> {
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(sensor, row)| RadarSite {
+                lat_deg: row.lat_deg,
+                lon_deg: row.lon_deg,
+                height_m: row.height_m,
+                sigma_range_m: crate::radar_fusion::SIGMA_RANGE_M,
+                sigma_az_deg: crate::radar_fusion::SIGMA_AZ_DEG,
+                range_quantum_m: CAT048_RANGE_QUANTUM_M,
+                alt_quantum_ft: crate::radar_fusion::ALT_QUANTUM_FT,
+                period_ns: period_to_ns(row.period_s),
+                epoch_ns: 0,
+                sensor: u16::try_from(sensor).unwrap_or(u16::MAX),
+            })
+            .collect()
     }
 
     /// The period of sensor `sensor`, nanoseconds.
@@ -633,6 +655,9 @@ pub struct RadarSide {
     /// The file line of each line of the core text after its header, so a line number the
     /// session reports names the line in the file the technician holds.
     core_lines: Vec<u32>,
+    /// Set by the caller: the session runs the radar through the fusion (OA-REG-098) instead of
+    /// only counting it.
+    fusion: Option<crate::radar_fusion::RadarFusionOptions>,
 }
 
 /// A file name with no directory part, so the table is always beside the recording.
@@ -775,6 +800,7 @@ fn split_capped(
         arena,
         set_aside,
         core_lines,
+        fusion: None,
     })
 }
 
@@ -860,6 +886,34 @@ impl RadarSide {
             f.unknown_sensor_rows
         ));
         out
+    }
+
+    /// Asks for the radar to be fused (OA-REG-098). Without it the radar is counted and not
+    /// tracked, as it was.
+    pub fn set_fusion(&mut self, options: Option<crate::radar_fusion::RadarFusionOptions>) {
+        self.fusion = options;
+    }
+
+    /// The fusion setting, if the run asked for one.
+    pub fn fusion(&self) -> Option<crate::radar_fusion::RadarFusionOptions> {
+        self.fusion
+    }
+
+    /// Copies row `i` into `into`, reusing the room of its block.
+    fn fill_row(&self, i: usize, into: &mut RadarRow) -> bool {
+        let Some(r) = self.rows.get(i) else {
+            return false;
+        };
+        let start = r.offset as usize;
+        let Some(block) = self.arena.get(start..start + usize::from(r.len)) else {
+            return false;
+        };
+        into.receipt_ns = r.receipt_ns;
+        into.sac = r.sac;
+        into.sic = r.sic;
+        into.block.clear();
+        into.block.extend_from_slice(block);
+        true
     }
 
     pub(crate) fn row(&self, i: usize) -> Option<RadarRow> {
@@ -1295,3 +1349,61 @@ impl<'a> RadarFrames<'a> {
 #[cfg(test)]
 #[path = "radar_input_tests.rs"]
 mod tests;
+
+/// The radar rows of a fusing run, handed to the session a record at a time. The rows and their
+/// blocks are reused from record to record, so after the first records of a run the feed makes no
+/// allocator call (OA-REG-081).
+pub(crate) struct RadarFeed<'a> {
+    side: &'a RadarSide,
+    next: usize,
+    /// Rows given back, with the room of their blocks.
+    spare: Vec<RadarRow>,
+    /// The record being filled.
+    chunk: Vec<RadarRow>,
+}
+
+impl<'a> RadarFeed<'a> {
+    pub(crate) fn new(side: &'a RadarSide) -> Self {
+        Self {
+            side,
+            next: 0,
+            spare: Vec::new(),
+            chunk: Vec::new(),
+        }
+    }
+
+    /// Takes the next at most `max` rows whose receipt is at or before `receipt_ns`, in file
+    /// order, as the record to give; `None` when there are none. Give the record back with
+    /// [`Self::recycle`].
+    pub(crate) fn next_record(&mut self, receipt_ns: i64, max: usize) -> Option<Vec<RadarRow>> {
+        let mut rows = core::mem::take(&mut self.chunk);
+        rows.clear();
+        while rows.len() < max {
+            match self.side.rows.get(self.next) {
+                Some(r) if r.receipt_ns <= receipt_ns => {}
+                _ => break,
+            }
+            let mut row = self.spare.pop().unwrap_or(RadarRow {
+                receipt_ns: 0,
+                sac: 0,
+                sic: 0,
+                block: Vec::new(),
+            });
+            if self.side.fill_row(self.next, &mut row) {
+                rows.push(row);
+            }
+            self.next += 1;
+        }
+        if rows.is_empty() {
+            self.chunk = rows;
+            return None;
+        }
+        Some(rows)
+    }
+
+    /// Takes back a record from [`Self::next_record`], keeping the room of its rows.
+    pub(crate) fn recycle(&mut self, mut rows: Vec<RadarRow>) {
+        self.spare.append(&mut rows);
+        self.chunk = rows;
+    }
+}

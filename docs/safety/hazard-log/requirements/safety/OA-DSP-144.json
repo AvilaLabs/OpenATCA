@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-144",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A two-aircraft tag or a registration notice that the fusion raises and the scope does not draw leaves the controller unaware that one track may be two aircraft or that a radar's alignment is in doubt."
+}

@@ -736,6 +736,207 @@ pub fn alert_control_remove(
     Err(RemoveError::NotFound)
 }
 
+/// What [`controls_rename_key`] did. Plain counts. A7.2: cold struct, size guard waived.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ControlsRenamed {
+    /// Pair controls that named the old key and now name the new one.
+    pub pairs: u32,
+    /// Pair controls between the two keys themselves, in force and so ended (see
+    /// [`controls_rename_key`]).
+    pub pairs_removed: u32,
+    /// Group controls that named the old key and now name the new one.
+    pub groups: u32,
+    /// Group controls that held both keys: the old member is gone and the group is one smaller.
+    pub groups_joined: u32,
+}
+
+/// The most control changes one [`ControlChanges`] lists; one more is counted in `unlisted`.
+pub const CONTROL_CHANGES_MAX: usize = 8;
+
+/// [`ControlChange::kind`]: a pair control named the old key and names the new one.
+pub const CONTROL_PAIR_CARRIED: u8 = 1;
+/// [`ControlChange::kind`]: as [`CONTROL_PAIR_CARRIED`], and two open alerts of the pair became
+/// one, so the control's alert start moved from the alert that went to the one that stands.
+pub const CONTROL_PAIR_ON_JOINED_ALERT: u8 = 2;
+/// [`ControlChange::kind`]: a pair control between the two keys themselves was ended.
+pub const CONTROL_PAIR_REMOVED: u8 = 3;
+/// [`ControlChange::kind`]: a group control named the old key and names the new one.
+pub const CONTROL_GROUP_CARRIED: u8 = 4;
+/// [`ControlChange::kind`]: a group control held both keys and lost the old member.
+pub const CONTROL_GROUP_JOINED: u8 = 5;
+
+/// One control a key change touched. Plain data. A7.2: cold, a few per key change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ControlChange {
+    pub id: u32,
+    /// A `CONTROL_` kind; zero is an empty slot.
+    pub kind: u8,
+    /// The alert start the control named before and after (the same unless the alert joined
+    /// another; zero for a group).
+    pub alert_start_from_ns: i64,
+    pub alert_start_to_ns: i64,
+}
+
+/// The controls a key change touched, in the order it touched them, bounded by
+/// [`CONTROL_CHANGES_MAX`]. A7.2: cold, one per key change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ControlChanges {
+    pub items: [ControlChange; CONTROL_CHANGES_MAX],
+    pub len: u8,
+    /// Changes past the bound: counted, not listed.
+    pub unlisted: u32,
+}
+
+impl ControlChanges {
+    /// The listed changes.
+    pub fn listed(&self) -> &[ControlChange] {
+        self.items.get(..usize::from(self.len)).unwrap_or(&[])
+    }
+
+    fn push(&mut self, change: ControlChange) {
+        match self.items.get_mut(usize::from(self.len)) {
+            Some(slot) => {
+                *slot = change;
+                self.len += 1;
+            }
+            None => self.unlisted = self.unlisted.saturating_add(1),
+        }
+    }
+}
+
+/// Moves the pair and group controls of the key `old` to the key `new`, when the tracker gives an
+/// aircraft another key (a radar-only track that takes an address), and lists each in `changes`.
+/// A pair control keeps its alert start and stays in canonical order (`addr_a < addr_b`), which
+/// the rename may reverse. A pair control between the two keys themselves would name one aircraft
+/// twice: if it is in force at `now_ns` it is ended there, as [`alert_control_remove`] does (its
+/// record stays, its window cut), counted in `pairs_removed` and listed; one already past its end
+/// is left. A group that held both keys loses the old member. Windows (but for that end), ids,
+/// reasons and authors are not touched, and the area inhibitions have no key.
+pub fn controls_rename_key(
+    t: &mut InhibitTable,
+    old: u32,
+    new: u32,
+    now_ns: TimeNs,
+    changes: &mut ControlChanges,
+) -> ControlsRenamed {
+    let mut out = ControlsRenamed::default();
+    if old == new || new == 0 {
+        return out;
+    }
+    for control in t.pair_controls.iter_mut().take(t.pair_controls_len) {
+        let names_old = control.addr_a == old || control.addr_b == old;
+        if !names_old {
+            continue;
+        }
+        let other = if control.addr_a == old {
+            control.addr_b
+        } else {
+            control.addr_a
+        };
+        if other == new {
+            if control.end_ns > now_ns {
+                control.start_ns = control.start_ns.min(now_ns);
+                control.end_ns = now_ns;
+                out.pairs_removed += 1;
+                changes.push(ControlChange {
+                    id: control.id,
+                    kind: CONTROL_PAIR_REMOVED,
+                    alert_start_from_ns: control.alert_start_ns,
+                    alert_start_to_ns: control.alert_start_ns,
+                });
+            }
+            continue;
+        }
+        control.addr_a = other.min(new);
+        control.addr_b = other.max(new);
+        out.pairs += 1;
+        changes.push(ControlChange {
+            id: control.id,
+            kind: CONTROL_PAIR_CARRIED,
+            alert_start_from_ns: control.alert_start_ns,
+            alert_start_to_ns: control.alert_start_ns,
+        });
+    }
+    for control in t.group_controls.iter_mut().take(t.group_controls_len) {
+        let count = usize::from(control.member_count);
+        let Some(members) = control.members.get_mut(..count) else {
+            continue;
+        };
+        let Some(at) = members.iter().position(|m| *m == old) else {
+            continue;
+        };
+        let kind = if members.contains(&new) {
+            // The old member leaves: the last member takes its place, then the order is restored.
+            let last = count - 1;
+            members.swap(at, last);
+            if let Some(slot) = control.members.get_mut(last) {
+                *slot = 0;
+            }
+            control.member_count -= 1;
+            out.groups_joined += 1;
+            CONTROL_GROUP_JOINED
+        } else if let Some(slot) = members.get_mut(at) {
+            *slot = new;
+            out.groups += 1;
+            CONTROL_GROUP_CARRIED
+        } else {
+            continue;
+        };
+        changes.push(ControlChange {
+            id: control.id,
+            kind,
+            alert_start_from_ns: 0,
+            alert_start_to_ns: 0,
+        });
+        let count = usize::from(control.member_count);
+        if let Some(members) = control.members.get_mut(..count) {
+            members.sort_unstable();
+        }
+    }
+    out
+}
+
+/// Gives the pair controls of the pair `(addr_a, addr_b)` that name the alert start `from_ns` the
+/// alert start `to_ns`, and returns how many: two open alerts of one pair became one (the earlier
+/// start stands) and the controls of the later one follow it. A control named for any other alert
+/// start of the pair is not touched. Each control moved that `changes` lists as carried is listed
+/// as [`CONTROL_PAIR_ON_JOINED_ALERT`] with both starts.
+pub fn controls_move_alert_start(
+    t: &mut InhibitTable,
+    changes: &mut ControlChanges,
+    addr_a: u32,
+    addr_b: u32,
+    from_ns: TimeNs,
+    to_ns: TimeNs,
+) -> u32 {
+    let mut moved = 0u32;
+    for control in t.pair_controls.iter_mut().take(t.pair_controls_len) {
+        if control.addr_a == addr_a && control.addr_b == addr_b && control.alert_start_ns == from_ns
+        {
+            control.alert_start_ns = to_ns;
+            moved += 1;
+            let listed = changes
+                .items
+                .iter_mut()
+                .take(usize::from(changes.len))
+                .find(|c| c.id == control.id && c.kind == CONTROL_PAIR_CARRIED);
+            match listed {
+                Some(change) => {
+                    change.kind = CONTROL_PAIR_ON_JOINED_ALERT;
+                    change.alert_start_to_ns = to_ns;
+                }
+                None => changes.push(ControlChange {
+                    id: control.id,
+                    kind: CONTROL_PAIR_ON_JOINED_ALERT,
+                    alert_start_from_ns: from_ns,
+                    alert_start_to_ns: to_ns,
+                }),
+            }
+        }
+    }
+    moved
+}
+
 /// Drops the pair and group controls whose end is at or before `now_ns` and returns how many, in
 /// creation order, so a long session does not fill the fixed tables with spent records. The
 /// caller keeps the audit record of each control before it is dropped.

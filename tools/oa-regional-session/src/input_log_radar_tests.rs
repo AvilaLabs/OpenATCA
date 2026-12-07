@@ -1,0 +1,435 @@
+//! The radar records of the input log (OA-REG-098): the codec at its edges, the setup check that
+//! refuses another table or setting, and a run with radar rebuilt from its log alone.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use crate::input::{EventKind, Identity, NormalizedEvent, PositionAccuracy, SourceKind};
+use crate::input_log::{
+    decode_input, encode_input, replay_log_with, Evidence, InputSide, LogInput, LoggedSession,
+    MAX_RADAR_ROWS_PER_RECORD,
+};
+use crate::input_log_codec::CodecError;
+use crate::radar_fusion::RadarFusionOptions;
+use crate::radar_input::{parse_sites, RadarRow, RadarSites, MAX_RADAR_BLOCK_BYTES, SITES_HEADER};
+use crate::runtime::{regional_attach_radar, regional_new_with_profile, RegionalRuntime};
+use crate::surveillance::SurveillanceConfig;
+use crate::ReceiptBatch;
+
+const S: i64 = 1_000_000_000;
+const SHA: [u8; 32] = [0x5A; 32];
+
+fn sites() -> RadarSites {
+    let text =
+        format!("{SITES_HEADER}\n1\t0\tA\t40.50000\t-87.80000\t30.0\t5\t200\t0.000\t0.00000\n");
+    parse_sites(text.as_bytes()).unwrap()
+}
+
+fn runtime(radar: Option<bool>) -> RegionalRuntime {
+    let model = crate::cli::synthetic_model().unwrap();
+    let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
+    let cfg = SurveillanceConfig {
+        centre_lat_e7: 410_000_000,
+        centre_lon_e7: -870_000_000,
+        range_nm: 90.0,
+    };
+    let mut profile = crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE;
+    profile.surveillance.max_tracks = 6;
+    profile.surveillance.max_candidate_pairs = 15;
+    profile.surveillance.max_open_alerts = 8;
+    profile.max_flights = 6;
+    let mut runtime =
+        regional_new_with_profile(model, oa_sha256::sha256(&snapshot), *b"ZAU1", cfg, profile)
+            .unwrap();
+    if let Some(registration) = radar {
+        regional_attach_radar(
+            &mut runtime,
+            &sites(),
+            SHA,
+            RadarFusionOptions { registration },
+        )
+        .unwrap();
+    }
+    runtime
+}
+
+fn row(t: i64, sac: u8, len: usize) -> RadarRow {
+    RadarRow {
+        receipt_ns: t,
+        sac,
+        sic: 0,
+        block: vec![7; len],
+    }
+}
+
+fn report(second: i64) -> NormalizedEvent {
+    NormalizedEvent {
+        receipt_ns: second * S,
+        input_receipt_ns: second * S,
+        source_ns: second * S,
+        sequence: u64::try_from(second).unwrap(),
+        source_message_id: None,
+        source: SourceKind::Surveillance,
+        identity: Identity {
+            flight_gufi: 0,
+            aircraft_address: 0xAC_0001,
+        },
+        centre: *b"ZAU1",
+        kind: EventKind::Position {
+            latitude_e7: 410_000_000,
+            longitude_e7: -870_000_000 + i32::try_from(second).unwrap() * 20_000,
+            altitude_ft: Some(10_000),
+            east_mmps: 200_000,
+            north_mmps: 0,
+            vertical_rate_fpm: Some(0),
+            track_callsign: None,
+            accuracy: PositionAccuracy::FIXED_10M,
+            squawk: None,
+        },
+    }
+}
+
+fn step(second: i64) -> LogInput {
+    LogInput::Step {
+        batch: ReceiptBatch {
+            receipt_ns: second * S,
+            source_clock_regressions: 0,
+            events: vec![report(second)],
+        },
+        stamp: crate::entry_audit::Stamp {
+            wall_ms: 1_700_000_000_000 + second * 1000,
+            monotonic_ns: u64::try_from(second * S).unwrap(),
+        },
+    }
+}
+
+// REQ: OA-REG-098
+#[test]
+fn the_radar_records_round_trip_at_their_edges() {
+    for input in [
+        LogInput::RadarSetup {
+            sha256: SHA,
+            registration: false,
+        },
+        LogInput::RadarSetup {
+            sha256: [0; 32],
+            registration: true,
+        },
+        LogInput::Radar(Vec::new()),
+        LogInput::Radar(vec![
+            row(1, 1, 3),
+            row(i64::MAX, 255, MAX_RADAR_BLOCK_BYTES),
+        ]),
+    ] {
+        let (kind, body) = encode_input(&input).unwrap();
+        assert!(kind == 34 || kind == 35);
+        assert_eq!(decode_input(kind, &body).unwrap(), input);
+    }
+}
+
+// REQ: OA-REG-098
+#[test]
+fn a_radar_record_over_its_limits_is_refused_by_the_decoder() {
+    // A setup whose registration byte is neither 0 nor 1.
+    let (_, mut body) = encode_input(&LogInput::RadarSetup {
+        sha256: SHA,
+        registration: true,
+    })
+    .unwrap();
+    *body.last_mut().unwrap() = 2;
+    assert_eq!(
+        decode_input(34, &body).unwrap_err(),
+        CodecError::BadValue("radar registration")
+    );
+    // A block one byte over the limit.
+    let long = LogInput::Radar(vec![row(1, 1, MAX_RADAR_BLOCK_BYTES + 1)]);
+    let (_, body) = encode_input(&long).unwrap();
+    assert_eq!(
+        decode_input(35, &body).unwrap_err(),
+        CodecError::BadValue("radar block")
+    );
+    // The most rows is taken; one more is refused.
+    let at_limit = LogInput::Radar(vec![row(1, 1, 3); MAX_RADAR_ROWS_PER_RECORD]);
+    let (kind, body) = encode_input(&at_limit).unwrap();
+    assert_eq!(decode_input(kind, &body).unwrap(), at_limit);
+    let over = LogInput::Radar(vec![row(1, 1, 3); MAX_RADAR_ROWS_PER_RECORD + 1]);
+    assert_eq!(
+        encode_input(&over).unwrap_err(),
+        CodecError::BadValue("radar rows")
+    );
+    // The decoder refuses a count one over the limit on its own, before reading any row.
+    let count = u32::try_from(MAX_RADAR_ROWS_PER_RECORD + 1).unwrap();
+    assert_eq!(
+        decode_input(35, &count.to_le_bytes()).unwrap_err(),
+        CodecError::BadValue("radar rows")
+    );
+    // A body cut short is refused rather than read past its end.
+    let (_, body) = encode_input(&LogInput::Radar(vec![row(1, 1, 3)])).unwrap();
+    assert!(decode_input(35, &body[..body.len() - 1]).is_err());
+}
+
+// REQ: OA-REG-098
+#[test]
+fn the_setup_names_the_table_and_the_setting_and_a_session_without_radar_refuses_both_records() {
+    let setup = |sha256, registration| LogInput::RadarSetup {
+        sha256,
+        registration,
+    };
+    let mut with = LoggedSession::new(runtime(Some(false)), Vec::new(), 1_000, 1 << 24).unwrap();
+    assert!(matches!(
+        with.apply(&setup(SHA, false)).unwrap().evidence,
+        Evidence::Done(text) if text.contains("registration off")
+    ));
+    for (sha, registration, why) in [
+        ([1; 32], false, "radar site table"),
+        (SHA, true, "registration on"),
+    ] {
+        assert!(matches!(
+            with.apply(&setup(sha, registration)).unwrap().evidence,
+            Evidence::Refused(text) if text.contains(why)
+        ));
+    }
+    let mut without = LoggedSession::new(runtime(None), Vec::new(), 1_000, 1 << 24).unwrap();
+    assert!(matches!(
+        without.apply(&setup(SHA, false)).unwrap().evidence,
+        Evidence::Refused(text) if text.contains("given none")
+    ));
+    assert!(matches!(
+        without.apply(&LogInput::Radar(vec![row(1, 1, 3)])).unwrap().evidence,
+        Evidence::Refused(text) if text.contains("no radar fusion")
+    ));
+}
+
+/// The inputs of a short run: the setup, then each second's radar rows (a service message and a
+/// block the decoder refuses, which the fusion counts and ignores) and its cutoff.
+fn run_inputs() -> Vec<LogInput> {
+    let mut inputs = vec![LogInput::RadarSetup {
+        sha256: SHA,
+        registration: false,
+    }];
+    for second in 1..=12 {
+        inputs.push(LogInput::Radar(vec![
+            row(second * S, 1, 3),
+            RadarRow {
+                receipt_ns: second * S,
+                sac: 1,
+                sic: 0,
+                block: vec![34, 0, 3],
+            },
+        ]));
+        inputs.push(step(second));
+    }
+    inputs
+}
+
+// A run with radar is rebuilt from its log alone: the same evidence for every input, and the log
+// of the replay's own writing is byte for byte the log it was rebuilt from.
+// REQ: OA-REG-098
+#[test]
+fn a_run_with_radar_replays_from_its_log_with_the_same_evidence() {
+    let mut live = LoggedSession::new(runtime(Some(false)), Vec::new(), 1_000, 1 << 24).unwrap();
+    let evidence: Vec<Evidence> = run_inputs()
+        .iter()
+        .map(|input| live.apply(input).unwrap().evidence)
+        .collect();
+    assert!(evidence
+        .iter()
+        .all(|e| matches!(e, Evidence::Done(_) | Evidence::Frame { .. })));
+    let bytes = live.into_log().into_inner();
+
+    let mut fresh = runtime(Some(false));
+    let mut side = InputSide::none();
+    let replayed = replay_log_with(&mut fresh, &mut side, &bytes).unwrap();
+    assert_eq!(replayed, evidence);
+
+    // Given no radar, the same log is refused at its setup record, by name, and its radar
+    // records are refused after it: the evidence differs from the live run's at the first input.
+    let mut bare = runtime(None);
+    let refused = replay_log_with(&mut bare, &mut InputSide::none(), &bytes).unwrap();
+    assert!(matches!(&refused[0], Evidence::Refused(text) if text.contains("given none")));
+    assert_ne!(refused, evidence);
+}
+
+/// The two radars and the aircraft of the key-change run: it flies east from 41 N, 87 W at 200 m/s.
+fn two_sites() -> RadarSites {
+    let text = format!(
+        "{SITES_HEADER}\n1\t0\tA\t40.50000\t-87.80000\t30.0\t5\t200\t0.000\t0.00000\n1\t1\tB\t41.50000\t-86.20000\t30.0\t5\t200\t0.000\t0.00000\n"
+    );
+    parse_sites(text.as_bytes()).unwrap()
+}
+
+const DEG_LON_PER_S: f64 = 200.0 / (111_320.0 * 0.7547);
+
+fn aircraft_at(second: f64) -> (f64, f64) {
+    (41.0, -87.0 + DEG_LON_PER_S * (second - 1.0))
+}
+
+/// One CAT048 row of the site `site` seeing the aircraft at `t_ns`, with the code 1234 and FL100.
+fn plot_row(sites: &RadarSites, site: usize, t_ns: i64) -> RadarRow {
+    use oa_asterix::cat048::{Cat048, FlightLevel048, Polar, Trd048};
+    use oa_asterix::{encode_block, ms_to_time128, Block, Mode3a, SourceId};
+    let list = sites.fusion_sites();
+    let geometry = oa_track::radar::radar_geom(&list[site]);
+    let (lat, lon) = aircraft_at(t_ns as f64 / 1e9);
+    let (range_m, az) = oa_track::radar::polar_of(&geometry, lat, lon, 10_000.0 * 0.3048);
+    let row = &sites.rows()[site];
+    let rec = Cat048 {
+        source: SourceId {
+            sac: row.sac,
+            sic: row.sic,
+        },
+        time_of_day: Some(ms_to_time128(u32::try_from(t_ns / 1_000_000).unwrap())),
+        descriptor: Some(Trd048 {
+            typ: 2,
+            simulated: true,
+            ..Trd048::default()
+        }),
+        polar: Some(Polar {
+            rho: (range_m / 7.234375).round() as u16,
+            theta: ((az / 360.0 * 65_536.0).round() as u32 % 65_536) as u16,
+        }),
+        mode3a: Some(Mode3a {
+            code: 0o1234,
+            garbled: false,
+            ..Mode3a::default()
+        }),
+        flight_level: Some(FlightLevel048 {
+            not_validated: false,
+            garbled: false,
+            raw: 400,
+        }),
+        ..Cat048::default()
+    };
+    RadarRow {
+        receipt_ns: t_ns,
+        sac: row.sac,
+        sic: row.sic,
+        block: encode_block(&Block::Cat048(vec![rec])).unwrap(),
+    }
+}
+
+/// The inputs of a run in which the radars track the aircraft alone and its ADS-B reports, from
+/// `adsb_from` s, name it 0x111111 with the code `code`.
+fn key_change_inputs(sites: &RadarSites, adsb_from: i64, code: u16) -> Vec<LogInput> {
+    let mut inputs = vec![LogInput::RadarSetup {
+        sha256: SHA,
+        registration: false,
+    }];
+    for second in 1..=40_i64 {
+        // Radar A scans at 1, 6, 11 s and so on, B at 3.5, 8.5 s and so on.
+        let mut rows = Vec::new();
+        for tenth in ((second - 1) * 10 + 1)..=(second * 10) {
+            for (site, phase) in [(0, 10), (1, 35)] {
+                if tenth % 50 == phase % 50 {
+                    rows.push(plot_row(sites, site, tenth * 100_000_000));
+                }
+            }
+        }
+        let t = second * S;
+        if !rows.is_empty() {
+            inputs.push(LogInput::Radar(rows));
+        }
+        let mut event = report(second);
+        let (lat, lon) = aircraft_at(second as f64);
+        if let EventKind::Position {
+            latitude_e7,
+            longitude_e7,
+            squawk,
+            ..
+        } = &mut event.kind
+        {
+            *latitude_e7 = (lat * 1e7).round() as i32;
+            *longitude_e7 = (lon * 1e7).round() as i32;
+            *squawk = Some(code);
+        }
+        event.identity.aircraft_address = 0x11_1111;
+        let events = if second >= adsb_from {
+            vec![event]
+        } else {
+            vec![]
+        };
+        inputs.push(LogInput::Step {
+            batch: ReceiptBatch {
+                receipt_ns: t,
+                source_clock_regressions: 0,
+                events,
+            },
+            stamp: crate::entry_audit::Stamp {
+                wall_ms: 1_700_000_000_000 + second * 1000,
+                monotonic_ns: u64::try_from(t).unwrap(),
+            },
+        });
+    }
+    inputs
+}
+
+fn radar_runtime_two_sites() -> RegionalRuntime {
+    let mut runtime = runtime(None);
+    regional_attach_radar(
+        &mut runtime,
+        &two_sites(),
+        SHA,
+        RadarFusionOptions {
+            registration: false,
+        },
+    )
+    .unwrap();
+    runtime
+}
+
+// A radar-only aircraft that ADS-B names changes key in the live run; the log alone rebuilds the
+// same changes, the replay check passes on the live evidence, and a run in which the code
+// differs, so no change is made, does not match that evidence at the frame of the change.
+// REQ: OA-REG-100
+#[test]
+fn a_replay_reproduces_the_key_changes_and_its_check_says_when_it_does_not() {
+    let sites = two_sites();
+    let inputs = key_change_inputs(&sites, 20, 0o1234);
+    let mut live =
+        LoggedSession::new(radar_runtime_two_sites(), Vec::new(), 10_000, 1 << 26).unwrap();
+    let lines: Vec<String> = inputs
+        .iter()
+        .enumerate()
+        .map(|(record, input)| format!("{record}\t{}", live.apply(input).unwrap().evidence.line()))
+        .collect();
+    let (changes, unlogged) = crate::runtime::regional_key_rename_log(&live.runtime);
+    let changes = changes.to_vec();
+    assert_eq!(unlogged, 0);
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].new, 0x11_1111);
+    let bytes = live.into_log().into_inner();
+    let evidence = lines.join("\n") + "\n";
+
+    // The replay of the log reproduces the changes and the evidence of every record.
+    let mut fresh = radar_runtime_two_sites();
+    let compared = crate::input_log_file::replay_check(
+        &mut fresh,
+        &mut InputSide::none(),
+        bytes.as_slice(),
+        evidence.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(compared, inputs.len());
+    let replayed = crate::runtime::regional_key_rename_log(&fresh);
+    assert_eq!(replayed.0, &changes[..]);
+
+    // The same run with another code on the ADS-B reports makes no change, and the check
+    // names the record where the evidence first differs.
+    let other = key_change_inputs(&sites, 20, 0o4321);
+    let mut session =
+        LoggedSession::new(radar_runtime_two_sites(), Vec::new(), 10_000, 1 << 26).unwrap();
+    for input in &other {
+        session.apply(input).unwrap();
+    }
+    assert!(crate::runtime::regional_key_rename_log(&session.runtime)
+        .0
+        .is_empty());
+    let other_bytes = session.into_log().into_inner();
+    let mut fresh = radar_runtime_two_sites();
+    let error = crate::input_log_file::replay_check(
+        &mut fresh,
+        &mut InputSide::none(),
+        other_bytes.as_slice(),
+        evidence.as_bytes(),
+    )
+    .unwrap_err();
+    assert!(error.contains("differs"), "{error}");
+}

@@ -1203,7 +1203,8 @@ fn fusion_new_profile(
             .collect(),
         reg_hist: sites
             .iter()
-            .map(|_| Vec::with_capacity(reg_history_max))
+            // Nothing is published with registration off, so nothing is reserved for it.
+            .map(|_| Vec::with_capacity(if cfg.registration { reg_history_max } else { 0 }))
             .collect(),
         reg_history_max,
         radar_plots_max,
@@ -1316,6 +1317,83 @@ fn fusion_new_profile(
     };
     fusion.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(&fusion);
     Ok(fusion)
+}
+
+/// Writes one zeroed slot per 4 KiB page across the spare capacity of `v`, which commits the
+/// pages of a table reserved by capacity alone. Existing elements and the length are untouched.
+/// Adds the spare bytes covered and the writes made to `acc`.
+fn touch_spare<T>(v: &mut Vec<T>, acc: &mut (usize, usize)) {
+    const PAGE_BYTES: usize = 4096;
+    let size = core::mem::size_of::<T>();
+    let spare = v.spare_capacity_mut();
+    if size == 0 || spare.is_empty() {
+        return;
+    }
+    let stride = (PAGE_BYTES / size).max(1);
+    let mut writes = 0usize;
+    for index in (0..spare.len()).step_by(stride) {
+        if let Some(slot) = spare.get_mut(index) {
+            *slot = core::mem::MaybeUninit::zeroed();
+            writes += 1;
+        }
+    }
+    let last = spare.len() - 1;
+    if last % stride != 0 {
+        if let Some(slot) = spare.get_mut(last) {
+            *slot = core::mem::MaybeUninit::zeroed();
+            writes += 1;
+        }
+    }
+    acc.0 = acc.0.saturating_add(spare.len().saturating_mul(size));
+    acc.1 = acc.1.saturating_add(writes);
+}
+
+/// The start-time memory check of the fusion (OA-REG-098): writes every page of the tables the
+/// shell reserves by capacity alone (queues, sort and scratch buffers, the registration history,
+/// the track records and the tracker's log of ended tracks) once, before traffic. The tables made
+/// full at start (the key tables, the plot-scan maps) are already written. Returns the spare
+/// bytes covered and the writes made.
+pub fn fusion_prefault(f: &mut Fusion) -> (usize, usize) {
+    let mut acc = (0usize, 0usize);
+    touch_spare(&mut f.pend_adsb, &mut acc);
+    touch_spare(&mut f.pend_plots, &mut acc);
+    touch_spare(&mut f.seq_adsb, &mut acc);
+    touch_spare(&mut f.seq_plots, &mut acc);
+    touch_spare(&mut f.sort_a, &mut acc);
+    touch_spare(&mut f.sort_p, &mut acc);
+    touch_spare(&mut f.ready_a, &mut acc);
+    touch_spare(&mut f.ready_p, &mut acc);
+    touch_spare(&mut f.evs, &mut acc);
+    touch_spare(&mut f.init_free, &mut acc);
+    touch_spare(&mut f.init_anon, &mut acc);
+    touch_spare(&mut f.cand_ix, &mut acc);
+    touch_spare(&mut f.init_reach, &mut acc);
+    touch_spare(&mut f.init_wide, &mut acc);
+    touch_spare(&mut f.init_near, &mut acc);
+    touch_spare(&mut f.pairs_buf, &mut acc);
+    touch_spare(&mut f.ms_buf, &mut acc);
+    touch_spare(&mut f.cand_buf, &mut acc);
+    touch_spare(&mut f.cand_rank_buf, &mut acc);
+    touch_spare(&mut f.cands, &mut acc);
+    touch_spare(&mut f.snap, &mut acc);
+    touch_spare(&mut f.tracks, &mut acc);
+    for hist in &mut f.reg_hist {
+        touch_spare(hist, &mut acc);
+    }
+    for v in &mut f.pairs_bufs {
+        touch_spare(v, &mut acc);
+    }
+    for v in &mut f.infos_bufs {
+        touch_spare(v, &mut acc);
+    }
+    let log = oa_track_core::tracker_log_tables_mut(&mut f.tracker);
+    touch_spare(&mut log.addr, &mut acc);
+    touch_spare(&mut log.first_ns, &mut acc);
+    touch_spare(&mut log.confirmed_ns, &mut acc);
+    touch_spare(&mut log.last_ns, &mut acc);
+    touch_spare(&mut log.updates, &mut acc);
+    touch_spare(&mut log.reason, &mut acc);
+    acc
 }
 
 /// Bytes reserved by the fusion shell itself, including source and shared workspace vectors.
@@ -1478,6 +1556,12 @@ pub fn fusion_tracker_stats(f: &Fusion) -> &TrackerStats {
 /// The tracker (for its log and live tracks).
 pub fn fusion_tracker(f: &Fusion) -> &Tracker {
     &f.tracker
+}
+
+/// Empties the tracker's log of ended tracks, for a reader that has taken its entries (the
+/// regional session does this once a frame). Nothing else of the tracker changes.
+pub fn fusion_tracker_log_clear(f: &mut Fusion) {
+    crate::tracker_log_clear(&mut f.tracker);
 }
 
 /// Turns the tracker's shadow-scan check on or off (see `tracker_set_shadow_check`). Test
@@ -6289,6 +6373,35 @@ mod tests {
             + (f.scratch.vrate_var_fps2.capacity() * core::mem::size_of::<f32>()) as u64
             + (f.scratch.t_ns.capacity() * core::mem::size_of::<i64>()) as u64;
         assert!(owned >= floor, "{owned} < {floor}");
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn the_registration_history_is_reserved_only_when_registration_is_on() {
+        let off = make_fusion(|c| c.registration = false);
+        let on = make_fusion(|c| c.registration = true);
+        assert!(off.reg_hist.iter().all(|h| h.capacity() == 0));
+        assert!(on
+            .reg_hist
+            .iter()
+            .all(|h| h.capacity() >= off.reg_history_max));
+        assert_eq!(off.reg_history_max, on.reg_history_max);
+        let (a, b) = (
+            fusion_network_owned_bytes(&off),
+            fusion_network_owned_bytes(&on),
+        );
+        assert!(a < b, "{a} >= {b}");
+    }
+
+    // REQ: OA-REG-098
+    #[test]
+    fn the_tracker_log_is_cleared_through_the_fusion() {
+        let mut f = make_fusion(|_| {});
+        let adsb: Vec<Measurement> = (0..=5).map(|s| adsb_fix(0xA00001, s * NS_PER_S)).collect();
+        run(&mut f, &[], &adsb);
+        assert_eq!(tracker_log(fusion_tracker(&f)).addr, vec![0xA00001]);
+        fusion_tracker_log_clear(&mut f);
+        assert!(tracker_log(fusion_tracker(&f)).addr.is_empty());
     }
 
     // REQ: OA-TRK-332
@@ -11555,6 +11668,8 @@ pub use addr_adopt::{
 mod addr_adopt_tests;
 #[cfg(test)]
 mod no_hop_tests;
+#[cfg(test)]
+mod prefault_tests;
 #[cfg(test)]
 mod prefilter_tests;
 #[cfg(test)]

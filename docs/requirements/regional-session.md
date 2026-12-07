@@ -395,6 +395,105 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Source.** None: no FAA display-size specification is held in this repository. 2,048x2,048 and 3,840x2,160 are
     display classes in common use for air traffic work, used as test sizes and not as specifications.
 
+- **OA-REG-098** A recording that carries radar (OA-REG-065) is run with `--radar-fusion`, and the session's tracks are
+  then the radar fusion's (`oa_track::fusion`, the network profile) in place of its ADS-B tracker. `--radar-registration`
+  also estimates and applies each radar's registration and is refused without `--radar-fusion`; so is `--radar-fusion`
+  on a recording with no radar. With neither option nothing changes: the radar is counted and not tracked (OA-REG-066),
+  no frame, digest, log, bundle or memory row of any existing run moves, and the settings keep
+  `radar_use COUNTED_NOT_TRACKED`.
+  - **Tracks.** An ADS-B report goes to the fusion and an aircraft seen by ADS-B and radar is one track under its
+    address. An aircraft seen by radar alone is one track under a radar key (`KEY_RADAR_BASE`, 0x40000000, above every
+    address). The session's tracker becomes a one-track stub and its tables are released. The fusion applies the inputs
+    of a one-second bucket when the bucket is complete, so each frame advances it to the end of its own second, and a
+    plot timed after its own receipt is refused (counted, not applied). The radars-split detector is on, as
+    OA-TRK-431 has it by default; registration is off unless asked (hazard-log entry REG-ON-CARD-REGRESSIONS).
+  - **Safety nets.** A radar-keyed track goes to conflict alert and to the terrain warning exactly as an address-keyed
+    track with the same position, altitude and flags: one mapping from the tracker row to the net's row, whatever the
+    key; a test pair for each net runs the same geometry once under an address key and once under a radar key and
+    finds the same alert. A radar-keyed track has barometric altitude evidence from the Mode C altitude of its row and the time of the
+    newest measurement applied to it, so the terrain warning does not read its altitude age as unknown. Places that
+    cannot take a radar key and are not safety nets are named and left out: the callsign evidence, the first-report
+    marks and the flight association, which are by address. The console commands that name an address
+    (OA-REG-077) refuse a radar key, and the operated console has no radar option, so no run reaches them;
+    giving the console radar is a separate row and must first make them take it.
+  - **Sensor profile.** `MSSR_EUROCONTROL_1997`, one for every site, since the site table carries no errors: range
+    sigma 70 m and azimuth sigma 0.08 degree (EUROCONTROL 1997 MSSR standard as quoted in NLR-CR-2004-472 section 7.1
+    Table 4, the row `oa-sensorsim` cites), Mode C altitude quantum 100 ft (NLR-CR-2004-472 section 3), range
+    quantum 1/256 NM (I048/040), scan period from the site table. Published figures per radar class (ASR-9, ASR-11,
+    ARSR-4, CARSR) were not available to this work, so there is no per-class split; the next step is a class column in
+    the site table and one profile per class when they are cited.
+  - **Log and replay.** Two input-log records, tags 34 and 35, appended after the last tag. `RadarSetup` carries the
+    SHA-256 of the site table and whether registration is on, once, before the first cutoff, and a replay given
+    another table, none, or the other setting refuses it by name. `Radar` carries the rows of one cutoff as the sensor
+    sent them (OA-REG-065 form: receipt, SAC, SIC, one CAT048 block of at most 256 bytes), at most 16,384 rows a
+    record, and comes before the cutoff that applies them; a replay decodes with the one CAT048 decoder and gives
+    the same fusion the same inputs at the same cutoffs, so the evidence of every input is the same. A session with radar
+    fusion has no transaction checkpoint and says so.
+  - **Reports refused.** An ADS-B report the fusion's queue refuses (an address out of range, or a full queue that
+    keeps the older reports) is counted in `measurement_rejections` and as a not-shown aircraft, by the fusion's own
+    counters, and does not set the newest measurement seen; a report that takes the place of an older one is queued. A
+    site table of more than 544 sites is refused with a text that names the 544.
+  - **Memory guard.** The start-time memory check (OA-REG-063) lists the fusion as one table with its owned bytes as the
+    reservation, and writes the pages of the tables the shell reserves by capacity alone (the queues, sort and scratch
+    buffers, track records, registration history and the tracker's log); the memory rows read the fusion's tracker and
+    carry a row for its tables. A session with no radar lists, writes and reads exactly what it did. The fusion's
+    per-frame lists (the altitude evidence, the radar rows fed from the file, the registration notices) are reused
+    between frames.
+  - **Cost.** The fusion shell reserves `fusion_network_owned_bytes` at start, and the registration history of a
+    radar only when registration is on (35.5 MB for two sites with it off and 36.8 MB on; 204.8 MB for 543 sites off
+    and 555.1 MB on, in the row of `docs/design/FUSION_IN_SESSION.md`). A second tracker and the output table are
+    separate bounded tables.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry FUSION-SESSION-HOLES). The first-report marks
+    and the track-start counters of the session are not raised for fused tracks; the bundle (OA-REG-091) and the
+    `replay-log` command carry no site table, so a radar log is replayed through the library and not by those
+    commands; the console commands that name an address refuse a radar key (the console follow-up is on
+    `wip/fusion-console`).
+  - **Tests.** `tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs`,
+    `tools/oa-regional-session/src/input_log_radar_tests.rs` and `tools/oa-regional-session/tests/radar_session.rs`.
+- **OA-REG-100** A session with radar fusion (OA-REG-098) gives every key change of the fusion to all the state it keeps
+  by key, before the nets of the frame run. The fusion rekeys a radar-only track to the address of its ADS-B reports
+  (`ADOPT_TAKEN`) or ends it into the track of that address (`ADOPT_RETIRED`); each frame, after the fusion has
+  advanced, the session reads the fusion's record of these, applies each in order and empties the record, so the
+  record cannot fill. A change renames the open conflict alerts (OA-CA-072) and the pair and group suppressions
+  that follow them, the open terrain alerts (OA-MSAW-207), the barometric evidence, the callsign evidence, the
+  altitude conformance memory, the raised-alert frames, the first-report marks, the ground transitions, the outage
+  list, the onset ledger and the account of tracks lost. Where the new key had an entry of its own it stands, but for
+  the barometric evidence, where the newer report stands, and the raised-alert frame, where the earlier stands. The
+  end of a retired radar track is a track dropped (`tracks_dropped`), and it is not an alerting track dropped,
+  because the alert it was in is its address track's from the frame it ends.
+  - **Alerts.** An alert open when its aircraft changes key is open in every frame after, once, from its own start;
+    the probes (two radar-only aircraft with one code, one named by ADS-B at 62 s; a radar-only aircraft at 600 ft
+    named at 25 s) opened a second alert, left the first open for a further 2 and 3 frames and started the
+    alert again at the frame of the change. Without radar fusion nothing is read, renamed or added: every output,
+    digest and memory row is as it was.
+  - **Audit record.** Every change is written to the record of the session (`KeyRename`): the frame it was applied
+    before, the time of the fusion's decision, its kind, both keys, the open conflict alerts and terrain alerts it
+    carried with the earliest start of each, those joined with an alert of the new key, those between the two
+    keys that ended (closed into the alert log and the onset ledger with the reason "same aircraft", OA-CA-072),
+    and the suppressions carried and the pair suppressions between the two keys that were ended. It also lists each
+    alert carried, joined or ended (`AlertChange`: kind, the pair before and after, the start before and after;
+    an ended alert has no pair or start after; a terrain alert has its one key) and each control touched
+    (`ControlChange`: id, kind, the alert start before and after, which differ when the alert joined another). A
+    change lists at most 8 alerts and 8 controls (`KEY_RENAME_ALERTS_MAX`, `CONTROL_CHANGES_MAX`); more are counted
+    in `unlisted` and still applied. The record holds 1,024 changes, reserved when radar is attached and listed as
+    `key change record`; a change past it is applied and counted. A frame that applied changes adds the digest of
+    those, every field including the lists and the counts of what did not fit, to the state digest of its
+    evidence (the digest is tagged `KEYRENAME2`), so a replay that does not reproduce a change differs from the
+    live evidence at that frame and the replay check names it; a frame with none is hashed as it was.
+  - **Order and bound.** The changes of a frame are applied in the order the fusion made them, each to the state the
+    one before left (a radar key that becomes an address that another radar key of the frame also becomes leaves one
+    alert per pair, the earlier start standing). The fusion's record holds 32 (`ADOPT_LOG_MAX`); a taking that does
+    not fit is refused there and counted, the track keeps its radar key, and it is taken in a later bucket once the
+    session has emptied the record (OA-TRK-443): the excess is deferred to the next frame, never lost, and the
+    session applies every change it is given.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry FUSION-SESSION-HOLES). The audit record is in
+    the session and its frame evidence, not on the entry audit chain; the controller's selection and the console
+    tools by address (OA-REG-077) refuse a radar key and are not renamed.
+  - **Tests.** `tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs`,
+    `tools/oa-regional-session/src/track_counts.rs`, `tools/oa-regional-session/src/ca_onset.rs`,
+    `tools/oa-regional-session/src/surveillance/key_rename.rs` and
+    `tools/oa-regional-session/src/input_log_radar_tests.rs`.
+
 ## Recorded-day streaming (oa-regional-session)
 
 - **OA-REG-081** A session frame makes a bounded number of allocator calls after warm-up, and the address

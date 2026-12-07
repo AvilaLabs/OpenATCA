@@ -320,6 +320,45 @@ fn a_radar_run_without_ads_b_tracks_every_flight_once() {
     assert!(text.contains("R20 against ADS-B truth only"), "{text}");
 }
 
+// The session engine builds its fusion from the session's profile and settings and tracks the same
+// flights; the sites it is given carry the profile's errors and nothing else of them changes.
+// REQ: OA-PPB-009
+#[test]
+fn the_session_engine_tracks_the_same_world_with_the_sessions_profile() {
+    use oa_ppb::run::{run_engine, session_fusion, Engine};
+    use oa_regional_session::radar_fusion::{session_site, SIGMA_AZ_DEG, SIGMA_RANGE_M};
+    use oa_regional_session::radar_input::CAT048_RANGE_QUANTUM_M;
+    let (cap, _) = world();
+    let map = PlaneMap::fit(REF.0, REF.1, &cap.plane).unwrap();
+    let fits = fit_sites(&cap, &map);
+    let site = session_site(&fits[0].site);
+    assert_eq!(
+        (site.sigma_range_m, site.sigma_az_deg),
+        (SIGMA_RANGE_M, SIGMA_AZ_DEG)
+    );
+    assert_eq!(site.range_quantum_m, CAT048_RANGE_QUANTUM_M);
+    assert_eq!(
+        (site.lat_deg, site.lon_deg, site.period_ns, site.sensor),
+        (
+            fits[0].site.lat_deg,
+            fits[0].site.lon_deg,
+            fits[0].site.period_ns,
+            fits[0].site.sensor
+        )
+    );
+    assert!(session_fusion(&[fits[0].site]).is_ok());
+    let offline = run_engine(&cap, &fits, false, false, Engine::Offline).unwrap();
+    let session = run_engine(&cap, &fits, false, false, Engine::Session).unwrap();
+    assert_eq!(session.radar_plots_offered, offline.radar_plots_offered);
+    let rep = score(&cap, &map, &fits, &session, &DEFAULT_SCORE);
+    let text = render(&rep, &DEFAULT_SCORE, "synthetic");
+    assert_eq!(rep.aircraft_visible, 4, "{text}");
+    assert_eq!(rep.never_tracked, 0, "{text}");
+    assert_eq!(rep.duplicate_sum, 0, "{text}");
+    assert_eq!(rep.swaps_near + rep.swaps_far, 0, "{text}");
+    assert_eq!(rep.wander_keys, 0, "{text}");
+}
+
 // REQ: OA-PPB-009
 #[test]
 fn the_same_world_with_ads_b_is_keyed_by_address_and_scored_alike() {

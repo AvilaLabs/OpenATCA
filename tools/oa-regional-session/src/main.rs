@@ -54,6 +54,7 @@ enum CliError {
 
 // A7.2: cold command-line configuration, size guard waived.
 struct Arguments {
+    radar_fusion: Option<oa_regional_session::radar_fusion::RadarFusionOptions>,
     input: PathBuf,
     output: PathBuf,
     model: Option<oa_regional_session::cli::ModelSource>,
@@ -122,6 +123,8 @@ fn arguments_from(
     let mut mci = None;
     let mut code_bank = None;
     let mut sua = None;
+    let mut radar_fusion = false;
+    let mut radar_registration = false;
     // No count of arguments is kept: every flag is taken once (a repeat falls to the refusal arm),
     // and there are fewer than 64 flags, so the loop ends within 64 turns on its own.
     while let Some(arg) = args.next() {
@@ -233,6 +236,13 @@ fn arguments_from(
                     oa_regional_session::sua::parse_file(&bytes)
                         .map_err(|e| CliError::Runtime(format!("{}: {e}", path.display())))?,
                 );
+            }
+            // Fuse the radar rows of a version-2 recording with its ADS-B (OA-REG-098). Without it
+            // the radar is counted and not tracked, and the session is what it was.
+            Some("--radar-fusion") if execute && !radar_fusion => radar_fusion = true,
+            // Estimate and apply radar registration, and draw its notices. Off unless given.
+            Some("--radar-registration") if execute && !radar_registration => {
+                radar_registration = true
             }
             Some("--performance") if execute && performance.is_none() => {
                 performance = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
@@ -468,7 +478,16 @@ fn arguments_from(
     options.mci = mci;
     options.code_bank = code_bank;
     options.sua = sua;
+    if radar_registration && !radar_fusion {
+        eprintln!("--radar-registration needs --radar-fusion");
+        return Err(CliError::Usage);
+    }
+    let radar_fusion =
+        radar_fusion.then_some(oa_regional_session::radar_fusion::RadarFusionOptions {
+            registration: radar_registration,
+        });
     Ok(Arguments {
+        radar_fusion,
         input,
         output,
         model,
@@ -1159,6 +1178,7 @@ fn replay_input_log(
 
 fn run() -> Result<(), CliError> {
     let Arguments {
+        radar_fusion,
         input,
         output,
         model,
@@ -1196,8 +1216,18 @@ fn run() -> Result<(), CliError> {
     let bytes = read_input(&input, input_byte_limit(options.profile))?;
     // A version-2 recording carries radar rows; the session reads its other rows exactly as
     // they would be without them.
-    let radar =
+    let mut radar =
         oa_regional_session::radar_input::prepare(&bytes, &input).map_err(CliError::Runtime)?;
+    if radar_fusion.is_some() {
+        match radar.as_mut() {
+            Some(side) => side.set_fusion(radar_fusion),
+            None => {
+                return Err(CliError::Runtime(
+                    "--radar-fusion needs a version-2 recording with radar".into(),
+                ))
+            }
+        }
+    }
     match model {
         Some(source) => oa_regional_session::cli::run_session_with_radar(
             oa_regional_session::cli::SessionInput {
@@ -1289,7 +1319,7 @@ fn run() -> Result<(), CliError> {
 fn main() {
     if let Err(error) = run() {
         let message = match error {
-            CliError::Usage => "usage: oa-regional-session run --input FILE --out NEW_DIR (--snapshot FILE | --synthetic-model | --issued-package DIR --issued-manifest-sha256 PIN --processor-id ID) [--msaw-inputs MANIFEST | --synthetic-msaw] [--performance MANIFEST] [--profile recorded-peak-rendered|recorded-hour-rendered --replay-start-ns NS --replay-end-ns NS [--replay-warmup-start-ns NS]] [--review-view zau|zau-detailed|ord] [--quarantine-release-source flight-data|surveillance --quarantine-release-instance N --quarantine-release-item N --manual-handoff-ref TEXT --audit-registry FILE --audit-registry-sha256 SHA256 --audit-log FILE --audit-count N --audit-tail SHA256 --audit-principal N [--audit-role operate|configure] --audit-time-ns NS]; stage --input FILE --out NEW_DIR".to_owned(),
+            CliError::Usage => "usage: oa-regional-session run --input FILE --out NEW_DIR (--snapshot FILE | --synthetic-model | --issued-package DIR --issued-manifest-sha256 PIN --processor-id ID) [--msaw-inputs MANIFEST | --synthetic-msaw] [--performance MANIFEST] [--profile recorded-peak-rendered|recorded-hour-rendered --replay-start-ns NS --replay-end-ns NS [--replay-warmup-start-ns NS]] [--review-view zau|zau-detailed|ord] [--radar-fusion [--radar-registration]] [--quarantine-release-source flight-data|surveillance --quarantine-release-instance N --quarantine-release-item N --manual-handoff-ref TEXT --audit-registry FILE --audit-registry-sha256 SHA256 --audit-log FILE --audit-count N --audit-tail SHA256 --audit-principal N [--audit-role operate|configure] --audit-time-ns NS]; stage --input FILE --out NEW_DIR".to_owned(),
             CliError::Io(error) => format!("I/O error: {error}"),
             CliError::InputTooLarge { max_bytes } => format!(
                 "input exceeds the {} MiB profile limit",

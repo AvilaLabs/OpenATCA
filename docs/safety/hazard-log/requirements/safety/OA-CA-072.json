@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-072",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "A conflict alert that does not follow its aircraft to a new track key would end and open again as a second alert, with its start lost, or leave a suppression on a key that no longer exists, so a controller would see a conflict reset or a suppressed conflict presented again."
+}

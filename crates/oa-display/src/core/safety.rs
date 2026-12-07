@@ -175,6 +175,11 @@ pub enum FeedState {
     RegistrationNotConverging {
         events: u64,
     },
+    /// More radars have a registration notice than the feed lines have room for; `radars` is how
+    /// many are not named (OA-DSP-144). The feed name is not read.
+    RegistrationMore {
+        radars: u64,
+    },
 }
 
 /// One feed: its name (ASCII, zero padded) and state.
@@ -451,6 +456,12 @@ pub fn feed_line(b: &mut TextBuf, f: &FeedStatus) {
             text_push_str(b, text_of(&f.name));
             text_push_str(b, " ");
             push_capped(b, events, SHOW_MAX);
+            return;
+        }
+        FeedState::RegistrationMore { radars } => {
+            text_push_str(b, "REG NOTICES +");
+            push_capped(b, radars, SHOW_MAX);
+            text_push_str(b, " MORE RADARS");
             return;
         }
     };
@@ -1320,6 +1331,7 @@ pub(crate) fn reserved_header_maximum_width(
         FeedState::InvalidHealth,
         FeedState::RegistrationSuspect { events: u64::MAX },
         FeedState::RegistrationNotConverging { events: u64::MAX },
+        FeedState::RegistrationMore { radars: u64::MAX },
     ] {
         feed_line(
             &mut text,

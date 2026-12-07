@@ -45,6 +45,7 @@ mod corridor;
 mod cycle;
 pub mod keys;
 mod own_rate;
+mod rename;
 mod state;
 mod types;
 
@@ -61,6 +62,7 @@ pub use cycle::{
     msaw_evaluate, msaw_finish, msaw_plan, msaw_publish_cycle_failed, net_report_of, CycleOut,
 };
 pub use own_rate::{OwnRate, OWN_RATE_FRESH_NS, OWN_RATE_MARGIN_TENTHS, OWN_RATE_MIN_SPAN_NS};
+pub use rename::{msaw_rename_key, MsawRenamed};
 pub use state::{
     alert_log_clear, alert_log_new, msaw_buffers, msaw_check, msaw_checkpoint, msaw_new,
     msaw_note_lost_input, msaw_open, msaw_open_len, msaw_planned, msaw_points, msaw_totals,

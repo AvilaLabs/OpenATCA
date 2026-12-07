@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-098",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Radar fusion in the session replaces its tracker: a radar-only track that conflict alert or the terrain warning reads differently from an address track, a fused aircraft that becomes two tracks, or a replay that does not carry the radar would leave an aircraft out of the safety nets or make the record disagree with the session."
+}

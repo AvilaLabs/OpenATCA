@@ -363,6 +363,40 @@ impl TrackLossState {
         }
     }
 
+    /// Notes one report the radar fusion refused, against its aircraft: it counts as one
+    /// not-shown event, as a report the tracker refuses does.
+    pub fn note_refused(&mut self, address: u32) {
+        if self.addresses.len() < MAX_LOSS_ADDRESSES || self.addresses.contains(&address) {
+            self.addresses.insert(address);
+            self.attributed = self.attributed.saturating_add(1);
+        }
+    }
+
+    /// The aircraft `old` is now `new` (OA-REG-100): its alert and its not-shown events go on
+    /// under the new key. A track that ended into the address track of its own aircraft is not a
+    /// drop of an alerting track: the key's alert is the address track's from here on, so the
+    /// tracker's log entry for the old key finds no alerting aircraft named by it.
+    pub fn rename_key(&mut self, old: u32, new: u32) {
+        if old == new {
+            return;
+        }
+        if self.addresses.remove(&old) {
+            self.addresses.insert(new);
+        }
+        let mut held = false;
+        for address in self.alerting_prev.iter_mut().filter(|a| **a == old) {
+            *address = new;
+            held = true;
+        }
+        if held {
+            self.alerting_prev.sort_unstable();
+            self.alerting_prev.dedup();
+        }
+        for lost in self.lost.iter_mut().filter(|l| l.address == old) {
+            lost.address = new;
+        }
+    }
+
     /// The not-shown count of the frame ending now: `stats` are the tracker's counters,
     /// `without_row` the live confirmed tracks that had no row at the frame time.
     pub fn not_shown(&self, stats: &TrackerStats, without_row: &[u32]) -> (u32, NotShownBasis) {
@@ -729,6 +763,69 @@ mod tests {
             .shown_lost(71 * SECOND_NS)
             .iter()
             .any(|l| l.address == 7));
+    }
+
+    // Derivation: aircraft 5 is in an alert, then ends into the address track 9 of the same
+    // aircraft (the tracker logs the end of 5 as dropped). After the key change the alert is 9's,
+    // so the log's entry for 5 names no aircraft in an alert: tracks dropped 1, alerting 0, and
+    // nothing lost to show. Without the change the same log reads alerting 1.
+    // REQ: OA-REG-100
+    #[test]
+    fn a_track_that_ended_into_its_address_track_is_not_an_alerting_track_dropped() {
+        let label = |address: u32| format!("A{address}");
+        let log = log_of(&[(5, END_DROPPED)], 0);
+        let live = [9u32];
+        let mut plain = TrackLossState::default();
+        plain.finish_frame(&TrackerStats::default(), vec![5, 7]);
+        assert_eq!(
+            plain.drops(&ended(1, 0), &log, &live, 70 * SECOND_NS, &label),
+            (1, 1)
+        );
+        let mut renamed = TrackLossState::default();
+        renamed.finish_frame(&TrackerStats::default(), vec![5, 7]);
+        renamed.rename_key(5, 9);
+        assert_eq!(
+            renamed.drops(&ended(1, 0), &log, &live, 70 * SECOND_NS, &label),
+            (1, 0)
+        );
+        assert!(renamed.shown_lost(70 * SECOND_NS).is_empty());
+        // The alerting list is the new key's and the other aircraft's, in order, once each.
+        renamed.finish_frame(&ended(1, 0), vec![9, 7, 9]);
+        assert_eq!(renamed.alerting_prev, [7, 9]);
+    }
+
+    // Derivation: the key change gives the old key's alerting entry, not-shown aircraft and lost
+    // track to the new key; both keys alerting leave one entry; an equal key changes nothing.
+    // REQ: OA-REG-100
+    #[test]
+    fn a_key_change_moves_the_loss_account_to_the_new_key() {
+        let mut state = TrackLossState::default();
+        state.finish_frame(&TrackerStats::default(), vec![3, 5, 9]);
+        state.addresses.insert(5);
+        state.addresses.insert(4);
+        state.lost = vec![
+            LostAlertTrack {
+                address: 5,
+                label: "X".to_owned(),
+                lost_ns: 1,
+            },
+            LostAlertTrack {
+                address: 4,
+                label: "Y".to_owned(),
+                lost_ns: 2,
+            },
+        ];
+        state.rename_key(5, 5);
+        assert_eq!(state.alerting_prev, [3, 5, 9]);
+        state.rename_key(5, 9);
+        assert_eq!(state.alerting_prev, [3, 9]);
+        assert_eq!(state.addresses.iter().copied().collect::<Vec<_>>(), [4, 9]);
+        let lost: Vec<u32> = state.lost.iter().map(|l| l.address).collect();
+        assert_eq!(lost, [9, 4]);
+        // An aircraft that was not named stays as it was.
+        state.rename_key(77, 78);
+        assert_eq!(state.alerting_prev, [3, 9]);
+        assert_eq!(state.addresses.iter().copied().collect::<Vec<_>>(), [4, 9]);
     }
 
     // Derivation: nine aircraft in an alert are dropped in one frame; the list holds 8, so the

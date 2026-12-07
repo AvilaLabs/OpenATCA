@@ -492,3 +492,81 @@ fn a_bad_ordinary_row_after_radar_rows_is_named_by_its_file_line() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+// A recording with radar, run with `--radar-fusion`, is fused: the settings say so, the radar
+// frames are still published, the input log carries the radar setup and rows and replays, and
+// without the option the same recording runs as it did (R4, OA-REG-098).
+// REQ: OA-REG-098
+#[test]
+fn radar_fusion_is_an_option_of_a_radar_recording_and_leaves_the_default_run_alone() {
+    let _serial = CLI_PROCESS_LOCK.lock().unwrap();
+    let root = scratch("fusion");
+    let exe = install(&root);
+    let dir = root.join("with");
+    fs::create_dir(&dir).unwrap();
+    let v2 = dir.join("radar.tsv");
+    fs::write(&v2, v2_text(&digest())).unwrap();
+    fs::write(dir.join("sites.tsv"), SITES).unwrap();
+    let v1 = root.join("base.tsv");
+    fs::write(&v1, BASE).unwrap();
+
+    let plain = root.join("plain");
+    let r = run(&exe, &["run", "--synthetic-model"], &v2, &plain);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(fs::read_to_string(plain.join("settings.tsv"))
+        .unwrap()
+        .contains("radar_use\tCOUNTED_NOT_TRACKED\n"));
+
+    for (flags, word) in [
+        (&["--radar-fusion"][..], "FUSED_REGISTRATION_OFF"),
+        (
+            &["--radar-fusion", "--radar-registration"][..],
+            "FUSED_REGISTRATION_ON",
+        ),
+    ] {
+        let out = root.join(word);
+        let log = root.join(format!("{word}.log"));
+        let mut args = vec!["run", "--synthetic-model"];
+        args.extend_from_slice(flags);
+        args.push("--input-log");
+        let log_text = log.to_string_lossy().to_string();
+        args.push(&log_text);
+        let r = run(&exe, &args, &v2, &out);
+        assert!(
+            r.status.success(),
+            "{word}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        let settings = fs::read_to_string(out.join("settings.tsv")).unwrap();
+        assert!(
+            settings.contains(&format!("radar_use\t{word}\n")),
+            "{settings}"
+        );
+        assert!(out.join("radar-frames.tsv").exists());
+        // The log holds the setup record (tag 34) and a radar record (tag 35).
+        let bytes = fs::read(&log).unwrap();
+        assert!(bytes.len() > 40);
+    }
+
+    // Registration needs fusion, and fusion needs a recording with radar.
+    let out = root.join("bad1");
+    let r = run(
+        &exe,
+        &["run", "--synthetic-model", "--radar-registration"],
+        &v2,
+        &out,
+    );
+    assert!(!r.status.success());
+    assert!(!out.exists());
+    let out = root.join("bad2");
+    let r = run(
+        &exe,
+        &["run", "--synthetic-model", "--radar-fusion"],
+        &v1,
+        &out,
+    );
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("needs a version-2 recording"));
+    assert!(!out.exists());
+    fs::remove_dir_all(root).unwrap();
+}

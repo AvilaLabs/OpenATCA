@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-100",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A radar-only track that takes its address, or ends into its address track, while the session keeps its alerts, suppressions and evidence under the old key would show two alerts for one conflict, reset its start, drop an alerting track, or leave a replay that does not reproduce the change."
+}

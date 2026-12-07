@@ -54,6 +54,9 @@ use oa_track::{
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
 
+mod key_rename;
+pub use key_rename::KeyRename;
+
 /// The largest aircraft key: 24 address bits plus the non-ICAO bit 24 (`oa_adsb::NON_ICAO`). An
 /// anonymous address is tracked under its own key, never equal to an ICAO address.
 const MAX_AIRCRAFT_ADDRESS: u32 = oa_track::MAX_AIRCRAFT_ADDRESS;
@@ -379,6 +382,12 @@ pub struct SurveillanceConfig {
 
 pub struct Surveillance {
     tracker: Tracker,
+    /// The radar fusion of a run that named a radar site table (OA-REG-098); none otherwise, and
+    /// then every read and write of the tracker is the one it always was. With it the session's
+    /// tracks are the fusion's, and `tracker` is a one-track stub.
+    fusion: Option<Box<crate::radar_fusion::SessionRadar>>,
+    /// The audit record of the key changes the fusion made (OA-REG-100); empty without one.
+    key_renames: key_rename::KeyRenames,
     drain: TrackOutput,
     scope: Replay,
     ca: oa_ca::CaState,
@@ -586,6 +595,19 @@ const fn address_entry_bytes<V>() -> usize {
 pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
     use crate::scale_memory::RUNTIME;
     tracker_memory_rows(s, rows);
+    if let Some(radar) = &s.fusion {
+        // The fusion's own tables, reserved at start (OA-REG-098); it counts them, so the row
+        // holds its bytes and not their residence.
+        let owned = radar.owned_bytes();
+        rows.counted(
+            RUNTIME,
+            "radar fusion tables",
+            crate::scale_memory::Bytes {
+                reserved: owned,
+                used: owned,
+            },
+        );
+    }
     let c = oa_ca::ca_buffers(&s.ca);
     rows.vec(RUNTIME, "CA grid cell tables", c.lon_cells);
     rows.vec(RUNTIME, "CA grid cell tables", c.first_cell);
@@ -716,6 +738,9 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
     if let Some(live) = &s.outage_tracks {
         rows.vec(RUNTIME, "outage_tracks", live);
     }
+    if s.fusion.is_some() {
+        rows.vec(RUNTIME, "key change record", s.key_renames.table());
+    }
     if let Some(msaw) = &s.msaw {
         crate::msaw_bridge::memory_rows(msaw, rows);
     }
@@ -782,10 +807,10 @@ fn scope_private_rows(
 /// The tracker's buffers, its log of ended tracks and the drain table.
 fn tracker_memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
     use crate::scale_memory::RUNTIME;
-    let b = oa_track::tracker_buffers(&s.tracker);
+    let b = oa_track::tracker_buffers(s.trk());
     // The pool's use is sampled at a frame's end; the tracker counts its own peak, exactly.
-    let peak_moves = usize::try_from(oa_track::tracker_stats(&s.tracker).moves_peak_active)
-        .unwrap_or(usize::MAX);
+    let peak_moves =
+        usize::try_from(oa_track::tracker_stats(s.trk()).moves_peak_active).unwrap_or(usize::MAX);
     let pool_taken = b
         .snaps
         .len()
@@ -869,7 +894,7 @@ fn tracker_memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
         b.confirmed.get(..b.confirmed_n).unwrap_or(&[]),
         b.confirmed.len(),
     );
-    let log = oa_track::tracker_log(&s.tracker);
+    let log = oa_track::tracker_log(s.trk());
     let name = "tracker log of ended tracks";
     rows.vec(RUNTIME, name, &log.addr);
     rows.vec(RUNTIME, name, &log.first_ns);
@@ -951,7 +976,12 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
     let mut events = source.events.clone();
     events.items =
         crate::checkpoint::clone_vec(&source.events.items, source.events.items.capacity())?;
+    if source.fusion.is_some() {
+        return Err("a session with radar fusion has no transaction checkpoint".into());
+    }
     Ok(Surveillance {
+        fusion: None,
+        key_renames: key_rename::KeyRenames::default(),
         tracker: oa_track::tracker_checkpoint(&source.tracker)
             .ok_or("tracker transaction checkpoint allocation refused")?,
         drain: oa_track::output_checkpoint(&source.drain)
@@ -1256,7 +1286,7 @@ pub(crate) fn phase_candidate_status(
     event: &NormalizedEvent,
 ) -> Result<PhaseCandidateStatus, String> {
     let address = event.identity.aircraft_address;
-    let live = tracker_live_iter(&s.tracker).any(|(live_address, _)| live_address == address);
+    let live = tracker_live_iter(s.trk()).any(|(live_address, _)| live_address == address);
     if !live {
         return Ok(PhaseCandidateStatus::Unmatched);
     }
@@ -1398,11 +1428,11 @@ fn update_position_causality(
         advance_if_newer(s, address, order, GroundEvidence::Airborne);
         return Ok(());
     }
-    if !tracker_live_iter(&s.tracker).any(|(live_address, _)| live_address == address) {
+    if !tracker_live_iter(s.trk()).any(|(live_address, _)| live_address == address) {
         return Ok(());
     }
     if s.ground_transitions.len() >= s.profile.max_tracks {
-        let live: BTreeMap<_, _> = tracker_live_iter(&s.tracker)
+        let live: BTreeMap<_, _> = tracker_live_iter(s.trk())
             .take(s.profile.max_tracks.saturating_add(1))
             .collect();
         if live.len() > s.profile.max_tracks {
@@ -1914,6 +1944,42 @@ fn note_event_baro(
     }
 }
 
+/// Barometric evidence for the radar-keyed tracks of the drain (OA-REG-098). An address-keyed
+/// track has its ADS-B reports' altitude and time; a radar-keyed track has none, so MSAW would
+/// read its altitude age as unknown. Its Mode C altitude is the row's altitude and the time of
+/// the newest measurement applied to it is the row's `meas_ns`, so that is what is noted, only
+/// for a row with an altitude. A row whose track last took a plot with no altitude is aged by
+/// that plot, not by the altitude: the radar path cannot tell them apart here, and the age is
+/// never older than the true one.
+fn note_radar_altitude_evidence(s: &mut Surveillance) {
+    let Some(radar) = s.fusion.as_mut() else {
+        return;
+    };
+    // The scratch is taken out and put back, so the pass makes no allocation (OA-REG-081).
+    let mut found = core::mem::take(&mut radar.altitude_scratch);
+    found.clear();
+    let out = &s.drain;
+    for (i, &addr) in out.addr.iter().enumerate() {
+        if addr < oa_track::fusion_params::KEY_RADAR_BASE {
+            continue;
+        }
+        let (Some(&flags), Some(&alt), Some(&meas)) =
+            (out.flags.get(i), out.alt_ft.get(i), out.meas_ns.get(i))
+        else {
+            continue;
+        };
+        if flags & O_HAS_ALT != 0 && alt.is_finite() && meas != i64::MIN {
+            found.push((addr, meas, alt.round() as i32));
+        }
+    }
+    for &(addr, meas, alt) in &found {
+        note_baro_evidence(s, addr, meas, alt, None);
+    }
+    if let Some(radar) = s.fusion.as_mut() {
+        radar.altitude_scratch = found;
+    }
+}
+
 /// Drops the evidence older than any consumer accepts at `now_ns`.
 fn prune_baro_evidence(baro_seen: &mut BTreeMap<u32, BaroEvidence>, now_ns: i64) {
     baro_seen.retain(|_, evidence| {
@@ -2040,7 +2106,7 @@ pub fn surveillance_fill(s: &Surveillance, out: &mut crate::fill_monitor::FillSa
         capacity: capacity as u64,
         refused,
     };
-    let stats = tracker_stats(&s.tracker);
+    let stats = tracker_stats(s.trk());
     let ended = stats
         .ended
         .iter()
@@ -2160,6 +2226,9 @@ impl crate::memory_guard::ReservedTables for Surveillance {
         visit("tracker.log.updates", &mut log.updates);
         visit("tracker.log.reason", &mut log.reason);
         self.separation.visit_tables(visit);
+        if let Some(radar) = self.fusion.as_mut() {
+            visit("fusion", &mut radar.memory_table());
+        }
         visit("alerts.items", &mut self.alerts.items);
         visit("events.items", &mut self.events.items);
         visit("drain.t_ns", &mut self.drain.t_ns);
@@ -2182,6 +2251,88 @@ impl crate::memory_guard::ReservedTables for Surveillance {
         visit("drain.mu_v", &mut self.drain.mu_v);
         visit("drain.flags", &mut self.drain.flags);
     }
+}
+
+/// As [`Surveillance::trk`], from the two fields, for a caller that borrows others of `s`.
+fn tracker_of<'a>(
+    fusion: &'a Option<Box<crate::radar_fusion::SessionRadar>>,
+    own: &'a Tracker,
+) -> &'a Tracker {
+    match fusion {
+        Some(radar) => radar.tracker(),
+        None => own,
+    }
+}
+
+impl Surveillance {
+    /// The tracker the session's tracks live in: the fusion's with radar fusion, else its own.
+    fn trk(&self) -> &Tracker {
+        match &self.fusion {
+            Some(radar) => radar.tracker(),
+            None => &self.tracker,
+        }
+    }
+}
+
+/// Replaces the session's tracker by the radar fusion (OA-REG-098). Called once, before the first
+/// event of the run. The drain takes the per-row measurement time the fusion's rows carry, the
+/// session's own tracker becomes a one-track stub (its tables are released), and the
+/// registration notices join the feed list. Refused after a frame, or twice.
+pub fn surveillance_attach_radar(
+    s: &mut Surveillance,
+    sites: &crate::radar_input::RadarSites,
+    sites_sha256: [u8; 32],
+    options: crate::radar_fusion::RadarFusionOptions,
+) -> Result<(), String> {
+    if s.fusion.is_some() {
+        return Err("radar fusion is already attached".into());
+    }
+    if s.frames != 0 || s.previous_ns.is_some() {
+        return Err("radar fusion is attached before the first frame".into());
+    }
+    let base = tracker_config_for_profile(s.profile);
+    let radar = crate::radar_fusion::SessionRadar::new(sites, sites_sha256, &base, options)?;
+    let stub = oa_track::TrackerConfig {
+        max_tracks: 1,
+        out_capacity: 16,
+        log_capacity: 16,
+        confirm_pool: 1,
+        ..DEFAULT_CONFIG
+    };
+    s.tracker = tracker_new(&stub).map_err(err)?;
+    s.drain = oa_track::output_new_with_meas(s.profile.max_drain_rows);
+    let mut radar = radar;
+    s.key_renames = key_rename::KeyRenames::with_room()?;
+    radar.altitude_scratch = Vec::with_capacity(s.profile.max_drain_rows);
+    s.fusion = Some(Box::new(radar));
+    Ok(())
+}
+
+/// Gives radar rows to the fusion; nothing without one.
+pub fn surveillance_offer_radar(s: &mut Surveillance, rows: &[crate::radar_input::RadarRow]) {
+    if let Some(radar) = s.fusion.as_mut() {
+        radar.offer(rows);
+    }
+}
+
+/// The key changes applied before the last frame (OA-REG-100); none without radar fusion.
+pub fn surveillance_key_renames(s: &Surveillance) -> &[KeyRename] {
+    s.key_renames.frame()
+}
+
+/// Every key change of the session so far, and the count the record had no room for.
+pub fn surveillance_key_rename_log(s: &Surveillance) -> (&[KeyRename], u64) {
+    (s.key_renames.all(), s.key_renames.unlogged())
+}
+
+/// The digest the last frame's key changes add to its evidence; none when it had none.
+pub(crate) fn surveillance_key_rename_evidence(s: &Surveillance) -> Option<[u8; 32]> {
+    s.key_renames.frame_evidence()
+}
+
+/// The fusion of a run with radar, for its reports.
+pub fn surveillance_radar(s: &Surveillance) -> Option<&crate::radar_fusion::SessionRadar> {
+    s.fusion.as_deref()
 }
 
 pub fn surveillance_new(model: Model, cfg: SurveillanceConfig) -> Result<Surveillance, String> {
@@ -2227,6 +2378,8 @@ pub fn surveillance_new_with_profile_and_ca(
     let ca = ca_new(&ca_config).map_err(err)?;
     Ok(Surveillance {
         tracker,
+        fusion: None,
+        key_renames: key_rename::KeyRenames::default(),
         drain: output_new(profile.max_drain_rows),
         scope,
         ca,
@@ -3178,7 +3331,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
             let mut live = Vec::new();
             live.try_reserve_exact(s.profile.max_tracks)
                 .map_err(|_| "outage track list allocation refused")?;
-            live.extend(tracker_live_iter(&s.tracker).map(|(address, _)| address));
+            live.extend(tracker_live_iter(s.trk()).map(|(address, _)| address));
             s.outage_tracks = Some(live);
         }
     }
@@ -3291,7 +3444,7 @@ fn surveillance_stage_event_at_cutoff(
         let address = event.identity.aircraft_address;
         if !s.ground_transitions.contains_key(&address)
             && s.ground_transitions.len() >= s.profile.max_tracks
-            && tracker_live_iter(&s.tracker).any(|(live_address, _)| live_address == address)
+            && tracker_live_iter(s.trk()).any(|(live_address, _)| live_address == address)
         {
             return Err(SurveillanceStageError::GroundEvidenceCapacity);
         }
@@ -3352,6 +3505,58 @@ pub fn surveillance_vertical_rate_out_of_range(s: &Surveillance) -> u64 {
     s.vertical_rate_out_of_range
 }
 
+/// Offers a report ([`offer_unless_it_panics`]), tells the raw picture what became of it and counts
+/// the tracker's shadow scans (the fusion's are its own). Returns whether the report was queued.
+fn offer_and_answer(
+    s: &mut Surveillance,
+    measurement: &Measurement,
+    injected: bool,
+    before: &TrackerStats,
+    shadow_before: (u64, u64),
+) -> bool {
+    let in_fusion = s.fusion.is_some();
+    let (queued, applied) = offer_unless_it_panics(s, measurement, injected, in_fusion);
+    let after = *tracker_stats(s.trk());
+    note_raw_answer(
+        &mut s.raw,
+        (injected, applied),
+        in_fusion.then_some(queued),
+        before,
+        &after,
+    );
+    if !in_fusion {
+        note_shadow_scans(&s.tracker, shadow_before);
+    }
+    queued
+}
+
+/// Offers a report to the tracker or the fusion. A tracker (or fusion) that panics on a report is
+/// a failed tracker: the frame is the raw picture. Returns `(queued, applied)`: whether the report
+/// was taken in (the tracker always takes it; the fusion may refuse it) and whether that ran
+/// without a panic. A report the drill refused (`injected`) is offered to neither.
+fn offer_unless_it_panics(
+    s: &mut Surveillance,
+    measurement: &Measurement,
+    injected: bool,
+    in_fusion: bool,
+) -> (bool, bool) {
+    if injected {
+        (true, true)
+    } else if in_fusion {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            apply_measurement(s, measurement)
+        })) {
+            Ok(queued) => (queued, true),
+            Err(_) => (false, false),
+        }
+    } else {
+        (
+            true,
+            update_unless_it_panics(&mut s.tracker, &mut s.drain, measurement),
+        )
+    }
+}
+
 /// Whether the tracker took a report: it applied it, started a track or re-filtered one.
 /// Applies a measurement to the tracker; false when the tracker panicked on it, which makes the
 /// frame the raw picture (OA-DSP-146).
@@ -3368,19 +3573,25 @@ fn update_unless_it_panics(
 
 /// Tells the raw picture what became of the report just offered: `(injected, applied)` are whether
 /// the drill refused it and whether the tracker ran without a panic.
+///
+/// `fusion_queued` is the fusion's answer when the session runs the radar fusion: the fusion
+/// queues a report and applies it when its time bucket completes, so its counters do not move at
+/// the offer and cannot say whether it was taken. Queued is taken; not queued (a full queue, or a
+/// panic) is refused.
 fn note_raw_answer(
     raw: &mut crate::raw_fallback::RawFallback,
     (injected, applied): (bool, bool),
+    fusion_queued: Option<bool>,
     before: &TrackerStats,
     after: &TrackerStats,
 ) {
     if !applied {
         raw.note_fault();
     }
-    raw.note_offered(if injected {
-        Offer::Refused
-    } else {
-        raw_outcome(before, after)
+    raw.note_offered(match (injected, fusion_queued) {
+        (true, _) | (false, Some(false)) => Offer::Refused,
+        (false, Some(true)) => Offer::Taken,
+        (false, None) => raw_outcome(before, after),
     });
 }
 
@@ -3475,8 +3686,9 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             *s.down.get_mut(index).ok_or("source index")? = false;
             let (altitude_ft, vertical_rate_fpm) =
                 bound_altitude_and_rate(s, altitude_ft, vertical_rate_fpm);
-            let before = *tracker_stats(&s.tracker);
+            let before = *tracker_stats(s.trk());
             let shadow_before = oa_track::tracker_shadow_scan_counts(&s.tracker);
+            let in_fusion = s.fusion.is_some();
             // The report's own noise (never a fixed value), in variances of metres squared.
             let pos_sigma_m = f64::from(accuracy.pos_sigma_mm) / 1000.0;
             let vel_sigma_mps = f64::from(accuracy.vel_sigma_mmps) / 1000.0;
@@ -3488,41 +3700,37 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 } else {
                     0
                 });
+            let measurement = Measurement {
+                toa_ns: event.source_ns,
+                pos_cov_m2: [pos_var, 0.0, pos_var],
+                vel_cov_m2s2: [vel_var, 0.0, vel_var],
+                vel_east_mps: east_mmps as f32 / 1000.0,
+                vel_north_mps: north_mmps as f32 / 1000.0,
+                lat_e7: latitude_e7,
+                lon_e7: longitude_e7,
+                alt_ft: altitude_ft.unwrap_or(NONE_I32),
+                vrate_fpm: vertical_rate_fpm.unwrap_or(NONE_I32),
+                addr: event.identity.aircraft_address,
+                alt_quant_ft: 25,
+                sensor: 1,
+                // The tracker keeps the newest observed code with its source time, does not
+                // clear it on a report without one, and drops it with the track. Absent is
+                // `NO_IDENT`, never a 0000 placeholder.
+                ident: squawk.unwrap_or(NO_IDENT),
+                flags: measurement_flags,
+                category: 0,
+                vel_lag_s: accuracy.vel_lag_ms as f32 / 1000.0,
+            };
             // A drill makes the tracker take nothing, as a failed one would.
             let at = (event.source_ns, event.receipt_ns, latitude_e7, longitude_e7);
             let injected = s.raw.note_report(event.identity.aircraft_address, at);
-            // A tracker that panics on a report is a failed tracker: the frame is the raw picture.
-            let applied = injected
-                || update_unless_it_panics(
-                    &mut s.tracker,
-                    &mut s.drain,
-                    &Measurement {
-                        toa_ns: event.source_ns,
-                        pos_cov_m2: [pos_var, 0.0, pos_var],
-                        vel_cov_m2s2: [vel_var, 0.0, vel_var],
-                        vel_east_mps: east_mmps as f32 / 1000.0,
-                        vel_north_mps: north_mmps as f32 / 1000.0,
-                        lat_e7: latitude_e7,
-                        lon_e7: longitude_e7,
-                        alt_ft: altitude_ft.unwrap_or(NONE_I32),
-                        vrate_fpm: vertical_rate_fpm.unwrap_or(NONE_I32),
-                        addr: event.identity.aircraft_address,
-                        alt_quant_ft: 25,
-                        sensor: 1,
-                        // The tracker keeps the newest observed code with its source time, does not
-                        // clear it on a report without one, and drops it with the track. Absent is
-                        // `NO_IDENT`, never a 0000 placeholder.
-                        ident: squawk.unwrap_or(NO_IDENT),
-                        flags: measurement_flags,
-                        category: 0,
-                        vel_lag_s: accuracy.vel_lag_ms as f32 / 1000.0,
-                    },
-                );
-            let after = *tracker_stats(&s.tracker);
-            note_raw_answer(&mut s.raw, (injected, applied), &before, &after);
-            note_shadow_scans(&s.tracker, shadow_before);
+            let queued = offer_and_answer(s, &measurement, injected, &before, shadow_before);
+            let after = *tracker_stats(s.trk());
             s.loss
                 .note_measurement(&before, &after, event.identity.aircraft_address);
+            if !queued {
+                s.loss.note_refused(event.identity.aircraft_address);
+            }
             // Clock epochs and filter/slot reconstruction invalidate a cached altitude's
             // identity. A source timestamp from the previous generation must not make a
             // restarted filter's older observation appear younger. Re-filtering is handled
@@ -3549,16 +3757,17 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                     sequence: event.sequence,
                 },
             )?;
-            if measurement_rejected(before, after) {
+            if !queued || measurement_rejected(before, after) {
                 s.measurement_rejections = s.measurement_rejections.saturating_add(1);
-            } else if after.applied > before.applied
+            } else if (in_fusion && !injected)
+                || after.applied > before.applied
                 || after.started > before.started
                 || after.resyncs > before.resyncs
                 || after.refiltered > before.refiltered
             {
                 // A time-gate-held report is transport evidence, not an applied observation.
                 // Read actual accepted tracker time instead of assuming this offered event won.
-                let accepted = tracker_newest_update_ns(&s.tracker);
+                let accepted = accepted_ns(s, event.source_ns);
                 if accepted != i64::MIN {
                     s.track_measurement_seen_ns = Some(accepted);
                 }
@@ -3593,9 +3802,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 note_reported_rate(s, event, vertical_rate_fpm);
             }
         }
-        EventKind::Ground => {
-            apply_ground_event(s, event)?;
-        }
+        EventKind::Ground => apply_ground_event(s, event)?,
         EventKind::GroundUnknown => {
             // This report has valid source order but no geometry fit for the tracker. It may
             // replace older ground evidence with `Unknown` only; it is not a health or filter update.
@@ -3611,9 +3818,33 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
     Ok(())
 }
 
+/// Gives a position report to the tracker, or to the radar fusion that stands for it. The fusion
+/// applies the report when its second completes, so the tracker's counters do not move here and
+/// the evidence of the report is noted as for an applied one (OA-REG-098).
+/// With the fusion, returns whether it queued the report; the tracker's refusals are read from
+/// its counters, so that case returns true.
+fn apply_measurement(s: &mut Surveillance, measurement: &Measurement) -> bool {
+    match s.fusion.as_mut() {
+        Some(radar) => radar.adsb(measurement),
+        None => {
+            tracker_update(&mut s.tracker, measurement, &mut s.drain);
+            true
+        }
+    }
+}
+
+/// The time of the report the tracker took, as the tracker says; with the fusion, the report's own.
+fn accepted_ns(s: &Surveillance, offered_ns: i64) -> i64 {
+    if s.fusion.is_some() {
+        offered_ns
+    } else {
+        tracker_newest_update_ns(&s.tracker)
+    }
+}
+
 fn apply_ground_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(), String> {
     let address = event.identity.aircraft_address;
-    let matched = tracker_live_iter(&s.tracker).any(|(live_address, _)| live_address == address);
+    let matched = tracker_live_iter(s.trk()).any(|(live_address, _)| live_address == address);
     if !matched {
         s.ground_transitions_unmatched = s.ground_transitions_unmatched.saturating_add(1);
         return Ok(());
@@ -4373,12 +4604,19 @@ fn prepare_current_frame_rows(
 ) -> Result<PreparedFrameRows, String> {
     let rows_mark = stage_clock::enter(Stage::PrepareRows);
     let advance_mark = stage_clock::enter(Stage::TrackerAdvance);
-    tracker_advance(&mut s.tracker, time_ns, &mut s.drain);
+    match s.fusion.as_mut() {
+        Some(radar) => radar.advance(time_ns, &mut s.drain),
+        None => tracker_advance(&mut s.tracker, time_ns, &mut s.drain),
+    }
     stage_clock::leave(advance_mark);
+    if s.fusion.is_some() {
+        key_rename::apply_key_renames(s, time_ns);
+        note_radar_altitude_evidence(s);
+    }
     if let Some(before) = s.outage_tracks.take() {
         let dropped = before
             .iter()
-            .filter(|address| !tracker_live_iter(&s.tracker).any(|(live, _)| live == **address))
+            .filter(|address| !tracker_live_iter(s.trk()).any(|(live, _)| live == **address))
             .count();
         s.tracks_dropped_in_outage = s
             .tracks_dropped_in_outage
@@ -4414,7 +4652,7 @@ fn prepare_current_frame_rows(
     )?;
     index_live_tracks(
         &mut index.live,
-        tracker_live_iter(&s.tracker),
+        tracker_live_iter(s.trk()),
         s.profile.max_tracks,
     )?;
     prune_ground_to_live(&mut s.ground_transitions, &index.live);
@@ -5617,7 +5855,7 @@ fn render_scope_frame(
     // The addresses of earlier frames that have no row now go, with their room.
     store_drop_unused(&mut store);
     stage_clock::leave(rows_mark);
-    let newest_track = tracker_newest_update_ns(&s.tracker);
+    let newest_track = tracker_newest_update_ns(s.trk());
     let ca_inhibited = crate::alert_control::inhibited_addresses(
         &s.inhibits,
         context.ca_suppressed_open,
@@ -6563,8 +6801,8 @@ fn quality_counts(s: &Surveillance, flags: &[u16]) -> Result<(u32, u32), String>
             .count(),
     )
     .map_err(|_| "low-quality track count overflow")?;
-    let tentative = u32::try_from(tracker_counts(&s.tracker).0)
-        .map_err(|_| "tentative track count overflow")?;
+    let tentative =
+        u32::try_from(tracker_counts(s.trk()).0).map_err(|_| "tentative track count overflow")?;
     Ok((low_quality, tentative))
 }
 
@@ -6834,20 +7072,23 @@ fn account_frame_loss(
     live_without_row: &[u32],
     live_now: &[u32],
 ) -> FrameLoss {
-    let stats = *tracker_stats(&s.tracker);
+    let stats = *tracker_stats(s.trk());
     let delta = tracker_stats_delta(&stats, &s.loss.stats_prev);
     let (tracks_not_shown, basis) = s.loss.not_shown(&stats, live_without_row);
     // The callsign evidence is read before the products prune it with the dropped tracks.
     let callsigns = &s.track_callsigns;
     let (tracks_dropped, alerting_track_dropped) = s.loss.drops(
         &stats,
-        oa_track::tracker_log(&s.tracker),
+        oa_track::tracker_log(tracker_of(&s.fusion, &s.tracker)),
         live_now,
         time_ns,
         &|address| lost_track_label(callsigns, address),
     );
     // The reader has the entries; the next frame's ends start an empty log.
-    oa_track::tracker_log_clear(&mut s.tracker);
+    match s.fusion.as_mut() {
+        Some(radar) => radar.log_clear(),
+        None => oa_track::tracker_log_clear(&mut s.tracker),
+    }
     s.loss.log_drained();
     let alert_track_lost = s.loss.shown_lost(time_ns);
     if include_surveillance {
@@ -8622,7 +8863,12 @@ pub(crate) fn feed_statuses_with_track_period(
     let lost_after_ns = track_health_period_ns
         .checked_mul(5)
         .ok_or("TRACK lost-health threshold overflow")?;
-    let mut feeds = Vec::with_capacity(FEED_NAMES.len());
+    // Room for the registration notices of a fusing session too, so the list is one allocation.
+    let mut feeds = Vec::with_capacity(if s.fusion.is_some() {
+        oa_display::core::safety::MAX_FEEDS
+    } else {
+        FEED_NAMES.len()
+    });
     for (i, &name) in FEED_NAMES.iter().enumerate() {
         let (slow_threshold_ns, lost_threshold_ns) = if i == 0 {
             (slow_after_ns, lost_after_ns)
@@ -8664,6 +8910,24 @@ pub(crate) fn feed_statuses_with_track_period(
             }
         };
         feeds.push(FeedStatus { name, state });
+    }
+    if let Some(radar) = &s.fusion {
+        // The scope draws at most `MAX_FEEDS` feed lines; the notices take the room the five
+        // feeds leave (suspect radars first). When there are more notices than room the last
+        // line counts the radars it leaves out, so none is dropped without a count (OA-DSP-144).
+        let room = oa_display::core::safety::MAX_FEEDS.saturating_sub(feeds.len());
+        let count = radar.notice_count();
+        if count <= room {
+            radar.push_notices(&mut feeds, room);
+        } else if room > 0 {
+            radar.push_notices(&mut feeds, room - 1);
+            feeds.push(FeedStatus {
+                name: *b"REG\0\0\0\0\0",
+                state: FeedState::RegistrationMore {
+                    radars: (count - (room - 1)) as u64,
+                },
+            });
+        }
     }
     Ok(feeds)
 }
@@ -9607,6 +9871,7 @@ mod tests {
     mod furniture_tests;
     mod overlap_tests;
     mod pointout_tests;
+    mod radar_fusion_tests;
     mod raw_fallback_tests;
     mod seventh_a_tests;
 

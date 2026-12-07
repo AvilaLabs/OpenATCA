@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "FUSION-SESSION-HOLES",
+  "revisit": true,
+  "detail": "Radar fusion in the regional session (OA-REG-098, OA-DSP-144) leaves five things open. The first-report marks and the track-start counters of the session are not raised for fused tracks. The bundle and the replay-log command carry no site table, so a radar log is replayed through the library and not by those commands. The console commands that name an address refuse a radar key, and the operated console has no radar option; the console follow-up is on wip/fusion-console. A radar counted in the REG NOTICES +N MORE RADARS line is not named on the scope. The session with registration on is exercised in tests with the notices put in by hand, not end to end: no run has had a radar lie, or the registration estimate converge, inside the session. Revisit after 0.1.0. The key changes of the fusion (OA-REG-100) are recorded in the session and in the state digest of the frame evidence, not on the entry audit chain, and the controller selection and console tools by address do not follow a key change. Mitigates HZ-SURV-STATE-001 when closed (OA-REG-098, OA-REG-100)."
+}

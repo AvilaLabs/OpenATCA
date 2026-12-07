@@ -333,8 +333,9 @@
     such a radar takes no reference and says nothing. The scenarios of OA-TRK-074 that tell the lie after two minutes of
     honest reports keep the honest estimate.
   - **Hole: the banners have no session caller.** `registration_notice` builds the banners of suspect and not converging
-    for a fusion's radars, but no production session runs the fusion yet (the regional session runs one tracker), so neither
-    banner is raised in production; `REG-NOTICE-NO-SESSION-CALLER` in the hazard log (`revisit: true`).
+    for a fusion's radars. The regional session runs the fusion only in a run given `--radar-fusion` (OA-REG-098), and
+    raises these banners only with `--radar-registration` too, which no run has exercised end to end;
+    `FUSION-SESSION-HOLES` in the hazard log (`revisit: true`).
   - **Hole: registration on, the live cards.** Registration is off by default in the `oa-ppb` card and the byte-identical
     off path is unchanged by this prior. With registration on (ADS-B sigma 10 m), the four recordings against the
     same tree with the earlier 250 m prior: position median and p95 are better on all four, longer swaps are lower on three,
@@ -788,7 +789,7 @@
     it is up to about 400 m (the gate of the 75 m prior of OA-TRK-445), taken back after suspect at about 410 to 450 m, and refused
     from about 550 m; see `REG-FIRST-LIE-BAND` in the hazard log (`revisit: true`) and OA-TRK-445 for the revisit triggers.
   - **Shown.** A suspect radar is shown as `REG SUSPECT <radar> <count>` wherever the scope shows radar
-    health (OA-DSP-073) (not yet in a production session, see REG-NOTICE-NO-SESSION-CALLER).
+    health (OA-DSP-073) (not yet in a production session, see FUSION-SESSION-HOLES).
 - **OA-TRK-075** A step change of a radar's bias (a realignment, 50 m and 0.05 degree to 200 m and 0.2
   degree) is followed within a few scans of the references: a CUSUM over the residuals that passed the
   agreement test restarts the estimate at their mean, counted and published with each estimate; an honest

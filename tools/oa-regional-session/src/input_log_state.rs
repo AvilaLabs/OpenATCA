@@ -408,6 +408,10 @@ fn feed(w: &mut DigestWriter, value: &FeedStatus) {
             w.u8(12);
             w.u64(*events);
         }
+        FeedState::RegistrationMore { radars } => {
+            w.u8(13);
+            w.u64(*radars);
+        }
     }
 }
 

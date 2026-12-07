@@ -11,7 +11,7 @@
 //! per-frame update moves entries inside that capacity and allocates nothing.
 
 use crate::surveillance::SECOND_NS;
-use oa_ca::{Alert, AF_RATE_UNKNOWN, AF_SUPPRESSED};
+use oa_ca::{Alert, AF_RATE_UNKNOWN, AF_SAME_AIRCRAFT, AF_SUPPRESSED};
 
 /// The candidate confirmation times, ns: an alert in conflict this long is presented.
 pub(crate) const CONFIRM_NS: [i64; 5] = [
@@ -69,7 +69,31 @@ impl Entry {
             ttl_first_s: self.ttl_first_s,
             ttl_peak_s: self.ttl_peak_s,
             suppressed: self.suppressed,
+            same_aircraft: false,
         }
+    }
+
+    /// Joins `other`, the entry of the same pair under the other key, into this one, which has the
+    /// earlier start (or, with equal starts, stands as it is): the later end, the more urgent time
+    /// to loss, the earlier time at which each rule held, and the suppression of either.
+    fn join(&mut self, other: &Entry) {
+        self.end_ns = self.end_ns.max(other.end_ns);
+        self.ttl_peak_s = self.ttl_peak_s.min(other.ttl_peak_s);
+        for (slot, theirs) in self.confirmed_ns.iter_mut().zip(other.confirmed_ns) {
+            *slot = earlier(*slot, theirs);
+        }
+        self.urgent_ns = earlier(self.urgent_ns, other.urgent_ns);
+        self.loss_ns = earlier(self.loss_ns, other.loss_ns);
+        self.doubt_ns = earlier(self.doubt_ns, other.doubt_ns);
+        self.suppressed |= other.suppressed;
+    }
+}
+
+/// The earlier of two times, the one that is set if only one is.
+fn earlier(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -90,6 +114,9 @@ pub(crate) struct OnsetRecord {
     pub ttl_first_s: f32,
     pub ttl_peak_s: f32,
     pub suppressed: bool,
+    /// The alert lay between the old and the new key of one aircraft, and ended when the track
+    /// changed key (OA-CA-072); its end is the last frame it was seen in conflict.
+    pub same_aircraft: bool,
 }
 
 /// The ledger of one session: a bounded table of the open alerts and the closed records.
@@ -230,6 +257,10 @@ impl CaOnsetLedger {
             }
         }
         for alert in closed {
+            // Closed by a change of key: the rename closed its entry already.
+            if alert.flags & AF_SAME_AIRCRAFT != 0 {
+                continue;
+            }
             let key = (alert.addr_a, alert.addr_b, alert.start_ns);
             let Ok(index) = self.position(key) else {
                 self.overflow_closed = self.overflow_closed.saturating_add(1);
@@ -242,6 +273,66 @@ impl CaOnsetLedger {
             entry.suppressed |= alert.flags & AF_SUPPRESSED != 0;
             self.keep(entry.record(false));
         }
+    }
+
+    /// The aircraft `old` is now `new` (OA-REG-100): the open entries follow it, in key order. An
+    /// entry between the two keys is one aircraft: it closes, as a record that says so. Two entries
+    /// of one pair become one, the earlier start (with equal starts, the one of the smaller
+    /// original key) standing and taking the worst of both ([`Entry::join`]).
+    pub(crate) fn rename_key(&mut self, old: u32, new: u32) {
+        if old == new {
+            return;
+        }
+        // From the last entry back, so that removing one leaves the indices still to visit as they are.
+        for at in (0..self.open.len()).rev() {
+            let Some(entry) = self.open.get(at).copied() else {
+                continue;
+            };
+            if entry.addr_a != old && entry.addr_b != old {
+                continue;
+            }
+            let partner = if entry.addr_a == old {
+                entry.addr_b
+            } else {
+                entry.addr_a
+            };
+            if partner == new {
+                self.open.remove(at);
+                let mut record = entry.record(false);
+                record.same_aircraft = true;
+                self.keep(record);
+                continue;
+            }
+            let renamed = Entry {
+                addr_a: partner.min(new),
+                addr_b: partner.max(new),
+                ..entry
+            };
+            let standing = self
+                .open
+                .iter()
+                .position(|e| (e.addr_a, e.addr_b) == (renamed.addr_a, renamed.addr_b));
+            match standing.and_then(|j| self.open.get_mut(j)) {
+                Some(kept) => {
+                    let renamed_first = renamed.start_ns < kept.start_ns
+                        || (renamed.start_ns == kept.start_ns && old == old.min(new));
+                    if renamed_first {
+                        let mut base = renamed;
+                        base.join(kept);
+                        *kept = base;
+                    } else {
+                        kept.join(&renamed);
+                    }
+                    self.open.remove(at);
+                }
+                None => {
+                    if let Some(slot) = self.open.get_mut(at) {
+                        *slot = renamed;
+                    }
+                }
+            }
+        }
+        self.open.sort_unstable_by_key(Entry::key);
     }
 
     /// Keeps one closed record, or counts it dropped when the table of records is full.
@@ -297,6 +388,8 @@ impl CaOnsetReport {
                 record.end_ns,
                 if record.open_at_end {
                     "open_at_end"
+                } else if record.same_aircraft {
+                    "closed_same_aircraft"
                 } else {
                     "closed"
                 },
@@ -409,6 +502,145 @@ mod tests {
             ticks_unevaluated: 0,
             flags: 0,
             ground_either: 0,
+        }
+    }
+
+    // Derivation: an alert of (0xa0, 0xb0) from 10 s is observed, then 0xb0 takes the key 0x90 and
+    // the alert is observed under (0x90, 0xa0): the one entry goes on, so the alert that closes
+    // is one record from 10 s with its confirmations kept, not an open entry left behind and a
+    // second begun. A key not in an entry changes nothing, and an equal key either.
+    // REQ: OA-REG-100
+    #[test]
+    fn a_renamed_alert_is_one_record_from_its_first_cycle() {
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        ledger.observe(10 * S, &[alert(10, 10)], &[], false);
+        ledger.observe(13 * S, &[alert(10, 13)], &[], false);
+        ledger.rename_key(0xb0, 0xb0);
+        ledger.rename_key(0xc0, 0x90);
+        assert_eq!((ledger.open[0].addr_a, ledger.open[0].addr_b), (0xa0, 0xb0));
+        ledger.rename_key(0xb0, 0x90);
+        let renamed = |mut a: Alert| {
+            a.addr_a = 0x90;
+            a.addr_b = 0xa0;
+            a
+        };
+        ledger.observe(14 * S, &[renamed(alert(10, 14))], &[], false);
+        ledger.observe(20 * S, &[], &[renamed(alert(10, 14))], false);
+        let report = ledger.finish();
+        assert_eq!(report.records.len(), 1);
+        let record = report.records[0];
+        assert_eq!((record.addr_a, record.addr_b), (0x90, 0xa0));
+        assert_eq!((record.start_ns, record.end_ns), (10 * S, 14 * S));
+        // Confirmed at 0 s of age (frame 10 s) and at 3 s (13 s): the entry's own history.
+        assert_eq!(record.presented_ns[0], Some(10 * S));
+        assert_eq!(record.presented_ns[1], Some(13 * S));
+        assert_eq!(report.overflow_closed, 0);
+    }
+
+    // Derivation: two entries of one pair after the change keep the earlier start; an entry
+    // between the two keys goes.
+    // REQ: OA-REG-100
+    #[test]
+    fn two_entries_of_one_pair_after_a_key_change_keep_the_earlier_start() {
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        let mut other = alert(12, 12);
+        other.addr_a = 0x90;
+        let mut third = alert(11, 11);
+        third.addr_a = 0xb0;
+        third.addr_b = 0xc0;
+        ledger.observe(12 * S, &[alert(10, 12), other, third], &[], false);
+        assert_eq!(ledger.open.len(), 3);
+        ledger.rename_key(0x90, 0xa0);
+        // (0xa0, 0xb0) from 10 s and (0xa0, 0xb0) from 12 s are one; (0xa0, 0xb0) is not (0xb0, 0xc0).
+        let keys: Vec<(u32, u32, i64)> = ledger.open.iter().map(Entry::key).collect();
+        assert_eq!(keys, [(0xa0, 0xb0, 10 * S), (0xb0, 0xc0, 11 * S)]);
+        // An entry between the two keys goes.
+        ledger.rename_key(0xc0, 0xb0);
+        assert_eq!(ledger.open.len(), 1);
+        // It closed, as a record that says so, from its own start and last frame.
+        assert_eq!(ledger.records.len(), 1);
+        let record = ledger.records[0];
+        assert_eq!((record.addr_a, record.addr_b), (0xb0, 0xc0));
+        assert_eq!((record.start_ns, record.end_ns), (11 * S, 11 * S));
+        assert!(record.same_aircraft && !record.open_at_end);
+    }
+
+    // Derivation: the alert log of the frame of the change holds the alert that was between the two
+    // keys, with the flag; the ledger closed its entry at the change, so it is not asked again
+    // (that would count a closed alert it never held).
+    // REQ: OA-REG-100
+    #[test]
+    fn the_close_of_the_same_aircraft_is_not_counted_twice() {
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        ledger.observe(10 * S, &[alert(10, 10)], &[], false);
+        ledger.rename_key(0xa0, 0xb0);
+        let mut ended = alert(10, 10);
+        ended.flags |= AF_SAME_AIRCRAFT;
+        ledger.observe(11 * S, &[], &[ended], false);
+        let report = ledger.finish();
+        assert_eq!(report.records.len(), 1);
+        assert!(report.records[0].same_aircraft);
+        assert_eq!(report.overflow_closed, 0);
+        // The same alert closed without the flag, with no entry, is counted as it always was.
+        let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+        ledger.observe(11 * S, &[], &[alert(10, 10)], false);
+        assert_eq!(ledger.finish().overflow_closed, 1);
+    }
+
+    // Derivation: of two entries of one pair the earlier start stands with the later end, the more
+    // urgent time to loss, the earlier time each rule held and the suppression of either; with
+    // equal starts the smaller original key's entry stands.
+    // REQ: OA-REG-100
+    #[test]
+    fn two_entries_of_one_pair_are_joined_with_the_worst_of_both() {
+        for (old, new, earlier_is_old) in
+            [(0x90, 0xb0, true), (0x90, 0xb0, false), (0xb0, 0x90, true)]
+        {
+            let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+            let under = |key: u32, mut a: Alert| {
+                a.addr_a = key.min(0xa0);
+                a.addr_b = key.max(0xa0);
+                a
+            };
+            let mut early = alert(10, 12);
+            early.ttl_peak_s = 90.0;
+            let mut late = alert(11, 15);
+            late.ttl_peak_s = 20.0;
+            late.ticks_current = 1;
+            late.flags |= AF_SUPPRESSED;
+            let (a, b) = if earlier_is_old {
+                (early, late)
+            } else {
+                (late, early)
+            };
+            ledger.observe(15 * S, &[under(old, a), under(new, b)], &[], false);
+            assert_eq!(ledger.open.len(), 2);
+            ledger.rename_key(old, new);
+            assert_eq!(ledger.open.len(), 1);
+            let entry = ledger.open[0];
+            assert_eq!(entry.start_ns, 10 * S);
+            assert_eq!(entry.end_ns, 15 * S);
+            assert_eq!(entry.ttl_peak_s, 20.0);
+            assert!(entry.suppressed);
+            assert_eq!(entry.loss_ns, Some(15 * S));
+            // Confirmed at 0 s for the earlier alert too: the earlier time stands.
+            assert_eq!(entry.confirmed_ns[0], Some(15 * S));
+        }
+        // Equal starts: the standing entry's first-cycle time to loss is that of the smaller key.
+        for (old, new, expect) in [(0x90u32, 0xb0u32, 1.0f32), (0xb0, 0x90, 2.0)] {
+            let mut ledger = CaOnsetLedger::new(8).expect("ledger");
+            let mut a = alert(10, 12);
+            a.addr_a = old.min(0xa0);
+            a.addr_b = old.max(0xa0);
+            a.ttl_first_s = 1.0;
+            let mut b = alert(10, 12);
+            b.addr_a = new.min(0xa0);
+            b.addr_b = new.max(0xa0);
+            b.ttl_first_s = 2.0;
+            ledger.observe(12 * S, &[a, b], &[], false);
+            ledger.rename_key(old, new);
+            assert_eq!(ledger.open.len(), 1);
+            assert_eq!(ledger.open[0].ttl_first_s, expect, "{old:x}->{new:x}");
         }
     }
 
@@ -611,6 +843,7 @@ mod tests {
             ttl_first_s: 100.0,
             ttl_peak_s: 100.0,
             suppressed: false,
+            same_aircraft: false,
         }
     }
 

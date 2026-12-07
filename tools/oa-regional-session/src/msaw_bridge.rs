@@ -551,6 +551,23 @@ pub(crate) fn regional_msaw_note_lost_input(service: &mut RegionalMsaw, n: u64) 
     oa_msaw::msaw_note_lost_input(&mut service.state, n);
 }
 
+/// The start of the open terrain alert of `key`, when it has one.
+pub(crate) fn regional_msaw_start_of(service: &RegionalMsaw, key: u32) -> Option<i64> {
+    oa_msaw::msaw_open(&service.state)
+        .iter()
+        .find(|alert| alert.addr == key)
+        .map(|alert| alert.start_ns)
+}
+
+/// Gives the open terrain alert of the key `old` to the key `new` (OA-MSAW-207).
+pub(crate) fn regional_msaw_rename_key(
+    service: &mut RegionalMsaw,
+    old: u32,
+    new: u32,
+) -> oa_msaw::MsawRenamed {
+    oa_msaw::msaw_rename_key(&mut service.state, old, new)
+}
+
 pub fn regional_msaw_net_policy(service: &RegionalMsaw) -> (i64, i64) {
     (
         service.settings.net_stale_limit_ns,
