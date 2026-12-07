@@ -28,7 +28,7 @@
 //! A pair is formed only when the untracked target can reach the controlled one: its offsets now
 //! are within the horizontal limit plus the controlled track's 95 % radius and the frame's largest
 //! untracked one, plus the distance both can travel in the look-ahead (the controlled track's
-//! speed and the fastest untracked speed of the frame), held to the library's coordinate range, so
+//! speed and the fastest untracked speed of the frame, and a metre of margin), held to the library's coordinate range, so
 //! a pair is never formed beyond it (the reach is shorter than the travel for the fastest aircraft
 //! at the longest look-ahead, a limit of the search that is ours). A formed pair is then screened
 //! on its own: when its distance now exceeds the limit plus its two radii plus its relative speed
@@ -347,8 +347,8 @@ fn held_r95(t: &Target) -> f64 {
     mci::held_r95(t.r95_m)
 }
 
-/// Metres added to the screen's bound so that no pair the solver would alert on is dropped by
-/// rounding between this plane's offsets and the solver's own arithmetic.
+/// Metres added to the reach box and to the screen's bound so that no pair the solver would alert
+/// on is dropped by rounding between this plane's offsets and the solver's own arithmetic.
 const SCREEN_MARGIN_M: f64 = 1.0;
 
 fn speed_of(t: &Target) -> f64 {
@@ -623,7 +623,8 @@ impl MciSession {
             let reach_m = (params.h_m
                 + held_r95(&c.target)
                 + widest
-                + (speed_of(&c.target) + fastest) * params.look_ahead_s)
+                + (speed_of(&c.target) + fastest) * params.look_ahead_s
+                + SCREEN_MARGIN_M)
                 .min(mci::MAX_COORD_M);
             let dlat = reach_m / M_PER_DEG;
             let start = untracked.partition_point(|u| u.lat < c.lat - dlat);

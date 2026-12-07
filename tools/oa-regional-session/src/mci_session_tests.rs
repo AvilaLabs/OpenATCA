@@ -514,6 +514,22 @@ fn the_reach_adds_the_controlled_radius_and_the_widest_untracked_radius() {
         let f = run(&mut s, &tracks, &[0, 0], &[1]);
         assert_eq!(f.pairs_formed, 0, "{rc} {ru}: just past the reach");
     }
+    // The reach has a metre of margin too: with no radius the limit is 5,000 m, a pair 5,000.5 m
+    // north is in the box (formed, predicted, clear) and one 5,001.5 m north is past it.
+    let f = run(
+        &mut s,
+        &[north_of(1, 0.0, 0), north_of(2, 5_000.5, 0)],
+        &[0, 0],
+        &[1],
+    );
+    assert_eq!((f.pairs_formed, f.pairs_screened_out, f.pairs), (1, 0, 1));
+    let f = run(
+        &mut s,
+        &[north_of(1, 0.0, 0), north_of(2, 5_001.5, 0)],
+        &[0, 0],
+        &[1],
+    );
+    assert_eq!(f.pairs_formed, 0);
     // The widest radius of the frame is the largest of the untracked ones, whichever is nearest.
     let tracks = [
         north_of(1, 0.0, 0),
@@ -702,6 +718,7 @@ fn the_reach_and_the_screen_drop_no_pair_the_solver_would_alert() {
         );
         alerts_seen += want.len();
     }
+    eprintln!("sweep alerts {alerts_seen}");
     assert!(
         alerts_seen > 1_000,
         "{alerts_seen} alerts: the sweep reaches the edge"

@@ -1422,10 +1422,10 @@ frame of their feed has been fed (as the ADS-B table is).
     velocity is judged as standing still and counted (`velocity_unknown`), apart from the pairs judged horizontally
     only (`pairs_horizontal_only`). A pair is formed only when the untracked target can reach the controlled one (within
     the horizontal limit plus the controlled track's 95 % radius and the largest 95 % radius among the frame's untracked
-    targets, each held to 5,000 m, plus what both can travel in the look-ahead, held to the library's coordinate
+    targets, each held to 5,000 m, plus what both can travel in the look-ahead and a metre of margin, held to the library's coordinate
     range so a pair is never formed beyond it; the hold delays a pair that closes faster than about 667 m/s over the
     longest look-ahead), found by latitude band. A formed pair is then screened on its own: when its distance now is
-    more than the limit plus its two radii plus its relative speed times the look-ahead it cannot come inside, and it
+    more than the limit plus its two radii plus its relative speed times the look-ahead plus a metre of margin it cannot come inside, and it
     is counted screened out and not predicted. Pairs formed, screened out and predicted are counted apart, and the
     pairs per controlled track-frame in the report are the predicted ones; alerts come in controlled-track
     order, then in latitude order of the untracked targets. The plane of a pair is east and north at the pair's
