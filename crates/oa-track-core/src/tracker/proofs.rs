@@ -1391,6 +1391,7 @@ fn not_applied_scenario(t: &mut Tracker) -> (TrackTxn, TrackTxn, i64, Measuremen
 // move, ticks and forecasts of the marked track, and the late replay.
 // REQ: OA-TRK-354
 #[kani::proof]
+#[kani::unwind(16)]
 #[kani::solver(cadical)]
 #[kani::stub(decide, decide_rejected_as_the_real_path)]
 #[kani::stub(filter_miss_m, any_miss)]
