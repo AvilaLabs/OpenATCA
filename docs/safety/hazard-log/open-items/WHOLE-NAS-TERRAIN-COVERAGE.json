@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "WHOLE-NAS-TERRAIN-COVERAGE",
+  "revisit": true,
+  "detail": "The terrain warning of the whole-NAS run (OA-REG-097) runs on flat 500 ft terrain over one 40 to 42 N, 88 to 86 W box, with no airport areas (they need CIFP, which stays off CI), no minimum-altitude chart, no obstacles and no real terrain tiles, so it evaluates the aircraft over that box and reports every other row as outside its coverage. Revisit after 0.1.0: a local run with the real terrain, airport areas and chart, and a public terrain source small enough for CI. Mitigates HZ-TERRAIN-001 when closed."
+}

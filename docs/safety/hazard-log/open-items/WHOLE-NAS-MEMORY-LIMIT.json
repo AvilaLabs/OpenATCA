@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "WHOLE-NAS-MEMORY-LIMIT",
+  "revisit": true,
+  "detail": "The whole-NAS run (OA-REG-097) peaks at 104,180 to 104,408 KiB resident on the real recorded hour (109,244 KiB before the perf work), over the 55,000 KiB one-region limit of validation/real-hour/PIN, which was set for the analysis-only run without the scope drawn, terrain warning, the final monitor and the Mode C and route nets. The whole-NAS run has its own pinned limit, whole_nas_memory_limit_kib = 112000 KiB (the measured peak times 56000/52544, rounded up to the next 1,000, approved by Connor Avila, 7 December 2026); the one-region limit stays 55,000 KiB. The limit follows the measurement, so the memory is not reduced by it. Revisit after 0.1.0: bring the memory down (what remains is the process, two frames of pixels, the declutter summed-area table, the tracker and the altimeter-setting lookup caches, all in use) and lower the limit with it. Mitigates HZ-SURV-STATE-001 when closed."
+}

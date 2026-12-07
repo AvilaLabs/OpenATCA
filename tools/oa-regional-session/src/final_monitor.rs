@@ -132,8 +132,10 @@ impl RegionalFinalMonitorFrame {
         })
     }
 
-    /// The display packets: one marker per alerting aircraft, then one protection-lost marker per
-    /// degraded aircraft. Every marker has a known position.
+    /// The display packets: one marker per alerting aircraft and one protection-lost marker per
+    /// degraded aircraft, in increasing address order as the marker validation requires (an
+    /// aircraft is never both: `list_degraded` leaves an alerting one out). Every marker has a
+    /// known position.
     pub(crate) fn markers(
         &self,
     ) -> Result<Vec<oa_display::core::alert_markers::FinalMonitorMarker>, String> {
@@ -163,6 +165,8 @@ impl RegionalFinalMonitorFrame {
                 reserved: [0; 2],
             });
         }
+        // The alerts and the degraded aircraft are each in address order, but not together.
+        markers.sort_by_key(|marker| marker.address);
         Ok(markers)
     }
 }
@@ -1075,8 +1079,48 @@ mod tests {
         assert_eq!(longer(timing(4, 2, 6), timing(1, 5, 3)), timing(4, 5, 6));
     }
 
-    // Mutation killed: reorder alerts and degraded aircraft, drop a position, or give a degraded
-    // aircraft any severity but protection lost.
+    // Mutation killed: leave the markers as the alerts and then the degraded aircraft instead of
+    // in increasing address, drop a marker, or give a degraded aircraft any severity but
+    // protection lost.
+    // REQ: OA-RWY-017, OA-RWY-016, OA-DSP-085, OA-REG-097
+    #[test]
+    fn markers_are_in_increasing_address_order_when_a_degraded_aircraft_is_below_an_alert() {
+        use oa_display::core::alert_markers::FinalMonitorSeverity;
+        // Found on the real hour with the scope drawn: an alert at a higher address than a
+        // degraded aircraft gave a list the marker validation refused, which failed the session.
+        let frame = RegionalFinalMonitorFrame {
+            status: FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePrediction),
+            pairs: Vec::new(),
+            alerts: vec![alert(11_027_116, core::FinalSeverity::Warning)],
+            degraded: vec![
+                RegionalFinalMonitorDegradedTrack {
+                    address: 10_561_721,
+                    pair_id: pair_id(),
+                    lat_e7: 419_900_000,
+                    lon_e7: -878_100_000,
+                },
+                RegionalFinalMonitorDegradedTrack {
+                    address: 11_372_458,
+                    pair_id: pair_id(),
+                    lat_e7: 419_900_000,
+                    lon_e7: -878_200_000,
+                },
+            ],
+            timing: None,
+            display_stats: None,
+        };
+        let markers = frame.markers().unwrap();
+        let view: Vec<(u32, u8)> = markers.iter().map(|m| (m.address, m.severity)).collect();
+        assert_eq!(
+            view,
+            [
+                (10_561_721, FinalMonitorSeverity::ProtectionLost as u8),
+                (11_027_116, FinalMonitorSeverity::Warning as u8),
+                (11_372_458, FinalMonitorSeverity::ProtectionLost as u8),
+            ]
+        );
+    }
+
     // REQ: OA-RWY-017, OA-RWY-016, OA-DSP-085
     #[test]
     fn markers_carry_each_alert_then_each_degraded_aircraft() {

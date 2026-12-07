@@ -53,10 +53,24 @@ pub enum Coarse {
 #[derive(Debug, Default)]
 pub struct CoarseTerrain {
     blocks: CellMap<(i32, i32), Vec<i16>>,
+    /// The cells (south, north, west, east, inclusive) of the box around every block held, `None`
+    /// while there is none. A lookup whose cells are not all inside it reaches a cell no block
+    /// holds, which is missing, so it is answered without a look at any block.
+    extent: Option<(i32, i32, i32, i32)>,
 }
 
 fn cell_of(deg: f64) -> i32 {
     (deg * CELLS_PER_DEG).floor() as i32
+}
+
+/// The cells (south, north, west, east, inclusive) of one block.
+fn block_extent((bi, bj): (i32, i32)) -> (i32, i32, i32, i32) {
+    (
+        bi * BLOCK_CELLS,
+        (bi + 1) * BLOCK_CELLS - 1,
+        bj * BLOCK_CELLS,
+        (bj + 1) * BLOCK_CELLS - 1,
+    )
 }
 
 fn to_cell_ft(metres_max: f32, any_nodata: bool) -> i16 {
@@ -71,6 +85,12 @@ impl CoarseTerrain {
         self.blocks.len()
     }
 
+    /// True if every cell of the box (`i0, i1, j0, j1`) lies inside the extent of the blocks held.
+    pub fn extent_holds(&self, (i0, i1, j0, j1): (i32, i32, i32, i32)) -> bool {
+        self.extent
+            .is_some_and(|e| i0 >= e.0 && i1 <= e.1 && j0 >= e.2 && j1 <= e.3)
+    }
+
     /// Bytes held by the cell grids.
     pub fn bytes(&self) -> usize {
         self.blocks.len() * (BLOCK_CELLS as usize).pow(2) * 2
@@ -83,14 +103,6 @@ impl CoarseTerrain {
             "MSAW coarse terrain blocks",
             &self.blocks,
         );
-    }
-
-    pub(crate) fn checkpoint(&self) -> Option<Self> {
-        let blocks = crate::checkpoint::clone_map_with(&self.blocks, |values| {
-            crate::checkpoint::clone_vec(values, values.capacity())
-        })
-        .ok()?;
-        Some(Self { blocks })
     }
 
     /// Folds `g` in: every cell that `g` holds whole takes the highest sample touching it (and the
@@ -144,6 +156,13 @@ impl CoarseTerrain {
                 }
                 let v = to_cell_ft(best, nodata);
                 let key = (gi.div_euclid(BLOCK_CELLS), gj.div_euclid(BLOCK_CELLS));
+                self.extent = Some(match self.extent {
+                    None => block_extent(key),
+                    Some(e) => {
+                        let b = block_extent(key);
+                        (e.0.min(b.0), e.1.max(b.1), e.2.min(b.2), e.3.max(b.3))
+                    }
+                });
                 let block = self
                     .blocks
                     .entry(key)
@@ -183,7 +202,11 @@ impl CoarseTerrain {
         if i64::from(i1 - i0 + 1) * i64::from(j1 - j0 + 1) > MAX_LOOKUP_CELLS {
             return Coarse::TooLarge;
         }
-        let (mut best, mut missing, mut nodata) = (i16::MIN + 1, false, false);
+        // A cell outside every block is missing, and a missing cell decides the answer.
+        if !self.extent_holds((i0, i1, j0, j1)) {
+            return Coarse::Missing;
+        }
+        let (mut best, mut nodata) = (i16::MIN + 1, false);
         // The block of the cells of one row is looked up once for each run of cells in it.
         for i in i0..=i1 {
             let (bi, ri) = (i.div_euclid(BLOCK_CELLS), i.rem_euclid(BLOCK_CELLS));
@@ -192,16 +215,16 @@ impl CoarseTerrain {
                 let bj = j.div_euclid(BLOCK_CELLS);
                 let end = j1.min((bj + 1) * BLOCK_CELLS - 1);
                 match self.blocks.get(&(bi, bj)) {
-                    None => missing = true,
+                    None => return Coarse::Missing,
                     Some(b) => {
                         let at = (ri * BLOCK_CELLS + j.rem_euclid(BLOCK_CELLS)) as usize;
                         let run = b.get(at..at + (end - j + 1) as usize).unwrap_or(&[]);
                         if run.len() != (end - j + 1) as usize {
-                            missing = true;
+                            return Coarse::Missing;
                         }
                         for &v in run {
                             match v {
-                                MISSING => missing = true,
+                                MISSING => return Coarse::Missing,
                                 NODATA => nodata = true,
                                 v => best = best.max(v),
                             }
@@ -211,6 +234,65 @@ impl CoarseTerrain {
                 j = end + 1;
             }
         }
+        if nodata {
+            Coarse::Nodata
+        } else {
+            Coarse::Peak(i32::from(best))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation
+    )]
+    use super::*;
+
+    /// A grid of 1,011 by 1,011 samples at 0.001 degree: 29.995 to 31.005 N, 89.005 to 87.995 W,
+    /// 100 m everywhere but a nodata sample at 30.5 N, 88.5 W.
+    fn grid() -> Grid {
+        let mut elev = vec![100.0f32; 1011 * 1011];
+        let (row, col) = (505, 505);
+        elev[row * 1011 + col] = f32::NAN;
+        Grid {
+            width: 1011,
+            height: 1011,
+            lon0: -89.005,
+            lat0: 31.005,
+            dlon: 0.001,
+            dlat: 0.001,
+            elev,
+            nodata_count: 1,
+            point_registered: false,
+            crs: 4269,
+            vertical_cs: None,
+        }
+    }
+
+    /// The lookup as it was before the extent: every cell of the box is visited and the three
+    /// outcomes are weighed at the end, missing first.
+    fn lookup_scan(t: &CoarseTerrain, lat: f64, lon: f64, radius_m: f64) -> Coarse {
+        let (i0, i1, j0, j1) = CoarseTerrain::cell_box(lat, lon, radius_m);
+        if i64::from(i1 - i0 + 1) * i64::from(j1 - j0 + 1) > MAX_LOOKUP_CELLS {
+            return Coarse::TooLarge;
+        }
+        let (mut best, mut missing, mut nodata) = (i16::MIN + 1, false, false);
+        for i in i0..=i1 {
+            for j in j0..=j1 {
+                let key = (i.div_euclid(BLOCK_CELLS), j.div_euclid(BLOCK_CELLS));
+                let at =
+                    (i.rem_euclid(BLOCK_CELLS) * BLOCK_CELLS + j.rem_euclid(BLOCK_CELLS)) as usize;
+                match t.blocks.get(&key).and_then(|b| b.get(at)).copied() {
+                    None | Some(MISSING) => missing = true,
+                    Some(NODATA) => nodata = true,
+                    Some(v) => best = best.max(v),
+                }
+            }
+        }
         if missing {
             Coarse::Missing
         } else if nodata {
@@ -218,5 +300,104 @@ impl CoarseTerrain {
         } else {
             Coarse::Peak(i32::from(best))
         }
+    }
+
+    // REQ: OA-REG-099
+    #[test]
+    fn the_extent_is_the_box_of_the_blocks_held_and_a_box_is_inside_it_cell_by_cell() {
+        let mut t = CoarseTerrain::default();
+        assert_eq!(t.extent, None);
+        assert!(!t.extent_holds((0, 0, 0, 0)));
+        t.add_grid(&grid());
+        let e = t.extent.unwrap();
+        // Blocks are 500 cells: the extent is whole blocks.
+        assert_eq!((e.1 + 1 - e.0) % BLOCK_CELLS, 0);
+        assert_eq!((e.3 + 1 - e.2) % BLOCK_CELLS, 0);
+        assert_eq!(
+            t.blocks(),
+            (((e.1 + 1 - e.0) / BLOCK_CELLS) * ((e.3 + 1 - e.2) / BLOCK_CELLS)) as usize
+        );
+        assert!(t.extent_holds(e));
+        assert!(t.extent_holds((e.0, e.0, e.2, e.2)));
+        assert!(!t.extent_holds((e.0 - 1, e.1, e.2, e.3)));
+        assert!(!t.extent_holds((e.0, e.1 + 1, e.2, e.3)));
+        assert!(!t.extent_holds((e.0, e.1, e.2 - 1, e.3)));
+        assert!(!t.extent_holds((e.0, e.1, e.2, e.3 + 1)));
+        // A second grid widens it, never narrows it.
+        let mut other = grid();
+        other.lat0 += 2.0;
+        t.add_grid(&other);
+        let wider = t.extent.unwrap();
+        assert_eq!((wider.0, wider.2, wider.3), (e.0, e.2, e.3));
+        assert_eq!(wider.1, e.1 + 2 * BLOCK_CELLS);
+    }
+
+    // REQ: OA-REG-099
+    #[test]
+    fn a_lookup_over_one_grid_is_what_the_scan_of_every_cell_gives() {
+        let mut t = CoarseTerrain::default();
+        t.add_grid(&grid());
+        let e = t.extent.unwrap();
+        // 30.5 N, 88.5 W is the nodata sample; 30.2 N, 88.2 W is plain; the edges of the grid are
+        // missing; far away is outside the extent.
+        let mut seen = std::collections::HashSet::new();
+        for (lat, lon, r) in [
+            (30.5, -88.5, 10.0),
+            (30.5, -88.5, 500.0),
+            (30.2, -88.2, 10.0),
+            (30.2, -88.2, 3_000.0),
+            (29.996, -88.5, 10.0),
+            (30.999, -88.5, 10.0),
+            (31.004, -88.5, 100.0),
+            (30.5, -88.996, 10.0),
+            (30.5, -88.0, 10.0),
+            (40.0, -100.0, 10.0),
+            (30.5, -88.5, 1.0e9),
+            (f64::NAN, -88.5, 10.0),
+        ] {
+            let got = t.lookup(lat, lon, r);
+            if lat.is_finite() {
+                assert_eq!(got, lookup_scan(&t, lat, lon, r), "{lat} {lon} {r}");
+            }
+            seen.insert(std::mem::discriminant(&got));
+        }
+        assert_eq!(t.lookup(30.2, -88.2, 10.0), Coarse::Peak(329));
+        assert_eq!(t.lookup(30.5, -88.5, 10.0), Coarse::Nodata);
+        assert_eq!(t.lookup(40.0, -100.0, 10.0), Coarse::Missing);
+        assert_eq!(t.lookup(30.5, -88.5, 1.0e9), Coarse::TooLarge);
+        assert_eq!(t.lookup(f64::NAN, -88.5, 10.0), Coarse::TooLarge);
+        assert_eq!(seen.len(), 4);
+        // The cells just outside the extent are missing on each side, though the cell just inside
+        // may be held: a circle that reaches across the edge is missing.
+        let per = 1.0 / CELLS_PER_DEG;
+        let south = f64::from(e.0) * per;
+        let north = f64::from(e.1 + 1) * per;
+        let west = f64::from(e.2) * per;
+        let east = f64::from(e.3 + 1) * per;
+        for (lat, lon) in [(south, -88.5), (north, -88.5), (30.5, west), (30.5, east)] {
+            assert_eq!(t.lookup(lat, lon, 1.0), Coarse::Missing, "{lat} {lon}");
+            assert_eq!(t.lookup(lat, lon, 1.0), lookup_scan(&t, lat, lon, 1.0));
+        }
+    }
+
+    // REQ: OA-REG-099
+    #[test]
+    fn a_lookup_over_two_grids_with_a_gap_between_is_missing_in_the_gap() {
+        let mut t = CoarseTerrain::default();
+        t.add_grid(&grid());
+        let mut north = grid();
+        north.lat0 += 3.0;
+        t.add_grid(&north);
+        // Inside the extent, in blocks no grid made: missing, by the scan and by the lookup.
+        for (lat, lon, r) in [
+            (32.0, -88.5, 100.0),
+            (32.5, -88.5, 100.0),
+            (31.7, -88.2, 3_000.0),
+        ] {
+            assert_eq!(t.lookup(lat, lon, r), Coarse::Missing);
+            assert_eq!(t.lookup(lat, lon, r), lookup_scan(&t, lat, lon, r));
+        }
+        assert_eq!(t.lookup(33.5, -88.2, 10.0), Coarse::Peak(329));
+        assert_eq!(t.lookup(30.2, -88.2, 10.0), Coarse::Peak(329));
     }
 }

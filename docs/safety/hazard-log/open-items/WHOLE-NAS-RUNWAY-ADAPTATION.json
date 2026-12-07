@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "WHOLE-NAS-RUNWAY-ADAPTATION",
+  "revisit": true,
+  "detail": "The parallel-final monitor of the whole-NAS run (OA-REG-097) runs on eight pairs at four fictional airports, so no airport is monitored at its real runways and the count of tracks it evaluated is the count near those four places. Revisit after 0.1.0: the monitor over every airport with parallel runways from the facility adaptation, on a local run. Mitigates HZ-GEOMETRY-001 when closed."
+}

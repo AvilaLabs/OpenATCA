@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-097",
+  "function": "runtime_resource_bounds",
+  "rationale": "This is a measurement mode and a continuous-integration job that run the existing nets on a recorded hour and compare their times and evaluation counts with limits; it changes one product behaviour, the parallel-final monitor listing its scope markers in increasing address order (the alerts and the degraded aircraft were listed in two runs before), which a test holds, and otherwise changes none; the checks that judge a run are tested.",
+  "register_clause": "The whole-NAS run streams a recorded hour through the regional runtime with the scope drawn on every update and every net that can run without flight plans on, on synthetic adaptation only; it fails when the 99th percentile of the update is over 500 ms, an update is over 1,000 ms, a net that can look at a track evaluated none, the scope was not drawn on every update, or the peak resident memory is over the whole-NAS limit of the pin file."
+}

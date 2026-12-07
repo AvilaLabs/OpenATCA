@@ -9,8 +9,8 @@
 //!   the lookup is made at the cell's centre with the bucket's radius plus the cell's half
 //!   diagonal, which covers every circle in the cell and bucket. If any cell under the circle is
 //!   nodata or in a tile that is not loaded, the answer is absent: no lower bound is used. A tile
-//!   is read and reduced once, the first time a lookup touches it, and its samples are dropped;
-//!   tiles do not need to share a lattice. The query over the samples themselves (`oa-tiff`'s
+//!   is read and reduced once, at setup (`prepare_terrain`), and its samples are dropped; no lookup
+//!   reads a file, and a tile that is not loaded is no coverage. Tiles do not need to share a lattice. The query over the samples themselves (`oa-tiff`'s
 //!   conservative query) is the oracle of the tests. A tile that declares no nodata and holds an
 //!   elevation outside -1,500 ft to 29,500 ft is refused whole and counted (`tiles_void_refused`):
 //!   its cells are no coverage, like a tile that is not loaded.
@@ -24,6 +24,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use oa_dof::Dof;
@@ -68,6 +69,9 @@ pub struct FloorStats {
     /// Any other refusal of the query.
     pub terrain_refused: u64,
     pub tiles_loaded: u64,
+    /// Tile files opened for reading, at setup. A lookup opens none: this must not move after
+    /// `prepare_terrain`.
+    pub tile_reads: u64,
     pub tiles_absent: u64,
     /// Tiles read again after being dropped (none: a reduced tile stays).
     pub tiles_reloaded: u64,
@@ -87,6 +91,14 @@ pub struct FloorStats {
     /// Terrain lookups refused by the configured retained-tile, resident-byte or cell-visit caps.
     pub terrain_budget_refused: u64,
     pub tiles_refused: u64,
+    /// Tiles the adapted airport and clearance areas reach that the terrain directory does not hold.
+    pub tiles_needed_missing: u64,
+    /// Tiles the adapted areas reach that were refused (budget, void or unreadable). A start with
+    /// one is refused, so a running session holds zero; the whole-NAS gate checks it anyway.
+    pub tiles_needed_refused: u64,
+    /// Tiles outside every adapted area that could not be read (corrupt, truncated, sealed); each
+    /// is refused, named, and counted here and in `tiles_refused`.
+    pub tiles_corrupt_refused: u64,
     /// Tiles refused whole because the file declares no nodata and holds an elevation outside
     /// -1,500 ft to 29,500 ft (a void sentinel read as a height); their cells are no coverage.
     /// Also counted in `tiles_refused`.
@@ -302,20 +314,33 @@ impl ObstacleIndex {
             radius_m / M_PER_DEG_LAT_MIN,
             radius_m / (M_PER_DEG_LAT_MIN * cos),
         );
-        [
+        // The circle's four corners and its centre usually fall in one cell: a cell is looked up
+        // once, whichever of the five points it holds.
+        let mut seen = [(0, 0); 5];
+        let mut held = 0;
+        for (a, b) in [
             (-1.0, -1.0),
             (-1.0, 1.0),
             (1.0, -1.0),
             (1.0, 1.0),
             (0.0, 0.0),
-        ]
-        .iter()
-        .all(|&(a, b)| {
-            cells.contains(&(
+        ] {
+            let key = (
                 cell_of(lat + a * dlat, COVER_CELL_DEG),
                 cell_of(lon + b * dlon, COVER_CELL_DEG),
-            ))
-        })
+            );
+            if seen.iter().take(held).any(|k| *k == key) {
+                continue;
+            }
+            if !cells.contains(&key) {
+                return false;
+            }
+            if let Some(slot) = seen.get_mut(held) {
+                *slot = key;
+            }
+            held += 1;
+        }
+        true
     }
 
     /// Adds the obstacles and the coverage of `o`: the set of several files. The coverage is the
@@ -561,13 +586,23 @@ pub struct Floors {
     tile_dir: Option<PathBuf>,
     /// The terrain was given whole (a test), none is read from `tile_dir`.
     preloaded: bool,
-    coarse: CoarseTerrain,
+    /// The terrain tiles were read at setup (`prepare_terrain`): no lookup reads a file.
+    terrain_ready: bool,
+    /// Held once for the whole net and shared by a checkpoint: not written after setup.
+    coarse: Arc<CoarseTerrain>,
     /// The tiles reduced, by the south-west corner of their cell.
     loaded: BTreeSet<(i32, i32)>,
     absent: BTreeSet<(i32, i32)>,
     refused: BTreeSet<(i32, i32)>,
     terrain_limits: Option<TerrainServiceLimits>,
     terrain_hashes: Vec<(String, [u8; 32])>,
+    /// Names of the tiles the adapted areas reach and the directory lacks, from setup.
+    needed_missing: Vec<String>,
+    /// Every tile refused at setup, with the reason, in the order refused.
+    refused_tiles: Vec<(String, &'static str)>,
+    /// The cells (south, north, west, east) the refused tiles span: a lookup is checked against the
+    /// refused tiles only when its box reaches this.
+    refused_extent: Option<(i32, i32, i32, i32)>,
     obstacles: Option<ObstacleIndex>,
     chart: Option<ChartRaster>,
     areas: Vec<(Area, i32)>,
@@ -630,7 +665,8 @@ impl Floors {
         Some(Self {
             tile_dir: self.tile_dir.clone(),
             preloaded: self.preloaded,
-            coarse: self.coarse.checkpoint()?,
+            terrain_ready: self.terrain_ready,
+            coarse: Arc::clone(&self.coarse),
             loaded: self.loaded.clone(),
             absent: self.absent.clone(),
             refused: self.refused.clone(),
@@ -640,6 +676,9 @@ impl Floors {
                 self.terrain_hashes.capacity(),
             )
             .ok()?,
+            needed_missing: self.needed_missing.clone(),
+            refused_tiles: self.refused_tiles.clone(),
+            refused_extent: self.refused_extent,
             obstacles: match &self.obstacles {
                 Some(index) => Some(index.checkpoint()?),
                 None => None,
@@ -712,6 +751,81 @@ pub fn tile_name(lat: i32, lon: i32) -> Option<String> {
         return None;
     }
     Some(format!("USGS_1_n{:02}w{:03}.tif", lat + 1, -lon))
+}
+
+/// What `Floors::prepare_terrain` did. A7.2: cold struct, size guard waived.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerrainPrep {
+    /// Tile files the directory holds.
+    pub listed: usize,
+    /// Of those, tiles read and reduced, and tiles refused (past the tile budget, void, or over the
+    /// resident-memory bound).
+    pub loaded: u64,
+    pub refused: u64,
+    /// Names of the tiles the adapted areas reach that the directory lacks.
+    pub needed_missing: Vec<String>,
+}
+
+/// The most entries read from a terrain directory.
+const MAX_TILE_DIR_ENTRIES: usize = 65_536;
+/// The widest an adapted area's bounding box may be, in degrees a side, to name tiles it reaches.
+const MAX_NEEDED_SPAN: i32 = 20;
+
+/// Adds the one-degree cells a box (south, north, west, east, degrees) touches. A box that is not
+/// finite, or wider than [`MAX_NEEDED_SPAN`] degrees a side, adds none and is an error naming why:
+/// its tiles cannot be named, and an area that could not be checked is never skipped quietly.
+fn add_box_cells(
+    out: &mut BTreeSet<(i32, i32)>,
+    s: f64,
+    n: f64,
+    w: f64,
+    e: f64,
+) -> Result<(), String> {
+    if !(s.is_finite() && n.is_finite() && w.is_finite() && e.is_finite()) {
+        return Err(format!(
+            "its box (south {s}, north {n}, west {w}, east {e}) is not finite"
+        ));
+    }
+    let (a0, a1) = (s.min(n).floor() as i32, s.max(n).floor() as i32);
+    let (b0, b1) = (w.min(e).floor() as i32, w.max(e).floor() as i32);
+    if a1 - a0 > MAX_NEEDED_SPAN || b1 - b0 > MAX_NEEDED_SPAN {
+        return Err(format!(
+            "its box (south {s}, north {n}, west {w}, east {e}) is wider than {MAX_NEEDED_SPAN} degrees a side"
+        ));
+    }
+    for la in a0..=a1 {
+        for lo in b0..=b1 {
+            out.insert((la, lo));
+        }
+    }
+    Ok(())
+}
+
+/// Adds the cells the bounding box of a circle touches.
+fn add_circle_cells(
+    out: &mut BTreeSet<(i32, i32)>,
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+) -> Result<(), String> {
+    let dlat = radius_m / METRES_PER_DEG;
+    let dlon = dlat / lat.to_radians().cos().max(0.01);
+    add_box_cells(out, lat - dlat, lat + dlat, lon - dlon, lon + dlon)
+}
+
+/// The cell (south-west corner) of a 3DEP tile file name, the inverse of [`tile_name`]; `None` for
+/// any other name.
+fn cell_of_tile_name(name: &str) -> Option<(i32, i32)> {
+    let rest = name.strip_prefix("USGS_1_n")?.strip_suffix(".tif")?;
+    let (lat, lon) = rest.split_once('w')?;
+    if lat.len() != 2
+        || lon.len() != 3
+        || !(lat.bytes().chain(lon.bytes())).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let (lat, lon): (i32, i32) = (lat.parse().ok()?, lon.parse().ok()?);
+    (lon > 0).then_some((lat - 1, -lon))
 }
 
 /// What reading one terrain source gave.
@@ -792,12 +906,16 @@ impl Floors {
         Floors {
             tile_dir,
             preloaded: false,
-            coarse: CoarseTerrain::default(),
+            terrain_ready: false,
+            coarse: Arc::new(CoarseTerrain::default()),
             loaded: BTreeSet::new(),
             absent: BTreeSet::new(),
             refused: BTreeSet::new(),
             terrain_limits: None,
             terrain_hashes: Vec::new(),
+            needed_missing: Vec::new(),
+            refused_tiles: Vec::new(),
+            refused_extent: None,
             obstacles,
             chart: chart.map(ChartRaster::new),
             areas: Vec::new(),
@@ -835,9 +953,14 @@ impl Floors {
     /// Hands the lookups tiles held in memory, so no file is read.
     fn install_tiles(&mut self, set: &TileSet) {
         self.preloaded = true;
-        for g in &set.tiles {
-            self.coarse.add_grid(g);
+        let mut coarse = CoarseTerrain::default();
+        if let Some(held) = Arc::get_mut(&mut self.coarse) {
+            std::mem::swap(held, &mut coarse);
         }
+        for g in &set.tiles {
+            coarse.add_grid(g);
+        }
+        self.coarse = Arc::new(coarse);
         self.stats.terrain_grid_bytes = self.coarse.bytes() as u64;
     }
 
@@ -987,13 +1110,51 @@ impl Floors {
 
     /// Refuses the tile of a cell whole, counted: its cells have no coverage, never a floor.
     fn refuse_void_tile(&mut self, cell: (i32, i32)) {
+        self.refuse_cell(cell, "void", false);
+        self.stats.tiles_void_refused += 1;
+    }
+
+    /// Refuses the tile of a cell, counted and named: its cells are no coverage. `budget` also
+    /// counts it as a budget refusal (past the tile or resident-byte budget).
+    fn refuse_cell(&mut self, cell: (i32, i32), why: &'static str, budget: bool) {
         self.refused.insert(cell);
         self.stats.tiles_refused += 1;
-        self.stats.tiles_void_refused += 1;
+        if budget {
+            self.stats.terrain_budget_refused += 1;
+        }
+        if let Some(name) = tile_name(cell.0, cell.1) {
+            self.refused_tiles.push((name, why));
+        }
+        self.refused_extent = Some(match self.refused_extent {
+            Some((s, n, w, e)) => (s.min(cell.0), n.max(cell.0), w.min(cell.1), e.max(cell.1)),
+            None => (cell.0, cell.0, cell.1, cell.1),
+        });
+    }
+
+    /// The tiles refused at setup, by file name with the reason.
+    pub fn refused_tiles(&self) -> &[(String, &'static str)] {
+        &self.refused_tiles
+    }
+
+    /// True if a tile refused at setup lies under the coarse-cell box (`i0, i1, j0, j1`).
+    fn box_reaches_refused(&self, (i0, i1, j0, j1): (i32, i32, i32, i32)) -> bool {
+        let Some((s, n, w, e)) = self.refused_extent else {
+            return false;
+        };
+        let per_deg = CELLS_PER_DEG as i32;
+        let (la0, la1) = (i0.div_euclid(per_deg), i1.div_euclid(per_deg));
+        let (lo0, lo1) = (j0.div_euclid(per_deg), j1.div_euclid(per_deg));
+        if la1 < s || la0 > n || lo1 < w || lo0 > e {
+            return false;
+        }
+        self.refused
+            .iter()
+            .any(|&(la, lo)| la >= la0 && la <= la1 && lo >= lo0 && lo <= lo1)
     }
 
     /// Reduces the tile of a cell into the coarse grid if that is not done; a cell with no file is
     /// noted (once). A tile that is there and cannot be read is an error, never a missing one.
+    /// Setup only: [`Self::prepare_terrain`] is its one caller.
     fn ensure_tile(&mut self, cell: (i32, i32)) -> Result<(), String> {
         if self.preloaded
             || self.loaded.contains(&cell)
@@ -1018,19 +1179,16 @@ impl Floors {
                     .terrain_limits
                     .is_some_and(|limits| !retained_budget_fits(limits, self.coarse.bytes()))
                 {
-                    self.refused.insert(cell);
-                    self.stats.tiles_refused += 1;
-                    self.stats.terrain_budget_refused += 1;
+                    self.refuse_cell(cell, "over the tile budget", true);
                     return Ok(());
                 }
+                self.stats.tile_reads += 1;
                 let t0 = Instant::now();
                 let (g, hash) = match self.terrain_limits {
                     Some(limits) => match read_tile_bounded(&p, limits, self.coarse.bytes())? {
                         TileRead::Grid(grid, hash) => (grid, Some(hash)),
                         TileRead::Budget => {
-                            self.refused.insert(cell);
-                            self.stats.tiles_refused += 1;
-                            self.stats.terrain_budget_refused += 1;
+                            self.refuse_cell(cell, "over the tile budget", true);
                             return Ok(());
                         }
                         TileRead::Void => {
@@ -1074,14 +1232,14 @@ impl Floors {
                         || self.coarse.bytes().saturating_add(potential_bytes)
                             > limits.max_resident_bytes
                     {
-                        self.refused.insert(cell);
-                        self.stats.tiles_refused += 1;
-                        self.stats.terrain_budget_refused += 1;
+                        self.refuse_cell(cell, "over the resident-byte budget", true);
                         return Ok(());
                     }
                 }
                 let t1 = Instant::now();
-                self.coarse.add_grid(&g);
+                Arc::get_mut(&mut self.coarse)
+                    .ok_or("the terrain is shared and cannot take another tile")?
+                    .add_grid(&g);
                 if let Some(hash) = hash {
                     self.terrain_hashes.push((p.display().to_string(), hash));
                     self.terrain_hashes.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1098,6 +1256,137 @@ impl Floors {
             }
         }
         Ok(())
+    }
+
+    /// Reads the tiles of the terrain directory, once, at setup: every tile file it holds, up to the
+    /// tile budget (a tile past it is refused and counted as budget-refused). The tiles the adapted
+    /// areas reach come first, then the rest, each group in order of cell.
+    /// After this no lookup reads a file or decodes a tile; a cell no tile was read for is no
+    /// coverage. A tile that is there and cannot be read is an error here. The tiles the adapted
+    /// airport and clearance areas reach that the directory lacks are counted in
+    /// `stats.tiles_needed_missing` and named by [`Self::needed_tiles_missing`]. A service with no
+    /// directory, or with its terrain handed over whole, has nothing to read.
+    pub fn prepare_terrain(&mut self) -> Result<TerrainPrep, String> {
+        let mut prep = TerrainPrep::default();
+        if self.preloaded || self.terrain_ready {
+            return Ok(prep);
+        }
+        let Some(dir) = self.tile_dir.clone() else {
+            return Ok(prep);
+        };
+        let mut listed = BTreeSet::new();
+        // The guard's walk skips a sealed entry. It follows a symlinked directory (once) and lists
+        // a symlinked file as a file; a tile is read from the directory itself, so a tile name
+        // under a subdirectory, or a tile file that is a symlink, is refused by name.
+        let walk = oa_sealed::walk_unsealed(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for file in walk.files.iter().take(MAX_TILE_DIR_ENTRIES) {
+            let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Some(cell) = cell_of_tile_name(name) else {
+                continue;
+            };
+            if file.parent() != Some(dir.as_path()) {
+                return Err(format!(
+                    "{name}: a terrain tile under a subdirectory ({}) is refused; tiles are read from the terrain directory itself",
+                    file.display()
+                ));
+            }
+            if file.is_symlink() {
+                return Err(format!(
+                    "{name}: a terrain tile that is a symbolic link is refused; a tile is a regular file in the terrain directory"
+                ));
+            }
+            listed.insert(cell);
+        }
+        prep.listed = listed.len();
+        let (loaded0, refused0) = (self.stats.tiles_loaded, self.stats.tiles_refused);
+        let needed = self.needed_cells().map_err(|e| {
+            format!("{e}; the terrain tiles the area reaches cannot be named, so the session does not start")
+        })?;
+        let first = listed.iter().filter(|cell| needed.contains(*cell));
+        let rest = listed.iter().filter(|cell| !needed.contains(*cell));
+        for &cell in first.chain(rest) {
+            let per_deg = CELLS_PER_DEG as i32;
+            let over_budget = self.terrain_limits.is_some_and(|limits| {
+                let (i, j) = (cell.0 * per_deg, cell.1 * per_deg);
+                self.tile_budget_refuses(limits, (i, i, j, j))
+            });
+            let is_needed = needed.contains(&cell);
+            if over_budget {
+                self.refuse_cell(cell, "over the tile budget", true);
+            } else if let Err(e) = self.ensure_tile(cell) {
+                if is_needed {
+                    self.stats.tiles_needed_refused += 1;
+                    return Err(format!(
+                        "{e}; the adapted areas reach this tile, so the session does not start without it"
+                    ));
+                }
+                self.refuse_cell(cell, "unreadable", false);
+                self.stats.tiles_corrupt_refused += 1;
+            }
+            if is_needed && self.refused.contains(&cell) {
+                self.stats.tiles_needed_refused += 1;
+                let (name, why) = self.refused_tiles.last().cloned().unwrap_or_default();
+                return Err(format!(
+                    "{name}: a terrain tile the adapted areas reach was refused ({why}); the session does not start without it"
+                ));
+            }
+        }
+        prep.loaded = self.stats.tiles_loaded - loaded0;
+        prep.refused = self.stats.tiles_refused - refused0;
+        let mut missing = Vec::new();
+        for cell in needed {
+            if !listed.contains(&cell) {
+                if let Some(name) = tile_name(cell.0, cell.1) {
+                    missing.push(name);
+                }
+            }
+        }
+        self.stats.tiles_needed_missing = missing.len() as u64;
+        self.needed_missing = missing.clone();
+        prep.needed_missing = missing;
+        self.terrain_ready = true;
+        Ok(prep)
+    }
+
+    /// Names of the tiles the adapted areas reach that the terrain directory did not hold when it
+    /// was read.
+    pub fn needed_tiles_missing(&self) -> &[String] {
+        &self.needed_missing
+    }
+
+    /// The one-degree cells (south-west corners) the airport areas and the clearance areas
+    /// reach, by their bounding boxes (see [`add_box_cells`]).
+    fn needed_cells(&self) -> Result<BTreeSet<(i32, i32)>, String> {
+        let mut out = BTreeSet::new();
+        for (k, a) in self.airports.iter().enumerate() {
+            add_circle_cells(&mut out, a.lat, a.lon, a.radius_m)
+                .map_err(|why| format!("airport area {k} ({}, {}): {why}", a.lat, a.lon))?;
+        }
+        for (k, (area, _)) in self.areas.iter().enumerate() {
+            let (kind, reached) = match area {
+                Area::Box(s, n, w, e) => ("box", add_box_cells(&mut out, *s, *n, *w, *e)),
+                Area::Circle(la, lo, r) => ("circle", add_circle_cells(&mut out, *la, *lo, *r)),
+                Area::Polygon(v) => {
+                    let (mut s, mut n, mut w, mut e) = (
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                    );
+                    for &(lat, lon) in v {
+                        s = s.min(lat);
+                        n = n.max(lat);
+                        w = w.min(lon);
+                        e = e.max(lon);
+                    }
+                    ("polygon", add_box_cells(&mut out, s, n, w, e))
+                }
+            };
+            reached.map_err(|why| format!("clearance area {k} (a {kind}): {why}"))?;
+        }
+        Ok(out)
     }
 
     #[cfg(test)]
@@ -1123,7 +1412,8 @@ impl Floors {
     }
 
     /// True if reading the tiles under the coarse-cell box (`i0, i1, j0, j1`) would pass the tile
-    /// budget: the tiles tried so far plus those of the box not yet tried. The box's tiles are
+    /// budget: the tiles loaded so far plus those of the box not yet loaded (a tile refused as void
+    /// or unreadable, or that the directory lacks, holds no slot). The box's tiles are
     /// distinct and few (under ten degrees a side), so they are counted as they are visited and
     /// nothing is allocated. The old code stopped counting once the box held more tiles than the
     /// budget; that cannot change the answer (the tiles counted by then are, with those tried,
@@ -1138,16 +1428,12 @@ impl Floors {
         for la in i0.div_euclid(per_deg)..=i1.div_euclid(per_deg) {
             for lo in j0.div_euclid(per_deg)..=j1.div_euclid(per_deg) {
                 let c = (la, lo);
-                if !self.loaded.contains(&c)
-                    && !self.absent.contains(&c)
-                    && !self.refused.contains(&c)
-                {
+                if !self.loaded.contains(&c) {
                     new_needed += 1;
                 }
             }
         }
-        let attempts = self.loaded.len() + self.absent.len() + self.refused.len();
-        attempts.saturating_add(new_needed) > limits.max_tiles
+        self.loaded.len().saturating_add(new_needed) > limits.max_tiles
     }
 
     fn terrain_query(&mut self, lat: f64, lon: f64, radius_m: f64) -> Result<i32, String> {
@@ -1168,27 +1454,21 @@ impl Floors {
                 return Ok(FLOOR_NONE);
             }
         }
-        let per_deg = CELLS_PER_DEG as i32;
-        if !self.preloaded && (i1 - i0 + 1).max(j1 - j0 + 1) < 10 * per_deg {
-            if let Some(limits) = self.terrain_limits {
-                if self.tile_budget_refuses(limits, (i0, i1, j0, j1)) {
-                    self.stats.terrain_absent += 1;
-                    self.stats.terrain_refused += 1;
-                    self.stats.terrain_budget_refused += 1;
-                    return Ok(FLOOR_NONE);
-                }
-            }
-            for la in i0.div_euclid(per_deg)..=i1.div_euclid(per_deg) {
-                for lo in j0.div_euclid(per_deg)..=j1.div_euclid(per_deg) {
-                    self.ensure_tile((la, lo))?;
-                }
-            }
+        // Tiles come in at setup; a step reads no file. Terrain that was never prepared fails the
+        // cycle by name, never reads here and never reads as "no tile".
+        if !self.preloaded && !self.terrain_ready {
+            return Err("terrain tiles were not read at setup".to_string());
         }
         match self.coarse.lookup(lat, lon, radius_m) {
             Coarse::Peak(ft) => Ok(ft),
             Coarse::Missing => {
                 self.stats.terrain_absent += 1;
-                self.stats.terrain_missing += 1;
+                // A tile refused at setup is told from a tile the directory never held.
+                if self.box_reaches_refused((i0, i1, j0, j1)) {
+                    self.stats.terrain_budget_refused += 1;
+                } else {
+                    self.stats.terrain_missing += 1;
+                }
                 Ok(FLOOR_NONE)
             }
             Coarse::Nodata => {
@@ -1205,7 +1485,7 @@ impl Floors {
     }
 
     fn chart_ft(&mut self, lat: f64, lon: f64) -> i32 {
-        let Some(r) = &mut self.chart else {
+        let Some(r) = &self.chart else {
             return FLOOR_NONE;
         };
         let best = r.at(lat, lon).unwrap_or(FLOOR_NONE);
@@ -1593,13 +1873,15 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
                 if bounded {
                     f.set_terrain_limits(limits());
                 }
+                f.prepare_terrain().unwrap();
                 assert_eq!(f.terrain_ft(30.5, -88.5, 50.0).unwrap(), FLOOR_NONE);
                 assert_eq!(f.stats.tiles_void_refused, 1, "{bounded} {sentinel}");
                 assert_eq!(f.stats.tiles_refused, 1);
                 assert_eq!(f.stats.tiles_loaded, 0);
                 assert_eq!(f.stats.terrain_absent, 1);
-                assert_eq!(f.stats.terrain_missing, 1);
-                assert_eq!(f.stats.terrain_budget_refused, 0);
+                // A lookup on a refused tile is told from one on a tile the directory lacks.
+                assert_eq!(f.stats.terrain_missing, 0);
+                assert_eq!(f.stats.terrain_budget_refused, 1);
                 // Asked again, the tile is not read again and is still no coverage.
                 assert_eq!(f.terrain_ft(30.5, -88.5, 50.0).unwrap(), FLOOR_NONE);
                 assert_eq!((f.stats.tiles_void_refused, f.stats.tiles_refused), (1, 1));
@@ -1621,6 +1903,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             if bounded {
                 f.set_terrain_limits(limits());
             }
+            f.prepare_terrain().unwrap();
             assert_eq!(f.terrain_ft(30.5, -88.5, 50.0).unwrap(), 329);
             assert_eq!((f.stats.tiles_loaded, f.stats.tiles_void_refused), (1, 0));
             std::fs::remove_dir_all(dir).unwrap();
@@ -1631,10 +1914,656 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             if bounded {
                 f.set_terrain_limits(limits());
             }
+            f.prepare_terrain().unwrap();
             assert_eq!(f.terrain_ft(30.5, -88.5, 50.0).unwrap(), 329);
             assert_eq!((f.stats.tiles_loaded, f.stats.tiles_refused), (1, 0));
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    fn copy_tile(dir: &Path, name: &str) {
+        let bytes = std::fs::read(dir.join("USGS_1_n31w089.tif")).unwrap();
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+
+    fn at_point() -> SamplePoint {
+        SamplePoint {
+            lat_e7: 305_000_000,
+            lon_e7: -885_000_000,
+            radius_m: 50.0,
+            track_deg: -1,
+        }
+    }
+
+    // Mutation killed: a lookup that reads a file or decodes a tile. The reads are counted at
+    // setup and must not move over any number of lookups, in the tile, beside it and far away.
+    // REQ: OA-REG-099
+    #[test]
+    fn a_step_reads_no_tile_after_setup() {
+        let dir = tile_dir("noread", 100.0, None);
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        f.set_terrain_limits(limits());
+        assert_eq!((f.stats.tile_reads, f.stats.tiles_loaded), (0, 0));
+        let prep = f.prepare_terrain().unwrap();
+        assert_eq!((prep.listed, prep.loaded, prep.refused), (1, 1, 0));
+        assert_eq!((f.stats.tile_reads, f.stats.tiles_loaded), (1, 1));
+        assert_eq!(f.terrain_hashes().len(), 1);
+        let setup = (
+            f.stats.tile_reads,
+            f.stats.tiles_loaded,
+            f.stats.ns_tile_read,
+        );
+        // Lookups inside the tile, across its edge and in tiles that exist as files nowhere.
+        // A tile file appearing in the directory after setup is not read either.
+        copy_tile(&dir, "USGS_1_n31w088.tif");
+        for (lat, lon) in [
+            (30.5, -88.5),
+            (30.9999, -88.9999),
+            (30.5, -87.9999),
+            (31.5, -88.5),
+            (45.0, -100.0),
+            (0.0, 0.0),
+        ] {
+            for radius in [1.0, 50.0, 5_000.0] {
+                f.terrain_ft(lat, lon, radius).unwrap();
+            }
+        }
+        f.floor_at(&at_point()).unwrap();
+        assert_eq!(
+            (
+                f.stats.tile_reads,
+                f.stats.tiles_loaded,
+                f.stats.ns_tile_read
+            ),
+            setup
+        );
+        assert_eq!(f.terrain_ft(30.5, -88.5, 50.0).unwrap(), 329);
+        assert_eq!(f.terrain_ft(30.5, -87.5, 50.0).unwrap(), FLOOR_NONE);
+        assert_eq!(f.stats.tile_reads, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Mutation killed: reading a tile in a lookup when setup did not.
+    // REQ: OA-REG-099
+    #[test]
+    fn terrain_that_was_not_read_at_setup_fails_the_lookup_and_reads_nothing() {
+        let dir = tile_dir("unprepared", 100.0, None);
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        let refused = "terrain tiles were not read at setup".to_string();
+        assert_eq!(f.terrain_ft(30.5, -88.5, 50.0), Err(refused.clone()));
+        assert_eq!(f.floor_at(&at_point()).err(), Some(refused));
+        assert_eq!((f.stats.tile_reads, f.stats.tiles_loaded), (0, 0));
+        f.prepare_terrain().unwrap();
+        assert_eq!(f.terrain_ft(30.5, -88.5, 50.0).unwrap(), 329);
+        // Preparing again reads nothing more.
+        assert_eq!(f.prepare_terrain().unwrap(), TerrainPrep::default());
+        assert_eq!(f.stats.tile_reads, 1);
+        // No directory: no terrain lookup, no read, and nothing to prepare.
+        let mut none = Floors::new(None, None, None);
+        assert_eq!(none.prepare_terrain().unwrap(), TerrainPrep::default());
+        assert_eq!(none.floor_at(&at_point()).unwrap().terrain_ft, FLOOR_NONE);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Mutation killed: a tile budget off by one, or taken in another order than cell order.
+    // REQ: OA-REG-099
+    #[test]
+    fn the_tile_budget_is_met_at_setup_in_order_of_cell_with_the_rest_refused_and_counted() {
+        let dir = tile_dir("budget", 100.0, None);
+        copy_tile(&dir, "USGS_1_n31w090.tif");
+        copy_tile(&dir, "USGS_1_n31w088.tif");
+        for (max_tiles, loaded, refused) in [(3usize, 3u64, 0u64), (2, 2, 1), (1, 1, 2), (0, 0, 3)]
+        {
+            let mut f = Floors::new(Some(dir.clone()), None, None);
+            f.set_terrain_limits(TerrainServiceLimits {
+                max_tiles,
+                ..limits()
+            });
+            let prep = f.prepare_terrain().unwrap();
+            assert_eq!(
+                (prep.listed, prep.loaded, prep.refused),
+                (3, loaded, refused),
+                "{max_tiles}"
+            );
+            assert_eq!(f.stats.terrain_budget_refused, refused);
+            assert_eq!(f.stats.tiles_refused, refused);
+            // Cells are taken west to east: w090, w089, w088 (no area names one first).
+            let held: Vec<bool> = [-90, -89, -88]
+                .iter()
+                .map(|&lon| f.loaded.contains(&(30, lon)))
+                .collect();
+            let expect = [loaded >= 1, loaded >= 2, loaded >= 3];
+            assert_eq!(held, expect, "{max_tiles}");
+            let cut: Vec<bool> = [-90, -89, -88]
+                .iter()
+                .map(|&lon| f.refused.contains(&(30, lon)))
+                .collect();
+            assert_eq!(cut, expect.map(|h| !h), "{max_tiles}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Mutation killed: the tiles the adapted areas need taken after the rest, or not taken first.
+    // REQ: OA-REG-099
+    #[test]
+    fn the_tiles_the_adapted_areas_reach_are_read_before_the_rest_under_the_budget() {
+        let dir = tile_dir("priority", 100.0, None);
+        copy_tile(&dir, "USGS_1_n31w090.tif");
+        copy_tile(&dir, "USGS_1_n31w088.tif");
+        for (max_tiles, expect) in [
+            (3usize, [true, true, true]),
+            (2, [true, false, true]),
+            (1, [false, false, true]),
+        ] {
+            let mut f = Floors::new(Some(dir.clone()), None, None);
+            f.set_terrain_limits(TerrainServiceLimits {
+                max_tiles,
+                ..limits()
+            });
+            // An airport area in cell (30, -88): its tile is taken first, then w090, w089.
+            f.set_airports(vec![AirportArea {
+                lat: 30.5,
+                lon: -87.5,
+                radius_m: 5_000.0,
+                ceiling_ft: 3_000,
+                clearance_ft: 200,
+            }]);
+            f.prepare_terrain().unwrap();
+            let held: Vec<bool> = [-90, -89, -88]
+                .iter()
+                .map(|&lon| f.loaded.contains(&(30, lon)))
+                .collect();
+            assert_eq!(held, expect, "{max_tiles}");
+        }
+        // No room for even the needed tile: the start is refused, naming it.
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        f.set_terrain_limits(TerrainServiceLimits {
+            max_tiles: 0,
+            ..limits()
+        });
+        f.set_airports(vec![AirportArea {
+            lat: 30.5,
+            lon: -87.5,
+            radius_m: 5_000.0,
+            ceiling_ft: 3_000,
+            clearance_ft: 200,
+        }]);
+        let err = f.prepare_terrain().unwrap_err();
+        assert!(err.starts_with("USGS_1_n31w088.tif: "), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A directory of `n` tiles in the cells of latitude 30, longitude -89 and -1 westward.
+    fn n_tile_dir(name: &str, n: usize) -> PathBuf {
+        let dir = tile_dir(name, 100.0, None);
+        for w in 1..n {
+            copy_tile(&dir, &format!("USGS_1_n31w{w:03}.tif"));
+        }
+        dir
+    }
+
+    // Mutation killed: a budget off by one at the real default (64), a refusal not named or not
+    // counted, or a lookup on a refused tile counted as a tile the directory lacks.
+    // REQ: OA-REG-099
+    #[test]
+    fn a_tile_outside_every_area_past_the_default_budget_is_refused_named_and_counted() {
+        for (n, loaded, refused) in [(63usize, 63u64, 0u64), (64, 64, 0), (65, 64, 1)] {
+            let dir = n_tile_dir("n-tiles", n);
+            let mut f = Floors::new(Some(dir.clone()), None, None);
+            f.set_terrain_limits(limits());
+            assert_eq!(limits().max_tiles, 64);
+            let prep = f.prepare_terrain().unwrap();
+            assert_eq!(
+                (prep.listed, prep.loaded, prep.refused),
+                (n, loaded, refused)
+            );
+            assert_eq!(f.stats.tiles_needed_refused, 0);
+            assert_eq!(f.stats.terrain_budget_refused, refused);
+            // Cells are taken in order; the last of them, longitude -1, is the one past 64.
+            let names: Vec<&str> = f.refused_tiles().iter().map(|(n, _)| n.as_str()).collect();
+            if refused == 0 {
+                assert!(names.is_empty());
+            } else {
+                assert_eq!(names, ["USGS_1_n31w001.tif"]);
+                assert_eq!(f.refused_tiles()[0].1, "over the tile budget");
+            }
+            // A lookup in the refused tile's cell is a refusal, never a tile the directory lacks.
+            assert_eq!(f.terrain_ft(30.5, -0.5, 50.0).unwrap(), FLOOR_NONE);
+            assert_eq!(
+                f.stats.terrain_budget_refused,
+                refused + u64::from(refused > 0)
+            );
+            assert_eq!(f.stats.terrain_missing, u64::from(refused == 0));
+            // A lookup on a cell no tile was ever in is missing, whatever was refused.
+            assert_eq!(f.terrain_ft(10.5, -60.5, 50.0).unwrap(), FLOOR_NONE);
+            assert_eq!(f.stats.terrain_missing, u64::from(refused == 0) + 1);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// Floors with one box over the 65 cells of latitude 30 to 34 and longitude -101 to -89, and a
+    /// directory holding a tile in each (the first is the tile `tile_dir` writes).
+    fn sixty_five_needed(name: &str, tiles: usize) -> (Floors, PathBuf) {
+        let dir = tile_dir(name, 100.0, None);
+        let mut cells = Vec::new();
+        for la in 30..=34 {
+            for lo in -101..=-89 {
+                cells.push((la, lo));
+            }
+        }
+        for &(la, lo) in cells.iter().take(tiles) {
+            let n = tile_name(la, lo).unwrap();
+            if n != "USGS_1_n31w089.tif" {
+                copy_tile(&dir, &n);
+            }
+        }
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        f.set_terrain_limits(limits());
+        f.set_areas(vec![(Area::Box(30.2, 34.8, -100.8, -88.2), 500)]);
+        (f, dir)
+    }
+
+    // Mutation killed: a needed tile lost to the budget without the start refused, or one not named.
+    // REQ: OA-REG-099
+    #[test]
+    fn a_needed_tile_past_the_default_budget_refuses_the_start_by_name() {
+        // 64 needed tiles fit; the 65th, in order of cell the last, does not.
+        let (mut f, dir) = sixty_five_needed("needed65", 65);
+        assert_eq!(f.needed_cells().unwrap().len(), 65);
+        let err = f.prepare_terrain().unwrap_err();
+        assert!(err.starts_with("USGS_1_n35w089.tif: "), "{err}");
+        assert!(err.contains("over the tile budget"), "{err}");
+        assert!(
+            err.contains("the session does not start without it"),
+            "{err}"
+        );
+        assert_eq!(
+            (f.stats.tiles_loaded, f.stats.tiles_needed_refused),
+            (64, 1)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        // 64 of them in the directory (the 65th absent): the start goes ahead, the absence named.
+        let (mut f, dir) = sixty_five_needed("needed64", 64);
+        let prep = f.prepare_terrain().unwrap();
+        assert_eq!(
+            (prep.loaded, prep.refused, f.stats.tiles_needed_refused),
+            (64, 0, 0)
+        );
+        assert_eq!(f.needed_tiles_missing(), ["USGS_1_n35w089.tif"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Mutation killed: a void or corrupt refused tile holding a slot of the budget, so that a good
+    // tile after it is refused. The corrupt tile sorts first (cell 29, -90), then 64 good tiles.
+    // REQ: OA-REG-099
+    #[test]
+    fn only_tiles_that_loaded_count_toward_the_tile_budget() {
+        for (good, loaded, refused) in [(63usize, 63u64, 1u64), (64, 64, 1), (65, 64, 2)] {
+            let dir = tile_dir("budget-loaded", 100.0, None);
+            std::fs::write(dir.join("USGS_1_n30w090.tif"), b"not a tiff").unwrap();
+            for k in 0..good - 1 {
+                copy_tile(&dir, &format!("USGS_1_n31w{:03}.tif", 90 + k));
+            }
+            let mut f = Floors::new(Some(dir.clone()), None, None);
+            f.set_terrain_limits(limits());
+            let prep = f.prepare_terrain().unwrap();
+            assert_eq!(prep.listed, good + 1, "{good}");
+            assert_eq!((prep.loaded, prep.refused), (loaded, refused), "{good}");
+            assert_eq!(f.stats.tiles_corrupt_refused, 1, "{good}");
+            assert_eq!(f.stats.terrain_budget_refused, refused - 1, "{good}");
+            let names: Vec<&str> = f.refused_tiles().iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names[0], "USGS_1_n30w090.tif", "{good}");
+            assert_eq!(f.refused_tiles()[0].1, "unreadable", "{good}");
+            if good == 65 {
+                assert_eq!(names[1], "USGS_1_n31w089.tif");
+                assert_eq!(f.refused_tiles()[1].1, "over the tile budget");
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    // Mutation killed: a needed tile that is void or corrupt let through, or an unneeded one that
+    // fails the start.
+    // REQ: OA-REG-099
+    #[test]
+    fn a_void_or_corrupt_tile_fails_the_start_only_if_an_area_reaches_it() {
+        let area = vec![(Area::Box(30.2, 30.8, -88.9, -88.1), 500)];
+        // Void and needed: the start is refused by name.
+        let dir = tile_dir("void-needed", -9999.0, None);
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        f.set_areas(area.clone());
+        let err = f.prepare_terrain().unwrap_err();
+        assert!(err.starts_with("USGS_1_n31w089.tif: "), "{err}");
+        assert!(err.contains("(void)"), "{err}");
+        assert_eq!(f.stats.tiles_needed_refused, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+        // Corrupt and needed: refused by name.
+        let dir = tile_dir("corrupt-needed", 100.0, None);
+        std::fs::write(dir.join("USGS_1_n31w089.tif"), b"not a tiff").unwrap();
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        f.set_areas(area.clone());
+        let err = f.prepare_terrain().unwrap_err();
+        assert!(err.contains("USGS_1_n31w089.tif"), "{err}");
+        assert!(
+            err.contains("the session does not start without it"),
+            "{err}"
+        );
+        assert_eq!(f.stats.tiles_needed_refused, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+        // Void, corrupt and not needed: the start goes ahead, each named and counted.
+        let dir = tile_dir("void-unneeded", -9999.0, None);
+        std::fs::write(dir.join("USGS_1_n41w088.tif"), b"not a tiff").unwrap();
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        let prep = f.prepare_terrain().unwrap();
+        assert_eq!((prep.listed, prep.loaded, prep.refused), (2, 0, 2));
+        assert_eq!(
+            f.refused_tiles(),
+            [
+                ("USGS_1_n31w089.tif".to_string(), "void"),
+                ("USGS_1_n41w088.tif".to_string(), "unreadable")
+            ]
+        );
+        assert_eq!(
+            (
+                f.stats.tiles_refused,
+                f.stats.tiles_void_refused,
+                f.stats.tiles_corrupt_refused,
+                f.stats.tiles_needed_refused
+            ),
+            (2, 1, 1, 0)
+        );
+        // And with no area at all, the corrupt tile over the budget is the same.
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Mutation killed: a tile in a subdirectory or a symbolic link read as if it were in the
+    // directory.
+    // REQ: OA-REG-099
+    #[test]
+    fn a_tile_under_a_subdirectory_or_that_is_a_symbolic_link_is_refused_by_name() {
+        let dir = tile_dir("sub", 100.0, None);
+        std::fs::create_dir_all(dir.join("more")).unwrap();
+        std::fs::copy(
+            dir.join("USGS_1_n31w089.tif"),
+            dir.join("more/USGS_1_n31w090.tif"),
+        )
+        .unwrap();
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        let err = f.prepare_terrain().unwrap_err();
+        assert!(err.starts_with("USGS_1_n31w090.tif: "), "{err}");
+        assert!(err.contains("under a subdirectory"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let dir = tile_dir("link", 100.0, None);
+        std::os::unix::fs::symlink(
+            dir.join("USGS_1_n31w089.tif"),
+            dir.join("USGS_1_n31w091.tif"),
+        )
+        .unwrap();
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        let err = f.prepare_terrain().unwrap_err();
+        assert!(err.starts_with("USGS_1_n31w091.tif: "), "{err}");
+        assert!(err.contains("symbolic link"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A file that only looks like a tile (another name) and a plain tile are no trouble.
+        let dir = tile_dir("plain", 100.0, None);
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        assert_eq!(f.prepare_terrain().unwrap().loaded, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // REQ: OA-REG-099
+    #[test]
+    fn the_tiles_the_adapted_areas_reach_and_the_directory_lacks_are_named_at_setup() {
+        let dir = tile_dir("needed", 100.0, None);
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        f.set_areas(vec![
+            // Inside the one tile held.
+            (Area::Box(30.2, 30.8, -88.9, -88.1), 500),
+            // Another tile.
+            (Area::Box(40.5, 40.6, -80.5, -80.4), 500),
+            // A circle on a corner of four cells, a polygon over two cells.
+            (Area::Circle(45.0, -100.0, 1_000.0), 500),
+            (
+                Area::Polygon(vec![(10.2, -70.5), (10.3, -69.5), (10.4, -70.2)]),
+                500,
+            ),
+        ]);
+        f.set_airports(vec![AirportArea {
+            lat: 30.5,
+            lon: -88.5,
+            radius_m: 5_000.0,
+            ceiling_ft: 3_000,
+            clearance_ft: 200,
+        }]);
+        let prep = f.prepare_terrain().unwrap();
+        let names: Vec<&str> = prep.needed_missing.iter().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            [
+                "USGS_1_n11w071",
+                "USGS_1_n11w070",
+                "USGS_1_n41w081",
+                "USGS_1_n45w101",
+                "USGS_1_n45w100",
+                "USGS_1_n46w101",
+                "USGS_1_n46w100",
+            ]
+            .map(|n| format!("{n}.tif"))
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+        );
+        assert_eq!(f.stats.tiles_needed_missing, 7);
+        assert_eq!(f.needed_tiles_missing(), prep.needed_missing.as_slice());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Mutation killed: a box at the span limit refused, one past it accepted, or a non-finite box
+    // or circle skipped without an error.
+    // REQ: OA-REG-099
+    #[test]
+    fn the_cells_a_box_names_stop_at_the_span_limit_and_a_circle_takes_its_bounding_box() {
+        let span = f64::from(MAX_NEEDED_SPAN);
+        let mut cells = BTreeSet::new();
+        assert!(add_box_cells(&mut cells, 10.5, 10.5 + span, -80.5, -80.5).is_ok());
+        assert_eq!(cells.len(), MAX_NEEDED_SPAN as usize + 1);
+        let mut wide = BTreeSet::new();
+        assert!(add_box_cells(&mut wide, 10.5, 10.5, -80.5, -80.5 + span).is_ok());
+        assert_eq!(wide.len(), MAX_NEEDED_SPAN as usize + 1);
+        let mut over = BTreeSet::new();
+        let e = add_box_cells(&mut over, 10.5, 11.5 + span, -80.5, -80.5).unwrap_err();
+        assert!(e.contains("wider than 20 degrees a side"), "{e}");
+        let e = add_box_cells(&mut over, 10.5, 10.5, -80.5, -80.5 + span + 1.0).unwrap_err();
+        assert!(e.contains("wider than 20 degrees a side"), "{e}");
+        let e = add_box_cells(&mut over, f64::NAN, 10.5, -80.5, -80.5).unwrap_err();
+        assert!(e.contains("not finite"), "{e}");
+        assert!(add_box_cells(&mut over, 10.5, f64::INFINITY, -80.5, -80.5).is_err());
+        assert!(add_box_cells(&mut over, 10.5, 10.5, f64::NAN, -80.5).is_err());
+        assert!(add_box_cells(&mut over, 10.5, 10.5, -80.5, f64::NEG_INFINITY).is_err());
+        assert!(add_circle_cells(&mut over, 45.0, -100.0, f64::NAN).is_err());
+        assert!(add_circle_cells(&mut over, f64::NAN, -100.0, 1_000.0).is_err());
+        assert!(over.is_empty());
+        // Swapped bounds name the same cells.
+        let mut swapped = BTreeSet::new();
+        assert!(add_box_cells(&mut swapped, 12.5, 10.5, -78.5, -80.5).is_ok());
+        assert_eq!(swapped.len(), 3 * 3);
+        let mut circle = BTreeSet::new();
+        assert!(add_circle_cells(&mut circle, 45.0, -100.0, 1_000.0).is_ok());
+        assert_eq!(circle.len(), 4);
+        let mut inside = BTreeSet::new();
+        assert!(add_circle_cells(&mut inside, 45.5, -100.5, 1_000.0).is_ok());
+        assert_eq!(inside.len(), 1);
+    }
+
+    // Mutation killed: an area whose tiles cannot be named skipped, so the start goes on without it.
+    // REQ: OA-REG-099
+    #[test]
+    fn an_area_too_wide_or_not_finite_refuses_the_start_and_names_the_area() {
+        let dir = std::env::temp_dir().join(format!("oa-floors-span-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let airport = |lat: f64, radius_m: f64| AirportArea {
+            lat,
+            lon: -80.5,
+            radius_m,
+            ceiling_ft: 3_000,
+            clearance_ft: 500,
+        };
+        // A malformed area never reaches here: `set_areas` refuses it and counts it.
+        let cases: [(Option<Area>, Option<AirportArea>, bool, &str); 7] = [
+            (Some(Area::Box(10.5, 30.5, -80.5, -80.5)), None, true, ""),
+            (
+                Some(Area::Box(10.5, 31.5, -80.5, -80.5)),
+                None,
+                false,
+                "clearance area 0 (a box)",
+            ),
+            (
+                Some(Area::Polygon(vec![
+                    (10.5, -80.5),
+                    (31.5, -80.5),
+                    (10.5, -79.5),
+                ])),
+                None,
+                false,
+                "clearance area 0 (a polygon)",
+            ),
+            (None, Some(airport(45.0, 1_000.0)), true, ""),
+            (
+                None,
+                Some(airport(45.0, 2_500_000.0)),
+                false,
+                "airport area 0 (45, -80.5)",
+            ),
+            (None, Some(airport(f64::NAN, 1_000.0)), false, "not finite"),
+            (None, Some(airport(45.0, f64::NAN)), false, "airport area 0"),
+        ];
+        for (area, airport, ok, named) in cases {
+            let mut f = Floors::new(Some(dir.clone()), None, None);
+            f.set_terrain_limits(limits());
+            if let Some(area) = area {
+                assert_eq!(f.set_areas(vec![(area, 500)]), 0);
+            }
+            if let Some(airport) = airport {
+                f.set_airports(vec![airport]);
+            }
+            let r = f.prepare_terrain();
+            assert_eq!(r.is_ok(), ok, "{named}: {r:?}");
+            if let Err(e) = r {
+                assert!(e.contains(named), "{e}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // REQ: OA-REG-099
+    #[test]
+    fn a_tile_file_name_is_read_back_to_its_cell_and_nothing_else_is_a_tile() {
+        for (lat, lon) in [(30, -89), (0, -1), (46, -100), (-1, -179), (89, -10)] {
+            let name = tile_name(lat, lon).unwrap();
+            assert_eq!(cell_of_tile_name(&name), Some((lat, lon)), "{name}");
+        }
+        assert_eq!(cell_of_tile_name("USGS_1_n31w089.tif"), Some((30, -89)));
+        for bad in [
+            "USGS_1_n31w89.tif",
+            "USGS_1_n3w089.tif",
+            "USGS_1_n31w0890.tif",
+            "USGS_1_n31w089.tiff",
+            "USGS_1_n31w089.tif.part",
+            "USGS_1_n31e089.tif",
+            "USGS_1_n31w000.tif",
+            "USGS_1_n3aw089.tif",
+            "USGS_1_n31w08x.tif",
+            "usgs_1_n31w089.tif",
+            "USGS_13_n31w089.tif",
+            "",
+        ] {
+            assert_eq!(cell_of_tile_name(bad), None, "{bad}");
+        }
+    }
+
+    /// `covers` as it was: the five points looked up one after the other.
+    fn covers_old(ix: &ObstacleIndex, lat: f64, lon: f64, radius_m: f64) -> bool {
+        let Some(cells) = &ix.coverage else {
+            return true;
+        };
+        let cos = lat.to_radians().cos().max(0.01);
+        let (dlat, dlon) = (
+            radius_m / M_PER_DEG_LAT_MIN,
+            radius_m / (M_PER_DEG_LAT_MIN * cos),
+        );
+        [
+            (-1.0, -1.0),
+            (-1.0, 1.0),
+            (1.0, -1.0),
+            (1.0, 1.0),
+            (0.0, 0.0),
+        ]
+        .iter()
+        .all(|&(a, b)| {
+            cells.contains(&(
+                cell_of(lat + a * dlat, COVER_CELL_DEG),
+                cell_of(lon + b * dlon, COVER_CELL_DEG),
+            ))
+        })
+    }
+
+    // Mutation killed: a corner left unchecked because another fell in the same cell, or a cell
+    // taken for held that was not. Both sides of every cell edge are asked, at many radii.
+    // REQ: OA-REG-099
+    #[test]
+    fn the_coverage_check_equals_the_five_lookups_it_replaces() {
+        let mut r = Rng(0x00c0_ffee);
+        let mut ix = ObstacleIndex::default();
+        assert!(ix.covers(40.0, -88.0, 100.0) && covers_old(&ix, 40.0, -88.0, 100.0));
+        let mut cells = CellSet::default();
+        for a in 78..84 {
+            for b in -180..-174 {
+                if r.unit() < 0.7 {
+                    cells.insert((a, b));
+                }
+            }
+        }
+        ix.coverage = Some(cells);
+        let (mut yes, mut no) = (0, 0);
+        for _ in 0..20_000 {
+            // Points about the cell edges of 0.5 degree, and radii from none to several cells.
+            let edge_lat = f64::from(r.pick(8) as i32 + 78) * COVER_CELL_DEG;
+            let edge_lon = f64::from(r.pick(8) as i32 - 180) * COVER_CELL_DEG;
+            let (lat, lon) = (
+                edge_lat + r.range(-0.01, 0.01) * [0.0, 1.0, 20.0][r.pick(3)],
+                edge_lon + r.range(-0.01, 0.01) * [0.0, 1.0, 20.0][r.pick(3)],
+            );
+            let radius = [0.0, 10.0, 500.0, 5_000.0, 40_000.0, 90_000.0][r.pick(6)];
+            let got = ix.covers(lat, lon, radius);
+            assert_eq!(
+                got,
+                covers_old(&ix, lat, lon, radius),
+                "{lat} {lon} {radius}"
+            );
+            if got {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+        }
+        assert!(yes > 500 && no > 500, "{yes} {no}");
+    }
+
+    // REQ: OA-REG-099
+    #[test]
+    fn a_checkpoint_shares_the_terrain_it_does_not_copy_it() {
+        let dir = tile_dir("shared", 100.0, None);
+        let mut f = Floors::new(Some(dir.clone()), None, None);
+        f.prepare_terrain().unwrap();
+        let copy = f.checkpoint().unwrap();
+        assert!(Arc::ptr_eq(&f.coarse, &copy.coarse));
+        assert_eq!(copy.stats.tile_reads, 1);
+        assert_eq!(copy.terrain_hashes(), f.terrain_hashes());
+        let mut copy = copy;
+        assert_eq!(copy.terrain_ft(30.5, -88.5, 50.0).unwrap(), 329);
+        assert_eq!(copy.stats.tile_reads, 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     // ---- Terrain-warning lookups: the old code is the oracle of the new. ----
@@ -1672,7 +2601,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         best
     }
 
-    /// The old tile budget check, with its `BTreeSet`.
+    /// The tile budget check with its `BTreeSet` (the rule: only loaded tiles count).
     fn tile_budget_refuses_old(
         f: &Floors,
         limits: TerrainServiceLimits,
@@ -1693,12 +2622,9 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
                 break;
             }
         }
-        let attempts = f.loaded.len() + f.absent.len() + f.refused.len();
-        let new_needed = candidates
-            .iter()
-            .filter(|c| !f.loaded.contains(c) && !f.absent.contains(c) && !f.refused.contains(c))
-            .count();
-        attempts.saturating_add(new_needed) > limits.max_tiles
+        // Only tiles that loaded hold a slot: a refused or absent one does not.
+        let new_needed = candidates.iter().filter(|c| !f.loaded.contains(c)).count();
+        f.loaded.len().saturating_add(new_needed) > limits.max_tiles
     }
 
     /// A fixed-seed generator (splitmix64).
@@ -2240,7 +3166,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         }
     }
 
-    // REQ: OA-MSAW-059
+    // REQ: OA-REG-099
     #[test]
     fn the_stored_airport_reach_equals_the_old_lookup_and_follows_the_airports() {
         let mut r = Rng(0xA1B2);
@@ -2657,6 +3583,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
     fn the_stage_clocks_all_count_time() {
         let dir = tile_dir("clocks", 100.0, None);
         let mut f = Floors::new(Some(dir.clone()), None, None);
+        f.prepare_terrain().unwrap();
         let p = SamplePoint {
             lat_e7: 305_000_000,
             lon_e7: -885_000_000,

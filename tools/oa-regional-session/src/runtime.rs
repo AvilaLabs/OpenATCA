@@ -5227,6 +5227,47 @@ pub fn regional_enable_synthetic_msaw(runtime: &mut RegionalRuntime) -> Result<(
     regional_attach_msaw(runtime, service)
 }
 
+/// What the route conformance did on the newest cutoff, `None` when it is off (OA-REG-097).
+pub fn regional_route_conform_last(
+    runtime: &RegionalRuntime,
+) -> Option<crate::route_conform::CutoffWork> {
+    surveillance::route_conform_last(&runtime.surveillance)
+}
+
+/// The tracks the level bust alert has a memory of on the newest cutoff: those whose flight has
+/// an assigned or interim altitude (OA-REG-097).
+pub fn regional_level_bust_tracks(runtime: &RegionalRuntime) -> usize {
+    surveillance::alt_conform_tracks(&runtime.surveillance)
+}
+
+/// A runtime whose parallel-final monitor runs on `adaptation` (an `OAFM-1` body for facility
+/// ZAU) over `model`, on the given profile and with conflict alert on its development settings:
+/// the whole-NAS measurement's runtime (OA-REG-097). A body the parser refuses, or a pair the
+/// model's thresholds cannot place, refuses the start.
+pub fn regional_new_with_final_monitor_and_profile(
+    model: Model,
+    snapshot_sha256: [u8; 32],
+    centre: [u8; 4],
+    cfg: SurveillanceConfig,
+    profile: RegionalRunProfile,
+    adaptation: &[u8],
+) -> Result<RegionalRuntime, String> {
+    regional_new_with_source_identity_and_checkpoint(
+        RegionalModelSource {
+            model,
+            expected_snapshot_sha256: snapshot_sha256,
+            issued_manifest_sha256: None,
+            ca_preset: None,
+            final_monitor: issued_final_monitor("ZAU", Some(adaptation))?,
+        },
+        centre,
+        cfg,
+        profile,
+        DEFAULT_SESSION_NAMESPACE,
+        oa_audit_core::genesis(),
+    )
+}
+
 /// Turns the route conformance on (OA-FLT-062, OA-DSP-126). Refused by name when the setup is
 /// refused for this profile or the feature is already on; the session goes on without it.
 pub fn regional_enable_route_conform(
@@ -5234,6 +5275,54 @@ pub fn regional_enable_route_conform(
     setup: crate::route_conform::RouteConformSetup,
 ) -> Result<(), String> {
     surveillance::surveillance_enable_route_conform(&mut runtime.surveillance, setup)
+}
+
+/// Gives up the scope's cached background, one frame of pixels: every later frame is drawn whole,
+/// with the same pixels and digest, a little slower. For a headless run that holds memory down.
+pub fn regional_release_scope_background(runtime: &mut RegionalRuntime) -> Result<(), String> {
+    surveillance::surveillance_release_scope_background(&mut runtime.surveillance)
+}
+
+/// What the terrain warning's floor lookups did so far (OA-REG-097), `None` for the synthetic
+/// terrain.
+pub fn regional_msaw_floor_stats(
+    runtime: &RegionalRuntime,
+) -> Option<crate::msaw_bridge::floors::FloorStats> {
+    surveillance::msaw_floor_stats(&runtime.surveillance)
+}
+
+/// The terrain tiles the terrain warning refused at setup (OA-REG-099), as `name (reason)`.
+pub fn regional_msaw_refused_tiles(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::msaw_refused_tiles(&runtime.surveillance)
+}
+
+/// Bytes the scope's cached background holds now: one frame of pixels (width times 4 times
+/// height) while it is kept, zero once [`regional_release_scope_background`] has given it up
+/// (OA-REG-097).
+pub fn regional_scope_background_bytes(runtime: &RegionalRuntime) -> usize {
+    surveillance::surveillance_scope_background_bytes(&runtime.surveillance)
+}
+
+/// The list rows and saved digest states the scope's region redraw has room for; none of either
+/// once [`regional_release_scope_background`] has given up the background it copies bands from.
+pub fn regional_region_redraw_room(runtime: &RegionalRuntime) -> (usize, usize) {
+    surveillance::surveillance_region_redraw_room(&runtime.surveillance)
+}
+
+/// A test gives the scope another centre and range between two frames.
+#[cfg(test)]
+pub(crate) fn regional_set_scope_view_for_test(
+    runtime: &mut RegionalRuntime,
+    centre_lat_e7: i32,
+    centre_lon_e7: i32,
+    range_nm: f64,
+) -> Result<(), String> {
+    surveillance::surveillance_set_view(
+        &mut runtime.surveillance,
+        centre_lat_e7,
+        centre_lon_e7,
+        range_nm,
+    )
 }
 
 fn available_msaw_marker_rows(runtime: &RegionalRuntime) -> Result<usize, String> {

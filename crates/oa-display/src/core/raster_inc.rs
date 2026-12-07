@@ -64,6 +64,10 @@ pub struct Incremental {
     hash: [Vec<u64>; TABLES],
     span: [Vec<u32>; TABLES],
     layer: [Vec<u8>; TABLES],
+    /// Rows each table has room for. The three tables above are reserved to this and grow to the
+    /// longest list drawn (a push never passes the room), so the pages of rows no list reaches
+    /// are never touched.
+    room: [usize; TABLES],
     /// Rows of each table the last draw held.
     len: [usize; TABLES],
     hits: [Vec<u32>; TABLES],
@@ -117,11 +121,10 @@ pub fn incremental_counts(inc: &Incremental) -> (u64, u64) {
 
 /// Allocates the state for lists of at most `caps` rows and frames of `spec`.
 pub fn incremental_new(caps: &ListCaps, spec: &FrameSpec) -> Result<Incremental, RenderError> {
-    fn table<T: Clone + Default>(n: usize) -> Result<Vec<T>, RenderError> {
+    fn table<T>(n: usize) -> Result<Vec<T>, RenderError> {
         let mut v = Vec::new();
         v.try_reserve_exact(n)
             .map_err(|_| RenderError::BadFrame("incremental state could not be allocated"))?;
-        v.resize(n, T::default());
         Ok(v)
     }
     let rows = [
@@ -147,8 +150,7 @@ pub fn incremental_new(caps: &ListCaps, spec: &FrameSpec) -> Result<Incremental,
             *h = table(n as usize)?;
             *s = table(n as usize)?;
             *l = table(n as usize)?;
-            x.try_reserve_exact(n as usize)
-                .map_err(|_| RenderError::BadFrame("incremental state could not be allocated"))?;
+            *x = table(n as usize)?;
         }
     }
     let marks_rows = spec.height as usize / MARK_ROWS + 2;
@@ -160,6 +162,7 @@ pub fn incremental_new(caps: &ListCaps, spec: &FrameSpec) -> Result<Incremental,
         hash,
         span,
         layer,
+        room: rows,
         len: [0; TABLES],
         hits,
         valid: false,
@@ -178,6 +181,41 @@ pub fn incremental_new(caps: &ListCaps, spec: &FrameSpec) -> Result<Incremental,
         fail_held: false,
         static_hash: 0,
     })
+}
+
+/// The state of a display that never redraws a band: no room for any row and none for the digest's
+/// saved states, so every draw is the whole list and every digest hashes the whole frame, with the
+/// same pixels and digests. For a run that gives up the cached background a band is copied from.
+pub fn incremental_none(spec: &FrameSpec) -> Incremental {
+    Incremental {
+        hash: Default::default(),
+        span: Default::default(),
+        layer: Default::default(),
+        room: [0; TABLES],
+        len: [0; TABLES],
+        hits: Default::default(),
+        valid: false,
+        spec: *spec,
+        brightness: None,
+        marks: Vec::new(),
+        marks_rows: 0,
+        marks_valid: false,
+        dirty_from: 0,
+        hashed_rows: 0,
+        bands: 0,
+        wholes: 0,
+        held: Vec::new(),
+        held_len: 0,
+        held_rows: 0,
+        fail_held: false,
+        static_hash: 0,
+    }
+}
+
+/// The rows of the list the tables have room for, and the digest states `marks` has room for;
+/// both zero for a state made by [`incremental_none`].
+pub fn incremental_room(inc: &Incremental) -> (usize, usize) {
+    (inc.room.iter().sum(), inc.marks_rows)
 }
 
 /// Makes room, once, for [`HELD_MAX`] frames to be held. Without it [`incremental_hold`] holds
@@ -497,16 +535,17 @@ fn diff_and_record(l: &DisplayList, inc: &mut Incremental, height: i64) -> Chang
     for t in 0..TABLES {
         let n = table_len(l, t);
         let layers = layer_column(l, t);
-        let (Some(hashes), Some(spans), Some(kept_layers), Some(old_len)) = (
+        let (Some(hashes), Some(spans), Some(kept_layers), Some(old_len), Some(room)) = (
             inc.hash.get_mut(t),
             inc.span.get_mut(t),
             inc.layer.get_mut(t),
             inc.len.get(t).copied(),
+            inc.room.get(t).copied(),
         ) else {
             out.too_big = true;
             continue;
         };
-        if n > hashes.len() || layers.len() != n {
+        if n > room || layers.len() != n {
             out.too_big = true;
             continue;
         }
@@ -515,6 +554,12 @@ fn diff_and_record(l: &DisplayList, inc: &mut Incremental, height: i64) -> Chang
             let hash = row_hash(l, t, row);
             let layer = layers.get(i).copied().unwrap_or(0);
             let span = pack_span(rows_of_primitive(l, t, row), height);
+            if i == hashes.len() {
+                // The longest list so far; the room was made for `n`, so these do not allocate.
+                hashes.push(0);
+                spans.push(0);
+                kept_layers.push(0);
+            }
             let (Some(h), Some(s), Some(k)) =
                 (hashes.get_mut(i), spans.get_mut(i), kept_layers.get_mut(i))
             else {
@@ -646,7 +691,7 @@ fn redraw_band(
         let x = inc.hits.get_mut(t)?;
         x.clear();
         // Room was made for one hit per row of the table, and a push never passes it.
-        let room = inc.hash.get(t)?.len();
+        let room = *inc.room.get(t)?;
         let (layers, spans) = (inc.layer.get(t)?, inc.span.get(t)?);
         for i in 0..*inc.len.get(t)? {
             let (layer, span) = (*layers.get(i)?, *spans.get(i)?);
@@ -715,7 +760,10 @@ pub fn frame_digest_incremental(
     };
     let mut h = if mark == 0 {
         inc.marks.clear();
-        inc.marks.push(first.clone());
+        // A state with no room for saved states (`incremental_none`) keeps none.
+        if inc.marks_rows > 0 {
+            inc.marks.push(first.clone());
+        }
         first
     } else {
         inc.marks.truncate(mark + 1);
@@ -1523,6 +1571,87 @@ mod tests {
         let mut whole = vec![0u8; frame_len(&spec)];
         rasterize(&l, &spec, &mut whole).unwrap();
         assert_eq!(buf, whole);
+    }
+
+    // Derivation: a state made for `caps()` and an 80-row frame holds, per table, 8 (hash) + 4 (span)
+    // + 1 (layer) + 4 (hit) bytes a row, for 300 rects, 300 circles, 200 polylines, 600 lines and 300
+    // texts (1,700 rows), and 80 / 16 + 2 = 7 saved digest states; all of it reserved and none of it
+    // filled until a list is drawn. The state of a display that redraws no band has none of it.
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_state_made_for_region_redraw_has_room_for_its_tables_and_one_made_for_none_has_none() {
+        let spec = FrameSpec {
+            width: 5,
+            height: 80,
+            stride: 24,
+        };
+        let made = incremental_new(&caps(), &spec).unwrap();
+        assert_eq!(incremental_room(&made), (1_700, 7));
+        assert_eq!(made.hash[3].capacity(), 600);
+        assert_eq!(made.span[3].capacity(), 600);
+        assert_eq!(made.layer[3].capacity(), 600);
+        assert_eq!(made.hits[3].capacity(), 600);
+        assert_eq!(made.marks.capacity(), 7);
+        // Reserved, not touched: no row is held until a list is drawn.
+        assert!(made.hash.iter().all(|v| v.is_empty()));
+        let none = incremental_none(&spec);
+        assert_eq!(incremental_room(&none), (0, 0));
+        let bytes: usize = [&none.hash, &none.hits]
+            .iter()
+            .flat_map(|t| t.iter().map(|v| v.capacity() * 8))
+            .chain(none.span.iter().map(|v| v.capacity()))
+            .chain(none.layer.iter().map(|v| v.capacity()))
+            .chain([none.marks.capacity(), none.held.capacity()])
+            .sum();
+        assert_eq!(bytes, 0);
+    }
+
+    // Derivation: with no room for any row every non-empty list is too big for the state, so each
+    // draw is whole and counted, no table or saved digest state is ever made, and the pixels and
+    // the digest are those of the whole draw; the same unchanged list on a state made for it is
+    // drawn whole once and then found to differ from the buffer in no row.
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_state_made_for_none_draws_every_frame_whole_to_the_same_pixels_and_digest() {
+        let (spec, key, l) = fixed_world();
+        let b = brightness_new(100).unwrap();
+        let mut scratch = raster_scratch_new(&caps()).unwrap();
+        let mut cache = static_cache_new(&spec).unwrap();
+        let mut none = incremental_none(&spec);
+        let mut made = incremental_new(&caps(), &spec).unwrap();
+        let mut whole = vec![0u8; frame_len(&spec)];
+        rasterize(&l, &spec, &mut whole).unwrap();
+        for (inc, counts) in [(&mut none, (0, 3)), (&mut made, (0, 1))] {
+            let mut buf = vec![0u8; frame_len(&spec)];
+            let mut draws = Vec::new();
+            for _ in 0..3 {
+                draws.push(
+                    rasterize_incremental(
+                        &l,
+                        &spec,
+                        &mut buf,
+                        &mut Caches {
+                            scratch: &mut scratch,
+                            cache: &mut cache,
+                            key: &key,
+                        },
+                        inc,
+                        b,
+                    )
+                    .unwrap(),
+                );
+                assert_eq!(buf, whole);
+                let digest = frame_digest_incremental(&spec, &buf, inc, Sha256::new()).unwrap();
+                assert_eq!(digest, frame_digest(&spec, &whole).unwrap());
+            }
+            assert_eq!(incremental_counts(inc), counts);
+            assert_eq!(draws[0], Drawn::Whole);
+        }
+        assert_eq!(incremental_room(&none), (0, 0));
+        assert!(none.hash.iter().all(|v| v.capacity() == 0));
+        assert!(none.marks.capacity() == 0 && none.marks.is_empty());
+        // The state made for rows holds as many as the list has, no more.
+        assert_eq!(made.hash.iter().map(Vec::len).sum::<usize>(), 3);
     }
 
     // REQ: OA-DSP-142

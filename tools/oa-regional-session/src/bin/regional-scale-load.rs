@@ -5,6 +5,9 @@
 //! regional runtime, one receipt cutoff per simulated second, and prints the measurement table.
 //! The load and every product are deterministic; wall-clock time and memory are printed, never
 //! hashed (RULESET B6). Build and run in release.
+//!
+//! `regional-scale-load --whole-nas --clip FILE [--gate]` runs a recorded clip with every net that
+//! runs without flight plans on and the scope drawn at 1920 x 1080 (`whole_nas.rs`, OA-REG-097).
 
 use oa_regional_session::bundle;
 use oa_regional_session::scale_clip::{run_clip_report, ClipArgs, ClipConfig};
@@ -19,7 +22,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO]]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -58,6 +61,14 @@ struct Args {
     check_redraws: bool,
     /// With `--input-response`: leave the commands' frame digests off the response path.
     digests_after: bool,
+    /// Every net that runs without flight plans, the scope drawn, per-update times (OA-REG-097).
+    whole_nas: bool,
+    /// Exit 1 when the whole-NAS run is over its limits or a net did nothing.
+    gate: bool,
+    /// The terrain warning's manifest of a local whole-NAS run.
+    msaw_inputs: Option<PathBuf>,
+    /// Keep the scope's cached background in a whole-NAS run.
+    keep_background_cache: bool,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -94,6 +105,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         scalar_sha256: false,
         check_redraws: false,
         digests_after: false,
+        whole_nas: false,
+        gate: false,
+        msaw_inputs: None,
+        keep_background_cache: false,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -131,6 +146,12 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--memory" => out.memory = true,
             "--heap" => out.heap = true,
             "--default-profile" => out.default_profile = true,
+            "--whole-nas" => out.whole_nas = true,
+            "--gate" => out.gate = true,
+            "--keep-background-cache" => out.keep_background_cache = true,
+            "--msaw-inputs" => {
+                out.msaw_inputs = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
+            }
             "--phases" => out.phases = true,
             "--scalar-sha256" => out.scalar_sha256 = true,
             "--check-redraws" => out.check_redraws = true,
@@ -146,6 +167,16 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             }
         }
     }
+    oa_regional_session::whole_nas::refuse_options(
+        &oa_regional_session::whole_nas::OptionsGiven {
+            whole_nas: out.whole_nas,
+            gate: out.gate,
+            msaw_inputs: out.msaw_inputs.is_some(),
+            keep_background_cache: out.keep_background_cache,
+            memory: out.memory,
+            out: out.clip.out.is_some(),
+        },
+    )?;
     Ok(out)
 }
 
@@ -325,6 +356,50 @@ fn run_drill(args: &Args, drill: &oa_regional_session::scale_drill::Drill) -> Ex
     }
 }
 
+/// `--whole-nas --clip FILE`: the recorded clip through every net that runs without flight plans
+/// with the scope drawn on every update (OA-REG-097). With `--gate`, exit 1 when it fails.
+fn whole_nas(args: &Args) -> ExitCode {
+    use oa_regional_session::whole_nas::{
+        failures, report, run_whole_nas_file, write_memory_tsv, write_updates_csv, Limits,
+        WholeNasConfig, FRAME_SIZE,
+    };
+    let Some(clip) = &args.clip.clip else {
+        eprintln!("regional-scale-load: --whole-nas needs --clip FILE");
+        return ExitCode::from(2);
+    };
+    let config = WholeNasConfig {
+        from_s: args.clip.from_s,
+        to_s: args.clip.to_s,
+        size: args.clip.size.unwrap_or(FRAME_SIZE),
+        progress: args.progress,
+        msaw_inputs: args.msaw_inputs.clone(),
+        memory: args.memory,
+        keep_background_cache: args.keep_background_cache,
+    };
+    let run = match run_whole_nas_file(&config, clip) {
+        Ok(run) => run,
+        Err(message) => {
+            eprintln!("run failed: {message}");
+            return ExitCode::from(1);
+        }
+    };
+    if let Some(dir) = &args.clip.out {
+        if let Err(message) = write_updates_csv(dir, &run.updates) {
+            eprintln!("run failed: {message}");
+            return ExitCode::from(1);
+        }
+        if let Some(table) = &run.memory_tsv {
+            if let Err(message) = write_memory_tsv(dir, table) {
+                eprintln!("run failed: {message}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let limits = Limits::default();
+    println!("{}", report(&run, &limits));
+    ExitCode::from(u8::from(args.gate && !failures(&run, &limits).is_empty()))
+}
+
 fn main() -> ExitCode {
     let process_started = std::time::Instant::now();
     let args = match parse_args(std::env::args().skip(1)) {
@@ -361,6 +436,9 @@ fn main() -> ExitCode {
     }
     if let Some(dir) = &args.input_response {
         return input_response(&args, dir);
+    }
+    if args.whole_nas {
+        return whole_nas(&args);
     }
     stage_clock::set_enabled(args.stages);
     if let Some(clip) = &args.clip.clip {
@@ -525,5 +603,23 @@ mod tests {
         assert!(args.render);
         assert_eq!(args.seconds, 7);
         assert!(parse(&[]).unwrap().clip.clip.is_none());
+    }
+
+    // REQ: OA-REG-097
+    #[test]
+    fn the_whole_nas_flags_reach_the_arguments_and_are_off_without_them() {
+        let args = parse(&[
+            "--whole-nas",
+            "--gate",
+            "--clip",
+            "a.clip",
+            "--size",
+            "800x600",
+        ])
+        .unwrap();
+        assert!(args.whole_nas && args.gate);
+        assert_eq!(args.clip.size, Some((800, 600)));
+        let none = parse(&["--clip", "a.clip"]).unwrap();
+        assert!(!none.whole_nas && !none.gate);
     }
 }

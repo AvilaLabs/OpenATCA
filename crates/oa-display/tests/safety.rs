@@ -1279,7 +1279,7 @@ fn the_also_line_is_held_to_its_width_and_says_how_many_it_left_out() {
         &[(Reason::Maintenance, u32::MAX)],
     ));
     assert_eq!(line, "MSAW ALSO: MAINTENANCE 999999+");
-    // Every reason at the largest count: two of the fifteen fit, the other thirteen are counted in the tail,
+    // Every reason at the largest count: two of the sixteen fit, the other fourteen are counted in the tail,
     // and the longest net name still gives a line within the 96 characters of a reserved row.
     let all: Vec<(Reason, u32)> = REASONS.iter().map(|&r| (r, u32::MAX)).collect();
     for net in NETS {
@@ -1291,7 +1291,35 @@ fn the_also_line_is_held_to_its_width_and_says_how_many_it_left_out() {
     let (_, line) = also_text(&also_status(NetId::AreaProximity, &all));
     assert_eq!(
         line,
-        "AREA PROXIMITY ALSO: BUDGET EXCEEDED 999999+, ALTIMETER REFUSED 999999+ +13 MORE"
+        "AREA PROXIMITY ALSO: BUDGET EXCEEDED 999999+, ALTIMETER REFUSED 999999+ +14 MORE"
+    );
+}
+
+// REQ: OA-REG-101
+#[test]
+fn the_terrain_tiles_notice_shows_with_its_count_and_is_counted_when_the_line_is_full() {
+    let (any, line) = also_text(&also_status(NetId::Msaw, &[(Reason::TerrainNotLoaded, 35)]));
+    assert!(any);
+    assert_eq!(line, "MSAW ALSO: TERRAIN NOT LOADED 35");
+    // Zero is not in force.
+    assert_eq!(
+        also_text(&also_status(NetId::Msaw, &[(Reason::TerrainNotLoaded, 0)])),
+        (false, String::new())
+    );
+    // On a full line it is not dropped silently: the tail counts it. "MSAW ALSO: " is 11,
+    // "BUDGET EXCEEDED 999999" 22 and ", ALTIMETER REFUSED 999999" 26, so ", TERRAIN NOT LOADED 1"
+    // (22) makes 81: left out, and the tail says one.
+    let (_, line) = also_text(&also_status(
+        NetId::Msaw,
+        &[
+            (Reason::BudgetExceeded, 999_999),
+            (Reason::AltimeterRefused, 999_999),
+            (Reason::TerrainNotLoaded, 1),
+        ],
+    ));
+    assert_eq!(
+        line,
+        "MSAW ALSO: BUDGET EXCEEDED 999999, ALTIMETER REFUSED 999999 +1 MORE"
     );
 }
 

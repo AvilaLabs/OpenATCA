@@ -234,6 +234,69 @@ jobs:
           wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/drawn.err" | awk '{print $NF}')
           printf 'drawn load: peak resident %s KiB, wall %s\n' "$hwm" "$wall" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 .github/scripts/check_frame_p99.py "$RUNNER_TEMP/drawn.out" 200 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Row w2-39 (OA-REG-097): the whole NAS on one machine. The real recorded hour (the same pinned asset as the memory
+  # check above) runs through every net that can run without flight plans with the scope drawn on each one-second
+  # update at 1920x1080 (`regional-scale-load --whole-nas --gate`). The job fails when the 99th percentile of the
+  # whole update is over 500 ms or any update is over 1,000 ms (real time with 2x margin on this 4-core runner), when
+  # a net that can look at a track evaluated none, or when the peak memory is over the whole-NAS limit
+  # (whole_nas_memory_limit_kib) pinned in validation/real-hour/PIN. Public data and the repository's synthetic adaptation only: no CIFP, chart or NASR
+  # goes to CI, and the report says which nets ran on synthetic settings. A missing release fails the job here, on
+  # a wip branch too.
+  whole-nas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: The whole NAS runs in real time with every net on
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -uo pipefail
+          set +e
+          printf 'runner: %s logical cores, %s\n' "$(nproc)" "$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)" | tee -a "$GITHUB_STEP_SUMMARY"
+          /usr/bin/time -v target/release/regional-scale-load --whole-nas --gate --clip "$CLIP" --out "$RUNNER_TEMP/whole-nas" \
+            > "$RUNNER_TEMP/whole.out" 2> "$RUNNER_TEMP/whole.err"
+          run_status=$?
+          hwm=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/whole.err" | awk '{print $NF}')
+          wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/whole.err" | awk '{print $NF}')
+          if (( run_status != 0 )); then head -n 20 "$RUNNER_TEMP/whole.err"; fi
+          { echo '```'; cat "$RUNNER_TEMP/whole.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/whole.out"
+          printf 'whole NAS: peak resident %s KiB, wall %s\n' "$hwm" "$wall" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/real_hour.py check-peak "$hwm" --whole-nas | tee -a "$GITHUB_STEP_SUMMARY"
+          peak_status=${PIPESTATUS[0]}
+          if (( run_status != 0 )); then
+            echo "::error::the whole-NAS run failed its gate (p99 over 500 ms, an update over 1,000 ms, or a net that evaluated nothing), row w2-39"
+            tail -n 40 "$RUNNER_TEMP/whole.err"
+          fi
+          if (( peak_status != 0 )); then
+            echo "::error::whole-NAS peak resident ${hwm} KiB is over whole_nas_memory_limit_kib in validation/real-hour/PIN (row w2-39)"
+          fi
+          (( run_status == 0 && peak_status == 0 ))
   # Row w2-50: the time from a command being delivered to the flip that shows it, per kind of command, at 5,000 and
   # 10,000 synthetic aircraft with the scope drawn (OA-REG-088). One run of each here (the three-run measurement that set the limit is the
   # `response_limit` input of measure.yml); the job fails when a run's 95th

@@ -86,10 +86,14 @@ pub enum Reason {
     /// The obstacle file is out of date (or not yet in force) for the session's date. Set by the
     /// session that owns the data.
     ObstacleOutOfDate = 15,
+    /// Terrain tiles were not loaded: refused at setup (past the tile budget, void or unreadable) or
+    /// needed by an adapted area and absent from the terrain directory. Aircraft over them have no
+    /// terrain floor. `count` is the number of tiles. Set by the session that loaded them.
+    TerrainNotLoaded = 16,
 }
 
 /// Every reason, in code order.
-pub const REASONS: [Reason; 15] = [
+pub const REASONS: [Reason; 16] = [
     Reason::BudgetExceeded,
     Reason::AltimeterRefused,
     Reason::SurveillanceLost,
@@ -105,10 +109,11 @@ pub const REASONS: [Reason; 15] = [
     Reason::CycleFailed,
     Reason::ObstacleRejected,
     Reason::ObstacleOutOfDate,
+    Reason::TerrainNotLoaded,
 ];
 
 /// Slots of a per-reason table: indexed by the reason's code, so one more than the largest code.
-const REASON_SLOTS: usize = 16;
+const REASON_SLOTS: usize = 17;
 
 /// The position of a reason in a per-reason table.
 fn reason_slot(r: Reason) -> usize {
@@ -134,6 +139,7 @@ pub fn reason_text(r: Reason) -> &'static str {
         Reason::CycleFailed => "CYCLE FAILED",
         Reason::ObstacleRejected => "OBSTACLES REJECTED",
         Reason::ObstacleOutOfDate => "OBSTACLE OUT OF DATE",
+        Reason::TerrainNotLoaded => "TERRAIN NOT LOADED",
     }
 }
 

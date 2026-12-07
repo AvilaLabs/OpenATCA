@@ -84,7 +84,8 @@
     "OA-TIFF-089",
     "OA-TIFF-095",
     "OA-TIFF-096",
-    "OA-TIFF-097"
+    "OA-TIFF-097",
+    "OA-REG-101"
   ],
   "source_refs": [
     {
@@ -542,6 +543,16 @@
       "requirement_id": "OA-TIFF-097",
       "file": "crates/oa-tiff/src/tests.rs",
       "test_name": "only_navd88_or_no_vertical_datum_is_accepted"
+    },
+    {
+      "requirement_id": "OA-REG-101",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "terrain_tiles_refused_at_setup_show_as_a_standing_notice_counted_at_zero_one_and_many"
+    },
+    {
+      "requirement_id": "OA-REG-101",
+      "file": "crates/oa-display/tests/safety.rs",
+      "test_name": "the_terrain_tiles_notice_shows_with_its_count_and_is_counted_when_the_line_is_full"
     }
   ],
   "proof_refs": []

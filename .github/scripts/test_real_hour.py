@@ -55,6 +55,21 @@ class RealHourPin(unittest.TestCase):
         self.assertEqual(real_hour.check_peak(1, {"memory_limit_kib": ""}, False), 1)
         self.assertEqual(real_hour.check_peak(1, {"memory_limit_kib": ""}, True), 0)
 
+    def test_whole_nas_limit_is_pinned_apart_from_the_one_region_limit(self) -> None:
+        self.assertEqual(self.pin["whole_nas_memory_limit_kib"], "112000")
+        self.assertEqual(self.pin["memory_limit_kib"], "55000")
+
+    def test_whole_nas_peak_check(self) -> None:
+        key = real_hour.WHOLE_NAS_KEY
+        pin = {"memory_limit_kib": "55000", key: "112000"}
+        self.assertEqual(real_hour.check_peak(112000, pin, False, key), 0)
+        self.assertEqual(real_hour.check_peak(112001, pin, False, key), 1)
+        # the one-region limit is not the whole-NAS limit
+        self.assertEqual(real_hour.check_peak(112000, pin, False), 1)
+        self.assertEqual(real_hour.check_peak(55000, pin, False), 0)
+        # a missing key fails, and the one-region key is not a stand-in for it
+        self.assertEqual(real_hour.check_peak(1, {"memory_limit_kib": "55000"}, False, key), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

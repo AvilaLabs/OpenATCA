@@ -109,7 +109,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-SAF-024** Each net holds a count per degradation reason for the life of the table. A running net
   with any held reason reads degraded, naming the lowest-coded reason first, and the banner shows the
   others on one `ALSO` line, cut at 80 characters with `+N MORE`. Lost suppressions, rejected and
-  out-of-date obstacles and refused weather are held this way, so no reason hides another.
+  out-of-date obstacles, refused weather and terrain tiles not loaded (OA-REG-101) are held this way, so no reason hides another.
 - **OA-SAF-025** A configuration key is described by one `KeyDoc` row: name, type, unit, the lowest and highest
   value allowed (each end included, excluded, unbounded, or set by another key), what it does and any further
   condition. A value is admitted when it is finite and inside both ends; a bound set by another key is left to

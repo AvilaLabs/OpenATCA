@@ -90,10 +90,16 @@ impl Pagemap {
     }
 }
 
+/// The text of one file of `/proc/self` (`status`, `smaps`), `None` where it is unreadable. A shared
+/// helper for the measurement reads, with its one `seal-allow`; it is not a guard.
+pub fn proc_self_text(name: &str) -> Option<String> {
+    // seal-allow: a /proc file of this process's memory for the measurement; never an input
+    std::fs::read_to_string(format!("/proc/self/{name}")).ok()
+}
+
 /// A `kB` field of `/proc/self/status` (`VmRSS`, `VmHWM`, `RssAnon`, `RssFile`), 0 where unreadable.
 pub fn status_kib(field: &str) -> u64 {
-    // seal-allow: a /proc file of this process's memory for the measurement; never an input
-    let Ok(text) = std::fs::read_to_string("/proc/self/status") else {
+    let Some(text) = proc_self_text("status") else {
         return 0;
     };
     let key = format!("{field}:");

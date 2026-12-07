@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "WHOLE-NAS-TILE-BUDGET",
+  "revisit": true,
+  "detail": "The terrain warning (OA-REG-099) reads its tiles at setup, up to the budget of 64 (about 32 MiB), the tiles the adapted areas reach first. Where the terrain directory holds more tiles than that, the tiles past the budget are refused and named, and decisions can differ from loading on first touch, which could have used a tile a later cycle needed. The real local manifest names 99 tiles, so 35 are refused. The laptop setup of the real hour grew from about 2 s to about 55 s for the 64 tiles read. Revisit after 0.1.0: choose the budget from the adapted areas (every tile they reach, bounded by the resident-byte limit) and read the tiles in parallel or from a prebuilt coarse grid. Two further holes under the same revisit: building the chart raster blocks (ChartRaster::new) has no memory or time bound of its own, and the CI whole-nas job runs synthetic terrain, so the eager tile load and the laptop figures (431 ms for the step, about 245 MB resident, about 55 s of setup) are local measurements that CI does not reproduce. Mitigates HZ-TERRAIN-001 when closed."
+}

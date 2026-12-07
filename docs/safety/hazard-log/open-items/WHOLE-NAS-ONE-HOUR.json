@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "WHOLE-NAS-ONE-HOUR",
+  "revisit": true,
+  "detail": "The whole-NAS limits (OA-REG-097) are judged on one recorded hour (17 November 2026, 21:00Z) on one kind of 4-core runner, with the feed from a file and not from the network. A busier hour, another day, a slower runner or a live feed can differ. Revisit after 0.1.0: the busiest hour of each month, and the feed's own receive path in the measured update. Mitigates HZ-SURV-STATE-001 when closed."
+}

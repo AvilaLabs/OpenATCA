@@ -9,6 +9,7 @@ from pathlib import Path
 
 PIN_PATH = Path(__file__).resolve().parents[2] / "validation" / "real-hour" / "PIN"
 MARGIN_NUM, MARGIN_DEN = 56000, 52544  # the synthetic limit over its measurement
+WHOLE_NAS_KEY = "whole_nas_memory_limit_kib"  # the limit of the whole-NAS run (row w2-39), apart from the one-region limit
 MISSING = 3  # exit status of `fetch` when the release is not there
 
 
@@ -61,11 +62,11 @@ def fetch(out: Path, pin: dict[str, str]) -> int:
     return 0
 
 
-def check_peak(measured_kib: int, pin: dict[str, str], allow_unset: bool) -> int:
-    limit = pin.get("memory_limit_kib", "")
+def check_peak(measured_kib: int, pin: dict[str, str], allow_unset: bool, key: str = "memory_limit_kib") -> int:
+    limit = pin.get(key, "")
     print(f"real hour: peak resident {measured_kib} KiB, limit {limit + ' KiB' if limit else 'not set'}")
     if not limit:
-        print(f"real hour: no limit is pinned yet; from this measurement it would be {limit_for(measured_kib)} KiB")
+        print(f"real hour: no limit is pinned yet ({key}); from this measurement it would be {limit_for(measured_kib)} KiB")
         return 0 if allow_unset else 1
     return 0 if measured_kib <= int(limit) else 1
 
@@ -74,8 +75,9 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[1] == "fetch":
         return fetch(Path(argv[2]), read_pin())
     if len(argv) >= 3 and argv[1] == "check-peak":
-        return check_peak(int(argv[2]), read_pin(), "--allow-unset" in argv[3:])
-    print("usage: real_hour.py fetch DIR | check-peak KIB [--allow-unset]", file=sys.stderr)
+        key = WHOLE_NAS_KEY if "--whole-nas" in argv[3:] else "memory_limit_kib"
+        return check_peak(int(argv[2]), read_pin(), "--allow-unset" in argv[3:], key)
+    print("usage: real_hour.py fetch DIR | check-peak KIB [--allow-unset] [--whole-nas]", file=sys.stderr)
     return 2
 
 

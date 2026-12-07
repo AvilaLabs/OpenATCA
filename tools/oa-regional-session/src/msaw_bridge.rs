@@ -169,6 +169,9 @@ pub struct RegionalMsaw {
     /// Clearance areas refused as malformed when the floors were built: missing from the floor, so
     /// MSAW is degraded for the whole session when this is above zero.
     gtm_areas_refused: u64,
+    /// Terrain tiles refused at setup: aircraft over them have no terrain floor, so MSAW shows a
+    /// standing notice for the whole session when this is above zero.
+    terrain_tiles_not_loaded: u64,
     /// The currency date of each DOF file, to be held against the date of every cycle.
     dof_currencies: Vec<oa_dof::Currency>,
     /// The chart the session loaded, or `None` when it runs with no chart.
@@ -243,12 +246,29 @@ pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, S
         admitted_cutoff_ms: service.admitted_cutoff_ms,
         dof_rejected_lines: service.dof_rejected_lines,
         gtm_areas_refused: service.gtm_areas_refused,
+        terrain_tiles_not_loaded: service.terrain_tiles_not_loaded,
         dof_currencies: crate::checkpoint::clone_vec(
             &service.dof_currencies,
             service.dof_currencies.capacity(),
         )?,
         chart: service.chart.clone(),
         cifp: service.cifp.clone(),
+    })
+}
+
+/// What the floor lookups of the terrain warning did, `None` for the synthetic terrain.
+pub(crate) fn regional_msaw_floor_stats(service: &RegionalMsaw) -> Option<floors::FloorStats> {
+    service.floors.as_ref().map(|floors| floors.stats)
+}
+
+/// The terrain tiles refused at setup, each as `name (reason)`; empty for the synthetic terrain.
+pub(crate) fn regional_msaw_refused_tiles(service: &RegionalMsaw) -> Vec<String> {
+    service.floors.as_ref().map_or_else(Vec::new, |floors| {
+        floors
+            .refused_tiles()
+            .iter()
+            .map(|(name, why)| format!("{name} ({why})"))
+            .collect()
     })
 }
 
@@ -431,6 +451,7 @@ fn assemble(
         admitted_cutoff_ms: 0,
         dof_rejected_lines: 0,
         gtm_areas_refused: 0,
+        terrain_tiles_not_loaded: 0,
         dof_currencies: Vec::new(),
         chart: None,
         cifp: None,
@@ -449,6 +470,7 @@ pub fn regional_msaw_new_for_profile(
     let admitted_cutoff_ms = data.provenance.cutoff_ms;
     let dof_rejected_lines = data.provenance.dof_rejected_lines;
     let gtm_areas_refused = data.provenance.gtm_areas_refused;
+    let terrain_tiles_not_loaded = data.provenance.terrain_tiles_refused.len() as u64;
     let dof_currencies = data.provenance.dof_currencies.clone();
     let chart = data.provenance.chart.clone();
     let cifp = data.provenance.cifp.clone();
@@ -465,6 +487,7 @@ pub fn regional_msaw_new_for_profile(
     service.admitted_cutoff_ms = admitted_cutoff_ms;
     service.dof_rejected_lines = dof_rejected_lines;
     service.gtm_areas_refused = gtm_areas_refused;
+    service.terrain_tiles_not_loaded = terrain_tiles_not_loaded;
     service.dof_currencies = dof_currencies;
     service.chart = chart;
     service.cifp = cifp;
@@ -703,6 +726,18 @@ fn latch_area_reasons(service: &RegionalMsaw, states: &mut StateTable) {
     );
 }
 
+/// Holds the terrain tiles refused at setup on the MSAW net for the rest of the session: a
+/// standing `TERRAIN NOT LOADED` with the number of tiles. Aircraft over them have no terrain
+/// floor. Zero is not in force.
+fn latch_terrain_tile_reasons(service: &RegionalMsaw, states: &mut StateTable) {
+    state_latch(
+        states,
+        NetId::Msaw,
+        Reason::TerrainNotLoaded,
+        area_shortfall(service.terrain_tiles_not_loaded),
+    );
+}
+
 fn evaluate_cycle(
     service: &mut RegionalMsaw,
     time_ns: i64,
@@ -809,6 +844,7 @@ fn evaluate_cycle(
     let report = weather_degraded(cycle.report, doubt);
     latch_obstacle_data_reasons(service, time_ns, states);
     latch_area_reasons(service, states);
+    latch_terrain_tile_reasons(service, states);
     let terrain_tiles = service
         .floors
         .as_ref()
@@ -978,6 +1014,77 @@ mod tests {
         assert_eq!(later.open[0].warning_ns, Some(42_000_000_000));
         assert_eq!(later.planned_points, later.completed_floor_samples);
         assert!(later.synthetic);
+    }
+
+    // A level track squarely inside the covered box has every one of its 13 predicted points
+    // checked against terrain: the net marks a track partial only where a point has no coverage,
+    // and one outside the box is counted as such, never given a floor.
+    // REQ: OA-REG-011, OA-REG-097
+    #[test]
+    fn a_level_track_inside_coverage_is_checked_at_every_point_and_one_outside_is_partial() {
+        let mut service = regional_msaw_synthetic(32).unwrap();
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let mut inhibits = oa_safety::inhibit::inhibits_new();
+        let mut inside = track(3000.0, 0.0);
+        inside.lat_deg = 41.9;
+        inside.lon_deg = -87.9;
+        // 250 kt east: 128.6 m/s, 7.7 km in the 60 s look-ahead, still inside the box.
+        inside.vel_east_mps = 128.6;
+        let mut outside = inside;
+        outside.addr = 0xabc102;
+        outside.lat_deg = 35.0;
+        let frame = regional_msaw_cycle(
+            &mut service,
+            2_000_000_000,
+            &[inside, outside],
+            &mut states,
+            &mut inhibits,
+        )
+        .unwrap();
+        let stats = frame.stats.unwrap();
+        assert_eq!(stats.evaluated, 2);
+        assert_eq!(stats.no_coverage, 1, "only the track outside the box");
+        assert_eq!(frame.planned_points, 26);
+        assert_eq!(frame.completed_floor_samples, 26);
+        assert!(frame.open.is_empty());
+    }
+
+    // A stationary track's circle is its 10 m position error (0.00009 degree of latitude of the
+    // 110,000 m per degree the box check takes), so the north edge of the box (42.0) is met by
+    // a track at 41.99991 and by none above it, and the same holds on the other three edges (a
+    // circle's 10 m is 0.000122 degree of longitude of the 82,000 m per degree it takes).
+    // REQ: OA-REG-011, OA-REG-097
+    #[test]
+    fn a_stationary_track_is_covered_up_to_one_circle_radius_from_each_edge_of_the_box() {
+        let cases = [
+            (41.9999, -87.0, 0u64),
+            (41.99992, -87.0, 1),
+            (40.0001, -87.0, 0),
+            (40.00008, -87.0, 1),
+            (41.0, -86.0002, 0),
+            (41.0, -86.00012, 1),
+            (41.0, -87.9998, 0),
+            (41.0, -87.99988, 1),
+        ];
+        for (lat, lon, no_coverage) in cases {
+            let mut service = regional_msaw_synthetic(32).unwrap();
+            let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+            let mut inhibits = oa_safety::inhibit::inhibits_new();
+            let mut at_rest = track(3000.0, 0.0);
+            at_rest.lat_deg = lat;
+            at_rest.lon_deg = lon;
+            let frame = regional_msaw_cycle(
+                &mut service,
+                2_000_000_000,
+                &[at_rest],
+                &mut states,
+                &mut inhibits,
+            )
+            .unwrap();
+            let stats = frame.stats.unwrap();
+            assert_eq!(stats.evaluated, 1, "{lat} {lon}");
+            assert_eq!(stats.no_coverage, no_coverage, "{lat} {lon}");
+        }
     }
 
     fn synthetic_violators(count: usize) -> Vec<MsawTrack> {
@@ -2714,7 +2821,15 @@ mod tests {
         service.synthetic = false;
         service.provenance_sha256 =
             oa_sha256::sha256(b"deliberately malformed public synthetic terrain");
-        service.floors = Some(Floors::new(Some(directory.clone()), None, None));
+        // Setup refuses the malformed tiles by name, before any cycle.
+        // The adapted area reaches the tile of cell 40 N, 88 W; a malformed tile no area reaches is
+        // refused and counted, and does not stop the start (see the floors tests).
+        let mut floors = Floors::new(Some(directory.clone()), None, None);
+        floors.set_areas(vec![(floors::Area::Box(40.2, 40.8, -87.8, -87.2), 500)]);
+        let refused = floors.prepare_terrain().err().unwrap();
+        assert!(refused.contains("USGS_1_n41w088.tif"), "{refused}");
+        // Floors that were never prepared fail every cycle by name: a step reads no tile.
+        service.floors = Some(floors);
         let mut runtime = regional_on_preset(service);
         crate::runtime::regional_step(&mut runtime, &receipt(1, Some(1500))).unwrap();
         let frame = crate::runtime::regional_step(&mut runtime, &receipt(2, Some(1490))).unwrap();
@@ -2722,8 +2837,8 @@ mod tests {
         assert_eq!(frame.surveillance.ca_stats.tracks, 1);
         assert_eq!(frame.surveillance.displayed, 1);
         let msaw = frame.surveillance.msaw.as_ref().unwrap();
-        // The floor service failed on the malformed tiles: the reason is the cycle failure, not a
-        // missing input, and the kind of the error is the floor's.
+        // The floor service failed (its terrain was not read at setup): the reason is the cycle
+        // failure, not a missing input, and the kind of the error is the floor's.
         assert_eq!(
             msaw.report,
             NetReport::Unavailable {
@@ -2732,7 +2847,12 @@ mod tests {
         );
         assert_eq!(msaw.failure_kind, Some(CycleErrorKind::Floor));
         assert!(msaw.stats.is_none());
-        assert!(!msaw.failure.is_empty());
+        assert!(
+            msaw.failure
+                .contains("terrain tiles were not read at setup"),
+            "{}",
+            msaw.failure
+        );
         assert!(frame
             .surveillance
             .warnings
@@ -2819,6 +2939,59 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         (regional_msaw_new(data, 4).unwrap(), root, rejected)
     }
 
+    /// The service of the development configuration over a terrain directory holding the given
+    /// tile files, each unreadable (so each is refused at setup, none being needed), with the
+    /// loader's provenance of the terrain tiles.
+    fn provider_with_bad_tiles(
+        files: &[Vec<u8>],
+        tiles: &[&str],
+    ) -> (
+        RegionalMsaw,
+        PathBuf,
+        Vec<(String, &'static str)>,
+        Vec<String>,
+    ) {
+        use crate::msaw_provider::regional::{
+            load_regional_data, RegionalDataLimits, RegionalDataPaths, WeatherAdmission,
+        };
+        let fixture_id = NEXT_PROVIDER_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "oa-regional-msaw-tiles-{}-{fixture_id}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join("tiles")).unwrap();
+        for name in tiles {
+            std::fs::write(root.join("tiles").join(name), b"not a tiff").unwrap();
+        }
+        let config = root.join("dev.cfg");
+        let config_text = include_str!("../../oa-msaw/testdata/dev.cfg")
+            .replace("alert_log_capacity = 262144", "alert_log_capacity = 4096")
+            .replace("skip_log_capacity = 262144", "skip_log_capacity = 4096");
+        std::fs::write(&config, config_text).unwrap();
+        let mut dof_files = Vec::new();
+        for (i, bytes) in files.iter().enumerate() {
+            let path = root.join(format!("DOF{i}.DAT"));
+            std::fs::write(&path, bytes).unwrap();
+            dof_files.push(path);
+        }
+        let data = load_regional_data(
+            &RegionalDataPaths {
+                config,
+                terrain_dir: Some(root.join("tiles")),
+                dof_files,
+                metar_files: Vec::new(),
+                chart: None,
+                cifp: None,
+            },
+            RegionalDataLimits::default(),
+            WeatherAdmission { cutoff_ms: 0 },
+        )
+        .unwrap();
+        let refused = data.provenance.terrain_tiles_refused.clone();
+        let missing = data.provenance.terrain_tiles_missing.clone();
+        (regional_msaw_new(data, 4).unwrap(), root, refused, missing)
+    }
+
     /// 2026-09-27, the currency date of `dof_text("09/27/26", ..)`, as days since the epoch: 56
     /// years of 365 days and 14 leap days (1972 to 2024) to 2026-01-01 is 20454, plus 243 days
     /// to 1 September and 26.
@@ -2875,6 +3048,56 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
         let status = msaw_status_at(&mut service, &mut states, day);
         assert_eq!(status.state, degraded(Reason::ObstacleRejected, 5));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // REQ: OA-REG-101
+    #[test]
+    fn terrain_tiles_refused_at_setup_show_as_a_standing_notice_counted_at_zero_one_and_many() {
+        let day = (EFFECTIVE_DAY + 1) * DAY_NS;
+        let files = [dof_text("09/27/26", 1, 0)];
+        // None refused: the provenance is empty and the net runs.
+        let (mut service, root, refused, _) = provider_with_bad_tiles(&files, &[]);
+        assert!(refused.is_empty());
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let status = msaw_status_at(&mut service, &mut states, day);
+        assert_eq!(status.state, oa_safety::net::NetState::Running);
+        assert_eq!(status.also.count(Reason::TerrainNotLoaded), 0);
+        std::fs::remove_dir_all(root).unwrap();
+        // One refused: the start goes ahead, the tile is named, and the notice stands on every cycle.
+        let (mut service, root, refused, _) =
+            provider_with_bad_tiles(&files, &["USGS_1_n41w088.tif"]);
+        assert_eq!(refused, [("USGS_1_n41w088.tif".to_string(), "unreadable")]);
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        for k in 0..3 {
+            let status = msaw_status_at(&mut service, &mut states, day + k * 1_000_000_000);
+            assert_eq!(
+                status.state,
+                degraded(Reason::TerrainNotLoaded, 1),
+                "cycle {k}"
+            );
+        }
+        // The count carries through a checkpoint copy of the service.
+        assert_eq!(
+            checkpoint_clone(&service).unwrap().terrain_tiles_not_loaded,
+            1
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        // Three refused: the count is shown, and beside refused obstacle lines both show.
+        let files = [dof_text("09/27/26", 1, 2)];
+        let (mut service, root, refused, _) = provider_with_bad_tiles(
+            &files,
+            &[
+                "USGS_1_n41w088.tif",
+                "USGS_1_n42w088.tif",
+                "USGS_1_n43w088.tif",
+            ],
+        );
+        assert_eq!(refused.len(), 3);
+        let mut states = oa_safety::net::state_table_new(10_000_000_000, 0).unwrap();
+        let status = msaw_status_at(&mut service, &mut states, day);
+        assert_eq!(status.state, degraded(Reason::ObstacleRejected, 2));
+        assert_eq!(status.also.count(Reason::TerrainNotLoaded), 3);
         std::fs::remove_dir_all(root).unwrap();
     }
 

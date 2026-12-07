@@ -2516,6 +2516,39 @@ fn brightness_for(
     }
 }
 
+/// Gives up the scope's cached background (one frame of pixels) and the row order that goes with
+/// it: every later frame is drawn whole, with the same pixels, a little slower. For a run that
+/// holds the scope's memory down and reads no interactive redraw.
+pub(crate) fn surveillance_release_scope_background(s: &mut Surveillance) -> Result<(), String> {
+    oa_scope_replay::frame::replay_release_static_cache(&mut s.scope).map_err(err)
+}
+
+/// The list rows and saved digest states the scope's region redraw has room for: none once the
+/// cached background is given up, which no band could be copied from.
+pub(crate) fn surveillance_region_redraw_room(s: &Surveillance) -> (usize, usize) {
+    oa_scope_replay::frame::replay_incremental_room(&s.scope)
+}
+
+/// What the terrain warning's floor lookups did, `None` with no terrain warning or the synthetic
+/// terrain.
+pub(crate) fn msaw_floor_stats(s: &Surveillance) -> Option<crate::msaw_bridge::floors::FloorStats> {
+    s.msaw
+        .as_ref()
+        .and_then(crate::msaw_bridge::regional_msaw_floor_stats)
+}
+
+/// The terrain tiles the terrain warning refused at setup, as `name (reason)`.
+pub(crate) fn msaw_refused_tiles(s: &Surveillance) -> Vec<String> {
+    s.msaw
+        .as_ref()
+        .map_or_else(Vec::new, crate::msaw_bridge::regional_msaw_refused_tiles)
+}
+
+/// Bytes the scope's cached background holds now: one frame of pixels, or zero once given up.
+pub(crate) fn surveillance_scope_background_bytes(s: &Surveillance) -> usize {
+    oa_scope_replay::frame::replay_static_cache_bytes(&s.scope)
+}
+
 /// Draws the session's brightness into the rasterized frame.
 fn apply_session_brightness(s: &mut Surveillance) -> Result<(), String> {
     let b = brightness_for(&s.profile)?;
@@ -4596,6 +4629,17 @@ pub(crate) fn surveillance_enable_route_conform(
 /// Whether the route conformance is on.
 pub(crate) fn route_conform_enabled(s: &Surveillance) -> bool {
     s.route_conform.is_some()
+}
+
+/// What the route conformance did on the newest cutoff, `None` when it is off.
+pub(crate) fn route_conform_last(s: &Surveillance) -> Option<crate::route_conform::CutoffWork> {
+    s.route_conform.as_ref().map(|route| route.last())
+}
+
+/// The tracks that hold an altitude-conformance memory, which is the set the level bust alert
+/// judges: a track has one only when its flight has an assigned or interim altitude.
+pub(crate) fn alt_conform_tracks(s: &Surveillance) -> usize {
+    s.alt_conform.len()
 }
 
 fn prepare_current_frame_rows(

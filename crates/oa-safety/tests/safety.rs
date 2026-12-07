@@ -1339,15 +1339,17 @@ fn an_unavailable_net_stays_unavailable_with_standing_reasons_held() {
 // REQ: OA-SAF-024
 #[test]
 fn the_reason_list_and_texts_cover_every_code() {
-    // The codes are 1 to 15 in order, and the list holds each once.
+    // The codes are 1 to 16 in order, and the list holds each once.
     for (i, r) in REASONS.iter().enumerate() {
         assert_eq!(*r as usize, i + 1);
         assert!(reason_text(*r).len() <= 20, "{r:?}");
     }
-    assert_eq!(REASONS.len(), 15);
+    assert_eq!(REASONS.len(), 16);
     assert_eq!(Reason::CycleFailed as u8, 13);
     assert_eq!(Reason::ObstacleRejected as u8, 14);
     assert_eq!(Reason::ObstacleOutOfDate as u8, 15);
+    assert_eq!(Reason::TerrainNotLoaded as u8, 16);
+    assert_eq!(reason_text(Reason::TerrainNotLoaded), "TERRAIN NOT LOADED");
     assert_eq!(reason_text(Reason::ObstacleRejected), "OBSTACLES REJECTED");
     assert_eq!(
         reason_text(Reason::ObstacleOutOfDate),

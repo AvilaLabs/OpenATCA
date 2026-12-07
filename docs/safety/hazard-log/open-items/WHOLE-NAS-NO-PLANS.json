@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "WHOLE-NAS-NO-PLANS",
+  "revisit": true,
+  "detail": "The whole-NAS run (OA-REG-097) has no flight plans, so the conflict probe runs over no flights and probes no pair, route conformance judges no track against a route, the Mode C alert has no controlled track and forms no pair, and the level bust alert holds no track to an altitude. Their cost with plans is not measured. Revisit after 0.1.0: run the same hour with plans from a recorded flight-data feed, and gate the probe's pairs and the route and altitude judgements. Mitigates HZ-FLIGHTDATA-001 when closed."
+}

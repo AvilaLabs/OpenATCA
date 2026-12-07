@@ -9,3 +9,5 @@ bytes_asset=90336879
 bytes_oaf=360614480
 # Peak resident KiB limit of the real hour: 51,116 KiB measured on GitHub (measure run 47461109990) x 56000/52544 = 54,478.08, rounded up to the next 1000.
 memory_limit_kib=55000
+# Peak resident KiB limit of the whole-NAS run (row w2-39, OA-REG-097), apart from the one-region limit above: 104,408 KiB measured on GitHub (ci whole-nas job of wip/whole-nas-perf, range 104,180 to 104,408) x 56000/52544 = 111,275.27, rounded up to the next 1000; approved by Connor Avila, 7 Dec 2026.
+whole_nas_memory_limit_kib=112000

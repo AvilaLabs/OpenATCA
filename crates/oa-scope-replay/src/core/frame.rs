@@ -34,8 +34,8 @@ use oa_display::core::raster_cache::{
 use oa_display::core::raster_inc::{
     frame_digest_incremental, incremental_counts, incremental_fail_held, incremental_held,
     incremental_hold, incremental_hold_enable, incremental_invalidate, incremental_new,
-    incremental_resolve_held, incremental_take, rasterize_incremental, Caches, Drawn, Incremental,
-    HELD_MAX,
+    incremental_none, incremental_resolve_held, incremental_room, incremental_take,
+    rasterize_incremental, Caches, Drawn, Incremental, HELD_MAX,
 };
 use oa_display::core::safety::{
     build_safety_with, safety_caps, FeedStatus, SafetyScene, SafetyStats, LAYER_BANNER,
@@ -1133,6 +1133,12 @@ pub fn replay_take_held_digests(
     out.map(|d| d.map(|d| d.map_err(ReplayError::from)))
 }
 
+/// The list rows the incremental redraw has room for, and its saved digest states (none of either
+/// once the background is given up).
+pub fn replay_incremental_room(r: &Replay) -> (usize, usize) {
+    incremental_room(&r.inc)
+}
+
 /// How many incremental redraws drew a band and how many drew the whole list.
 pub fn replay_incremental_counts(r: &Replay) -> (u64, u64) {
     incremental_counts(&r.inc)
@@ -1149,7 +1155,8 @@ pub fn replay_static_cache_bytes(r: &Replay) -> usize {
 }
 
 /// Gives up the background and the row order, for a replay that never draws (its list is empty):
-/// every later [`replay_raster`] is drawn whole.
+/// every later [`replay_raster`] is drawn whole. The tables of the incremental redraw go with it:
+/// a band is copied from the background, so with none kept every redraw is whole as well.
 pub fn replay_release_static_cache(r: &mut Replay) -> Result<(), ReplayError> {
     let none = FrameSpec {
         width: 0,
@@ -1165,6 +1172,12 @@ pub fn replay_release_static_cache(r: &mut Replay) -> Result<(), ReplayError> {
 /// drawn whole, with the same pixels.
 pub fn replay_fit_raster_scratch(r: &mut Replay) -> Result<(), ReplayError> {
     r.raster = raster_scratch_new(&r.list.caps)?;
-    r.inc = incremental_new(&r.list.caps, &r.spec)?;
+    // A band is copied from the cached background; with none kept no band is ever drawn, and the
+    // tables that find one are not made.
+    r.inc = if static_cache_bytes(&r.static_cache) == 0 {
+        incremental_none(&r.spec)
+    } else {
+        incremental_new(&r.list.caps, &r.spec)?
+    };
     Ok(())
 }

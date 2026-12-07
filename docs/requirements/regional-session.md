@@ -763,3 +763,164 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     count, a runner that printed nothing, a replay that did not match, an unpinned manifest, a foreign build and another
     build id each fail naming the runner and the field; a receipt of another count or with a zero pixel digest is an
     error), run in the `check` job beside the workflow pin test.
+- **OA-REG-097** The whole NAS on one machine, in real time, with every safety net that can run without flight plans
+  switched on (row w2-39, phase 1). `regional-scale-load --whole-nas --clip FILE` runs a recorded ADS-B clip through the
+  regional runtime with the scope drawn on every one-second update at 1920 by 1080 over the continental US (1,600 NM
+  range) and these nets on: conflict alert, terrain warning, the conflict probe, the parallel-final monitor, the Mode C
+  intruder alert, route conformance and the level bust alert. Per update it records the time of the feed (reading and
+  normalizing that second's reports) and of the step, the time in each stage of the step (the stage clock of
+  OA-REG-070), and the peak resident memory, and it counts what each net evaluated. The report gives p50, p95, p99 and
+  the maximum of the whole update, of the feed, of the step and of each stage, and a table of the nets with what each
+  evaluated and what it ran on. With `--gate` the program exits 1 when the p99 of the whole update is over 500 ms, any
+  update is over 1,000 ms (the time of one second with a margin of two at the 99th percentile, set by the project), a net
+  that can look at a track evaluated none, or the scope was not drawn on every update. The `whole-nas` job of
+  `.github/workflows/after-land.yml` runs it on the pinned real recorded hour (`validation/real-hour/PIN`) on the 4-core
+  `ubuntu-24.04` runner and also fails when the peak resident memory is over `whole_nas_memory_limit_kib` of that file
+  (112,000 KiB: the measured peak of 104,408 KiB times 56000/52544, rounded up to the next 1,000, the rule of the
+  one-region limit `memory_limit_kib`, 55,000 KiB, which the one-region checks keep; approved by Connor Avila,
+  7 December 2026). A missing key fails the check, and the one-region key is not a stand-in for it.
+  - **Adaptation.** CI is public, so the run uses the repository's synthetic adaptation and built-in settings and no
+    FAA-derived file (CIFP, the minimum-altitude chart, NASR). Conflict alert runs on its built-in development settings.
+    Terrain warning runs on a flat 500 ft synthetic terrain over a 40 to 42 N, 88 to 86 W box with one pressure station.
+    The parallel-final monitor runs on eight pairs at four fictional airports (SYN1 to SYN4, 3,000 m runways 2,400 m
+    apart) placed under four busy approach areas so that recorded traffic reaches them; they are not any airport's
+    runways. The Mode C limits (60 s, 1,000 ft base, 5,000 m, 1,000 ft) and the route limits (5 km, 3 updates to raise,
+    3 to end, 256 flights an update) are made up for the measurement. The report prints which of these each net ran on.
+  - **Without flight plans.** Flight plans do not exist in this phase, so the conflict probe runs its cycle over no
+    flights and probes no pair, route conformance counts every track as having no flight, the Mode C alert has no
+    controlled track and forms no pair, and the level bust alert has no assigned altitude to hold a track to and looks
+    at none. The gate therefore asks the probe for its cycles and the nets that can look at a track for some tracks, and
+    does not ask the level bust alert for any. A pass says that the nets cost what they cost when they look at every
+    track; it says nothing about what the probe, route conformance and the Mode C pairs cost with plans.
+  - **Measured.** `ci` run 47766586185 (main 5fa3632 plus this change), job `whole-nas`, 4 logical cores (AMD EPYC
+    9V74), the real recorded hour of 17 November 2026, 21:00Z (3,601 updates, 4,505,161 reports, 7,264 live tracks at
+    the median and 7,378 at most, 25,989,981 track-updates). Whole update 104.42 ms at p50, 108.15 at p95, 115.70 at
+    p99 and 141.76 at most; the feed 9.76 / 10.41 / 11.77 / 29.26 ms; the step 94.62 / 98.29 / 104.49 / 130.09 ms.
+    The largest stages of the step at p50 are the digest of the controls redraw (21.88 ms), declutter (13.15), conflict
+    alert (9.31), tracker advance (8.34), surveillance events (7.48), MSAW (6.42) and the controls redraw raster (5.48);
+    the conflict probe takes 0.00 ms and the final monitor with CRDA 0.85 ms. The p99 is 23% of the 500 ms limit and the
+    maximum 14% of the 1,000 ms limit, so the hour of traffic took 376.9 s of wall time. Evaluations: conflict alert
+    25,989,981 track-updates and 43,823,254 pairs; terrain warning 254,886 rows checked against terrain, of 25,265,090
+    given (the other 25,010,204 are outside the synthetic box); probe 720 cycles over no flights; final monitor 62,421
+    tracks on a final segment and 4,884 alerts at the fictional runways; Mode C 25,989,981 targets, no pair; route
+    conformance 3,838,193 tracks with no flight; level bust 0; scope drawn on 3,601 of 3,601 updates. Peak resident
+    memory 109,244 KiB (46,456 KiB after the first update), which is over the 55,000 KiB one-region limit of
+    `validation/real-hour/PIN`, which the whole-NAS run no longer uses: it has its own limit,
+    `whole_nas_memory_limit_kib` = 112,000 KiB (hazard-log entry WHOLE-NAS-MEMORY-LIMIT). Measured where the memory goes (a counting allocator with the
+    resident pages of each large allocation read from `/proc/self/pagemap`, and `--memory`, which lists every
+    structure): the process before the first update 21 MiB; the scope's two frames of 1,920 x 1,080 pixels 15.8 MiB
+    (the pixels, and the cached background); the declutter's summed-area table 8.3 MiB; the altimeter-setting
+    lookup caches 8.2 MiB; the tracker 20 MiB; the feed's read buffers about 8 MiB; the rest in structures under
+    96 KiB. No third frame and no separate buffer for the controls redraw exist: the controls redraw draws into the
+    one pixel buffer. Giving up the cached background draws every frame whole to the same pixels and took 6.9 MiB
+    off the peak at 300 updates on the laptop (on the runner the peak of the hour went from 109,244 to 101,652 KiB),
+    with no change in the raster stage's time; the console keeps the cache (`--keep-background-cache` keeps it in
+    this run). What the tests hold is narrower than the recorded hour: two runtimes, one that kept the cache and one
+    that gave it up, draw the same frame digests over 3 synthetic seconds, and again over 2 more after the scope's
+    view is moved; and the chain of the frame digests of a 4-second synthetic run is the same with the cache kept and
+    released. The comparison over 300 updates of the recorded hour was a local run and is not a test.
+  - **Local run.** `--msaw-inputs MANIFEST` (an `OA-MSAW-INPUTS` manifest) puts the terrain warning on the data the
+    manifest names in place of the synthetic terrain, for a run on a developer's machine: the data is FAA-derived and
+    stays off CI and out of the repository. The runtime is built at the clip's first cutoff, so the manifest's METAR
+    rows are admitted up to it (a file received a millisecond later is refused), and the report names what loaded
+    (terrain, obstacle files with their records and the lines refused, the chart, the CIFP, METAR files) and, from
+    that, what the net lacked, and gives the rows checked against terrain as a percentage of the rows given.
+    `--memory` reads every structure after each update and writes `memory.tsv` (and the largest mappings) into
+    `--out DIR`; the peak resident memory is read before the probe that clones the runtime. `--memory` without `--out`
+    in a whole-NAS run is refused (`regional-scale-load: --whole-nas --memory needs --out DIR, which receives
+    memory.tsv`), and `--gate`, `--msaw-inputs` and `--keep-background-cache` without `--whole-nas` are refused
+    (`regional-scale-load: --gate needs --whole-nas`, and alike). `--keep-background-cache` keeps the scope's cached
+    background as the console does.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries WHOLE-NAS-NO-PLANS,
+    WHOLE-NAS-TERRAIN-COVERAGE, WHOLE-NAS-RUNWAY-ADAPTATION, WHOLE-NAS-ONE-HOUR and
+    WHOLE-NAS-MEMORY-LIMIT). The probe, route conformance, the Mode
+    C pairs and level bust need flight plans; terrain is flat and covers one box, with no airport areas (they need
+    CIFP) and no minimum-altitude chart; no airport is monitored at its real runways; and one hour of one day on one
+    kind of runner is one measurement; the memory is the process, two frames of pixels, the declutter table, the tracker and the lookup
+    caches, and the whole-NAS limit (112,000 KiB) follows the measured peak, not a smaller design.
+  - **Tests.** `whole_nas.rs` (the synthetic adaptation parses to eight pairs and the runtime starts on it; a run of
+    12 updates draws every one, and every net that can look at a track does, with no pair probed, no route judged and no
+    altitude held without a plan; the p99 limit is inclusive at 500 ms and the 99th percentile is of the whole update;
+    the feed counts in the update and one update over 1,000 ms fails; each gated net with no evaluation fails by name and
+    the level bust alert does not; a scope drawn on 19 of 20 updates fails; the stage table lists the stages that took
+    time and the time outside them; the window and a failed feed), and, with the cache, the chain and the local run:
+    the scope's background is exactly one frame of 4-byte pixels while kept and zero once released, read through the
+    runtime, so that a release that does nothing or a flag read backwards fails; a runtime that gave up the cache
+    after it was built draws the same frame digests as one that kept it, before and after the view moves; the frame
+    chain equals sha256(sha256(0^32 || d1) || d2) for a known pair, differs when its order or a frame differs, and
+    equals the chain of the digests of the frames a second runtime draws by hand; the report's `frames:` line text;
+    a manifest with a METAR row loads at the clip's first cutoff and is refused a millisecond after it; the
+    adaptation and `missing` text follow what loaded; each refused option is refused by name and accepted with its
+    partner (`refuse_options`); the level bust memory is exactly zero without flight plans (no feed here gives a
+    flight an assigned altitude, so a non-zero exact value is not tested); and, in `msaw_bridge.rs`, a stationary
+    track is covered up to one circle radius from each of the four edges of the box and not beyond.
+- **OA-REG-099** No step reads or decodes a terrain tile. The terrain warning's terrain tiles (one-degree 3DEP
+  files named `USGS_1_nLLwWWW.tif`) are read once, at setup, by `Floors::prepare_terrain`, which `load_regional_data`
+  calls after the clearance and airport areas are set: every tile file the terrain directory holds, the tiles the adapted
+  areas reach first and then the rest, each group in order of cell, up to the tile budget (`max_terrain_tiles`, 64 by default), each reduced to its 0.002-degree cell grid and dropped. Only tiles that loaded count toward the budget: a void or
+  unreadable tile holds no slot, so 64 good tiles and one corrupt one load all 64 good ones.
+  A tile the adapted areas reach (a needed tile) is never lost to the budget: if it is refused (past the tile or
+  resident-byte budget, or void) or cannot be read (corrupt, truncated), setup fails and the session does not start,
+  with the file named (`tiles_needed_refused`). A tile no area reaches that is past the budget, void or unreadable is
+  refused, named (`refused_tiles`, printed by the whole-NAS report, eight names and a count of the rest) and counted
+  (`tiles_refused`, `terrain_budget_refused`, `tiles_void_refused`, `tiles_corrupt_refused`); it does not fail the
+  start. An airport area or clearance area whose bounding box is wider than 20 degrees a side (20 is accepted) or is
+  not finite cannot have its tiles named: setup fails and the session does not start, naming the area and why, where
+  such an area was skipped before. A tile file under a subdirectory of the terrain directory or that is a symbolic link fails setup with the file
+  named (the guard's walk follows a symlinked directory once and lists a symlinked file as a file, so the check is
+  made here, on the walk's result, rather than left to it). After setup a
+  lookup reads no file: a cell no tile was read for is no coverage, as a tile that is absent always was, and a
+  `Floors` whose terrain was not read at setup fails the cycle with `terrain tiles were not read at setup` rather
+  than read one. `FloorStats.tile_reads` counts the files opened and does not move after setup. The tiles the
+  adapted airport areas and clearance areas reach by their bounding boxes that the directory lacks are named by `needed_tiles_missing` and counted in `tiles_needed_missing`, and the
+  whole-NAS local report prints the count; they are reported, not refused, because a missing tile is no coverage, which
+  the net already counts and publishes. A lookup in a step that lands on a tile refused at setup is counted in
+  `terrain_budget_refused`, apart from `terrain_missing` (a tile the directory never held). The whole-NAS gate fails a
+  run with a needed tile refused. The reduced terrain is held once and shared, not copied, by a checkpoint.
+  The chart's raster blocks are built the same way, at setup, for the one-degree blocks a sector of interest reaches,
+  and a block no sector paints is not held (every cell of it has no chart); a lookup builds nothing. A terrain lookup
+  whose cells are not all inside the box of the blocks held is answered as no coverage without a look at any block,
+  and a lookup stops at the first cell that is no coverage; the obstacle coverage check looks a cell up once however many
+  of the five points of a circle fall in it; none of these changes what any lookup answers. The answers of
+  the terrain warning (reports, open and closed alerts, skipped tracks and every count) are unchanged by all of this,
+  and the whole-NAS report prints a digest chained over them (`terrain warning decisions`) when the same tiles are
+  held. Decisions can change where the directory holds more tiles than the budget: eager loading at setup refuses
+  the tiles past 64 in the order above, where loading on first touch could have used a tile that a later cycle needed
+  and the budget had not yet reached (the real local manifest names 99 tiles, so 35 are refused and named in the
+  report), and the laptop setup of the real hour grew from about 2 s to about 55 s for the 64 tiles read. Both are
+  recorded as `WHOLE-NAS-TILE-BUDGET`. The loader is shared: every regional session reads its terrain tiles at start
+  and holds up to 64 of them (about 32 MiB), and a bad needed tile fails the start, where before a bad tile failed
+  the first cycle that touched it.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry WHOLE-NAS-TILE-BUDGET). Building the chart's
+    raster blocks (`ChartRaster::new`) has no memory or time bound of its own: the blocks held are those a sector of
+    interest reaches, bounded only by the chart. The CI `whole-nas` job runs flat synthetic terrain, so the eager tile
+    load and the laptop figures above (431 ms for the step, about 245 MB resident and about 55 s of setup with the
+    real tiles) are local measurements that CI does not reproduce.
+  - **Tests.** `floors.rs` (a step reads no tile after setup, the read count does not move over lookups in, beside
+    and far from the tile, and a file added after setup is not read; unprepared terrain fails the lookup and reads
+    nothing; the tile budget is met in order of cell with exact counts at 3, 2, 1 and 0 tiles, and the tile an
+    airport area reaches is taken first; 63, 64 and 65 tiles at the default budget of 64 with the 65th named and a
+    lookup on it counted as a refusal, not as missing; a corrupt tile sorting first takes no slot, so 63, 64 and 65 good tiles beside it load 63, 64 and 64; 64 and 65 needed tiles (the 65th refuses the start by name); a void
+    or corrupt tile fails the start if an area reaches it and is refused and counted if none does; a tile under a
+    subdirectory and a symlinked tile are refused by name; the coverage check equals the five lookups it replaces over 20,000 queries about
+    the cell edges; the tiles the adapted
+    areas reach and the directory lacks are named in order; the span limit of a box and a circle's bounding box, at 20 degrees accepted and just over refused, and a non-finite box, circle or airport refused; an area too wide or not finite refuses the start and is named; a tile
+    file name is read back to its cell and every other name is refused; a checkpoint shares the terrain), `coarse.rs`
+    (the extent is the box of the blocks held and a box one cell outside it on each side is not inside; a lookup equals
+    the scan of every cell for the three outcomes, too large, not finite and outside the extent; a gap between two
+    grids is missing) and `chart_raster.rs` (a block no sector paints is not held and every lookup equals the lookup of
+    the block built on demand, over a grid of points from 36 to 44.5 N including the 43 N edge; a checkpoint shares the blocks; a chart with no sector holds none).
+- **OA-REG-101** A terrain tile the session did not load is never silent. `load_regional_data` returns, in the
+  session's provenance, every tile refused at setup with its file name and reason (`terrain_tiles_refused`: past the
+  tile or resident-byte budget, void, or unreadable) and the tiles the adapted airport and clearance areas reach that
+  the terrain directory lacks (`terrain_tiles_missing`). A tile no area reaches does not fail the start (the laptop
+  run on the Chicago adaptation refuses 35 of 99). While any tile is refused, the terrain warning carries a standing
+  `TERRAIN NOT LOADED` notice with the number of tiles, for the whole session and through a checkpoint, on the status
+  strip as a degradation of the net (OA-SAF-024: it is one of the reasons the also line lists, in code order as the
+  sixteenth, and a line too full to write it counts it in its ` +N MORE` tail). Tiles missing from the directory are
+  reported in the provenance and counted in the floor statistics, and do not raise the notice.
+  - **Tests.** `msaw_bridge.rs` (none refused, the net runs; one unreadable tile refused and named, the notice with
+    count 1 on every cycle and in a checkpoint copy; three refused, the count 3 shown beside refused obstacle lines),
+    `oa-display` `tests/safety.rs` (the line `MSAW ALSO: TERRAIN NOT LOADED 35`; a count of zero is no line; on a line full
+    of two other reasons the notice is left out and the tail says one) and `oa-safety` `tests/safety.rs` (the code 16
+    and its 18-character text).

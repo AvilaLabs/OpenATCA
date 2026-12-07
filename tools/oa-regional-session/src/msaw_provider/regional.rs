@@ -1,6 +1,6 @@
 //! Bounded regional data services owned by the operational session shell. Startup reads and
-//! decodes exact configuration, terrain, DOF and METAR inputs; runtime terrain reads remain
-//! lazily bounded by `Floors`.
+//! decodes exact configuration, terrain, DOF and METAR inputs; terrain tiles are read once, there,
+//! and no step reads a file (`Floors::prepare_terrain`).
 
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -201,7 +201,7 @@ pub struct RegionalProvenance {
     pub cutoff_ms: i64,
     pub sources: Vec<RegionalSourceEvidence>,
     pub manifest_sha256: [u8; 32],
-    /// Terrain is lazy-loaded by `Floors`; exact tile hashes are exposed by `Floors::terrain_hashes`.
+    /// Terrain tiles are read once at setup by `Floors::prepare_terrain`; exact tile hashes are exposed by `Floors::terrain_hashes`.
     pub terrain_dir_present: bool,
     pub obstacle_source_present: bool,
     pub chart_available: bool,
@@ -218,6 +218,13 @@ pub struct RegionalProvenance {
     /// Clearance areas refused as malformed when they were set: missing from the floor, so any
     /// above zero degrades the terrain warning.
     pub gtm_areas_refused: u64,
+    /// The terrain tiles refused at setup, each by file name with the reason (past the tile or
+    /// resident-byte budget, void, unreadable), in the order refused. A tile no adapted area reaches
+    /// does not stop the start; aircraft over it have no terrain floor, so any above zero shows as a
+    /// standing notice on the terrain warning.
+    pub terrain_tiles_refused: Vec<(String, &'static str)>,
+    /// The tiles the adapted areas reach and the terrain directory lacks, by file name.
+    pub terrain_tiles_missing: Vec<String>,
     /// The currency (effective) date of each DOF file, in the order the files were given.
     pub dof_currencies: Vec<oa_dof::Currency>,
     pub metar_rows: u64,
@@ -601,6 +608,8 @@ pub fn load_regional_data(
     let gtm_areas_refused = floors.set_areas(areas);
     floors.set_airports(cifp_build.airports);
     floors.set_corridors(&settings.msaw);
+    // The terrain is read here, once: no later lookup reads a file.
+    let terrain_prep = floors.prepare_terrain()?;
 
     let manifest_sha256 = manifest_hash(
         weather.cutoff_ms,
@@ -624,6 +633,8 @@ pub fn load_regional_data(
         dof_records: dof_total_records,
         dof_rejected_lines: dof_facts.rejected_lines,
         gtm_areas_refused,
+        terrain_tiles_refused: floors.refused_tiles().to_vec(),
+        terrain_tiles_missing: terrain_prep.needed_missing,
         dof_currencies: dof_facts.currencies,
         metar_rows: qnh.stats.rows,
         metar_stations: qnh.stats.stations,
