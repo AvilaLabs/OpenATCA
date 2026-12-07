@@ -213,6 +213,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out/${{ matrix.leg }}"
           python3 .github/scripts/coverage_report.py table "$RUNNER_TEMP/out/export-${{ matrix.leg }}.json" --root "$GITHUB_WORKSPACE" --worst 20 --out-dir "$RUNNER_TEMP/out/${{ matrix.leg }}" | tee "$RUNNER_TEMP/out/${{ matrix.leg }}/report.md"
           { echo "### coverage, ${{ matrix.leg }} (${{ matrix.toolchain }})"; cat "$RUNNER_TEMP/out/${{ matrix.leg }}/report.md"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Line and branch listing of the safety crates
+        # The count of every line and branch of the safety crates' sources, to find what no test reaches.
+        run: |
+          set -euo pipefail
+          bin="$(rustc +${{ matrix.toolchain }} --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+          objects=()
+          while IFS= read -r exe; do objects+=(-object "$exe"); done < <(tail -n +2 "$RUNNER_TEMP/objects.txt")
+          mapfile -t sources < <(find crates/oa-track/src crates/oa-ca/src crates/oa-msaw/src crates/oa-sha256/src crates/oa-display/src/core -name '*.rs' | sort)
+          "$bin/llvm-cov" show --use-color=false --show-branches=count -instr-profile "$RUNNER_TEMP/cov.profdata" "$(head -n 1 "$RUNNER_TEMP/objects.txt")" "${objects[@]}" "${sources[@]}" > "$RUNNER_TEMP/out/show-${{ matrix.leg }}.txt"
       - name: Attach the coverage tables
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
