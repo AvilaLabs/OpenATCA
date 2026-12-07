@@ -71,6 +71,8 @@ pub struct Incremental {
     marks_valid: bool,
     /// The first pixel row changed since the digest was last taken.
     dirty_from: usize,
+    /// How many rows the last digest hashed (the rest came from a saved state).
+    hashed_rows: usize,
     /// Redraws that drew a band, and those that drew the whole list, since the state was made.
     bands: u64,
     wholes: u64,
@@ -135,6 +137,7 @@ pub fn incremental_new(caps: &ListCaps, spec: &FrameSpec) -> Result<Incremental,
         marks_rows,
         marks_valid: false,
         dirty_from: 0,
+        hashed_rows: 0,
         bands: 0,
         wholes: 0,
     })
@@ -223,7 +226,7 @@ fn pack_span(rows: Option<(i64, i64)>, height: i64) -> u32 {
     };
     let (lo, hi) = (lo.max(0), hi.min(height - 1));
     match (u16::try_from(lo), u16::try_from(hi)) {
-        (Ok(a), Ok(b)) if lo <= hi => u32::from(a) | u32::from(b) << 16,
+        (Ok(a), Ok(b)) if lo <= hi => u32::from(a) + (u32::from(b) << 16),
         _ => NO_ROWS,
     }
 }
@@ -496,6 +499,7 @@ pub fn frame_digest_incremental(
     }
     inc.marks_valid = inc.marks.len() == (height - 1) / MARK_ROWS + 1;
     inc.dirty_from = height;
+    inc.hashed_rows = height - mark * MARK_ROWS;
     Ok(h.finalize())
 }
 
@@ -1103,10 +1107,522 @@ mod tests {
                 assert_eq!(got, want, "rows {lo}..={hi}, row {y}");
             }
         }
-        // An empty range, and full brightness, change nothing.
+        // An empty range, and full brightness, change nothing (a range running backwards must not
+        // be worked out as rows).
         let mut same = source.clone();
         apply_brightness_rows(&spec, &mut same, b, 3, 2).unwrap();
+        apply_brightness_rows(&spec, &mut same, b, 5, 1).unwrap();
         apply_brightness_rows(&spec, &mut same, brightness_new(100).unwrap(), 0, 5).unwrap();
         assert_eq!(same, source);
+    }
+
+    fn text_prim(y_px: i32, layer: u8) -> Prim {
+        Prim::Text((16, y_px * 16), 8, 0, 3, layer, "AB".into())
+    }
+
+    // Derivation: a row is held as the figure `y >> 4` of its sixteenths, widened by a margin per
+    // kind: a rectangle 1, a circle its radius (rounded up from sixteenths by adding 8) and 1,
+    // a polyline 3, a line 2, a text 2 above and 2 below the depth of its glyphs
+    // (MAX_Y 7 * size * 16 / CAP_HEIGHT 6 sixteenths).
+    // REQ: OA-DSP-142
+    #[test]
+    fn the_rows_held_for_each_kind_of_primitive_are_exact() {
+        let l = build(&[
+            Prim::Rect((0, 16 * 30), (50, 16 * 10), 3, 8),
+            Prim::Circle((0, 16 * 50), 16 * 6, 3, 8),
+            Prim::Poly(
+                vec![(0, 16 * 10), (5, 16 * 40), (9, 16 * 25)],
+                false,
+                3,
+                8,
+                1,
+            ),
+            Prim::Line((0, 16 * 20), (9, 16 * 5), 3, 8, 1),
+            Prim::Text((0, 16 * 40), 8, 0, 3, 8, "A".into()),
+        ]);
+        assert_eq!(rows_of_primitive(&l, RECTS, 0), Some((9, 31)));
+        // r = (96 + 8) >> 4 = 6.
+        assert_eq!(rows_of_primitive(&l, CIRCLES, 0), Some((43, 57)));
+        assert_eq!(rows_of_primitive(&l, POLYLINES, 0), Some((7, 43)));
+        assert_eq!(rows_of_primitive(&l, LINES, 0), Some((3, 22)));
+        // depth = 7 * 8 * 16 / 6 = 149 sixteenths; (640 + 149) >> 4 = 49.
+        assert_eq!(rows_of_primitive(&l, 4, 0), Some((38, 51)));
+        // A row that is not there has no rows.
+        assert_eq!(rows_of_primitive(&l, RECTS, 1), None);
+        assert_eq!(rows_of_primitive(&l, 4, 1), None);
+        // The circle's radius is rounded to the nearest row: 87 sixteenths is 5 rows, 88 is 6.
+        for (r, rows) in [(87, 5), (88, 6), (7, 0), (8, 1)] {
+            let l = build(&[Prim::Circle((0, 16 * 50), r, 3, 8)]);
+            assert_eq!(
+                rows_of_primitive(&l, CIRCLES, 0),
+                Some((49 - rows, 51 + rows)),
+                "r {r}"
+            );
+        }
+    }
+
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_span_is_packed_clipped_to_the_frame_and_none_when_empty() {
+        assert_eq!(pack_span(None, 20), NO_ROWS);
+        assert_eq!(pack_span(Some((3, 9)), 20), 3 + (9 << 16));
+        assert_eq!(unpack_span(3 + (9 << 16)), Some((3, 9)));
+        // Clipped to the frame: rows 0 to height - 1.
+        assert_eq!(pack_span(Some((-5, 100)), 20), 19 << 16);
+        assert_eq!(pack_span(Some((0, 19)), 20), 19 << 16);
+        assert_eq!(pack_span(Some((19, 19)), 20), 19 + (19 << 16));
+        assert_eq!(pack_span(Some((7, 7)), 20), 7 + (7 << 16));
+        // Wholly above, wholly below, and reversed.
+        assert_eq!(pack_span(Some((-9, -1)), 20), NO_ROWS);
+        assert_eq!(pack_span(Some((20, 40)), 20), NO_ROWS);
+        assert_eq!(pack_span(Some((10, 4)), 20), NO_ROWS);
+        // Rows that do not fit 16 bits are not held.
+        assert_eq!(pack_span(Some((0, 70_000)), 80_000), NO_ROWS);
+        assert_eq!(pack_span(Some((70_000, 70_001)), 80_000), NO_ROWS);
+        assert_eq!(unpack_span(NO_ROWS), None);
+        assert_eq!(unpack_span(0), Some((0, 0)));
+        assert_eq!(unpack_span(5 + (4 << 16)), None);
+        let mut band = None;
+        widen(&mut band, NO_ROWS);
+        assert_eq!(band, None);
+        widen(&mut band, pack_span(Some((10, 12)), 99));
+        assert_eq!(band, Some((10, 12)));
+        widen(&mut band, pack_span(Some((20, 25)), 99));
+        assert_eq!(band, Some((10, 25)));
+        widen(&mut band, pack_span(Some((2, 11)), 99));
+        assert_eq!(band, Some((2, 25)));
+    }
+
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_row_is_hashed_by_its_own_kind_with_its_own_seed() {
+        let l = build(&[
+            Prim::Rect((0, 0), (160, 160), 3, 8),
+            Prim::Circle((0, 0), 80, 3, 8),
+            Prim::Poly(vec![(0, 0), (80, 80)], false, 3, 8, 1),
+            Prim::Line((0, 0), (80, 80), 3, 8, 1),
+            Prim::Text((0, 0), 8, 0, 3, 8, "A".into()),
+        ]);
+        let seed = |t: u64| (t + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        assert_eq!(row_hash(&l, RECTS, 0), hash_rect(&l, 0, seed(0)));
+        assert_eq!(row_hash(&l, CIRCLES, 0), hash_circle(&l, 0, seed(1)));
+        assert_eq!(row_hash(&l, POLYLINES, 0), hash_polyline(&l, 0, seed(2)));
+        assert_eq!(row_hash(&l, LINES, 0), hash_line(&l, 0, seed(3)));
+        assert_eq!(row_hash(&l, 4, 0), hash_text(&l, 0, seed(4)));
+        // Five kinds, five different hashes.
+        let all: Vec<u64> = (0..TABLES).map(|t| row_hash(&l, t, 0)).collect();
+        for (i, a) in all.iter().enumerate() {
+            assert!(all[i + 1..].iter().all(|b| a != b));
+        }
+    }
+
+    fn fresh(h: u32) -> (FrameSpec, Incremental) {
+        let spec = FrameSpec {
+            width: 40,
+            height: h,
+            stride: 160,
+        };
+        (spec, incremental_new(&caps(), &spec).unwrap())
+    }
+
+    // Derivation: the first list is all new, so the band is the union of its rows and a static
+    // layer (below STATIC_LAYERS = 6) shows. The same list again changes nothing. A text at 10 px
+    // holds rows 8 to 21 (size 8: 149 sixteenths deep is 9 rows, margins 2), one at 40 rows
+    // 38 to 51.
+    // REQ: OA-DSP-142
+    #[test]
+    fn the_changes_of_a_list_are_the_rows_of_what_was_added_removed_or_changed() {
+        let (_, mut inc) = fresh(100);
+        let at = |y: i32, layer: u8| text_prim(y, layer);
+        let a = build(&[at(10, 8), at(40, 8)]);
+        let c = diff_and_record(&a, &mut inc, 100);
+        assert_eq!(
+            (c.band, c.static_layer, c.too_big),
+            (Some((8, 51)), false, false)
+        );
+        assert_eq!(inc.len[4], 2);
+        let c = diff_and_record(&a, &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (None, false));
+        // One text moves: its old rows and its new rows.
+        let b = build(&[at(10, 8), at(60, 8)]);
+        let c = diff_and_record(&b, &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((38, 71)), false));
+        // Only its layer changes, from the lowest dynamic layer to the highest static one.
+        let b2 = build(&[at(10, 8), at(60, STATIC_LAYERS - 1)]);
+        let c = diff_and_record(&b2, &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((58, 71)), true));
+        // And back: the old layer was static, so it shows.
+        let c = diff_and_record(&b, &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((58, 71)), true));
+        // The old layer is the first dynamic one: not static, new or old.
+        let d = build(&[at(10, 8), at(60, STATIC_LAYERS)]);
+        diff_and_record(&d, &mut inc, 100);
+        let e = build(&[at(10, 8), at(60, STATIC_LAYERS + 1)]);
+        let c = diff_and_record(&e, &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((58, 71)), false));
+        // A row appended has no old rows to add: only its own.
+        let f = build(&[at(10, 8), at(60, STATIC_LAYERS + 1), at(80, 9)]);
+        let c = diff_and_record(&f, &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((78, 91)), false));
+        assert_eq!(inc.len[4], 3);
+        // A row removed leaves its old rows to draw over: a dynamic one, then a static one.
+        let g = build(&[at(10, 8), at(60, STATIC_LAYERS + 1)]);
+        let c = diff_and_record(&g, &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((78, 91)), false));
+        assert_eq!(inc.len[4], 2);
+        let h = build(&[at(10, 8), at(60, STATIC_LAYERS - 1)]);
+        diff_and_record(&h, &mut inc, 100);
+        let i = build(&[at(10, 8)]);
+        let c = diff_and_record(&i, &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((58, 71)), true));
+        // The first list's static layer shows on its own: the highest static layer, then the
+        // lowest dynamic one.
+        let (_, mut inc) = fresh(100);
+        let c = diff_and_record(&build(&[at(10, STATIC_LAYERS - 1)]), &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((8, 21)), true));
+        let (_, mut inc) = fresh(100);
+        let c = diff_and_record(&build(&[at(10, STATIC_LAYERS)]), &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((8, 21)), false));
+        // The rows are clipped to the frame it was asked about.
+        let (_, mut inc) = fresh(100);
+        let c = diff_and_record(&build(&[at(95, 8)]), &mut inc, 100);
+        assert_eq!(c.band, Some((93, 99)));
+    }
+
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_list_the_state_cannot_hold_is_too_big_and_one_that_fits_exactly_is_not() {
+        let spec = FrameSpec {
+            width: 20,
+            height: 40,
+            stride: 80,
+        };
+        let small = ListCaps {
+            texts: 2,
+            text_bytes: 100,
+            ..caps()
+        };
+        let mut inc = incremental_new(&small, &spec).unwrap();
+        let two = build(&[text_prim(5, 8), text_prim(20, 8)]);
+        let c = diff_and_record(&two, &mut inc, 40);
+        assert!(!c.too_big);
+        assert_eq!(inc.len[4], 2);
+        let three = build(&[text_prim(5, 8), text_prim(20, 8), text_prim(30, 8)]);
+        let c = diff_and_record(&three, &mut inc, 40);
+        assert!(c.too_big);
+        // The table it could not hold is left as it was.
+        assert_eq!(inc.len[4], 2);
+    }
+
+    // REQ: OA-DSP-142
+    #[test]
+    fn the_state_has_room_for_a_saved_digest_state_every_sixteen_rows_and_two_more() {
+        for (h, rows) in [
+            (1u32, 2usize),
+            (15, 2),
+            (16, 3),
+            (17, 3),
+            (100, 8),
+            (2160, 137),
+        ] {
+            let spec = FrameSpec {
+                width: 4,
+                height: h,
+                stride: 16,
+            };
+            let inc = incremental_new(&caps(), &spec).unwrap();
+            assert_eq!(inc.marks_rows, rows, "height {h}");
+            assert!(inc.marks.capacity() >= rows);
+        }
+    }
+
+    fn noise(spec: &FrameSpec, seed: u64) -> Vec<u8> {
+        let mut s = seed;
+        (0..frame_len(spec))
+            .map(|_| xorshift(&mut s) as u8)
+            .collect()
+    }
+
+    // Derivation: a digest starts at the saved state of the last 16-row mark at or above the first
+    // row changed, but never past the last state held. With 100 rows there are marks 0 to 6 (rows 0,
+    // 16, ... 96); a change at row 0 to 15 starts at 0, 16 to 31 at 16, and 96 and below at 96.
+    // Each saved state continues to the whole frame's digest; the states are those of the rows
+    // before 16 k.
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_digest_starts_at_the_mark_above_the_first_changed_row_and_saves_a_state_each_sixteen_rows()
+    {
+        let spec = FrameSpec {
+            width: 6,
+            height: 100,
+            stride: 24 + 8,
+        };
+        let buf = noise(&spec, 5);
+        let whole = frame_digest(&spec, &buf).unwrap();
+        let mut inc = incremental_new(&caps(), &spec).unwrap();
+        assert_eq!(
+            frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap(),
+            whole
+        );
+        assert_eq!(inc.hashed_rows, 100);
+        assert_eq!(inc.marks.len(), 7);
+        assert!(inc.marks_valid);
+        assert_eq!(inc.dirty_from, 100);
+        let rows_from = |k: usize| {
+            let mut h = inc.marks[k].clone();
+            for row in buf.chunks_exact(32).take(100).skip(16 * k) {
+                h.update(&row[..24]).unwrap();
+            }
+            h.finalize()
+        };
+        for k in 0..7 {
+            assert_eq!(rows_from(k), whole, "mark {k}");
+        }
+        for (dirty, mark) in [
+            (0usize, 0usize),
+            (15, 0),
+            (16, 1),
+            (17, 1),
+            (31, 1),
+            (32, 2),
+            (95, 5),
+            (96, 6),
+            (99, 6),
+            (100, 6),
+            (5000, 6),
+        ] {
+            inc.dirty_from = dirty;
+            let d = frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap();
+            assert_eq!(d, whole);
+            assert_eq!(inc.hashed_rows, 100 - 16 * mark, "dirty {dirty}");
+            assert_eq!(inc.marks.len(), 7, "dirty {dirty}");
+            assert!(inc.marks_valid);
+        }
+        // Not valid, a frame of another size, or no saved states: from the top.
+        inc.marks_valid = false;
+        inc.dirty_from = 96;
+        frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap();
+        assert_eq!(inc.hashed_rows, 100);
+        assert_eq!(inc.marks.len(), 7);
+        let other = FrameSpec {
+            width: 6,
+            height: 100,
+            stride: 24,
+        };
+        let tight = noise(&other, 6);
+        inc.dirty_from = 96;
+        let d = frame_digest_incremental(&other, &tight, &mut inc, Sha256::new()).unwrap();
+        assert_eq!(d, frame_digest(&other, &tight).unwrap());
+        assert_eq!(inc.hashed_rows, 100);
+        inc.marks.clear();
+        inc.marks_valid = true;
+        inc.dirty_from = 96;
+        let d = frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap();
+        assert_eq!(d, whole);
+        assert_eq!(inc.hashed_rows, 100);
+        assert_eq!(inc.marks.len(), 7);
+        // A frame of exactly one mark's rows has one state, and 17 rows have two.
+        for (h, n) in [(1u32, 1usize), (16, 1), (17, 2), (33, 3)] {
+            let spec = FrameSpec {
+                width: 3,
+                height: h,
+                stride: 12,
+            };
+            let buf = noise(&spec, 9);
+            let mut inc = incremental_new(&caps(), &spec).unwrap();
+            frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap();
+            assert_eq!(inc.marks.len(), n, "height {h}");
+            assert!(inc.marks_valid);
+        }
+    }
+
+    // REQ: OA-DSP-142
+    #[test]
+    fn the_hits_of_a_band_are_the_dynamic_primitives_that_reach_it_and_no_others() {
+        let spec = FrameSpec {
+            width: 64,
+            height: 100,
+            stride: 256,
+        };
+        let key = key(spec);
+        let b = brightness_new(100).unwrap();
+        let mut scratch = raster_scratch_new(&caps()).unwrap();
+        let mut cache = static_cache_new(&spec).unwrap();
+        let mut inc = incremental_new(&caps(), &spec).unwrap();
+        let mut buf = vec![PAD; frame_len(&spec)];
+        let draw = |l: &DisplayList,
+                    buf: &mut Vec<u8>,
+                    scratch: &mut RasterScratch,
+                    cache: &mut StaticCache,
+                    inc: &mut Incremental| {
+            rasterize_incremental(
+                l,
+                &spec,
+                buf,
+                &mut Caches {
+                    scratch,
+                    cache,
+                    key: &key,
+                },
+                inc,
+                b,
+            )
+            .unwrap()
+        };
+        // Rows 8-21 and 38-51 and 78-91 (dynamic), and one static text at rows 58-71.
+        let mk = |mid: &str| {
+            build(&[
+                text_prim(10, 8),
+                text_prim(40, 8),
+                text_prim(80, 8),
+                Prim::Text((16, 16 * 60), 8, 0, 3, 0, "S".into()),
+                Prim::Text((16, 16 * 20), 8, 0, 4, 9, mid.into()),
+            ])
+        };
+        assert_eq!(
+            draw(&mk("A"), &mut buf, &mut scratch, &mut cache, &mut inc),
+            Drawn::Whole
+        );
+        // The last text changes: it reaches rows 18 to 31, so the first (8-21) and nothing else
+        // below 31 is hit with it.
+        let drawn = draw(&mk("B"), &mut buf, &mut scratch, &mut cache, &mut inc);
+        assert_eq!(drawn, Drawn::Rows { lo: 18, hi: 31 });
+        assert_eq!(inc.hits[4], vec![0, 4]);
+        for t in 0..4 {
+            assert!(inc.hits[t].is_empty());
+        }
+        assert_eq!(incremental_counts(&inc), (1, 1));
+        let mut whole = vec![PAD; frame_len(&spec)];
+        rasterize(&mk("B"), &spec, &mut whole).unwrap();
+        assert_eq!(buf, whole);
+    }
+
+    // Derivation: a frame taller than 65,534 rows cannot hold its rows in 16 bits, so every redraw
+    // of it is whole; 65,534 is the tallest that is drawn by bands. A frame of another size than
+    // the state's is drawn whole and counted.
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_frame_the_state_cannot_follow_is_drawn_whole_each_time_and_counted() {
+        for (height, bands, wholes) in [(65_534u32, 1u64, 1u64), (65_535, 0, 2)] {
+            let spec = FrameSpec {
+                width: 1,
+                height,
+                stride: 4,
+            };
+            let key = key(spec);
+            let caps = ListCaps {
+                texts: 4,
+                text_bytes: 40,
+                lines: 1,
+                rects: 1,
+                circles: 1,
+                polylines: 1,
+                poly_vertices: 4,
+            };
+            let b = brightness_new(100).unwrap();
+            let mut scratch = raster_scratch_new(&caps).unwrap();
+            let mut cache = static_cache_new(&spec).unwrap();
+            let mut inc = incremental_new(&caps, &spec).unwrap();
+            let mut buf = vec![PAD; frame_len(&spec)];
+            let mut drawn = Vec::new();
+            for word in ["A", "B"] {
+                let l = build_with(&caps, &[Prim::Text((0, 16 * 20), 8, 0, 4, 9, word.into())]);
+                drawn.push(
+                    rasterize_incremental(
+                        &l,
+                        &spec,
+                        &mut buf,
+                        &mut Caches {
+                            scratch: &mut scratch,
+                            cache: &mut cache,
+                            key: &key,
+                        },
+                        &mut inc,
+                        b,
+                    )
+                    .unwrap(),
+                );
+            }
+            assert_eq!(
+                incremental_counts(&inc),
+                (bands, wholes),
+                "height {height}: {drawn:?}"
+            );
+        }
+        // A spec the state was not made for.
+        let spec = FrameSpec {
+            width: 8,
+            height: 30,
+            stride: 32,
+        };
+        let wide = FrameSpec {
+            width: 12,
+            height: 30,
+            stride: 48,
+        };
+        let b = brightness_new(100).unwrap();
+        let mut scratch = raster_scratch_new(&caps()).unwrap();
+        let mut inc = incremental_new(&caps(), &spec).unwrap();
+        let l = build(&[text_prim(5, 9)]);
+        let mut cache = static_cache_new(&wide).unwrap();
+        let key = key(wide);
+        let mut buf = vec![PAD; frame_len(&wide)];
+        for _ in 0..2 {
+            let d = rasterize_incremental(
+                &l,
+                &wide,
+                &mut buf,
+                &mut Caches {
+                    scratch: &mut scratch,
+                    cache: &mut cache,
+                    key: &key,
+                },
+                &mut inc,
+                b,
+            )
+            .unwrap();
+            assert_eq!(d, Drawn::Whole);
+        }
+        assert_eq!(incremental_counts(&inc), (0, 2));
+        let mut whole = vec![PAD; frame_len(&wide)];
+        rasterize(&l, &wide, &mut whole).unwrap();
+        assert_eq!(buf, whole);
+    }
+
+    fn build_with(caps: &ListCaps, model: &[Prim]) -> DisplayList {
+        let mut l = list_new(*caps).unwrap();
+        list_clear(&mut l);
+        for p in model {
+            push(&mut l, p);
+        }
+        l
+    }
+
+    // REQ: OA-DSP-142
+    #[test]
+    fn the_background_is_lent_only_for_its_own_key_and_frame_length() {
+        use crate::core::raster_cache::background_rows;
+        let spec = FrameSpec {
+            width: 16,
+            height: 12,
+            stride: 64,
+        };
+        let key = key(spec);
+        let mut scratch = raster_scratch_new(&caps()).unwrap();
+        let mut cache = static_cache_new(&spec).unwrap();
+        let l = build(&[Prim::Rect((0, 0), (160, 160), 3, 0)]);
+        let mut buf = vec![0u8; frame_len(&spec)];
+        rasterize_cached(&l, &spec, &mut buf, &mut scratch, &mut cache, &key).unwrap();
+        let len = frame_len(&spec);
+        assert_eq!(
+            background_rows(&cache, &key, len).map(<[u8]>::len),
+            Some(len)
+        );
+        assert!(background_rows(&cache, &key, len + 1).is_none());
+        assert!(background_rows(&cache, &key, len - 1).is_none());
+        let mut other = key.clone();
+        other.model = [8; 32];
+        assert!(background_rows(&cache, &other, len).is_none());
+        assert!(background_rows(&cache, &other, len + 1).is_none());
     }
 }

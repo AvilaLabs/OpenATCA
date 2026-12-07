@@ -341,6 +341,17 @@ fn every_redraw_of_a_small_run_equals_the_whole_draw_and_all_but_the_first_draw_
     assert_eq!(wholes, 1, "{bands} bands, {wholes} whole");
 }
 
+/// The text of a file the test's own run wrote, through the guarded open.
+fn read_text(path: &std::path::Path) -> String {
+    use std::io::Read;
+    let mut text = String::new();
+    oa_sealed::open(path)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
 // With the digests left off the response path, the redraws of a command give the zero digest in
 // the evidence and the redraws outside a command, and the cutoff steps, their own.
 // REQ: OA-REG-080
@@ -350,10 +361,9 @@ fn a_run_with_the_digests_left_off_the_response_path_takes_none_for_the_commands
     cfg.digests_after = true;
     let dir = scratch("after");
     let report = measure(&cfg, &dir).unwrap();
-    let evidence = std::fs::read_to_string(crate::input_log_file::evidence_path(
+    let evidence = read_text(&crate::input_log_file::evidence_path(
         &dir.join("session.oalog"),
-    ))
-    .unwrap();
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     assert!(report.digests_after);
     assert_eq!(report.exit_code(), 0);

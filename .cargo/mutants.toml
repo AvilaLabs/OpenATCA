@@ -39,6 +39,10 @@ exclude_re = [
   # Equations 1 and 2 of ESASSP R2 agree at exactly 100 portions (1 - (100 - NR) / 100 = NR / 100),
   # so `<` and `<=` at the short-flight limit give the same figure.
   '^crates/oa-track/src/core/esassp\.rs:\d+:\d+: replace < with <= in pu_of$',
+  # The room for saved digest states is `height / MARK_ROWS + 2` and at most `(height - 1) / MARK_ROWS + 1`
+  # are saved, so the room guard is never reached and `<` and `<=` save the same states. (`==` and the
+  # other mutants of the line stay and are killed.)
+  '^crates/oa-display/src/core/raster_inc\.rs:\d+:\d+: replace < with <= in frame_digest_incremental$',
 ]
 # The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
 # that the input crate itself compiles only under `cfg(test)`; their own tests judge them.
