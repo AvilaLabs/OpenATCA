@@ -39,9 +39,6 @@ exclude_re = [
   # Equations 1 and 2 of ESASSP R2 agree at exactly 100 portions (1 - (100 - NR) / 100 = NR / 100),
   # so `<` and `<=` at the short-flight limit give the same figure.
   '^crates/oa-track/src/core/esassp\.rs:\d+:\d+: replace < with <= in pu_of$',
-  # With registration off nothing reads the residual of a refused plot (the offers to the estimator
-  # are inside `if f.cfg.registration`), so `||` for `&&` in `refusal_counts`, or `true` for the whole, changes no output.
-  '^crates/oa-track/src/shell/fusion\.rs:\d+:\d+: replace (&& with \|\| in refusal_counts|refusal_counts -> bool with true)$',
 ]
 # The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
 # that the input crate itself compiles only under `cfg(test)`; their own tests judge them.

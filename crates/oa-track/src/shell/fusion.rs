@@ -7579,6 +7579,78 @@ mod tests {
 
     // REQ: OA-TRK-445
     #[test]
+    fn a_refused_plot_of_an_ineligible_reference_is_not_read_for_the_widening() {
+        let lines = spoof_lines();
+        let first = lines[0].label;
+        let (mut plots, adsb) =
+            registration_world_over(&lines, SPOOF_SCANS, 0.0, 0.0, &[], &|_, x, y| (x, y));
+        for p in plots.iter_mut().filter(|p| p.label != first) {
+            p.addr = p.label;
+        }
+        let mut on = make_fusion(|c| c.registration = true);
+        run(&mut on, &plots, &adsb);
+        let key = adsb
+            .iter()
+            .map(|m| m.addr)
+            .find(|a| on.keyinfo.get(a).is_some_and(|k| k.high_integrity))
+            .unwrap();
+        let k = on.keyinfo.get(&key).unwrap();
+        let (last, adsb_n) = (k.last_adsb_ns, k.adsb_n);
+        assert!(adsb_n >= REG_MIN_ADSB_UPDATES);
+        let row = OutRow {
+            t_ns: last,
+            addr: key,
+            ident: u16::MAX,
+            ident_ns: i64::MIN,
+            ident_conflict: 0,
+            lat_e7: 0,
+            lon_e7: 0,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            pos_cov_m2: [100.0, 0.0, 100.0],
+            vel_cov_m2s2: [1.0, 0.0, 1.0],
+            turn_rate_rps: 0.0,
+            alt_ft: 5_000.0,
+            alt_var_ft2: 100.0,
+            vrate_fpm: 0.0,
+            vrate_var_fps2: 0.0,
+            mu_h: [1.0, 0.0],
+            mu_v: [1.0, 0.0],
+            flags: O_HAS_ALT,
+        };
+        let near = RadarPlot {
+            time_ns: last,
+            range_m: 50_000.0,
+            ..plots[0]
+        };
+        // The same plot and row are read when the reference is eligible ...
+        assert!(reg_eligible(&on, key, &row, &near));
+        assert!(refusal_counts(&on, key, &row, &near));
+        // ... and not when it is not: an ADS-B report too old, no altitude, an address with no
+        // reference, or a plot too near the radar. The run of refused residuals stays at nothing.
+        let old = RadarPlot {
+            time_ns: last + REG_MAX_ADSB_AGE_NS + 1,
+            ..near
+        };
+        let no_alt = OutRow { flags: 0, ..row };
+        let close = RadarPlot {
+            range_m: REG_MIN_RANGE_M - 1.0,
+            ..near
+        };
+        assert!(!refusal_counts(&on, key, &row, &old));
+        assert!(!refusal_counts(&on, key, &no_alt, &near));
+        assert!(!refusal_counts(&on, key ^ 0x00ff_ffff, &row, &near));
+        assert!(!refusal_counts(&on, key, &row, &close));
+        let st = fusion_registration(&on, 0).unwrap().0;
+        assert_eq!((st.widened, st.not_converging), (0, false));
+        // Registration off reads nothing, whatever the reference.
+        let mut off = make_fusion(|c| c.registration = false);
+        run(&mut off, &plots, &adsb);
+        assert!(!refusal_counts(&off, key, &row, &near));
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
     fn a_radar_two_kilometres_off_reaches_the_largest_prior_and_raises_not_converging() {
         let st = bias_run(2_000.0, 0.0, true);
         assert_eq!((st.used, st.widened), (0, 2));
