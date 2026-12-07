@@ -436,7 +436,9 @@ pub(super) fn note_ambiguous(
     pairs: &[Pair],
     infos: &[PairInfo],
 ) {
-    if f.adopt.is_none() {
+    // A pair needs an address that has had an ADS-B report (`adsb_fresh` below), and the fusion
+    // keeps a record of each: with none, no pair can be followed and none is read.
+    if f.adopt.is_none() || f.keyinfo.is_empty() {
         return;
     }
     let Some(own) = pairs.get(k) else { return };
