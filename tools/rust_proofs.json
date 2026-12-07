@@ -395,7 +395,7 @@
       "external_timeout_seconds": 2400,
       "memory_mib": 9216,
       "tier": "nightly",
-      "ci_seconds": 102,
+      "ci_seconds": 146,
       "ci_seconds_source": "ci"
     },
     {
