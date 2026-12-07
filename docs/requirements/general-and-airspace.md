@@ -520,6 +520,14 @@ This check is a library. No product binary runs it yet, and it has been run only
   `HEADING requires 1 to 360 degrees`, `SPEED requires 100 to 500 knots`, `RESUME takes no argument` or, for a lower-case
   word, `unknown or malformed console action`. The console refuses all three words as unknown.
   - **Tests.** `crates/oa-display/src/core/console.rs`.
+- **OA-DEMO-006** The demo engine takes up to 128 aircraft at once, reports of any cadence, a caller's base map and a
+  conflict alert volume of its own. A recorded demo scans every second, shows each aircraft's real address and callsign,
+  and gives a slot that a later aircraft takes a new generation and flight key; its alert volume (5 NM, 1,000 ft, 120 s
+  look-ahead for the recorded demo, 3 NM and 60 s for the ORD push) and the nets that are off are named on screen. The
+  ORD push is unchanged: its frames at seven times of the hour keep one pinned digest. A recorded setting without an
+  identity table, a slot outside the limit, a limit of zero or over 128 (60 for the ORD push), a volume that is not
+  positive or a scan interval other than the setting's own is refused.
+  - **Tests.** `crates/oa-demo-engine/src/core/mod.rs`.
 - **OA-DEMO-007** The words of the console's entry grammar that need no console state (`NEXT`, `QUIT`, `UNDO`, `ENTER`,
   `SELECT`, `ACTOR`, the flight-data entries, the controller tools, `CA_SUPPRESS` and `CA_RESTORE`) are read by one
   function in `oa-display`, used by the operated console and the browser demo, with the console's own refusal texts.

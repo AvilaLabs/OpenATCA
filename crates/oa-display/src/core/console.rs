@@ -137,11 +137,15 @@ pub fn parse_console(fields: &[&str]) -> Result<ConsoleAction, String> {
                 .map_err(|_| "INTERIM requires integer feet")?,
         ))),
         ["CLEAR_INTERIM"] => Ok(ConsoleAction::Intent(Intent::ClearInterimAltitude)),
-        ["HO_OFFER", unit] => Ok(ConsoleAction::Intent(Intent::OfferHandoff(parse_unit(unit)?))),
+        ["HO_OFFER", unit] => Ok(ConsoleAction::Intent(Intent::OfferHandoff(parse_unit(
+            unit,
+        )?))),
         ["HO_ACCEPT", unit] => Ok(ConsoleAction::Intent(Intent::AcceptHandoff(parse_unit(
             unit,
         )?))),
-        ["HO_TAKE", unit] => Ok(ConsoleAction::Intent(Intent::TakeHandoff(parse_unit(unit)?))),
+        ["HO_TAKE", unit] => Ok(ConsoleAction::Intent(Intent::TakeHandoff(parse_unit(
+            unit,
+        )?))),
         ["HO_CANCEL", unit] => Ok(ConsoleAction::Intent(Intent::CancelHandoff(parse_unit(
             unit,
         )?))),
@@ -318,8 +322,14 @@ mod tests {
         assert_eq!(console("QUIT"), Ok(ConsoleAction::Quit));
         assert_eq!(console("UNDO"), Ok(ConsoleAction::Undo));
         assert_eq!(console("ENTER"), Ok(ConsoleAction::Enter));
-        assert_eq!(console("SELECT 0xA43B91"), Ok(ConsoleAction::Select(0xA4_3B91)));
-        assert_eq!(console("SELECT 1ffffff"), Ok(ConsoleAction::Select(0x01ff_ffff)));
+        assert_eq!(
+            console("SELECT 0xA43B91"),
+            Ok(ConsoleAction::Select(0xA4_3B91))
+        );
+        assert_eq!(
+            console("SELECT 1ffffff"),
+            Ok(ConsoleAction::Select(0x01ff_ffff))
+        );
         assert_eq!(
             console("SELECT 2000000"),
             Err("SELECT requires a positive full address".into())
@@ -328,8 +338,14 @@ mod tests {
             console("SELECT 0"),
             Err("SELECT requires a positive full address".into())
         );
-        assert_eq!(console("SELECT zz"), Err("invalid hexadecimal address".into()));
-        assert_eq!(console("CA_SUPPRESS A5DCDE"), Ok(ConsoleAction::CaSuppress(0xA5_DCDE)));
+        assert_eq!(
+            console("SELECT zz"),
+            Err("invalid hexadecimal address".into())
+        );
+        assert_eq!(
+            console("CA_SUPPRESS A5DCDE"),
+            Ok(ConsoleAction::CaSuppress(0xA5_DCDE))
+        );
         assert_eq!(
             console("CA_SUPPRESS 0"),
             Err("CA_SUPPRESS requires a positive full address".into())
@@ -347,12 +363,20 @@ mod tests {
     // REQ: OA-DEMO-007
     #[test]
     fn the_flight_data_intents_read_as_the_console_read_them() {
-        let intent = |line: &str| console(line).map(|a| match a {
-            ConsoleAction::Intent(i) => i,
-            other => panic!("not an intent: {other:?}"),
-        });
-        assert_eq!(intent("ASSIGNED 11000"), Ok(Intent::SetAssignedAltitude(11000)));
-        assert_eq!(intent("ASSIGNED -100"), Ok(Intent::SetAssignedAltitude(-100)));
+        let intent = |line: &str| {
+            console(line).map(|a| match a {
+                ConsoleAction::Intent(i) => i,
+                other => panic!("not an intent: {other:?}"),
+            })
+        };
+        assert_eq!(
+            intent("ASSIGNED 11000"),
+            Ok(Intent::SetAssignedAltitude(11000))
+        );
+        assert_eq!(
+            intent("ASSIGNED -100"),
+            Ok(Intent::SetAssignedAltitude(-100))
+        );
         assert_eq!(
             intent("ASSIGNED high"),
             Err("ASSIGNED requires integer feet".into())
@@ -368,9 +392,18 @@ mod tests {
         assert_eq!(intent("PO_APPROVE 2"), Ok(Intent::ApprovePointOut(2)));
         assert_eq!(intent("PO_REFUSE 1"), Ok(Intent::RefusePointOut(1)));
         assert_eq!(intent("PO_CANCEL 2"), Ok(Intent::CancelPointOut(2)));
-        assert_eq!(intent("HO_OFFER 3"), Err("handoff unit must be 1 or 2".into()));
-        assert_eq!(intent("HO_OFFER 0"), Err("handoff unit must be 1 or 2".into()));
-        assert_eq!(intent("HO_OFFER x"), Err("handoff unit must be 1 or 2".into()));
+        assert_eq!(
+            intent("HO_OFFER 3"),
+            Err("handoff unit must be 1 or 2".into())
+        );
+        assert_eq!(
+            intent("HO_OFFER 0"),
+            Err("handoff unit must be 1 or 2".into())
+        );
+        assert_eq!(
+            intent("HO_OFFER x"),
+            Err("handoff unit must be 1 or 2".into())
+        );
     }
 
     // REQ: OA-DEMO-007
@@ -410,11 +443,17 @@ mod tests {
             console("SEP A43B91 0"),
             Err("SEP requires a positive full hexadecimal address".into())
         );
-        assert_eq!(console("TRAIL 10"), Ok(ConsoleAction::Ctl(CtlCommand::Trail(10))));
+        assert_eq!(
+            console("TRAIL 10"),
+            Ok(ConsoleAction::Ctl(CtlCommand::Trail(10)))
+        );
         assert_eq!(console("TRAIL 300"), Err("TRAIL must be 0 to 10".into()));
         let mut name = [0u8; 8];
         name[..4].copy_from_slice(b"EAST");
-        assert_eq!(console("LOOK EAST"), Ok(ConsoleAction::Ctl(CtlCommand::Look(name))));
+        assert_eq!(
+            console("LOOK EAST"),
+            Ok(ConsoleAction::Ctl(CtlCommand::Look(name)))
+        );
         assert_eq!(
             console("LOOK east"),
             Err("LOOK needs one to eight uppercase letters or digits".into())
@@ -432,7 +471,15 @@ mod tests {
     // REQ: OA-DEMO-007
     #[test]
     fn an_unknown_word_or_a_wrong_field_count_is_refused_with_the_console_text() {
-        for line in ["", "FOO", "NEXT 1", "SELECT", "ASSIGNED", "UNDO now", "ho_offer 1"] {
+        for line in [
+            "",
+            "FOO",
+            "NEXT 1",
+            "SELECT",
+            "ASSIGNED",
+            "UNDO now",
+            "ho_offer 1",
+        ] {
             assert_eq!(console(line), Err(UNKNOWN_ENTRY.into()), "{line:?}");
         }
         // The console refuses the demo words as unknown, as it always did.
@@ -495,7 +542,10 @@ mod tests {
     #[test]
     fn resume_takes_no_argument() {
         assert_eq!(pilot("RESUME"), Ok(DemoAction::Pilot(PilotEntry::Resume)));
-        assert_eq!(pilot("  RESUME  "), Ok(DemoAction::Pilot(PilotEntry::Resume)));
+        assert_eq!(
+            pilot("  RESUME  "),
+            Ok(DemoAction::Pilot(PilotEntry::Resume))
+        );
         for line in ["RESUME 270", "RESUME NOW"] {
             assert_eq!(
                 pilot(line),
@@ -524,7 +574,10 @@ mod tests {
                 "entry must be at most {MAX_ENTRY_BYTES} printable ASCII bytes"
             ))
         );
-        assert_eq!(pilot("HEADING\t270"), Ok(DemoAction::Pilot(PilotEntry::Heading(270))));
+        assert_eq!(
+            pilot("HEADING\t270"),
+            Ok(DemoAction::Pilot(PilotEntry::Heading(270)))
+        );
     }
 
     // REQ: OA-DEMO-007

@@ -175,6 +175,7 @@
     "OA-DEMO-003",
     "OA-DEMO-004",
     "OA-DEMO-007",
+    "OA-DEMO-006",
     "OA-DOF-001",
     "OA-DOF-002",
     "OA-DOF-003",
@@ -7841,7 +7842,8 @@
         "OA-FLT-065",
         "OA-DSP-133",
         "OA-DSP-136",
-        "OA-DSP-143"
+        "OA-DSP-143",
+        "OA-DEMO-006"
       ],
       "source_refs": [
         {
@@ -8418,7 +8420,35 @@
         {
           "requirement_id": "OA-DSP-143",
           "file": "crates/oa-display/tests/workstation.rs",
-          "test_name": "the_overlay_capacity_is_exact_and_a_list_without_it_is_refused"
+          "test_name": "the_overlay_capacity_is_exact_and_a_list_without_it_is_refused",
+          "requirement_id": "OA-DEMO-006",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "a_recorded_engine_tracks_a_hundred_aircraft_at_once_with_reports_of_mixed_cadence"
+        },
+        {
+          "requirement_id": "OA-DEMO-006",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "the_recorded_alert_volume_is_five_nm_where_the_ord_volume_is_three"
+        },
+        {
+          "requirement_id": "OA-DEMO-006",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "a_slot_left_by_one_aircraft_shows_the_next_one_and_the_old_one_does_not_return"
+        },
+        {
+          "requirement_id": "OA-DEMO-006",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "a_recorded_frame_draws_the_callers_map_and_says_which_nets_are_off"
+        },
+        {
+          "requirement_id": "OA-DEMO-006",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "the_engine_refuses_recorded_and_ord_settings_that_do_not_belong_together"
+        },
+        {
+          "requirement_id": "OA-DEMO-006",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "the_ord_push_frames_keep_their_digest"
         }
       ],
       "proof_refs": []
@@ -16778,6 +16808,12 @@
       "function": "controller_entry_binding",
       "hazard_id": "HZ-ENTRY-001",
       "rationale": "Engineering safety candidate: two readers of the same console words could diverge, so the demo would accept an entry the console refuses or the reverse; one function in the display core reads them for both, with the console's refusal texts, and the console's own tests run unchanged."
+    },
+    {
+      "id": "OA-DEMO-006",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "Engineering safety candidate: a recorded demo that took a reused slot for the old aircraft, applied the ORD alert volume, hid the nets that are off or dropped tracks past the ORD limit would misstate what the display shows; the recorded engine has its own identity, volume, status-line and capacity tests and the ORD push keeps a pinned frame digest."
     },
     {
       "id": "OA-DOF-001",
