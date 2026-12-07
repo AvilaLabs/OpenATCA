@@ -9,7 +9,10 @@ use oa_safety::inhibit::{
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
-use crate::solve::{predict, vertical_span, Prediction, Vertical};
+use crate::solve::{
+    aged_vertical_span, horizontal_miss, horizontal_span, predict, predict_bounded,
+    rate_range_bound, unknown_rate_range, vertical_span, Prediction, Vertical,
+};
 use crate::state::{alert_push, AltRec, CaState, Cand};
 use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
@@ -343,6 +346,113 @@ pub(crate) fn chart_holds(h_now: f64) -> bool {
     h_now <= CHART_HOLDS_M
 }
 
+/// The prediction of a pair at `((x, y), (vx, vy))` relative to the first track, from the known
+/// vertical part, or, when its altitudes are known and a rate is not, from the bound of the unknown
+/// rate (OA-CA-064). `limits` are the horizontal and vertical effective limits.
+/// How far the rate of each track of a pair, when it is known, may be from what the age of its
+/// altitude has moved it, feet per minute (OA-CA-065): `CaTrack.bound_fpm` for a track of known
+/// rate, nothing for one of unknown rate.
+pub(crate) fn track_drift(tracks: (&CaTrack, &CaTrack)) -> (f64, f64) {
+    let own = |t: &CaTrack| {
+        if t.vrate_fpm.is_finite() {
+            f64::from(t.bound_fpm)
+        } else {
+            0.0
+        }
+    };
+    (own(tracks.0), own(tracks.1))
+}
+
+/// How far the altitude of a track of known rate may have moved, feet: its drift times the age of
+/// its altitude (OA-CA-064), nothing for a track of unknown rate or a fresh altitude.
+pub(crate) fn known_moved_ft(t: &CaTrack) -> f64 {
+    if t.vrate_fpm.is_finite() {
+        f64::from(t.bound_fpm) / 60.0 * f64::from(t.alt_age_ds) / 10.0
+    } else {
+        0.0
+    }
+}
+
+/// Whether the altitude of a track of known rate is aged for the pair test (OA-CA-065): the shell
+/// gave a drift and the altitude is not fresh.
+pub(crate) fn aged_known(t: &CaTrack) -> bool {
+    t.vrate_fpm.is_finite() && t.bound_fpm != 0 && t.alt_age_ds != 0
+}
+
+/// The range of the vertical rate of each track of a pair while it is unknown, feet per minute
+/// (OA-CA-065): see [`unknown_rate_range`].
+pub(crate) fn track_ranges(
+    default_fpm: f64,
+    tracks: (&CaTrack, &CaTrack),
+) -> ((f64, f64), (f64, f64)) {
+    let own = |t: &CaTrack| unknown_rate_range(default_fpm, t.bound_fpm, t.report_rate_q4);
+    (own(tracks.0), own(tracks.1))
+}
+
+pub(crate) fn predict_pair(
+    st: &CaState,
+    tracks: (&CaTrack, &CaTrack),
+    rel: ((f64, f64), (f64, f64)),
+    limits: (f64, f64),
+    vert: Option<&Vertical>,
+) -> Option<Prediction> {
+    let ((x, y), (vx, vy)) = rel;
+    let (h_eff, v_eff) = limits;
+    let bound = rate_range_bound(
+        (tracks.0.alt_ft, tracks.1.alt_ft),
+        (tracks.0.vrate_fpm, tracks.1.vrate_fpm),
+        (tracks.0.alt_age_ds, tracks.1.alt_age_ds),
+        track_ranges(st.cfg.vrate_bound_fpm, tracks),
+        track_drift(tracks),
+    );
+    match (vert, bound) {
+        (None, Some(vertical)) => {
+            let hs = horizontal_span(x, y, vx, vy, h_eff, st.look_ahead_s)?;
+            predict_bounded(
+                &hs,
+                horizontal_miss(x, y, vx, vy, st.look_ahead_s),
+                vertical,
+                v_eff,
+                st.look_ahead_s,
+            )
+        }
+        _ => predict(x, y, vx, vy, h_eff, vert, st.look_ahead_s),
+    }
+}
+
+/// Whether the pair has no vertical interval of loss, so no conflict whatever the horizontal motion
+/// is, and is clear of the chart (`h_now`, then `v_eff` the effective limit): with the vertical
+/// part known, the vertical span of its rates is empty; for a pair of known rates, one of whose
+/// altitudes is aged (OA-CA-064), the bounded span from the separation nearest level is empty.
+/// Neither writes to `CycleStats` before `predict_pair`, so skipping is the same as finding no
+/// conflict there.
+fn vertically_clear(
+    st: &CaState,
+    tracks: (&CaTrack, &CaTrack),
+    vert: Option<&Vertical>,
+    (h_now, v_eff): (f64, f64),
+) -> bool {
+    if !chart_holds(h_now) {
+        return false;
+    }
+    if let Some(z) = vert {
+        return vertical_span(z.dz_ft, z.dvz_fps, z.v_eff_ft, st.look_ahead_s).is_none();
+    }
+    if !(tracks.0.vrate_fpm.is_finite() && tracks.1.vrate_fpm.is_finite()) {
+        return false;
+    }
+    let aged = rate_range_bound(
+        (tracks.0.alt_ft, tracks.1.alt_ft),
+        (tracks.0.vrate_fpm, tracks.1.vrate_fpm),
+        (tracks.0.alt_age_ds, tracks.1.alt_age_ds),
+        track_ranges(st.cfg.vrate_bound_fpm, tracks),
+        track_drift(tracks),
+    );
+    aged.is_some_and(|(dz, (lo, hi), moved)| {
+        aged_vertical_span(dz, lo, hi, moved, v_eff, st.look_ahead_s).is_none()
+    })
+}
+
 /// Exact geometry of one candidate pair, and the alert it opens or extends. False if the pair
 /// could not be evaluated (a projection failed).
 fn evaluate(
@@ -398,11 +508,12 @@ fn evaluate(
     }
     let mut flags = track_flags(&oi) | track_flags(&oj);
     let rate_known = oi.vrate_fpm.is_finite() && oj.vrate_fpm.is_finite();
-    let vert = (alt_known && rate_known).then(|| Vertical {
-        dz_ft: f64::from(oj.alt_ft) - f64::from(oi.alt_ft),
-        dvz_fps: (f64::from(oj.vrate_fpm) - f64::from(oi.vrate_fpm)) / 60.0,
-        v_eff_ft: v_eff,
-    });
+    let vert =
+        (alt_known && rate_known && !aged_known(&oi) && !aged_known(&oj)).then(|| Vertical {
+            dz_ft: f64::from(oj.alt_ft) - f64::from(oi.alt_ft),
+            dvz_fps: (f64::from(oj.vrate_fpm) - f64::from(oi.vrate_fpm)) / 60.0,
+            v_eff_ft: v_eff,
+        });
     // A pair whose vertical loss interval is empty has no conflict whatever the horizontal motion
     // is: `predict` is `conflict_span` then more, `conflict_span` is `combine_spans` of the
     // horizontal span and the vertical one, and `combine_spans` returns `None` when
@@ -412,12 +523,8 @@ fn evaluate(
     // outside the chart, which a separation within `CHART_HOLDS_M` rules out, so the skip is
     // taken only then: a pair the original would have failed is still failed. Nothing between
     // here and `predict` writes to `stats` when the vertical part is known.
-    if let Some(z) = vert.as_ref() {
-        if chart_holds(h_now)
-            && vertical_span(z.dz_ft, z.dvz_fps, z.v_eff_ft, st.look_ahead_s).is_none()
-        {
-            return true;
-        }
+    if vertically_clear(st, (&oi, &oj), vert.as_ref(), (h_now, v_eff)) {
+        return true;
     }
     // The velocity of track `i` at its own frame's origin is a function of the track alone: the
     // same call on the same inputs, made once per cycle for the track instead of for each pair.
@@ -453,22 +560,33 @@ fn evaluate(
     // tested horizontally only and flagged, as with an unknown altitude.
     if vert.is_none() {
         if alt_known {
-            flags |= AF_RATE_UNKNOWN;
-            stats.rate_unknown_pairs += 1;
+            // A pair of known rates is here only for the age of an altitude (OA-CA-065): its rates
+            // are not unknown.
+            if !rate_known {
+                flags |= AF_RATE_UNKNOWN;
+                stats.rate_unknown_pairs += 1;
+            }
         } else {
             flags |= AF_ALT_UNKNOWN;
             stats.alt_unknown_pairs += 1;
         }
     }
-    let Some(p) = predict(
-        x,
-        y,
-        vjx - vix,
-        vjy - viy,
-        h_eff,
+    let bounded = rate_range_bound(
+        (oi.alt_ft, oj.alt_ft),
+        (oi.vrate_fpm, oj.vrate_fpm),
+        (oi.alt_age_ds, oj.alt_age_ds),
+        track_ranges(st.cfg.vrate_bound_fpm, (&oi, &oj)),
+        track_drift((&oi, &oj)),
+    )
+    .is_some();
+    let predicted = predict_pair(
+        st,
+        (&oi, &oj),
+        ((x, y), (vjx - vix, vjy - viy)),
+        (h_eff, v_eff),
         vert.as_ref(),
-        st.look_ahead_s,
-    ) else {
+    );
+    let Some(p) = predicted else {
         return true;
     };
     stats.in_conflict += 1;
@@ -477,7 +595,11 @@ fn evaluate(
         p,
         h_now_m: h_now,
         h_eff_m: h_eff,
-        v_eff_ft: if vert.is_some() { v_eff } else { f64::NAN },
+        v_eff_ft: if vert.is_some() || bounded {
+            v_eff
+        } else {
+            f64::NAN
+        },
         alt_ft: if alt_known { mid_alt } else { f64::NAN },
         lat_e7,
         lon_e7,
@@ -1145,6 +1267,7 @@ mod control_tests {
             max_candidates: 5,
             look_ahead_ns: 120_000_000_000,
             hysteresis_ns: 5_000_000_000,
+            vrate_bound_fpm: 8_000.0,
             work_budget: 100_000,
             eval_budget: 10_000,
             max_speed_mps: 700.0,
@@ -1188,6 +1311,9 @@ mod control_tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
+            report_rate_q4: crate::types::NO_REPORT_RATE,
         }
     }
 
@@ -1320,5 +1446,56 @@ mod stage_timing_tests {
             }
         }
         std::fs::write(std::env::temp_dir().join("oa_ca_stage_report.txt"), report).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod moved_tests {
+    use super::{aged_known, known_moved_ft, track_drift};
+    use crate::types::{CaTrack, AIRBORNE, NO_REPORT_RATE};
+
+    fn track(vrate_fpm: f32, bound_fpm: u16, alt_age_ds: u16) -> CaTrack {
+        CaTrack {
+            lat_deg: 0.0,
+            lon_deg: 0.0,
+            addr: 0,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            r95_m: 0.0,
+            alt_ft: 0.0,
+            vrate_fpm,
+            flags: 0,
+            ground: AIRBORNE,
+            alt_age_ds,
+            bound_fpm,
+            report_rate_q4: NO_REPORT_RATE,
+        }
+    }
+
+    // REQ: OA-CA-064
+    #[test]
+    fn the_altitude_of_a_known_rate_moves_its_drift_times_its_age_and_no_other_does() {
+        // 600 ft/min is 10 ft/s, so 5 s (50 tenths) is 50 ft and 10 s is 100 ft, a tenth is 1 ft.
+        assert_eq!(known_moved_ft(&track(0.0, 600, 50)), 50.0);
+        assert_eq!(known_moved_ft(&track(-300.0, 600, 100)), 100.0);
+        assert_eq!(known_moved_ft(&track(0.0, 600, 1)), 1.0);
+        assert_eq!(known_moved_ft(&track(0.0, 1_200, 7)), 14.0);
+        // No drift, no age, or an unknown rate (its own bound is not a drift) moves nothing.
+        assert_eq!(known_moved_ft(&track(0.0, 0, 100)), 0.0);
+        assert_eq!(known_moved_ft(&track(0.0, 600, 0)), 0.0);
+        assert_eq!(known_moved_ft(&track(f32::NAN, 600, 100)), 0.0);
+        // The pair test ages exactly the tracks with a rate, a drift and an age.
+        assert!(aged_known(&track(0.0, 600, 1)));
+        assert!(!aged_known(&track(0.0, 0, 1)));
+        assert!(!aged_known(&track(0.0, 600, 0)));
+        assert!(!aged_known(&track(f32::NAN, 600, 1)));
+        assert_eq!(
+            track_drift((&track(0.0, 600, 1), &track(f32::NAN, 700, 1))),
+            (600.0, 0.0)
+        );
+        assert_eq!(
+            track_drift((&track(f32::NAN, 600, 1), &track(5.0, 700, 1))),
+            (0.0, 700.0)
+        );
     }
 }

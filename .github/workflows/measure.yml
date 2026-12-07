@@ -529,8 +529,18 @@ jobs:
           CLIP: ${{ steps.real-hour.outputs.clip }}
         run: |
           set -euo pipefail
-          target/release/regional-nuisance --clip "$CLIP" --msaw > nuisance-report.txt
+          probe=()
+          if [ -f .github/data/nuisance-probe.txt ]; then
+            probe=(--probe .github/data/nuisance-probe.txt --probe-out nuisance-probe.txt)
+          fi
+          target/release/regional-nuisance --clip "$CLIP" --msaw --list nuisance-alerts.tsv --events nuisance-events.tsv "${probe[@]}" > nuisance-report.txt
           sed -n '/^== nuisance measurement/,$p' nuisance-report.txt > nuisance-table.txt
+          target/release/regional-nuisance --rates --clip "$CLIP" > nuisance-rates.txt
+          {
+            echo '```'
+            cat nuisance-rates.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           {
             git log --oneline -1
             echo '```'
@@ -545,6 +555,10 @@ jobs:
           path: |
             nuisance-report.txt
             nuisance-table.txt
+            nuisance-alerts.tsv
+            nuisance-events.tsv
+            nuisance-rates.txt
+            nuisance-probe.txt
 
   # Row w6-13: the tracking scorecard of the 120-site synthetic grid, in the clean Mode S profile and in the realistic
   # one, each in three modes (ADS-B only, radar only, fused), with the ESASSP block of each. Synthetic data only. The

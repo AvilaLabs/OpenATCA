@@ -146,6 +146,7 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
         max_candidates: 8,
         look_ahead_ns: 120_000_000_000,
         hysteresis_ns: 2_000_000_000,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 10_000,
         eval_budget: 1,
         max_speed_mps: 300.0,
@@ -171,6 +172,9 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             vrate_fpm: 0.0,
             flags: 0,
             ground: oa_ca::AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
+            report_rate_q4: oa_ca::NO_REPORT_RATE,
         },
         CaTrack {
             lat_deg: 41.0,
@@ -183,6 +187,9 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             vrate_fpm: 0.0,
             flags: 0,
             ground: oa_ca::AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
+            report_rate_q4: oa_ca::NO_REPORT_RATE,
         },
         CaTrack {
             lat_deg: 41.1,
@@ -195,6 +202,9 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             vrate_fpm: 0.0,
             flags: 0,
             ground: oa_ca::AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
+            report_rate_q4: oa_ca::NO_REPORT_RATE,
         },
         CaTrack {
             lat_deg: 41.1,
@@ -207,6 +217,9 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             vrate_fpm: 0.0,
             flags: 0,
             ground: oa_ca::AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
+            report_rate_q4: oa_ca::NO_REPORT_RATE,
         },
     ];
     let mut a = oa_ca::probe::ProbeTrajectory {

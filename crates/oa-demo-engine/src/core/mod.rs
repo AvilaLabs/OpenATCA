@@ -1241,6 +1241,9 @@ impl DemoEngine {
                         0
                     }),
                     ground: oa_ca::AIRBORNE,
+                    alt_age_ds: oa_ca::ALT_AGE_UNKNOWN_DS,
+                    bound_fpm: 0,
+                    report_rate_q4: oa_ca::NO_REPORT_RATE,
                 });
             }
         }
@@ -1737,6 +1740,7 @@ fn demo_ca_config(config: &DemoEngineConfig, cap: usize) -> oa_ca::CaConfig {
         max_candidates: pairs,
         look_ahead_ns: config.ca_look_ahead_ns,
         hysteresis_ns: 5_000_000_000,
+        vrate_bound_fpm: oa_ca::DEFAULT_VRATE_BOUND_FPM,
         work_budget: 1_000_000,
         eval_budget: pairs,
         max_speed_mps: 700.0,

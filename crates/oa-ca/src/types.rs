@@ -56,6 +56,23 @@ pub const AF_GROUND_CLOSED: u16 = 256;
 /// radius instead.
 pub const COAST_V_ALLOWANCE_FT: f64 = 100.0;
 
+/// The bound on the vertical rate of an aircraft whose rate is unknown, feet per minute, for a
+/// configuration that has no adaptation of its own (OA-CA-064): above the 99.99th percentile
+/// (9,300) of the rate of altitude change between consecutive reports 4 to 20 s apart on the 17
+/// November 2026 public hour, measured by `regional-nuisance` (run 47627488872). A default, not a
+/// limit of the data ([`MAX_ABS_VRATE_FPM`]).
+pub const DEFAULT_VRATE_BOUND_FPM: f64 = 10_000.0;
+
+/// The least [`CaConfig::vrate_bound_fpm`] accepted: at the greatest age ([`ALT_AGE_UNKNOWN_DS`],
+/// 6,553.5 s) it moves an altitude 2,000/60 x 6,553.5 = 218,450 ft, more than the 200,000 ft
+/// between the two ends of [`MAX_ABS_ALT_FT`], so an unknown age tests no pair vertically.
+pub const MIN_VRATE_BOUND_FPM: f64 = 2_000.0;
+
+/// [`CaTrack::alt_age_ds`] of a track whose altitude time is not known: the greatest age, which
+/// gives the widest span (an unknown-rate pair is then tested horizontally only, as without the
+/// bound).
+pub const ALT_AGE_UNKNOWN_DS: u16 = u16::MAX;
+
 /// Largest altitude magnitude a row may carry, feet; a row beyond it is refused as bad. A
 /// data-sanity bound, so that the vertical solver's stated bounds hold.
 pub const MAX_ABS_ALT_FT: f64 = 1.0e5;
@@ -83,7 +100,23 @@ pub struct CaTrack {
     pub flags: u8,
     /// [`GROUND_UNKNOWN`], [`AIRBORNE`] or [`ON_GROUND`].
     pub ground: u8,
+    /// Age of the track's newest report at the cycle, tenths of a second, held at 65,535: how long
+    /// the altitude may have gone without a report (OA-CA-064). Zero when the track is fresh.
+    pub alt_age_ds: u16,
+    /// The bound on this track's vertical rate while it is unknown, feet per minute (OA-CA-064);
+    /// zero for the configuration's [`CaConfig::vrate_bound_fpm`]. The shell raises it for an
+    /// aircraft whose own report gave a faster rate than the default. While the track has a
+    /// reported rate ([`CaTrack::report_rate_q4`]) it is instead what the shell allows for the
+    /// age of that report, added to the margin round the rate (OA-CA-065).
+    pub bound_fpm: u16,
+    /// The newest vertical rate the aircraft itself reported, at most 10 s before the cycle, in
+    /// steps of 4 feet per minute; [`NO_REPORT_RATE`] when it has none that fresh (OA-CA-065). Read
+    /// only while the track's own rate is unknown.
+    pub report_rate_q4: i16,
 }
+
+/// [`CaTrack::report_rate_q4`] of a track with no fresh reported rate.
+pub const NO_REPORT_RATE: i16 = i16::MIN;
 // Budget: one per live track per cycle, copied and sorted every cycle.
 const _: () = assert!(core::mem::size_of::<CaTrack>() == 48);
 
@@ -133,6 +166,12 @@ pub struct CaConfig {
     pub look_ahead_ns: i64,
     /// An alert whose pair has been out of conflict this long ends, nanoseconds.
     pub hysteresis_ns: i64,
+    /// The most a track whose altitude is known and whose vertical rate is not may move toward
+    /// the other aircraft, feet per minute, either way: the pair is tested vertically against
+    /// this bound (OA-CA-064) instead of horizontally only. Adaptation data, below
+    /// [`MAX_ABS_VRATE_FPM`], which only bounds what a report may carry, and at least
+    /// [`MIN_VRATE_BOUND_FPM`].
+    pub vrate_bound_fpm: f64,
     /// Grid work per cycle: band steps, searches for the first track of a run of cells, and tracks
     /// visited in a cell.
     pub work_budget: u64,

@@ -20,8 +20,8 @@
 use super::*;
 use oa_ca::{
     alert_log_clear, alert_log_new, ca_cycle, ca_finish, ca_new, event_log_new, Alert, AlertLog,
-    Area, CaConfig, CaState, CaTrack, EventLog, Volume, F_COAST, F_IDENTITY_UNCONFIRMED,
-    F_UNCERTAIN, GROUND_UNKNOWN, MAX_VOLUMES,
+    Area, CaConfig, CaState, CaTrack, EventLog, Volume, ALT_AGE_UNKNOWN_DS, F_COAST,
+    F_IDENTITY_UNCONFIRMED, F_UNCERTAIN, GROUND_UNKNOWN, MAX_VOLUMES,
 };
 use oa_safety::net::{state_table_new, StateTable};
 use oa_track::{O_IDENTITY_UNCONFIRMED, O_UNCERTAIN};
@@ -245,6 +245,7 @@ fn ca_config() -> CaConfig {
         max_candidates: 256,
         look_ahead_ns: 120 * NS,
         hysteresis_ns: 3 * NS,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 1_000_000,
         eval_budget: 256,
         max_speed_mps: 1000.0,
@@ -298,8 +299,22 @@ impl CaRun {
     }
 }
 
-/// The row as the session gives it to conflict alert.
-pub(super) fn ca_track(r: &OutRow) -> CaTrack {
+/// The age of a track's newest altitude at `t_ns`, in tenths of a second rounded up, as the session
+/// gives it (OA-CA-064): the greatest age when no altitude has arrived yet.
+fn age_ds_of(newest_ns: Option<i64>, t_ns: i64) -> u16 {
+    let Some(age) = newest_ns
+        .and_then(|n| t_ns.checked_sub(n))
+        .filter(|a| *a >= 0)
+    else {
+        return ALT_AGE_UNKNOWN_DS;
+    };
+    u16::try_from(age.saturating_add(99_999_999) / 100_000_000).unwrap_or(ALT_AGE_UNKNOWN_DS)
+}
+
+/// The row as the session gives it to conflict alert, with the age of its newest altitude. The
+/// session's bound of its own for a reported rate above the default does not arise here: the
+/// simulated rates (at most 2,500 ft/min, 100 ft/min of noise) stay below the 8,333 that widens it, so the bound is the default (zero).
+pub(super) fn ca_track(r: &OutRow, alt_age_ds: u16) -> CaTrack {
     let has_alt = r.flags & O_HAS_ALT != 0;
     let rate_ok = has_alt && f64::from(r.vrate_var_fps2).sqrt() <= RATE_KNOWN_MAX_STD_FPS;
     let mut flags = 0;
@@ -323,6 +338,9 @@ pub(super) fn ca_track(r: &OutRow) -> CaTrack {
         vrate_fpm: if rate_ok { r.vrate_fpm } else { f32::NAN },
         flags,
         ground: GROUND_UNKNOWN,
+        alt_age_ds,
+        bound_fpm: 0,
+        report_rate_q4: oa_ca::NO_REPORT_RATE,
     }
 }
 
@@ -339,6 +357,9 @@ fn true_track(frame: &Frame, tj: &Traj, t_s: f64) -> Option<CaTrack> {
         vrate_fpm: tr.vr_fpm as f32,
         flags: 0,
         ground: GROUND_UNKNOWN,
+        alt_age_ds: 0,
+        bound_fpm: 0,
+        report_rate_q4: oa_ca::NO_REPORT_RATE,
     })
 }
 
@@ -461,6 +482,7 @@ fn run_geo_scaled(
     let (mut real, mut refr) = (CaRun::new()?, CaRun::new()?);
     let (mut next_p, mut next_a, mut seen) = (vec![0usize; plots.len()], 0usize, 0usize);
     let mut ref_from: Option<i64> = None;
+    let mut newest_alt = [None; N_AC];
     let mut raw_rows: Vec<(i64, OutRow)> = Vec::new();
     for sec in 1..=g.end_s {
         let until = sec * NS;
@@ -472,21 +494,26 @@ fn run_geo_scaled(
             }
             if to > from {
                 fusion_plots(&mut f, si, &list[from..to]);
+                for p in &list[from..to] {
+                    note_alt(&mut newest_alt, p.label, p.time_ns);
+                }
             }
             next_p[si] = to;
         }
         while next_a < adsb.len() && adsb[next_a].toa_ns < until {
             fusion_adsb(&mut f, &adsb[next_a]);
+            note_alt(&mut newest_alt, adsb[next_a].addr, adsb[next_a].toa_ns);
             next_a += 1;
         }
         fusion_advance(&mut f, until, &mut out);
-        let rows = latest_rows(&out, seen);
+        let map = label_map(&f);
+        let rows = latest_rows(&out, seen, &map, &newest_alt, until);
         for r in latest_out_rows(&out, seen) {
             raw_rows.push((sec, r));
         }
         seen = out.t_ns.len();
         real.step(until, &rows);
-        if ref_from.is_none() && both_present(&rows, until, &label_map(&f)) {
+        if ref_from.is_none() && both_present(&rows, until, &map) {
             ref_from = Some(sec);
         }
         if ref_from.is_some() {
@@ -532,8 +559,29 @@ fn run_geo_scaled(
 }
 
 /// The newest row of each track among the rows from index `seen` on.
-fn latest_rows(out: &TrackOutput, seen: usize) -> Vec<CaTrack> {
-    latest_out_rows(out, seen).iter().map(ca_track).collect()
+fn latest_rows(
+    out: &TrackOutput,
+    seen: usize,
+    map: &BTreeMap<u32, Vec<(i64, u32)>>,
+    newest_alt: &[Option<i64>; N_AC],
+    t_ns: i64,
+) -> Vec<CaTrack> {
+    latest_out_rows(out, seen)
+        .iter()
+        .map(|r| {
+            let newest = label_of(r.addr, r.t_ns, map)
+                .and_then(ac_index)
+                .and_then(|k| newest_alt.get(k).copied().flatten());
+            ca_track(r, age_ds_of(newest, t_ns))
+        })
+        .collect()
+}
+
+/// Notes an altitude of aircraft `label` arrived at `time_ns`.
+fn note_alt(newest_alt: &mut [Option<i64>; N_AC], label: u32, time_ns: i64) {
+    if let Some(slot) = ac_index(label).and_then(|k| newest_alt.get_mut(k)) {
+        *slot = Some(slot.map_or(time_ns, |n| n.max(time_ns)));
+    }
 }
 
 fn latest_out_rows(out: &TrackOutput, seen: usize) -> Vec<OutRow> {

@@ -616,6 +616,12 @@ pub struct PhaseCandidateTotals {
 }
 
 impl RegionalRuntime {
+    /// The reported vertical rates the altitudes of their aircraft disagreed with, in the session
+    /// (OA-CA-065).
+    pub fn rate_disagrees(&self) -> u64 {
+        surveillance::rate_disagrees(&self.surveillance)
+    }
+
     /// Reads the size of every structure the runtime holds, for the scale tool's memory report.
     /// Read only; nothing in the runtime uses it.
     pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {

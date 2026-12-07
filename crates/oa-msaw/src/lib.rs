@@ -43,13 +43,15 @@ extern crate alloc;
 pub mod calc;
 mod corridor;
 mod cycle;
+mod own_rate;
 mod state;
 mod types;
 
 pub use calc::{
-    aligned, altitude_use, bearing_gap_deg, corridor_hit_for, corridor_hit_ft, corridor_hit_linear,
-    extrapolated_alt_ft, floor_of, not_climbing, runway_elev_at, track_deg_of, violates,
-    with_airport_area, AltUse, PAVEMENT_MARGIN_M, UNKNOWN_RATE_DESCENT_FPM,
+    aligned, altitude_use, bearing_gap_deg, conservative_vrate_fpm, corridor_hit_for,
+    corridor_hit_ft, corridor_hit_linear, extrapolated_alt_ft, floor_of, not_climbing,
+    runway_elev_at, track_deg_of, violates, with_airport_area, AltUse, PAVEMENT_MARGIN_M,
+    UNKNOWN_RATE_DESCENT_FPM,
 };
 pub use corridor::{
     corridor_hit_at, corridor_index_new, corridor_runway_elev_at, CorridorIndex, NearScratch,
@@ -57,6 +59,7 @@ pub use corridor::{
 pub use cycle::{
     msaw_evaluate, msaw_finish, msaw_plan, msaw_publish_cycle_failed, net_report_of, CycleOut,
 };
+pub use own_rate::{OwnRate, OWN_RATE_FRESH_NS, OWN_RATE_MARGIN_TENTHS, OWN_RATE_MIN_SPAN_NS};
 pub use state::{
     alert_log_clear, alert_log_new, msaw_buffers, msaw_check, msaw_checkpoint, msaw_new,
     msaw_note_lost_input, msaw_open, msaw_open_len, msaw_planned, msaw_points, msaw_totals,
@@ -69,9 +72,9 @@ pub use types::{
     AF_QNH_MISSING, AF_RADAR_ONLY, AF_RATE_UNKNOWN, AF_STALE_EXTRAPOLATED, AF_UNCERTAIN,
     AF_WIDE_UNCERTAINTY, AIRBORNE, CK_APPROACH, CK_DEPARTURE, CK_RUNWAY, END_CLEAR,
     END_LOST_ALTITUDE_MISSING, END_LOST_ALTITUDE_STALE, FLOOR_NONE, F_COAST, F_COLD_CORRECTED,
-    F_COLD_HIGH, F_COLD_UNKNOWN, F_IDENTITY_UNCONFIRMED, F_QNH_MISSING, F_RADAR_ONLY, F_UNCERTAIN,
-    GROUND_UNKNOWN, KB_APPROACH, KB_DEPARTURE, KB_RUNWAY, MAX_ABS_ALT_FT, MAX_ABS_LAT_DEG,
-    MAX_ABS_VRATE_FPM, MAX_CLEARANCE_FT, MAX_CORRIDORS, MAX_CORRIDOR_LENGTH_M, MAX_LOOK_AHEAD_S,
-    MAX_OPEN_LIMIT, MAX_R95_M, MAX_RADIUS_M, MAX_SAMPLES, MAX_SPEED_LIMIT_MPS, MAX_TRACKS_LIMIT,
-    ON_GROUND, WIDE_R95_M,
+    F_COLD_HIGH, F_COLD_UNKNOWN, F_IDENTITY_UNCONFIRMED, F_QNH_MISSING, F_RADAR_ONLY,
+    F_RATE_UNKNOWN, F_UNCERTAIN, GROUND_UNKNOWN, KB_APPROACH, KB_DEPARTURE, KB_RUNWAY,
+    MAX_ABS_ALT_FT, MAX_ABS_LAT_DEG, MAX_ABS_VRATE_FPM, MAX_CLEARANCE_FT, MAX_CORRIDORS,
+    MAX_CORRIDOR_LENGTH_M, MAX_LOOK_AHEAD_S, MAX_OPEN_LIMIT, MAX_R95_M, MAX_RADIUS_M, MAX_SAMPLES,
+    MAX_SPEED_LIMIT_MPS, MAX_TRACKS_LIMIT, ON_GROUND, WIDE_R95_M,
 };

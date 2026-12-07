@@ -232,6 +232,9 @@ fn conflict_track(addr: u32, lat_deg: f64, lon_deg: f64) -> CaTrack {
         vrate_fpm: 0.0,
         flags: 0,
         ground: AIRBORNE,
+        alt_age_ds: 0,
+        bound_fpm: 0,
+        report_rate_q4: oa_ca::NO_REPORT_RATE,
     }
 }
 
@@ -1103,6 +1106,7 @@ impl Drill {
             max_candidates: 6,
             look_ahead_ns: 120 * S,
             hysteresis_ns: 3 * S,
+            vrate_bound_fpm: 8_000.0,
             work_budget: 10_000,
             eval_budget: 6,
             max_speed_mps: 700.0,
@@ -1340,6 +1344,9 @@ impl Drill {
                 },
                 flags,
                 ground: AIRBORNE,
+                alt_age_ds: 0,
+                bound_fpm: 0,
+                report_rate_q4: oa_ca::NO_REPORT_RATE,
             });
         }
         let row_addrs: Vec<_> = rows.iter().map(|row| row.addr).collect();

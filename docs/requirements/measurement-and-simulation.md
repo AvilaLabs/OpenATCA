@@ -956,6 +956,7 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   it (by the episode's midpoint at its most urgent cycle), with and without a coasting or uncertain track. It also gives the
   conflict alert's shortfall counts, which a count is read with. The report quotes no row of the file and
   names no person; the dockets' own pages give no event time, so the time and the pair are the recording's.
+  HOLE: the replay gives no altitude age, so the vertical bound is not exercised (the tracks carry `ALT_AGE_UNKNOWN_DS`, which tests an unknown-rate pair horizontally only, as before OA-CA-064).
 - **OA-PPB-013** The incident replay also runs the session's terrain warning (MSAW) on the same rows, when the
   command line gives an input manifest of the session's own format (`--msaw`: the configuration, the terrain
   tile directory, the obstacle files and optionally the chart, each named beside the manifest). It gives the
@@ -964,7 +965,10 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   them, the coast, uncertain and unconfirmed-identity flags, the ground state unknown, the altitude age,
   taken as the seconds since its variance last failed to grow, which stands for the time of the last barometric report
   that a fused row does not carry, through the one service and the configuration the session builds, so that a recording holds no
-  altimeter setting and the service lowers the altitude by its allowance and counts the row. A manifest that
+  altimeter setting and the service lowers the altitude by its allowance and counts the row. The vertical rate
+  is the one the session gives (OA-MSAW-018): the tracker's less two standard deviations and flagged unknown
+  above 5 ft/s, and, in the run that includes the ADS-B reports, the worse of that and the descent of the
+  aircraft's own reports, from the change of their altitude since the recording carries no rate. A manifest that
   does not load, or a service that does not evaluate a cycle, is an error or a counted failure, never a silent
   skip. The report gives, beside the conflict alert's, the cycles, the failures, the terrain tiles and chart
   sectors loaded, the service's counts of rows, rows evaluated, rows without an altitude, without an altimeter

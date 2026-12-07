@@ -12,7 +12,9 @@
 //! state is unknown (a recording holds no surface information), as it is for a session that has
 //! no ground transitions.
 
-use crate::incident_msaw::{msaw_open, msaw_track_of, AltClock, MsawSummary};
+use crate::incident_msaw::{
+    msaw_open, msaw_track_of, AltClock, MsawOptions, MsawSummary, OwnRates,
+};
 use crate::reader::NM_M;
 use crate::truth::{dist_m, Point, Truth, NS};
 use oa_ca::{
@@ -192,6 +194,9 @@ fn track_of(out: &TrackOutput, i: usize) -> Option<CaTrack> {
         },
         flags: ca_flags,
         ground: GROUND_UNKNOWN,
+        alt_age_ds: oa_ca::ALT_AGE_UNKNOWN_DS,
+        bound_fpm: 0,
+        report_rate_q4: oa_ca::NO_REPORT_RATE,
     })
 }
 
@@ -384,6 +389,20 @@ pub fn analyse_with(
     params: &Params,
     msaw: Option<&Path>,
 ) -> Result<Analysis, String> {
+    let options = msaw.map(|manifest| MsawOptions {
+        manifest,
+        own_rates: false,
+    });
+    analyse_msaw(out, truth, params, options)
+}
+
+/// [`analyse_with`] with the options of the terrain warning.
+pub fn analyse_msaw(
+    out: &TrackOutput,
+    truth: &Truth,
+    params: &Params,
+    msaw: Option<MsawOptions<'_>>,
+) -> Result<Analysis, String> {
     let config = ca_config(params.h_m, params.v_ft);
     let mut ca =
         ca_new(&config).map_err(|e| format!("conflict alert refused its settings: {e}"))?;
@@ -402,8 +421,9 @@ pub fn analyse_with(
     let mut a = Analysis::default();
     let seconds = by_second(out);
     let mut clock = AltClock::default();
+    let mut own_rates = OwnRates::default();
     let mut terrain = match (msaw, seconds.keys().next()) {
-        (Some(manifest), Some(first)) => Some(msaw_open(manifest, first * NS)?),
+        (Some(o), Some(first)) => Some(msaw_open(o.manifest, first * NS)?),
         _ => None,
     };
     for (second, idx) in seconds {
@@ -433,7 +453,13 @@ pub fn analyse_with(
                 .iter()
                 .filter_map(|&i| {
                     let age = clock.age_s(*out.addr.get(i)?, *out.alt_var_ft2.get(i)?, cycle_ns);
-                    msaw_track_of(out, i, age)
+                    let addr = *out.addr.get(i)?;
+                    let own = if msaw.is_some_and(|o| o.own_rates) {
+                        own_rates.rate_fpm(addr, truth.reports(addr), cycle_ns)
+                    } else {
+                        None
+                    };
+                    msaw_track_of(out, i, age, own)
                 })
                 .collect();
             mrows.sort_unstable_by_key(|r| r.addr);

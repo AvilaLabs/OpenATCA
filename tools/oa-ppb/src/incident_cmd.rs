@@ -2,7 +2,8 @@
 //! runs the fusion with and without ADS-B, gives each run's tracks to the conflict alert of
 //! `incident`, and prints aggregates and timings. No row of the file is printed.
 
-use crate::incident::{analyse_with, AlertRec, Analysis, Params, TERMINAL_H_NM, TERMINAL_V_FT};
+use crate::incident::{analyse_msaw, AlertRec, Analysis, Params, TERMINAL_H_NM, TERMINAL_V_FT};
+use crate::incident_msaw::MsawOptions;
 use crate::plane::PlaneMap;
 use crate::reader::{read_capture, Capture, Options, NM_M};
 use crate::row::{num, parse_time};
@@ -652,7 +653,11 @@ pub fn command(path: &str, args: &Args) -> Result<String, Box<dyn std::error::Er
         ("radar plots with ADS-B", true),
     ] {
         let res = run(&cap, &fits, false, with_ads)?;
-        let a = analyse_with(&res.out, &truth, &params, args.msaw.as_deref())?;
+        let options = args.msaw.as_deref().map(|manifest| MsawOptions {
+            manifest,
+            own_rates: with_ads,
+        });
+        let a = analyse_msaw(&res.out, &truth, &params, options)?;
         out.push_str(&render(&a, &params, label));
     }
     Ok(out)

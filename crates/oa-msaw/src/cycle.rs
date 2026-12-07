@@ -25,13 +25,15 @@ use crate::types::{
     AF_GROUND_UNKNOWN, AF_IDENTITY_UNCONFIRMED, AF_PARTIAL_COVERAGE, AF_QNH_MISSING, AF_RADAR_ONLY,
     AF_RATE_UNKNOWN, AF_STALE_EXTRAPOLATED, AF_UNCERTAIN, AF_WIDE_UNCERTAINTY, END_CLEAR,
     END_LOST_ALTITUDE_MISSING, END_LOST_ALTITUDE_STALE, FLOOR_NONE, F_COAST, F_COLD_CORRECTED,
-    F_COLD_HIGH, F_COLD_UNKNOWN, F_IDENTITY_UNCONFIRMED, F_QNH_MISSING, F_RADAR_ONLY, F_UNCERTAIN,
-    GROUND_UNKNOWN, KB_APPROACH, KB_DEPARTURE, KB_RUNWAY, MAX_ABS_ALT_FT, MAX_ABS_LAT_DEG,
-    MAX_ABS_VRATE_FPM, MAX_R95_M, ON_GROUND, WIDE_R95_M,
+    F_COLD_HIGH, F_COLD_UNKNOWN, F_IDENTITY_UNCONFIRMED, F_QNH_MISSING, F_RADAR_ONLY,
+    F_RATE_UNKNOWN, F_UNCERTAIN, GROUND_UNKNOWN, KB_APPROACH, KB_DEPARTURE, KB_RUNWAY,
+    MAX_ABS_ALT_FT, MAX_ABS_LAT_DEG, MAX_ABS_VRATE_FPM, MAX_R95_M, ON_GROUND, WIDE_R95_M,
 };
 
-/// Internal bit of a planned row's flags: the vertical rate was unknown and is taken as zero.
-const IF_RATE_UNKNOWN: u16 = 0x100;
+/// Bit of a planned row's flags: the vertical rate was unknown and a descent of
+/// [`UNKNOWN_RATE_DESCENT_FPM`] or more was taken instead (the shell may set it with the rate it
+/// gives).
+const IF_RATE_UNKNOWN: u16 = F_RATE_UNKNOWN;
 /// Internal bit of a planned row's flags: the altitude was stale within the hold and was extrapolated.
 const IF_STALE_EXTRAPOLATED: u16 = 0x200;
 const IF_WIDE: u16 = 0x400;
@@ -173,6 +175,17 @@ fn row_usable(r: &MsawTrack, max_speed: f64) -> bool {
         && (vr.is_nan() || (vr.is_finite() && vr.abs() <= MAX_ABS_VRATE_FPM))
 }
 
+/// Gives a row with no rate a descent of [`UNKNOWN_RATE_DESCENT_FPM`] and flags it; counts the row
+/// if it is flagged, whether here or by the shell with the rate it gave.
+fn take_rate(row: &mut MsawTrack, stats: &mut CycleStats) {
+    if row.vrate_fpm.is_nan() {
+        row.vrate_fpm = -(UNKNOWN_RATE_DESCENT_FPM as f32);
+        row.flags |= IF_RATE_UNKNOWN;
+    }
+    let flagged = u64::from(row.flags & IF_RATE_UNKNOWN != 0);
+    stats.rate_unknown = stats.rate_unknown.saturating_add(flagged);
+}
+
 /// Plans a cycle at `t_ns` from the tracks `rows` (every live track): leaves out what cannot be
 /// evaluated, listing it in `skips`, keeps within the track budget and fills the sample points
 /// ([`crate::msaw_points`]). Returns the number of tracks planned. A cycle whose time is not after
@@ -272,11 +285,7 @@ pub fn msaw_plan(st: &mut MsawState, t_ns: i64, rows: &[MsawTrack], skips: &mut 
             stats.qnh_missing = stats.qnh_missing.saturating_add(1);
             skip(skips, &mut stats, t_ns, r, SkipWhy::QnhMissing);
         }
-        if row.vrate_fpm.is_nan() {
-            stats.rate_unknown = stats.rate_unknown.saturating_add(1);
-            row.vrate_fpm = -(UNKNOWN_RATE_DESCENT_FPM as f32);
-            row.flags |= IF_RATE_UNKNOWN;
-        }
+        take_rate(&mut row, &mut stats);
         let r95 = f64::from(row.r95_m);
         // The radius is never shrunk: an unusable one takes the largest, one above it is held to it.
         if !(r95.is_finite() && (0.0..=MAX_R95_M).contains(&r95)) {

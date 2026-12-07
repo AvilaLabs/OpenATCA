@@ -205,7 +205,9 @@ pub(crate) fn cheap_radius(st: &CaState, va: f64, vb: f64, ra: f64, rb: f64) -> 
 }
 
 /// True if `a` and `b`, with both altitudes and rates known, cannot come within the largest
-/// vertical limit (plus the coast allowance of the pair) at any time in the look-ahead.
+/// vertical limit (plus the coast allowance of the pair) at any time in the look-ahead. The
+/// altitude of a track of known rate that is aged may have moved by its drift times the age
+/// (OA-CA-064): the separation is taken nearest level.
 fn cannot_converge(st: &CaState, a: &crate::types::CaTrack, b: &crate::types::CaTrack) -> bool {
     if !(a.alt_ft.is_finite()
         && b.alt_ft.is_finite()
@@ -222,7 +224,14 @@ fn cannot_converge(st: &CaState, a: &crate::types::CaTrack, b: &crate::types::Ca
     }
     let dz = f64::from(b.alt_ft) - f64::from(a.alt_ft);
     let dvz = (f64::from(b.vrate_fpm) - f64::from(a.vrate_fpm)) / 60.0;
-    vertical_span(dz, dvz, v, st.look_ahead_s).is_none()
+    let moved = crate::cycle::known_moved_ft(a) + crate::cycle::known_moved_ft(b);
+    vertical_span(
+        crate::solve::nearest_level(dz, moved),
+        dvz,
+        v,
+        st.look_ahead_s,
+    )
+    .is_none()
 }
 
 /// How many tracks, at most, are searched on their own with the cycle's widest reach (the fast
@@ -762,6 +771,9 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
+            report_rate_q4: crate::types::NO_REPORT_RATE,
         }
     }
 

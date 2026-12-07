@@ -74,6 +74,7 @@ pub(crate) fn config() -> CaConfig {
         max_candidates: 1 << 16,
         look_ahead_ns: 120 * S,
         hysteresis_ns: 5 * S,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 10_000_000,
         eval_budget: 100_000,
         max_speed_mps: 700.0,
@@ -155,6 +156,9 @@ pub(crate) fn track(g: &mut Lcg, lat: f64, lon: f64, addr: u32, fast: bool) -> C
         } else {
             AIRBORNE
         },
+        alt_age_ds: 0,
+        bound_fpm: 0,
+        report_rate_q4: crate::types::NO_REPORT_RATE,
     }
 }
 

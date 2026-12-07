@@ -207,6 +207,174 @@ pub fn vertical_span(dz: f64, dvz: f64, v: f64, t_max: f64) -> Option<Span> {
     }
 }
 
+/// The vertical loss interval of a pair whose relative rate is only known to lie in
+/// `[dvz_lo, dvz_hi]` (feet per second), or `None` if no rate in the range loses separation inside
+/// `[0, t_max]`: the union over the range of [`vertical_span`], which is one interval. It starts
+/// when the closing rate that is largest would bring the pair inside `v`, and ends when the
+/// smallest closing rate that still reaches would leave it (the end of the look-ahead if the
+/// range holds a rate that closes arbitrarily slowly, or a level one for a pair inside now).
+pub fn bounded_vertical_span(
+    dz: f64,
+    dvz_lo: f64,
+    dvz_hi: f64,
+    v: f64,
+    t_max: f64,
+) -> Option<Span> {
+    let now = dz < v && -dz < v;
+    let (best, slow) = if dz >= 0.0 {
+        (dvz_lo, dvz_hi)
+    } else {
+        (dvz_hi, dvz_lo)
+    };
+    let first = vertical_span(dz, best, v, t_max)?;
+    // A pair inside now leaves last at the rate nearest to level that the range holds.
+    let slow = if now {
+        oa_math::clamp_f64(0.0, dvz_lo, dvz_hi)
+    } else {
+        slow
+    };
+    let hi = vertical_span(dz, slow, v, t_max).map_or(t_max, |s| s.hi);
+    Some(Span {
+        lo: first.lo,
+        hi: oa_math::max_f64(hi, first.hi),
+        now: first.now,
+    })
+}
+
+/// What is known of a pair whose altitudes are both known and of which at least one vertical rate
+/// is not (OA-CA-064): the vertical separation, the range of the relative rate (feet per second),
+/// and how far the altitudes may have moved unseen, feet. An unknown rate lies within
+/// `[-bound_fpm, bound_fpm]`, a known one is itself; an aircraft of unknown rate may have moved
+/// `bound_fpm` times the age of its newest report (tenths of a second) either way since that
+/// report, whatever the track's altitude now says. `None` for any other pair.
+pub fn rate_bound(
+    alt_ft: (f32, f32),
+    rate_fpm: (f32, f32),
+    age_ds: (u16, u16),
+    bound_fpm: (f64, f64),
+) -> Option<(f64, (f64, f64), f64)> {
+    rate_range_bound(
+        alt_ft,
+        rate_fpm,
+        age_ds,
+        ((-bound_fpm.0, bound_fpm.0), (-bound_fpm.1, bound_fpm.1)),
+        (0.0, 0.0),
+    )
+}
+
+/// The least half-width of the interval round a reported vertical rate, feet per minute
+/// (OA-CA-065). Ours, not a standard's: above the rate noise of the reports (their rate is read in
+/// steps of 64 ft/min) and the changes of rate within the 10 s a report may be old.
+pub const RATE_INTERVAL_FLOOR_FPM: f64 = 1_000.0;
+
+/// The half-width of the interval round a reported vertical rate, as a fraction of the rate
+/// (OA-CA-065). Ours: where the two terms meet is 4,000 ft/min.
+pub const RATE_INTERVAL_FRACTION: f64 = 0.25;
+
+/// The step of [`CaTrack::report_rate_q4`], feet per minute.
+pub const REPORT_RATE_STEP_FPM: f64 = 4.0;
+
+/// The range of the vertical rate of a track whose own is unknown, feet per minute (OA-CA-065).
+/// When the shell gave the newest rate the aircraft reported (`report_q4`, in steps of
+/// [`REPORT_RATE_STEP_FPM`], [`NO_REPORT_RATE`] for none): `[r - m, r + m]` with
+/// `m = max(RATE_INTERVAL_FLOOR_FPM, RATE_INTERVAL_FRACTION * |r|) + growth_fpm`, `growth_fpm` being
+/// what the shell allows for the age of the report, widened to hold zero because an aircraft may
+/// level off. Otherwise `[-own, own]` when the shell raised the bound of the track (`growth_fpm`
+/// not zero, OA-CA-064), and `[-default, default]` if it did not.
+pub fn unknown_rate_range(default_fpm: f64, growth_fpm: u16, report_q4: i16) -> (f64, f64) {
+    if report_q4 != crate::types::NO_REPORT_RATE {
+        let r = f64::from(report_q4) * REPORT_RATE_STEP_FPM;
+        let m = oa_math::max_f64(RATE_INTERVAL_FLOOR_FPM, RATE_INTERVAL_FRACTION * r.abs())
+            + f64::from(growth_fpm);
+        (oa_math::min_f64(r - m, 0.0), oa_math::max_f64(r + m, 0.0))
+    } else if growth_fpm != 0 {
+        let b = f64::from(growth_fpm);
+        (-b, b)
+    } else {
+        (-default_fpm, default_fpm)
+    }
+}
+
+/// [`rate_bound`] with the range of each unknown rate given (feet per minute) instead of a bound
+/// either way: an unknown rate lies within its range, and the altitude of the aircraft may have
+/// moved the larger end of the range, in magnitude, times the age of its newest report either way
+/// (OA-CA-065). For `(-b, b)` ranges and no drift it is [`rate_bound`] of `b`.
+///
+/// `drift_fpm` is, for a track of known rate, how far the rate may be from what the altitude's age
+/// has moved it, feet per minute: the altitude of that track may have moved that times the age
+/// either way (OA-CA-065). A pair of two known rates is bounded only if that moves something.
+pub fn rate_range_bound(
+    alt_ft: (f32, f32),
+    rate_fpm: (f32, f32),
+    age_ds: (u16, u16),
+    unknown_fpm: ((f64, f64), (f64, f64)),
+    drift_fpm: (f64, f64),
+) -> Option<(f64, (f64, f64), f64)> {
+    if !(alt_ft.0.is_finite() && alt_ft.1.is_finite()) {
+        return None;
+    }
+    let range = |r: f32, unknown: (f64, f64)| {
+        if r.is_finite() {
+            (f64::from(r), f64::from(r))
+        } else {
+            unknown
+        }
+    };
+    let moved = |r: f32, age: u16, unknown: (f64, f64), drift: f64| {
+        let rate = if r.is_finite() {
+            drift
+        } else {
+            oa_math::max_f64(unknown.0.abs(), unknown.1.abs())
+        };
+        rate / 60.0 * f64::from(age) / 10.0
+    };
+    let moved_ft = moved(rate_fpm.0, age_ds.0, unknown_fpm.0, drift_fpm.0)
+        + moved(rate_fpm.1, age_ds.1, unknown_fpm.1, drift_fpm.1);
+    if rate_fpm.0.is_finite() && rate_fpm.1.is_finite() && moved_ft == 0.0 {
+        return None;
+    }
+    let (i, j) = (
+        range(rate_fpm.0, unknown_fpm.0),
+        range(rate_fpm.1, unknown_fpm.1),
+    );
+    Some((
+        f64::from(alt_ft.1) - f64::from(alt_ft.0),
+        ((j.0 - i.1) / 60.0, (j.1 - i.0) / 60.0),
+        moved_ft,
+    ))
+}
+
+/// The separation nearest level of those within `moved` feet either way of `dz`, signed like `dz`.
+pub(crate) fn nearest_level(dz: f64, moved: f64) -> f64 {
+    oa_math::copysign_canon_f64(oa_math::max_f64(dz.abs() - moved, 0.0), dz)
+}
+
+/// [`bounded_vertical_span`] when the separation `dz` is itself only known to within `moved` feet
+/// either way (OA-CA-064): the union over the separations in that interval. The separation nearest
+/// level starts the loss first, and a separation that makes the loss start at the end of the
+/// look-ahead ends it after it, so a pair that can lose separation at all is in loss until the
+/// end. `moved` zero is [`bounded_vertical_span`].
+pub fn aged_vertical_span(
+    dz: f64,
+    dvz_lo: f64,
+    dvz_hi: f64,
+    moved: f64,
+    v: f64,
+    t_max: f64,
+) -> Option<Span> {
+    let nearest = nearest_level(dz, moved);
+    let base = bounded_vertical_span(nearest, dvz_lo, dvz_hi, v, t_max)?;
+    if moved > 0.0 {
+        Some(Span {
+            lo: base.lo,
+            hi: t_max,
+            now: base.now,
+        })
+    } else {
+        Some(base)
+    }
+}
+
 /// The intersection of two loss intervals, or `None`: a conflict needs both inside now, or an
 /// overlap of positive length.
 pub fn meet(h: &Span, v: &Span) -> Option<Span> {
@@ -351,6 +519,30 @@ pub fn predict(
             Some(z) => vertical_miss(z.dz_ft, z.dvz_fps, t_max),
             None => f64::NAN,
         },
+    ))
+}
+
+/// [`predict`] for a pair whose relative vertical rate is only known to lie in the range
+/// `dvz_range_fps` and whose separation is known to within `moved_ft` (OA-CA-064). `hs` and
+/// `h_miss_m` are the horizontal span and miss of the pair, `dz_ft` and `v_eff_ft` its vertical
+/// separation and limit. The vertical interval is that of [`aged_vertical_span`], and the vertical
+/// miss is that of the rate that closes most, from the separation nearest level.
+pub fn predict_bounded(
+    hs: &Span,
+    h_miss_m: f64,
+    vertical: (f64, (f64, f64), f64),
+    v_eff_ft: f64,
+    t_max: f64,
+) -> Option<Prediction> {
+    let (dz_ft, range, moved_ft) = vertical;
+    let vs = aged_vertical_span(dz_ft, range.0, range.1, moved_ft, v_eff_ft, t_max)?;
+    let m = meet(hs, &vs)?;
+    let nearest = nearest_level(dz_ft, moved_ft);
+    let best = if nearest >= 0.0 { range.0 } else { range.1 };
+    Some(prediction_of(
+        &m,
+        h_miss_m,
+        vertical_miss(nearest, best, t_max),
     ))
 }
 

@@ -8,8 +8,10 @@
 //! allowance and counts the rows (`qnh_missing`). The ground state is unknown, as it is in a
 //! session with no ground transitions.
 
+use crate::reader::AdsReport;
 use oa_msaw::{
-    Alert, Grade, MsawTrack, F_COAST, F_IDENTITY_UNCONFIRMED, F_UNCERTAIN, GROUND_UNKNOWN,
+    conservative_vrate_fpm, Alert, Grade, MsawTrack, OwnRate, F_COAST, F_IDENTITY_UNCONFIRMED,
+    F_RATE_UNKNOWN, F_UNCERTAIN, GROUND_UNKNOWN,
 };
 use oa_regional_session::msaw_bridge::{
     load_msaw_manifest, regional_msaw_cycle, regional_msaw_new_for_profile, RegionalMsaw,
@@ -18,6 +20,7 @@ use oa_regional_session::surveillance::{MAX_OFFLINE_FRAMES, MAX_OFFLINE_TRACKS};
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::StateTable;
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
+use oa_track::radar::NONE_ALT;
 use oa_track::{TrackOutput, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_UNCERTAIN};
 use std::collections::HashMap;
 use std::path::Path;
@@ -87,6 +90,41 @@ pub fn msaw_open(manifest: &Path, first_ns: i64) -> Result<MsawRun, String> {
     })
 }
 
+/// How the terrain warning is run: its input manifest and whether the aircraft's own reports give
+/// it a vertical rate.
+#[derive(Debug, Clone, Copy)]
+pub struct MsawOptions<'a> {
+    pub manifest: &'a Path,
+    /// Give the service the rate of the aircraft's own ADS-B reports (OA-MSAW-018). The run that
+    /// withholds the ADS-B reports from the fusion does not, so as to show the tracker alone.
+    pub own_rates: bool,
+}
+
+/// The aircraft's own vertical rates from the ADS-B reports of the recording, kept as the session
+/// keeps them, report by report up to the cycle. The recording carries no rate, so the rate is the
+/// change of the reported altitude.
+#[derive(Debug, Default)]
+pub struct OwnRates {
+    seen: HashMap<u32, (usize, Option<OwnRate>)>,
+}
+
+impl OwnRates {
+    /// The own rate of `addr` at `t_ns`, feet per minute, from the reports `reports` of it.
+    pub fn rate_fpm(&mut self, addr: u32, reports: &[AdsReport], t_ns: i64) -> Option<i32> {
+        let entry = self.seen.entry(addr).or_insert((0, None));
+        while let Some(r) = reports.get(entry.0).filter(|r| r.time_ns <= t_ns) {
+            if r.alt_ft != NONE_ALT {
+                match entry.1.as_mut() {
+                    Some(own) => own.note(r.time_ns, r.alt_ft, None),
+                    None => entry.1 = Some(OwnRate::new(r.time_ns, r.alt_ft, None)),
+                }
+            }
+            entry.0 += 1;
+        }
+        entry.1.and_then(|own| own.rate_fpm_at(t_ns))
+    }
+}
+
 /// How long each track's altitude has gone without a measurement. A fused row carries no time of
 /// its last barometric report, so the clock reads it from the altitude variance: a measurement
 /// does not let it grow, a second without one always does.
@@ -107,8 +145,15 @@ impl AltClock {
     }
 }
 
-/// The terrain-warning row of fused track `i`, its altitude `alt_age_s` seconds old.
-pub fn msaw_track_of(out: &TrackOutput, i: usize, alt_age_s: f32) -> Option<MsawTrack> {
+/// The terrain-warning row of fused track `i`, its altitude `alt_age_s` seconds old, with the
+/// aircraft's own vertical rate `own_fpm` when its reports give one. The rate is the one the
+/// session gives (`oa_msaw::conservative_vrate_fpm`, flagged where the tracker's is not known).
+pub fn msaw_track_of(
+    out: &TrackOutput,
+    i: usize,
+    alt_age_s: f32,
+    own_fpm: Option<i32>,
+) -> Option<MsawTrack> {
     let flags = *out.flags.get(i)?;
     let mut f = 0;
     if flags & O_COAST != 0 {
@@ -122,6 +167,16 @@ pub fn msaw_track_of(out: &TrackOutput, i: usize, alt_age_s: f32) -> Option<Msaw
     }
     let has_alt = flags & O_HAS_ALT != 0;
     let std_fps = f64::from(*out.vrate_var_fps2.get(i)?).sqrt();
+    let known = std_fps <= RATE_KNOWN_MAX_STD_FPS;
+    let (rate, flag) = if has_alt {
+        let rate = f64::from(*out.vrate_fpm.get(i)?);
+        (
+            conservative_vrate_fpm(rate, std_fps, known, own_fpm),
+            if known { 0 } else { F_RATE_UNKNOWN },
+        )
+    } else {
+        (f32::NAN, 0)
+    };
     Some(MsawTrack {
         lat_deg: f64::from(*out.lat_e7.get(i)?) / 1e7,
         lon_deg: f64::from(*out.lon_e7.get(i)?) / 1e7,
@@ -134,12 +189,8 @@ pub fn msaw_track_of(out: &TrackOutput, i: usize, alt_age_s: f32) -> Option<Msaw
         } else {
             f32::NAN
         },
-        vrate_fpm: if has_alt && std_fps <= RATE_KNOWN_MAX_STD_FPS {
-            *out.vrate_fpm.get(i)?
-        } else {
-            f32::NAN
-        },
-        flags: f,
+        vrate_fpm: rate,
+        flags: f | flag,
         ground: GROUND_UNKNOWN,
         alt_age_s,
         alt_change_10s_ft: f32::NAN,

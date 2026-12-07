@@ -239,6 +239,11 @@ pub fn ca_check(c: &CaConfig) -> Result<(), &'static str> {
     if c.hysteresis_ns <= 0 {
         return Err("hysteresis_ns");
     }
+    if !(c.vrate_bound_fpm >= crate::types::MIN_VRATE_BOUND_FPM
+        && c.vrate_bound_fpm < crate::types::MAX_ABS_VRATE_FPM)
+    {
+        return Err("vrate_bound_fpm");
+    }
     if c.work_budget == 0 {
         return Err("work_budget");
     }
@@ -504,6 +509,7 @@ mod checkpoint_tests {
             max_candidates: 5,
             look_ahead_ns: 120_000_000_000,
             hysteresis_ns: 5_000_000_000,
+            vrate_bound_fpm: 8_000.0,
             work_budget: 100_000,
             eval_budget: 10_000,
             max_speed_mps: 700.0,

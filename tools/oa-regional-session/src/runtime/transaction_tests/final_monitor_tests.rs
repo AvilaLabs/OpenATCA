@@ -943,6 +943,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // (OA-CA-004, was 20 km): one alert is gained, 0xa3ccf7 with 0xa588da from 62 s (frames 61 to 66,
 // 6 frames differ in their alerts); no track row and no tracker counter changes, and 14 frame
 // hashes differ (frames 52 to 65); the 300th frame's hash is unchanged. Old digest 8896586d...2d76.
+// Re-recorded (approved by Connor Avila, 7 Dec 2026) for the reported-rate interval of the conflict alert
+// (OA-CA-065): the 300th frame's hash is now 611deea3...6cd7 (was 35fe03eb...bd), the digest d8696273...038f
+// (was 3efb8080...be97).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -950,10 +953,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "35fe03eb7c7f6db71454ad84a93024268fdc308d93ffffd4c0025323e7198bbd"
+        "611deea3aaedd4f921f0e15b245808a474e18b884e6c0a7f8ba9168be5dd6cd7"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "3efb808016141e0710f7c7247f426fd7bcff37cc8055e842606d30bdd5318e97"
+        "d86962736552ef3973d9dfbee1cd5ad38b93a8ed0782c61fbcd9cba7a8c6038f"
     );
 }

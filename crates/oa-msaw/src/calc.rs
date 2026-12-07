@@ -6,7 +6,7 @@
 use crate::types::{
     Corridor, CorridorHit, FloorKind, FloorSample, Grade, MsawConfig, SamplePoint, CK_APPROACH,
     CK_DEPARTURE, CK_RUNWAY, FLOOR_NONE, KB_APPROACH, KB_DEPARTURE, KB_RUNWAY, MAX_ABS_ALT_FT,
-    MAX_ABS_LAT_DEG, MAX_CLEARANCE_FT, MAX_FLOOR_FT, MAX_RADIUS_M,
+    MAX_ABS_LAT_DEG, MAX_ABS_VRATE_FPM, MAX_CLEARANCE_FT, MAX_FLOOR_FT, MAX_RADIUS_M,
 };
 
 /// Metres per degree of latitude (mean radius 6,371,008.8 m).
@@ -174,6 +174,52 @@ pub fn extrapolated_alt_ft(alt_ft: f64, vrate_fpm: f64, age_s: f64) -> f64 {
 
 /// The descent a stale altitude of unknown rate is carried on at, feet per minute.
 pub const UNKNOWN_RATE_DESCENT_FPM: f64 = 1000.0;
+
+/// How many standard deviations of the tracker's vertical rate the predicted descent is taken
+/// below the rate.
+pub const RATE_SIGMA_MARGIN: f64 = 2.0;
+
+/// The vertical rate a track is predicted on, feet per minute (negative is a descent): the worst
+/// (lowest) of
+/// - the tracker's rate less [`RATE_SIGMA_MARGIN`] standard deviations (`sd_fps`, feet per second),
+///   and, when the tracker does not know its rate (`known` false) or gives none (NaN), at most a
+///   descent of [`UNKNOWN_RATE_DESCENT_FPM`]; and
+/// - the aircraft's own reported descent less its margin (`own_fpm`, from [`crate::OwnRate`]),
+///   when that is a descent. A reported climb or level rate never raises the prediction.
+///
+/// The result is held within the bound of [`MAX_ABS_VRATE_FPM`]. The caller flags the track
+/// [`crate::F_RATE_UNKNOWN`] when `known` is false.
+pub fn conservative_vrate_fpm(
+    rate_fpm: f64,
+    sd_fps: f64,
+    known: bool,
+    own_fpm: Option<i32>,
+) -> f32 {
+    let sd_fpm = if sd_fps.is_finite() {
+        sd_fps * 60.0
+    } else {
+        0.0
+    };
+    let tracker = if rate_fpm.is_finite() {
+        rate_fpm - RATE_SIGMA_MARGIN * sd_fpm
+    } else {
+        f64::NAN
+    };
+    let base = if known && tracker.is_finite() {
+        tracker
+    } else if tracker.is_finite() {
+        oa_math::min_f64(tracker, -UNKNOWN_RATE_DESCENT_FPM)
+    } else {
+        -UNKNOWN_RATE_DESCENT_FPM
+    };
+    let worst = match own_fpm {
+        Some(own) if own < 0 => {
+            oa_math::min_f64(base, f64::from(crate::own_rate::margined_descent_fpm(own)))
+        }
+        _ => base,
+    };
+    oa_math::clamp_f64(worst, -MAX_ABS_VRATE_FPM, MAX_ABS_VRATE_FPM) as f32
+}
 
 /// How far from the pavement edge a point may be and still be over the runway, metres.
 pub const PAVEMENT_MARGIN_M: f64 = 60.0;

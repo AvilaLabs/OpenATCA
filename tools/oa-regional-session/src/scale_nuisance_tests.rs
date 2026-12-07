@@ -564,7 +564,7 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
         bytes.extend(crate::recordings::test_support::encode_adsb_frame(&frame).unwrap());
     }
     std::fs::write(&clip, bytes).unwrap();
-    let report = run_clip(&clip, false).unwrap();
+    let (report, list, _, events) = run_clip_probed(&clip, false, &[]).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(
         report.contains("== nuisance measurement (row w2-01) =="),
@@ -583,4 +583,34 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
         report.lines().any(|l| l.starts_with("loss\t1\t")),
         "{report}"
     );
+    let lines: Vec<&str> = list.lines().collect();
+    assert_eq!(lines.len(), 2, "{list}");
+    assert_eq!(
+        lines[0],
+        "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\tloss_first_s\tloss_open_s"
+    );
+    assert!(
+        lines[1].starts_with("a00001\ta00002\t1893456781\t"),
+        "{list}"
+    );
+    assert!(lines[1].contains("\tloss\t"), "{list}");
+    assert!(lines[1].contains("\t0\t300"), "{list}");
+    // The pair is in loss from the alert's first second, and the seconds in loss are counted.
+    let cols: Vec<&str> = lines[1].split('\t').collect();
+    assert_eq!(cols.len(), 10, "{list}");
+    assert_eq!(cols[8], cols[2], "{list}");
+    assert!(cols[9].parse::<u32>().unwrap() > 50, "{list}");
+    let lines: Vec<&str> = events.lines().collect();
+    assert_eq!(lines.len(), 2, "{events}");
+    assert!(lines[1].starts_with("a00001\ta00002\t18934567"), "{events}");
+    // The pair is 3 km apart at the same altitude from the first second, so the event is the
+    // whole run and its deepest second is 3,002 m of 9,260.
+    assert!(lines[1].contains("\t0.3"), "{events}");
+    // Open seconds, open at onset and the lead close the line; the alert opens with the second
+    // report, so it is open for nearly every second of the loss, and not at onset.
+    let columns: Vec<&str> = lines[1].split('\t').collect();
+    assert_eq!(columns.len(), 14, "{events}");
+    let open: u32 = columns[11].parse().unwrap();
+    assert!((50..60).contains(&open), "{events}");
+    assert_eq!((columns[12], columns[13]), ("0", ""), "{events}");
 }

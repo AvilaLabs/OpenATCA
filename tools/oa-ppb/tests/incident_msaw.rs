@@ -9,7 +9,7 @@
 
 use oa_ppb::incident::{analyse, analyse_with, Analysis, Params};
 use oa_ppb::incident_cmd::{parse, render};
-use oa_ppb::incident_msaw::{msaw_track_of, AltClock, MsawRec, MsawSummary};
+use oa_ppb::incident_msaw::{msaw_track_of, AltClock, MsawRec, MsawSummary, OwnRates};
 use oa_ppb::reader::AdsReport;
 use oa_ppb::truth::Truth;
 use oa_track::{output_new, output_push, OutRow, TrackOutput, NO_IDENT, NO_IDENT_NS};
@@ -140,7 +140,7 @@ fn row(addr: u32, sec: i64, alt_ft: f32, flags: u16) -> OutRow {
         alt_ft,
         alt_var_ft2: 100.0,
         vrate_fpm: 0.0,
-        vrate_var_fps2: 1.0,
+        vrate_var_fps2: 0.0,
         mu_h: [1.0, 0.0],
         mu_v: [1.0, 0.0],
         flags,
@@ -277,7 +277,7 @@ fn the_row_of_a_fused_track_maps_flags_altitude_and_rate_as_the_session_does() {
     );
     r.vrate_fpm = -700.0;
     output_push(&mut out, &r);
-    let t = msaw_track_of(&out, 0, 3.0).unwrap();
+    let t = msaw_track_of(&out, 0, 3.0, None).unwrap();
     assert_eq!(t.addr, 7);
     assert_eq!(t.alt_ft, 4_000.0);
     assert_eq!(t.vrate_fpm, -700.0);
@@ -288,17 +288,65 @@ fn the_row_of_a_fused_track_maps_flags_altitude_and_rate_as_the_session_does() {
     assert_eq!(t.ground, oa_msaw::GROUND_UNKNOWN);
     assert_eq!(t.alt_age_s, 3.0);
     assert!(t.alt_change_10s_ft.is_nan() && t.ground_ft.is_nan());
-    // No altitude on the row, or a rate no better known than the limit: not a number.
+    // No altitude on the row: not a number.
     let mut r = row(8, 0, f32::NAN, O_TICK);
     r.vrate_fpm = -700.0;
     output_push(&mut out, &r);
-    let t = msaw_track_of(&out, 1, 3.0).unwrap();
+    let t = msaw_track_of(&out, 1, 3.0, None).unwrap();
     assert!(t.alt_ft.is_nan() && t.vrate_fpm.is_nan());
+    // A rate whose deviation is above the limit of 5 ft/s is flagged unknown and given as a
+    // descent of at least 1,000 fpm, below the rate by two deviations (6 ft/s is 360 fpm, two are 720).
     let mut r = row(9, 0, 4_000.0, TICK);
-    r.vrate_var_fps2 = 1.0e6;
+    r.vrate_fpm = -100.0;
+    r.vrate_var_fps2 = 36.0;
     output_push(&mut out, &r);
-    assert!(msaw_track_of(&out, 2, 3.0).unwrap().vrate_fpm.is_nan());
-    assert!(msaw_track_of(&out, 3, 3.0).is_none());
+    let t = msaw_track_of(&out, 2, 3.0, None).unwrap();
+    assert_eq!((t.vrate_fpm, t.flags), (-1_000.0, oa_msaw::F_RATE_UNKNOWN));
+    // One at the limit is known: the rate less two deviations (5 ft/s is 300 fpm, two are 600).
+    let mut r = row(10, 0, 4_000.0, TICK);
+    r.vrate_fpm = -100.0;
+    r.vrate_var_fps2 = 25.0;
+    output_push(&mut out, &r);
+    let t = msaw_track_of(&out, 3, 3.0, None).unwrap();
+    assert_eq!((t.vrate_fpm, t.flags), (-700.0, 0));
+    // The aircraft's own descent, when it is the worse, is given with its margin.
+    let t = msaw_track_of(&out, 3, 3.0, Some(-1_500)).unwrap();
+    assert_eq!(t.vrate_fpm, -1_800.0);
+    assert!(msaw_track_of(&out, 4, 3.0, None).is_none());
+}
+
+fn report(t_s: i64, alt_ft: i32) -> AdsReport {
+    AdsReport {
+        time_ns: t_s * 1_000_000_000,
+        icao: 1,
+        lat_deg: 0.0,
+        lon_deg: 0.0,
+        alt_ft,
+        mode_a: oa_track::radar::NONE_CODE,
+    }
+}
+
+// REQ: OA-PPB-013
+#[test]
+fn the_own_rate_of_an_aircraft_follows_its_reports_up_to_the_cycle_and_never_beyond() {
+    let reports = [
+        report(0, 5_000),
+        report(1, 4_970),
+        report(5, 4_850),
+        report(6, 4_810),
+    ];
+    let mut own = OwnRates::default();
+    let ns = |s: i64| s * 1_000_000_000;
+    // Before four seconds of reports there is no rate; a report after the cycle is not used.
+    assert_eq!(own.rate_fpm(1, &reports, ns(1)), None);
+    assert_eq!(own.rate_fpm(1, &reports, ns(4)), None);
+    // At 5 s: 150 ft over 5 s from the first report, 1,800 fpm.
+    assert_eq!(own.rate_fpm(1, &reports, ns(5)), Some(-1_800));
+    // At 6 s the newest report is 6 s on from the first: 190 ft over 6 s.
+    assert_eq!(own.rate_fpm(1, &reports, ns(6)), Some(-1_900));
+    // Fifteen seconds on, the newest report is older than ten seconds: none.
+    assert_eq!(own.rate_fpm(1, &reports, ns(17)), None);
+    assert_eq!(own.rate_fpm(2, &[], ns(5)), None);
 }
 
 fn episode(addr: u32, start: i64, end: i64, warning: Option<i64>) -> MsawRec {

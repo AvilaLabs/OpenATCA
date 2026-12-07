@@ -61,6 +61,10 @@ pub const F_COLD_UNKNOWN: u16 = 64;
 /// [`MsawTrack::flags`]: the altitude is more than 5,000 ft above the altimeter station, beyond the
 /// terminal and approach use of the cold-temperature correction: not corrected.
 pub const F_COLD_HIGH: u16 = 128;
+/// [`MsawTrack::flags`]: the vertical rate given is the conservative prediction for a rate the
+/// tracker does not know (see [`crate::conservative_vrate_fpm`]), not a rate the tracker knows. The
+/// alert carries [`AF_RATE_UNKNOWN`] and publishes the rate as unknown.
+pub const F_RATE_UNKNOWN: u16 = 256;
 
 /// [`MsawTrack::ground`]: the tracker does not say (the track is evaluated).
 pub const GROUND_UNKNOWN: u8 = 0;

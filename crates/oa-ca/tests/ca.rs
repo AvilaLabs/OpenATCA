@@ -47,6 +47,7 @@ fn cfg() -> CaConfig {
         max_candidates: 4096,
         look_ahead_ns: 120 * S,
         hysteresis_ns: 5 * S,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 1_000_000,
         eval_budget: 10_000,
         max_speed_mps: 700.0,
@@ -76,6 +77,9 @@ fn trk(addr: u32, x: f64, y: f64, ve: f32, vn: f32, alt: f32) -> CaTrack {
         vrate_fpm: if alt.is_nan() { f32::NAN } else { 0.0 },
         flags: 0,
         ground: AIRBORNE,
+        alt_age_ds: 0,
+        bound_fpm: 0,
+        report_rate_q4: oa_ca::NO_REPORT_RATE,
     }
 }
 
@@ -1453,7 +1457,7 @@ fn paired_conflict_and_control_timeline_reports_surveillance_loss_and_recovery()
     assert_eq!((misses, nuisance_alerts), (0, 0));
 }
 
-// REQ: OA-CA-013
+// REQ: OA-CA-013, OA-CA-064
 #[test]
 fn a_configuration_out_of_range_is_refused_naming_the_value() {
     let bad = |f: &dyn Fn(&mut CaConfig)| {
@@ -1506,6 +1510,27 @@ fn a_configuration_out_of_range_is_refused_naming_the_value() {
         }),
         "volume box empty or reversed"
     );
+    // The bound of an unknown rate is positive and below what a report may carry.
+    for v in [
+        0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        MAX_ABS_VRATE_FPM,
+        MIN_VRATE_BOUND_FPM - 1.0,
+    ] {
+        assert_eq!(bad(&|c| c.vrate_bound_fpm = v), "vrate_bound_fpm");
+    }
+    // The floor itself is accepted, and moves an unknown age's altitude past the whole range.
+    assert_eq!(MIN_VRATE_BOUND_FPM, 2_000.0);
+    let (_, _, moved) = oa_ca::solve::rate_bound(
+        (-100_000.0, 100_000.0),
+        (f32::NAN, 0.0),
+        (ALT_AGE_UNKNOWN_DS, 0),
+        (MIN_VRATE_BOUND_FPM, MIN_VRATE_BOUND_FPM),
+    )
+    .unwrap();
+    assert!(moved > 2.0 * MAX_ABS_ALT_FT);
     // A look-ahead and speed whose reach is beyond what the solver is proved for.
     assert_eq!(
         bad(&|c| {
@@ -1794,9 +1819,10 @@ fn one_ground_endpoint_closes_and_logs_the_open_instance_with_reason_once() {
 
 // REQ: OA-CA-017
 #[test]
-fn an_unknown_vertical_rate_is_tested_horizontally_only_and_flagged() {
+fn an_unknown_vertical_rate_is_flagged_and_the_pair_still_tested_vertically_within_the_bound() {
     // 4,000 ft apart and no rate for one of them: the level assumption would clear the pair, a
-    // rate nobody knows might not. Horizontal only, flagged RATE_UNKNOWN (and not ALT_UNKNOWN).
+    // rate nobody knows might not. Tested against the bound (OA-CA-064), flagged RATE_UNKNOWN
+    // (and not ALT_UNKNOWN).
     let mut p = head_on(14_000.0);
     p[1].vrate_fpm = f32::NAN;
     let mut r = rig();
@@ -1809,7 +1835,7 @@ fn an_unknown_vertical_rate_is_tested_horizontally_only_and_flagged() {
     let a = r.alerts.items[0];
     assert_eq!(a.flags & AF_RATE_UNKNOWN, AF_RATE_UNKNOWN);
     assert_eq!(a.flags & AF_ALT_UNKNOWN, 0);
-    assert!(a.min_v_miss_ft.is_nan() && a.v_eff_ft.is_nan());
+    assert!(a.min_v_miss_ft.is_finite() && a.v_eff_ft == 300.0);
     // With both rates known the same pair is vertically clear.
     let mut r = rig();
     step(&mut r, 0, &head_on(14_000.0));
@@ -2061,6 +2087,9 @@ fn at(addr: u32, lat: f64, lon: f64, ve: f32, vn: f32, r95: f32) -> CaTrack {
         vrate_fpm: 0.0,
         flags: 0,
         ground: AIRBORNE,
+        alt_age_ds: 0,
+        bound_fpm: 0,
+        report_rate_q4: oa_ca::NO_REPORT_RATE,
     }
 }
 
@@ -2373,4 +2402,983 @@ fn a_cycle_finds_no_more_candidate_pairs_than_the_work_budget() {
     let (budget, found) = all_found.expect("a budget of 700 covers 20 aircraft");
     assert_eq!(found, 190);
     assert!(budget >= 190, "190 pairs need at least 190 units of work");
+}
+
+/// A head-on pair 40 km apart whose horizontal loss lasts from 87.5 s to 112.5 s of the 120 s
+/// look-ahead, `dz_ft` apart, with the rates of `a` and `b` (NaN for unknown).
+fn stacked(dz_ft: f32, rate_a: f32, rate_b: f32) -> [CaTrack; 2] {
+    let mut p = head_on(10_000.0 + dz_ft);
+    p[0].vrate_fpm = rate_a;
+    p[1].vrate_fpm = rate_b;
+    p
+}
+
+fn alerts_for(rows: &[CaTrack]) -> (usize, Rig) {
+    let mut r = rig();
+    step(&mut r, 0, rows);
+    (ca_open_len(&r.st), r)
+}
+
+// REQ: OA-CA-064
+#[test]
+fn one_unknown_rate_is_bounded_and_the_bound_is_met_at_its_edge() {
+    // The unknown aircraft may close 8,000 ft/min (133.33 ft/s), so the pair reaches the 300 ft
+    // limit from `dz` after (dz - 300) / 133.33 s, and the loss overlaps the horizontal one
+    // (until 112.5 s, a few ms more on the chart) while dz - 300 < 15,000. The pair is tested
+    // 100 ft either side of that edge; `the_bounded_span_...` tests the edge itself.
+    for (dz, alert) in [(15_200.0, true), (15_400.0, false), (4_000.0, true)] {
+        // Either aircraft may be the one without a rate.
+        for rows in [stacked(dz, 0.0, f32::NAN), stacked(dz, f32::NAN, 0.0)] {
+            let (open, r) = alerts_for(&rows);
+            assert_eq!(open == 1, alert, "dz {dz}");
+            if alert {
+                let a = ca_open(&r.st)[0];
+                assert_eq!(a.flags & AF_RATE_UNKNOWN, AF_RATE_UNKNOWN);
+                assert_eq!(a.v_eff_ft, 300.0);
+            }
+        }
+    }
+}
+
+// REQ: OA-CA-064
+#[test]
+fn both_unknown_rates_are_bounded_at_twice_the_rate() {
+    // Both may close, 266.67 ft/s: the edge is at 112.5 * 266.67 + 300 = 30,300 ft.
+    for (dz, alert) in [(30_200.0, true), (30_400.0, false)] {
+        let (open, _) = alerts_for(&stacked(dz, f32::NAN, f32::NAN));
+        assert_eq!(open == 1, alert, "dz {dz}");
+    }
+}
+
+// REQ: OA-CA-064
+#[test]
+fn a_known_rate_counts_in_the_bound_of_the_pair() {
+    // The known aircraft climbs 6,000 ft/min toward the other, which may descend 8,000: closure
+    // 14,000 ft/min, the edge at 112.5 * 233.33 + 300 = 26,550 ft. Climbing away shortens it:
+    // closure 2,000 ft/min, the edge at 112.5 * 33.33 + 300 = 4,050 ft.
+    for (dz, rate_a, alert) in [
+        (26_450.0, 6_000.0, true),
+        (26_650.0, 6_000.0, false),
+        (3_950.0, -6_000.0, true),
+        (4_150.0, -6_000.0, false),
+    ] {
+        let (open, _) = alerts_for(&stacked(dz, rate_a, f32::NAN));
+        assert_eq!(open == 1, alert, "dz {dz} rate {rate_a}");
+    }
+}
+
+// REQ: OA-CA-064
+#[test]
+fn a_transport_emergency_descent_with_no_rate_is_alerted_and_so_is_its_known_twin() {
+    // 7,000 ft/min down from 11,667 ft above reaches the traffic's level in 100 s, inside the
+    // horizontal loss: alerted with the rate known, and with it unknown.
+    let (open, r) = alerts_for(&stacked(11_667.0, 0.0, -7_000.0));
+    assert_eq!(open, 1);
+    assert_eq!(ca_open(&r.st)[0].flags & AF_RATE_UNKNOWN, 0);
+    let (open, r) = alerts_for(&stacked(11_667.0, 0.0, f32::NAN));
+    assert_eq!(open, 1);
+    assert_eq!(ca_open(&r.st)[0].flags & AF_RATE_UNKNOWN, AF_RATE_UNKNOWN);
+    // Faster than the bound is outside what the bound covers: 9,000 ft/min from 16,000 ft above
+    // reaches the limit in 105 s and is alerted when the rate is known, not when it is unknown.
+    assert_eq!(alerts_for(&stacked(16_000.0, 0.0, -9_000.0)).0, 1);
+    assert_eq!(alerts_for(&stacked(16_000.0, 0.0, f32::NAN)).0, 0);
+}
+
+// REQ: OA-CA-064
+#[test]
+fn an_unknown_altitude_keeps_the_horizontal_only_test() {
+    let mut p = head_on(f32::NAN);
+    p[0].vrate_fpm = f32::NAN;
+    let (open, r) = alerts_for(&p);
+    assert_eq!(open, 1);
+    let a = ca_open(&r.st)[0];
+    assert_eq!(a.flags & AF_ALT_UNKNOWN, AF_ALT_UNKNOWN);
+    assert_eq!(a.flags & AF_RATE_UNKNOWN, 0);
+    assert!(a.v_eff_ft.is_nan());
+}
+
+// REQ: OA-CA-064
+#[test]
+fn the_bounded_span_holds_the_span_of_every_rate_in_the_range() {
+    // Soundness: for any known relative rate inside the range, the vertical interval of the
+    // known rate lies inside the bounded one, so no loss that a known rate in the range gives
+    // is dropped or starts later.
+    let bound = 8_000.0 / 60.0;
+    for dz in [
+        -20_000.0, -5_000.0, -400.0, 0.0, 250.0, 301.0, 3_000.0, 12_000.0, 40_000.0,
+    ] {
+        for (lo, hi) in [(-bound, bound), (-2.0 * bound, 2.0 * bound), (-3.0, 90.0)] {
+            let wide = bounded_vertical_span(dz, lo, hi, 300.0, 120.0);
+            for k in 0..=40 {
+                let r = lo + (hi - lo) * f64::from(k) / 40.0;
+                if let Some(s) = vertical_span(dz, r, 300.0, 120.0) {
+                    let w = wide.expect("a rate in the range loses separation");
+                    assert!(
+                        w.lo <= s.lo + 1e-9 && w.hi + 1e-9 >= s.hi,
+                        "dz {dz} rate {r}"
+                    );
+                    assert_eq!(w.now, s.now);
+                }
+            }
+        }
+    }
+    // The edge: from 15,300 ft at 133.33 ft/s the 300 ft limit is reached at 112.5 s exactly.
+    let edge = |dz: f64| bounded_vertical_span(dz, -bound, bound, 300.0, 112.5);
+    assert!(edge(15_299.0).is_some() && edge(15_301.0).is_none());
+    // The span of a range, to the end: a pair exactly at the limit is not inside, so the slowest
+    // rate does not keep it in (it ends at the end of the fastest closing); inside, the rate
+    // nearest to level does.
+    let ends = |dz: f64, lo: f64, hi: f64| {
+        let s = bounded_vertical_span(dz, lo, hi, 300.0, 120.0).unwrap();
+        (s.lo, s.hi, s.now)
+    };
+    assert_eq!(ends(300.0, -50.0, 50.0), (0.0, 12.0, false));
+    assert_eq!(ends(-300.0, -50.0, 50.0), (0.0, 12.0, false));
+    assert_eq!(ends(0.0, -50.0, 50.0), (0.0, 120.0, true));
+    assert_eq!(ends(0.0, 10.0, 50.0), (0.0, 30.0, true));
+    assert_eq!(ends(0.0, -50.0, -10.0), (0.0, 30.0, true));
+    assert_eq!(ends(-5_000.0, -50.0, 50.0), (94.0, 120.0, false));
+    assert_eq!(
+        bounded_vertical_span(5_000.0, -100.0, -20.0, 300.0, 300.0).map(|s| (s.lo, s.hi.round())),
+        Some((47.0, 265.0))
+    );
+    // A range of one rate is that rate.
+    assert_eq!(
+        bounded_vertical_span(3_000.0, -40.0, -40.0, 300.0, 120.0),
+        vertical_span(3_000.0, -40.0, 300.0, 120.0)
+    );
+    // A pair that cannot close within the look-ahead gives no span.
+    assert!(bounded_vertical_span(20_000.0, -100.0, 100.0, 300.0, 120.0).is_none());
+}
+
+// REQ: OA-CA-064
+#[test]
+fn the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate() {
+    let rb = |alt: (f32, f32), rate: (f32, f32), age: (u16, u16)| {
+        rate_bound(alt, rate, age, (8_000.0, 8_000.0))
+    };
+    assert_eq!(rb((1000.0, 5000.0), (0.0, 0.0), (0, 0)), None);
+    assert_eq!(rb((f32::NAN, 5000.0), (f32::NAN, 0.0), (0, 0)), None);
+    assert_eq!(rb((1000.0, f32::NAN), (0.0, f32::NAN), (0, 0)), None);
+    let (dz, (lo, hi), moved) = rb((1000.0, 5000.0), (600.0, f32::NAN), (900, 50)).unwrap();
+    assert_eq!(dz, 4000.0);
+    assert!((lo - (-8_000.0 - 600.0) / 60.0).abs() < 1e-12);
+    assert!((hi - (8_000.0 - 600.0) / 60.0).abs() < 1e-12);
+    // Only the aircraft of unknown rate may have moved unseen: 8,000 ft/min for 5 s.
+    assert!((moved - 8_000.0 / 60.0 * 5.0).abs() < 1e-9);
+    // Both unknown: the two ages add; the known aircraft's age counts for nothing.
+    let (_, _, moved) = rb((1000.0, 5000.0), (f32::NAN, f32::NAN), (100, 50)).unwrap();
+    assert!((moved - 8_000.0 / 60.0 * 15.0).abs() < 1e-9);
+    let (_, _, moved) = rb((1000.0, 5000.0), (0.0, f32::NAN), (900, 0)).unwrap();
+    assert_eq!(moved, 0.0);
+}
+
+// REQ: OA-CA-064
+#[test]
+fn each_aircraft_of_unknown_rate_has_its_own_bound() {
+    let rb = |bound: (f64, f64)| {
+        rate_bound((1000.0, 5000.0), (f32::NAN, f32::NAN), (100, 50), bound).unwrap()
+    };
+    // The first aircraft's bound is for its range and its age (10 s) only, the second's for its own
+    // (5 s): 6,000 and 24,000 ft/min.
+    let (_, (lo, hi), moved) = rb((6_000.0, 24_000.0));
+    assert!((lo - (-24_000.0 - 6_000.0) / 60.0).abs() < 1e-12);
+    assert!((hi - (24_000.0 + 6_000.0) / 60.0).abs() < 1e-12);
+    assert!((moved - (6_000.0 / 60.0 * 10.0 + 24_000.0 / 60.0 * 5.0)).abs() < 1e-9);
+    // Swapped bounds change the moved distance, not the range: the ages stay with their aircraft.
+    let (_, (lo2, hi2), moved2) = rb((24_000.0, 6_000.0));
+    assert_eq!((lo2, hi2), (lo, hi));
+    assert!((moved2 - (24_000.0 / 60.0 * 10.0 + 6_000.0 / 60.0 * 5.0)).abs() < 1e-9);
+    // A known rate takes no bound at all.
+    let (_, (lo3, hi3), moved3) = rate_bound(
+        (1000.0, 5000.0),
+        (600.0, f32::NAN),
+        (900, 50),
+        (99_999.0, 6_000.0),
+    )
+    .unwrap();
+    assert!((lo3 - (-6_000.0 - 600.0) / 60.0).abs() < 1e-12);
+    assert!((hi3 - (6_000.0 - 600.0) / 60.0).abs() < 1e-12);
+    assert!((moved3 - 6_000.0 / 60.0 * 5.0).abs() < 1e-9);
+}
+
+// REQ: OA-CA-064
+#[test]
+fn the_bounded_prediction_misses_vertically_by_the_rate_that_closes_most() {
+    let hs = Span {
+        lo: 0.0,
+        hi: 120.0,
+        now: true,
+    };
+    // 5,000 ft above, the pair may close 100 ft/s (relative rate -100) or open at 50: the miss
+    // is that of the closing rate, which passes through level (zero), not the opening one (5,000).
+    let p = predict_bounded(&hs, 7.0, (5_000.0, (-100.0, 50.0), 0.0), 300.0, 120.0).unwrap();
+    assert_eq!((p.v_miss_ft, p.h_miss_m, p.now), (0.0, 7.0, false));
+    // And 5,000 ft below, the same from the other end of the range.
+    let p = predict_bounded(&hs, 7.0, (-5_000.0, (-50.0, 100.0), 0.0), 300.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 0.0);
+    // No rate in the range loses separation: no prediction.
+    assert!(predict_bounded(&hs, 7.0, (40_000.0, (-100.0, 100.0), 0.0), 300.0, 120.0).is_none());
+    // A separation known to 500 ft: 3,500 ft is 3,000 ft at nearest, and the closing rate of 10
+    // ft/s for 120 s leaves 1,800 ft, from either side.
+    let p = predict_bounded(&hs, 7.0, (3_500.0, (-10.0, 5.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_800.0);
+    let p = predict_bounded(&hs, 7.0, (-3_500.0, (-5.0, 10.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_800.0);
+    // Past the 500 ft by one foot more or less: 1,801 and 1,799 ft.
+    let p = predict_bounded(&hs, 7.0, (3_501.0, (-10.0, 5.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_801.0);
+    let p = predict_bounded(&hs, 7.0, (3_499.0, (-10.0, 5.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_799.0);
+    let p = predict_bounded(&hs, 7.0, (-3_501.0, (-5.0, 10.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_801.0);
+    let p = predict_bounded(&hs, 7.0, (-3_499.0, (-5.0, 10.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_799.0);
+}
+
+// REQ: OA-CA-064
+#[test]
+fn an_altitude_known_only_to_its_age_widens_the_span_from_the_nearest_separation() {
+    let ends = |dz: f64, moved: f64| {
+        aged_vertical_span(dz, -10.0, 10.0, moved, 300.0, 120.0).map(|s| (s.lo, s.hi, s.now))
+    };
+    // No age is the bounded span, including an end before the look-ahead's.
+    for dz in [3_000.0, 0.0, 250.0, -250.0, -3_000.0] {
+        assert_eq!(
+            aged_vertical_span(dz, -10.0, 10.0, 0.0, 300.0, 120.0),
+            bounded_vertical_span(dz, -10.0, 10.0, 300.0, 120.0)
+        );
+    }
+    let opening = bounded_vertical_span(0.0, 5.0, 10.0, 300.0, 120.0);
+    assert_eq!(opening.map(|s| s.hi), Some(60.0));
+    assert_eq!(
+        aged_vertical_span(0.0, 5.0, 10.0, 0.0, 300.0, 120.0),
+        opening
+    );
+    // A little age ends the loss with the look-ahead.
+    assert_eq!(ends(0.0, 1.0), Some((0.0, 120.0, true)));
+    // 3,000 ft apart that may have moved 2,000: 1,000 apart at nearest, 700 ft over the limit at 10
+    // ft/s, 70 s, and in loss from then to the end whatever the separation turns out to be.
+    assert_eq!(ends(3_000.0, 2_000.0), Some((70.0, 120.0, false)));
+    assert_eq!(ends(-3_000.0, 2_000.0), Some((70.0, 120.0, false)));
+    // Nearest separation exactly at the limit is not inside; a foot closer is.
+    assert_eq!(ends(2_300.0, 2_000.0), Some((0.0, 120.0, false)));
+    assert_eq!(ends(2_300.0, 2_001.0), Some((0.0, 120.0, true)));
+    assert_eq!(ends(-2_300.0, 2_001.0), Some((0.0, 120.0, true)));
+    // Inside the age of the altitude, level is possible.
+    assert_eq!(ends(1_500.0, 2_000.0), Some((0.0, 120.0, true)));
+    // Too far for the rate and the age together: none.
+    assert_eq!(ends(30_000.0, 2_000.0), None);
+}
+
+// REQ: OA-CA-064
+#[test]
+fn a_stale_altitude_of_an_unknown_rate_track_brings_a_distant_pair_into_the_alert() {
+    // 15,400 ft apart is outside the 15,300 ft edge of the unknown rate (the 100 ft margin of
+    // `one_unknown_rate_is_bounded...`); one second of age on the unknown track moves it 133 ft.
+    let aged = |dz: f32, rate_a: f32, rate_b: f32, age_a: u16, age_b: u16| {
+        let mut p = stacked(dz, rate_a, rate_b);
+        p[0].alt_age_ds = age_a;
+        p[1].alt_age_ds = age_b;
+        alerts_for(&p).0
+    };
+    assert_eq!(aged(15_400.0, 0.0, f32::NAN, 0, 0), 0);
+    assert_eq!(aged(15_400.0, 0.0, f32::NAN, 0, 10), 1);
+    assert_eq!(aged(15_400.0, f32::NAN, 0.0, 10, 0), 1);
+    // The age of a known-rate track counts for nothing.
+    assert_eq!(aged(15_400.0, 0.0, f32::NAN, 600, 0), 0);
+    // Both unknown, 200 ft past their edge: two ages of 1 s each.
+    assert_eq!(aged(30_500.0, f32::NAN, f32::NAN, 0, 0), 0);
+    assert_eq!(aged(30_500.0, f32::NAN, f32::NAN, 10, 10), 1);
+    // A 38 s old altitude with no rate: 8,000 ft/min covers 5,000 ft.
+    assert_eq!(aged(20_000.0, 0.0, f32::NAN, 0, 380), 1);
+    assert_eq!(aged(20_500.0, 0.0, f32::NAN, 0, 380), 0);
+}
+
+/// The production bound (OA-CA-064) on the test configuration.
+fn production() -> CaConfig {
+    CaConfig {
+        vrate_bound_fpm: DEFAULT_VRATE_BOUND_FPM,
+        ..cfg()
+    }
+}
+
+/// Alerts opened at the first cycle of `rows` under `c`, with the alert.
+fn first_cycle(c: &CaConfig, rows: &[CaTrack]) -> Option<Alert> {
+    let mut r = rig_with(c);
+    step(&mut r, 0, rows);
+    ca_open(&r.st).first().copied()
+}
+
+/// `stacked` with the unknown altitude ages of the two tracks.
+fn aged_pair(dz: f32, rate_a: f32, rate_b: f32, age_a: u16, age_b: u16) -> [CaTrack; 2] {
+    let mut p = stacked(dz, rate_a, rate_b);
+    p[0].alt_age_ds = age_a;
+    p[1].alt_age_ds = age_b;
+    p
+}
+
+// REQ: OA-CA-064
+#[test]
+fn the_production_bound_is_10000_feet_a_minute_and_is_met_at_its_edge_through_the_cycle() {
+    assert_eq!(DEFAULT_VRATE_BOUND_FPM, 10_000.0);
+    let c = production();
+    // Head-on, 40 km apart: the horizontal loss ends at about 112.5 s. One unknown rate closes at
+    // most 166.67 ft/s, so the pair is inside the 300 ft limit from about 19,050 ft at the end of
+    // it; 100 ft either side is clear of the chart's few-second shift of the horizontal loss.
+    for (dz, alert) in [(18_950.0, true), (19_150.0, false)] {
+        for rows in [stacked(dz, 0.0, f32::NAN), stacked(dz, f32::NAN, 0.0)] {
+            assert_eq!(first_cycle(&c, &rows).is_some(), alert, "dz {dz}");
+        }
+        // The same below, from the other side.
+        for rows in [stacked(-dz, 0.0, f32::NAN), stacked(-dz, f32::NAN, 0.0)] {
+            assert_eq!(first_cycle(&c, &rows).is_some(), alert, "dz {}", -dz);
+        }
+    }
+    // Both unknown: twice the rate, about 300 + 333.33 * 112.5 = 37,800 ft.
+    for (dz, alert) in [(37_700.0, true), (37_900.0, false)] {
+        assert_eq!(
+            first_cycle(&c, &stacked(dz, f32::NAN, f32::NAN)).is_some(),
+            alert,
+            "dz {dz}"
+        );
+    }
+}
+
+/// The separation at which `alert` turns from true (at `lo`) to false (at `hi`), to the
+/// neighbouring single-precision numbers (a few thousandths of a foot here).
+fn edge_of(alert: impl Fn(f32) -> bool, mut lo: f32, mut hi: f32) -> f64 {
+    assert!(alert(lo) && !alert(hi));
+    loop {
+        let mid = lo + (hi - lo) / 2.0;
+        // Down to the neighbouring single-precision numbers.
+        if mid == lo || mid == hi {
+            break;
+        }
+        if alert(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    f64::from(lo)
+}
+
+// REQ: OA-CA-064
+#[test]
+fn a_known_nonzero_rate_on_either_aircraft_shifts_the_edge_by_its_own_amount() {
+    let c = production();
+    let at = |rows: &dyn Fn(f32) -> [CaTrack; 2], lo: f32, hi: f32| {
+        edge_of(|dz| first_cycle(&c, &rows(dz)).is_some(), lo, hi)
+    };
+    // The edge with the rate unknown on the second aircraft and level first: the base.
+    let base = at(&|dz| stacked(dz, 0.0, f32::NAN), 18_000.0, 20_000.0);
+    // A known rate of r ft/s on the other aircraft moves the edge by r times the end of the
+    // horizontal loss (the base less the 300 ft limit over 166.67 ft/s).
+    let end_s = (base - 300.0) / (DEFAULT_VRATE_BOUND_FPM / 60.0);
+    assert!((100.0..130.0).contains(&end_s), "{end_s}");
+    // The second aircraft climbs away at 6,000 ft/min (the unknown first one): 4,000 ft/min closing.
+    let away = at(&|dz| stacked(dz, f32::NAN, 6_000.0), 6_000.0, 12_000.0);
+    assert!(
+        (away - (300.0 + 4_000.0 / 60.0 * end_s)).abs() < 0.05,
+        "{away}"
+    );
+    // The first descends away at 6,000 ft/min (the unknown second one): the same edge.
+    let away_i = at(&|dz| stacked(dz, -6_000.0, f32::NAN), 6_000.0, 12_000.0);
+    assert!((away_i - away).abs() < 0.05, "{away_i}");
+    // The second descends toward the first at 6,000 ft/min: 16,000 ft/min closing.
+    let toward = at(&|dz| stacked(dz, f32::NAN, -6_000.0), 25_000.0, 35_000.0);
+    assert!(
+        (toward - (300.0 + 16_000.0 / 60.0 * end_s)).abs() < 0.05,
+        "{toward}"
+    );
+    // A known rate of exactly the bound, the other unknown: it can double it.
+    let doubled = at(&|dz| stacked(dz, f32::NAN, -10_000.0), 30_000.0, 45_000.0);
+    assert!(
+        (doubled - (300.0 + 20_000.0 / 60.0 * end_s)).abs() < 0.05,
+        "{doubled}"
+    );
+}
+
+// REQ: OA-CA-064
+#[test]
+fn a_track_bound_of_its_own_moves_the_edge_by_its_own_rate_and_zero_is_the_default() {
+    let c = production();
+    let edge = |bound_a: u16, bound_b: u16| {
+        edge_of(
+            |dz| {
+                let mut rows = stacked(dz, f32::NAN, f32::NAN);
+                rows[0].bound_fpm = bound_a;
+                rows[1].bound_fpm = bound_b;
+                first_cycle(&c, &rows).is_some()
+            },
+            15_000.0,
+            80_000.0,
+        )
+    };
+    let base = edge(0, 0);
+    // Zero and the default itself are the same bound.
+    assert!((edge(10_000, 10_000) - base).abs() < 0.05);
+    assert!((edge(0, 10_000) - base).abs() < 0.05);
+    // Both unknown and 10,000 ft/min each: 300 + 20,000 ft/min over the end of the horizontal
+    // loss. One aircraft at 23,117: the sum of the two bounds.
+    let end_s = (base - 300.0) / (2.0 * DEFAULT_VRATE_BOUND_FPM / 60.0);
+    assert!((100.0..130.0).contains(&end_s), "{end_s}");
+    let wide = edge(23_117, 0);
+    assert!(
+        (wide - (300.0 + (23_117.0 + 10_000.0) / 60.0 * end_s)).abs() < 0.1,
+        "{wide}"
+    );
+    // The same from the other aircraft, and one unit of bound moves the edge by one unit's worth.
+    assert!((edge(0, 23_117) - wide).abs() < 0.05);
+    let one_more = edge(23_118, 0);
+    assert!(((one_more - wide) - 1.0 / 60.0 * end_s).abs() < 0.01);
+}
+
+// REQ: OA-CA-064
+#[test]
+fn the_age_of_one_tenth_and_of_the_greatest_count_move_the_edge_by_their_own_distance() {
+    let c = production();
+    let edge_at = |age_a: u16, age_b: u16| {
+        edge_of(
+            |dz| first_cycle(&c, &aged_pair(dz, 0.0, f32::NAN, age_a, age_b)).is_some(),
+            18_000.0,
+            40_000.0,
+        )
+    };
+    let base = edge_at(0, 0);
+    let tenth = 10_000.0 / 60.0 / 10.0;
+    // Each tenth of a second moves the edge by 16.67 ft, whichever count of the unknown aircraft.
+    for age in [1u16, 2, 7, 300, 600] {
+        let moved = edge_at(0, age) - base;
+        assert!(
+            (moved - f64::from(age) * tenth).abs() < 0.05,
+            "age {age}: {moved}"
+        );
+    }
+    // The age of the known-rate aircraft counts for nothing, the unknown one's counts whichever
+    // aircraft it is.
+    assert!((edge_at(600, 0) - base).abs() < 0.05);
+    let first_unknown = edge_of(
+        |dz| first_cycle(&c, &aged_pair(dz, f32::NAN, 0.0, 3, 600)).is_some(),
+        18_000.0,
+        40_000.0,
+    );
+    assert!(
+        (first_unknown - base - 3.0 * tenth).abs() < 0.05,
+        "{first_unknown}"
+    );
+    // The greatest count (6,553.5 s) leaves no vertical information: any separation alerts on
+    // the horizontal loss, and so does the next one down.
+    let alert =
+        |dz: f32, age: u16| first_cycle(&c, &aged_pair(dz, 0.0, f32::NAN, 0, age)).is_some();
+    for age in [u16::MAX, u16::MAX - 1] {
+        assert!(alert(40_000.0, age));
+        assert!(alert(-40_000.0, age));
+    }
+    // Age 0 is the bound alone.
+    assert!(!alert(40_000.0, 0));
+}
+
+// REQ: OA-CA-064
+#[test]
+fn a_pair_level_with_zero_or_negative_zero_separation_is_alerted_alike() {
+    let c = production();
+    let a = first_cycle(&c, &stacked(0.0, 0.0, f32::NAN)).unwrap();
+    let b = first_cycle(&c, &stacked(-0.0, 0.0, f32::NAN)).unwrap();
+    assert_eq!(
+        (a.ttl_first_s, a.min_v_miss_ft, a.v_eff_ft),
+        (b.ttl_first_s, b.min_v_miss_ft, b.v_eff_ft)
+    );
+    let aged = first_cycle(&c, &aged_pair(0.0, 0.0, f32::NAN, 0, 5)).unwrap();
+    let aged_neg = first_cycle(&c, &aged_pair(-0.0, 0.0, f32::NAN, 0, 5)).unwrap();
+    assert_eq!(
+        (aged.ttl_first_s, aged.min_v_miss_ft),
+        (aged_neg.ttl_first_s, aged_neg.min_v_miss_ft)
+    );
+}
+
+/// Reference for the unknown-rate prediction that shares nothing with the solver: the earliest
+/// second, to a hundredth, at which a pair that flies straight from separation `dz0` ft at the
+/// relative rate `rate_fps` ft/s is inside the 300 ft limit while the head-on pair of `stacked` is
+/// inside 5,000 m (the pair passes at 100 s, and is inside from `enters_s` to 200 s less that),
+/// `None` when it never is.
+fn earliest_loss(dz0: f64, rate_fps: f64, enters_s: f64) -> Option<f64> {
+    let mut t = 0.0_f64;
+    while t <= 120.0 {
+        let horizontal = (t - 100.0).abs() < 100.0 - enters_s;
+        let vertical = (dz0 + rate_fps * t).abs() < 300.0;
+        if horizontal && vertical {
+            return Some(t);
+        }
+        t += 0.01;
+    }
+    None
+}
+
+// REQ: OA-CA-064
+#[test]
+fn every_sampled_rate_and_separation_that_conflicts_is_alerted_no_later_than_the_sample() {
+    let c = production();
+    let bound = DEFAULT_VRATE_BOUND_FPM;
+    let nan = f32::NAN;
+    // The chart's own time to the horizontal loss, from a pair that is level and stays level.
+    let enters = f64::from(
+        first_cycle(&c, &stacked(0.0, 0.0, 0.0))
+            .unwrap()
+            .ttl_first_s,
+    );
+    assert!((87.0..88.0).contains(&enters), "{enters}");
+    // (rate_a, rate_b) of the pair: unknown on either or both, and a known rate on the other.
+    let rate_sets: [(f32, f32); 6] = [
+        (nan, nan),
+        (nan, 0.0),
+        (0.0, nan),
+        (nan, 3_000.0),
+        (-2_000.0, nan),
+        (nan, -10_000.0),
+    ];
+    let separations = [
+        0.0f32, 300.0, -5_000.0, 7_500.0, 14_000.0, 18_700.0, -19_100.0, 40_000.0,
+    ];
+    let ages: [(u16, u16); 4] = [(0, 0), (1, 1), (60, 300), (600, 0)];
+    let mut conflicts = 0;
+    for &(ra, rb) in &rate_sets {
+        for &dz in &separations {
+            for &(age_a, age_b) in &ages {
+                let rows = aged_pair(dz, ra, rb, age_a, age_b);
+                let alert = first_cycle(&c, &rows);
+                // Rates (ft/s) and moves (ft) each unknown aircraft may have, sampled across the
+                // whole range, edges included.
+                let rate_samples = |known: f32, unknown: bool| -> Vec<f64> {
+                    if unknown {
+                        (-4..=4)
+                            .map(|k| f64::from(k) / 4.0 * bound / 60.0)
+                            .collect()
+                    } else {
+                        vec![f64::from(known) / 60.0]
+                    }
+                };
+                let move_samples = |unknown: bool, age: u16| -> Vec<f64> {
+                    let m = if unknown {
+                        bound / 60.0 * f64::from(age) / 10.0
+                    } else {
+                        0.0
+                    };
+                    (-2..=2).map(|k| f64::from(k) / 2.0 * m).collect()
+                };
+                let (ua, ub) = (ra.is_nan(), rb.is_nan());
+                let mut earliest: Option<f64> = None;
+                for r_a in rate_samples(ra, ua) {
+                    for r_b in rate_samples(rb, ub) {
+                        for d_a in move_samples(ua, age_a) {
+                            for d_b in move_samples(ub, age_b) {
+                                let sep = f64::from(dz) + d_b - d_a;
+                                if let Some(t) = earliest_loss(sep, r_b - r_a, enters) {
+                                    earliest = Some(earliest.map_or(t, |e: f64| e.min(t)));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(t) = earliest {
+                    conflicts += 1;
+                    let a = alert.unwrap_or_else(|| {
+                        panic!("no alert: rates {ra} {rb}, dz {dz}, ages {age_a} {age_b}, sample at {t}")
+                    });
+                    assert!(
+                        f64::from(a.ttl_first_s) <= t + 0.05,
+                        "late: rates {ra} {rb}, dz {dz}, ages {age_a} {age_b}: ttl {} sample {t}",
+                        a.ttl_first_s
+                    );
+                }
+            }
+        }
+    }
+    // The sweep reaches conflicts in both directions of every kind, so the loop above is not
+    // vacuous.
+    assert!(conflicts > 80, "{conflicts}");
+}
+
+// REQ: OA-CA-064
+#[test]
+fn the_bounded_functions_give_finite_ordered_results_for_extreme_inputs() {
+    let extremes = [
+        0.0,
+        -0.0,
+        1.0e-300,
+        1.0,
+        300.0,
+        1.0e6,
+        MAX_ABS_ALT_FT,
+        1.0e12,
+    ];
+    for &dz in &extremes {
+        for &moved in &extremes {
+            for &sign in &[1.0, -1.0] {
+                let Some(s) = aged_vertical_span(sign * dz, -166.7, 166.7, moved, 300.0, 120.0)
+                else {
+                    continue;
+                };
+                assert!(s.lo.is_finite() && s.hi.is_finite());
+                assert!(
+                    0.0 <= s.lo && s.lo <= s.hi && s.hi <= 120.0,
+                    "{dz} {moved} {s:?}"
+                );
+                let hs = Span {
+                    lo: 0.0,
+                    hi: 120.0,
+                    now: true,
+                };
+                if let Some(p) =
+                    predict_bounded(&hs, 5.0, (sign * dz, (-166.7, 166.7), moved), 300.0, 120.0)
+                {
+                    assert!(p.v_miss_ft.is_finite() && p.v_miss_ft >= 0.0);
+                    assert!(p.ttl_s.is_finite() && 0.0 <= p.ttl_s && p.ttl_s <= 120.0);
+                }
+            }
+        }
+    }
+}
+
+// REQ: OA-CA-065
+#[test]
+fn the_range_of_an_unknown_rate_is_the_reported_rate_plus_or_minus_its_margin() {
+    let q4 = |fpm: f64| (fpm / 4.0) as i16;
+    let range = |own: u16, q: i16| unknown_rate_range(10_000.0, own, q);
+    // Nothing reported: the default bound either way.
+    assert_eq!(range(0, NO_REPORT_RATE), (-10_000.0, 10_000.0));
+    // A reported level rate: the floor of 1,000 either way.
+    assert_eq!(range(0, 0), (-1_000.0, 1_000.0));
+    // Below 4,000 ft/min the floor is the margin, at 4,000 the two terms are equal, above it a
+    // quarter of the rate is. The sign of the rate moves the whole interval with it, and the
+    // interval always holds zero: an aircraft may level off.
+    assert_eq!(range(0, q4(3_996.0)), (0.0, 4_996.0));
+    assert_eq!(range(0, q4(4_000.0)), (0.0, 5_000.0));
+    assert_eq!(range(0, q4(4_004.0)), (0.0, 5_005.0));
+    assert_eq!(range(0, q4(-3_996.0)), (-4_996.0, 0.0));
+    assert_eq!(range(0, q4(-4_000.0)), (-5_000.0, 0.0));
+    assert_eq!(range(0, q4(-4_004.0)), (-5_005.0, 0.0));
+    assert_eq!(range(0, q4(8_000.0)), (0.0, 10_000.0));
+    assert_eq!(range(0, q4(-8_000.0)), (-10_000.0, 0.0));
+    assert_eq!(range(0, q4(-40.0)), (-1_040.0, 960.0));
+    // The one step either side of no rate is not the step of no report.
+    assert_eq!(range(0, 1), (-996.0, 1_004.0));
+    assert_eq!(range(0, -1), (-1_004.0, 996.0));
+    // The bound the shell raised for a fast aircraft is kept, whatever else the track holds.
+    assert_eq!(range(23_117, NO_REPORT_RATE), (-23_117.0, 23_117.0));
+    assert_eq!(range(1, NO_REPORT_RATE), (-1.0, 1.0));
+    // With a reported rate the number is the growth of the margin for the age of the report, added
+    // to the margin, one foot a minute at a time, and the interval still holds zero.
+    assert_eq!(range(1, q4(-4_000.0)), (-5_001.0, 0.0));
+    assert_eq!(range(1, q4(4_000.0)), (0.0, 5_001.0));
+    assert_eq!(range(500, 0), (-1_500.0, 1_500.0));
+    assert_eq!(range(2_000, q4(-4_000.0)), (-7_000.0, 0.0));
+    assert_eq!(range(2_000, q4(4_000.0)), (0.0, 7_000.0));
+    assert_eq!(range(2_000, q4(-8_000.0)), (-12_000.0, 0.0));
+    assert_eq!(range(65_535, 0), (-66_535.0, 66_535.0));
+    // The default is the configuration's.
+    assert_eq!(
+        unknown_rate_range(4_321.0, 0, NO_REPORT_RATE),
+        (-4_321.0, 4_321.0)
+    );
+    assert_eq!(NO_REPORT_RATE, i16::MIN);
+    assert_eq!(RATE_INTERVAL_FLOOR_FPM, 1_000.0);
+    assert_eq!(RATE_INTERVAL_FRACTION, 0.25);
+    assert_eq!(REPORT_RATE_STEP_FPM, 4.0);
+}
+
+// REQ: OA-CA-065
+#[test]
+fn the_range_form_of_the_bound_is_the_bound_for_ranges_either_way_and_ages_the_larger_end() {
+    for bound in [
+        (2_000.0, 8_000.0),
+        (10_000.0, 10_000.0),
+        (23_117.0, 6_000.0),
+    ] {
+        for rate in [
+            (f32::NAN, f32::NAN),
+            (600.0, f32::NAN),
+            (f32::NAN, -90.0),
+            (1.0, 2.0),
+        ] {
+            let a = rate_bound((100.0, 6_000.0), rate, (123, 456), bound);
+            let b = rate_range_bound(
+                (100.0, 6_000.0),
+                rate,
+                (123, 456),
+                ((-bound.0, bound.0), (-bound.1, bound.1)),
+                (0.0, 0.0),
+            );
+            assert_eq!(a, b);
+        }
+    }
+    // An asymmetric range: the relative rate is the difference of the ends, and the altitude may
+    // have moved the larger end of each range over the age of its aircraft (5 s and 10 s).
+    let r = |ranges| {
+        rate_range_bound(
+            (1000.0, 5000.0),
+            (f32::NAN, f32::NAN),
+            (50, 100),
+            ranges,
+            (0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let (dz, (lo, hi), moved) = r(((3_000.0, 5_000.0), (-9_000.0, -3_000.0)));
+    assert_eq!(dz, 4_000.0);
+    assert!((lo - (-9_000.0 - 5_000.0) / 60.0).abs() < 1e-12);
+    assert!((hi - (-3_000.0 - 3_000.0) / 60.0).abs() < 1e-12);
+    assert!((moved - (5_000.0 / 60.0 * 5.0 + 9_000.0 / 60.0 * 10.0)).abs() < 1e-9);
+    // The larger end whichever side it is on.
+    let (_, _, moved) = r(((-5_000.0, -3_000.0), (3_000.0, 9_000.0)));
+    assert!((moved - (5_000.0 / 60.0 * 5.0 + 9_000.0 / 60.0 * 10.0)).abs() < 1e-9);
+    // A known rate takes no range and no age.
+    let (_, (lo, hi), moved) = rate_range_bound(
+        (1000.0, 5000.0),
+        (600.0, f32::NAN),
+        (900, 50),
+        ((99_999.0, 99_999.0), (-1_000.0, 3_000.0)),
+        (0.0, 0.0),
+    )
+    .unwrap();
+    assert!((lo - (-1_000.0 - 600.0) / 60.0).abs() < 1e-12);
+    assert!((hi - (3_000.0 - 600.0) / 60.0).abs() < 1e-12);
+    assert!((moved - 3_000.0 / 60.0 * 5.0).abs() < 1e-9);
+    // A known rate drifts: its altitude may have moved the drift times its age (OA-CA-065, step 4),
+    // 600 ft/min over 9 s is 90 ft, and a pair of known rates is then bounded.
+    let (_, (lo, hi), moved) = rate_range_bound(
+        (1000.0, 5000.0),
+        (600.0, -300.0),
+        (90, 0),
+        ((-1.0, 1.0), (-1.0, 1.0)),
+        (600.0, 700.0),
+    )
+    .unwrap();
+    assert!((lo - (-300.0 - 600.0) / 60.0).abs() < 1e-12 && lo == hi);
+    assert!((moved - 600.0 / 60.0 * 9.0).abs() < 1e-9);
+    // Known rates and unknown altitudes are not bounded.
+    assert_eq!(
+        rate_range_bound(
+            (1.0, 2.0),
+            (0.0, 0.0),
+            (0, 0),
+            ((-1.0, 1.0), (-1.0, 1.0)),
+            (0.0, 0.0)
+        ),
+        None
+    );
+    assert_eq!(
+        rate_range_bound(
+            (f32::NAN, 2.0),
+            (f32::NAN, 0.0),
+            (0, 0),
+            ((-1.0, 1.0), (-1.0, 1.0)),
+            (0.0, 0.0)
+        ),
+        None
+    );
+}
+
+// REQ: OA-CA-065
+#[test]
+fn the_vertical_span_of_a_range_of_rates_is_loss_exactly_when_a_rate_and_a_time_lose() {
+    // The reference does not use the solver: a rate in `[lo, hi]` ft/s over a time in `[0, T]` moves
+    // the separation by anything in `[min(0, lo T), max(0, hi T)]` (the product of a rate and a
+    // time is largest at the ends of both), so some pair of them is inside the limit `v`
+    // exactly when `dz + that` meets `(-v, v)`.
+    let (v, t) = (300.0, 120.0);
+    let mut cases = 0;
+    for dz in [
+        -20_000.0, -9_000.0, -5_000.0, -1_500.0, -301.0, -299.0, 0.0, 299.0, 301.0, 1_500.0,
+        5_000.0, 9_000.0, 20_000.0,
+    ] {
+        for q in [
+            i16::MIN,
+            0,
+            1,
+            -1,
+            250,
+            -250,
+            1_000,
+            -1_000,
+            1_001,
+            -1_001,
+            2_000,
+            -2_000,
+        ] {
+            for ends in [(0.0, 0.0), (-5.0, 5.0), (-80.0, 20.0), (-20.0, 80.0)] {
+                let (lo, hi) = if q == i16::MIN {
+                    ends
+                } else {
+                    let (a, b) = unknown_rate_range(10_000.0, 0, q);
+                    (a / 60.0, b / 60.0)
+                };
+                let lo_move = if lo * t < 0.0 { lo * t } else { 0.0 };
+                let hi_move = if hi * t > 0.0 { hi * t } else { 0.0 };
+                let want = dz + lo_move < v && dz + hi_move > -v;
+                let got = bounded_vertical_span(dz, lo, hi, v, t).is_some();
+                assert_eq!(got, want, "dz {dz} q {q} ends {ends:?} range {lo} {hi}");
+                // The age of the altitude widens the separation either way and never narrows it.
+                let aged = aged_vertical_span(dz, lo, hi, 50.0, v, t).is_some();
+                let want_aged = dz - 50.0 + lo_move < v && dz + 50.0 + hi_move > -v;
+                assert_eq!(aged, want_aged, "aged dz {dz} q {q} ends {ends:?}");
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 13 * 12 * 4);
+}
+
+// REQ: OA-CA-065
+#[test]
+fn a_reported_rate_moves_the_edge_to_its_own_interval_through_the_cycle() {
+    let c = production();
+    // The top of the separations that alert, from the pair above and the range of the one below
+    // that closes `closing` ft/min at most: the search runs from 90 % of a rough value of it, which
+    // is above the bottom of them (the pair passes each other before the horizontal loss when
+    // the range closes too fast for a small separation), to 130 %.
+    let edge = |q: i16, rough: f32| {
+        edge_of(
+            |dz| {
+                let mut rows = stacked(dz, 0.0, f32::NAN);
+                rows[1].report_rate_q4 = q;
+                first_cycle(&c, &rows).is_some()
+            },
+            rough * 0.9,
+            rough * 1.3,
+        )
+    };
+    // The default: the unknown aircraft may close 10,000 ft/min.
+    let base = edge(NO_REPORT_RATE, 19_000.0);
+    let end_s = (base - 300.0) / (10_000.0 / 60.0);
+    assert!((100.0..130.0).contains(&end_s), "{end_s}");
+    // The aircraft above, descending at r: the worst closing is the low end of its range, in
+    // ft/min: r = 0 closes 1,000, r = -4,000 closes 5,000 (both terms of the margin meet),
+    // r = -4,004 closes 5,005, r = -8,000 closes 10,000, r = -2,000 closes 3,000.
+    for (q, closing) in [
+        (0, 1_000.0),
+        (-500, 3_000.0),
+        (-1_000, 5_000.0),
+        (-1_001, 5_005.0),
+        (-2_000, 10_000.0),
+        (-1, 1_004.0),
+        (1, 996.0),
+    ] {
+        let want = 300.0 + closing / 60.0 * end_s;
+        let got = edge(q, want as f32);
+        assert!((got - want).abs() < 0.1, "q {q}: {got} against {want}");
+    }
+    // Climbing away at 4,000 ft/min the range is 0 to 5,000 away: no separation closes.
+    let mut away = stacked(9_000.0, 0.0, f32::NAN);
+    away[1].report_rate_q4 = 1_000;
+    assert!(first_cycle(&c, &away).is_none());
+    // The sign matters: the same rate toward the other aircraft is the other edge.
+    let mut toward = stacked(9_000.0, 0.0, f32::NAN);
+    toward[1].report_rate_q4 = -1_000;
+    assert!(first_cycle(&c, &toward).is_some());
+    // The aircraft below climbing toward the one above is the mirror image.
+    let mut mirror = stacked(-9_000.0, 0.0, f32::NAN);
+    mirror[1].report_rate_q4 = 1_000;
+    assert!(first_cycle(&c, &mirror).is_some());
+    mirror[1].report_rate_q4 = -1_000;
+    assert!(first_cycle(&c, &mirror).is_none());
+    // A known rate on the track makes the reported one count for nothing.
+    let mut known = stacked(8_000.0, 0.0, 0.0);
+    known[1].report_rate_q4 = -2_000;
+    assert!(first_cycle(&c, &known).is_none());
+    // The first aircraft's own report is read as its own.
+    let mut first = stacked(9_000.0, f32::NAN, 0.0);
+    first[0].report_rate_q4 = 1_000;
+    assert!(first_cycle(&c, &first).is_some());
+    first[0].report_rate_q4 = -1_000;
+    assert!(first_cycle(&c, &first).is_none());
+}
+
+// REQ: OA-CA-065
+#[test]
+fn the_age_of_the_altitude_still_widens_a_reported_rate_interval_by_its_larger_end() {
+    let c = production();
+    let edge = |q: i16, age: u16, rough: f32| {
+        edge_of(
+            |dz| {
+                let mut rows = aged_pair(dz, 0.0, f32::NAN, 0, age);
+                rows[1].report_rate_q4 = q;
+                first_cycle(&c, &rows).is_some()
+            },
+            rough * 0.9,
+            rough * 1.5,
+        )
+    };
+    for (q, larger) in [(0, 1_000.0), (-1_000, 5_000.0), (-2_000, 10_000.0)] {
+        let rough = (300.0 + larger / 60.0 * 112.0) as f32;
+        let base = edge(q, 0, rough);
+        for age in [1u16, 50, 300] {
+            let moved = edge(q, age, rough) - base;
+            let want = larger / 60.0 * f64::from(age) / 10.0;
+            assert!(
+                (moved - want).abs() < 0.1,
+                "q {q} age {age}: {moved} {want}"
+            );
+        }
+    }
+}
+
+// REQ: OA-CA-064
+// REQ: OA-CA-065
+#[test]
+fn the_altitude_of_a_known_rate_ages_by_the_drift_of_the_track_and_the_alert_is_not_rate_unknown() {
+    let c = production();
+    // Two level tracks, 600 ft/min of drift each, reports 10 s old: each altitude may have moved
+    // 600 / 60 * 10 = 100 ft, so the pair may be 200 ft nearer than its separation. The limit is
+    // 300 ft: 490 ft apart may be 290, 510 ft apart no nearer than 310.
+    let rows = |dz: f32, drift: u16, age: u16| {
+        let mut p = stacked(dz, 0.0, 0.0);
+        for t in &mut p {
+            t.bound_fpm = drift;
+            t.alt_age_ds = age;
+        }
+        p
+    };
+    let alert = |dz, drift, age| first_cycle(&c, &rows(dz, drift, age));
+    let a = alert(490.0, 600, 100).expect("the aged pair alerts");
+    assert_eq!(a.flags & AF_RATE_UNKNOWN, 0, "its rates are known");
+    assert!(alert(510.0, 600, 100).is_none());
+    // Each factor: no age, no drift, or one more tenth of a second of age than the edge.
+    assert!(alert(490.0, 600, 0).is_none());
+    assert!(alert(490.0, 0, 100).is_none());
+    assert!(alert(490.0, 600, 99).is_none() == (490.0 - 2.0 * 600.0 / 60.0 * 9.9 >= 300.0));
+    // One aged track moves half as much: 100 ft, so 390 ft apart alerts and 410 does not.
+    let one = |dz: f32| {
+        let mut p = rows(dz, 600, 100);
+        p[1].bound_fpm = 0;
+        first_cycle(&c, &p)
+    };
+    assert!(one(390.0).is_some());
+    assert!(one(410.0).is_none());
+}
+
+// REQ: OA-CA-064
+#[test]
+fn a_pair_with_one_unknown_rate_is_counted_even_when_no_rate_can_bring_it_inside_the_limit() {
+    // The pair is far apart vertically (40,000 ft), so no rate within the bound can bring it
+    // inside the limit while it is inside the horizontal one, and no alert opens; the pair is
+    // still counted as of unknown rate, whichever aircraft is the unknown one, and a pair of two
+    // known rates (one with an aged altitude) is not.
+    for rows in [
+        stacked(40_000.0, 0.0, f32::NAN),
+        stacked(40_000.0, f32::NAN, 0.0),
+    ] {
+        let mut r = rig_with(&production());
+        let out = step(&mut r, 0, &rows);
+        assert_eq!(out.stats.rate_unknown_pairs, 1);
+        assert_eq!(ca_open_len(&r.st), 0);
+    }
+    let mut known = stacked(40_000.0, 0.0, 0.0);
+    known[0].bound_fpm = 600;
+    known[0].alt_age_ds = 100;
+    let mut r = rig_with(&production());
+    let out = step(&mut r, 0, &known);
+    assert_eq!(out.stats.rate_unknown_pairs, 0);
+    assert_eq!(ca_open_len(&r.st), 0);
 }

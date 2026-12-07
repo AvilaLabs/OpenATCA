@@ -3453,3 +3453,363 @@ fn corridor_index_checkpoint_preserves_entries_and_queries() {
         expected
     );
 }
+
+// REQ: OA-MSAW-018
+#[test]
+fn the_prediction_is_the_rate_less_two_standard_deviations_when_the_rate_is_known() {
+    // 5 fps is 300 fpm; two of them are 600 fpm.
+    assert_eq!(conservative_vrate_fpm(-500.0, 5.0, true, None), -1100.0);
+    assert_eq!(conservative_vrate_fpm(-500.0, 1.0, true, None), -620.0);
+    assert_eq!(conservative_vrate_fpm(-500.0, 0.0, true, None), -500.0);
+    // A climb is lowered by the same margin and stays a climb when it is steep enough.
+    assert_eq!(conservative_vrate_fpm(1500.0, 1.0, true, None), 1380.0);
+    assert_eq!(conservative_vrate_fpm(100.0, 1.0, true, None), -20.0);
+    // The margin is not applied to a known rate as the 1,000 fpm floor.
+    assert_eq!(conservative_vrate_fpm(-200.0, 0.5, true, None), -260.0);
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn an_unknown_rate_is_predicted_at_least_a_1000_fpm_descent() {
+    // Above the floor after the margin: the floor.
+    assert_eq!(conservative_vrate_fpm(0.0, 6.0, false, None), -1000.0);
+    assert_eq!(conservative_vrate_fpm(500.0, 6.0, false, None), -1000.0);
+    assert_eq!(conservative_vrate_fpm(f64::NAN, 6.0, false, None), -1000.0);
+    assert_eq!(
+        conservative_vrate_fpm(f64::NAN, f64::NAN, false, None),
+        -1000.0
+    );
+    // Below it after the margin: the margin (never less of a descent than the floor).
+    assert_eq!(conservative_vrate_fpm(-1000.0, 6.0, false, None), -1720.0);
+    assert_eq!(conservative_vrate_fpm(-300.0, 6.0, false, None), -1020.0);
+    // One foot per minute either side of the floor.
+    assert_eq!(conservative_vrate_fpm(-279.0, 6.0, false, None), -1000.0);
+    assert_eq!(conservative_vrate_fpm(-281.0, 6.0, false, None), -1001.0);
+    // An unusable standard deviation adds no margin.
+    assert_eq!(
+        conservative_vrate_fpm(-1500.0, f64::NAN, false, None),
+        -1500.0
+    );
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn the_aircrafts_own_descent_counts_one_and_two_tenths_rounded_up() {
+    assert_eq!(conservative_vrate_fpm(0.0, 0.0, true, Some(-1000)), -1200.0);
+    assert_eq!(conservative_vrate_fpm(0.0, 0.0, true, Some(-5000)), -6000.0);
+    assert_eq!(conservative_vrate_fpm(0.0, 0.0, true, Some(-834)), -1001.0);
+    assert_eq!(conservative_vrate_fpm(0.0, 0.0, true, Some(-833)), -1000.0);
+    assert_eq!(conservative_vrate_fpm(0.0, 0.0, true, Some(-1)), -2.0);
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn the_worst_of_the_tracker_and_the_own_rate_is_taken_in_both_directions() {
+    // Own the worse: -1200 against -620.
+    assert_eq!(
+        conservative_vrate_fpm(-500.0, 1.0, true, Some(-1000)),
+        -1200.0
+    );
+    // Tracker the worse: -1700 less nothing against -1200.
+    assert_eq!(
+        conservative_vrate_fpm(-1700.0, 0.0, true, Some(-1000)),
+        -1700.0
+    );
+    // Equal: the same.
+    assert_eq!(
+        conservative_vrate_fpm(-1200.0, 0.0, true, Some(-1000)),
+        -1200.0
+    );
+    // Unknown rate: own worse than the floor, floor worse than own.
+    assert_eq!(
+        conservative_vrate_fpm(f64::NAN, 6.0, false, Some(-2000)),
+        -2400.0
+    );
+    assert_eq!(
+        conservative_vrate_fpm(f64::NAN, 6.0, false, Some(-500)),
+        -1000.0
+    );
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn a_reported_climb_or_level_rate_never_lowers_the_descent_prediction() {
+    for own in [0, 1, 600, 1500, 60_000] {
+        assert_eq!(
+            conservative_vrate_fpm(-500.0, 1.0, true, Some(own)),
+            -620.0,
+            "{own}"
+        );
+        assert_eq!(
+            conservative_vrate_fpm(-500.0, 1.0, false, Some(own)),
+            -1000.0,
+            "{own}"
+        );
+        assert_eq!(
+            conservative_vrate_fpm(f64::NAN, 0.0, false, Some(own)),
+            -1000.0,
+            "{own}"
+        );
+    }
+    assert_eq!(conservative_vrate_fpm(-500.0, 1.0, true, None), -620.0);
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn the_prediction_stays_within_the_bound_of_the_service() {
+    assert_eq!(
+        conservative_vrate_fpm(-59_000.0, 30.0, true, None),
+        -60_000.0
+    );
+    assert_eq!(
+        conservative_vrate_fpm(0.0, 0.0, true, Some(-59_000)),
+        -60_000.0
+    );
+    assert_eq!(conservative_vrate_fpm(70_000.0, 0.0, true, None), 60_000.0);
+}
+
+const SEC: i64 = 1_000_000_000;
+
+// REQ: OA-MSAW-018
+#[test]
+fn a_reported_rate_of_the_newest_report_is_the_own_rate_and_the_newest_report_must_be_fresh() {
+    let mut o = OwnRate::new(100 * SEC, 5000, Some(-1800));
+    // At the report and ten seconds after it, inclusive; not after that, and not before it.
+    assert_eq!(o.rate_fpm_at(100 * SEC), Some(-1800));
+    assert_eq!(o.rate_fpm_at(110 * SEC), Some(-1800));
+    assert_eq!(o.rate_fpm_at(110 * SEC + 1), None);
+    assert_eq!(o.rate_fpm_at(100 * SEC - 1), None);
+    // A newer report without a rate replaces the reported rate.
+    o.note(101 * SEC, 4970, None);
+    assert_eq!(o.rate_fpm_at(101 * SEC), None);
+    // A report no newer than the newest is left out.
+    let before = o;
+    o.note(101 * SEC, 1, Some(7));
+    o.note(100 * SEC, 1, Some(7));
+    assert_eq!(o, before);
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn without_a_reported_rate_the_own_rate_is_the_change_of_altitude_over_at_least_four_seconds() {
+    let mut o = OwnRate::new(100 * SEC, 5000, None);
+    for k in 1..=3 {
+        o.note((100 + k) * SEC, 5000 - 30 * k as i32, None);
+        assert_eq!(o.rate_fpm_at((100 + k) * SEC), None, "{k} s");
+    }
+    // Exactly four seconds: 120 ft over 4 s is 1,800 fpm.
+    o.note(104 * SEC, 4880, None);
+    assert_eq!(o.rate_fpm_at(104 * SEC), Some(-1800));
+    // The first altitude is still the reference up to ten seconds after it.
+    o.note(105 * SEC, 4850, None);
+    assert_eq!(o.rate_fpm_at(105 * SEC), Some(-1800));
+    // 3.999 s is too short.
+    let mut p = OwnRate::new(100 * SEC, 5000, None);
+    p.note(104 * SEC - 1, 4880, None);
+    assert_eq!(p.rate_fpm_at(104 * SEC - 1), None);
+    // A climb gives a positive rate; one foot over 4 s is 15 fpm.
+    let mut c = OwnRate::new(0, 1000, None);
+    c.note(4 * SEC, 1001, None);
+    assert_eq!(c.rate_fpm_at(4 * SEC), Some(15));
+    // Rounded away from zero at the half: 2 ft over 8 s is 15 fpm exactly; 1 ft over 8 s is 7.5.
+    let mut h = OwnRate::new(0, 1000, None);
+    h.note(8 * SEC, 999, None);
+    assert_eq!(h.rate_fpm_at(8 * SEC), Some(-8));
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn the_reference_altitude_is_held_to_ten_seconds_then_the_report_before_the_newest_takes_over() {
+    let mut o = OwnRate::new(0, 9000, None);
+    o.note(10 * SEC, 8000, None);
+    // Ten seconds exactly: 1,000 ft over 10 s is 6,000 fpm.
+    assert_eq!(o.rate_fpm_at(10 * SEC), Some(-6000));
+    // The first report is now 11 s before the newest; the one at 10 s is 1 s before it: no rate.
+    o.note(11 * SEC, 7900, None);
+    assert_eq!(o.rate_fpm_at(11 * SEC), None);
+    // The report at 11 s is held: at 15 s it is 4 s before the newest, 400 ft over 4 s.
+    o.note(15 * SEC, 7500, None);
+    assert_eq!(o.rate_fpm_at(15 * SEC), Some(-6000));
+    // Ten seconds and one millisecond is too old.
+    let mut p = OwnRate::new(0, 9000, None);
+    p.note(10 * SEC + 1_000_000, 8000, None);
+    assert_eq!(p.rate_fpm_at(10 * SEC + 1_000_000), None);
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn a_report_after_a_gap_over_ten_seconds_starts_the_reference_again() {
+    let mut o = OwnRate::new(0, 9000, None);
+    o.note(30 * SEC, 8000, None);
+    assert_eq!(o.rate_fpm_at(30 * SEC), None);
+    o.note(34 * SEC, 7900, None);
+    assert_eq!(o.rate_fpm_at(34 * SEC), Some(-1500));
+    // A gap of over 16 s (the held time wraps) does not read as a short span.
+    let mut w = OwnRate::new(0, 5000, None);
+    w.note(17 * SEC, 4000, None);
+    w.note(21 * SEC, 3900, None);
+    assert_eq!(w.rate_fpm_at(21 * SEC), Some(-1500));
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn twenty_reports_a_second_keep_the_reference_in_the_ten_seconds() {
+    let mut o = OwnRate::new(0, 10_000, None);
+    for k in 1..=200 {
+        o.note(k * SEC / 20, 10_000 - k as i32, None);
+    }
+    // 200 ft over 10 s from the first report is 1,200 fpm.
+    assert_eq!(o.rate_fpm_at(10 * SEC), Some(-1200));
+    // Past ten seconds the reference moves up with the reports and the rate stays near 1,200 fpm
+    // once it is four seconds old.
+    for k in 201..=400 {
+        o.note(k * SEC / 20, 10_000 - k as i32, None);
+    }
+    let rate = o
+        .rate_fpm_at(20 * SEC)
+        .expect("a reference between 4 s and 10 s old");
+    assert!((-1_260..=-1_200).contains(&rate), "{rate}");
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn the_evidence_is_sixteen_bytes_and_holds_the_altitude_and_rate_bounds() {
+    assert_eq!(std::mem::size_of::<OwnRate>(), 16);
+    let o = OwnRate::new(5 * SEC, 100_000, Some(-30_000));
+    assert_eq!((o.newest_ns(), o.newest_alt_ft()), (5 * SEC, 100_000));
+    assert_eq!(o.rate_fpm_at(5 * SEC), Some(-30_000));
+    assert_eq!(OwnRate::new(0, -2_000, None).newest_alt_ft(), -2_000);
+    // A jump of altitude too big for the held change starts the reference again.
+    let mut j = OwnRate::new(0, -2_000, None);
+    j.note(SEC, 100_000, None);
+    j.note(5 * SEC, 99_900, None);
+    assert_eq!(j.rate_fpm_at(5 * SEC), Some(-1500));
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn a_rate_the_shell_flags_unknown_is_published_unknown_and_counted_with_the_rate_it_gives() {
+    let mut r = rig(&cfg());
+    // 3000 ft over a 2500 ft floor: level it is clear; at 1,800 fpm it crosses within the look-ahead.
+    let mut a = tr(1, 40.0, -88.0, 0.0, 0.0, 3000.0, -1800.0);
+    a.flags |= F_RATE_UNKNOWN;
+    let o = cycle(&mut r, S, &[a], &flat(2000, 100));
+    assert_eq!(o.stats.rate_unknown, 1);
+    assert_eq!(o.stats.violations, 1);
+    let open = msaw_open(&r.st);
+    assert_ne!(open[0].flags & AF_RATE_UNKNOWN, 0);
+    assert!(open[0].vrate_fpm.is_nan());
+    // The same rate not flagged is counted known and published.
+    let mut r = rig(&cfg());
+    let b = tr(1, 40.0, -88.0, 0.0, 0.0, 3000.0, -1800.0);
+    let o = cycle(&mut r, S, &[b], &flat(2000, 100));
+    assert_eq!(o.stats.rate_unknown, 0);
+    assert_eq!(o.stats.violations, 1);
+    assert_eq!(msaw_open(&r.st)[0].flags & AF_RATE_UNKNOWN, 0);
+    assert_eq!(msaw_open(&r.st)[0].vrate_fpm, -1800.0);
+    // A NaN rate with the flag set is counted once.
+    let mut r = rig(&cfg());
+    let mut c = tr(1, 40.0, -88.0, 0.0, 0.0, 3000.0, f32::NAN);
+    c.flags |= F_RATE_UNKNOWN;
+    let o = cycle(&mut r, S, &[c], &flat(2000, 100));
+    assert_eq!(o.stats.rate_unknown, 1);
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn the_reported_rate_and_the_rate_of_the_altitudes_are_read_apart() {
+    let mut o = OwnRate::new(100 * SEC, 5000, Some(-1800));
+    // A report that carried a rate gives it alone, for ten seconds inclusive, and no altitude rate
+    // before a reference four seconds old.
+    assert_eq!(o.reported_fpm_within(100 * SEC, 10 * SEC), Some(-1800));
+    assert_eq!(o.reported_fpm_within(110 * SEC, 10 * SEC), Some(-1800));
+    assert_eq!(o.reported_fpm_within(110 * SEC + 1, 10 * SEC), None);
+    assert_eq!(o.reported_fpm_within(100 * SEC - 1, 10 * SEC), None);
+    assert_eq!(o.altitude_rate_fpm(), None);
+    // Four seconds later with a rate again: 120 ft in 4 s is 1,800 fpm of the altitudes, whatever
+    // the report says; 3.999 s is too short.
+    let mut p = o;
+    p.note(104 * SEC - 1, 4880, Some(-900));
+    assert_eq!(p.altitude_rate_fpm(), None);
+    o.note(104 * SEC, 4880, Some(-900));
+    assert_eq!(o.reported_fpm_within(104 * SEC, 10 * SEC), Some(-900));
+    assert_eq!(o.altitude_rate_fpm(), Some(-1800));
+    // A climb is positive, and the altitude rate does not depend on the time asked.
+    let mut c = OwnRate::new(0, 1000, Some(0));
+    c.note(4 * SEC, 1001, None);
+    assert_eq!(c.altitude_rate_fpm(), Some(15));
+    assert_eq!(c.reported_fpm_within(4 * SEC, 10 * SEC), None);
+    assert_eq!(c.rate_fpm_at(4 * SEC), Some(15));
+    // The reported rate wins in `rate_fpm_at`.
+    assert_eq!(o.rate_fpm_at(104 * SEC), Some(-900));
+    assert_eq!(o.rate_fpm_at(104 * SEC + 11 * SEC), None);
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn the_age_the_own_rate_is_given_at_is_the_callers_and_the_terrain_warning_takes_ten_seconds() {
+    let mut o = OwnRate::new(100 * SEC, 5000, None);
+    o.note(106 * SEC, 4850, Some(-1500));
+    // The reported rate, inclusive at the age asked, not before the report.
+    assert_eq!(o.rate_fpm_within(106 * SEC, 25 * SEC), Some(-1500));
+    assert_eq!(o.rate_fpm_within(131 * SEC, 25 * SEC), Some(-1500));
+    assert_eq!(o.rate_fpm_within(131 * SEC + 1, 25 * SEC), None);
+    assert_eq!(o.rate_fpm_within(106 * SEC - 1, 25 * SEC), None);
+    assert_eq!(o.reported_fpm_within(116 * SEC, 10 * SEC), Some(-1500));
+    assert_eq!(o.reported_fpm_within(116 * SEC + 1, 10 * SEC), None);
+    // Without a rate the altitudes give it, at the caller's age too: 150 ft over 6 s is 1,500.
+    o.note(107 * SEC, 4825, None);
+    assert_eq!(o.rate_fpm_within(132 * SEC, 25 * SEC), Some(-1500));
+    assert_eq!(o.rate_fpm_within(132 * SEC + 1, 25 * SEC), None);
+    // The terrain warning's age is ten seconds.
+    assert_eq!(o.rate_fpm_at(117 * SEC), Some(-1500));
+    assert_eq!(o.rate_fpm_at(117 * SEC + 1), None);
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn a_reported_rate_is_held_inside_the_field_and_never_becomes_none() {
+    // The most negative i16 is the field's none; a rate at or below it is held one above it.
+    for (given, held) in [
+        (-32_768, -32_767),
+        (-32_767, -32_767),
+        (-40_000, -32_767),
+        (i32::MIN, -32_767),
+        (-32_766, -32_766),
+        (32_767, 32_767),
+        (40_000, 32_767),
+        (i32::MAX, 32_767),
+        (0, 0),
+    ] {
+        let o = OwnRate::new(100 * SEC, 5000, Some(given));
+        assert_eq!(
+            o.reported_fpm_within(100 * SEC, 10 * SEC),
+            Some(held),
+            "{given}"
+        );
+    }
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn the_altitude_and_the_reference_time_are_packed_apart_and_read_back_exactly() {
+    // A reference time with bits set in every part of its field, and altitudes at both bounds.
+    let t0 = 100 * SEC + 4_321_000_000;
+    for alt in [-2_000, -1, 0, 5_000, 99_900] {
+        let mut o = OwnRate::new(t0, alt, None);
+        assert_eq!(o.newest_alt_ft(), alt);
+        o.note(t0 + 6 * SEC, alt + 100, None);
+        assert_eq!(o.newest_alt_ft(), alt + 100, "{alt}");
+        // 100 ft over exactly 6 s is 1,000 ft/min only if the reference time was read back whole.
+        assert_eq!(o.altitude_rate_fpm(), Some(1_000), "{alt}");
+    }
+}
+
+// REQ: OA-MSAW-018
+#[test]
+fn a_level_own_rate_does_not_lower_a_climbing_known_track() {
+    // A known climb of 2,000 ft/min with no spread: an own rate of exactly zero leaves it.
+    assert_eq!(conservative_vrate_fpm(2_000.0, 0.0, true, Some(0)), 2_000.0);
+    assert_eq!(conservative_vrate_fpm(2_000.0, 0.0, true, Some(1)), 2_000.0);
+    assert_eq!(conservative_vrate_fpm(2_000.0, 0.0, true, Some(-1)), -2.0);
+}
