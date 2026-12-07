@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-509 texts, 471 of them failures or refusals: 115 already named a next action, 345 changed to name one (191 of them say REPORT TO TECHNICIAN), 10 need none, 1 are held (their text is not changed yet, see the why of each row).
+512 texts, 474 of them failures or refusals: 115 already named a next action, 348 changed to name one (193 of them say REPORT TO TECHNICIAN), 10 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -518,3 +518,6 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-507 | `the relief briefing could not be built; correct the cause on the row and enter RELIEF again` | a relief offer is made and its briefing cannot be built from the session | correct the cause on the row and enter RELIEF again | `tools/oa-regional-session/src/signin.rs` |
 | MSG-508 | `the relief offered at unit {} is to {}, not {}; enter ACCEPT RELIEF {} {}` | ACCEPT RELIEF names a controller other than the one offered the relief | enter ACCEPT RELIEF with the offered controller | `tools/oa-regional-session/src/signin.rs` |
 | MSG-509 | `the relief offered at unit {} timed out; enter RELIEF {} {} again` | ACCEPT RELIEF is entered after the offer's five minutes | enter RELIEF again | `tools/oa-regional-session/src/signin.rs` |
+| MSG-510 | `TERRAIN NOT LOADED - REPORT TO TECHNICIAN` | terrain tiles were not loaded: refused at setup or needed by an aircraft and missing (the standing notice carries the number of tiles) | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
+| MSG-511 | `REG NOTICES +` | more radars have registration notices than the scope has room for | the ending of the line carries the step | `crates/oa-display/src/core/safety.rs` |
+| MSG-512 | ` MORE RADARS - REPORT TO TECHNICIAN` | more radars have registration notices than the scope has room for | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |

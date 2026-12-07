@@ -519,7 +519,7 @@ fn more_states(texts: &[String]) -> u32 {
         .iter()
         .find_map(|t| {
             t.strip_prefix('+')?
-                .strip_suffix(" MORE STATES NOT SHOWN")?
+                .strip_suffix(" MORE STATES NOT SHOWN - REPORT TO TECHNICIAN")?
                 .parse()
                 .ok()
         })
@@ -701,10 +701,19 @@ fn the_count_of_radars_left_out_is_capped_at_999999_with_a_plus() {
         );
         oa_display::core::text::text_str(&b).to_owned()
     };
-    assert_eq!(line(1), "REG NOTICES +1 MORE RADARS");
-    assert_eq!(line(999_999), "REG NOTICES +999999 MORE RADARS");
-    assert_eq!(line(1_000_000), "REG NOTICES +999999+ MORE RADARS");
-    assert_eq!(line(u64::MAX), "REG NOTICES +999999+ MORE RADARS");
+    assert_eq!(line(1), "REG NOTICES +1 MORE RADARS - REPORT TO TECHNICIAN");
+    assert_eq!(
+        line(999_999),
+        "REG NOTICES +999999 MORE RADARS - REPORT TO TECHNICIAN"
+    );
+    assert_eq!(
+        line(1_000_000),
+        "REG NOTICES +999999+ MORE RADARS - REPORT TO TECHNICIAN"
+    );
+    assert_eq!(
+        line(u64::MAX),
+        "REG NOTICES +999999+ MORE RADARS - REPORT TO TECHNICIAN"
+    );
 }
 
 // A session with no radar is the session it was: no fusion, no extra feeds, and the tracker is

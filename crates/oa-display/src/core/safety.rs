@@ -408,7 +408,9 @@ pub fn net_also_line(b: &mut TextBuf, s: &NetStatus) -> bool {
         text_push_str(b, reason_text(reason));
         text_push_char(b, b' ');
         push_capped(b, u64::from(count), SHOW_MAX);
-        if text_str(b).len() > ALSO_LINE_CHARS {
+        // A reason the buffer (128 bytes) cannot take whole is clipped, not written; the line is
+        // then not kept, or its separator and count would stand without it.
+        if text_clipped(b) || text_str(b).len() > ALSO_LINE_CHARS {
             *b = before;
             break;
         }
@@ -461,7 +463,7 @@ pub fn feed_line(b: &mut TextBuf, f: &FeedStatus) {
         FeedState::RegistrationMore { radars } => {
             text_push_str(b, "REG NOTICES +");
             push_capped(b, radars, SHOW_MAX);
-            text_push_str(b, " MORE RADARS");
+            text_push_str(b, " MORE RADARS - REPORT TO TECHNICIAN");
             return;
         }
     };

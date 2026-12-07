@@ -1384,14 +1384,14 @@ frame of their feed has been fed (as the ADS-B table is).
     every session.
   - **Order and room.** Suspect radars first, then not converging, each in radar order, after the five feeds. The
     scope has room for 8 feed lines, so at most 3 lines join them. When there are more notices than room, the last line
-    reads `REG NOTICES +N MORE RADARS` and counts the radars it leaves out, so none is dropped without a count; the
+    reads `REG NOTICES +N MORE RADARS - REPORT TO TECHNICIAN` and counts the radars it leaves out, so none is dropped without a count; the
     banner's own
     rule then applies, `+N MORE STATES NOT SHOWN` when its lines do not fit the frame, in the priority order of
     `safety.rs`, where a net or feed that is down comes first.
   - **No radar.** A session with no radar fusion adds no feed line and no tag, and its frames are the frames they were.
   - **Tests.** `tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs`.
   - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry FUSION-SESSION-HOLES). A radar counted in the
-    `REG NOTICES +N MORE RADARS` line is not named on the scope.
+    `REG NOTICES +N MORE RADARS - REPORT TO TECHNICIAN` line is not named on the scope.
 - **OA-DSP-134** The Mode C intruder alert (MCI) is a pair alert between a controlled track and an untracked Mode C
   target: the two are inside caller-supplied horizontal and vertical limits now, or will be within a look-ahead time
   at their own velocities and climb rates. It is a library (`oa-terminal-aids`, `mci`) and an option of the regional

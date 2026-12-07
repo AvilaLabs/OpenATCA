@@ -156,7 +156,7 @@ per-site plot-scan maps, which is the cut of the train after this one; with regi
 
 Review decisions applied in the same train. Conflict alert and the terrain warning each have a test pair, one
 geometry under an address key and under a radar key, with the same alert. A notice past the room of the strip
-ends in a counted line, `REG NOTICES +N MORE RADARS` (`FeedState::RegistrationMore`, state-digest tag 13), tested at
+ends in a counted line, `REG NOTICES +N MORE RADARS - REPORT TO TECHNICIAN` (`FeedState::RegistrationMore`, state-digest tag 13), tested at
 3, 4 and 10 notices. `fusion_tracker_log_clear` and the registration-history reservation have tests in `oa-track`.
 The open holes are one hazard-log entry, FUSION-SESSION-HOLES. The four recordings are run through both the offline
 engine and the session's fusion by `ppb-run card-session`, and the cards are in the report of this train.

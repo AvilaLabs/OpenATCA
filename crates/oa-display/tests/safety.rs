@@ -1338,7 +1338,9 @@ fn the_also_line_is_held_to_its_width_and_says_how_many_it_left_out() {
 // TECHNICIAN" 41 and " 35" 3, so the line is 55. On a full line "BUDGET EXCEEDED - REPORT TO
 // TECHNICIAN 999999" is 38 + 7 = 45 and ", ALTIMETER REFUSED - REPORT TO TECHNICIAN 999999" is 2 + 40
 // + 7 = 49, making 11 + 45 + 49 = 105; ", TERRAIN NOT LOADED - REPORT TO TECHNICIAN 1" is 2 + 41 +
-// 2 = 45 more, 150 over the 110, so it is left out and the tail says one (105 + 8 = 113).
+// 2 = 45 more, 150: over the 110 and over the 128 bytes of the buffer, which then holds the
+// separator and the count without the reason, so the entry is not kept, it is left out, and the
+// tail says one (105 + 8 = 113).
 // REQ: OA-REG-101
 #[test]
 fn the_terrain_tiles_notice_shows_with_its_count_and_is_counted_when_the_line_is_full() {

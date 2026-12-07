@@ -6821,6 +6821,48 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-510"
+text = "TERRAIN NOT LOADED - REPORT TO TECHNICIAN"
+condition = "terrain tiles were not loaded: refused at setup or needed by an aircraft and missing (the standing notice carries the number of tiles)"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-safety/src/net.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-511"
+text = "REG NOTICES +"
+condition = "more radars have registration notices than the scope has room for"
+next_action = "the ending of the line carries the step"
+source = "crates/oa-display/src/core/safety.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+why = "the line this text is part of always carries REPORT TO TECHNICIAN in its other part, so it is not repeated here"
+
+[[message]]
+id = "MSG-512"
+text = " MORE RADARS - REPORT TO TECHNICIAN"
+condition = "more radars have registration notices than the scope has room for"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-display/src/core/safety.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
 [[label]]
 source = "crates/oa-display/src/core/interaction.rs"
 text = "NOT SENDABLE: "
