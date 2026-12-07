@@ -82,8 +82,10 @@ case "$mode" in
     # each and sit together in the list, so ranges gave 19 shards of 2 to 16 minutes and 21 of 45
     # to 120, and one was killed at the job's two-hour limit (ci 47067156246). Every mutant is
     # still tested exactly once.
+    # --copy-vcs keeps the copied tree a git checkout: the build id of oa-build-info and the bundle
+    # tests that read it fail in an unmutated tree without one (main 9d9a061, run 47722471161).
     cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" --sharding round-robin \
-      --shard "${2:?shard index}/${3:?shard count}" --output "$out"
+      --copy-vcs true --shard "${2:?shard index}/${3:?shard count}" --output "$out"
     ;;
   *)
     echo "unknown mode: $mode" >&2
