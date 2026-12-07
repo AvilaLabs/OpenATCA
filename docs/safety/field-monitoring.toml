@@ -394,7 +394,6 @@ id = "HZ-SURV-ASSOC-001"
   names = ["pairs_refused_speed", "pairs_refused_coast", "pairs_refused_code", "pairs_refused_latched", "plots_stale_key"]
   kind = "field"
   file = "crates/oa-track/src/shell/fusion.rs"
-  lands_with = "wip/no-hop-2"
   target = "Rates per hour alarmed against the first field quarter; no figure yet."
   basis = "ours"
   why = "The offline card measures wandering keys and swaps on four recordings, which are not service traffic, and no in-service baseline exists."
