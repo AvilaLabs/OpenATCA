@@ -13,8 +13,8 @@ IDs are never reused. A retired ID is listed in `docs/requirements/RETIRED.txt` 
 | Inputs | [docs/requirements/inputs.md](docs/requirements/inputs.md) | 450 |
 | Tracking | [docs/requirements/tracking.md](docs/requirements/tracking.md) | 168 |
 | Flight data | [docs/requirements/flight-data.md](docs/requirements/flight-data.md) | 55 |
-| Safety nets | [docs/requirements/safety-nets.md](docs/requirements/safety-nets.md) | 220 |
-| Display | [docs/requirements/display.md](docs/requirements/display.md) | 307 |
+| Safety nets | [docs/requirements/safety-nets.md](docs/requirements/safety-nets.md) | 221 |
+| Display | [docs/requirements/display.md](docs/requirements/display.md) | 308 |
 | Regional session | [docs/requirements/regional-session.md](docs/requirements/regional-session.md) | 74 |
 | Measurement and simulation | [docs/requirements/measurement-and-simulation.md](docs/requirements/measurement-and-simulation.md) | 174 |
 | Core API | [docs/requirements/core-api.md](docs/requirements/core-api.md) | 12 |
