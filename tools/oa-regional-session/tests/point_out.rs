@@ -795,8 +795,16 @@ fn an_end_or_an_expiry_whose_record_cannot_be_appended_leaves_the_point_out_open
         row(4 * SECOND, 4 * SECOND, 90, "FLIGHT\tPLAN\tPLAN00000002\t2"),
     );
     assert_eq!(pointouts(&engine).len(), 1, "an end that is not recorded");
+    // Still open, it answers nothing: the plan it was asked about is gone, so an approval and a
+    // refusal are both refused and neither leaves the book.
+    let mut frame = tick(&mut engine, 5, 6);
+    for (second, op) in [(6, "PO_APPROVE"), (7, "PO_REFUSE")] {
+        frame = enter(&mut engine, &frame, second, 2, op, Some("2"));
+        assert!(result_of(&frame).starts_with("REFUSED"), "{op}");
+        assert_eq!(pointouts(&engine).len(), 1, "{op}");
+    }
     // And so for the time limit.
-    tick(&mut engine, 5, OPEN_AT + limit + 3);
+    tick(&mut engine, 8, OPEN_AT + limit + 3);
     assert_eq!(
         pointouts(&engine).len(),
         1,

@@ -709,13 +709,17 @@ pub(crate) fn end_stale_pointouts(
         let mut next = flight::flight_pointouts(driver).clone();
         let grounds: Vec<oa_flight::PoGround> = oa_flight::po_open(&next)
             .filter_map(|open| {
-                flight::flight_pointout_ground(driver, &open.subject).map(|(basis, _)| {
-                    oa_flight::PoGround {
-                        gufi: open.subject.gufi,
-                        centre: open.subject.centre,
-                        basis,
-                    }
-                })
+                let ground = |basis, no_view| oa_flight::PoGround {
+                    gufi: open.subject.gufi,
+                    centre: open.subject.centre,
+                    basis,
+                    no_view,
+                };
+                match flight::flight_pointout_ground(driver, &open.subject) {
+                    Some((basis, _)) => Some(ground(basis, false)),
+                    None => flight::flight_pointout_listed(driver, &open.subject)
+                        .then(|| ground(oa_flight::PoBasis::default(), true)),
+                }
             })
             .collect();
         let Some((done, why)) = oa_flight::po_next_stale(&mut next, now_ms, &grounds) else {
@@ -745,13 +749,19 @@ pub(crate) struct PendingPointOut {
 ///
 /// The mark is tied to the flight, not to the address alone: a point-out is drawn only while
 /// exactly one flight claims the address it was made on (a second claimant would put the mark on a
-/// block that may be the other flight), and the sweep that precedes this has ended any whose plan or
-/// address is not the one asked about.
+/// block that may be the other flight) and the flight still has the plan, owner and handoff state it
+/// was asked in. The sweep that precedes this ends those that no longer fit; the filter here keeps
+/// the mark off a point-out whose end could not be appended and so is still open.
 pub(crate) fn pending_pointouts(driver: &FlightDriver) -> Vec<PendingPointOut> {
     oa_flight::po_open(flight::flight_pointouts(driver))
         .filter(|open| {
             flight::flight_pointout_ground(driver, &open.subject).is_some_and(
-                |(basis, claimants)| claimants == 1 && basis.plan_id == open.subject.plan_id,
+                |(basis, claimants)| {
+                    claimants == 1
+                        && basis.plan_id == open.subject.plan_id
+                        && basis.owner == open.from
+                        && basis.handoff == open.handoff
+                },
             )
         })
         .map(|open| PendingPointOut {

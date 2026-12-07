@@ -358,10 +358,10 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
     cutoff test in `tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs`.
 - **OA-FLT-071** A point-out is about the flight as it was asked, and ends when that changes, not only at its time
   limit. After the flight events of each cutoff and before the scope's marks are set, the session ends every open
-  point-out whose flight is no longer in the table (`FLIGHT DROPPED`), whose plan or address is not the one asked
+  point-out whose flight is no longer in the table (`FLIGHT DROPPED`) or is in it with no view for this centre (`NO VIEW AT THIS CENTRE`), whose plan or address is not the one asked
   about (`PLAN REPLACED`), whose owner is not the position that asked (`OWNER CHANGED`), or whose handoff state is
-  not the one it was asked in (`HANDED OFF`), tried in that order, each as an `ENDED: reason` entry on the audit
-  chain before it leaves the book (a record that cannot be appended leaves it open, as for the time limit). The
+  not the one it was asked in (`HANDED OFF`), tried in that order (a flight with no view for the centre is judged before the rest), each as an `ENDED: reason` entry on the audit
+  chain before it leaves the book (a record that cannot be appended leaves it open, as for the time limit). While it stays open for that reason, the scope draws no `PO` mark for it unless the flight still has the owner and handoff state it was asked in, and an answer is refused. The
   handoff state is kept with the request (`po_request_during`). An approval or a refusal is taken only if the
   flight's owner is known and is the position that asked and its handoff state is the one it was asked in;
   otherwise it is refused as `NO POINT-OUT FOR THIS FLIGHT AND POSITION`, and an owner in doubt as `OWNER IN

@@ -190,3 +190,71 @@ fn a_flight_retired_from_the_table_ends_its_point_out() {
     assert_eq!(open(&runtime), 0);
     assert_eq!(tags(&runtime), 0);
 }
+
+/// The runtime's entry audit pointed at a directory that does not exist, so no record can be
+/// appended and a point-out that should end stays open.
+fn with_broken_audit(runtime: &mut RegionalRuntime) {
+    runtime.entry_audit = Some(crate::alert_control::AlertControlAudit {
+        audit_log: std::env::temp_dir()
+            .join(format!("oa-po-no-such-dir-{}", std::process::id()))
+            .join("entry-audit.log"),
+        checkpoint: oa_audit_core::genesis(),
+        registry: crate::entry_audit::local_unit_registry().expect("registry"),
+    });
+}
+
+// A point-out whose end cannot be recorded is still open, but its flight is no longer what it was
+// asked about, so the scope does not draw its mark: the owner has moved, or the handoff state is
+// not the one it was asked in.
+// REQ: OA-FLT-071, OA-DSP-141
+#[test]
+fn a_point_out_that_should_have_ended_but_could_not_be_recorded_draws_no_tag() {
+    // Control: the same point-out on an unchanged flight is drawn with the audit broken.
+    let mut runtime = runtime_with_flight(Some(ONE));
+    with_broken_audit(&mut runtime);
+    open_one(&mut runtime, 2_000);
+    regional_step(&mut runtime, &scan(3)).expect("scan");
+    assert_eq!((open(&runtime), tags(&runtime)), (1, 1), "unchanged");
+
+    // A point-out whose sender is not the owner now (SECTOR2 asked, SECTOR1 owns): the owner has
+    // changed since it was asked, and the scope of the position that receives it draws nothing.
+    let mut runtime = runtime_with_flight(Some(ONE));
+    with_broken_audit(&mut runtime);
+    let mut book = flight::flight_pointouts(&runtime.flights).clone();
+    oa_flight::po_request(&mut book, subject(), TWO, ONE, 2_000).unwrap();
+    flight::flight_pointouts_set(&mut runtime.flights, book);
+    regional_step(&mut runtime, &scan(3)).expect("scan");
+    assert_eq!(open(&runtime), 1, "an end that is not recorded");
+    assert_eq!(tags(&runtime), 0, "and it is not drawn");
+    assert!(commands::pending_pointouts(&runtime.flights).is_empty());
+
+    // A point-out asked in another handoff state than the flight holds now.
+    let mut runtime = runtime_with_flight(Some(ONE));
+    with_broken_audit(&mut runtime);
+    let mut book = flight::flight_pointouts(&runtime.flights).clone();
+    oa_flight::po_request_during(&mut book, subject(), ONE, TWO, oa_flight::HO_OFFERED, 2_000)
+        .unwrap();
+    flight::flight_pointouts_set(&mut runtime.flights, book);
+    regional_step(&mut runtime, &scan(3)).expect("scan");
+    assert_eq!(open(&runtime), 1, "an end that is not recorded");
+    assert_eq!(tags(&runtime), 0, "and it is not drawn");
+}
+
+// A flight that is in the table but holds no view for the centre of the point-out is told apart
+// from one that is gone: the table lists it, and it has no ground to read. The sweep reads that
+// pair to end the point-out as having no view (`NO VIEW AT THIS CENTRE`).
+// REQ: OA-FLT-071
+#[test]
+fn a_flight_with_no_view_at_the_centre_is_listed_and_has_no_ground() {
+    let runtime = runtime_with_flight(Some(ONE));
+    let here = subject();
+    assert!(flight::flight_pointout_listed(&runtime.flights, &here));
+    assert!(flight::flight_pointout_ground(&runtime.flights, &here).is_some());
+    let mut elsewhere = here;
+    elsewhere.centre = *b"ZBW\0";
+    assert!(flight::flight_pointout_listed(&runtime.flights, &elsewhere));
+    assert!(flight::flight_pointout_ground(&runtime.flights, &elsewhere).is_none());
+    let mut gone = here;
+    gone.gufi = 99;
+    assert!(!flight::flight_pointout_listed(&runtime.flights, &gone));
+}

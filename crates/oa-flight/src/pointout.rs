@@ -74,6 +74,8 @@ pub enum PoEnd {
     PlanReplaced,
     /// The flight is no longer in the table.
     FlightDropped,
+    /// The flight is in the table but holds no view for this centre.
+    NoView,
 }
 
 impl PoEnd {
@@ -84,6 +86,7 @@ impl PoEnd {
             Self::HandedOff => "HANDED OFF",
             Self::PlanReplaced => "PLAN REPLACED",
             Self::FlightDropped => "FLIGHT DROPPED",
+            Self::NoView => "NO VIEW AT THIS CENTRE",
         }
     }
 }
@@ -97,12 +100,14 @@ pub struct PoBasis {
     pub address: u32,
 }
 
-/// What the flight table says now about one flight, with the flight it names.
+/// What the flight table says now about one flight, with the flight it names. `no_view` is set when
+/// the flight is in the table but holds no view for the centre; `basis` is then not read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PoGround {
     pub gufi: u128,
     pub centre: [u8; 4],
     pub basis: PoBasis,
+    pub no_view: bool,
 }
 
 /// One transition of a point-out, for the caller's audit record: the flight, the two positions,
@@ -405,6 +410,9 @@ pub fn po_next_stale(
         let ground = grounds
             .iter()
             .find(|g| g.gufi == s.subject.gufi && g.centre == s.subject.centre);
+        if ground.is_some_and(|g| g.no_view) {
+            return Some((at, PoEnd::NoView));
+        }
         po_stale_reason(s, ground.map(|g| &g.basis)).map(|why| (at, why))
     })?;
     let slot = book.slots.get_mut(at)?;

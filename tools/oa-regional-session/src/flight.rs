@@ -617,6 +617,14 @@ pub(crate) fn flight_pointout_ground(
     ))
 }
 
+/// Whether the flight of a point-out is in the table at all, with or without a view for its centre.
+pub(crate) fn flight_pointout_listed(
+    driver: &FlightDriver,
+    subject: &oa_flight::PoSubject,
+) -> bool {
+    flight_get(&driver.table, &key_gufi(subject.gufi)).is_some()
+}
+
 /// The open point-outs, replaced as a whole by the controller bridge once the entry that changed
 /// them is on the audit chain.
 pub(crate) fn flight_pointouts_set(driver: &mut FlightDriver, book: oa_flight::PointOutBook) {

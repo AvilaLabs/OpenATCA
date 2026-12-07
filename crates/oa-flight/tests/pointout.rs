@@ -338,6 +338,7 @@ fn ground(n: u128, basis: PoBasis) -> PoGround {
         gufi: n,
         centre: *b"ZAU\0",
         basis,
+        no_view: false,
     }
 }
 
@@ -410,6 +411,23 @@ fn a_flight_that_is_gone_ends_its_point_out_and_the_reasons_read_in_words() {
     assert_eq!(PoEnd::HandedOff.text(), "HANDED OFF");
     assert_eq!(PoEnd::PlanReplaced.text(), "PLAN REPLACED");
     assert_eq!(PoEnd::FlightDropped.text(), "FLIGHT DROPPED");
+    assert_eq!(PoEnd::NoView.text(), "NO VIEW AT THIS CENTRE");
+}
+
+// Derivation: a ground that says the flight is in the table with no view for the centre ends the
+// point-out as NoView, not as FlightDropped, even when its (unread) basis is otherwise unchanged;
+// the same flight with a view and the same basis ends nothing.
+// REQ: OA-FLT-071
+#[test]
+fn a_flight_in_the_table_with_no_view_here_ends_as_no_view_and_not_as_dropped() {
+    let mut book = po_new();
+    po_request(&mut book, flight(1), A, B, 1_000).unwrap();
+    let mut g = ground(1, basis_of(1));
+    assert!(po_next_stale(&mut book, 2_000, &[g]).is_none());
+    g.no_view = true;
+    let (_, why) = po_next_stale(&mut book, 2_000, &[g]).unwrap();
+    assert_eq!(why, PoEnd::NoView);
+    assert_eq!(po_len(&book), 0);
 }
 
 // REQ: OA-FLT-071
