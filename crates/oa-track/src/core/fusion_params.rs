@@ -99,8 +99,10 @@ pub const REG_PRIOR_SIGMA_AZ_DEG: f64 = 0.12;
 /// a reference may lie from a radar's plots and still be taken.
 pub const REG_PRIOR_SIGMA_RANGE_MAX_M: f64 = 250.0;
 pub const REG_PRIOR_SIGMA_AZ_MAX_DEG: f64 = 0.25;
-/// How many residuals of references that agree, with no reference taken yet, the gate must refuse
-/// on one axis, all on the same side, before the prior of that axis is widened one step. A guess:
+/// How many residuals of eligible references (they need not agree), while no reference has been
+/// taken and the radar is not suspect, the gate must refuse on one axis, all on the same side,
+/// before the prior of that axis is widened one step; the largest prior above bounds the effect.
+/// A guess:
 /// on the four recordings no radar was refused this often before it took a reference.
 pub const REG_WIDEN_AFTER_GATED: u32 = 20;
 /// A widening step multiplies the prior sigma by this, up to the largest above.

@@ -788,7 +788,7 @@
     it is up to about 400 m (the gate of the 75 m prior of OA-TRK-445), taken back after suspect at about 410 to 450 m, and refused
     from about 550 m; see `REG-FIRST-LIE-BAND` in the hazard log (`revisit: true`) and OA-TRK-445 for the revisit triggers.
   - **Shown.** A suspect radar is shown as `REG SUSPECT <radar> <count>` wherever the scope shows radar
-    health (OA-DSP-073).
+    health (OA-DSP-073) (not yet in a production session, see REG-NOTICE-NO-SESSION-CALLER).
 - **OA-TRK-075** A step change of a radar's bias (a realignment, 50 m and 0.05 degree to 200 m and 0.2
   degree) is followed within a few scans of the references: a CUSUM over the residuals that passed the
   agreement test restarts the estimate at their mean, counted and published with each estimate; an honest

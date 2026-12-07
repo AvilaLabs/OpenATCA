@@ -462,9 +462,12 @@ pub fn reg_update(r: &mut RegState, t_ns: i64, z: &Residual) -> bool {
     true
 }
 
-/// The residual `z` of a reference whose plot the wide gate of the association refused, so it never
-/// reached [`reg_offer`]: counted toward the widening of the prior ([`REG_WIDEN_AFTER_GATED`])
-/// when the radar has taken no reference, and used for nothing else.
+/// The residual `z` of an eligible reference whose plot the wide gate of the association refused, so
+/// it never reached [`reg_offer`]: counted toward the widening of the prior
+/// ([`REG_WIDEN_AFTER_GATED`]) only while the radar has taken no reference and is not suspect, and
+/// used for nothing else. Any eligible reference counts, whether or not the references agree; what
+/// bounds the effect is the largest prior ([`REG_PRIOR_SIGMA_RANGE_MAX_M`],
+/// [`REG_PRIOR_SIGMA_AZ_MAX_DEG`]) and that no reference is taken by it.
 pub fn reg_note_refused(r: &mut RegState, z: &Residual) {
     let (dr, da) = (z.range_m - r.range_m, z.az_deg - r.az_deg);
     if !(dr.is_finite() && da.is_finite() && z.var_range_m2 > 0.0 && z.var_az_deg2 > 0.0) {
@@ -489,8 +492,9 @@ fn side(d: f64) -> i8 {
 }
 
 /// A residual the gate refused, `(dr, da)` from the estimate against `(gr, ga)` the gate. While
-/// the radar has taken no reference, a run of [`REG_WIDEN_AFTER_GATED`] on one axis all on the
-/// same side is a bias beyond the prior, not noise: the prior of that axis widens one step
+/// the radar has taken no reference and is not suspect, a run of [`REG_WIDEN_AFTER_GATED`] on one
+/// axis, all on the same side (from any eligible references), is taken for a bias beyond the
+/// prior, not noise: the prior of that axis widens one step
 /// ([`REG_WIDEN_FACTOR`], at most [`REG_PRIOR_SIGMA_RANGE_MAX_M`] and
 /// [`REG_PRIOR_SIGMA_AZ_MAX_DEG`]); a run at the largest raises [`RegState::not_converging`].
 fn note_gated(r: &mut RegState, d: (f64, f64), gate: (f64, f64)) {
@@ -523,8 +527,8 @@ fn note_gated(r: &mut RegState, d: (f64, f64), gate: (f64, f64)) {
 /// count and side. A residual inside the gate on this axis (the other axis was what refused it)
 /// leaves the run as it was; one on the other side starts a new run.
 fn gated_run(n: u32, side_was: i8, d: f64, gate: f64) -> (u32, i8) {
-    // Inside the gate, or not a number: the run is as it was.
-    if d.is_nan() || d.abs() <= gate {
+    // Inside the gate, or a residual or gate that is not a number: the run is as it was.
+    if d.is_nan() || !gate.is_finite() || d.abs() <= gate {
         return (n, side_was);
     }
     let s = side(d);
@@ -1815,6 +1819,23 @@ mod tests {
         );
         refuse(&mut r, 1, 2_000.0, 0.7);
         assert_eq!((r.widened, r.gate_n_r), (0, 1));
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn a_gate_that_is_not_finite_leaves_the_run_as_it_was() {
+        assert_eq!(gated_run(4, 1, 500.0, f64::NAN), (4, 1));
+        assert_eq!(gated_run(4, 1, 500.0, f64::INFINITY), (4, 1));
+        assert_eq!(gated_run(4, 1, 500.0, f64::NEG_INFINITY), (4, 1));
+        assert_eq!(gated_run(4, 1, 500.0, 300.0), (5, 1));
+        // An estimate whose variance is not a number gives such a gate, on the update path too.
+        let mut r = reg_new();
+        r.var_range_m2 = f64::NAN;
+        for _ in 0..3 {
+            reg_note_refused(&mut r, &resid_of(500.0, 100.0, 0.0, 0.01));
+        }
+        assert_eq!((r.gate_n_r, r.gate_side_r, r.widened), (0, 0, 0));
+        assert_eq!((r.gate_n_a, r.not_converging), (0, false));
     }
 
     // REQ: OA-TRK-445
