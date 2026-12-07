@@ -1,0 +1,252 @@
+# Published capacity figures of ERAM and STARS, and ours from CI runs (row w5-11, OA-MEAS-004).
+# Every published figure has a source with a short quote; every `ours` names the CI run and the
+# evidence file that holds its output (tools/gen_capacity.py reads the number from that file).
+# A figure that is not met or not measured has a `hole` with revisit = true. Nothing here is estimated:
+# a figure no public source gives is `not_found` with why and the next step.
+
+# ---- ERAM -------------------------------------------------------------------------------------
+
+[[figure]]
+id = "eram-tracks"
+system = "ERAM"
+name = "Simultaneous tracks per centre"
+unit = "aircraft"
+value = 1900
+[figure.source]
+doc = "FAA, ERAM page (www.faa.gov/air_traffic/technology/eram)"
+where = "capacity paragraph"
+date = "page last updated 2025-09-15"
+quote = "simultaneously track 1,900 aircraft"
+[[figure.ours]]
+run = "47726805706"
+commit = "f1b043b540a806878088c4ed54b1ac26d55225cb"
+window = "the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC, whole CONUS in one process, ADS-B only, no flight plans"
+kind = "recorded"
+path = "docs/capacity/evidence/real-hour-47726805706.txt"
+line = "peak live tracks 7378"
+extract = "peak live tracks (\\d+)"
+unit = "aircraft"
+[[figure.ours]]
+run = "47726805706"
+commit = "f1b043b540a806878088c4ed54b1ac26d55225cb"
+window = "regional-scale-load, conus, 10,000 aircraft, 600 s, ADS-B, head side"
+kind = "synthetic"
+path = "docs/capacity/evidence/scale-load-47726805706.txt"
+line = "  tracks                            min 10000  p50 10000  p99 10000  max 10000"
+extract = "max (\\d+)$"
+unit = "aircraft"
+
+[[figure]]
+id = "eram-radars"
+system = "ERAM"
+name = "Radars processed per centre"
+unit = "radar sites"
+value = 64
+[figure.source]
+doc = "FAA, ERAM page, archived copy (web.archive.org, 2013-02-15)"
+where = "ERAM benefits list"
+date = "page modified 2010-11-16"
+quote = "process data from 64 radars"
+also = "OMB Exhibit 300 FAAXX504, performance table, radars: 64 (Host 24)"
+[[figure.ours]]
+run = "47698936825"
+commit = "918c2c396995d25417dfade2e18f5bdee6b53849"
+window = "scorecard_120_sites_synthetic: 120 simulated radar sites, 100 aircraft, 600 s, clean Mode S and realistic profiles; only 100 aircraft, so not at the track load of the first row"
+kind = "synthetic"
+path = "docs/capacity/evidence/tracking-card-120-sites-47698936825.txt"
+line = "120 sites (clean Mode S): 100 aircraft, 22659 plots simulated (22635 with an address), 600 s"
+extract = "^(\\d+) sites"
+unit = "radar sites"
+[figure.hole]
+why = "The 120 sites were run with 100 aircraft. The run with 64 radars at ERAM's track load is a test world (10,500 targets, 64 radars; OA-TRK-421 and the known limit of the radar-only hold in tracking.md: 25 of 10,500 untracked at 72 s, 5 at the end), and the repository cites no CI run id for that measurement."
+next_step = "Run that test world in CI (measure.yml or the tracking tests) at 1,900 and at 10,500 targets with 64 radars, cite the run, and record the untracked count at the end."
+revisit = true
+
+[[figure]]
+id = "eram-flight-plans"
+system = "ERAM"
+name = "Flight plans stored per centre"
+unit = "flight plans"
+value = 7080
+[figure.source]
+doc = "OMB Exhibit 300 FAAXX504 (ERAM), redacted 2008-01-25"
+where = "performance table, flight plan storage, FY2008 row (Host: 2,600)"
+date = "2008-01-25"
+quote = "table row, not quoted: flight plan storage 7,080 (Host 2,600)"
+[figure.hole]
+why = "The session's flight table is sized at 8,192 (OA-REG-061, OA-REG-063), above this figure, but no CI run holds 7,080 flight plans: the scale load and the recorded hour carry no flight plans."
+next_step = "Add a flight-plan count to the scale load (7,080 plans on the 10,000-aircraft load), print the table's peak in the run summary, and cite the run."
+revisit = true
+
+[[figure]]
+id = "eram-displays-oig"
+system = "ERAM"
+name = "Display workstations (all 20 centres)"
+unit = "workstations"
+value = 800
+[figure.source]
+doc = "DOT OIG, ERAM report AV-2012-179 (and AV-2013-119)"
+where = "description of the systems ERAM replaces; the two reports are read as Host-era and as ERAM-era in different compilations"
+date = "2012-09-13"
+quote = "more than 800 computer display workstations"
+[figure.hole]
+why = "The scope console is measured on one display. No CI run draws several sessions at once, and the 800 figure is a count across 20 centres, not a per-centre capacity."
+next_step = "Measure N concurrent console sessions on one process in CI (the drawn scope at 7,000 tracks, one frame per session) and cite the run; settle with the FAA documents whether 800 describes ERAM or Host."
+revisit = true
+
+[[figure]]
+id = "eram-displays-cip"
+system = "ERAM"
+name = "R-side displays planned in Sustainment 2 (all sites)"
+unit = "displays"
+value = 1650
+[figure.source]
+doc = "FAA Capital Investment Plan FY2018-22, Appendix B, BLI 2A01"
+where = "Sustainment 2 scope, p.78"
+date = "2017-11"
+quote = "table row, not quoted: R-side displays, approx. 1,650"
+[figure.hole]
+why = "A planned replacement quantity across all sites, not a capacity per centre; no per-centre position count is published. Same measurement gap as the row above."
+next_step = "Same as the display workstations row; no separate measurement."
+revisit = true
+
+[[figure]]
+id = "eram-sectors-per-centre"
+system = "ERAM"
+name = "Controller positions per centre"
+unit = "positions"
+[figure.not_found]
+why = "No source gives a per-centre position count; the OIG and CIP figures are totals over all sites."
+next_step = "Look for a per-centre count in the FAA ERAM maintenance handbook or a facility description; none is estimated here."
+
+# ---- STARS ------------------------------------------------------------------------------------
+
+[[figure]]
+id = "stars-tracks"
+system = "STARS"
+name = "Simultaneous tracks per terminal area"
+unit = "aircraft"
+value = 1350
+[figure.source]
+doc = "FAA Capital Investment Plan FY2018-22, BLI 2B03 (TAMR Phase 3 Segment 2)"
+where = "p.142, capacity of the new equipment"
+date = "2017-11"
+quote = "simultaneously tracked from 256 to 1350 unique aircraft"
+also = "Raytheon description in Military Aerospace (2016): 1,350 airborne aircraft per terminal area (secondary)"
+[[figure.ours]]
+run = "47726805706"
+commit = "f1b043b540a806878088c4ed54b1ac26d55225cb"
+window = "the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC, whole CONUS in one process, ADS-B only, no flight plans"
+kind = "recorded"
+path = "docs/capacity/evidence/real-hour-47726805706.txt"
+line = "peak live tracks 7378"
+extract = "peak live tracks (\\d+)"
+unit = "aircraft"
+[[figure.ours]]
+run = "47726805706"
+commit = "f1b043b540a806878088c4ed54b1ac26d55225cb"
+window = "regional-scale-load, conus, 10,000 aircraft, 600 s, ADS-B, head side"
+kind = "synthetic"
+path = "docs/capacity/evidence/scale-load-47726805706.txt"
+line = "  tracks                            min 10000  p50 10000  p99 10000  max 10000"
+extract = "max (\\d+)$"
+unit = "aircraft"
+
+[[figure]]
+id = "stars-sensors"
+system = "STARS"
+name = "Radars per terminal system"
+unit = "radar sites"
+value = 16
+[figure.source]
+doc = "Raytheon description in Military Aerospace, STARS (secondary)"
+where = "system description"
+date = "page shows 2016-02-09, vintage uncertain"
+quote = "up to 16 short and long range"
+also = "FAA Order JO 6191.5 (STARS G4 maintenance handbook, 2015-11-07): the gateway accepts up to 16 radar sensors; the FAA CIP FY2018-22 BLI 2B03 gives 1 to 12 sensors for the replacement equipment"
+[[figure.ours]]
+run = "47698936825"
+commit = "918c2c396995d25417dfade2e18f5bdee6b53849"
+window = "scorecard_120_sites_synthetic: 120 simulated radar sites, 100 aircraft, 600 s; only 100 aircraft"
+kind = "synthetic"
+path = "docs/capacity/evidence/tracking-card-120-sites-47698936825.txt"
+line = "120 sites (clean Mode S): 100 aircraft, 22659 plots simulated (22635 with an address), 600 s"
+extract = "^(\\d+) sites"
+unit = "radar sites"
+[figure.hole]
+why = "Measured with 100 aircraft, not at the 1,350-track load of a terminal area."
+next_step = "Run the 120-site world with 1,350 aircraft in CI (the scorecard tracking_card job with a larger aircraft count) and cite the run."
+revisit = true
+
+[[figure]]
+id = "stars-positions"
+system = "STARS"
+name = "Controller positions per terminal system"
+unit = "positions"
+value = 128
+[figure.source]
+doc = "Raytheon description in Military Aerospace, STARS (secondary)"
+where = "system description"
+date = "page shows 2016-02-09, vintage uncertain"
+quote = "128 controller positions, 20 remote towers"
+[figure.hole]
+why = "No CI run draws more than one scope session, and the console has no multi-position measurement."
+next_step = "Measure 128 concurrent console sessions fed from one session in CI and cite the run (same job as the ERAM display row)."
+revisit = true
+
+[[figure]]
+id = "stars-remote-towers"
+system = "STARS"
+name = "Remote towers per terminal system"
+unit = "remote towers"
+value = 20
+[figure.source]
+doc = "Raytheon description in Military Aerospace, STARS (secondary)"
+where = "system description"
+date = "page shows 2016-02-09, vintage uncertain"
+quote = "128 controller positions, 20 remote towers"
+[figure.hole]
+why = "No run or test measures remote towers."
+next_step = "Decide whether remote towers are in scope for 0.1.0; if so add a measurement and cite its run."
+revisit = true
+
+[[figure]]
+id = "stars-data-blocks"
+system = "STARS"
+name = "Adaptable data block types"
+unit = "block types"
+value = 14
+[figure.source]
+doc = "Raytheon description in Military Aerospace, STARS (secondary)"
+where = "terminal controller workstation description"
+date = "page shows 2016-02-09, vintage uncertain"
+quote = "up to 14 adaptable data block types and 16 adaptable list types"
+[figure.hole]
+why = "A display-adaptation count, not a load. No run or test counts adaptable block types."
+next_step = "Count the data block types the scope supports from its adaptation (docs/CONTROLLER_WORKFLOW.md) and cite the test; decide whether to add types."
+revisit = true
+
+[[figure]]
+id = "stars-list-types"
+system = "STARS"
+name = "Adaptable list types"
+unit = "list types"
+value = 16
+[figure.source]
+doc = "Raytheon description in Military Aerospace, STARS (secondary)"
+where = "terminal controller workstation description"
+date = "page shows 2016-02-09, vintage uncertain"
+quote = "up to 14 adaptable data block types and 16 adaptable list types"
+[figure.hole]
+why = "Same as the data block types: a display-adaptation count, no run counts list types."
+next_step = "Count the list types the scope supports and cite the test; decide whether to add types."
+revisit = true
+
+[[figure]]
+id = "stars-flight-plans"
+system = "STARS"
+name = "Flight plans stored"
+unit = "flight plans"
+[figure.not_found]
+why = "No public source gives a STARS flight plan capacity."
+next_step = "Look in the STARS maintenance handbooks (JO 6191.5 and related) for a flight data capacity; none is estimated here."

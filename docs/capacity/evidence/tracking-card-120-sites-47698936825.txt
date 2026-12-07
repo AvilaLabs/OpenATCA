@@ -1,0 +1,5 @@
+# Header lines of tracking-card.txt of the artifact tracking-card, copied unchanged.
+# measure.yml run 47698936825 (tracking_card input), branch wip/scorecard-2, commit 918c2c396995d25417dfade2e18f5bdee6b53849, 2026-12-06.
+# Synthetic data only: the 120-site grid of crates/oa-track/tests/scorecard.rs, 100 aircraft, 600 s.
+120 sites (clean Mode S): 100 aircraft, 22659 plots simulated (22635 with an address), 600 s
+120 sites (realistic, anonymous plots): 100 aircraft, 22962 plots simulated (0 with an address), 600 s

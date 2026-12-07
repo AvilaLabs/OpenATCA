@@ -1,0 +1,10 @@
+# Summary lines of the real-hour job of measure.yml run 47726805706, job 146326866689, copied from the job log.
+# Branch wip/capacity, commit f1b043b540a806878088c4ed54b1ac26d55225cb, 2026-12-07. Input: validation/real-hour/PIN, the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC, regional-scale-load --clip --stages.
+real hour: peak resident 52320 KiB (51 MiB), wall 1:57.85
+  profile track capacity            12288
+  tracks                            min 5701  p50 7264  p99 7349  max 7378
+  tentative tracks                  min 28  p50 50  p99 149  max 1351
+  tracker capacity_refused          min 0  p50 0  p99 0  max 0
+whole window live tracks: min 0  p50 7264  p99 7349  max 7378
+peak live tracks 7378 (second 1762, displayed 0)
+loss counter tracker capacity_refused: nonzero in 0 frames (first second None, last None)
