@@ -104,8 +104,11 @@ pub struct Report {
     /// Duplicate ID -> lines where it is defined.
     pub duplicates: BTreeMap<String, Vec<usize>>,
     /// Register layout problems: a requirement line in the index, an ID in two files, a current
-    /// ID that is retired, an area file missing from the index, or a wrong count in it.
+    /// ID that is retired, or an area file missing from the index.
     pub register_errors: Vec<String>,
+    /// Area file -> how many requirements it defines, in file order. The index does not state
+    /// counts (lanes adding requirements would all edit it); this report does.
+    pub area_counts: Vec<(String, usize)>,
     /// Retired ID -> tests naming it. A retired ID is never used again, so each is a failure.
     pub retired_tested: BTreeMap<String, Vec<TestRef>>,
     /// I/O problems (unreadable files); treated as failures.
@@ -247,8 +250,8 @@ pub fn read_retired(root: &Path, errors: &mut Vec<String>) -> BTreeSet<String> {
     retired
 }
 
-/// Checks the index against the area files: it holds no requirement line, names every area file
-/// once, and states each file's requirement count.
+/// Checks the index against the area files: it holds no requirement line and names every area
+/// file once. It states no counts; the report gives them ([`Report::area_counts`]).
 fn check_index(root: &Path, files: &[RegisterFile], errors: &mut Vec<String>) {
     let path = root.join(REGISTER_INDEX);
     let text = match fs::read(&path) {
@@ -264,7 +267,7 @@ fn check_index(root: &Path, files: &[RegisterFile], errors: &mut Vec<String>) {
             r.line, r.id
         ));
     }
-    let mut rows: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+    let mut rows: BTreeSet<&str> = BTreeSet::new();
     for line in text.lines().filter(|l| l.trim_start().starts_with('|')) {
         let cells: Vec<&str> = line
             .trim()
@@ -281,28 +284,20 @@ fn check_index(root: &Path, files: &[RegisterFile], errors: &mut Vec<String>) {
                 .map(|_| target)
         });
         if let Some(target) = target {
-            let count = cells.get(2).and_then(|c| c.parse::<usize>().ok());
-            if rows.insert(target, count).is_some() {
+            if !rows.insert(target) {
                 errors.push(format!("{REGISTER_INDEX}: {target} is listed twice"));
             }
         }
     }
     for file in files {
-        match rows.get(file.path.as_str()) {
-            None => errors.push(format!(
+        if !rows.contains(file.path.as_str()) {
+            errors.push(format!(
                 "{REGISTER_INDEX}: area file {} is not listed",
                 file.path
-            )),
-            Some(Some(n)) if *n == file.requirements.len() => {}
-            Some(stated) => errors.push(format!(
-                "{REGISTER_INDEX}: {} has {} requirements but the table states {}",
-                file.path,
-                file.requirements.len(),
-                stated.map_or("no number".to_string(), |n| n.to_string())
-            )),
+            ));
         }
     }
-    for target in rows.keys() {
+    for target in &rows {
         if !files.iter().any(|f| f.path == *target) {
             errors.push(format!(
                 "{REGISTER_INDEX}: lists {target}, which is not an area file"
@@ -326,6 +321,10 @@ type Loaded = (BTreeMap<String, Vec<Place>>, BTreeSet<String>);
 fn load_register(root: &Path, rep: &mut Report) -> Loaded {
     let files = read_register(root, &mut rep.io_errors);
     check_index(root, &files, &mut rep.register_errors);
+    rep.area_counts = files
+        .iter()
+        .map(|f| (f.path.clone(), f.requirements.len()))
+        .collect();
     let retired = read_retired(root, &mut rep.register_errors);
     let mut defs: BTreeMap<String, Vec<Place>> = BTreeMap::new();
     for file in &files {
@@ -671,7 +670,14 @@ fn fmt_tests(out: &mut String, tests: &[TestRef]) {
 pub fn render_text(rep: &Report) -> String {
     let mut o = String::new();
     o.push_str(&format!(
-        "Requirements with tests ({}):\n",
+        "Requirements per area file ({}):\n",
+        rep.area_counts.iter().map(|(_, n)| n).sum::<usize>()
+    ));
+    for (file, n) in &rep.area_counts {
+        o.push_str(&format!("  {file}: {n}\n"));
+    }
+    o.push_str(&format!(
+        "\nRequirements with tests ({}):\n",
         rep.covered.len()
     ));
     for (id, tests) in &rep.covered {
@@ -867,10 +873,7 @@ mod tests {
             self.write("docs/requirements/RETIRED.txt", "# fixture\n");
             self.write(
                 "REQUIREMENTS.md",
-                &format!(
-                    "# Index\n\n| Area | File | Requirements |\n| --- | --- | --- |\n| Area | [area](docs/requirements/area.md) | {} |\n",
-                    parse_requirements(content).len()
-                ),
+                "# Index\n\n| Area | File |\n| --- | --- |\n| Area | [area](docs/requirements/area.md) |\n",
             );
         }
     }
@@ -1038,7 +1041,7 @@ mod tests {
         t.write("docs/requirements/RETIRED.txt", "# fixture\nOA-OLD-001\n");
         t.write(
             "REQUIREMENTS.md",
-            "| Area | File | Requirements |\n| --- | --- | --- |\n| A | [a](docs/requirements/a.md) | 1 |\n| B | [b](docs/requirements/b.md) | 1 |\n",
+            "| Area | File |\n| --- | --- |\n| A | [a](docs/requirements/a.md) |\n| B | [b](docs/requirements/b.md) |\n",
         );
         t
     }
@@ -1059,7 +1062,7 @@ mod tests {
         let t = two_files();
         t.write(
             "REQUIREMENTS.md",
-            "- **OA-CCC-001** stray\n| A | [a](docs/requirements/a.md) | 1 |\n| B | [b](docs/requirements/b.md) | 1 |\n",
+            "- **OA-CCC-001** stray\n| A | [a](docs/requirements/a.md) |\n| B | [b](docs/requirements/b.md) |\n",
         );
         let r = fixture_report(&t.0);
         assert!(!r.ok());
@@ -1144,30 +1147,44 @@ mod tests {
 
     // REQ: OA-TRC-001
     #[test]
-    fn an_index_row_with_a_wrong_count_or_no_file_is_refused() {
+    fn an_index_row_listed_twice_or_naming_no_area_file_is_refused() {
         let t = two_files();
         t.write(
             "REQUIREMENTS.md",
-            "| A | [a](docs/requirements/a.md) | 2 |\n| B | [b](docs/requirements/b.md) | many |\n| C | [c](docs/requirements/c.md) | 1 |\n| A | [a](docs/requirements/a.md) | 1 |\n| Home | [top](README.md) | 5 |\n",
+            "| A | [a](docs/requirements/a.md) |\n| B | [b](docs/requirements/b.md) |\n| C | [c](docs/requirements/c.md) |\n| A | [a](docs/requirements/a.md) |\n| Home | [top](README.md) |\n",
         );
         let r = fixture_report(&t.0);
         let e = r.register_errors.join("\n");
         assert!(e.contains("a.md is listed twice"), "{e}");
-        assert!(
-            e.contains("b.md has 1 requirements but the table states no number"),
-            "{e}"
-        );
         assert!(e.contains("c.md, which is not an area file"), "{e}");
         assert!(!e.contains("README.md"), "{e}");
+        assert!(!e.contains("b.md"), "{e}");
+        assert_eq!(r.register_errors.len(), 2, "{e}");
+    }
+
+    // REQ: OA-TRC-001
+    #[test]
+    fn the_report_gives_each_area_files_count_and_the_index_states_none() {
+        let t = two_files();
         t.write(
-            "REQUIREMENTS.md",
-            "| A | [a](docs/requirements/a.md) | 2 |\n| B | [b](docs/requirements/b.md) | 1 |\n",
+            "docs/requirements/b.md",
+            "- **OA-BBB-001** two\n- **OA-BBB-002** three\n- **OA-BBB-003** four\n",
         );
-        let e = fixture_report(&t.0).register_errors.join("\n");
-        assert!(
-            e.contains("a.md has 1 requirements but the table states 2"),
-            "{e}"
+        t.write(
+            "a.rs",
+            &tag("OA-AAA-001, OA-BBB-001, OA-BBB-002, OA-BBB-003", "#[test]"),
         );
+        let r = fixture_report(&t.0);
+        assert!(r.ok(), "{}", render_text(&r));
+        assert_eq!(
+            r.area_counts,
+            vec![
+                ("docs/requirements/a.md".to_string(), 1),
+                ("docs/requirements/b.md".to_string(), 3)
+            ]
+        );
+        let text = render_text(&r);
+        assert!(text.starts_with("Requirements per area file (4):\n  docs/requirements/a.md: 1\n  docs/requirements/b.md: 3\n"), "{text}");
     }
 
     // REQ: OA-TRC-001

@@ -660,9 +660,13 @@ mod tests {
     use std::fs;
 
     fn scratch() -> std::path::PathBuf {
+        // Tests run in parallel in one process: a counter keeps two that read the same clock
+        // value from sharing (and one deleting) the other's folder.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "oa-trace-accreditation-{}-{}",
+            "oa-trace-accreditation-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

@@ -5,6 +5,9 @@ harness that carries the tag `// REQ: <ID>` on the line above it. `oa-trace` fai
 requirement has nothing linked, or a tag names an ID that does not exist. It checks the links
 only; whether the tests pass and the proofs hold comes from running them.
 
+`oa-trace` reports how many requirements each area file holds. The index does not state the
+counts, so a change that adds a requirement edits only its area file.
+
 IDs are never reused. A retired ID is listed in `docs/requirements/RETIRED.txt` and is never used again.
 
 | Area | File | Requirements |
