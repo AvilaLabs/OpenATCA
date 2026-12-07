@@ -644,10 +644,12 @@ fn the_pair_is_judged_on_the_difference_of_the_positions_on_each_axis() {
 // REQ: OA-DSP-134
 #[test]
 fn the_counts_give_each_reason_its_own_count_and_sum_the_judged_and_the_total() {
-    let mut n = Counts::default();
-    n.clear = 2;
-    n.inside = 3;
-    n.entering = 5;
+    let mut n = Counts {
+        clear: 2,
+        inside: 3,
+        entering: 5,
+        ..Default::default()
+    };
     for (i, slot) in n.not_judged.iter_mut().enumerate() {
         *slot = 10 + u32::try_from(i).unwrap() * 7;
     }
