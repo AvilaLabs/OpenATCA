@@ -18,8 +18,11 @@ OUT = ROOT / "docs/safety/generated"
 # Caps provide 20-24% growth in bytes/nodes/requirements, 20% more hazards,
 # 35% more references and 34% more bytes per cell. Depth 16 allows ten further
 # nesting levels. Parsing stays within 2 MiB input, 40k nodes, 1.75 MiB text.
-# The work formula below is 13,648 units for today's profile and 18,352 at all
-# collection caps; an 18.5k ceiling leaves a small explicit margin. Output is
+# References are bounded per hazard: oa-trace refuses more than 160 verification
+# references on one hazard (MAX_VERIFICATION_REFS_PER_HAZARD), and proof references
+# are allowed 16 per hazard, so the register limit follows from MAX_HAZARDS and
+# never needs raising by hand as lanes add test links. The work formula below is
+# 27,648 units at all collection caps; a 28k ceiling leaves a small explicit margin. Output is
 # conservatively estimated before rendering and capped at 2 MiB.
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_JSON_DEPTH = 16
@@ -28,9 +31,11 @@ MAX_TEXT_CELL_BYTES = 16 * 1024
 MAX_TOTAL_TEXT_BYTES = 1_792 * 1024
 MAX_HAZARDS = 24
 MAX_REQUIREMENTS = 1_320
-MAX_REFERENCES = 1_900
+MAX_VERIFICATION_REFS_PER_HAZARD = 160
+MAX_PROOF_REFS_PER_HAZARD = 16
+MAX_REFERENCES = MAX_HAZARDS * (MAX_VERIFICATION_REFS_PER_HAZARD + MAX_PROOF_REFS_PER_HAZARD)
 MAX_MITIGATIONS = 1_320
-MAX_WORK_UNITS = 18_500
+MAX_WORK_UNITS = 28_000
 # Current tables total 490,336 bytes; today's conservative estimate is
 # 1,525,329 bytes after worst-case CSV quoting, Markdown escaping and framing.
 # The 2 MiB ceiling leaves about 36% headroom over that computed bound while
