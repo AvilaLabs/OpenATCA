@@ -16,7 +16,7 @@ IDs are never reused. A retired ID is listed in `docs/requirements/RETIRED.txt` 
 | Safety nets | [docs/requirements/safety-nets.md](docs/requirements/safety-nets.md) | 220 |
 | Display | [docs/requirements/display.md](docs/requirements/display.md) | 307 |
 | Regional session | [docs/requirements/regional-session.md](docs/requirements/regional-session.md) | 74 |
-| Measurement and simulation | [docs/requirements/measurement-and-simulation.md](docs/requirements/measurement-and-simulation.md) | 173 |
+| Measurement and simulation | [docs/requirements/measurement-and-simulation.md](docs/requirements/measurement-and-simulation.md) | 174 |
 | Core API | [docs/requirements/core-api.md](docs/requirements/core-api.md) | 12 |
 | Operations | [docs/requirements/operations.md](docs/requirements/operations.md) | 24 |
 | Migration | [docs/requirements/migration.md](docs/requirements/migration.md) | 13 |
