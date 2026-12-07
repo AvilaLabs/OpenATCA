@@ -330,6 +330,13 @@
     only through the association gate, which a bias of about 550 m or more keeps from applying a plot to its reference, so
     such a radar takes no reference and says nothing. The scenarios of OA-TRK-074 that tell the lie after two minutes of
     honest reports keep the honest estimate.
+  - **Hole: registration on, the live cards.** Registration is off by default in the `oa-ppb` card and the byte-identical
+    off path is unchanged by this prior. With registration on (ADS-B sigma 10 m), the four recordings against the
+    same tree with the earlier 250 m prior: position median and p95 are better on all four, longer swaps are lower on three,
+    and the Sarasota swaps over 12 s and duplicates are lower, but the 5 NM update probability is 2 to 4 points lower
+    (Knoxville 0.979 to 0.957, Potomac A 0.939 to 0.918, Potomac B 0.956 to 0.913; 3 NM Potomac B 0.922 to 0.888), and Potomac
+    duplicates are higher (A 84 to 116, B 90 to 97). The cause is not found. This is the hole `REG-ON-CARD-REGRESSIONS`
+    in the hazard log (`revisit: true`); it must be resolved before registration is turned on by default.
 - **OA-TRK-419** The fusion network profile takes up to 68 work units of 8 radars (544 sources), keeps
   each radar's own sensor id, and keys sources past 255 apart from those below.
   - **Across units.** An aircraft whose plots move from one unit's radars to another's keeps one
