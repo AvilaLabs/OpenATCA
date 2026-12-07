@@ -68,6 +68,7 @@ fn the_figures_of_a_kind_are_exact_and_a_command_not_seen_is_counted_not_timed()
             present_median_ns: 0,
             screen_median_ns: 100 + FLIP_BOUND_NS,
             screen_p95_ns: 190 + FLIP_BOUND_NS,
+            screen_p99_ns: 200 + FLIP_BOUND_NS,
             screen_max_ns: 200 + FLIP_BOUND_NS,
         }
     );
@@ -551,6 +552,7 @@ fn the_screen_time_adds_the_copy_and_exactly_one_refresh_period_to_the_time_to_t
     let q = stats(&samples, Kind::Query);
     assert_eq!((q.p95_ns, q.max_ns), (19, 20));
     assert_eq!(q.screen_p95_ns, 21 + FLIP_BOUND_NS);
+    assert_eq!(q.screen_p99_ns, 21 + FLIP_BOUND_NS);
     assert_eq!(q.screen_max_ns, 21 + FLIP_BOUND_NS);
     assert_eq!(q.present_median_ns, 10);
 }

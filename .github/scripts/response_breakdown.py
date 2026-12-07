@@ -37,7 +37,7 @@ def report(text):
     lines = [f"{len(samples)} display-only commands"]
 
     def row(name, values):
-        lines.append(f"{name:<28} p50 {percentile(values, 50):8.3f}  p95 {percentile(values, 95):8.3f}")
+        lines.append(f"{name:<28} p50 {percentile(values, 50):8.3f}  p95 {percentile(values, 95):8.3f}  p99 {percentile(values, 99):8.3f}")
 
     for i, name in enumerate(("wait", "compute", "copy", "screen")):
         row(name, [s[i] for s in samples.values()])

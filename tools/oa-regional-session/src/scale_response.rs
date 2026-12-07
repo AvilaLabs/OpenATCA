@@ -177,6 +177,7 @@ pub struct KindStats {
     pub present_median_ns: u64,
     pub screen_median_ns: u64,
     pub screen_p95_ns: u64,
+    pub screen_p99_ns: u64,
     pub screen_max_ns: u64,
 }
 
@@ -228,6 +229,7 @@ pub fn stats(samples: &[Sample], kind: Kind) -> KindStats {
         present_median_ns: percentile(&mut present, 50),
         screen_median_ns: percentile(&mut screen, 50),
         screen_p95_ns: percentile(&mut screen, 95),
+        screen_p99_ns: percentile(&mut screen, 99),
         screen_max_ns: screen.last().copied().unwrap_or(0),
     }
 }
@@ -262,7 +264,7 @@ impl ResponseReport {
              redraws\tband {}\twhole {}\tdigests_after_the_flip {}\n\
              screen_note\tscreen = delivery to the changed pixels + the copy to the native frame + the flip bound (one refresh period, not measured: no display on a runner)\n\
              audited_note\tthe audited entry is refused by the session every time on this load (no open conflict alert between the two aircraft), so its figure is for a refused entry, recorded on the audit chain\n\
-             kind\tcount\tnot_seen\tmedian_ms\tp95_ms\tmax_ms\twait_median_ms\tcompute_median_ms\tcopy_median_ms\tscreen_median_ms\tscreen_p95_ms\tscreen_max_ms",
+             kind\tcount\tnot_seen\tmedian_ms\tp95_ms\tmax_ms\twait_median_ms\tcompute_median_ms\tcopy_median_ms\tscreen_median_ms\tscreen_p95_ms\tscreen_p99_ms\tscreen_max_ms",
             self.variant,
             self.aircraft,
             self.intervals,
@@ -285,7 +287,7 @@ impl ResponseReport {
         );
         for s in self.stats() {
             out.push_str(&format!(
-                "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 s.kind.name(),
                 s.count,
                 s.not_seen,
@@ -297,6 +299,7 @@ impl ResponseReport {
                 millis_text(s.present_median_ns),
                 millis_text(s.screen_median_ns),
                 millis_text(s.screen_p95_ns),
+                millis_text(s.screen_p99_ns),
                 millis_text(s.screen_max_ns),
             ));
         }

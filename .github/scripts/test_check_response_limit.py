@@ -4,7 +4,7 @@ import check_response_limit as c
 
 HEADER = (
     "kind\tcount\tnot_seen\tmedian_ms\tp95_ms\tmax_ms\twait_median_ms\tcompute_median_ms\t"
-    "copy_median_ms\tscreen_median_ms\tscreen_p95_ms\tscreen_max_ms"
+    "copy_median_ms\tscreen_median_ms\tscreen_p95_ms\tscreen_p99_ms\tscreen_max_ms"
 )
 
 
@@ -19,7 +19,7 @@ def report(limit="250.000", p95=None, not_seen=None, count=None):
     for kind in c.KINDS:
         out.append(
             f"{kind}\t{count.get(kind, 60)}\t{not_seen.get(kind, 0)}\t1.0\t2.0\t3.0\t0.5\t0.5\t0.2\t"
-            f"30.000\t{p95.get(kind, 40.0):.3f}\t90.000"
+            f"30.000\t{p95.get(kind, 40.0):.3f}\t80.000\t90.000"
         )
     return "\n".join(out)
 
