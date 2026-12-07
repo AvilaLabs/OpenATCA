@@ -1161,6 +1161,7 @@
     "OA-REG-096",
     "OA-DSP-133",
     "OA-DSP-136",
+    "OA-DSP-143",
     "OA-DSP-131",
     "OA-TRK-431",
     "OA-TRK-443",
@@ -7831,7 +7832,8 @@
         "OA-DSP-130",
         "OA-FLT-065",
         "OA-DSP-133",
-        "OA-DSP-136"
+        "OA-DSP-136",
+        "OA-DSP-143"
       ],
       "source_refs": [
         {
@@ -8379,6 +8381,36 @@
           "requirement_id": "OA-DSP-136",
           "file": "crates/oa-display/src/core/sua_outline.rs",
           "test_name": "the_reserved_rows_are_exactly_what_the_outlines_use"
+        },
+        {
+          "requirement_id": "OA-DSP-143",
+          "file": "crates/oa-display/tests/workstation.rs",
+          "test_name": "a_position_that_is_not_the_r_side_is_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-143",
+          "file": "crates/oa-display/tests/workstation.rs",
+          "test_name": "the_banner_needs_forty_pixels_of_height_exactly"
+        },
+        {
+          "requirement_id": "OA-DSP-143",
+          "file": "crates/oa-display/tests/workstation.rs",
+          "test_name": "a_banner_width_that_overflows_sixteenths_is_refused_at_the_boundary"
+        },
+        {
+          "requirement_id": "OA-DSP-143",
+          "file": "crates/oa-display/tests/workstation.rs",
+          "test_name": "the_banner_is_one_rectangle_and_one_line_of_text_at_exact_places"
+        },
+        {
+          "requirement_id": "OA-DSP-143",
+          "file": "crates/oa-display/tests/workstation.rs",
+          "test_name": "an_entry_receipt_adds_its_outcome_line_in_its_own_colour"
+        },
+        {
+          "requirement_id": "OA-DSP-143",
+          "file": "crates/oa-display/tests/workstation.rs",
+          "test_name": "the_overlay_capacity_is_exact_and_a_list_without_it_is_refused"
         }
       ],
       "proof_refs": []
@@ -22607,6 +22639,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "An area drawn as active that is not, an area not drawn that is, a status that is not the record a replay reaches, or an outline in a colour read as an alert or hiding a target would show a controller a picture of restricted airspace that disagrees with what they set."
+    },
+    {
+      "id": "OA-DSP-143",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A demonstration frame drawn for a position that is not the R side, without the banner that says it is not an ERAM screen, with an entry outcome in the wrong words or colour, or cut short by a list without room for it would show a controller a picture of the demonstration that disagrees with the entry and the traffic."
     },
     {
       "id": "OA-DSP-131",

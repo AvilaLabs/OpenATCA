@@ -97,6 +97,7 @@ fn texts_of(l: &DisplayList) -> Vec<(String, (i32, i32), u8, u8)> {
 
 // Derivation: the demonstration is the R-side screen, so the D side (role 1) is refused with that
 // reason and nothing is appended to the list.
+// REQ: OA-DSP-143
 #[test]
 fn a_position_that_is_not_the_r_side_is_refused() {
     let mut l = list();
@@ -112,6 +113,7 @@ fn a_position_that_is_not_the_r_side_is_refused() {
 
 // Derivation: the banner is 24 pixels and needs 16 more below it, so 40 pixels is the least height;
 // 39 is refused and 40 is drawn.
+// REQ: OA-DSP-143
 #[test]
 fn the_banner_needs_forty_pixels_of_height_exactly() {
     let mut l = list();
@@ -130,6 +132,7 @@ fn the_banner_needs_forty_pixels_of_height_exactly() {
 
 // Derivation: the banner is `width * 16` sixteenths of a pixel wide in an i32, so the widest is
 // i32::MAX / 16 = 134217727 pixels (2147483632 sixteenths); one more overflows and is refused.
+// REQ: OA-DSP-143
 #[test]
 fn a_banner_width_that_overflows_sixteenths_is_refused_at_the_boundary() {
     let mut wide = projection(600);
@@ -149,6 +152,7 @@ fn a_banner_width_that_overflows_sixteenths_is_refused_at_the_boundary() {
 // (12800, 384) in the background colour on layer 12, and the banner text at (8 * 16, 5 * 16) =
 // (128, 80), size 12, dim text colour, layer 13; the report says 20 traces, the rows of the
 // differences list.
+// REQ: OA-DSP-143
 #[test]
 fn the_banner_is_one_rectangle_and_one_line_of_text_at_exact_places() {
     let mut l = list();
@@ -187,6 +191,7 @@ fn the_banner_is_one_rectangle_and_one_line_of_text_at_exact_places() {
 
 // Derivation: each outcome has its own words and colour, at (8 * 16, 27 * 16) = (128, 432), size 11,
 // layer 13: applied in the text colour, unchanged in the dim colour, refused in the alert colour.
+// REQ: OA-DSP-143
 #[test]
 fn an_entry_receipt_adds_its_outcome_line_in_its_own_colour() {
     for (outcome, text, colour) in [
@@ -213,6 +218,7 @@ fn an_entry_receipt_adds_its_outcome_line_in_its_own_colour() {
 
 // Derivation: the overlay asks for exactly one rectangle and two texts of 48 + 32 = 80 bytes, and a
 // list with one text too few is refused by the push of the receipt line with the list's own error.
+// REQ: OA-DSP-143
 #[test]
 fn the_overlay_capacity_is_exact_and_a_list_without_it_is_refused() {
     let caps = r_side_overlay_caps();

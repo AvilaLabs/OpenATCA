@@ -1581,6 +1581,20 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   position, while the prototype annotation and voice status use their shared coordination state.
   Position preference storage is fixed at 32 records. Source test:
   `position_preferences_are_separate_while_annotations_are_shared`.
+- **OA-DSP-143** The R-side demonstration frame (`oa_display::workstation::build_r_side`) draws the traffic of the target
+  set, a banner, the line of the last entry's outcome when there is one, and the typed-interaction status, onto the
+  display list it is given; it is the OpenATCA difference view of `docs/DEMO_FIDELITY.md` and claims no ERAM layout.
+  It refuses, with the list unchanged, a position whose role is not the R side (`R-side demonstration requires an
+  R-side position`), a projection under 40 pixels high (`R-side prototype banner needs at least 40 pixels of height`;
+  40 is drawn) and a projection so wide that its width in sixteenths of a pixel does not fit an `i32` (`R-side banner
+  width overflows`; 134,217,727 pixels is drawn and 134,217,728 is refused). The banner is one rectangle from (0, 0) to
+  (width x 16, 384) in the background colour on layer 12 and the text `OPENATCA R-SIDE PROTOTYPE - NOT ERAM` at (128, 80)
+  in size 12, the dim text colour, layer 13. A receipt adds one line at (128, 432), size 11, layer 13: `OPENATCA ENTRY
+  APPLIED` in the text colour, `OPENATCA ENTRY UNCHANGED` in the dim text colour or `OPENATCA ENTRY REFUSED` in the alert
+  colour. The overlay asks the list for exactly one rectangle and two texts in 80 bytes (`r_side_overlay_caps`), and a
+  list without that room is refused by the list's own error. The report counts 20 traces, the rows of
+  `R_SIDE_TRACES` that the caller shows in the differences list.
+  - **Tests.** `crates/oa-display/tests/workstation.rs`.
 
 ## Raw scope replay restart witness (oa-scope-replay)
 
