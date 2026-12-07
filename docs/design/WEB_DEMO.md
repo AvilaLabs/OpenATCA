@@ -141,34 +141,33 @@ Base map. Public-domain Natural Earth state lines and OurAirports airport points
 
 ## (d) Command list, first version
 
-Entries are the prototype grammar of `oa-workstation` (OA-WS-001), already mapped to `DEMO_FIDELITY.md` rows by
-`entry_fidelity`. Responses are the console's `ACCEPTED`, `REFUSED: ...`, banner `OPENATCA R-SIDE PROTOTYPE - NOT
-ERAM` and the line `OPENATCA ENTRY APPLIED|UNCHANGED|REFUSED` (OA-DSP-143, text read from commit `fa34dec`;
-that requirement is not on `origin/main` yet, so landing it comes first). No entry is labelled with an ERAM name.
+Decision of 7 Dec 2026: no ERAM-looking codes. The demo accepts the words the product console already accepts
+(`parse_action` in `tools/oa-regional-session/src/operator.rs`), and the QZ/QQ/HO prototype forms of
+`oa-workstation` do not appear in the demo. Step (a) of Phase B moves the pure part of the grammar into
+`oa-workstation` with behaviour identical and the console's tests passing. Correction to (b) above: the move is not
+110 lines. `Action` also carries the conflict-alert control, hold, sector and sign-in entries, whose parsers live in
+shell modules, so the move takes the pure subset (`NEXT`, `SELECT`, `ACTOR`, the intents, `PREVIEW`, `UNDO`,
+`ENTER`, the controller tools, `CA_SUPPRESS`, `CA_RESTORE`) and leaves the rest in the console. Responses are
+`ACCEPTED` and `REFUSED: ...`, the banner `OPENATCA R-SIDE PROTOTYPE - NOT ERAM` and the line `OPENATCA ENTRY
+APPLIED|UNCHANGED|REFUSED` (OA-DSP-143, in the landing queue as train/r-side-req).
 
 | Entry | Does | Row |
 |---|---|---|
-| `QZ n id` (`ALT`) | assigned altitude, n in hundreds of feet; also the clearance to the pilot | ERAM-CMD-17 |
-| `QQ n id` (`TEMP`) | interim altitude; `QQ 0 id` clears it | ERAM-CMD-04, 16 |
-| `HO unit id` | offer handoff to WEST, EAST, NORTH or SOUTH | ERAM-CMD-03 |
-| `ACCEPT id`, `CONTROL id` | accept an offered handoff, take control | ERAM-CMD-02 |
-| `CANCEL id` | retract an offer | ERAM-R-12 |
-| `PO unit id`, `ACKPO id` | point-out and acknowledgement (neighbours answer by script) | ERAM-CMD-19 |
-| `DB n id` | data block position 1 to 9 | ERAM-CMD-01 |
-| `VECTOR n` | vector line length | ERAM-CMD-05 |
-| `RANGE n` | scope range | ERAM-CMD-14 |
-| `QU id`, `QF id` | route and flight-plan readout (from the recording: callsign, address, last report) | ERAM-CMD-06, 10 |
-| `QS text id` | fourth-line text | ERAM-CMD-18 |
-| `HIST n`, `FILTER lo hi` | trail length, altitude filter | none, OpenATCA only |
-| `UNDO`, `CA_SUPPRESS`, `HALO`, `SEP`, `RBL` | the console's undo, alert suppression and measuring tools | CMD-13 for HALO, others OpenATCA only |
-| `HDG n id`, `SPD n id`, `RESUME id` | new for the demo: heading, speed, fly present heading | none, OpenATCA only |
+| `SELECT address` | select a flight | ERAM-CMD-02 (selection) |
+| `ASSIGNED feet`, `UNASSIGNED` | assigned altitude; also the clearance to the pilot | ERAM-CMD-17 |
+| `INTERIM feet`, `CLEAR_INTERIM` | interim altitude (data entry, not a clearance) | ERAM-CMD-04, 16 |
+| `HO_OFFER unit`, `HO_ACCEPT unit`, `HO_TAKE unit`, `HO_CANCEL unit` | handoff with WEST, EAST, NORTH or SOUTH | ERAM-CMD-03, 02 |
+| `PO_REQUEST unit`, `PO_APPROVE unit`, `PO_REFUSE unit`, `PO_CANCEL unit` | point-out (neighbours answer by script) | ERAM-CMD-19 |
+| `RBL a b`, `HALO address nm`, `SEP a b`, `TRAIL n`, `LOOK unit`, `CLEAR kind` | controller tools | HALO ERAM-CMD-13, others OpenATCA only |
+| `PREVIEW entry`, `UNDO`, `ENTER`, `ACTOR unit`, `CA_SUPPRESS address`, `CA_RESTORE id` | console mechanics and alert suppression | OpenATCA only |
+| `HEADING degrees`, `SPEED knots`, `RESUME` | new for the demo (added to the same grammar): heading, speed, fly present heading | none, OpenATCA only |
 
-Wheel and trackpad scroll never move the scope; range is by `RANGE` or the `-` and `=` keys.
-Not in version 1: ERAM-CMD-08, 11, 12, 15, 20 to 30 (no mapping or no use without a display toolbar).
+Range and pan use the engine's keys (`-`, `=`, arrows, home). Wheel and trackpad scroll never move the scope.
+Not in version 1: ERAM-CMD-08, 11, 12, 15, 20 to 30. The scenarios in (f) use these words.
 
 ## (e) Pilot model
 
-An aircraft receives a pilot clearance (`QZ`, `HDG`, `SPD`; `QQ` and `HO` are data entries only) and leaves the
+An aircraft receives a pilot clearance (`ASSIGNED`, `HEADING`, `SPEED`; `INTERIM` and the handoff entries are data only) and leaves the
 recording at that tick, keeping its last position, groundspeed, track and altitude. From then on a fixed 1 s
 step flies it with stated numbers.
 
@@ -196,14 +195,14 @@ geometry. They are the starting point for Phase B, where the product's own `oa-c
    18:20 through 11,238 at 19:30. UAL1305 (A5DCDE), southbound at 181 degrees, 235 kt, level at 9,075 to 9,100 ft.
    Horizontal distance falls from 12 NM to 5.1 NM at 20:00 and 4.0 NM at 20:20 with 993 ft vertical, and the pair
    stays under 5 NM and 1000 ft until past 21:40 (7 ft apart at 21:30). The alert is expected from about 19:00.
-   Resolution: `QZ 110 DAL530` once it shows, around 19:30, which stops the descent at 11,000, 1,900 ft above.
+   Resolution: `SELECT` DAL530 then `ASSIGNED 11000` once the alert shows, around 19:30, which stops the descent at 11,000, 1,900 ft above.
    Pass condition: the alert ends within the 5 s hysteresis plus the response delay and does not return.
 2. Handoff. UAL499 enters the circle at 11:55 on bearing 262 degrees at FL350 and leaves at 31:50 on bearing 87
-   degrees at FL350, 20 minutes inside. At 11:35 the script offers WEST's handoff; the controller types `ACCEPT
-   UAL499`. At about 30:30 the controller types `HO EAST UAL499` and EAST accepts 10 s later by script; the data
+   degrees at FL350, 20 minutes inside. At 11:35 the script offers WEST's handoff; the controller selects UAL499 and types
+   `HO_ACCEPT WEST`. At about 30:30 the controller types `HO_OFFER EAST` and EAST accepts 10 s later by script; the data
    block ownership and the response lines are the check.
 3. Level-off. UAL2050 enters at 15:00 at FL220 on bearing 50 degrees, passes 10,421 ft descending at 1,245 fpm at
-   26:00 and is level at 10,125 ft at 27:00 in the recording. The controller enters `QZ 100 UAL2050` at about 24:30;
+   26:00 and is level at 10,125 ft at 27:00 in the recording. The controller selects UAL2050 and enters `ASSIGNED 10000` at about 24:30;
    the pilot model descends at 1,500 fpm, slows to 1,000 fpm for the last 1,000 ft, levels at 10,000 ft and reads
    back. A second recorded aircraft, UAL1604, is level near 10,000 ft and 3.2 NM from UAL2050 at 29:15 with 121 ft
    between them, which should raise a second alert for free play.
@@ -245,12 +244,21 @@ server, accounts, mobile layout, accessibility beyond keyboard entry (revisit af
   three scenarios reaches its stated outcome.
 - OA-DEMO-010 The download, memory and time budgets of (g) hold in CI.
 
-## Decisions needed
+## Decisions taken (7 Dec 2026)
 
-1. Accept `oa-demo-engine` as "the same session" (it uses the product's tracker, alert, flight table and
-   renderer) instead of a wasm build of `oa-regional-session`, which is out of reach in this row (table in (b)).
-2. Alert volume 5 NM and 1000 ft with 120 s look-ahead, as a labelled demo setting, because no facility preset is
-   public.
-3. Whether a sim pilot may ever bust an assigned level, so that altitude conformance can fire on a controller's
-   own clearance. Recommended no for version 1.
-4. Landing OA-DSP-143 (the banner and entry line) before this work starts; it is not on `origin/main`.
+1. `oa-demo-engine` is the base. The 64-bit seam programme of (b) is not started. It is recorded as the path to
+   terrain warning in the browser: `oa-msaw` is behind the same guard (and `oa-time-window`, `oa-runway`).
+2. Alert volume 5 NM and 1000 ft, 120 s look-ahead, shown as "DEMO SETTING".
+3. Simulated pilots never bust an assigned level in version 1.
+4. OA-DSP-143 lands from train/r-side-req; Phase B uses it from main.
+5. Commands are the console's own grammar, see (d).
+6. The screen says "airline traffic at 9,000 ft and above, from public ADS-B". The scenario metadata keeps the
+   count of aircraft the cut rule hides.
+
+## Phase B order
+
+(a) grammar move into `oa-workstation`; (b) generalise `oa-demo-engine` (128 tracks, any cadence, non-CIFP map,
+demo alert volume, ORD scenario and parity check byte-identical); (c) the sector cut as a scenario asset built by
+a script from the pinned hour, hash pinned; (d) pilot model; (e) the three scenarios with alert onset confirmed by
+`oa-ca`, and free play; (f) wasm build with size and headless browser timing in CI against (g). Each step is its
+own commit with tests; OA-DEMO-004 to 010 enter `docs/requirements` as each gets its test.
