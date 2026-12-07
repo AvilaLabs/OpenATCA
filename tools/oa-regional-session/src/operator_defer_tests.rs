@@ -395,3 +395,80 @@ fn a_journal_row_dropped_for_room_leaves_its_digest_taken_and_its_line_written()
     let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
     let _ = fs::remove_dir_all(output);
 }
+
+// Derivation: a run whose last step (the processor inventory) fails with a digest waiting settles
+// it before the error leaves: the row holds the digest, or dashes when it cannot be taken, with a
+// refusal line in the evidence, and the log is closed; the error is returned as it was.
+// REQ: OA-DSP-142
+#[test]
+fn an_error_after_the_last_frame_settles_the_digests_that_wait_and_returns_the_error() {
+    for fail in [false, true] {
+        let log =
+            std::env::temp_dir().join(format!("oa-defer-last-{fail}-{}.oalog", std::process::id()));
+        let (mut runner, output) = logged_runner_with(&format!("last{fail}"), &log, true);
+        runner.defer_digests().unwrap();
+        let earlier = digest_fields(operator_journal_bytes(&runner.journal)).len();
+        if fail {
+            crate::runtime::regional_fail_held_digests(&mut runner.runtime, true);
+        }
+        step(&mut runner, &Step::Typed("A"));
+        let result = runner.close_on_error(Err("inventory mismatch".into()));
+        assert_eq!(result, Err("inventory mismatch".into()));
+        assert!(runner.log.is_none() && runner.later.is_empty());
+        let rows = digest_fields(operator_journal_bytes(&runner.journal))[earlier..].to_vec();
+        assert_eq!(rows.len(), 1);
+        let evidence =
+            String::from_utf8_lossy(&read_bytes(&crate::input_log_file::evidence_path(&log)))
+                .into_owned();
+        let refused = evidence
+            .lines()
+            .filter(|l| l.contains("\trefused\t"))
+            .count();
+        if fail {
+            assert_eq!(rows[0].1, "-".repeat(64));
+            assert_eq!(refused, 1, "{evidence}");
+        } else {
+            assert!(rows[0].1.bytes().all(|b| b.is_ascii_hexdigit()) && refused == 0);
+        }
+        let _ = fs::remove_file(&log);
+        let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+        let _ = fs::remove_dir_all(output);
+    }
+}
+
+// Derivation: when one digest has no journal place to go to, the digests after it still reach
+// theirs, so a row is dashed only where its digest failed; the error is returned, the evidence has
+// every digest, and the log is closed.
+// REQ: OA-DSP-142
+#[test]
+fn a_digest_with_no_place_does_not_stop_the_digests_after_it_reaching_theirs() {
+    let log = std::env::temp_dir().join(format!("oa-defer-place-{}.oalog", std::process::id()));
+    let (mut runner, output) = logged_runner_with("place", &log, true);
+    runner.defer_digests().unwrap();
+    step(&mut runner, &Step::Typed("A"));
+    step(&mut runner, &Step::Typed("AB"));
+    assert_eq!(runner.later.len(), 2);
+    // The first row's place is made to lie outside the journal.
+    let outside = operator_journal_bytes(&runner.journal).len() + 1_000;
+    runner.later[0] = Some(outside);
+    let second = runner.later[1].unwrap();
+    let settled = runner.finish_log();
+    assert_eq!(
+        settled,
+        Err("a journal digest lies outside the journal".into())
+    );
+    let journal = operator_journal_bytes(&runner.journal).to_vec();
+    let place = String::from_utf8_lossy(&journal[second..second + 64]).into_owned();
+    assert!(place.bytes().all(|b| b.is_ascii_hexdigit()), "{place}");
+    let evidence =
+        String::from_utf8_lossy(&read_bytes(&crate::input_log_file::evidence_path(&log)))
+            .into_owned();
+    assert!(
+        evidence.contains(&place),
+        "the row holds the digest the evidence has"
+    );
+    assert!(runner.log.is_none() && runner.later.is_empty());
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
+}

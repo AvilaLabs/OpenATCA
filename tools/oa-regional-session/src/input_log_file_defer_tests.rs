@@ -249,3 +249,46 @@ fn differ(got: &str, want: &str) {
     }
     assert_eq!(got.lines().count(), want.lines().count());
 }
+
+// Derivation: with the log full after two records, the third console redraw applies without a
+// record (nothing waits for its line), and the evidence it returns is the digest of its frame,
+// the same as the run that takes its digests at once returns, never the empty digest a held
+// frame stands in with. The lines before it were written in order.
+// REQ: OA-DSP-142
+#[test]
+fn an_input_the_log_cannot_take_returns_its_digest_and_leaves_nothing_waiting() {
+    let load = load();
+    let returned = |deferring: bool| {
+        crate::input_log_file::set_thread_limits(Some((3, 1 << 32)));
+        let (dir, mut runtime, mut log) = started(if deferring { "fulllater" } else { "fullonce" });
+        crate::input_log_file::set_thread_limits(None);
+        if deferring {
+            log.defer_digests(&mut runtime, true).unwrap();
+        }
+        log.apply(&mut runtime, &step(&load, 1).into_input());
+        log.apply(&mut runtime, &console("A").into_input());
+        log.apply(&mut runtime, &console("B").into_input());
+        // The log is full: this record is not made.
+        let applied = log.apply(&mut runtime, &console("C").into_input());
+        assert!(!log.last_deferred());
+        assert_eq!(regional_held_digests(&runtime), 0);
+        assert!(
+            log.fill()[0].refused >= 1,
+            "the input was applied without a record"
+        );
+        let digest = match applied.evidence {
+            Evidence::Control(digest) => digest,
+            other => panic!("{}", other.line()),
+        };
+        let summary = log.finish();
+        assert!(summary.stop.is_some());
+        let text = read_text(&evidence_path(&dir.join("run.log")));
+        let _ = std::fs::remove_dir_all(&dir);
+        (digest, text)
+    };
+    let (once, once_text) = returned(false);
+    let (later, later_text) = returned(true);
+    assert_ne!(later, [0u8; 32], "the empty digest of a held frame");
+    assert_eq!(later, once);
+    assert_eq!(later_text, once_text);
+}

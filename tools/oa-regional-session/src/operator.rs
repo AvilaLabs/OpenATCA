@@ -1225,14 +1225,17 @@ impl SessionRunner {
     }
 
     /// Puts each digest the log settled into the journal row that held its place. A digest that
-    /// failed leaves dashes there; the evidence line says why.
+    /// failed leaves dashes there; the evidence line says why. Every digest is put where it can be,
+    /// whatever one before it did; the first that has no place is the error.
     fn patch_settled(&mut self) -> Result<(), String> {
         let Some(log) = self.log.as_mut() else {
             return Ok(());
         };
+        let mut first_error = None;
         for digest in log.take_settled() {
             if self.later.is_empty() {
-                return Err("a digest settled that no journal row waited for".into());
+                first_error.get_or_insert("a digest settled that no journal row waited for");
+                continue;
             }
             let at = self.later.remove(0);
             let Some(at) = at else { continue };
@@ -1240,13 +1243,14 @@ impl SessionRunner {
                 Some(digest) => oa_sha256::to_hex(&digest),
                 None => String::from_utf8_lossy(&[FAILED_FILL; 64]).into_owned(),
             };
-            self.journal
-                .bytes
-                .get_mut(at..at + 64)
-                .ok_or("a journal digest lies outside the journal")?
-                .copy_from_slice(text.as_bytes());
+            match self.journal.bytes.get_mut(at..at + 64) {
+                Some(place) => place.copy_from_slice(text.as_bytes()),
+                None => {
+                    first_error.get_or_insert("a journal digest lies outside the journal");
+                }
+            }
         }
-        Ok(())
+        first_error.map_or(Ok(()), |error| Err(error.into()))
     }
 
     /// As [`Self::control`], and the digest may be left: then it is [`Digest::Later`], and the row
@@ -1337,6 +1341,15 @@ impl SessionRunner {
     /// holds no placeholder and the evidence a line for every record.
     fn close_after_error(&mut self) {
         let _ = self.finish_log();
+    }
+
+    /// `result` of the last step of a run, as it is; an error closes the log first, as for any
+    /// other error that ends the run.
+    fn close_on_error(&mut self, result: Result<(), String>) -> Result<(), String> {
+        if result.is_err() {
+            self.close_after_error();
+        }
+        result
     }
 
     /// Dashes in every journal place still waiting for a digest.
@@ -3548,7 +3561,8 @@ pub fn run_script_session_with_files(
         );
         return Err(error);
     }
-    finish_processor_inventory(&mut runner)?;
+    let inventory = finish_processor_inventory(&mut runner);
+    runner.close_on_error(inventory)?;
     runner.finish_log()?;
     close_output(&runner, input_sha, model_sha, executable_sha, script_sha)
 }
@@ -4167,7 +4181,8 @@ pub fn run_device_session_with_files(
     }
     close_result
         .map_err(|e| format!("KMS close: {e:?}; dedicated owner process must terminate"))?;
-    finish_processor_inventory(&mut runner)?;
+    let inventory = finish_processor_inventory(&mut runner);
+    runner.close_on_error(inventory)?;
     runner.finish_log()?;
     close_output(
         &runner,
