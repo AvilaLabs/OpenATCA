@@ -1715,11 +1715,17 @@ fn esassp_relative_time_of_applicability_is_the_rms_of_the_time_difference_of_cl
     let p = c.esassp.items.prox;
     assert_eq!((p[0].n, p[1].n), (20, 20));
     assert!((p[0].rms - 2.0).abs() < 1e-9 && (p[1].rms - 2.0).abs() < 1e-9);
+    // The distance of one pair is computed at each of the 20 scoring times.
+    assert_eq!(c.esassp.items.prox_pairs, 20);
     let text = c.render("prox");
     assert!(
         text.contains(
             "relative time of applicability (R6) at 3 NM: 20 pairs, RMS 2.000 s (limit 0.3 s) FAIL"
         ),
+        "{text}"
+    );
+    assert!(
+        text.contains("pairs examined for R6 (latitude band 0.17 degrees): 20\n"),
         "{text}"
     );
     // 15 km apart is inside the 5 NM service's 18.52 km and outside the 3 NM's 11.11 km.
@@ -1738,7 +1744,8 @@ fn esassp_relative_time_of_applicability_is_the_rms_of_the_time_difference_of_cl
     let a = path(1, 0.0, 0, 120);
     let mut o = out();
     follow_updates(&mut o, 1, &a, &[]);
-    assert_eq!(score(&[a], &o).esassp.items.prox[0].n, 0);
+    let alone = score(&[a], &o).esassp;
+    assert_eq!((alone.items.prox[0].n, alone.items.prox_pairs), (0, 0));
 }
 
 // REQ: OA-TRK-444
