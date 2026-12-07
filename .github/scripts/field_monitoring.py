@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOML = ROOT / "docs/safety/field-monitoring.toml"
 LOG = ROOT / "docs/safety/hazard-log.json"
 TABLE = ROOT / "docs/safety/FIELD_MONITORING.md"
-BASES = {"requirement", "measured", "ours"}
+BASES = {"requirement", "measured", "code", "ours"}
 
 
 def load():
@@ -93,6 +93,10 @@ def table(data):
             src = n.get("source") if n["basis"] != "ours" else f"ours, unsourced: {n['why']} Next: {n['next']}"
             if n["basis"] == "requirement":
                 src = "requirement " + src
+            elif n["basis"] == "code":
+                src = "code documentation: " + src
+            elif n["basis"] == "measured":
+                src = "measured baseline " + src
             names = ", ".join(f"`{x}`" for x in n["names"])
             if n.get("lands_with"):
                 names += f" (lands with {n['lands_with']})"

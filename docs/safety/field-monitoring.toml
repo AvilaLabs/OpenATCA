@@ -6,6 +6,7 @@
 # An indicator is a counter or report the code already has. Its target says what reading raises an
 # alarm. `basis` is where the target comes from:
 #   requirement  a requirement (`source` names it) sets the reading or the reaction;
+#   code         the code's own documentation states the reading and no requirement does (`source` quotes it);
 #   measured     a measured baseline (`source` names the run);
 #   ours         ours, unsourced: `why` says why there is no source and `next` the step that gives one.
 # No figure is given that has no basis. Where the reading that matters has no counter, the hazard has
@@ -309,9 +310,9 @@ id = "HZ-GEOMETRY-001"
   names = ["tracker_shadow_check_counts"]
   kind = "fn"
   file = "crates/oa-track-core/src/tracker.rs"
-  target = "The second number of the pair is always 0; any other value is an alarm."
-  basis = "requirement"
-  source = "the function's own documentation (\"The second is always 0\")"
+  target = "The second number of the pair is always 0; any other value is an alarm. The check runs only when enabled (off in a product build), so it is a test and replay indicator and not an in-service one."
+  basis = "code"
+  source = "the doc comment of the `shadow_checked` field of the tracker (\"the ones where the first track found differed (always 0)\"); no requirement states it"
   [[hazard.gap]]
   missing = "A coordinate, distance or projection accepted with an incorrect result, which no refusal counter sees."
   counter = "geometry_cross_check_disagree"

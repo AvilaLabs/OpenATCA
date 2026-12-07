@@ -51,6 +51,16 @@ class Check(unittest.TestCase):
         e, _ = self.run_case([{"id": "HZ-A", "gap": [g3]}, {"id": "HZ-B", "indicator": [entry()]}])
         self.assertTrue(any("does not name" in x for x in e))
 
+    def test_code_basis_needs_source_and_prints_as_code_documentation(self):
+        e, _ = self.run_case([{"id": "HZ-A", "indicator": [entry(basis="code")]}, {"id": "HZ-B", "indicator": [entry()]}])
+        self.assertTrue(any("needs source" in x for x in e))
+        ok = entry(basis="code", source="the doc comment")
+        e, _ = self.run_case([{"id": "HZ-A", "indicator": [ok]}, {"id": "HZ-B", "indicator": [entry()]}])
+        self.assertEqual(e, [])
+        t = fm.table({"hazard": [{"id": "HZ-A", "indicator": [ok]}]})
+        self.assertIn("code documentation: the doc comment", t)
+        self.assertNotIn("requirement the doc comment", t)
+
     def test_lands_with_skips_search(self):
         e, n = self.run_case([{"id": "HZ-A", "indicator": [entry(names=["gone"], lands_with="x")]}, {"id": "HZ-B", "indicator": [entry()]}])
         self.assertEqual(e, [])
