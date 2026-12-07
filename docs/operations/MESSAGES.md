@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-496 texts, 460 of them failures or refusals: 111 already named a next action, 339 changed to name one (191 of them say REPORT TO TECHNICIAN), 9 need none, 1 are held (their text is not changed yet, see the why of each row).
+509 texts, 471 of them failures or refusals: 115 already named a next action, 345 changed to name one (191 of them say REPORT TO TECHNICIAN), 10 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -372,7 +372,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-361 | `FLIGHTS {} GIVEN {} OUTSIDE {} NO OWNER {} DOUBTFUL {}` | the summary of a sector plan | none: not a failure | `tools/oa-regional-session/src/sectors.rs` |
 | MSG-362 | `HANDOFFS KEPT {} NEED ACTION {}` | the handoff line of a sector plan | none: not a failure | `tools/oa-regional-session/src/sectors.rs` |
 | MSG-363 | `sector config line {}: not UTF-8; correct the file and start again` | a sector config line is not UTF-8 text | correct the file and start again | `tools/oa-regional-session/src/sectors.rs` |
-| MSG-364 | `SIGNIN unit NAME, SIGNOUT unit or RELIEF unit NAME` | a sign-in line is not one of the three forms | the text gives the forms | `tools/oa-regional-session/src/signin.rs` |
+| MSG-364 | `SIGNIN unit NAME, SIGNOUT unit, RELIEF unit NAME, ACCEPT RELIEF unit NAME, CANCEL RELIEF unit, BRIEF unit page` | a sign-in line is not one of the six forms | the text gives the forms | `tools/oa-regional-session/src/signin.rs` |
 | MSG-365 | `a registry digest is not a sign-in; REPORT TO TECHNICIAN` | a registry digest is entered as a sign-in (an internal mix-up) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
 | MSG-366 | `audit principal and timestamp must be positive; REPORT TO TECHNICIAN` | a sign-in entry carries no principal or time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
 | MSG-367 | `centre is outside the globe; give a latitude and longitude on the globe` | a preference centre is not a point on the globe | give a latitude and longitude on the globe | `tools/oa-regional-session/src/signin.rs` |
@@ -505,3 +505,16 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-494 | `{key} is repeated; give each key once` | the MCI config gives a key twice | give each key once | `tools/oa-regional-session/src/mci_session.rs` |
 | MSG-495 | `{key} takes one whole number` | an MCI value is not one whole number | the text gives the form | `tools/oa-regional-session/src/mci_session.rs` |
 | MSG-496 | `{key} {number} is outside {lo} to {hi}` | an MCI value is outside its range | the text gives the range | `tools/oa-regional-session/src/mci_session.rs` |
+| MSG-497 | `HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH` | a demo handoff entry names a unit that is neither a number nor a neighbour | the text gives the units | `crates/oa-display/src/core/console.rs` |
+| MSG-498 | `BRIEF requires a completed current frame; enter NEXT` | BRIEF is entered before the first frame | enter NEXT | `tools/oa-regional-session/src/operator.rs` |
+| MSG-499 | `BRIEF REFUSED: no relief is offered at unit {unit}; enter RELIEF {unit} NAME first` | BRIEF names a unit with no relief offer open | enter RELIEF {unit} NAME first | `tools/oa-regional-session/src/operator.rs` |
+| MSG-500 | `BRIEF REFUSED: the briefing at unit {unit} has pages 1 to {}; enter BRIEF {unit} and one of them` | BRIEF names a page the briefing does not have | enter BRIEF {unit} and one of the pages | `tools/oa-regional-session/src/operator.rs` |
+| MSG-501 | `CANCEL RELIEF UNIT {unit} OFFER WITHDRAWN AUDIT {}` | a relief offer was withdrawn | none: not a failure | `tools/oa-regional-session/src/operator.rs` |
+| MSG-502 | `RELIEF {unit} {} TO {} OFFERED AUDIT {} \| READ: BRIEF {unit} 1 TO {} \| ACCEPT RELIEF {unit} {} IN {} S` | a relief was offered and its briefing is ready | none: not a failure (the row gives the next entries) | `tools/oa-regional-session/src/operator.rs` |
+| MSG-503 | `ACCEPT RELIEF takes a controller of one to eight capital letters or digits` | ACCEPT RELIEF names a controller of another form | the text gives the form | `tools/oa-regional-session/src/signin.rs` |
+| MSG-504 | `a relief to {} is already offered at unit {}: CANCEL RELIEF first` | RELIEF is entered while an open offer stands at the unit | CANCEL RELIEF first | `tools/oa-regional-session/src/signin.rs` |
+| MSG-505 | `no relief is offered at unit {}` | CANCEL RELIEF names a unit with no relief offer | none: there is no offer to cancel | `tools/oa-regional-session/src/signin.rs` |
+| MSG-506 | `no relief is offered at unit {}: RELIEF {} {} first` | ACCEPT RELIEF names a unit with no relief offer | RELIEF first, as the text says | `tools/oa-regional-session/src/signin.rs` |
+| MSG-507 | `the relief briefing could not be built; correct the cause on the row and enter RELIEF again` | a relief offer is made and its briefing cannot be built from the session | correct the cause on the row and enter RELIEF again | `tools/oa-regional-session/src/signin.rs` |
+| MSG-508 | `the relief offered at unit {} is to {}, not {}; enter ACCEPT RELIEF {} {}` | ACCEPT RELIEF names a controller other than the one offered the relief | enter ACCEPT RELIEF with the offered controller | `tools/oa-regional-session/src/signin.rs` |
+| MSG-509 | `the relief offered at unit {} timed out; enter RELIEF {} {} again` | ACCEPT RELIEF is entered after the offer's five minutes | enter RELIEF again | `tools/oa-regional-session/src/signin.rs` |

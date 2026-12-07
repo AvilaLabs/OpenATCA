@@ -4880,8 +4880,8 @@ technician = false
 
 [[message]]
 id = "MSG-364"
-text = "SIGNIN unit NAME, SIGNOUT unit or RELIEF unit NAME"
-condition = "a sign-in line is not one of the three forms"
+text = "SIGNIN unit NAME, SIGNOUT unit, RELIEF unit NAME, ACCEPT RELIEF unit NAME, CANCEL RELIEF unit, BRIEF unit page"
+condition = "a sign-in line is not one of the six forms"
 next_action = "the text gives the forms"
 source = "tools/oa-regional-session/src/signin.rs"
 failure = true
@@ -6648,6 +6648,175 @@ source = "tools/oa-regional-session/src/mci_session.rs"
 failure = true
 in_text = true
 changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-497"
+text = "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH"
+condition = "a demo handoff entry names a unit that is neither a number nor a neighbour"
+next_action = "the text gives the units"
+source = "crates/oa-display/src/core/console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-498"
+text = "BRIEF requires a completed current frame; enter NEXT"
+condition = "BRIEF is entered before the first frame"
+next_action = "enter NEXT"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-499"
+text = "BRIEF REFUSED: no relief is offered at unit {unit}; enter RELIEF {unit} NAME first"
+condition = "BRIEF names a unit with no relief offer open"
+next_action = "enter RELIEF {unit} NAME first"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-500"
+text = "BRIEF REFUSED: the briefing at unit {unit} has pages 1 to {}; enter BRIEF {unit} and one of them"
+condition = "BRIEF names a page the briefing does not have"
+next_action = "enter BRIEF {unit} and one of the pages"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-501"
+text = "CANCEL RELIEF UNIT {unit} OFFER WITHDRAWN AUDIT {}"
+condition = "a relief offer was withdrawn"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-502"
+text = "RELIEF {unit} {} TO {} OFFERED AUDIT {} | READ: BRIEF {unit} 1 TO {} | ACCEPT RELIEF {unit} {} IN {} S"
+condition = "a relief was offered and its briefing is ready"
+next_action = "none: not a failure (the row gives the next entries)"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-503"
+text = "ACCEPT RELIEF takes a controller of one to eight capital letters or digits"
+condition = "ACCEPT RELIEF names a controller of another form"
+next_action = "the text gives the form"
+source = "tools/oa-regional-session/src/signin.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-504"
+text = "a relief to {} is already offered at unit {}: CANCEL RELIEF first"
+condition = "RELIEF is entered while an open offer stands at the unit"
+next_action = "CANCEL RELIEF first"
+source = "tools/oa-regional-session/src/signin.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-505"
+text = "no relief is offered at unit {}"
+condition = "CANCEL RELIEF names a unit with no relief offer"
+next_action = "none: there is no offer to cancel"
+source = "tools/oa-regional-session/src/signin.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-506"
+text = "no relief is offered at unit {}: RELIEF {} {} first"
+condition = "ACCEPT RELIEF names a unit with no relief offer"
+next_action = "RELIEF first, as the text says"
+source = "tools/oa-regional-session/src/signin.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-507"
+text = "the relief briefing could not be built; correct the cause on the row and enter RELIEF again"
+condition = "a relief offer is made and its briefing cannot be built from the session"
+next_action = "correct the cause on the row and enter RELIEF again"
+source = "tools/oa-regional-session/src/signin.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-508"
+text = "the relief offered at unit {} is to {}, not {}; enter ACCEPT RELIEF {} {}"
+condition = "ACCEPT RELIEF names a controller other than the one offered the relief"
+next_action = "enter ACCEPT RELIEF with the offered controller"
+source = "tools/oa-regional-session/src/signin.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-509"
+text = "the relief offered at unit {} timed out; enter RELIEF {} {} again"
+condition = "ACCEPT RELIEF is entered after the offer's five minutes"
+next_action = "enter RELIEF again"
+source = "tools/oa-regional-session/src/signin.rs"
+failure = true
+in_text = false
+changed = true
 no_action = false
 held = false
 technician = false

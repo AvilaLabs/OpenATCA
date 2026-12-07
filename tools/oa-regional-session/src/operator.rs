@@ -2339,13 +2339,16 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<(), String> {
         let Some(frame) = &self.current_frame else {
-            return self.refusal(ordinal, "BRIEF requires a completed current frame");
+            return self.refusal(
+                ordinal,
+                "BRIEF requires a completed current frame; enter NEXT",
+            );
         };
         let now_ns = frame.surveillance.time_ns;
         if crate::runtime::regional_relief_open(&self.runtime, unit, now_ns).is_none() {
             return self.refusal(
                 ordinal,
-                &format!("BRIEF REFUSED: no relief is offered at unit {unit}"),
+                &format!("BRIEF REFUSED: no relief is offered at unit {unit}; enter RELIEF {unit} NAME first"),
             );
         }
         let pages = unit
@@ -2359,7 +2362,7 @@ impl SessionRunner {
             None => self.refusal(
                 ordinal,
                 &format!(
-                    "BRIEF REFUSED: the briefing at unit {unit} has pages 1 to {}",
+                    "BRIEF REFUSED: the briefing at unit {unit} has pages 1 to {}; enter BRIEF {unit} and one of them",
                     pages.len()
                 ),
             ),

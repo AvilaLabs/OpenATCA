@@ -602,7 +602,7 @@ fn an_accept_without_a_matching_open_offer_is_refused_and_a_cancel_withdraws() {
     for want in [
         "ACCEPT RELIEF REFUSED: no relief is offered at unit 1: RELIEF 1 BRAVO first",
         "CANCEL RELIEF REFUSED: no relief is offered at unit 1",
-        "ACCEPT RELIEF REFUSED: the relief offered at unit 1 is to BRAVO, not CHARLIE",
+        "ACCEPT RELIEF REFUSED: the relief offered at unit 1 is to BRAVO, not CHARLIE; enter ACCEPT RELIEF 1 BRAVO",
         "CANCEL RELIEF UNIT 1 OFFER WITHDRAWN AUDIT",
         "ACCEPT RELIEF REFUSED: no controller is signed in at unit 2 to relieve; use SIGNIN",
     ] {
@@ -789,9 +789,9 @@ fn every_briefing_line_is_read_on_the_console_page_by_page() {
     assert_eq!(rebuilt, lines);
     let text = rows.join("\n");
     for want in [
-        "BRIEF REFUSED: no relief is offered at unit 1",
-        "BRIEF REFUSED: the briefing at unit 1 has pages 1 to 28",
-        "BRIEF REFUSED: no relief is offered at unit 2",
+        "BRIEF REFUSED: no relief is offered at unit 1; enter RELIEF 1 NAME first",
+        "BRIEF REFUSED: the briefing at unit 1 has pages 1 to 28; enter BRIEF 1 and one of them",
+        "BRIEF REFUSED: no relief is offered at unit 2; enter RELIEF 2 NAME first",
     ] {
         assert!(text.contains(want), "{want}\n{text}");
     }
@@ -866,12 +866,14 @@ fn an_accept_after_the_offer_timed_out_is_refused_through_the_console() {
     let run = long_session(&script, &files).unwrap();
     let text = console_rows(&run.journal).join("\n");
     assert!(
-        text.contains("ACCEPT RELIEF REFUSED: the relief offered at unit 1 timed out"),
+        text.contains(
+            "ACCEPT RELIEF REFUSED: the relief offered at unit 1 timed out; enter RELIEF 1 BRAVO again"
+        ),
         "{text}"
     );
     assert!(!text.contains("ACCEPT RELIEF UNIT"), "{text}");
     assert!(
-        text.contains("BRIEF REFUSED: no relief is offered at unit 1"),
+        text.contains("BRIEF REFUSED: no relief is offered at unit 1; enter RELIEF 1 NAME first"),
         "{text}"
     );
     assert_eq!(text.matches("OFFERED AUDIT").count(), 2, "{text}");

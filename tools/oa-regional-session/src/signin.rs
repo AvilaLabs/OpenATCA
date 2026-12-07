@@ -45,7 +45,8 @@ pub const RELIEF_TIMEOUT_NS: i64 = 300_000_000_000;
 pub const NO_BRIEFING: [u8; 32] = [0; 32];
 
 /// The reason an offer without a briefing is refused; the console row names why it was not built.
-pub const BRIEF_NOT_BUILT: &str = "the relief briefing could not be built";
+pub const BRIEF_NOT_BUILT: &str =
+    "the relief briefing could not be built; correct the cause on the row and enter RELIEF again";
 
 /// The most controllers a registry may name.
 pub const MAX_CONTROLLERS: usize = 256;
@@ -760,16 +761,20 @@ fn plan(
             };
             if offer.incoming != *incoming {
                 return Err(format!(
-                    "the relief offered at unit {} is to {}, not {}",
+                    "the relief offered at unit {} is to {}, not {}; enter ACCEPT RELIEF {} {}",
                     cmd.principal,
                     name_text(&offer.incoming),
-                    name_text(incoming)
+                    name_text(incoming),
+                    cmd.principal,
+                    name_text(&offer.incoming)
                 ));
             }
             if !offer.open_at(cmd.time_ns) {
                 return Err(format!(
-                    "the relief offered at unit {} timed out",
-                    cmd.principal
+                    "the relief offered at unit {} timed out; enter RELIEF {} {} again",
+                    cmd.principal,
+                    cmd.principal,
+                    name_text(&offer.incoming)
                 ));
             }
             if let Some(at) = pending.get_mut(slot) {
@@ -1095,7 +1100,7 @@ pub fn parse_signin(fields: &[&str]) -> Option<Result<SignInAction, String>> {
                 .ok_or_else(|| "BRIEF takes a page number from 1".to_owned())
         }),
         _ => Err(
-            "SIGNIN unit NAME, SIGNOUT unit, RELIEF unit NAME, ACCEPT RELIEF unit NAME, CANCEL RELIEF unit or BRIEF unit page"
+            "SIGNIN unit NAME, SIGNOUT unit, RELIEF unit NAME, ACCEPT RELIEF unit NAME, CANCEL RELIEF unit, BRIEF unit page"
                 .to_owned(),
         ),
     })

@@ -305,7 +305,7 @@ fn an_offer_times_out_after_three_hundred_seconds() {
         .contains("already offered"));
     assert!(plan_for_test(&s, &cur, &accept(1_001 + RELIEF_TIMEOUT_NS))
         .unwrap_err()
-        .contains("timed out"));
+        .contains("timed out; enter RELIEF 1 BRAVO again"));
     assert!(plan_for_test(&s, &cur, &offer(1_001 + RELIEF_TIMEOUT_NS)).is_ok());
     assert!(plan_for_test(&s, &cur, &accept(1_000 + RELIEF_TIMEOUT_NS)).is_ok());
     assert_eq!(s.held_by(1), Some(name("ALPHA")));
