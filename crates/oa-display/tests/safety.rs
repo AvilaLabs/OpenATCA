@@ -175,7 +175,7 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
     assert_eq!(short, before);
 }
 
-// The 778px shared value is a conservative formatter envelope, not an observed producer maximum.
+// The 962px shared value is a conservative formatter envelope, not an observed producer maximum.
 // This CA report uses the longest legal reason and maximum formatter fields through public APIs.
 // REQ: OA-DSP-078
 #[test]
@@ -222,21 +222,21 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         inhibit_create(&mut inhibits, &config, &request, NOW).unwrap();
     }
 
-    let expected = "CONFLICT ALERT DEGRADED: SUPPRESSION LOG FULL, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64";
+    let expected = "CONFLICT ALERT DEGRADED: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64";
     let plan = oa_display::status_strip::regional_status_plan().unwrap();
     let bounds = plan
         .row(oa_display::status_strip::StatusStripRow::Safety(0))
         .unwrap()
         .bounds_for(expected)
         .unwrap();
-    // Independent fixed-cell geometry: x=8, 96 cells at 8px, and 2px right padding.
-    assert_eq!((bounds.x0, bounds.x1), (6, 778));
+    // Independent fixed-cell geometry: x=8, 119 cells at 8px, and 2px right padding.
+    assert_eq!((bounds.x0, bounds.x1), (6, 962));
     let feeds: [FeedStatus; 0] = [];
-    let projection = projection_new(ORD.0, ORD.1, 20.0, 778, 600, plan.top_inset_px()).unwrap();
+    let projection = projection_new(ORD.0, ORD.1, 20.0, 962, 600, plan.top_inset_px()).unwrap();
     let spec = FrameSpec {
-        width: 778,
+        width: 962,
         height: 600,
-        stride: 778 * 4,
+        stride: 962 * 4,
     };
     for (newest_track_ns, slot, expected_lines) in
         [(Some(NOW - S), 0usize, 1u32), (None, 1usize, 2u32)]
@@ -258,7 +258,7 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         assert_eq!(stats.inhibitions_drawn, u32::try_from(INHIBIT_CAP).unwrap());
         let rendered = texts(&list);
         let index = rendered.iter().position(|line| line == expected).unwrap();
-        assert_eq!(rendered[index].chars().count(), 96);
+        assert_eq!(rendered[index].chars().count(), 119);
         let row = plan
             .row(oa_display::status_strip::StatusStripRow::Safety(slot))
             .unwrap();
@@ -268,7 +268,7 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
             if slot == 0 { 160 * 16 } else { 176 * 16 }
         );
         assert_eq!(list.texts.size[index], 8);
-        assert_eq!(row.bounds_for(&rendered[index]).unwrap().x1, 778);
+        assert_eq!(row.bounds_for(&rendered[index]).unwrap().x1, 962);
 
         let mut pixels = vec![0; frame_len(&spec)];
         rasterize(&list, &spec, &mut pixels).unwrap();
@@ -374,12 +374,20 @@ fn reserved_banner_keeps_first_lost_feed_visible_before_its_overflow_summary() {
         u32::try_from(feeds.len().saturating_sub(1)).unwrap()
     );
     let lines = texts(&list);
-    assert_eq!(lines, ["FEED FLIGHT LOST 2.0S", "+2 MORE STATES NOT SHOWN"]);
+    assert_eq!(
+        lines,
+        [
+            "FEED FLIGHT LOST - REPORT TO TECHNICIAN, AGE 2.0S",
+            "+2 MORE STATES NOT SHOWN - REPORT TO TECHNICIAN"
+        ]
+    );
     assert_eq!(list.texts.x, [8 * 16, 8 * 16]);
     assert_eq!(list.texts.y, [160 * 16, 176 * 16]);
     assert_eq!(list.rects.x0, [6 * 16]);
     assert_eq!(list.rects.y0, [158 * 16]);
-    assert_eq!(list.rects.x1, [199 * 16]);
+    // The widest line, `FEED FLIGHT LOST - REPORT TO TECHNICIAN, AGE 2.0S`, is 49 characters:
+    // 8 + 49 * 8 - 1 = 399.
+    assert_eq!(list.rects.x1, [399 * 16]);
     // Second row176 + line pitch12 + padding2 - inclusive edge1 =189px.
     assert_eq!(list.rects.y1, [189 * 16]);
 
@@ -530,9 +538,9 @@ fn every_net_state_that_is_not_running_is_a_banner_line_in_the_alert_colour() {
         t,
         // Unavailable nets first (net order), then the degraded one.
         [
-            "MSAW UNAVAILABLE: ALTIMETER REFUSED, AGE 3S",
-            "AREA PROXIMITY UNAVAILABLE: STATE STALE, AGE 11S",
-            "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED, AREA 7, COUNT 12, AGE 3S",
+            "MSAW UNAVAILABLE: ALTIMETER REFUSED - REPORT TO TECHNICIAN, AGE 3S",
+            "AREA PROXIMITY UNAVAILABLE: STATE STALE - REPORT TO TECHNICIAN, AGE 11S",
+            "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED - REPORT TO TECHNICIAN, AREA 7, COUNT 12, AGE 3S",
         ]
     );
     assert!(l.texts.colour.iter().all(|&c| c == pal::ALERT));
@@ -580,8 +588,8 @@ fn capped_uncertainty_is_a_distinct_degraded_banner_from_unavailable() {
     assert_eq!(
         texts(&list),
         [
-            "MSAW UNAVAILABLE: INPUT MISSING, AGE 0S",
-            "CONFLICT ALERT DEGRADED: UNCERTAINTY CAPPED, WHOLE, COUNT 2, AGE 0S",
+            "MSAW UNAVAILABLE: INPUT MISSING - REPORT TO TECHNICIAN, AGE 0S",
+            "CONFLICT ALERT DEGRADED: UNCERTAINTY CAPPED - REPORT TO TECHNICIAN, WHOLE, COUNT 2, AGE 0S",
         ]
     );
 }
@@ -646,12 +654,21 @@ fn the_picture_is_frozen_at_the_limit_and_not_one_nanosecond_before() {
     sc.newest_track_ns = Some(NOW - 5 * S);
     let (l, stats) = draw(&sc);
     assert!(stats.frozen);
-    assert_eq!(texts(&l), ["PICTURE FROZEN 5.0S"]);
+    assert_eq!(
+        texts(&l),
+        ["PICTURE FROZEN - REPORT TO TECHNICIAN, AGE 5.0S"]
+    );
     sc.newest_track_ns = Some(NOW - 73_456_000_000);
-    assert_eq!(texts(&draw(&sc).0), ["PICTURE FROZEN 73.4S"]);
+    assert_eq!(
+        texts(&draw(&sc).0),
+        ["PICTURE FROZEN - REPORT TO TECHNICIAN, AGE 73.4S"]
+    );
     // No update at all is frozen too.
     sc.newest_track_ns = None;
-    assert_eq!(texts(&draw(&sc).0), ["PICTURE FROZEN, NO TRACK UPDATE"]);
+    assert_eq!(
+        texts(&draw(&sc).0),
+        ["PICTURE FROZEN, NO TRACK UPDATE - REPORT TO TECHNICIAN"]
+    );
     // Not a usable limit.
     sc.frozen_limit_ns = 0;
     let mut l = list_new(safety_caps()).unwrap();
@@ -667,7 +684,13 @@ fn a_feed_that_is_slow_or_lost_is_a_banner_line_with_its_age() {
     let sc = scene(&st, &inh, &feeds);
     let (l, stats) = draw(&sc);
     assert_eq!(stats.feeds_shown, 2);
-    assert_eq!(texts(&l), ["FEED ADSB SLOW 3.2S", "FEED ASR9 LOST 31.0S"]);
+    assert_eq!(
+        texts(&l),
+        [
+            "FEED ADSB SLOW - REPORT TO TECHNICIAN, AGE 3.2S",
+            "FEED ASR9 LOST - REPORT TO TECHNICIAN, AGE 31.0S"
+        ]
+    );
     assert!(l.texts.colour.iter().all(|&c| c == pal::ALERT));
     // More feeds than the display lists is refused, not cut.
     let many = vec![feeds[0]; MAX_FEEDS + 1];
@@ -701,9 +724,10 @@ fn a_stale_picture_feed_and_net_are_all_announced_then_clear_on_recovery() {
     assert_eq!(stats.nets_shown, 1);
     assert_eq!(stats.feeds_shown, 1);
     let outage_lines = texts(&l);
-    assert!(outage_lines.contains(&"PICTURE FROZEN 11.0S".to_string()));
-    assert!(outage_lines.contains(&"MSAW UNAVAILABLE: STATE STALE, AGE 11S".to_string()));
-    assert!(outage_lines.contains(&"FEED ADSB LOST 11.0S".to_string()));
+    assert!(outage_lines.contains(&"PICTURE FROZEN - REPORT TO TECHNICIAN, AGE 11.0S".to_string()));
+    assert!(outage_lines
+        .contains(&"MSAW UNAVAILABLE: STATE STALE - REPORT TO TECHNICIAN, AGE 11S".to_string()));
+    assert!(outage_lines.contains(&"FEED ADSB LOST - REPORT TO TECHNICIAN, AGE 11.0S".to_string()));
     assert!(l.texts.colour.iter().all(|&colour| colour == pal::ALERT));
 
     // Synthetic recovery transition: all inputs are explicitly refreshed together.
@@ -785,7 +809,7 @@ fn the_worst_state_fits_the_capacities_and_the_work_budget() {
     assert_eq!(stats.text_clipped, 0, "{:?}", texts(&l));
     // The huge numbers are capped, the line whole.
     assert!(texts(&l).contains(
-        &"CONFLICT ALERT DEGRADED: ALTIMETER REFUSED, AREA 999999+, COUNT 999999+, AGE 0S, INH 16"
+        &"CONFLICT ALERT DEGRADED: ALTIMETER REFUSED - REPORT TO TECHNICIAN, AREA 999999+, COUNT 999999+, AGE 0S, INH 16"
             .to_string()
     ));
     assert!(!l.faulted);
@@ -821,9 +845,15 @@ fn a_track_update_dated_after_now_is_never_fresh() {
     sc.newest_track_ns = Some(NOW + 1);
     let (l, stats) = draw(&sc);
     assert!(stats.time_inconsistent && !stats.frozen);
-    assert_eq!(texts(&l), ["PICTURE TIME INCONSISTENT"]);
+    assert_eq!(
+        texts(&l),
+        ["PICTURE TIME INCONSISTENT - REPORT TO TECHNICIAN"]
+    );
     sc.newest_track_ns = Some(i64::MAX);
-    assert_eq!(texts(&draw(&sc).0), ["PICTURE TIME INCONSISTENT"]);
+    assert_eq!(
+        texts(&draw(&sc).0),
+        ["PICTURE TIME INCONSISTENT - REPORT TO TECHNICIAN"]
+    );
     // Exactly now is fresh.
     sc.newest_track_ns = Some(NOW);
     assert!(empty(&draw(&sc).0));
@@ -864,12 +894,13 @@ fn a_loss_in_the_safety_record_is_a_banner_line_and_marks_the_net() {
     assert!(stats.record_incomplete);
     let t = texts(&l);
     assert!(
-        t.contains(&"SAFETY RECORD INCOMPLETE: SUPP 2, REJ 1".to_string()),
+        t.contains(&"SAFETY RECORD INCOMPLETE - REPORT TO TECHNICIAN: SUPP 2, REJ 1".to_string()),
         "{t:?}"
     );
     assert!(
-        t.iter()
-            .any(|s| s.starts_with("MSAW DEGRADED: SUPPRESSION LOG FULL, WHOLE, COUNT 2")),
+        t.iter().any(|s| s.starts_with(
+            "MSAW DEGRADED: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN, WHOLE, COUNT 2"
+        )),
         "{t:?}"
     );
     // The record line comes before the net lines.
@@ -900,7 +931,7 @@ fn a_loss_in_the_safety_record_is_a_banner_line_and_marks_the_net() {
     sc.newest_track_ns = Some(NOW + 1);
     let (l, _) = draw(&sc);
     assert!(
-        texts(&l).contains(&"SAFETY RECORD INCOMPLETE: EXP 2".to_string()),
+        texts(&l).contains(&"SAFETY RECORD INCOMPLETE - REPORT TO TECHNICIAN: EXP 2".to_string()),
         "{:?}",
         texts(&l)
     );
@@ -929,8 +960,8 @@ fn a_failed_build_still_draws_the_net_lines_and_an_error_line() {
     assert_eq!(
         texts(&l),
         [
-            "SAFETY DISPLAY ERROR 1",
-            "MSAW UNAVAILABLE: INPUT MISSING, AGE 0S"
+            "SAFETY DISPLAY ERROR - REPORT TO TECHNICIAN: 1",
+            "MSAW UNAVAILABLE: INPUT MISSING - REPORT TO TECHNICIAN, AGE 0S"
         ]
     );
     // A list with no room faults: nothing more can be drawn, and the error is returned.
@@ -972,7 +1003,7 @@ fn a_banner_that_does_not_fit_the_frame_says_how_many_states_are_not_shown() {
     // 200 - 104 - 8 - 48 = 40 pixels: two rows.
     assert_eq!(t.len(), 2, "{t:?}");
     assert!(t[0].starts_with("CONFLICT ALERT UNAVAILABLE"));
-    assert_eq!(t[1], "+4 MORE STATES NOT SHOWN");
+    assert_eq!(t[1], "+4 MORE STATES NOT SHOWN - REPORT TO TECHNICIAN");
     assert_eq!(stats.banner_hidden, 4);
     // On a full frame all five lines are shown and no such line.
     let t = texts(&draw(&scene(&st, &inh, &feeds)).0);
@@ -1009,7 +1040,7 @@ fn targets_under_the_opaque_banner_are_counted_on_it() {
     let (l, stats) = draw(&sc);
     assert_eq!(stats.targets_under_banner, 2);
     assert!(
-        texts(&l).contains(&"TARGETS UNDER BANNER: 2".to_string()),
+        texts(&l).contains(&"TARGETS UNDER BANNER - REPORT TO TECHNICIAN: 2".to_string()),
         "{:?}",
         texts(&l)
     );
@@ -1046,7 +1077,7 @@ fn exact_fit_banner_counts_hidden_targets_without_adding_an_overflow_row() {
     assert!(rendered.iter().any(|line| line.contains("ASR9 LOST")));
     assert!(!rendered
         .iter()
-        .any(|line| line.starts_with("TARGETS UNDER BANNER:")));
+        .any(|line| line.starts_with("TARGETS UNDER BANNER - REPORT TO TECHNICIAN:")));
     assert_eq!(list.rects.y0, vec![108 * 16]);
     assert_eq!(list.rects.y1, vec![144 * 16]);
 }
@@ -1097,7 +1128,7 @@ fn unprojectable_inhibition_is_reported_in_the_rendered_safety_banner() {
         assert_eq!(clear_stats.inhibitions_unplaced, 0);
         assert!(texts(&clear_list)
             .iter()
-            .all(|line| !line.starts_with("INHIBITION AREAS NOT DRAWN:")));
+            .all(|line| !line.starts_with("INHIBITION AREAS NOT DRAWN - REPORT TO TECHNICIAN:")));
     }
 
     let vertices = [
@@ -1128,7 +1159,7 @@ fn unprojectable_inhibition_is_reported_in_the_rendered_safety_banner() {
     assert_eq!(stats.inhibitions_unplaced, 1);
     assert!(texts(&list)
         .iter()
-        .any(|line| line == "INHIBITION AREAS NOT DRAWN: 1"));
+        .any(|line| line == "INHIBITION AREAS NOT DRAWN - REPORT TO TECHNICIAN: 1"));
 }
 
 // Mutation killed: move or resize the banner box, or omit its prospective counting row.
@@ -1139,7 +1170,8 @@ fn banner_bounds_count_only_targets_inside_its_full_rendered_box() {
         ((8, 116), true),
         ((3, 116), false),
         ((452, 116), true),
-        ((490, 116), false),
+        ((728, 116), true),
+        ((740, 116), false),
         ((20, 140), true),
         ((20, 145), false),
     ] {
@@ -1148,7 +1180,7 @@ fn banner_bounds_count_only_targets_inside_its_full_rendered_box() {
         assert_eq!(
             texts(&list)
                 .iter()
-                .any(|line| line.starts_with("TARGETS UNDER BANNER:")),
+                .any(|line| line.starts_with("TARGETS UNDER BANNER - REPORT TO TECHNICIAN:")),
             expected_under,
             "{screen:?}"
         );
@@ -1199,8 +1231,8 @@ fn every_degraded_reason_of_a_net_is_on_the_banner_beside_its_own_line() {
     assert_eq!(
         shown,
         vec![
-            "MSAW DEGRADED: BUDGET EXCEEDED, WHOLE, COUNT 7, AGE 0S".to_string(),
-            "MSAW ALSO: SUPPRESSION LOG FULL 5, OBSTACLES REJECTED 9".to_string(),
+            "MSAW DEGRADED: BUDGET EXCEEDED - REPORT TO TECHNICIAN, WHOLE, COUNT 7, AGE 0S".to_string(),
+            "MSAW ALSO: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN 5, OBSTACLES REJECTED - REPORT TO TECHNICIAN 9".to_string(),
         ]
     );
     assert_eq!((stats.nets_shown, stats.banner_lines), (1, 2));
@@ -1213,8 +1245,9 @@ fn every_degraded_reason_of_a_net_is_on_the_banner_beside_its_own_line() {
     assert_eq!(
         texts(&l),
         vec![
-            "MSAW DEGRADED: OBSTACLES REJECTED, WHOLE, COUNT 12, AGE 0S".to_string(),
-            "MSAW ALSO: OBSTACLE OUT OF DATE 1".to_string(),
+            "MSAW DEGRADED: OBSTACLES REJECTED - REPORT TO TECHNICIAN, WHOLE, COUNT 12, AGE 0S"
+                .to_string(),
+            "MSAW ALSO: OBSTACLE OUT OF DATE - REPORT TO TECHNICIAN 1".to_string(),
         ]
     );
 }
@@ -1232,83 +1265,96 @@ fn the_also_line_is_held_to_its_width_and_says_how_many_it_left_out() {
         also_text(&also_status(NetId::Msaw, &[(Reason::Maintenance, 0)])),
         (false, String::new())
     );
-    // "MSAW ALSO: " is 11 characters; "BUDGET EXCEEDED n" is 15 + 1 + digits, then each further
-    // entry is 2 + text + 1 + digits: SURVEILLANCE LOST is 17 and ALTIMETER REFUSED 17. With
-    // 999999 (6 digits), 999999 and 1 digit the line is 11 + 22 + 26 + 21 = 80: at the limit,
-    // so all three are written. A 2-digit third count makes it 81: it is left out, and the
-    // tail says one.
-    let three = |c3: u32| {
+    // "MSAW ALSO: " is 11 characters; "SUPPRESSION LOG FULL - REPORT TO TECHNICIAN n" is 43 + 1 +
+    // digits, then each further entry is 2 + text + 1 + digits. With a 5-digit count and a 4-digit
+    // one (DEVELOPMENT SETTINGS - REPORT TO TECHNICIAN is 43 too) the line is 11 + 49 + 50 = 110:
+    // at the limit (119 less the 9-character tail), so both are written. A 5-digit second count
+    // makes it 111: it is left out, and the tail says one.
+    let two = |c1: u32, c2: u32| {
         also_status(
             NetId::Msaw,
             &[
-                (Reason::BudgetExceeded, 999_999),
-                (Reason::AltimeterRefused, 999_999),
-                (Reason::SurveillanceLost, c3),
+                (Reason::SuppressionLogFull, c1),
+                (Reason::DevelopmentParameters, c2),
             ],
         )
     };
-    let (_, line) = also_text(&three(1));
+    let (_, line) = also_text(&two(99_999, 9_999));
     assert_eq!(
         line,
-        "MSAW ALSO: BUDGET EXCEEDED 999999, ALTIMETER REFUSED 999999, SURVEILLANCE LOST 1"
+        "MSAW ALSO: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN 99999, DEVELOPMENT SETTINGS - REPORT TO TECHNICIAN 9999"
     );
-    assert_eq!(line.len(), 80);
-    let (_, line) = also_text(&three(0));
+    assert_eq!(line.len(), 110);
+    let (_, line) = also_text(&two(99_999, 0));
     assert_eq!(
         line,
-        "MSAW ALSO: BUDGET EXCEEDED 999999, ALTIMETER REFUSED 999999"
+        "MSAW ALSO: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN 99999"
     );
-    let (_, line) = also_text(&three(10));
+    let (_, line) = also_text(&two(99_999, 99_999));
     assert_eq!(
         line,
-        "MSAW ALSO: BUDGET EXCEEDED 999999, ALTIMETER REFUSED 999999 +1 MORE"
+        "MSAW ALSO: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN 99999 +1 MORE"
     );
-    // One under the limit (a count of 2 digits in the first entry instead of 6 is 4 less).
-    let mut s = three(1);
-    s.also = AlsoReasons::of(&[
-        (Reason::BudgetExceeded, 99_999),
-        (Reason::AltimeterRefused, 999_999),
-        (Reason::SurveillanceLost, 1),
-    ]);
-    let (_, line) = also_text(&s);
-    assert_eq!(line.len(), 79);
-    assert!(line.ends_with("SURVEILLANCE LOST 1"), "{line}");
+    // One under the limit (a 3-digit second count instead of 4).
+    let (_, line) = also_text(&two(99_999, 999));
+    assert_eq!(line.len(), 109);
+    assert!(line.ends_with("TECHNICIAN 999"), "{line}");
     // A count over the display cap is written as the cap and a plus.
     let (_, line) = also_text(&also_status(
         NetId::Msaw,
         &[(Reason::Maintenance, u32::MAX)],
     ));
-    assert_eq!(line, "MSAW ALSO: MAINTENANCE 999999+");
-    // Every reason at the largest count: two of the sixteen fit, the other fourteen are counted in the tail,
-    // and the longest net name still gives a line within the 96 characters of a reserved row.
+    assert_eq!(
+        line,
+        "MSAW ALSO: MAINTENANCE - REPORT TO TECHNICIAN 999999+"
+    );
+    // Every reason at the largest count: the other reasons are counted in the tail, and the
+    // longest net name still gives a line within the 119 characters of a reserved row.
     let all: Vec<(Reason, u32)> = REASONS.iter().map(|&r| (r, u32::MAX)).collect();
     for net in NETS {
         let (any, line) = also_text(&also_status(net, &all));
         assert!(any);
-        assert!(line.len() <= 96, "{line}");
+        assert!(line.len() <= 119, "{line}");
         assert!(line.ends_with(" MORE"), "{line}");
     }
     let (_, line) = also_text(&also_status(NetId::AreaProximity, &all));
     assert_eq!(
         line,
-        "AREA PROXIMITY ALSO: BUDGET EXCEEDED 999999+, ALTIMETER REFUSED 999999+ +14 MORE"
+        "AREA PROXIMITY ALSO: BUDGET EXCEEDED - REPORT TO TECHNICIAN 999999+ +15 MORE"
     );
+    // "AREA PROXIMITY ALSO: " is 21 and the first reason 46, so the second (50) would make 117, over
+    // the 110: one fits and fifteen are counted. "MSAW ALSO: " is 11, so 11 + 46 + 50 = 107 holds
+    // two and counts fourteen, and the tail " +14 MORE" makes 116.
+    let (_, line) = also_text(&also_status(NetId::Msaw, &all));
+    assert_eq!(
+        line,
+        "MSAW ALSO: BUDGET EXCEEDED - REPORT TO TECHNICIAN 999999+, ALTIMETER REFUSED - REPORT TO TECHNICIAN 999999+ +14 MORE"
+    );
+    assert_eq!(line.len(), 107 + 9);
 }
 
+// Derivation: with the step on each reason the ALSO line holds 110 characters and the tail
+// (" +15 MORE", 9) the rest of the 119. "MSAW ALSO: " is 11, "TERRAIN NOT LOADED - REPORT TO
+// TECHNICIAN" 41 and " 35" 3, so the line is 55. On a full line "BUDGET EXCEEDED - REPORT TO
+// TECHNICIAN 999999" is 38 + 7 = 45 and ", ALTIMETER REFUSED - REPORT TO TECHNICIAN 999999" is 2 + 40
+// + 7 = 49, making 11 + 45 + 49 = 105; ", TERRAIN NOT LOADED - REPORT TO TECHNICIAN 1" is 2 + 41 +
+// 2 = 45 more, 150 over the 110, so it is left out and the tail says one (105 + 8 = 113).
 // REQ: OA-REG-101
 #[test]
 fn the_terrain_tiles_notice_shows_with_its_count_and_is_counted_when_the_line_is_full() {
     let (any, line) = also_text(&also_status(NetId::Msaw, &[(Reason::TerrainNotLoaded, 35)]));
     assert!(any);
-    assert_eq!(line, "MSAW ALSO: TERRAIN NOT LOADED 35");
+    assert_eq!(
+        line,
+        "MSAW ALSO: TERRAIN NOT LOADED - REPORT TO TECHNICIAN 35"
+    );
+    assert_eq!(line.len(), 55);
     // Zero is not in force.
     assert_eq!(
         also_text(&also_status(NetId::Msaw, &[(Reason::TerrainNotLoaded, 0)])),
         (false, String::new())
     );
-    // On a full line it is not dropped silently: the tail counts it. "MSAW ALSO: " is 11,
-    // "BUDGET EXCEEDED 999999" 22 and ", ALTIMETER REFUSED 999999" 26, so ", TERRAIN NOT LOADED 1"
-    // (22) makes 81: left out, and the tail says one.
+    // On a full line it is not dropped silently: the tail counts it.
     let (_, line) = also_text(&also_status(
         NetId::Msaw,
         &[
@@ -1319,8 +1365,9 @@ fn the_terrain_tiles_notice_shows_with_its_count_and_is_counted_when_the_line_is
     ));
     assert_eq!(
         line,
-        "MSAW ALSO: BUDGET EXCEEDED 999999, ALTIMETER REFUSED 999999 +1 MORE"
+        "MSAW ALSO: BUDGET EXCEEDED - REPORT TO TECHNICIAN 999999, ALTIMETER REFUSED - REPORT TO TECHNICIAN 999999 +1 MORE"
     );
+    assert_eq!(line.len(), 105 + 8);
 }
 
 // REQ: OA-SAF-024
@@ -1394,7 +1441,8 @@ fn unavailable_ca() -> NetReport {
     }
 }
 
-const NOT_PROVIDED_BOTH: &str = "NOT PROVIDED: AREA PROXIMITY, APPROACH PATH";
+const NOT_PROVIDED_BOTH: &str =
+    "NOT PROVIDED - REPORT TO TECHNICIAN: AREA PROXIMITY, APPROACH PATH";
 
 fn rows_on_layer(l: &DisplayList, layer: u8) -> Vec<String> {
     texts(l)
@@ -1428,7 +1476,10 @@ fn functions_never_reported_by_this_build_take_no_row_and_are_named_once() {
     let (mut st, inh, feeds) = two_provided();
     report(&mut st, NetId::AreaProximity, NetReport::Running);
     let (l, stats) = draw(&scene(&st, &inh, &feeds));
-    assert_eq!(texts(&l), ["NOT PROVIDED: APPROACH PATH"]);
+    assert_eq!(
+        texts(&l),
+        ["NOT PROVIDED - REPORT TO TECHNICIAN: APPROACH PATH"]
+    );
     assert_eq!(stats.not_provided, 1);
     report(&mut st, NetId::ApproachPath, NetReport::Running);
     let (l, stats) = draw(&scene(&st, &inh, &feeds));
@@ -1456,11 +1507,11 @@ fn an_unimplemented_function_that_reports_or_is_inhibited_keeps_its_banner_row()
     assert_eq!(stats.not_provided, 1);
     assert_eq!(
         rows_on_layer(&l, LAYER_BANNER),
-        ["AREA PROXIMITY DEGRADED: INPUT MISSING, WHOLE, COUNT 1, AGE 0S"]
+        ["AREA PROXIMITY DEGRADED: INPUT MISSING - REPORT TO TECHNICIAN, WHOLE, COUNT 1, AGE 0S"]
     );
     assert_eq!(
         rows_on_layer(&l, LAYER_STATUS_NOTE),
-        ["NOT PROVIDED: APPROACH PATH"]
+        ["NOT PROVIDED - REPORT TO TECHNICIAN: APPROACH PATH"]
     );
 
     // Approach path never reported but has an inhibition in force: the inhibition is real.
@@ -1485,11 +1536,11 @@ fn an_unimplemented_function_that_reports_or_is_inhibited_keeps_its_banner_row()
     assert_eq!(stats.not_provided, 1);
     assert_eq!(
         rows_on_layer(&l, LAYER_BANNER),
-        ["APPROACH PATH UNAVAILABLE: NEVER REPORTED, AGE --, INH 1"]
+        ["APPROACH PATH UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN, AGE --, INH 1"]
     );
     assert_eq!(
         rows_on_layer(&l, LAYER_STATUS_NOTE),
-        ["NOT PROVIDED: AREA PROXIMITY"]
+        ["NOT PROVIDED - REPORT TO TECHNICIAN: AREA PROXIMITY"]
     );
 }
 
@@ -1513,8 +1564,8 @@ fn one_two_and_three_real_conditions_show_most_severe_first_with_overflow_counte
             stats,
         )
     };
-    let msaw = "MSAW DEGRADED: ALTITUDE MISSING, WHOLE, COUNT 4, AGE 0S";
-    let ca = "CONFLICT ALERT UNAVAILABLE: INPUT MISSING, AGE 0S";
+    let msaw = "MSAW DEGRADED: ALTITUDE MISSING - REPORT TO TECHNICIAN, WHOLE, COUNT 4, AGE 0S";
+    let ca = "CONFLICT ALERT UNAVAILABLE: INPUT MISSING - REPORT TO TECHNICIAN, AGE 0S";
     let slow = [FeedStatus {
         name: *b"RADAR1\0\0",
         state: FeedState::Slow { age_ms: 6_000 },
@@ -1558,15 +1609,18 @@ fn one_two_and_three_real_conditions_show_most_severe_first_with_overflow_counte
     assert_eq!(
         rows,
         [
-            "MSAW UNAVAILABLE: INPUT MISSING, AGE 0S",
-            "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED, WHOLE, COUNT 1, AGE 0S",
+            "MSAW UNAVAILABLE: INPUT MISSING - REPORT TO TECHNICIAN, AGE 0S",
+            "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED - REPORT TO TECHNICIAN, WHOLE, COUNT 1, AGE 0S",
         ]
     );
 
     // Three (the slow feed is the third): two rows would hide one, so the second row says how
     // many are not shown; the most severe is the first row.
     let (rows, notes, stats) = banner(&st, &slow);
-    assert_eq!(rows, [ca, "+2 MORE STATES NOT SHOWN"]);
+    assert_eq!(
+        rows,
+        [ca, "+2 MORE STATES NOT SHOWN - REPORT TO TECHNICIAN"]
+    );
     assert_eq!(notes, [NOT_PROVIDED_BOTH]);
     assert_eq!((stats.banner_lines, stats.banner_hidden), (2, 2));
     // The same three in the roomy legacy banner all show, unavailable, degraded, then the feed.
@@ -1574,7 +1628,11 @@ fn one_two_and_three_real_conditions_show_most_severe_first_with_overflow_counte
     let (l, stats) = draw(&scene(&st, &inh, &slow));
     assert_eq!(
         rows_on_layer(&l, LAYER_BANNER),
-        [ca, msaw, "FEED RADAR1 SLOW 6.0S"]
+        [
+            ca,
+            msaw,
+            "FEED RADAR1 SLOW - REPORT TO TECHNICIAN, AGE 6.0S"
+        ]
     );
     assert_eq!(stats.banner_hidden, 0);
 }
@@ -1777,7 +1835,7 @@ fn reserved_header_notes_share_the_strip_notice_row_and_never_overlap() {
         .row(oa_display::status_strip::StatusStripRow::DataBlockOmitted)
         .unwrap();
     // The narrowest width the regional strip is admitted at.
-    let width = 780u32;
+    let width = 962u32;
     let p = projection_new(ORD.0, ORD.1, 20.0, width, 600, plan.top_inset_px()).unwrap();
     let (_, inh, feeds) = two_provided();
     let (st, ..) = two_provided();
@@ -1801,8 +1859,9 @@ fn reserved_header_notes_share_the_strip_notice_row_and_never_overlap() {
         (l.texts.align[0], l.texts.align[1]),
         (ALIGN_LEFT, ALIGN_RIGHT)
     );
-    // Disjoint boxes: 43 characters from 256 px and 21 characters ending at 772 px.
-    let first = oa_display::font::text_block_bounds_px((256 * 16, row.y_px() * 16), 7, 0, 43, 1, 0);
+    // Disjoint boxes: 66 characters from 256 px, ending at 256 + 66 * 7 = 718 px, and 21
+    // characters ending at 954 px.
+    let first = oa_display::font::text_block_bounds_px((256 * 16, row.y_px() * 16), 7, 0, 66, 1, 0);
     let second = oa_display::font::text_block_bounds_px(
         (i32::try_from(width - 8).unwrap() * 16, row.y_px() * 16),
         7,
@@ -1917,7 +1976,10 @@ fn the_sua_line_names_the_unloaded_volumes_and_the_inactive_areas() {
     );
     assert_eq!(
         line(unloaded(3)),
-        (true, "PROBE: SUA NOT LOADED (3)".to_string())
+        (
+            true,
+            "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (3)".to_string()
+        )
     );
     let both = ProbeBanner {
         pairs_not_evaluated: 0,
@@ -1926,7 +1988,10 @@ fn the_sua_line_names_the_unloaded_volumes_and_the_inactive_areas() {
     };
     assert_eq!(
         line(both),
-        (true, "PROBE: SUA NOT LOADED (3) INACTIVE (2)".to_string())
+        (
+            true,
+            "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (3) INACTIVE (2)".to_string()
+        )
     );
     assert_eq!(line(inactive(0)), (false, String::new()));
     assert_eq!(line(inactive(u32::MAX)).1, "PROBE: SUA INACTIVE (999999+)");
@@ -1942,12 +2007,30 @@ fn the_probe_degraded_line_counts_the_pairs_left_unevaluated() {
         (false, String::new())
     );
     for (count, text) in [
-        (1, "PROBE DEGRADED: 1 PAIR NOT EVALUATED"),
-        (2, "PROBE DEGRADED: 2 PAIRS NOT EVALUATED"),
-        (37, "PROBE DEGRADED: 37 PAIRS NOT EVALUATED"),
-        (999_999, "PROBE DEGRADED: 999999 PAIRS NOT EVALUATED"),
-        (1_000_000, "PROBE DEGRADED: 999999+ PAIRS NOT EVALUATED"),
-        (u32::MAX, "PROBE DEGRADED: 999999+ PAIRS NOT EVALUATED"),
+        (
+            1,
+            "PROBE DEGRADED - REPORT TO TECHNICIAN: 1 PAIR NOT EVALUATED",
+        ),
+        (
+            2,
+            "PROBE DEGRADED - REPORT TO TECHNICIAN: 2 PAIRS NOT EVALUATED",
+        ),
+        (
+            37,
+            "PROBE DEGRADED - REPORT TO TECHNICIAN: 37 PAIRS NOT EVALUATED",
+        ),
+        (
+            999_999,
+            "PROBE DEGRADED - REPORT TO TECHNICIAN: 999999 PAIRS NOT EVALUATED",
+        ),
+        (
+            1_000_000,
+            "PROBE DEGRADED - REPORT TO TECHNICIAN: 999999+ PAIRS NOT EVALUATED",
+        ),
+        (
+            u32::MAX,
+            "PROBE DEGRADED - REPORT TO TECHNICIAN: 999999+ PAIRS NOT EVALUATED",
+        ),
     ] {
         assert_eq!(
             probe_text(probe_degraded_line, pairs(count)),
@@ -1967,11 +2050,20 @@ fn the_probe_sua_line_counts_the_special_use_volumes_not_loaded() {
         (false, String::new())
     );
     for (count, text) in [
-        (1, "PROBE: SUA NOT LOADED (1)"),
-        (3, "PROBE: SUA NOT LOADED (3)"),
-        (999_999, "PROBE: SUA NOT LOADED (999999)"),
-        (1_000_000, "PROBE: SUA NOT LOADED (999999+)"),
-        (u32::MAX, "PROBE: SUA NOT LOADED (999999+)"),
+        (1, "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (1)"),
+        (3, "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (3)"),
+        (
+            999_999,
+            "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (999999)",
+        ),
+        (
+            1_000_000,
+            "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (999999+)",
+        ),
+        (
+            u32::MAX,
+            "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (999999+)",
+        ),
     ] {
         assert_eq!(
             probe_text(probe_sua_line, unloaded(count)),
@@ -1993,8 +2085,14 @@ fn the_banner_shows_each_probe_state_and_nothing_when_the_probe_is_whole() {
     assert!(empty(&l));
     assert_eq!((stats.probe_lines, stats.banner_lines), (0, 0));
     for (probe, lines) in [
-        (pairs(37), vec!["PROBE DEGRADED: 37 PAIRS NOT EVALUATED"]),
-        (unloaded(3), vec!["PROBE: SUA NOT LOADED (3)"]),
+        (
+            pairs(37),
+            vec!["PROBE DEGRADED - REPORT TO TECHNICIAN: 37 PAIRS NOT EVALUATED"],
+        ),
+        (
+            unloaded(3),
+            vec!["PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (3)"],
+        ),
         (
             ProbeBanner {
                 pairs_not_evaluated: 37,
@@ -2002,8 +2100,8 @@ fn the_banner_shows_each_probe_state_and_nothing_when_the_probe_is_whole() {
                 sua_inactive: 0,
             },
             vec![
-                "PROBE DEGRADED: 37 PAIRS NOT EVALUATED",
-                "PROBE: SUA NOT LOADED (3)",
+                "PROBE DEGRADED - REPORT TO TECHNICIAN: 37 PAIRS NOT EVALUATED",
+                "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (3)",
             ],
         ),
     ] {
@@ -2042,8 +2140,11 @@ fn the_probe_lines_sit_between_the_net_lines_and_the_feed_lines() {
     let lines = texts(&l);
     assert_eq!(stats.banner_lines, 4);
     assert!(lines[0].starts_with("MSAW UNAVAILABLE"), "{lines:?}");
-    assert_eq!(lines[1], "PROBE DEGRADED: 2 PAIRS NOT EVALUATED");
-    assert_eq!(lines[2], "PROBE: SUA NOT LOADED (1)");
+    assert_eq!(
+        lines[1],
+        "PROBE DEGRADED - REPORT TO TECHNICIAN: 2 PAIRS NOT EVALUATED"
+    );
+    assert_eq!(lines[2], "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (1)");
     assert!(lines[3].starts_with("FEED ADSB LOST"), "{lines:?}");
 }
 
@@ -2064,11 +2165,11 @@ fn the_probe_lines_fit_the_reserved_header_and_the_banner_capacity() {
     };
     assert_eq!(
         probe_text(probe_degraded_line, widest).1.len(),
-        "PROBE DEGRADED: 999999+ PAIRS NOT EVALUATED".len()
+        "PROBE DEGRADED - REPORT TO TECHNICIAN: 999999+ PAIRS NOT EVALUATED".len()
     );
     assert_eq!(
         probe_text(probe_sua_line, widest).1,
-        "PROBE: SUA NOT LOADED (999999+) INACTIVE (999999+)"
+        "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (999999+) INACTIVE (999999+)"
     );
     let (states, inhibits, feeds) = well();
     let mut sc = scene(&states, &inhibits, &feeds);
@@ -2122,7 +2223,7 @@ fn the_conflict_alert_status_line_says_what_the_net_and_the_alert_count_say() {
     )
     .unwrap();
     let l = draw(&st, 0);
-    assert_eq!(texts(&l), ["CA DEGRADED, 0 ALERTS"]);
+    assert_eq!(texts(&l), ["CA DEGRADED - REPORT TO TECHNICIAN, 0 ALERTS"]);
     assert_eq!(l.texts.colour, [pal::ALERT]);
     state_report(
         &mut st,
@@ -2134,7 +2235,10 @@ fn the_conflict_alert_status_line_says_what_the_net_and_the_alert_count_say() {
         NOW,
     )
     .unwrap();
-    assert_eq!(texts(&draw(&st, 2)), ["CA UNAVAILABLE, 2 ALERTS"]);
+    assert_eq!(
+        texts(&draw(&st, 2)),
+        ["CA UNAVAILABLE - REPORT TO TECHNICIAN, 2 ALERTS"]
+    );
 }
 
 // ---- The safety text takes its sizes from TextSizes ---------------------------------------------

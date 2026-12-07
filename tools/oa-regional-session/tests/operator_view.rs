@@ -113,7 +113,7 @@ fn cleanup(run: &Run) {
     let _ = fs::remove_dir_all(&run.output);
 }
 
-/// The places in a rectangle of an 800 by 600 frame (the pixels follow the PPM header) where the
+/// The places in a rectangle of an 962 by 600 frame (the pixels follow the PPM header) where the
 /// pixel is bright in `channel` (0 red, 1 green, 2 blue) and dark in the others, or in all three
 /// when `white`: the ink of a text in that colour, which a map line behind it does not change.
 fn ink(
@@ -122,12 +122,12 @@ fn ink(
     white: bool,
     channel: usize,
 ) -> Vec<(usize, usize)> {
-    let pixels = &ppm[ppm.len() - 800 * 600 * 3..];
+    let pixels = &ppm[ppm.len() - 962 * 600 * 3..];
     let (x0, x1, y0, y1) = rect;
     let mut out = Vec::new();
     for y in y0..y1 {
         for x in x0..x1 {
-            let p = &pixels[(y * 800 + x) * 3..(y * 800 + x) * 3 + 3];
+            let p = &pixels[(y * 962 + x) * 3..(y * 962 + x) * 3 + 3];
             let lit = if white {
                 p.iter().all(|c| *c > 200)
             } else {
@@ -302,17 +302,17 @@ fn an_alert_stays_listed_when_its_aircraft_leave_the_screen() {
     let (wide_frames, away_frames) = (frames(&wide.output), frames(&away.output));
     // The alert list (red text, top right) holds its heading where it was and its pair row is
     // still there, now saying the pair is off the map; the status area keeps its place.
-    let heading = (740, 800, 284, 300);
+    let heading = (902, 962, 284, 300);
     let before = ink(&wide_frames[1], heading, false, 0);
     assert!(before.len() > 20, "no heading to compare");
     assert_eq!(before, ink(&away_frames[1], heading, false, 0));
-    let row = (560, 800, 300, 320);
+    let row = (722, 962, 300, 320);
     let (listed, off_map) = (
         ink(&wide_frames[1], row, false, 0),
         ink(&away_frames[1], row, false, 0),
     );
     assert!(listed.len() > 50 && off_map.len() > listed.len());
-    let status = (690, 800, 448, 536);
+    let status = (852, 962, 448, 536);
     assert!(ink(&away_frames[1], status, true, 0).len() > 50);
     for run in [&wide, &tight, &far, &away] {
         cleanup(run);

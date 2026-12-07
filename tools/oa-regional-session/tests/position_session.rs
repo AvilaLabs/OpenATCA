@@ -69,7 +69,7 @@ fn run(dir: &std::path::Path, display: DisplayOptions) -> Result<PathBuf, String
     Ok(log)
 }
 
-const BIG: Option<(u32, u32)> = Some((1920, 1080));
+const BIG: Option<(u32, u32)> = Some((2048, 1080));
 
 // REQ: OA-DSP-127
 #[test]
@@ -134,7 +134,7 @@ fn a_profile_changes_the_pixels_and_no_profile_is_todays_frames() {
     }
 }
 
-// The session's own 800 x 600 frame is under the legend strip at today's sizes: a profile there is
+// The session's own 962 x 600 frame is under the strip's width at the profile's sizes: a profile there is
 // refused at startup with the row, and without a profile the run is as before.
 // REQ: OA-DSP-127
 #[test]
@@ -149,7 +149,9 @@ fn a_profile_on_the_default_frame_is_refused_by_name_and_no_profile_still_runs()
     )
     .unwrap_err();
     assert!(
-        error.contains("the legend strip needs 912 x 104 px and the frame is 800 x 600 px"),
+        error.contains(
+            "the regional status strip needs 2033 x 411 px and the frame is 962 x 600 px"
+        ),
         "{error}"
     );
     let _ = std::fs::remove_dir_all(&dir);

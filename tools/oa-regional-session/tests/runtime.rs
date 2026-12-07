@@ -1625,6 +1625,10 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
 // Re-pinned for the conflict probe: the safety stats in the frame text gained the probe_lines count;
 // with that field hidden every text hash above is reproduced, and the rendered-frame hashes and the
 // evidence rows did not change.
+// Re-pinned (7 Dec 2026, OA-REG-102) for the 962 px default frame and the banner texts that carry the
+// next step: the text hashes move with the warning texts and the drawn-target counts of the wider scope
+// (checked by dumping the six frame texts on the base and on this change, nothing else differs), and
+// the rendered-frame hashes move with the frame width.
 // REQ: OA-REG-014
 #[test]
 fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
@@ -1693,12 +1697,12 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
         })
         .collect();
     let expected: [&str; 6] = [
-        "baseline e781be6f68e29d257c23223cdb4cc40024a3e25a40010fb9968a8d1de924656f dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "opt_in eb4c9c7a11d6cfbf7c9ca9c1b5ebeb52067eb70162fb68552dc76ea6b80fa375 dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "mismatched_key 9af795f203e7233cbe3d9cfd0de1c8554f27e94ad2f34c5aa3f6054a85f5fa78 dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "duplicate 569d81f15cbeae761564beb85937bbb632a21def3e0334018292def445e6ddcf dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "plan_changed cb5d430a1566973fff964dad43e9caa53cc4d0432d27a7a9a5277fd5aecabfc7 dc07c5e72dbfe6973ce9382e3caaa22a78066c63c6f35b2170f51bfb15f28c8b",
-        "unknown_flight e727ed0f4ce31d8c63a21c72e70bf823ac2a3d035285df7075667b7edd8cab39 5bc152c23e19baae2e4f75eba2318c95e52de45a2181508ca0b801ccbcf42725",
+        "baseline 244767f23e103a9f5d6a28cbd2ca35b5af9ba09a4d224ca963fad5e9dbe982b5 64edbd9289f7cbf9ae4affb21269a6ecfdb5bf6cf7749ec612a531c136cad3e7",
+        "opt_in b4e2530a1b8415f082eda388b1b357ca004a4c9c9c999c55e3e13437267e2e42 64edbd9289f7cbf9ae4affb21269a6ecfdb5bf6cf7749ec612a531c136cad3e7",
+        "mismatched_key 3c1e9017a54e0be41556ac277da0e17d0e93da33748af63231a666e73db60351 64edbd9289f7cbf9ae4affb21269a6ecfdb5bf6cf7749ec612a531c136cad3e7",
+        "duplicate dd581c9231067f8c5a01d77be0b67e6b8c0e008a7a00599dcb70cf794d7a7f11 64edbd9289f7cbf9ae4affb21269a6ecfdb5bf6cf7749ec612a531c136cad3e7",
+        "plan_changed 72c5a3ac5862e62ba5da1decfff31a4ef2a299e604c089a3d04118a6ded74684 86f8860a52857ccfae84557aae6ed14bbd28850136d811af3538054ba28b787e",
+        "unknown_flight f54dfc10d439f6af390b7f4e76c60af6350e7fc5081ad6cb2a42c604eebd2933 4ababac89090b36dc10233243c08e2490935cf0256ad770b7b056983a0ff1f90",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
 }

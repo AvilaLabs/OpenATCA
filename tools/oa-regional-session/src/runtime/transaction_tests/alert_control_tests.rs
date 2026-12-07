@@ -96,7 +96,7 @@ fn fixture_with(preset: Option<&str>, width: u32, height: u32) -> Fixture {
 }
 
 fn fixture() -> Fixture {
-    fixture_with(Some(PRESET), 800, 600)
+    fixture_with(Some(PRESET), 962, 600)
 }
 
 /// A stationary report of aircraft `k` at 20,000 ft. Aircraft 2p and 2p+1 stand together, and
@@ -629,7 +629,7 @@ fn a_command_the_facility_policy_refuses_is_refused_with_its_reason_and_audited_
 #[test]
 fn the_preset_policy_decides_what_the_session_accepts() {
     let narrow = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=5000000000\nallow_military_group_suppression=false\n";
-    let mut f = fixture_with(Some(narrow), 800, 600);
+    let mut f = fixture_with(Some(narrow), 962, 600);
     warm(&mut f.runtime);
     let refused = |f: &mut Fixture, request| {
         regional_alert_control(&mut f.runtime, &mut f.audit, &command(51, 5, request))
@@ -651,7 +651,7 @@ fn the_preset_policy_decides_what_the_session_accepts() {
     let ok = control(&mut f, &command(51, 5, pair_request(0, 5)));
     assert_eq!(ok.end_ns, 10 * S);
 
-    let mut dev = fixture_with(None, 800, 600);
+    let mut dev = fixture_with(None, 962, 600);
     warm(&mut dev.runtime);
     let refusal = regional_alert_control(
         &mut dev.runtime,
@@ -795,9 +795,9 @@ fn spent_controls_do_not_fill_the_tables_in_a_long_session() {
 // Derivation: the strip text appears on the mode row, right-aligned, while a control is in force
 // or ended in the last minute, and is at most `NOTICE_MAX_CHARS` characters. The longest it can
 // be, 144 suppressions (128 pair and 16 group), 64 inhibits and 64 ended, is 40 characters; on the
-// 778 px minimum width the mode row's longest possible text (its 64-character reservation) ends at
-// 8 + 64 * 7 + 2 = 458 px, and the notice starts at 778 - 8 - 40 * 7 = 490 px, so the two
-// never meet. The strict helper then finds no overlap among every row actually drawn on a 778 px
+// 962 px minimum width the mode row's longest possible text (its 77-character reservation) ends at
+// 8 + 77 * 7 + 2 = 549 px, and the notice starts at 962 - 8 - 40 * 7 = 674 px, so the two
+// never meet. The strict helper then finds no overlap among every row actually drawn on a 962 px
 // frame holding a suppression and an inhibit at once.
 // REQ: OA-CA-060, OA-DSP-097
 #[test]
@@ -821,10 +821,12 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
         .row(oa_display::status_strip::StatusStripRow::Mode)
         .unwrap();
     assert_eq!(mode_row.size(), 7);
-    let mode_right = mode_row.bounds_for(&"W".repeat(64)).unwrap().x1;
-    assert_eq!(mode_right, 8 + 64 * 7 + 2);
+    let mode_right = mode_row.bounds_for(&"W".repeat(77)).unwrap().x1;
+    assert_eq!(mode_right, 8 + 77 * 7 + 2);
+    assert_eq!(mode_right, 549);
+    assert!(mode_row.bounds_for(&"W".repeat(78)).is_err());
     let notice_left = oa_display::core::font::text_block_bounds_px(
-        ((778 - 8) * 16, mode_row.y_px() * 16),
+        ((962 - 8) * 16, mode_row.y_px() * 16),
         mode_row.size(),
         oa_display::core::list::ALIGN_RIGHT,
         longest.len(),
@@ -832,10 +834,11 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
         mode_row.pitch_px(),
     )
     .x0;
-    assert_eq!(notice_left, 778 - 8 - 40 * 7);
+    assert_eq!(notice_left, 962 - 8 - 40 * 7);
+    assert_eq!(notice_left, 674);
     assert!(mode_right < notice_left, "{mode_right} {notice_left}");
 
-    let mut f = fixture_with(Some(PRESET), 778, 600);
+    let mut f = fixture_with(Some(PRESET), 962, 600);
     warm(&mut f.runtime);
     control(&mut f, &command(51, 5, pair_request(1, 30)));
     control(&mut f, &command(51, 5, area_request(30)));
@@ -860,7 +863,7 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
         notice.bounds
     );
     // Anchored 8 px in from the edge (770), the padded bounds end 4 px past the anchor.
-    assert_eq!(notice.bounds.x1, 778 - 8 + 4);
+    assert_eq!(notice.bounds.x1, 962 - 8 + 4);
     assert_eq!(notice.bounds.y0, mode.bounds.y0);
     assert_eq!(
         surveillance::surveillance_text_colour(&f.runtime.surveillance, &notice.text),
@@ -1002,7 +1005,7 @@ fn chained() -> Fixture {
 }
 
 fn chained_with(preset: &str) -> Fixture {
-    let mut f = fixture_with(Some(preset), 800, 600);
+    let mut f = fixture_with(Some(preset), 962, 600);
     regional_set_entry_audit(
         &mut f.runtime,
         AlertControlAudit {
@@ -1301,10 +1304,10 @@ fn end_records_wait_for_the_chain_and_are_written_once_when_it_returns() {
 
 /// The terrain net's line on the scope: this session has no terrain provider, so the net never
 /// reported; an inhibit in force adds its count.
-const MSAW_PLAIN: &[&str] = &["MSAW UNAVAILABLE: NEVER REPORTED, AGE --"];
+const MSAW_PLAIN: &[&str] = &["MSAW UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN, AGE --"];
 const MSAW_INHIBITED: &[&str] = &[
     "MSAW UNTIL 1970-01-01 00:00Z BY P51: SECTOR COORDINAT",
-    "MSAW UNAVAILABLE: NEVER REPORTED, AGE --, INH 1",
+    "MSAW UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN, AGE --, INH 1",
 ];
 
 fn terrain_request(duration_s: i64) -> AlertControlRequest {

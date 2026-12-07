@@ -112,10 +112,10 @@ pub const FEED_NAME_BYTES: usize = 8;
 /// under the banner and the "more states" line that replaces a last one.
 pub const MAX_BANNER_LINES: usize = 1 + 1 + 2 * oa_safety::net::NET_COUNT + 2 + MAX_FEEDS + 1 + 1;
 
-/// Longest a net's "also" line is written before it says how many reasons it left out, bytes. The
-/// line with its "more" tail (at most nine bytes) stays under the 96 characters of the longest net
-/// line, so it needs no more room.
-const ALSO_LINE_CHARS: usize = 80;
+/// Longest a net's "also" line is written before it says how many reasons it left out, bytes: the
+/// 119 characters of the longest net line less the "more" tail (at most nine bytes, ` +13 MORE`),
+/// so the line with its tail needs no more room.
+const ALSO_LINE_CHARS: usize = 110;
 
 pub const BANNER_SIZE: u8 = 12;
 const BANNER_PITCH: i32 = 16;
@@ -388,7 +388,7 @@ pub fn net_line(b: &mut TextBuf, s: &NetStatus) {
 }
 
 /// The banner line of the degradations a net has besides the one its own line names, or an empty
-/// line (and false) when it has none: `MSAW ALSO: SUPPRESSION LOG FULL 3, OBSTACLES REJECTED 12`.
+/// line (and false) when it has none: `MSAW ALSO: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN 3`.
 /// A reason that would take the line past [`ALSO_LINE_CHARS`] is not written; the tail
 /// ` +N MORE` says how many.
 pub fn net_also_line(b: &mut TextBuf, s: &NetStatus) -> bool {
@@ -428,31 +428,31 @@ pub fn feed_line(b: &mut TextBuf, f: &FeedStatus) {
     text_clear(b);
     let (word, age_ms) = match f.state {
         FeedState::Live => return,
-        FeedState::Slow { age_ms } => (" SLOW ", Some(age_ms)),
-        FeedState::Lost { age_ms } => (" LOST ", Some(age_ms)),
-        FeedState::NoMessageSeen => (" NO MESSAGE SEEN", None),
+        FeedState::Slow { age_ms } => (" SLOW - REPORT TO TECHNICIAN, AGE ", Some(age_ms)),
+        FeedState::Lost { age_ms } => (" LOST - REPORT TO TECHNICIAN, AGE ", Some(age_ms)),
+        FeedState::NoMessageSeen => (" NO MESSAGE SEEN - REPORT TO TECHNICIAN", None),
         FeedState::RejectedInput { count } => {
             text_push_str(b, "FEED ");
             text_push_str(b, text_of(&f.name));
-            text_push_str(b, " REJECTED ");
+            text_push_str(b, " REJECTED - REPORT TO TECHNICIAN, COUNT ");
             push_capped(b, count, SHOW_MAX);
             return;
         }
-        FeedState::ClockMismatch => (" CLOCK MISMATCH", None),
-        FeedState::SlowAgeOverflow => (" SLOW >49D", None),
-        FeedState::LostAgeOverflow => (" LOST >49D", None),
-        FeedState::Disconnected => (" DISCONNECTED", None),
-        FeedState::CoverageLimited => (" COVERAGE LIMITED", None),
-        FeedState::InvalidHealth => (" HEALTH INCONSISTENT", None),
+        FeedState::ClockMismatch => (" CLOCK MISMATCH - REPORT TO TECHNICIAN", None),
+        FeedState::SlowAgeOverflow => (" SLOW >49D - REPORT TO TECHNICIAN", None),
+        FeedState::LostAgeOverflow => (" LOST >49D - REPORT TO TECHNICIAN", None),
+        FeedState::Disconnected => (" DISCONNECTED - REPORT TO TECHNICIAN", None),
+        FeedState::CoverageLimited => (" COVERAGE LIMITED - REPORT TO TECHNICIAN", None),
+        FeedState::InvalidHealth => (" HEALTH INCONSISTENT - REPORT TO TECHNICIAN", None),
         FeedState::RegistrationSuspect { events } => {
-            text_push_str(b, "REG SUSPECT ");
+            text_push_str(b, "REG SUSPECT - REPORT TO TECHNICIAN, ");
             text_push_str(b, text_of(&f.name));
             text_push_str(b, " ");
             push_capped(b, events, SHOW_MAX);
             return;
         }
         FeedState::RegistrationNotConverging { events } => {
-            text_push_str(b, "REG NOT CONVERGING ");
+            text_push_str(b, "REG NOT CONVERGING - REPORT TO TECHNICIAN, ");
             text_push_str(b, text_of(&f.name));
             text_push_str(b, " ");
             push_capped(b, events, SHOW_MAX);
@@ -476,13 +476,12 @@ pub fn feed_line(b: &mut TextBuf, f: &FeedStatus) {
 /// The banner line of a frozen picture.
 pub fn frozen_line(b: &mut TextBuf, age_ns: Option<i64>) {
     text_clear(b);
-    text_push_str(b, "PICTURE FROZEN");
     match age_ns {
         Some(a) => {
-            text_push_char(b, b' ');
+            text_push_str(b, "PICTURE FROZEN - REPORT TO TECHNICIAN, AGE ");
             push_tenths(b, a);
         }
-        None => text_push_str(b, ", NO TRACK UPDATE"),
+        None => text_push_str(b, "PICTURE FROZEN, NO TRACK UPDATE - REPORT TO TECHNICIAN"),
     }
 }
 
@@ -596,7 +595,7 @@ fn collect_nets(b: &mut Banner, tb: &mut TextBuf, s: &SafetyScene<'_>, st: &mut 
 /// The fixed status line naming the functions this build does not provide.
 fn not_provided_line(tb: &mut TextBuf, missing: u8) {
     text_clear(tb);
-    text_push_str(tb, "NOT PROVIDED: ");
+    text_push_str(tb, "NOT PROVIDED - REPORT TO TECHNICIAN: ");
     let mut any = false;
     for net in NETS {
         if missing & (1 << net_index(net)) != 0 {
@@ -607,6 +606,15 @@ fn not_provided_line(tb: &mut TextBuf, missing: u8) {
             any = true;
         }
     }
+}
+
+/// The most characters the `NOT PROVIDED` line holds: both functions a build can leave out named,
+/// `NOT PROVIDED - REPORT TO TECHNICIAN: AREA PROXIMITY, APPROACH PATH`, 66.
+pub(crate) fn not_provided_max_chars() -> usize {
+    let mut tb = text_new();
+    let both = (1u8 << net_index(NetId::AreaProximity)) | (1u8 << net_index(NetId::ApproachPath));
+    not_provided_line(&mut tb, both);
+    text_str(&tb).len()
 }
 
 /// Where a status note sits. With the reserved status header it shares the strip's data-block
@@ -689,7 +697,7 @@ fn draw_not_provided(
     if missing == 0 {
         return Ok(());
     }
-    // The line is at most 42 bytes and a text holds 128, so it is never clipped.
+    // The line is at most 66 bytes and a text holds 128, so it is never clipped.
     not_provided_line(tb, missing);
     st.not_provided = missing.count_ones();
     let (at, size) = if view.reserved_header {
@@ -1115,7 +1123,7 @@ fn record_line_counts(
     clipped: u32,
 ) -> bool {
     text_clear(tb);
-    text_push_str(tb, "SAFETY RECORD INCOMPLETE:");
+    text_push_str(tb, "SAFETY RECORD INCOMPLETE - REPORT TO TECHNICIAN:");
     let parts = [
         (" EVT ", events),
         (" SUPP ", suppressions),
@@ -1137,18 +1145,18 @@ fn record_line_counts(
 
 fn picture_time_inconsistent_line(tb: &mut TextBuf) {
     text_clear(tb);
-    text_push_str(tb, "PICTURE TIME INCONSISTENT");
+    text_push_str(tb, "PICTURE TIME INCONSISTENT - REPORT TO TECHNICIAN");
 }
 
 fn inhibition_areas_line(tb: &mut TextBuf, count: u32) {
     text_clear(tb);
-    text_push_str(tb, "INHIBITION AREAS NOT DRAWN: ");
+    text_push_str(tb, "INHIBITION AREAS NOT DRAWN - REPORT TO TECHNICIAN: ");
     text_push_dec(tb, u64::from(count), 0);
 }
 
 fn targets_under_line(tb: &mut TextBuf, count: u32) {
     text_clear(tb);
-    text_push_str(tb, "TARGETS UNDER BANNER: ");
+    text_push_str(tb, "TARGETS UNDER BANNER - REPORT TO TECHNICIAN: ");
     push_capped(tb, u64::from(count), SHOW_MAX);
 }
 
@@ -1156,7 +1164,7 @@ fn more_states_line(tb: &mut TextBuf, count: u32) {
     text_clear(tb);
     text_push_char(tb, b'+');
     text_push_dec(tb, u64::from(count), 0);
-    text_push_str(tb, " MORE STATES NOT SHOWN");
+    text_push_str(tb, " MORE STATES NOT SHOWN - REPORT TO TECHNICIAN");
 }
 
 /// The banner line of a conflict probe cycle that left pairs unevaluated, or false (and an empty
@@ -1166,7 +1174,7 @@ pub fn probe_degraded_line(tb: &mut TextBuf, probe: &ProbeBanner) -> bool {
     if probe.pairs_not_evaluated == 0 {
         return false;
     }
-    text_push_str(tb, "PROBE DEGRADED: ");
+    text_push_str(tb, "PROBE DEGRADED - REPORT TO TECHNICIAN: ");
     push_capped(tb, u64::from(probe.pairs_not_evaluated), SHOW_MAX);
     text_push_str(
         tb,
@@ -1189,7 +1197,7 @@ pub fn probe_sua_line(tb: &mut TextBuf, probe: &ProbeBanner) -> bool {
     }
     text_push_str(tb, "PROBE: SUA");
     if probe.sua_not_loaded > 0 {
-        text_push_str(tb, " NOT LOADED (");
+        text_push_str(tb, " NOT LOADED - REPORT TO TECHNICIAN (");
         push_capped(tb, u64::from(probe.sua_not_loaded), SHOW_MAX);
         text_push_char(tb, b')');
     }
@@ -1203,7 +1211,7 @@ pub fn probe_sua_line(tb: &mut TextBuf, probe: &ProbeBanner) -> bool {
 
 fn safety_display_error_line(tb: &mut TextBuf, error: &DisplayError) {
     text_clear(tb);
-    text_push_str(tb, "SAFETY DISPLAY ERROR ");
+    text_push_str(tb, "SAFETY DISPLAY ERROR - REPORT TO TECHNICIAN: ");
     text_push_dec(tb, error_code(error), 0);
 }
 
@@ -1630,9 +1638,9 @@ pub fn build_ca_status_with(
                 palette::ALERT
             },
         ),
-        NetState::Degraded { .. } => ("CA DEGRADED, ", palette::ALERT),
+        NetState::Degraded { .. } => ("CA DEGRADED - REPORT TO TECHNICIAN, ", palette::ALERT),
         NetState::Inhibited => ("CA INHIBITED, ", palette::ALERT),
-        NetState::Unavailable { .. } => ("CA UNAVAILABLE, ", palette::ALERT),
+        NetState::Unavailable { .. } => ("CA UNAVAILABLE - REPORT TO TECHNICIAN, ", palette::ALERT),
     };
     text_push_str(&mut line, label);
     text_push_dec(&mut line, alerts, 1);
@@ -2116,15 +2124,46 @@ mod banner_tests {
         assert!(!list.faulted);
     }
 
-    // The reserved header is as wide as the widest line the banner can show, the 96-character
+    // The reserved header is as wide as the widest line the banner can show, the 119-character
     // degraded net line at x=8, size=8 with the renderer's padding, and no narrower: it is the
-    // maximum itself, and no probe line passes it.
+    // maximum itself, and no probe line passes it. The line is `CONFLICT ALERT` (14), ` DEGRADED: `
+    // (11), `SUPPRESSION LOG FULL - REPORT TO TECHNICIAN` (43), `, AREA 999999+` (14), `, COUNT
+    // 999999+` (15), `, AGE 999999+S` (14) and `, INH 64` (8), so its padded right edge is
+    // 6 + 119 * 8 + 4 = 962.
     // REQ: OA-REG-073
     #[test]
     fn the_reserved_header_is_as_wide_as_the_widest_banner_line() {
         let plan = crate::core::status_strip::regional_status_plan().unwrap();
         let width = reserved_header_maximum_width(&plan).unwrap();
-        assert_eq!(width, 6 + 96 * 8 + 4);
+        assert_eq!(width, 6 + 119 * 8 + 4);
+        assert_eq!(width, 962);
+        // The widest real line, built from the formatter, is 119 characters and its right edge is
+        // the width itself on both safety rows; its 120-character neighbour would pass it.
+        let longest = NetStatus {
+            net: NetId::ConflictAlert,
+            state: NetState::Degraded {
+                reason: Reason::SuppressionLogFull,
+                area: Area::Polygon(u32::MAX),
+                count: u32::MAX,
+            },
+            inhibitions: u32::try_from(INHIBIT_CAP).unwrap(),
+            age_ns: Some(i64::MAX),
+            also: AlsoReasons::NONE,
+        };
+        let mut line = text_new();
+        net_line(&mut line, &longest);
+        assert_eq!(
+            text_str(&line),
+            "CONFLICT ALERT DEGRADED: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64"
+        );
+        assert_eq!(text_str(&line).chars().count(), 119);
+        for slot in 0..2 {
+            let row = plan.row(StatusStripRow::Safety(slot)).unwrap();
+            assert_eq!(reserved_text_right(row, &line).unwrap(), width);
+            assert_eq!(row.bounds_for(text_str(&line)).unwrap().x1, 962);
+            let longer = format!("{}X", text_str(&line));
+            assert_eq!(row.bounds_for(&longer).unwrap().x1, 962 + 8);
+        }
         let widest = ProbeBanner {
             pairs_not_evaluated: u32::MAX,
             sua_not_loaded: u32::MAX,
@@ -2140,7 +2179,7 @@ mod banner_tests {
         assert!(probe_sua_line(&mut text, &widest));
         assert_eq!(
             text_str(&text),
-            "PROBE: SUA NOT LOADED (999999+) INACTIVE (999999+)"
+            "PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (999999+) INACTIVE (999999+)"
         );
         assert!(!text_clipped(&text));
         assert!(reserved_text_right(row, &text).unwrap() < width);

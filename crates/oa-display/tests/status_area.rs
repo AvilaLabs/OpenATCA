@@ -179,3 +179,61 @@ fn the_rows_at_a_given_top_and_size_start_there_at_that_size() {
     build_status_area_at_with(&mut one_lower, &proj, &inputs(), 301, &sizes).unwrap();
     assert_eq!(one_lower.texts.y[0] - l.texts.y[0], 16);
 }
+
+// Derivation: the longest row of the area is the surveillance row of the degraded state, `SURV `
+// (5) and `DEGRADED - REPORT TO TECHNICIAN` (31) = 36 characters; the failed state's is 34. With
+// the counts at their largest (`RNG 4294967295 NM` 17, `UNOWNED 4294967295` 18, `FILTER 999-999`
+// 14) no other row is as long. So the longest row of every state is 36 bytes at most, exactly 36
+// for the degraded one, which is `STATUS_AREA_MAX_CHARS` and the capacity of a row, and the six
+// rows together are no more than `status_area_caps().text_bytes` (6 * 36 = 216). The rows the
+// frame draws are those of `status_area_rows`, whose lengths are taken from the list's own table.
+// Mutation killed: a row longer than the capacity (the push is cut, and the length no longer 36),
+// or `STATUS_AREA_MAX_CHARS` left at the old 14.
+// REQ: OA-DSP-109
+#[test]
+fn the_longest_drawn_row_in_every_state_is_the_row_capacity_and_the_rows_fit_the_list() {
+    let proj = projection_new(419_786_000, -879_048_000, 30.0, 962, 600, 104).unwrap();
+    let mut longest_by_state = Vec::new();
+    for state in [
+        SurveillanceState::Normal,
+        SurveillanceState::Degraded,
+        SurveillanceState::Failed,
+        SurveillanceState::Unknown,
+    ] {
+        let largest = StatusAreaInputs {
+            utc_seconds_of_day: Some(86_399),
+            range_nm: u32::MAX,
+            altimeter_hundredths: Some(u16::MAX),
+            filter_low_hundreds: Some(u16::MAX),
+            filter_high_hundreds: Some(u16::MAX),
+            surveillance: state,
+            unowned_tracks: u32::MAX,
+        };
+        let mut l = list_new(status_area_caps()).unwrap();
+        build_status_area(&mut l, &proj, &largest).unwrap();
+        assert!(!l.faulted, "{state:?}");
+        assert_eq!(l.texts.x.len(), STATUS_ROWS, "{state:?}");
+        // What was drawn: the length of each row of the list's own table.
+        let drawn: Vec<usize> = (0..STATUS_ROWS).map(|k| l.texts.len[k] as usize).collect();
+        let longest = *drawn.iter().max().unwrap();
+        let total: usize = drawn.iter().sum();
+        assert!(longest <= STATUS_AREA_MAX_CHARS, "{state:?} {drawn:?}");
+        assert!(
+            total <= status_area_caps().text_bytes,
+            "{state:?} {drawn:?}"
+        );
+        longest_by_state.push((state, longest));
+    }
+    assert_eq!(
+        longest_by_state,
+        [
+            (SurveillanceState::Normal, 18),
+            (SurveillanceState::Degraded, 36),
+            (SurveillanceState::Failed, 34),
+            (SurveillanceState::Unknown, 18),
+        ]
+    );
+    // The constant is that longest row, and the capacity of the rows.
+    assert_eq!(STATUS_AREA_MAX_CHARS, 36);
+    assert_eq!(status_area_caps().text_bytes, STATUS_ROWS * 36);
+}

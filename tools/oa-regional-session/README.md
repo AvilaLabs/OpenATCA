@@ -107,7 +107,7 @@ is one cycle: 496 completed episodes (47,616 bytes) and 32 altitude losses (1,02
 than a completed-alert allocation multiplied by the 512-frame session limit. Log-overflow
 counters remain in the cycle statistics; end-of-input open episodes remain explicitly open.
 
-The scope is 800×600, centred on 41°N, 87°W at 180 NM. The centre view is `ZAU1`. An ADS-B row
+The scope is 962×600, centred on 41°N, 87°W at 180 NM. The centre view is `ZAU1`. An ADS-B row
 without a usable barometric altitude is tracked with its altitude unknown, unless its emitter
 category is a surface vehicle or an obstacle; those rows are counted as
 `adsb_surface_obstacle_no_baro` and kept as ground-unknown evidence.
@@ -352,7 +352,7 @@ queued-record draining and a fresh key-state snapshot succeed. VT release clears
 selection, and queued commands. All input is suppressed while KMS is inactive; reacquire drains the
 device queue and records held keys as state only, never as commands.
 
-The device mode requires an 800×600-or-larger KMS mode and displays the fixed view at native pixel
+The device mode requires a 962×600-or-larger KMS mode and displays the fixed view at native pixel
 size with black letterbox borders. It uses one owner thread and finite VT/input waits. Every
 session is capped at 100,000 input-loop polls, 4,096 actions, and 30 minutes; irrelevant device
 traffic and key repeats cannot refresh the inactivity timer. The dedicated process exits on

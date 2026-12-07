@@ -40,27 +40,33 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // stats in the frame text gained the probe_lines count; with that one field hidden each returns to the
 // value above, and every pixel digest is unchanged.
 //
+// All frame and CLI digests below were re-recorded (7 Dec 2026, OA-REG-102) for the 962 px default frame
+// and the banner texts that now carry the next step. Checked by dumping the full frame text of every
+// frame of every fixture on the base and on this change: the only differences are warning and notice
+// text, and the display counts that depend on the wider scope (drawn, off_map, leader_lines, displayed,
+// ownership_unknown_tracks, altitude_only_blocks, coasting, uncertain, symbol_only_targets); every track,
+// alert, receipt, counter and the MSAW provenance hash is identical.
 // The rows for the default profile were re-recorded on 3 Dec for the 12,288-track default.
 // Against the 32-track profile, two things moved and nothing else: the quarantine item id (the
 // receipt cutoff limit is its stride, so 9 * 256 became 9 * 8192) and `provenance_sha256` of the
 // synthetic MSAW service, which hashes the service limits. Conflict alerts, terrain alerts and
 // their timing, tracks and pixel digests are identical. The `SMALL_*` rows keep the old values
 // and pin them on `small_edge_profile`, the 32-track profile.
-const DEFAULT_FRAMES: &str = "84d463971ffb208792e80177d1ffdcb99f5b960530294f8714961de113cc1b8a";
+const DEFAULT_FRAMES: &str = "e335aaf234e79f01eea4f96ebfd9a79876d1d9092ec095326eab24330e1ca827";
 const SMALL_DEFAULT_FRAMES: &str =
-    "f3a9d174d2bd6f3ea7a561071d50f54431abcaa74532d525ce8e6325e38232b3";
-const SMALL_MSAW_FRAMES: &str = "fab7251dd78fc478a4b705bf55b861026f9d753ed20a6736f156f61b70be6717";
-const DEFAULT_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const PEAK_FRAMES: &str = "f3a9d174d2bd6f3ea7a561071d50f54431abcaa74532d525ce8e6325e38232b3";
-const PEAK_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const HOUR_FRAMES: &str = "84d463971ffb208792e80177d1ffdcb99f5b960530294f8714961de113cc1b8a";
-const HOUR_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const MSAW_FRAMES: &str = "7f61dd4e219ab54691323752ca97350ad56d196e549287ff5f94489ee213b77b";
-const MSAW_PIXELS: &str = "e802470fa253fc147b2f27fd8a7d58f80ab61ee0f05bdaab4128ac43176876c6";
+    "1b0c83bc7a35671e54c8fd02d0526a41bc2b7fa26469b0eebed3db90f0c2ae49";
+const SMALL_MSAW_FRAMES: &str = "661c2e009090ad331a87b274b0f1a98dfbb3d8d5f8cc706bbfca85f7d97b1002";
+const DEFAULT_PIXELS: &str = "9b8d22bff1f4db81aa93db0d57d6c341d81b9ce3700fdbe45db454d620aa8096";
+const PEAK_FRAMES: &str = "1b0c83bc7a35671e54c8fd02d0526a41bc2b7fa26469b0eebed3db90f0c2ae49";
+const PEAK_PIXELS: &str = "9b8d22bff1f4db81aa93db0d57d6c341d81b9ce3700fdbe45db454d620aa8096";
+const HOUR_FRAMES: &str = "e335aaf234e79f01eea4f96ebfd9a79876d1d9092ec095326eab24330e1ca827";
+const HOUR_PIXELS: &str = "9b8d22bff1f4db81aa93db0d57d6c341d81b9ce3700fdbe45db454d620aa8096";
+const MSAW_FRAMES: &str = "7a1614480b18ecfe5a209d04cc405fce86851fe9ef342ac9511604ac11c831ef";
+const MSAW_PIXELS: &str = "4708d9828fe66274be679f301091a5f710243ae78fee9f6a834461ba2657cc68";
 const CLI_SESSION_FRAME_LINES: &str =
-    "615dc8aaefaaded4cab9697906275d035cc2310b891ff98b150f0f3f981ff528";
+    "5353ae1b534ae0f52268c1f06a664518231fe0d60326ec46b0b598a866c8c624";
 const CLI_MSAW_FRAME_LINES: &str =
-    "7004f2077f53e626862640909abe8e326ffe9711640fe905b5b50514fb5302bb";
+    "3b9eb8e56618af3344e47ca692d81792701ccf3b92d829451521deb3c3d64cf1";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

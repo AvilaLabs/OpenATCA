@@ -166,7 +166,7 @@
     {
       "requirement_id": "OA-DSP-127",
       "file": "crates/oa-scope-replay/tests/position.rs",
-      "test_name": "the_800_by_600_frame_does_not_hold_even_todays_sizes_and_1920_by_1080_holds_17_px"
+      "test_name": "the_800_by_600_frame_does_not_hold_even_todays_sizes_and_3840_by_2160_holds_17_px"
     },
     {
       "requirement_id": "OA-DSP-127",
@@ -641,7 +641,7 @@
     {
       "requirement_id": "OA-REG-089",
       "file": "tools/oa-regional-session/src/operator.rs",
-      "test_name": "a_scope_size_is_width_x_height_from_800x600_to_8192_a_side"
+      "test_name": "a_scope_size_is_width_x_height_from_962x600_to_8192_a_side"
     },
     {
       "requirement_id": "OA-REG-089",

@@ -7358,7 +7358,7 @@ mod transaction_tests {
             .unwrap();
             if second == 3 {
                 assert_eq!(frame.surveillance.tracks.len(), 33);
-                assert_eq!(regional_pixels(&engine).unwrap().len(), 800 * 600 * 4);
+                assert_eq!(regional_pixels(&engine).unwrap().len(), 962 * 600 * 4);
             }
         }
     }
@@ -7691,7 +7691,7 @@ mod transaction_tests {
     fn msaw_family_fits_the_profile_edge_and_refuses_the_next_row() {
         let mut edge_profile = SMALL_EDGE_TEST_PROFILE;
         edge_profile.surveillance.max_tracks = 32;
-        edge_profile.surveillance.frame_width = 800;
+        edge_profile.surveillance.frame_width = 962;
         let mut edge_runtime = try_runtime_with_profile(edge_profile)
             .expect("renderer-derived width edge admits the alert family");
         let edge_service = crate::msaw_bridge::regional_msaw_synthetic_for_profile(
@@ -8099,7 +8099,8 @@ mod transaction_tests {
         );
         assert!(safety_rows
             .iter()
-            .any(|row| row.text == "NOT PROVIDED: AREA PROXIMITY, APPROACH PATH"));
+            .any(|row| row.text
+                == "NOT PROVIDED - REPORT TO TECHNICIAN: AREA PROXIMITY, APPROACH PATH"));
         assert!(safety_rows.iter().any(|row| row.text.starts_with("DATA ")));
         let mut checked_bounds = mode_bounds;
         checked_bounds.push(msaw_bounds);

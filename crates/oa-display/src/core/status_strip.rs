@@ -23,7 +23,9 @@ const STRIP_ROW_PITCH_PX: u32 = 14;
 const SAFETY_ROW_PITCH_PX: u32 = 12;
 const NOTICE_ROW_PITCH_PX: u32 = 10;
 const CONSOLE_ROW_PITCH_PX: u32 = 9;
-const MODE_ROW_MAX_CHARS: usize = 64;
+/// Characters the mode row holds: the longest label, `MODE FLIGHT DATA ONLY | SURVEILLANCE LOST |
+/// FUSION OFF - REPORT TO TECHNICIAN`, is 77.
+const MODE_ROW_MAX_CHARS: usize = 77;
 const CONSOLE_ROW_CHARS: usize = 64;
 const MAX_CONSOLE_BYTES: usize = CONSOLE_ROW_CHARS * 2;
 const HEADING_ROW_MAX_CHARS: usize = crate::core::text::TEXT_BYTES;
@@ -36,9 +38,11 @@ const OVERFLOW_ROW_MAX_CHARS: usize = "MSAW +".len()
     + MAX_DECIMAL_U64_DIGITS
     + " WARNING)".len();
 const DATA_BLOCK_NOTICE_MAX_CHARS: usize = 64;
-/// Characters the track-loss row holds: its padded right edge, 6 + 96 * 8 + 4, is the 778-pixel
-/// width the reserved header already needs, so the row never widens the frame.
-const TRACK_LOSS_MAX_CHARS: usize = 96;
+/// Characters the track-loss row holds: its padded right edge, 6 + 119 * 8 + 4, is the 962-pixel
+/// width the reserved header already needs (its longest banner line, `CONFLICT ALERT DEGRADED:
+/// SUPPRESSION LOG FULL - REPORT TO TECHNICIAN, AREA 999999+, COUNT 999999+, AGE 999999+S, INH
+/// 64`, is 119 characters), so the row never widens the frame.
+const TRACK_LOSS_MAX_CHARS: usize = 119;
 
 /// One stable row in the composed regional status band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +73,7 @@ pub const fn regional_operator_mode_label(mode: RegionalOperatorMode) -> &'stati
         RegionalOperatorMode::FlightDataOnly => "MODE FLIGHT DATA ONLY | FUSION OFF",
         RegionalOperatorMode::Surveillance => "MODE SURVEILLANCE | FUSION OFF",
         RegionalOperatorMode::SurveillanceLost => {
-            "MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF"
+            "MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF - REPORT TO TECHNICIAN"
         }
     }
 }
@@ -344,6 +348,7 @@ pub fn regional_status_plan_with(sizes: &TextSizes) -> Result<RegionalStatusPlan
     };
     let console_style = RowStyle {
         pitch_px: pitch(CONSOLE_ROW_PITCH_PX, MODE_ROW_SIZE, sizes.strip_mode)?,
+        max_chars: CONSOLE_ROW_CHARS,
         ..mode_style
     };
     let track_loss_style = RowStyle {
@@ -635,9 +640,14 @@ mod tests {
             msaw_marker_budget: None,
             final_monitor_marker_budget: None,
         };
-        // Independently measured from the 96-character degraded net line at x=8, size=8,
-        // with the renderer's two-pixel font padding. Inhibition count is bounded by its table.
-        let safety_right_edge_px = 6 + 96 * 8 + 4;
+        // Independently measured from the 119-character degraded net line at x=8, size=8, with
+        // the renderer's two-pixel font padding: `CONFLICT ALERT` (14) + ` DEGRADED: ` (11) +
+        // `SUPPRESSION LOG FULL - REPORT TO TECHNICIAN` (43) + `, AREA 999999+` (14) + `, COUNT
+        // 999999+` (15) + `, AGE 999999+S` (14) + `, INH 64` (8). Inhibition count is bounded
+        // by its table.
+        assert_eq!(14 + 11 + 43 + 14 + 15 + 14 + 8, 119);
+        let safety_right_edge_px = 6 + 119 * 8 + 4;
+        assert_eq!(safety_right_edge_px, 962);
         assert_eq!(
             regional_strip_minimum_width(profile).unwrap(),
             safety_right_edge_px
@@ -652,8 +662,9 @@ mod tests {
             ..profile
         };
         // The retained final-family budget conservatively probes a 77-character heading
-        // envelope at size10: x8 + 770px + 2px padding. It exceeds the safety floor by2px.
-        assert_eq!(regional_strip_minimum_width(maximum_final).unwrap(), 780);
+        // envelope at size10: x8 + 770px + 2px padding, 780 px, which the 962 px safety floor
+        // already covers, so the floor stays the width.
+        assert_eq!(regional_strip_minimum_width(maximum_final).unwrap(), 962);
         let mixed = RegionalStripProfile {
             msaw_marker_budget: Some(3),
             final_monitor_marker_budget: Some(5),
@@ -661,7 +672,7 @@ mod tests {
         };
         let requirements = regional_strip_requirements(mixed).unwrap();
         // These small budgets keep all heading counts to one digit. Even the exact u64 MSAW
-        // overflow row is narrower than the independently measured 778px safety envelope.
+        // overflow row is narrower than the independently measured 962px safety envelope.
         assert_eq!(requirements.minimum_width_px(), safety_right_edge_px);
         let msaw = requirements
             .msaw_budget()
@@ -715,8 +726,8 @@ mod tests {
     // line and the data age, so nothing else may be written there). The longest the session writes
     // is "TRACKS NOT SHOWN 4294967295" (27) + " | " (3) + "ALERT TRACK LOST ABCDEF12 +7" (28)
     // + " | " (3) + "DATA BLOCK +1048576 DECLUTTERED" (31, at most one block per target) = 92
-    // characters; the row holds 96, so its padded right edge is at most 6 + 96 * 8 + 4 = 778, the
-    // profile's minimum width. A 97th character is refused. The row is 14 pixels below the
+    // characters; the row holds 119, so its padded right edge is at most 6 + 119 * 8 + 4 = 962, the
+    // profile's minimum width. A 120th character is refused. The row is 14 pixels below the
     // data-block row (anchors 228 and 242): that row's padded bottom and this row's padded top are
     // both 240, so the two do not overlap.
     // REQ: OA-DSP-096
@@ -732,9 +743,14 @@ mod tests {
         );
         assert_eq!(longest.len(), 92);
         assert_eq!(row.bounds_for(&longest).unwrap().x1, 6 + 92 * 8 + 4);
-        assert_eq!(row.bounds_for(&"W".repeat(96)).unwrap().x1, 778);
-        assert!(row.bounds_for(&"W".repeat(97)).is_err());
-        assert_eq!(row.max_chars(), 96);
+        assert_eq!(row.bounds_for(&"W".repeat(119)).unwrap().x1, 962);
+        assert_eq!(
+            row.bounds_for(&"W".repeat(119)).unwrap().x1,
+            6 + 119 * 8 + 4
+        );
+        assert!(row.bounds_for(&"W".repeat(120)).is_err());
+        assert_eq!(row.max_chars(), 119);
+        assert_eq!(row.reserved_bounds().x1, 962);
         assert_eq!(row.colour(), palette::ALERT);
         let above = plan.row(StatusStripRow::DataBlockOmitted).unwrap();
         assert_eq!(above.reserved_bounds().y1, 240);
@@ -761,7 +777,7 @@ mod tests {
     fn reserved_rows_have_independent_numeric_bounds_and_derived_inset() {
         let plan = regional_status_plan().expect("status plan is valid");
         let rows: [(StatusStripRow, i32, u8, u32, usize, u8); 11] = [
-            (StatusStripRow::Mode, 106, 7, 14, 64, palette::TEXT),
+            (StatusStripRow::Mode, 106, 7, 14, 77, palette::TEXT),
             (
                 StatusStripRow::MsawHeading,
                 124,
@@ -804,7 +820,7 @@ mod tests {
                 64,
                 palette::ALERT,
             ),
-            (StatusStripRow::TrackLoss, 242, 8, 10, 96, palette::ALERT),
+            (StatusStripRow::TrackLoss, 242, 8, 10, 119, palette::ALERT),
             (StatusStripRow::Console(0), 256, 7, 9, 64, palette::TEXT),
             (StatusStripRow::Console(1), 269, 7, 9, 64, palette::TEXT),
         ];
@@ -874,6 +890,17 @@ mod tests {
         let independently_derived_width = 8 + (64 * (7 * 6 / 6)) + 2 + 8;
         assert_eq!(minimum, independently_derived_width);
         assert_eq!(rows.console_count, 2);
+        // The longest label, 77 characters with its next step, ends at 8 + 77 * 7 + 2 and needs
+        // the 8 px margin; one more character is refused.
+        let label = regional_operator_mode_label(RegionalOperatorMode::SurveillanceLost);
+        assert_eq!(label.len(), 77);
+        assert_eq!(
+            plan.minimum_width_for_operator_rows(label, "").unwrap(),
+            8 + 77 * 7 + 2 + 8
+        );
+        assert!(plan
+            .minimum_width_for_operator_rows(&"M".repeat(78), "")
+            .is_err());
     }
 
     // Mutation: weaken any byte, length, or indexed-row boundary and an invalid value is accepted.
@@ -882,7 +909,7 @@ mod tests {
     fn operator_rows_refuse_invalid_text_and_unknown_row_slots() {
         for mode in [
             "".to_owned(),
-            "M".repeat(65),
+            "M".repeat(78),
             "é".into(),
             "\u{1f}".into(),
             "\u{7f}".into(),
@@ -922,7 +949,7 @@ mod tests {
             ),
             (
                 RegionalOperatorMode::SurveillanceLost,
-                "MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF",
+                "MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF - REPORT TO TECHNICIAN",
             ),
         ];
         for (mode, expected_mode) in modes {

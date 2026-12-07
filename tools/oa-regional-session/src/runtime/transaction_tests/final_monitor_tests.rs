@@ -769,7 +769,7 @@ fn real_traffic_at_kord_gives_no_false_alert_and_reports_every_stale_gap() {
 // REQ: OA-RWY-030, OA-RWY-017, OA-DSP-085
 #[test]
 fn final_monitor_text_is_an_obstacle_to_data_blocks_and_unplaced_blocks_are_counted() {
-    unplaced_blocks_scene(800, 356, false);
+    unplaced_blocks_scene(962, 356, false);
 }
 
 // The same scene on canvases that hold the coast list and the status area, with both drawn: the
@@ -781,7 +781,7 @@ fn the_unplaced_blocks_scene_holds_with_the_furniture_on_at_every_width() {
     // 700 px high at the least width: at 600 a data block of this scene is placed over the stamp
     // line at the foot of the frame, with the furniture off as well (the stamp is not an obstacle
     // to the placer), which is a finding recorded apart from the furniture.
-    for (width, height) in [(778, 700), (1600, 1200), (1920, 1080)] {
+    for (width, height) in [(962, 700), (1600, 1200), (1920, 1080)] {
         unplaced_blocks_scene(width, height, true);
     }
 }
@@ -946,6 +946,13 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // Re-recorded (approved by Connor Avila, 7 Dec 2026) for the reported-rate interval of the conflict alert
 // (OA-CA-065): the 300th frame's hash is now 611deea3...6cd7 (was 35fe03eb...bd), the digest d8696273...038f
 // (was 3efb8080...be97).
+// Re-recorded (7 Dec 2026, OA-REG-102) for the 962 px default frame and the banner texts that carry the
+// next step: the 300th frame's hash is now 21bd5b10...0048 (was 611deea3...6cd7). Checked by dumping
+// all 300 frames on the base and on this change: the only differences are warning and notice text
+// and the display counts of the wider scope (drawn, off_map, leader_lines, displayed,
+// ownership_unknown_tracks, altitude_only_blocks, coasting, uncertain, symbol_only_targets, and the
+// data blocks not placed); every track, alert, receipt and tracker counter is identical. The output
+// digest is now 99c604e4...4e24 (was d8696273...038f).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -953,10 +960,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "611deea3aaedd4f921f0e15b245808a474e18b884e6c0a7f8ba9168be5dd6cd7"
+        "21bd5b106447ec02575aaa8a89511184bf27d60d4568b50148e96f0fda130048"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "d86962736552ef3973d9dfbee1cd5ad38b93a8ed0782c61fbcd9cba7a8c6038f"
+        "99c604e490c87c2f43e87208c357afb82f203a1587aac6aed9da5e0f83794e24"
     );
 }

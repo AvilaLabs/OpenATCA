@@ -162,21 +162,36 @@ fn a_frame_that_cannot_hold_the_rows_is_refused_with_the_row_and_the_largest_siz
     assert!(check_position_fit(&TEXT_SIZES_TODAY, STRIP, today.width_px, today.height_px).is_ok());
 }
 
-// The session's 800 x 600 frame is under the legend strip's 912 px at today's own sizes, so a
-// profile is refused there with that said; at 1920 x 1080 the 17 px profile fits.
+// The old 800 x 600 frame (the session's own is 962 x 600 now) is under the legend strip's 912 px
+// at today's own sizes, so a profile is refused there with that said; at 3840 x 2160 the 17 px profile fits.
 // REQ: OA-DSP-127
 #[test]
-fn the_800_by_600_frame_does_not_hold_even_todays_sizes_and_1920_by_1080_holds_17_px() {
+fn the_800_by_600_frame_does_not_hold_even_todays_sizes_and_3840_by_2160_holds_17_px() {
     let sizes = position_sizes(&settings(250, 600)).unwrap();
     let e = check_position_fit(&sizes, STRIP, 800, 600).unwrap_err();
     assert_eq!(
         e,
         "position profile does not fit the frame: the legend strip needs 912 x 104 px and the frame is 800 x 600 px; not even today's sizes fit this frame"
     );
+    // The status strip needs 962 px at today's sizes and grows with the text size, so a 1280 px
+    // frame holds only today's 10 px (it held 13 px when the strip needed 778).
     let e = check_position_fit(&sizes, STRIP, 1280, 768).unwrap_err();
     assert!(
-        e.ends_with("the largest data block size that fits is 13 px"),
+        e.ends_with("the largest data block size that fits is 10 px"),
         "{e}"
     );
-    assert_eq!(check_position_fit(&sizes, STRIP, 1920, 1080), Ok(()));
+    // At 17 px the strip needs 962 px scaled to the size, 2033 px: a 1920 px frame holds 16 px, and
+    // the 3840 x 2160 frame of the real screens holds the 17 px profile.
+    let e = check_position_fit(&sizes, STRIP, 1920, 1080).unwrap_err();
+    assert!(
+        e.ends_with("the largest data block size that fits is 16 px"),
+        "{e}"
+    );
+    let e = check_position_fit(&sizes, STRIP, 2032, 2160).unwrap_err();
+    assert!(
+        e.contains("the regional status strip needs 2033 x 411 px"),
+        "{e}"
+    );
+    assert_eq!(check_position_fit(&sizes, STRIP, 2033, 2160), Ok(()));
+    assert_eq!(check_position_fit(&sizes, STRIP, 3840, 2160), Ok(()));
 }

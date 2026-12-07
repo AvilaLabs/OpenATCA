@@ -184,7 +184,9 @@ pub const fn tracker_log_capacity(max_tracks: usize, drain_rows: usize) -> usize
 pub const RECORDED_HOUR_EXPECTED_INTERVAL_NS: i64 = 10 * SECOND_NS;
 pub const RECORDED_HOUR_INIT_INTERVAL_NS: i64 = 30 * SECOND_NS;
 pub const RECORDED_HOUR_DROP_AFTER_NS: i64 = 120 * SECOND_NS;
-pub const FRAME_WIDTH: u32 = 800;
+/// The default scope frame and the console's smallest scope: the strip's minimum width, 6 + 119 * 8 + 4 = 962, where 119 is
+/// the characters of the widest banner line.
+pub const FRAME_WIDTH: u32 = 962;
 pub const FRAME_HEIGHT: u32 = 600;
 pub const REVIEW_FRAME_WIDTH: u32 = 1_600;
 pub const REVIEW_FRAME_HEIGHT: u32 = 1_200;
@@ -2717,10 +2719,12 @@ pub(crate) struct FurnitureLayout {
     /// Text size and row pitch of the coast list, pixels.
     pub coast_size: u8,
     pub status_chars: usize,
+    /// Text size of the `SURVEILLANCE LOST` word, pixels.
+    pub lost_size: u8,
 }
 
 /// Pixels between the reserved area of an alert list and the furniture below it. The rows' padded
-/// bounds already clear each other by 2 px, and the operator frame (800 by 600) has no pixel to spare.
+/// bounds already clear each other by 2 px, and the operator frame (962 by 600) has no pixel to spare.
 const FURNITURE_GAP_PX: i32 = 4;
 
 /// The pitch the furniture layout stands on if the alert list's pitch cannot be had: `i32::MAX / 64`
@@ -2766,11 +2770,12 @@ pub(crate) fn furniture_layout_with(top_inset_px: u32, sizes: &TextSizes) -> Fur
         coast_chars: coast::COAST_LIST_MAX_CHARS,
         coast_size: sizes.coast_list,
         status_chars: status::STATUS_AREA_MAX_CHARS,
+        lost_size: sizes.surveillance_lost,
     }
 }
 
 /// The radar rectangle is at least this tall, pixels, for the alert lists to be given a band of
-/// their own: the height it has at 800 x 600 today. A frame that would leave less keeps the lists
+/// their own: the height it has at 962 x 600 today. A frame that would leave less keeps the lists
 /// drawn over the radar picture as they were (OA-DSP-129).
 const ALERT_BAND_MIN_RADAR_PX: u32 = 320;
 
@@ -2837,9 +2842,12 @@ fn furniture_span_px(x_px: i32, size: u8, align: u8, chars: usize) -> (i32, i32)
     (b.x0, b.x1)
 }
 
-/// Whether a frame `width` wide has the coast list (at the left), the status area (at the right)
-/// and the `SURVEILLANCE LOST` notice centred between them, by the padded bounds the rendered rows
-/// are checked with, all clear of one another.
+/// Whether a frame `width` wide has the coast list (at the left) and the status area (at the right)
+/// clear of each other, and the `SURVEILLANCE LOST` notice centred clear of the coast list, by the
+/// padded bounds the rendered rows are checked with. The status area's rows are 36 characters wide
+/// and reach in under the centred notice on a narrow frame; the notice is not refused for that, it
+/// is placed below those rows by their ink (`append_lost_notice`), and `furniture_min_height_px`
+/// keeps room for it there.
 fn furniture_width_clear(layout: FurnitureLayout, width: i32) -> bool {
     use oa_display::core::list::{ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT};
     let coast = furniture_span_px(
@@ -2860,7 +2868,7 @@ fn furniture_width_clear(layout: FurnitureLayout, width: i32) -> bool {
         ALIGN_CENTRE,
         oa_display::core::safety::SURVEILLANCE_LOST_TEXT.len(),
     );
-    coast.1 <= notice.0 && notice.1 <= status.0 && coast.1 <= status.0
+    coast.1 <= notice.0 && coast.1 <= status.0
 }
 
 /// The least frame width at which the furniture stands clear (see `furniture_width_clear`). A
@@ -2875,11 +2883,15 @@ pub(crate) fn furniture_min_width_px(layout: FurnitureLayout) -> i32 {
 const MAX_FURNITURE_WIDTH_PX: i32 = 8_192;
 
 /// The least frame height that holds the furniture above the footer line: the stamp's padded
-/// bounds start 2 px above its anchor.
+/// bounds start 2 px above its anchor. The `SURVEILLANCE LOST` word must also have a place below
+/// the status rows, when it cannot stand clear of them at the centre: its padded bounds begin 2 px
+/// below the last row's padded end and run the word's size and 2 px more.
 pub(crate) fn furniture_min_height_px(layout: FurnitureLayout) -> i32 {
-    layout.coast_bottom_px.max(layout.status_bottom_px)
+    let footer = layout.coast_bottom_px.max(layout.status_bottom_px)
         + oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX
-        + 2
+        + 2;
+    let notice = layout.status_bottom_px + 2 + 2 + i32::from(layout.lost_size) + 2;
+    footer.max(notice)
 }
 
 /// Refuses a frame that cannot hold the furniture clear of the alert lists, the notice, the strip
@@ -6128,8 +6140,8 @@ fn push_strip_notice(
 }
 
 /// The controls in force, drawn right-aligned on the strip's mode row, in the alert colour: the
-/// mode label is at most 54 characters from the left margin and the notice at most 40 from the
-/// right, so the two never meet at the 778 px minimum width (checked by the strip test).
+/// mode label is at most 77 characters from the left margin and the notice at most 40 from the
+/// right, so the two never meet at the 962 px minimum width (checked by the strip test).
 fn push_alert_controls_notice(s: &mut Surveillance) -> Result<(), String> {
     use oa_display::core::status_strip::StatusStripRow;
     let Some(now_ns) = s.previous_ns else {
@@ -9229,7 +9241,12 @@ fn surveillance_present_controls_inner(
             oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
         )
     {
-        append_lost_notice(&mut s.scope.list, &s.scope.view.proj, &s.sizes)?;
+        append_lost_notice(
+            &mut s.scope.list,
+            &s.scope.view.proj,
+            &s.sizes,
+            s.scope.furniture_rows,
+        )?;
     }
     // Appended after the frame's priority-text start, so the final-monitor heading, markers and
     // labels are obstacles to the data blocks placed below, as every other alert text is.
@@ -9300,34 +9317,42 @@ fn surveillance_present_controls_inner(
     Ok((digest, final_monitor_stats))
 }
 
-/// Draws the `SURVEILLANCE LOST` notice centred in the scope, or, when the rows of an alert list
-/// stand where the centred notice would cover them, below the lowest of those rows. The lists
+/// Draws the `SURVEILLANCE LOST` notice centred in the scope, or, when the rows of an alert list,
+/// the coast list or the status area (`furniture`, the text rows those two took) stand where it
+/// would cover them, below the lowest of those rows, and again below any row it then reaches. A
+/// row is covered when the ink of the row and the word overlap, the ink being the padded bounds
+/// less their 2 px margin; the padded bounds may touch or overlap where the ink does not. The rows
 /// never move. Where the frame has no room below them the notice stays centred, over the rows:
-/// it's never left out and the frame is never refused for it.
+/// it's never left out and the frame is never refused for it (`furniture_fits` keeps the room).
 fn append_lost_notice(
     list: &mut DisplayList,
     proj: &oa_display::core::project::Projection,
     sizes: &TextSizes,
+    furniture: (usize, usize),
 ) -> Result<(), String> {
     let size = sizes.surveillance_lost;
     let inset = i32::try_from(proj.top_inset).map_err(|_| "scope inset")?;
     let width = i32::try_from(proj.width).map_err(|_| "scope width")?;
-    let top =
+    let centred_top =
         (inset + i32::try_from(proj.height).map_err(|_| "scope height")?) / 2 - i32::from(size) / 2;
-    let notice = font::text_block_bounds_px(
-        (width / 2 * 16, top * 16),
-        size,
-        oa_display::core::list::ALIGN_CENTRE,
-        oa_display::core::safety::SURVEILLANCE_LOST_TEXT.len(),
-        1,
-        u32::from(size) + 2,
-    );
+    let notice_at = |top: i32| {
+        font::text_block_bounds_px(
+            (width / 2 * 16, top * 16),
+            size,
+            oa_display::core::list::ALIGN_CENTRE,
+            oa_display::core::safety::SURVEILLANCE_LOST_TEXT.len(),
+            1,
+            u32::from(size) + 2,
+        )
+    };
     let list_pitch = alert_list_pitch(sizes.alert_list)?;
     let first_row_y = (alert_list_band_top(proj, sizes)? + CA_LIST_MARGIN_PX) * 16;
-    let mut clear_top: Option<i32> = None;
+    // The padded bounds of every row the word must keep clear of.
+    let mut rows = Vec::new();
     for row in 0..list.texts.x.len() {
-        // Only the rows of the two alert lists: their size and layer, at their own columns and on
-        // their rows' pitch.
+        if text_at(list, row).is_empty() {
+            continue;
+        }
         let (Some(&x), Some(&y), Some(&row_size), Some(&layer)) = (
             list.texts.x.get(row),
             list.texts.y.get(row),
@@ -9336,23 +9361,39 @@ fn append_lost_notice(
         ) else {
             continue;
         };
+        // The rows of the two alert lists: their size and layer, at their own columns and on
+        // their rows' pitch; and the rows of the coast list and the status area.
         let on_list = row_size == sizes.alert_list
             && layer == CA_LABEL_LAYER
             && (x == CA_LIST_MARGIN_PX * 16 || x == (width - CA_LIST_MARGIN_PX) * 16)
             && (y - first_row_y) % (list_pitch * 16) == 0;
-        if !on_list || text_at(list, row).is_empty() {
-            continue;
+        if on_list || (furniture.0..furniture.1).contains(&row) {
+            rows.push(text_row_bounds(list, row)?);
         }
-        let b = text_row_bounds(list, row)?;
-        // The rows' ink is the padded bounds less their 2 px margin.
-        let covered = b.x0 + 2 < notice.x1 - 2
-            && notice.x0 + 2 < b.x1 - 2
-            && b.y0 + 2 < notice.y1 - 2
-            && notice.y0 + 2 < b.y1 - 2;
+    }
+    // Moves down below the lowest covered row until nothing is covered. A move only goes down, by
+    // at least a pixel, so it ends; the bound is the rows' own count.
+    let mut clear_top: Option<i32> = None;
+    let mut top = centred_top;
+    for _ in 0..=rows.len() {
+        let notice = notice_at(top);
+        let below = rows
+            .iter()
+            .filter(|b| {
+                b.x0 + 2 < notice.x1 - 2
+                    && notice.x0 + 2 < b.x1 - 2
+                    && b.y0 + 2 < notice.y1 - 2
+                    && notice.y0 + 2 < b.y1 - 2
+            })
+            .map(|b| b.y1 + 2)
+            .max();
         // The notice's padded bounds start 2 px above its anchor.
-        if covered {
-            let below = b.y1 + 2;
-            clear_top = Some(clear_top.map_or(below, |t| t.max(below)));
+        match below {
+            Some(t) if t > top => {
+                clear_top = Some(t);
+                top = t;
+            }
+            _ => break,
         }
     }
     oa_display::core::safety::build_surveillance_lost_clear_of(list, proj, sizes, clear_top)
@@ -15908,7 +15949,7 @@ mod tests {
             assert!(oa_display::core::safety::net_also_line(&mut line, &status));
             assert_eq!(
                 oa_display::core::text::text_str(&line),
-                "CONFLICT ALERT ALSO: SUPPRESSION LOG FULL 2",
+                "CONFLICT ALERT ALSO: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN 2",
                 "cycle {k}"
             );
             let _ = frame;
@@ -16221,7 +16262,7 @@ mod tests {
     {
         use oa_scope_replay::position::{position_sizes, PositionSettings};
         let big = SurveillanceProfile {
-            frame_width: 1920,
+            frame_width: 2048,
             frame_height: 1080,
             ..DEFAULT_SURVEILLANCE_PROFILE
         };
@@ -16330,7 +16371,7 @@ mod tests {
                     "{size} px row {row}: {b:?} band {status}..{top}"
                 );
                 assert!(
-                    b.x0 >= 0 && b.x1 <= 1920,
+                    b.x0 >= 0 && b.x1 <= 2048,
                     "{size} px row {row} is cut by the frame"
                 );
             }
@@ -16840,11 +16881,11 @@ mod tests {
     fn a_position_profile_is_applied_before_the_first_frame_and_refused_by_name_otherwise(
     ) -> Result<(), String> {
         use oa_scope_replay::position::{check_position_fit, position_sizes, PositionSettings};
-        // The session's own 800 x 600 frame is under the legend strip's width at today's sizes, so
-        // the profile is applied on a 1920 x 1080 frame.
+        // The session's own 962 x 600 frame is under the strip's width at the 17 px profile (2033
+        // px), so the profile is applied on a 3840 x 2160 frame.
         let big = SurveillanceProfile {
-            frame_width: 1920,
-            frame_height: 1080,
+            frame_width: 3840,
+            frame_height: 2160,
             ..DEFAULT_SURVEILLANCE_PROFILE
         };
         let new = || surveillance_new_with_profile(test_model(), test_config(100.0), big);
@@ -16894,7 +16935,7 @@ mod tests {
             (s.sizes, s.profile.brightness_pct),
             (TEXT_SIZES_TODAY, None)
         );
-        // The default 800 x 600 frame is refused for any profile, naming the row.
+        // The default 962 x 600 frame is refused for any profile, naming the row.
         let mut small = surveillance_new_with_profile(
             test_model(),
             test_config(100.0),
@@ -16902,7 +16943,9 @@ mod tests {
         )?;
         let e = surveillance_set_position(&mut small, &at(350, 500, None)).unwrap_err();
         assert!(
-            e.contains("the legend strip needs 912 x 104 px and the frame is 800 x 600 px"),
+            e.contains(
+                "the regional status strip needs 1200 x 360 px and the frame is 962 x 600 px"
+            ),
             "{e}"
         );
         assert_eq!(small.sizes, TEXT_SIZES_TODAY);
@@ -17207,10 +17250,10 @@ mod tests {
         let row = (0..s.scope.list.texts.x.len())
             .find(|&row| text_at(&s.scope.list, row) == "SURVEILLANCE LOST")
             .expect("the large notice is drawn");
-        // At least three times the 7 px mode row; centred across the 800 px frame (x = 400 px) and
+        // At least three times the 7 px mode row; centred across the 962 px frame (x = 481 px) and
         // in the scope area between the strip inset and the bottom edge.
         assert!(s.scope.list.texts.size[row] >= 21);
-        assert_eq!(s.scope.list.texts.x[row], 400 * 16);
+        assert_eq!(s.scope.list.texts.x[row], 481 * 16);
         let proj = &s.scope.view.proj;
         let middle = i32::try_from((proj.top_inset + proj.height) / 2).unwrap();
         let half = i32::from(s.scope.list.texts.size[row]) / 2;
@@ -17823,8 +17866,8 @@ mod tests {
     // Derivation: with the input log stopped, its line leads the track-loss row. When the row is
     // too full for every notice, the others give way, last first; the alert-track-lost line and the
     // log line stay. Here all five joined are 19 + 33 + 27 + 24 + 31 plus four separators = 146
-    // characters, over the 96 the row holds: the declutter and tracks-not-shown notices give way,
-    // leaving 19 + 33 + 24 + 6 = 82 characters in the alert colour, nothing drawn past the row.
+    // characters, over the 119 the row holds: the declutter notice gives way, leaving 19 + 33 + 27
+    // + 24 plus three separators = 112 characters in the alert colour, nothing drawn past the row.
     // REQ: OA-DSP-096
     #[test]
     fn a_stopped_input_log_has_a_line_and_never_displaces_the_alert_track_lost_line() {
@@ -17862,10 +17905,10 @@ mod tests {
         let text = &row[0].text;
         assert_eq!(
             text,
-            &format!("INPUT LOG STOPPED 7 | REFUSED ABCDEF12 BAD GEOMETRY +90 | {lost}")
+            &format!("INPUT LOG STOPPED 7 | REFUSED ABCDEF12 BAD GEOMETRY +90 | TRACKS NOT SHOWN 4294967295 | {lost}")
         );
-        assert_eq!(text.len(), 19 + 33 + 24 + 6);
-        assert!(text.len() <= 96);
+        assert_eq!(text.len(), 19 + 33 + 27 + 24 + 9);
+        assert!(text.len() <= 119);
         assert_eq!(drawn_colour(&s, text), Some(oa_display::palette::ALERT));
         // Display only: the frame's warnings, which its state digest covers, do not carry it.
         let warnings = surveillance_current_warnings(&s).unwrap();
@@ -17888,11 +17931,11 @@ mod tests {
         assert_eq!(alert_end_not_audited_text(3), "ALERT END NOT AUDITED 3");
         let other = vec!["TRACKS NOT SHOWN 9".to_owned()];
         assert_eq!(
-            loss_row_with_lead_lines(&s, &[], Some(7), 2, 96),
+            loss_row_with_lead_lines(&s, &[], Some(7), 2, 119),
             "INPUT LOG STOPPED 7 | ALERT END NOT AUDITED 2"
         );
         assert_eq!(
-            loss_row_with_lead_lines(&s, &other, None, 3, 96),
+            loss_row_with_lead_lines(&s, &other, None, 3, 119),
             "ALERT END NOT AUDITED 3 | TRACKS NOT SHOWN 9"
         );
         assert_eq!(
@@ -17900,7 +17943,7 @@ mod tests {
             "ALERT END NOT AUDITED 3"
         );
         assert_eq!(
-            loss_row_with_lead_lines(&s, &other, Some(7), 0, 96),
+            loss_row_with_lead_lines(&s, &other, Some(7), 0, 119),
             "INPUT LOG STOPPED 7 | TRACKS NOT SHOWN 9"
         );
     }
@@ -19532,7 +19575,7 @@ mod tests {
             status_aux_text_bytes().unwrap(),
             STATUS_AUX_TEXT_BYTES
                 + 64
-                + 96
+                + 119
                 + crate::alert_control::NOTICE_MAX_CHARS
                 + NOTE_TEXT_BYTES
         );

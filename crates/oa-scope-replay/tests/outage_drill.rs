@@ -1506,11 +1506,15 @@ impl Drill {
             let age_s = second.saturating_sub(2);
             let age = format!("{:.1}S", f64::from(age_s));
             assert!(
-                shown_warnings.contains(&format!("FEED ADSB LOST {age}").as_str()),
+                shown_warnings.contains(
+                    &format!("FEED ADSB LOST - REPORT TO TECHNICIAN, AGE {age}").as_str()
+                ),
                 "missing ADS-B loss warning at {second}s: {shown_warnings:?}"
             );
             assert!(
-                shown_warnings.contains(&format!("FEED RADAR LOST {age}").as_str()),
+                shown_warnings.contains(
+                    &format!("FEED RADAR LOST - REPORT TO TECHNICIAN, AGE {age}").as_str()
+                ),
                 "missing radar loss warning at {second}s: {shown_warnings:?}"
             );
             // A quarantined input may leave the last admitted position older than the last
@@ -1518,7 +1522,9 @@ impl Drill {
             let picture_age_ns = at_ns - tracker_newest_update_ns(&self.tracker);
             let picture_age = format!("{:.1}S", picture_age_ns as f64 / S as f64);
             assert!(
-                shown_warnings.contains(&format!("PICTURE FROZEN {picture_age}").as_str()),
+                shown_warnings.contains(
+                    &format!("PICTURE FROZEN - REPORT TO TECHNICIAN, AGE {picture_age}").as_str()
+                ),
                 "missing frozen-picture warning at {second}s: {shown_warnings:?}"
             );
         }
@@ -1638,8 +1644,8 @@ impl Drill {
                 s.starts_with("FEED ")
                     || s.starts_with("PICTURE ")
                     || s.starts_with("MSAW ")
-                    || s.starts_with("REG SUSPECT ")
-                    || s.starts_with("REG NOT CONVERGING ")
+                    || s.starts_with("REG SUSPECT")
+                    || s.starts_with("REG NOT CONVERGING")
             })
             .collect();
         if let Some(expected) = expected_warnings {
@@ -2936,7 +2942,7 @@ fn warning_count(scope: &Replay) -> usize {
             s.starts_with("FEED ")
                 || s.starts_with("PICTURE ")
                 || s.starts_with("MSAW ")
-                || s.starts_with("REG SUSPECT ")
+                || s.starts_with("REG SUSPECT")
         })
         .count()
 }
@@ -3029,7 +3035,7 @@ fn radar_processing_loss_appears_on_a_fresh_scope() {
     d.feeds[1] = warning;
     d.offer(A, 1, 1);
     d.offer(B, 2, 1);
-    d.frame(1, &["FEED RADAR COVERAGE LIMITED"]);
+    d.frame(1, &["FEED RADAR COVERAGE LIMITED - REPORT TO TECHNICIAN"]);
     let colour = palette::bytes_of(palette::ALERT).unwrap();
     assert!(d.scope.buf.chunks_exact(4).any(|pixel| pixel == colour));
 }
@@ -3068,7 +3074,7 @@ fn a_suspect_radar_registration_appears_on_a_fresh_scope_with_its_count() {
     d.feeds[1] = notice;
     d.offer(A, 1, 1);
     d.offer(B, 2, 1);
-    d.frame(1, &["REG SUSPECT R3 2"]);
+    d.frame(1, &["REG SUSPECT - REPORT TO TECHNICIAN, R3 2"]);
 }
 
 // REQ: OA-DSP-073
@@ -3107,7 +3113,7 @@ fn a_radar_whose_registration_is_not_converging_appears_on_a_fresh_scope_with_it
     d.feeds[1] = registration_notice(3, &st).unwrap();
     d.offer(A, 1, 1);
     d.offer(B, 2, 1);
-    d.frame(1, &["REG NOT CONVERGING R3 3"]);
+    d.frame(1, &["REG NOT CONVERGING - REPORT TO TECHNICIAN, R3 3"]);
 }
 
 // This is a process fault injection over synthetic records; it does not claim production
@@ -3575,10 +3581,10 @@ fn blackout_and_staggered_recovery_keep_tracks_and_clear_only_recovered_warnings
     d.frame(
         40,
         &[
-            "PICTURE FROZEN 30.0S",
-            "MSAW UNAVAILABLE: STATE STALE, AGE 30S",
-            "FEED ADSB LOST 30.0S",
-            "FEED RADAR LOST 30.0S",
+            "PICTURE FROZEN - REPORT TO TECHNICIAN, AGE 30.0S",
+            "MSAW UNAVAILABLE: STATE STALE - REPORT TO TECHNICIAN, AGE 30S",
+            "FEED ADSB LOST - REPORT TO TECHNICIAN, AGE 30.0S",
+            "FEED RADAR LOST - REPORT TO TECHNICIAN, AGE 30.0S",
         ],
     );
     assert_eq!(tracker_newest_update_ns(&d.tracker), last_healthy);
@@ -3593,9 +3599,9 @@ fn blackout_and_staggered_recovery_keep_tracks_and_clear_only_recovered_warnings
     d.frame(
         41,
         &[
-            "PICTURE FROZEN 31.0S",
-            "MSAW UNAVAILABLE: STATE STALE, AGE 31S",
-            "FEED RADAR LOST 31.0S",
+            "PICTURE FROZEN - REPORT TO TECHNICIAN, AGE 31.0S",
+            "MSAW UNAVAILABLE: STATE STALE - REPORT TO TECHNICIAN, AGE 31S",
+            "FEED RADAR LOST - REPORT TO TECHNICIAN, AGE 31.0S",
         ],
     );
 
@@ -3604,8 +3610,8 @@ fn blackout_and_staggered_recovery_keep_tracks_and_clear_only_recovered_warnings
     d.frame(
         41,
         &[
-            "MSAW UNAVAILABLE: STATE STALE, AGE 31S",
-            "FEED RADAR LOST 31.0S",
+            "MSAW UNAVAILABLE: STATE STALE - REPORT TO TECHNICIAN, AGE 31S",
+            "FEED RADAR LOST - REPORT TO TECHNICIAN, AGE 31.0S",
         ],
     );
     let flags = targets_columns(&d.scope.set).flags;
@@ -3614,7 +3620,10 @@ fn blackout_and_staggered_recovery_keep_tracks_and_clear_only_recovered_warnings
 
     d.feeds[1].state = FeedState::Live;
     d.offer(B, 2, 42);
-    d.frame(42, &["MSAW UNAVAILABLE: STATE STALE, AGE 32S"]);
+    d.frame(
+        42,
+        &["MSAW UNAVAILABLE: STATE STALE - REPORT TO TECHNICIAN, AGE 32S"],
+    );
     for (addr, second) in [(A, 41), (B, 42)] {
         assert!(d.out.addr.iter().enumerate().any(|(i, &stored)| {
             stored == addr

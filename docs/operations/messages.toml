@@ -833,199 +833,199 @@ technician = false
 
 [[message]]
 id = "MSG-064"
-text = " CLOCK MISMATCH"
+text = " CLOCK MISMATCH - REPORT TO TECHNICIAN"
 condition = "a feed's clock disagrees with the picture's"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-065"
-text = " COVERAGE LIMITED"
+text = " COVERAGE LIMITED - REPORT TO TECHNICIAN"
 condition = "a feed covers less than the picture"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-066"
-text = " DISCONNECTED"
+text = " DISCONNECTED - REPORT TO TECHNICIAN"
 condition = "a feed is disconnected"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-067"
-text = " HEALTH INCONSISTENT"
+text = " HEALTH INCONSISTENT - REPORT TO TECHNICIAN"
 condition = "a feed's health report contradicts itself"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-068"
-text = " LOST "
+text = " LOST - REPORT TO TECHNICIAN, AGE "
 condition = "a feed has sent nothing for longer than its limit"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-069"
-text = " LOST >49D"
+text = " LOST >49D - REPORT TO TECHNICIAN"
 condition = "a feed has been lost for more than 49 days"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-070"
-text = " NO MESSAGE SEEN"
+text = " NO MESSAGE SEEN - REPORT TO TECHNICIAN"
 condition = "a feed has never sent a message"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-071"
-text = " SLOW "
+text = " SLOW - REPORT TO TECHNICIAN, AGE "
 condition = "a feed is slower than its limit"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-072"
-text = " SLOW >49D"
+text = " SLOW >49D - REPORT TO TECHNICIAN"
 condition = "a feed has been slow for more than 49 days"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-073"
-text = " REJECTED "
+text = " REJECTED - REPORT TO TECHNICIAN, COUNT "
 condition = "a feed's input is rejected"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-074"
-text = "REG SUSPECT "
+text = "REG SUSPECT - REPORT TO TECHNICIAN, "
 condition = "a radar's registration is suspect"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-075"
-text = "REG NOT CONVERGING "
+text = "REG NOT CONVERGING - REPORT TO TECHNICIAN, "
 condition = "a radar's registration does not converge"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-076"
 text = " DEGRADED: "
 condition = "a safety net is degraded"
-next_action = "REPORT TO TECHNICIAN"
+next_action = "the reason that follows names the technician"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
+held = false
 technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+why = "the line this text is part of always carries REPORT TO TECHNICIAN in its other part, so it is not repeated here"
 
 [[message]]
 id = "MSG-077"
 text = " UNAVAILABLE: "
 condition = "a safety net is unavailable"
-next_action = "REPORT TO TECHNICIAN"
+next_action = "the reason that follows names the technician"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
+held = false
 technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+why = "the line this text is part of always carries REPORT TO TECHNICIAN in its other part, so it is not repeated here"
 
 [[message]]
 id = "MSG-078"
@@ -1068,17 +1068,17 @@ technician = false
 
 [[message]]
 id = "MSG-081"
-text = "CA DEGRADED, "
+text = "CA DEGRADED - REPORT TO TECHNICIAN, "
 condition = "the conflict alert status line, degraded"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-082"
@@ -1095,157 +1095,157 @@ technician = false
 
 [[message]]
 id = "MSG-083"
-text = "CA UNAVAILABLE, "
+text = "CA UNAVAILABLE - REPORT TO TECHNICIAN, "
 condition = "the conflict alert status line, unavailable"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-084"
-text = "PICTURE FROZEN"
+text = "PICTURE FROZEN - REPORT TO TECHNICIAN, AGE "
 condition = "no track update within the freeze limit"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-085"
-text = ", NO TRACK UPDATE"
+text = "PICTURE FROZEN, NO TRACK UPDATE - REPORT TO TECHNICIAN"
 condition = "the picture froze with no track update ever seen"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-086"
-text = "PICTURE TIME INCONSISTENT"
+text = "PICTURE TIME INCONSISTENT - REPORT TO TECHNICIAN"
 condition = "the picture's times contradict each other"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-087"
-text = "SAFETY RECORD INCOMPLETE:"
+text = "SAFETY RECORD INCOMPLETE - REPORT TO TECHNICIAN:"
 condition = "the safety record lost events, suppressions or states"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-088"
-text = "INHIBITION AREAS NOT DRAWN: "
+text = "INHIBITION AREAS NOT DRAWN - REPORT TO TECHNICIAN: "
 condition = "inhibition areas do not fit the picture"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-089"
-text = "TARGETS UNDER BANNER: "
+text = "TARGETS UNDER BANNER - REPORT TO TECHNICIAN: "
 condition = "targets lie under the banner"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-090"
-text = " MORE STATES NOT SHOWN"
+text = " MORE STATES NOT SHOWN - REPORT TO TECHNICIAN"
 condition = "the banner has no room for the last states"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-091"
-text = "PROBE DEGRADED: "
+text = "PROBE DEGRADED - REPORT TO TECHNICIAN: "
 condition = "the conflict probe left pairs unevaluated"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-092"
 text = "PROBE: SUA"
 condition = "special-use volumes are not loaded or held inactive"
-next_action = "REPORT TO TECHNICIAN"
+next_action = "the not-loaded part of the line names the technician"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
+held = false
 technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+why = "the line this text is part of always carries REPORT TO TECHNICIAN in its other part, so it is not repeated here"
 
 [[message]]
 id = "MSG-093"
-text = " NOT LOADED ("
+text = " NOT LOADED - REPORT TO TECHNICIAN ("
 condition = "special-use volumes were not loaded"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-094"
@@ -1262,17 +1262,17 @@ technician = false
 
 [[message]]
 id = "MSG-095"
-text = "SAFETY DISPLAY ERROR "
+text = "SAFETY DISPLAY ERROR - REPORT TO TECHNICIAN: "
 condition = "the safety display could not be built"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-096"
@@ -1286,21 +1286,21 @@ changed = false
 no_action = false
 held = true
 technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+why = "the text with its next step is 40 characters, 960 px wide at its 24 px size; it would not stand clear of the coast list and the status area at the 962 px minimum width, so where the step is drawn needs a layout decision"
 
 [[message]]
 id = "MSG-097"
-text = "NOT PROVIDED: "
+text = "NOT PROVIDED - REPORT TO TECHNICIAN: "
 condition = "this build provides none of the named functions"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-098"
@@ -1330,45 +1330,45 @@ technician = false
 
 [[message]]
 id = "MSG-100"
-text = "MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF"
+text = "MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF - REPORT TO TECHNICIAN"
 condition = "the scope shows flight data only because surveillance is lost"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/status_strip.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-101"
-text = "DEGRADED"
+text = "DEGRADED - REPORT TO TECHNICIAN"
 condition = "the surveillance state is degraded"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/status_area.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-102"
-text = "FAILED"
+text = "FAILED - REPORT TO TECHNICIAN"
 condition = "the surveillance state is failed"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/status_area.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-103"
@@ -1411,45 +1411,45 @@ technician = false
 
 [[message]]
 id = "MSG-106"
-text = "TARGETS NOT DRAWN: "
+text = "TARGETS NOT DRAWN - REPORT TO TECHNICIAN: "
 condition = "more targets than the display holds"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/traffic.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-107"
 text = " (DISPLAY FULL AT "
 condition = "the capacity of the display is stated"
-next_action = "REPORT TO TECHNICIAN"
+next_action = "the notice it follows names the technician"
 source = "crates/oa-display/src/core/traffic.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
+held = false
 technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+why = "the line this text is part of always carries REPORT TO TECHNICIAN in its other part, so it is not repeated here"
 
 [[message]]
 id = "MSG-108"
-text = "TARGETS MALFORMED: "
+text = "TARGETS MALFORMED - REPORT TO TECHNICIAN: "
 condition = "targets were refused as malformed"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/traffic.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-109"
@@ -1557,213 +1557,213 @@ technician = false
 
 [[message]]
 id = "MSG-117"
-text = "ALTIMETER REFUSED"
+text = "ALTIMETER REFUSED - REPORT TO TECHNICIAN"
 condition = "a net refused the altimeter setting"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-118"
-text = "ALTITUDE MISSING"
+text = "ALTITUDE MISSING - REPORT TO TECHNICIAN"
 condition = "a net has no altitude"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-119"
-text = "BUDGET EXCEEDED"
+text = "BUDGET EXCEEDED - REPORT TO TECHNICIAN"
 condition = "a net ran past its time budget"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-120"
-text = "CYCLE FAILED"
+text = "CYCLE FAILED - REPORT TO TECHNICIAN"
 condition = "a net's cycle failed"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-121"
-text = "DEVELOPMENT SETTINGS"
+text = "DEVELOPMENT SETTINGS - REPORT TO TECHNICIAN"
 condition = "a net runs with development settings"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-122"
-text = "INPUT MISSING"
+text = "INPUT MISSING - REPORT TO TECHNICIAN"
 condition = "a net lacks an input"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-123"
-text = "MAINTENANCE"
+text = "MAINTENANCE - REPORT TO TECHNICIAN"
 condition = "a net is in maintenance"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-124"
-text = "NEVER REPORTED"
+text = "NEVER REPORTED - REPORT TO TECHNICIAN"
 condition = "a net has never reported"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-125"
-text = "OBSTACLE OUT OF DATE"
+text = "OBSTACLE OUT OF DATE - REPORT TO TECHNICIAN"
 condition = "the obstacle data is out of date"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-126"
-text = "OBSTACLES REJECTED"
+text = "OBSTACLES REJECTED - REPORT TO TECHNICIAN"
 condition = "the obstacle data was rejected"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-127"
-text = "STATE DATED AHEAD"
+text = "STATE DATED AHEAD - REPORT TO TECHNICIAN"
 condition = "a net's state is dated ahead of the picture"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-128"
-text = "STATE STALE"
+text = "STATE STALE - REPORT TO TECHNICIAN"
 condition = "a net's state is stale"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-129"
-text = "SUPPRESSION LOG FULL"
+text = "SUPPRESSION LOG FULL - REPORT TO TECHNICIAN"
 condition = "the suppression log is full"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-130"
-text = "SURVEILLANCE LOST"
+text = "SURVEILLANCE LOST - REPORT TO TECHNICIAN"
 condition = "a net has lost surveillance"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-131"
-text = "UNCERTAINTY CAPPED"
+text = "UNCERTAINTY CAPPED - REPORT TO TECHNICIAN"
 condition = "a net's position uncertainty is capped"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-safety/src/net.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "a longer banner line moves the reserved header width pin from 778 to 962 px (safety.rs the_reserved_header_is_as_wide_as_the_widest_banner_line, status_strip.rs profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets); no pin is moved without a decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-132"
@@ -2704,9 +2704,9 @@ technician = false
 
 [[message]]
 id = "MSG-203"
-text = "requested scope size is smaller than the 800x600 minimum; give 800x600 or larger"
-condition = "--scope-size is under 800x600"
-next_action = "give 800x600 or larger"
+text = "requested scope size is smaller than the 962x600 minimum; give 962x600 or larger"
+condition = "--scope-size is under 962x600"
+next_action = "give 962x600 or larger"
 source = "tools/oa-regional-session/src/operator.rs"
 failure = true
 in_text = false
@@ -2756,8 +2756,8 @@ technician = false
 
 [[message]]
 id = "MSG-207"
-text = "selected KMS mode is smaller than the 800x600 minimum scope; choose a larger display mode"
-condition = "the display mode chosen is under 800x600"
+text = "selected KMS mode is smaller than the 962x600 minimum scope; choose a larger display mode"
+condition = "the display mode chosen is under 962x600"
 next_action = "choose a larger display mode"
 source = "tools/oa-regional-session/src/operator.rs"
 failure = true

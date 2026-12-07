@@ -1058,7 +1058,7 @@ fn a_replay_frame_marks_current_positions_separately_from_drawn_targets() {
     }));
     assert!((0..r.list.texts.x.len()).any(|i| {
         let (s, n) = (r.list.texts.start[i] as usize, r.list.texts.len[i] as usize);
-        r.list.text[s..s + n].starts_with("TARGETS NOT DRAWN: 1")
+        r.list.text[s..s + n].starts_with("TARGETS NOT DRAWN - REPORT TO TECHNICIAN: 1")
     }));
 }
 

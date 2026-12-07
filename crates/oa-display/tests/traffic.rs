@@ -731,7 +731,10 @@ fn a_full_set_refuses_counts_and_the_frame_says_so() {
         .into_iter()
         .find(|t| t.0.starts_with("TARGETS NOT DRAWN"))
         .unwrap();
-    assert_eq!(notice.0, "TARGETS NOT DRAWN: 2 (DISPLAY FULL AT 2)");
+    assert_eq!(
+        notice.0,
+        "TARGETS NOT DRAWN - REPORT TO TECHNICIAN: 2 (DISPLAY FULL AT 2)"
+    );
     assert_eq!(notice.2, pal::ALERT);
     assert_eq!(notice.1, (8 * 16, 600 * 16 - 22 * 16));
     // The next frame starts clean, and with no refusal there is no notice.
@@ -971,7 +974,10 @@ fn an_invalid_target_is_refused_counted_and_said_on_the_frame_never_defaulted() 
         .into_iter()
         .find(|t| t.0.starts_with("TARGETS MALFORMED"))
         .unwrap();
-    assert_eq!(notice.0, "TARGETS MALFORMED: 4 (REFUSED)");
+    assert_eq!(
+        notice.0,
+        "TARGETS MALFORMED - REPORT TO TECHNICIAN: 4 (REFUSED)"
+    );
     assert_eq!(notice.2, pal::ALERT);
     // One line above the targets-not-drawn notice.
     assert_eq!(notice.1, (8 * 16, 600 * 16 - 36 * 16));

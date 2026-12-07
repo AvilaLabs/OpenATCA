@@ -27,7 +27,9 @@ const S: i64 = 1_000_000_000;
 const T0: i64 = 1_794_772_800 * S;
 const ADDR: u32 = 0xA00001;
 const CALLSIGN: [u8; 8] = *b"DAL56\0\0\0";
-const WIDTH: u32 = 800;
+// The frame holds the longest warning of the test, `MSAW DEGRADED: BUDGET EXCEEDED - REPORT TO
+// TECHNICIAN, WHOLE, COUNT 1, AGE 2S` (77 characters at 12 px from 8 px in, 932 px).
+const WIDTH: u32 = 960;
 const HEIGHT: u32 = 360;
 const SPEC: FrameSpec = FrameSpec {
     width: WIDTH,
@@ -284,9 +286,9 @@ fn ownership_after_timeout_stays_actionable_beside_frozen_and_degraded_warnings(
     replay_raster(&mut replay).unwrap();
 
     let labels = texts(&replay);
-    let frozen = "PICTURE FROZEN 2.0S";
-    let degraded = "MSAW DEGRADED: BUDGET EXCEEDED, WHOLE, COUNT 1, AGE 2S";
-    let feed_lost = "FEED ADSB LOST 2.0S";
+    let frozen = "PICTURE FROZEN - REPORT TO TECHNICIAN, AGE 2.0S";
+    let degraded = "MSAW DEGRADED: BUDGET EXCEEDED - REPORT TO TECHNICIAN, WHOLE, COUNT 1, AGE 2S";
+    let feed_lost = "FEED ADSB LOST - REPORT TO TECHNICIAN, AGE 2.0S";
     let owner_line = "FLIGHT DAL56 OWNER ZAU12 | CURRENT";
     assert!(labels.contains(&frozen), "{labels:?}");
     assert!(labels.contains(&degraded), "{labels:?}");
@@ -433,10 +435,12 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
     assert_eq!(cold.traffic.drawn, 0);
     replay_raster(&mut replay).unwrap();
     let cold_labels = texts(&replay);
-    assert!(cold_labels.contains(&"PICTURE FROZEN, NO TRACK UPDATE"));
-    assert!(cold_labels.contains(&"MSAW UNAVAILABLE: NEVER REPORTED, AGE --"));
-    assert!(cold_labels.contains(&"FEED ADSB LOST 5.0S"));
-    assert!(cold_labels.contains(&"FEED RADAR LOST 5.0S"));
+    assert!(cold_labels.contains(&"PICTURE FROZEN, NO TRACK UPDATE - REPORT TO TECHNICIAN"));
+    assert!(
+        cold_labels.contains(&"MSAW UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN, AGE --")
+    );
+    assert!(cold_labels.contains(&"FEED ADSB LOST - REPORT TO TECHNICIAN, AGE 5.0S"));
+    assert!(cold_labels.contains(&"FEED RADAR LOST - REPORT TO TECHNICIAN, AGE 5.0S"));
 
     // One synthetic accepted track update makes the picture fresh and restores ADS-B. The MSAW
     // net has not reported and the separate radar feed is still lost.
@@ -470,8 +474,10 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
     assert!(track_labels
         .iter()
         .all(|line| !line.starts_with("PICTURE ")));
-    assert!(track_labels.contains(&"MSAW UNAVAILABLE: NEVER REPORTED, AGE --"));
-    assert!(track_labels.contains(&"FEED RADAR LOST 6.0S"));
+    assert!(
+        track_labels.contains(&"MSAW UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN, AGE --")
+    );
+    assert!(track_labels.contains(&"FEED RADAR LOST - REPORT TO TECHNICIAN, AGE 6.0S"));
     assert!(track_labels
         .iter()
         .all(|line| !line.starts_with("FEED ADSB")));
@@ -513,12 +519,12 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
     assert!(recovered_labels
         .iter()
         .all(|line| !line.starts_with("MSAW ")));
-    assert!(recovered_labels
-        .iter()
-        .any(|line| line.starts_with("CONFLICT ALERT UNAVAILABLE: NEVER REPORTED")));
+    assert!(recovered_labels.iter().any(|line| line
+        .starts_with("CONFLICT ALERT UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN")));
     // The two functions this build does not implement are named once on the NOT PROVIDED line and
     // take no banner row of their own.
-    assert!(recovered_labels.contains(&"NOT PROVIDED: AREA PROXIMITY, APPROACH PATH"));
+    assert!(recovered_labels
+        .contains(&"NOT PROVIDED - REPORT TO TECHNICIAN: AREA PROXIMITY, APPROACH PATH"));
     assert!(recovered_labels
         .iter()
         .all(|line| !line.starts_with("AREA PROXIMITY ") && !line.starts_with("APPROACH PATH ")));

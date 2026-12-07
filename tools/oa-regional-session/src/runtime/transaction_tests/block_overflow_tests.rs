@@ -37,9 +37,9 @@ fn overflow_count(rows: &[surveillance::SurveillanceTextRow], text: &str) -> usi
 // REQ: OA-REG-019, OA-DSP-078
 #[test]
 fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
-    const FROZEN: &str = "PICTURE FROZEN, NO TRACK UPDATE";
-    const WHOLE_PROFILE_WIDTH: u32 = 778;
-    const MAX_SAFETY_ROW: &str = "CONFLICT ALERT DEGRADED: SUPPRESSION LOG FULL, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64";
+    const FROZEN: &str = "PICTURE FROZEN, NO TRACK UPDATE - REPORT TO TECHNICIAN";
+    const WHOLE_PROFILE_WIDTH: u32 = 962;
+    const MAX_SAFETY_ROW: &str = "CONFLICT ALERT DEGRADED: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64";
     let max_safety_bounds = oa_display::core::status_strip::regional_status_plan()
         .unwrap()
         .row(oa_display::core::status_strip::StatusStripRow::Safety(0))
@@ -47,7 +47,8 @@ fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
         .bounds_for(MAX_SAFETY_ROW)
         .unwrap();
     // INH is bounded by the real 64-entry inhibition table; this is the longest reachable row.
-    assert_eq!(MAX_SAFETY_ROW.chars().count(), 96);
+    assert_eq!(MAX_SAFETY_ROW.chars().count(), 119);
+    assert_eq!(6 + 119 * 8 + 4, WHOLE_PROFILE_WIDTH);
     assert_eq!(max_safety_bounds.x1, WHOLE_PROFILE_WIDTH as i32);
     let mut profile = overflow_profile(2).surveillance;
     profile.frame_width = WHOLE_PROFILE_WIDTH;
@@ -79,7 +80,7 @@ fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
     .expect("one pixel below the complete strip width is refused");
     assert_eq!(
         error,
-        "rendered regional strip requires width 778 px; profile width is 777"
+        "rendered regional strip requires width 962 px; profile width is 961"
     );
 
     let mut session = surveillance::surveillance_new_with_profile(
@@ -137,8 +138,9 @@ fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
 // REQ: OA-REG-019, OA-DSP-078
 #[test]
 fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
-    const WHOLE_PROFILE_WIDTH: u32 = 778;
-    const DEGRADED: &str = "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED, WHOLE, COUNT 1, AGE 0S";
+    const WHOLE_PROFILE_WIDTH: u32 = 962;
+    const DEGRADED: &str =
+        "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED - REPORT TO TECHNICIAN, WHOLE, COUNT 1, AGE 0S";
     let mut profile = overflow_profile(2);
     profile.surveillance.max_ca_work_per_frame = 1;
     profile.surveillance.frame_width = WHOLE_PROFILE_WIDTH;
@@ -172,7 +174,7 @@ fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
     .expect("one pixel below the complete strip width is refused");
     assert_eq!(
         error,
-        "rendered regional strip requires width 778 px; profile width is 777"
+        "rendered regional strip requires width 962 px; profile width is 961"
     );
 
     let mut runtime = regional_new_with_profile(
@@ -498,7 +500,7 @@ fn mixed_grade_open_table_refusal_is_disclosed_by_runtime_notice() {
 
 // The smallest rendered canvas: the 280 px strip (the 244 px of the earlier alert rows plus the
 // 36 px of the final-monitor heading and overflow rows) plus the 76 px selection reserve.
-const COMPACT_WIDTH: u32 = 800;
+const COMPACT_WIDTH: u32 = 962;
 const COMPACT_HEIGHT: u32 = 356;
 // The shortened block's lowest row would meet the bottom caption at the minimum height, so the
 // declutter scene uses a canvas 36 px taller, as it did above the previous minimum.
@@ -739,7 +741,7 @@ impl BlockScene {
     fn beyond_short_block_markers(&self) -> Vec<oa_display::core::alert_markers::AlertMarker> {
         let mut markers = Vec::new();
         let reach = (self.block_width + self.callsign_width) / 2;
-        for distance in [60_i32, 160, 320] {
+        for distance in [60_i32, 160, 480] {
             for direction in [-1_i32, 1] {
                 let x = if direction > 0 {
                     self.centre.0 + distance + reach
@@ -859,7 +861,7 @@ fn a_block_that_fits_only_shortened_is_counted_decluttered_and_drops_the_extra_r
     let runtime = &scene.runtime;
 
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
-    // The two 320 px candidates lie outside the 800 px frame, so their markers are off the map and
+    // The two 480 px candidates lie outside the 962 px frame, so their markers are off the map and
     // counted as such; the other four are drawn.
     assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 4);
     assert!(rows.iter().any(|row| row.text.contains(" OFF 2 ")));
@@ -1064,10 +1066,16 @@ fn composed_overflow_runtime(frame_height: u32) -> RegionalRuntime {
     assert_eq!(overflow_count(&rows, &console_line), 2);
     assert_eq!(overflow_count(&rows, "MSAW +1 NOT SHOWN (1 WARNING)"), 1);
     assert!(rows.iter().any(|row| row.text == "MSAW PARTIAL"));
-    assert_eq!(overflow_count(&rows, "FEED FLIGHT LOST 10.0S"), 1);
+    assert_eq!(
+        overflow_count(&rows, "FEED FLIGHT LOST - REPORT TO TECHNICIAN, AGE 10.0S"),
+        1
+    );
     // The lost feed outranks the net states and keeps the banner row; the 5 hidden states are
     // the other 5 of the 6 lines (see the net and feed counts above).
-    assert_eq!(overflow_count(&rows, "+5 MORE STATES NOT SHOWN"), 1);
+    assert_eq!(
+        overflow_count(&rows, "+5 MORE STATES NOT SHOWN - REPORT TO TECHNICIAN"),
+        1
+    );
     assert_eq!(overflow.surveillance.displayed, 130);
     super::overflow_pixels::assert_notice_isolated(
         &runtime,

@@ -215,12 +215,12 @@ fn development_parameters_reason_has_the_next_code_and_a_banner_sized_text() {
     // 11 reasons existed (codes 1..=11), so the next unused code is 12.
     assert_eq!(Reason::DevelopmentParameters as u8, 12);
     // "DEVELOPMENT SETTINGS" is D-E-V-E-L-O-P-M-E-N-T (11) + space (1) + S-E-T-T-I-N-G-S (8) = 20,
-    // the limit of the banner buffer.
+    // and " - REPORT TO TECHNICIAN" is 23, so the text is 43, the limit of the banner line.
     assert_eq!(
         reason_text(Reason::DevelopmentParameters),
-        "DEVELOPMENT SETTINGS"
+        "DEVELOPMENT SETTINGS - REPORT TO TECHNICIAN"
     );
-    assert_eq!(reason_text(Reason::DevelopmentParameters).len(), 20);
+    assert_eq!(reason_text(Reason::DevelopmentParameters).len(), 43);
 }
 
 // REQ: OA-MSAW-082
@@ -228,9 +228,13 @@ fn development_parameters_reason_has_the_next_code_and_a_banner_sized_text() {
 fn cycle_failed_reason_has_the_next_code_and_a_banner_sized_text() {
     // 12 reasons existed (codes 1..=12), so the next unused code is 13.
     assert_eq!(Reason::CycleFailed as u8, 13);
-    // "CYCLE FAILED" is C-Y-C-L-E (5) + space (1) + F-A-I-L-E-D (6) = 12, within the 20 limit.
-    assert_eq!(reason_text(Reason::CycleFailed), "CYCLE FAILED");
-    assert_eq!(reason_text(Reason::CycleFailed).len(), 12);
+    // "CYCLE FAILED" is C-Y-C-L-E (5) + space (1) + F-A-I-L-E-D (6) = 12, and with the 23 of
+    // " - REPORT TO TECHNICIAN" 35, within the 43 limit.
+    assert_eq!(
+        reason_text(Reason::CycleFailed),
+        "CYCLE FAILED - REPORT TO TECHNICIAN"
+    );
+    assert_eq!(reason_text(Reason::CycleFailed).len(), 35);
 }
 
 // REQ: OA-SAF-004
@@ -1342,18 +1346,33 @@ fn the_reason_list_and_texts_cover_every_code() {
     // The codes are 1 to 16 in order, and the list holds each once.
     for (i, r) in REASONS.iter().enumerate() {
         assert_eq!(*r as usize, i + 1);
-        assert!(reason_text(*r).len() <= 20, "{r:?}");
+        assert!(reason_text(*r).len() <= 43, "{r:?}");
+        assert!(
+            reason_text(*r).ends_with(" - REPORT TO TECHNICIAN"),
+            "{r:?}"
+        );
     }
+    // The longest, with the step, is the 43 the banner line is sized for.
+    assert_eq!(
+        REASONS.iter().map(|r| reason_text(*r).len()).max(),
+        Some(43)
+    );
     assert_eq!(REASONS.len(), 16);
     assert_eq!(Reason::CycleFailed as u8, 13);
     assert_eq!(Reason::ObstacleRejected as u8, 14);
     assert_eq!(Reason::ObstacleOutOfDate as u8, 15);
     assert_eq!(Reason::TerrainNotLoaded as u8, 16);
-    assert_eq!(reason_text(Reason::TerrainNotLoaded), "TERRAIN NOT LOADED");
-    assert_eq!(reason_text(Reason::ObstacleRejected), "OBSTACLES REJECTED");
+    assert_eq!(
+        reason_text(Reason::TerrainNotLoaded),
+        "TERRAIN NOT LOADED - REPORT TO TECHNICIAN"
+    );
+    assert_eq!(
+        reason_text(Reason::ObstacleRejected),
+        "OBSTACLES REJECTED - REPORT TO TECHNICIAN"
+    );
     assert_eq!(
         reason_text(Reason::ObstacleOutOfDate),
-        "OBSTACLE OUT OF DATE"
+        "OBSTACLE OUT OF DATE - REPORT TO TECHNICIAN"
     );
     assert_eq!(AlsoReasons::NONE.len(), 0);
     assert!(AlsoReasons::NONE.is_empty());

@@ -598,9 +598,9 @@ fn full_synthetic_session_has_closed_identical_evidence_and_valid_images() {
             oa_sha256::to_hex(&oa_sha256::sha256(&manifest))
         );
         let picture = fs::read(output.join("frame-0002.ppm")).expect("confirmed picture");
-        let header = b"P6\n800 600\n255\n";
+        let header = b"P6\n962 600\n255\n";
         assert!(picture.starts_with(header));
-        assert_eq!(picture.len(), header.len() + 800 * 600 * 3);
+        assert_eq!(picture.len(), header.len() + 962 * 600 * 3);
         let evidence =
             fs::read_to_string(output.join("frame-0002.txt")).expect("confirmed evidence");
         assert!(evidence.contains("TrajectoryIssueOutput"));

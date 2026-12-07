@@ -365,7 +365,7 @@ fn an_amendment_for_another_flight_changes_nothing_of_this_flights_alert() {
     let got = run(&[(8, TWO, ROUTE_A_REVERSED)], 14, true);
     let more = |rows: &[String]| -> Vec<String> {
         rows.iter()
-            .filter(|row| row.ends_with("MORE STATES NOT SHOWN"))
+            .filter(|row| row.ends_with("MORE STATES NOT SHOWN - REPORT TO TECHNICIAN"))
             .cloned()
             .collect()
     };
@@ -396,12 +396,12 @@ fn an_amendment_for_another_flight_changes_nothing_of_this_flights_alert() {
                 assert_eq!(feed_a, FeedState::Live, "cutoff {cutoff}");
                 assert_eq!(
                     more(&c.all),
-                    ["+5 MORE STATES NOT SHOWN"],
+                    ["+5 MORE STATES NOT SHOWN - REPORT TO TECHNICIAN"],
                     "cutoff {cutoff}"
                 );
                 assert_eq!(
                     more(&a.all),
-                    ["+4 MORE STATES NOT SHOWN"],
+                    ["+4 MORE STATES NOT SHOWN - REPORT TO TECHNICIAN"],
                     "cutoff {cutoff}"
                 );
                 // Everything else on the scope is the same text.
@@ -409,8 +409,8 @@ fn an_amendment_for_another_flight_changes_nothing_of_this_flights_alert() {
                     .all
                     .iter()
                     .map(|row| {
-                        if row.ends_with("MORE STATES NOT SHOWN") {
-                            "+4 MORE STATES NOT SHOWN".to_owned()
+                        if row.ends_with("MORE STATES NOT SHOWN - REPORT TO TECHNICIAN") {
+                            "+4 MORE STATES NOT SHOWN - REPORT TO TECHNICIAN".to_owned()
                         } else {
                             row.clone()
                         }

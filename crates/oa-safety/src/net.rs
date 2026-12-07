@@ -120,26 +120,27 @@ fn reason_slot(r: Reason) -> usize {
     r as usize
 }
 
-/// The text of a reason: at most 20 characters, so that the longest banner line fits its buffer.
+/// The text of a reason: the cause and the step, at most 43 characters, so that the longest banner
+/// line (119 characters) fits its buffer.
 pub fn reason_text(r: Reason) -> &'static str {
     match r {
-        Reason::BudgetExceeded => "BUDGET EXCEEDED",
-        Reason::AltimeterRefused => "ALTIMETER REFUSED",
-        Reason::SurveillanceLost => "SURVEILLANCE LOST",
-        Reason::AltitudeMissing => "ALTITUDE MISSING",
-        Reason::InputMissing => "INPUT MISSING",
-        Reason::Maintenance => "MAINTENANCE",
-        Reason::StateStale => "STATE STALE",
-        Reason::NeverReported => "NEVER REPORTED",
-        Reason::TimeInconsistent => "STATE DATED AHEAD",
-        Reason::SuppressionLogFull => "SUPPRESSION LOG FULL",
-        Reason::RadiusCapped => "UNCERTAINTY CAPPED",
-        // The 20-character limit leaves no room to add "not facility minima".
-        Reason::DevelopmentParameters => "DEVELOPMENT SETTINGS",
-        Reason::CycleFailed => "CYCLE FAILED",
-        Reason::ObstacleRejected => "OBSTACLES REJECTED",
-        Reason::ObstacleOutOfDate => "OBSTACLE OUT OF DATE",
-        Reason::TerrainNotLoaded => "TERRAIN NOT LOADED",
+        Reason::BudgetExceeded => "BUDGET EXCEEDED - REPORT TO TECHNICIAN",
+        Reason::AltimeterRefused => "ALTIMETER REFUSED - REPORT TO TECHNICIAN",
+        Reason::SurveillanceLost => "SURVEILLANCE LOST - REPORT TO TECHNICIAN",
+        Reason::AltitudeMissing => "ALTITUDE MISSING - REPORT TO TECHNICIAN",
+        Reason::InputMissing => "INPUT MISSING - REPORT TO TECHNICIAN",
+        Reason::Maintenance => "MAINTENANCE - REPORT TO TECHNICIAN",
+        Reason::StateStale => "STATE STALE - REPORT TO TECHNICIAN",
+        Reason::NeverReported => "NEVER REPORTED - REPORT TO TECHNICIAN",
+        Reason::TimeInconsistent => "STATE DATED AHEAD - REPORT TO TECHNICIAN",
+        Reason::SuppressionLogFull => "SUPPRESSION LOG FULL - REPORT TO TECHNICIAN",
+        Reason::RadiusCapped => "UNCERTAINTY CAPPED - REPORT TO TECHNICIAN",
+        // The 43-character limit leaves no room to add "not facility minima".
+        Reason::DevelopmentParameters => "DEVELOPMENT SETTINGS - REPORT TO TECHNICIAN",
+        Reason::CycleFailed => "CYCLE FAILED - REPORT TO TECHNICIAN",
+        Reason::ObstacleRejected => "OBSTACLES REJECTED - REPORT TO TECHNICIAN",
+        Reason::ObstacleOutOfDate => "OBSTACLE OUT OF DATE - REPORT TO TECHNICIAN",
+        Reason::TerrainNotLoaded => "TERRAIN NOT LOADED - REPORT TO TECHNICIAN",
     }
 }
 

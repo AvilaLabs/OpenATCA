@@ -32,7 +32,7 @@ fn report(samples: Vec<Sample>) -> ResponseReport {
         late_cutoffs: 0,
         setup_median_ns: 2_500_000,
         audit_records: 3,
-        scope: (800, 600),
+        scope: (962, 600),
         native: (1920, 1080),
         samples,
         steps: Vec::new(),
@@ -105,13 +105,13 @@ fn the_exit_code_is_one_for_a_command_not_seen_and_for_a_run_that_measured_nothi
     assert_eq!(report(Vec::new()).exit_code(), 1);
 }
 
-// A display of the given size draws the scope at the same size; with none, the 800x600 scope
+// A display of the given size draws the scope at the same size; with none, the 962x600 scope
 // sits in a 1,920x1,080 frame.
 // REQ: OA-REG-089
 #[test]
 fn a_display_size_is_the_scope_size_and_none_is_the_default_scope_in_the_default_frame() {
     let mut c = config(5, 2, 1000);
-    assert_eq!(c.sizes(), ((800, 600), (1920, 1080)));
+    assert_eq!(c.sizes(), ((962, 600), (1920, 1080)));
     c.native = Some((3840, 2160));
     assert_eq!(c.sizes(), ((3840, 2160), (3840, 2160)));
     let mut r = report(Vec::new());
@@ -194,7 +194,7 @@ fn the_text_lists_a_command_not_seen_and_says_so_in_the_result() {
     assert!(ok.contains("audit_records\t3"));
     assert!(ok
         .contains("flip_bound_ms\t16.666\trefresh_hz 60\tnative 1920x1080\tlimit_p95_ms\t250.000"));
-    assert!(ok.contains("\nscope\t800x600\n"));
+    assert!(ok.contains("\nscope\t962x600\n"));
     assert!(ok.contains("is for a refused entry"));
     assert!(bad.contains("NOT SEEN"));
 }

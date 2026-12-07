@@ -272,7 +272,7 @@ fn recorded_hour_adsb_adapter_roundtrip_reaches_regional_raster() {
     );
 
     let rendered = regional_pixels(&runtime).expect("regional pixels are available");
-    assert_eq!(rendered.len(), 800 * 600 * 4);
+    assert_eq!(rendered.len(), 962 * 600 * 4);
     let target_colour = oa_display::core::palette::bytes_of(oa_display::core::palette::TARGET)
         .expect("target palette entry exists");
     assert!(rendered

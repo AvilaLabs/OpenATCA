@@ -176,7 +176,10 @@ pub fn row_need(
             height_px: plan.minimum_frame_height_with_selection()?,
         }),
         RowKind::StatusArea => Ok(RowNeed {
-            width_px: add(8, text_px(24, sizes.status_area)?)?,
+            width_px: add(
+                8,
+                text_px(crate::core::status_area::ROW_BYTES, sizes.status_area)?,
+            )?,
             height_px: top_stack,
         }),
         RowKind::SafetyNotes => {
@@ -185,8 +188,11 @@ pub fn row_need(
                 sizes.note,
             )?;
             Ok(RowNeed {
-                // The not-provided line is at most 42 bytes; it starts 8 pixels in.
-                width_px: add(8, text_px(42, sizes.note)?)?,
+                // The not-provided line is at most 66 bytes; it starts 8 pixels in.
+                width_px: add(
+                    8,
+                    text_px(crate::core::safety::not_provided_max_chars(), sizes.note)?,
+                )?,
                 height_px: add(top_stack, px(from_bottom)?)?,
             })
         }

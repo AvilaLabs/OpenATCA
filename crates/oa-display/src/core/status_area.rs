@@ -31,7 +31,8 @@ const RIGHT_PX: i32 = 8;
 const TOP_PX: i32 = 8;
 pub const SIZE: u8 = 10;
 pub(crate) const PITCH_PX: i32 = 14;
-const ROW_BYTES: usize = 24;
+/// Bytes of a row: the longest, `SURV DEGRADED - REPORT TO TECHNICIAN`, is 36.
+pub(crate) const ROW_BYTES: usize = 36;
 
 /// How the surveillance picture is doing, as the caller knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,8 +121,8 @@ pub fn status_area_rows(i: &StatusAreaInputs) -> [TextBuf; STATUS_ROWS] {
         surv,
         match i.surveillance {
             SurveillanceState::Normal => "NORMAL",
-            SurveillanceState::Degraded => "DEGRADED",
-            SurveillanceState::Failed => "FAILED",
+            SurveillanceState::Degraded => "DEGRADED - REPORT TO TECHNICIAN",
+            SurveillanceState::Failed => "FAILED - REPORT TO TECHNICIAN",
             SurveillanceState::Unknown => "--",
         },
     );
@@ -143,9 +144,11 @@ pub fn build_status_area(
 pub const STATUS_AREA_PITCH_PX: i32 = PITCH_PX;
 /// Pixels from the right edge to the rows' right end.
 pub const STATUS_AREA_RIGHT_PX: i32 = RIGHT_PX;
-/// Characters of the longest row with at most 99,999 tracks: `FILTER 123-456` (14); `UNOWNED 99999`
-/// is 13.
-pub const STATUS_AREA_MAX_CHARS: usize = 14;
+/// Characters of the longest row with at most 99,999 tracks: the surveillance row
+/// `SURV DEGRADED - REPORT TO TECHNICIAN` (36), which is `ROW_BYTES`; `FILTER 123-456` is 14 and
+/// `UNOWNED 99999` is 13. A test draws every state at its largest counts and holds the longest
+/// row to this.
+pub const STATUS_AREA_MAX_CHARS: usize = ROW_BYTES;
 /// The most tracks a frame with the area can have, for the row widths above.
 pub const STATUS_AREA_MAX_TRACKS: usize = 99_999;
 /// The size of the row text.

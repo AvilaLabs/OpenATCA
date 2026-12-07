@@ -76,10 +76,10 @@ fn changed_names(lengths: [usize; 3]) -> Vec<String> {
         .collect()
 }
 
-// Derivation: the track-loss row holds 96 characters. With only the alert-end line leading it
-// ("ALERT END NOT AUDITED 2", 23 characters, and its " | ", 3) the route lines have 96 - 26 = 70.
-// "RTE ENDED" + three names + " ROUTE CHANGED" (14) is 23 + 1 + 14 + 1 + 15 + 1 + 15 = 70 and fits
-// whole; with a name one longer it is 71 and gives up its last name (`+1`).
+// Derivation: the track-loss row holds 119 characters. With only the alert-end line leading it
+// ("ALERT END NOT AUDITED 2", 23 characters, and its " | ", 3) the route lines have 119 - 26 = 93.
+// "RTE ENDED" + three names + " ROUTE CHANGED" (14) is 9 + 1 + 22 + 1 + 22 + 1 + 23 + 14 = 93 and fits
+// whole; with a name one longer it is 94 and gives up its last name (`+1`).
 // REQ: OA-DSP-096, OA-CA-061
 #[test]
 fn the_route_lines_have_what_the_alert_end_line_and_its_separator_leave() {
@@ -95,17 +95,17 @@ fn the_route_lines_have_what_the_alert_end_line_and_its_separator_leave() {
             .find(|text| text.starts_with("ALERT END NOT AUDITED 2"))
             .expect("the row is drawn")
     };
-    let a14 = "A".repeat(14);
-    let (b15, c15) = ("B".repeat(15), "C".repeat(15));
-    let exact = format!("ALERT END NOT AUDITED 2 | RTE ENDED {a14} {b15} {c15} ROUTE CHANGED");
-    assert_eq!(exact.len(), 26 + 70);
-    assert_eq!(row_with([14, 15, 15]), exact);
+    let a22 = "A".repeat(22);
+    let (b22, c23) = ("B".repeat(22), "C".repeat(23));
+    let exact = format!("ALERT END NOT AUDITED 2 | RTE ENDED {a22} {b22} {c23} ROUTE CHANGED");
+    assert_eq!(exact.len(), 26 + 93);
+    assert_eq!(row_with([22, 22, 23]), exact);
     let over = format!(
         "ALERT END NOT AUDITED 2 | RTE ENDED {} {} +1 ROUTE CHANGED",
-        "A".repeat(15),
-        "B".repeat(15)
+        "A".repeat(23),
+        "B".repeat(22)
     );
-    assert_eq!(row_with([15, 15, 15]), over);
+    assert_eq!(row_with([23, 22, 23]), over);
 }
 
 fn lost_list() -> DisplayList {
@@ -143,7 +143,7 @@ fn notice_top(rows: &[(i32, i32, u8, u8, usize)], height: u32, lost_size: u8) ->
         surveillance_lost: lost_size,
         ..TEXT_SIZES_TODAY
     };
-    append_lost_notice(&mut list, &proj, &sizes).expect("the notice is drawn");
+    append_lost_notice(&mut list, &proj, &sizes, (0, 0)).expect("the notice is drawn");
     let row = (0..list.texts.x.len())
         .find(|&row| text_at(&list, row) == "SURVEILLANCE LOST")
         .expect("the notice is drawn");

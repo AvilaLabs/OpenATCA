@@ -675,7 +675,7 @@ fn a_degraded_probe_cycle_reaches_the_safety_banner_text() {
         .any(|alert| alert.status == AlertStatus::NotEvaluated)));
     assert!(banner_notices(&frames[3]).is_empty());
     let notice = format!(
-        "PROBE DEGRADED: {} PAIRS NOT EVALUATED",
+        "PROBE DEGRADED - REPORT TO TECHNICIAN: {} PAIRS NOT EVALUATED",
         cycle.pairs_deferred + cycle.pairs_refused
     );
     assert_eq!(banner_notices(&frames[4]), vec![notice.as_str()]);
@@ -716,11 +716,11 @@ fn an_unloaded_special_use_volume_reaches_the_safety_banner_text() {
     assert_eq!(cycle.sua_volumes, 0);
     assert_eq!(
         banner_notices(&frames[0]),
-        vec!["PROBE: SUA NOT LOADED (1)"]
+        vec!["PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (1)"]
     );
     assert_eq!(
         banner_notices(&frames[4]),
-        vec!["PROBE: SUA NOT LOADED (1)"]
+        vec!["PROBE: SUA NOT LOADED - REPORT TO TECHNICIAN (1)"]
     );
     // Supplying volumes ends the unloaded state and its notice.
     let mut engine = runtime_with_unloadable_sua();

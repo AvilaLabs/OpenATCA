@@ -266,7 +266,7 @@ const NOTICE_X: i32 = 8;
 /// capacity.
 pub(crate) const NOTICE_MAX_CHARS: usize =
     NOT_DRAWN_HEAD.len() + 10 + NOT_DRAWN_MID.len() + 20 + ")".len();
-const NOT_DRAWN_HEAD: &str = "TARGETS NOT DRAWN: ";
+const NOT_DRAWN_HEAD: &str = "TARGETS NOT DRAWN - REPORT TO TECHNICIAN: ";
 const NOT_DRAWN_MID: &str = " (DISPLAY FULL AT ";
 pub(crate) const NOTICE_FROM_BOTTOM: i32 = 22;
 pub(crate) const NOTICE_PITCH: i32 = 14;
@@ -3055,7 +3055,7 @@ fn build_traffic_inner(
     }
     if set.refused_malformed > 0 {
         text_clear(&mut tb);
-        text_push_str(&mut tb, "TARGETS MALFORMED: ");
+        text_push_str(&mut tb, "TARGETS MALFORMED - REPORT TO TECHNICIAN: ");
         text_push_dec(&mut tb, u64::from(set.refused_malformed), 0);
         text_push_str(&mut tb, " (REFUSED)");
         notice(l, h16, 1, &tb, &mut stats, notice_px)?;

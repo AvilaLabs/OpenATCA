@@ -97,7 +97,7 @@ fn step(runtime: &mut RegionalRuntime, time_ns: i64, ks: &[u32], together: bool)
 // REQ: OA-REG-037, OA-DSP-097
 #[test]
 fn the_composed_scope_draws_one_tracks_not_shown_row_on_the_track_loss_row_and_it_leaves() {
-    let mut runtime = two_track_runtime(800, 600);
+    let mut runtime = two_track_runtime(962, 600);
     step(&mut runtime, 1_000_000_000, &[0, 1, 2], false);
     let frame = step(&mut runtime, 2_000_000_000, &[0, 1, 2], false);
     assert_eq!(frame.surveillance.track_loss.tracks_not_shown, 1);
@@ -157,7 +157,9 @@ fn assert_every_notice_is_drawn_and_disjoint(runtime: &RegionalRuntime) {
     let all: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
     assert!(has("DATA BLOCK +4096 NOT PLACED"), "{all:?}");
     assert!(has("TRACKS NOT SHOWN 1 | ALERT TRACK LOST UAL123"));
-    assert!(has("NOT PROVIDED: AREA PROXIMITY, APPROACH PATH"));
+    assert!(has(
+        "NOT PROVIDED - REPORT TO TECHNICIAN: AREA PROXIMITY, APPROACH PATH"
+    ));
     assert!(rows.iter().any(|row| row.text.starts_with("DATA 00:")));
     // Every part is drawn once, none cut: the strict helper must find no two rows overlapping.
     super::overflow_pixels::assert_all_text_disjoint(runtime);
@@ -167,14 +169,14 @@ fn assert_every_notice_is_drawn_and_disjoint(runtime: &RegionalRuntime) {
 // notice from the left margin, the NOT PROVIDED line from the x just right of it, and the data age
 // right-aligned), and the track-loss row below it carries the joined session notices: 14 pixels
 // lower, so its padded top (240) is the data-block row's padded bottom and nothing on one row can
-// touch the other. At the profile minimum width, 778 pixels, the data age starts after the NOT
+// touch the other. At the profile minimum width, 962 pixels, the data age starts after the NOT
 // PROVIDED line ends (T6b's own layout); the track-loss text is at most 58 characters, ending at
 // 6 + 58 * 8 + 4 = 474. The strict helper then must find no overlap among all rows, every part
 // being present.
 // REQ: OA-DSP-097, OA-REG-037, OA-REG-039
 #[test]
 fn every_strip_notice_at_once_is_disjoint_at_the_minimum_width() {
-    assert_every_notice_is_drawn_and_disjoint(&every_notice_runtime(778, 600));
+    assert_every_notice_is_drawn_and_disjoint(&every_notice_runtime(962, 600));
 }
 
 // Derivation: the same frame on the 1600 by 1200 review canvas: the rows keep their left anchors
@@ -186,13 +188,13 @@ fn every_strip_notice_at_once_is_disjoint_on_the_review_canvas() {
 }
 
 // Derivation: the strip notices of the scene above, a conflict alert (the CA list) and the data age
-// are drawn with the coast list and the status area on at 778, 1600 and 1920 px wide. The aircraft
+// are drawn with the coast list and the status area on at 962, 1600 and 1920 px wide. The aircraft
 // that lost its track is on the coast list, the status area's rows are drawn, and the strict
 // helper finds no two rows overlapping outside the furniture's own pitch.
 // REQ: OA-DSP-097, OA-REG-037, OA-DSP-108, OA-DSP-109
 #[test]
 fn every_strip_notice_at_once_is_disjoint_with_the_furniture_on_at_every_width() {
-    for (width, height) in [(778, 600), (1600, 1200), (1920, 1080)] {
+    for (width, height) in [(962, 600), (1600, 1200), (1920, 1080)] {
         let runtime = every_notice_runtime_with(width, height, true);
         assert_every_notice_is_drawn_and_disjoint(&runtime);
         let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();

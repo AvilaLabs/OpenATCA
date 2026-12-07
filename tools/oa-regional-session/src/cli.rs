@@ -333,7 +333,7 @@ pub struct RegionalSessionOptions {
     pub sua: Option<crate::sua::SuaConfig>,
 }
 
-/// The frame size and the viewing position of a run (OA-DSP-127). Both absent is today's 800 x 600
+/// The frame size and the viewing position of a run (OA-DSP-127). Both absent is today's 962 x 600
 /// frame at today's sizes. The position is logged as record 25 when the run has an input log, so
 /// a replay takes it from the log; the frame size is an option of the replay as well.
 // A7.2: cold command-line configuration, size guard waived.

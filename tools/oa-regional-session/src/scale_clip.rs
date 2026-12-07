@@ -1404,10 +1404,10 @@ mod tests {
         drawn.out = Some(out.clone());
         static SECONDS: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
         let run = run_clip_events(&drawn, feed_seconds(&SECONDS)).unwrap();
-        // 800 x 600 P6 PPM: a 15-byte header and 3 bytes a pixel.
+        // 962 x 600 P6 PPM: a 15-byte header and 3 bytes a pixel.
         let size = |name: &str| fs::metadata(out.join(name)).map(|m| m.len()).ok();
-        assert_eq!(size("second-0002.ppm"), Some(1_440_015));
-        assert_eq!(size("busiest.ppm"), Some(1_440_015));
+        assert_eq!(size("second-0002.ppm"), Some(1_731_615));
+        assert_eq!(size("busiest.ppm"), Some(1_731_615));
         assert_eq!(size("second-0099.ppm"), None);
         assert_eq!(run.totals.snapped, vec![2]);
         assert_eq!(run.totals.msaw_frames, 12);

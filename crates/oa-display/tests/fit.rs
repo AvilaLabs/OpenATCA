@@ -58,11 +58,11 @@ fn the_needs_of_each_row_kind_are_these_numbers_at_todays_sizes_and_at_17_px() {
         let plan = regional_status_plan_with(&sizes).unwrap();
         let inset = plan.top_inset_px();
         let need = |k| row_need(k, &sizes, STRIP).unwrap();
-        // Status area: 8 in, 24 characters; six rows at the pitch 14 (22 at 17 px: 14 + 7 * 7 / 6).
+        // Status area: 8 in, 36 characters (`SURV DEGRADED - REPORT TO TECHNICIAN`); six rows at the pitch 14 (22 at 17 px: 14 + 7 * 7 / 6).
         let pitch = if grow == 0 { 14 } else { 22 };
         let text_h = if grow == 0 { 14 } else { 22 };
         let top_stack = inset + 8 + 5 * pitch + text_h;
-        assert_eq!(need(RowKind::StatusArea).width_px, 8 + width(24, s));
+        assert_eq!(need(RowKind::StatusArea).width_px, 8 + width(36, s));
         assert_eq!(need(RowKind::StatusArea).height_px, top_stack);
         // Ownership: 8 in, 64 characters, 42 px (50 at 17 px) from the bottom.
         let own_from_bottom = if grow == 0 { 42 } else { 50 };
@@ -71,16 +71,16 @@ fn the_needs_of_each_row_kind_are_these_numbers_at_todays_sizes_and_at_17_px() {
             need(RowKind::OwnershipLine).height_px,
             top_stack + own_from_bottom
         );
-        // Notes: 42 characters at 12 (17) px; the not-provided row is 22 + 2 * 14 = 50 px
+        // Notes: 66 characters (`NOT PROVIDED - REPORT TO TECHNICIAN: AREA PROXIMITY, APPROACH PATH`) at 12 (17) px; the not-provided row is 22 + 2 * 14 = 50 px
         // from the bottom (27 + 2 * 19 = 65 at 17 px).
         let note = if grow == 0 { 12 } else { 17 };
-        assert_eq!(need(RowKind::SafetyNotes).width_px, 8 + width(42, note));
+        assert_eq!(need(RowKind::SafetyNotes).width_px, 8 + width(66, note));
         assert_eq!(
             need(RowKind::SafetyNotes).height_px,
             top_stack + if grow == 0 { 50 } else { 65 }
         );
-        // Notices: 68 characters; row 1 is 22 + 14 = 36 px from the bottom (27 + 19 = 46 at 17 px).
-        assert_eq!(need(RowKind::TrafficNotices).width_px, 8 + width(68, note));
+        // Notices: 91 characters (42 + 10 + 18 + 20 + 1); row 1 is 22 + 14 = 36 px from the bottom (27 + 19 = 46 at 17 px).
+        assert_eq!(need(RowKind::TrafficNotices).width_px, 8 + width(91, note));
         assert_eq!(
             need(RowKind::TrafficNotices).height_px,
             top_stack + if grow == 0 { 36 } else { 46 }
@@ -462,7 +462,7 @@ fn the_alert_lists_need_two_full_columns_and_ten_lines_and_a_frame_one_pixel_und
     }
 }
 
-// The session's 800 x 600 frame holds the lists at today's sizes (they pass the check by
+// The old 800 x 600 frame (the session's own is 962 x 600 now) holds the lists at today's sizes (they pass the check by
 // themselves); the frame as a whole fails first on the legend strip, as it does today.
 // REQ: OA-DSP-129
 #[test]

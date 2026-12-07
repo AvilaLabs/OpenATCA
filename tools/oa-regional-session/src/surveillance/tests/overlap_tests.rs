@@ -9,11 +9,14 @@ use oa_display::core::alert_markers::FinalMonitorMarker;
 use oa_display::core::coast_list::{build_coast_list_at_with, CoastEntry};
 use oa_display::core::palette;
 
-/// The sizes the session accepts with the furniture on: the strip's own floor, the operator frame,
-/// and three larger ones.
-const SIZES: [(u32, u32); 5] = [
-    (778, 600),
-    (800, 600),
+/// The sizes the session accepts with the furniture on: the strip's own floor, which is the
+/// operator frame, and larger ones. The three between 962 and 1156 px wide are those where the
+/// status area's rows reach in under the centred `SURVEILLANCE LOST` word.
+const SIZES: [(u32, u32); 7] = [
+    (962, 600),
+    (1024, 768),
+    (1100, 800),
+    (1152, 864),
     (1280, 1024),
     (1600, 1200),
     (1920, 1080),
@@ -508,10 +511,12 @@ fn no_data_block_is_drawn_over_the_stamp_line() {
 }
 
 /// The top of the lost-surveillance notice's row after the CA list is drawn with `pairs` pairs on
-/// a frame `w` by `h`.
+/// a frame `w` by `h`. A frame under the session's 962 px minimum is the 962 px session's scope
+/// with its width cut to `w`, to reach the placement a narrower scope would have.
 fn lost_notice_top(w: u32, h: u32, pairs: usize) -> i32 {
-    let s = session_at(w, h).expect("session");
-    let proj = s.scope.view.proj;
+    let s = session_at(w.max(962), h).expect("session");
+    let mut proj = s.scope.view.proj;
+    proj.width = w;
     let mut list = oa_display::core::list::list_new(oa_display::core::list::ListCaps {
         lines: 0,
         rects: 0,
@@ -526,7 +531,7 @@ fn lost_notice_top(w: u32, h: u32, pairs: usize) -> i32 {
     let names = CaNames::new();
     let ca_pairs = vec![(alert, CaPairState::NoPosition); pairs];
     render_ca_list(&mut list, &proj, &ca_pairs, &names, 3).expect("CA list");
-    append_lost_notice(&mut list, &proj, &TEXT_SIZES_TODAY).expect("notice");
+    append_lost_notice(&mut list, &proj, &TEXT_SIZES_TODAY, (0, 0)).expect("notice");
     let row = (0..list.texts.x.len())
         .find(|&row| text_at(&list, row) == "SURVEILLANCE LOST")
         .expect("the notice is drawn");
@@ -549,7 +554,10 @@ fn the_lost_notice_moves_below_a_full_alert_list_and_stays_centred_for_a_shorter
     assert_eq!(lost_notice_top(800, 600, 0), 428);
     assert_eq!(lost_notice_top(800, 600, 7), 428);
     assert_eq!(lost_notice_top(800, 600, 8), 448);
-    assert_eq!(lost_notice_top(778, 600, 8), 448);
+    // At the session's 962 px minimum the 408 px notice (17 characters of 24 px) starts at 277
+    // and the list's rows end 280 px from the left, so their ink (2 px in from each padded box)
+    // is 3 px apart and the notice stays centred over even a full list.
+    assert_eq!(lost_notice_top(962, 600, 8), 428);
     // A frame as wide and tall as 1920 by 1080 has the lists in their own band (172 px at size 10)
     // above the radar picture, so the notice is centred in the picture under it and never moves.
     assert_eq!(lost_notice_top(1920, 1080, 8), (280 + 172 + 1080) / 2 - 12);
@@ -570,7 +578,7 @@ const POSITION_17: oa_scope_replay::position::PositionSettings =
         brightness_pct: None,
     };
 
-/// What the worst scene at 1920 x 1080 gives under `position`: overlaps with an alert, alert items
+/// What the worst scene at 2048 x 1080 gives under `position`: overlaps with an alert, alert items
 /// cut by the frame edge, the texts of the alert lists and the lost notice, and what was decided.
 struct Checked {
     overlaps: Vec<String>,
@@ -587,7 +595,7 @@ struct Checked {
 }
 
 fn check_at(position: &oa_scope_replay::position::PositionSettings) -> Checked {
-    let (w, h) = (1920u32, 1080u32);
+    let (w, h) = (2048u32, 1080u32);
     let mut out = Checked {
         overlaps: Vec::new(),
         cut: Vec::new(),
@@ -740,7 +748,7 @@ fn full_lists_at(px: u8, inset: u32) -> (Vec<ListRow>, Vec<ListRow>) {
         410_000_000,
         -870_000_000,
         100.0,
-        1920,
+        2048,
         1080,
         inset,
     )
@@ -788,7 +796,7 @@ fn the_alert_list_rows_stand_at_the_exact_pitch_and_top_for_10_13_and_17_px() {
             assert_eq!(
                 *row,
                 (
-                    (1920 - 8) * 16,
+                    (2048 - 8) * 16,
                     (top + i32::try_from(i).unwrap() * pitch) * 16,
                     px
                 )
@@ -828,7 +836,7 @@ fn the_alert_lists_hold_the_same_rows_in_the_same_order_at_every_size() {
             410_000_000,
             -870_000_000,
             100.0,
-            1920,
+            2048,
             1080,
             150,
         )

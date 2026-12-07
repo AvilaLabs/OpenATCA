@@ -48,17 +48,17 @@ fn a_healthy_session_draws_no_track_loss_row_and_a_loss_alone_is_its_own_text() 
     assert!(rows.iter().any(|row| row.text == "TRACKS NOT SHOWN 3"));
 }
 
-// Derivation: with a refused-input line of 80 characters and "TRACKS NOT SHOWN 3" (18) the notices
-// join to 80 + 3 + 18 = 101, over the 96 of the row. With nothing to lead the row, the text is cut
-// to the row's width (96 characters, ending part way through the second notice) and no notice is
+// Derivation: with a refused-input line of 108 characters and "TRACKS NOT SHOWN 3" (18) the notices
+// join to 108 + 3 + 18 = 129, over the 119 of the row. With nothing to lead the row, the text is cut
+// to the row's width (119 characters, ending part way through the second notice) and no notice is
 // dropped whole.
 // REQ: OA-DSP-096
 #[test]
 fn a_refusal_row_with_no_lead_line_is_cut_to_width_not_trimmed_by_notice() {
     let mut s = loss_session(4);
     loss_frame(&mut s, 1, &[(0, 1)]);
-    let refused = format!("REFUSED {}", "A".repeat(72));
-    assert_eq!(refused.len(), 80);
+    let refused = format!("REFUSED {}", "A".repeat(100));
+    assert_eq!(refused.len(), 108);
     s.notice_refused_inputs = Some(refused.clone());
     s.notice_tracks_not_shown = 3;
     append_data_block_notice(&mut s).expect("the row is cut to fit");
@@ -67,8 +67,8 @@ fn a_refusal_row_with_no_lead_line_is_cut_to_width_not_trimmed_by_notice() {
         .iter()
         .find(|row| row.text.starts_with("REFUSED"))
         .expect("the row is drawn");
-    assert_eq!(row.text, format!("{refused} | TRACKS NOT SHOWN 3")[..96]);
-    assert_eq!(row.text.len(), 96);
+    assert_eq!(row.text, format!("{refused} | TRACKS NOT SHOWN 3")[..119]);
+    assert_eq!(row.text.len(), 119);
 }
 
 const HOLD_BOTH: &str = "EFC PASSED 2 HOLD FLIGHT GONE 1";
@@ -126,12 +126,11 @@ fn the_holds_notice_is_kept_and_what_gives_way_for_it_is_counted_on_the_row() {
     );
 }
 
-// Derivation: the holds notice (31), the ended line "RTE ENDED UAL12 ROUTE CHANGED" (29), the put-off
-// line "ROUTE CHECK 40 PUT OFF" (22) and the tracks notice (18) are 100 plus three separators = 109,
-// over the 96 of the row. The last notice that may give way goes first (the tracks notice, 31 + 29
-// + 22 + 9 + 18 = 109 still over with the count), then the put-off line (31 + 29 + 6 + 15 = 81),
-// and the row ends with the count of two. (Before, the route lines were two plain 40-character
-// texts and the row read "TRACKS NOT SHOWN 9 | EFC PASSED 2 HOLD FLIGHT GONE 1 | +2 MORE NOTICES".)
+// Derivation: the holds notice (31), the ended line "RTE ENDED UAL12 UAL34 UAL56 ROUTE CHANGED" (41),
+// the put-off line "ROUTE CHECK 40 PUT OFF" (22) and the tracks notice (18) are 112 plus three
+// separators = 121, over the 119 of the row. The last notice that may give way goes first (the
+// tracks notice), and the row ends with the count of one: 31 + 41 + 22 + 2 separators of 3 + the
+// count 18 = 118.
 // REQ: OA-DSP-125
 #[test]
 fn two_notices_and_the_holds_notice_over_the_row_are_cut_with_a_count() {
@@ -140,13 +139,13 @@ fn two_notices_and_the_holds_notice_over_the_row_are_cut_with_a_count() {
     s.notice_tracks_not_shown = 9;
     s.notice_route = Some(crate::route_conform::RouteStatus {
         raised: vec![],
-        changed: vec!["UAL12".to_owned()],
+        changed: vec!["UAL12".to_owned(), "UAL34".to_owned(), "UAL56".to_owned()],
         put_off: 40,
     });
     s.notice_hold = Some(HOLD_BOTH.to_owned());
     append_data_block_notice(&mut s).expect("the notices fit their row");
     let rows = surveillance_text_rows(&s).unwrap();
-    let want = "EFC PASSED 2 HOLD FLIGHT GONE 1 | RTE ENDED UAL12 ROUTE CHANGED | +2 MORE NOTICES";
+    let want = "EFC PASSED 2 HOLD FLIGHT GONE 1 | RTE ENDED UAL12 UAL34 UAL56 ROUTE CHANGED | ROUTE CHECK 40 PUT OFF | +1 MORE NOTICES";
     let row: Vec<_> = rows.iter().filter(|row| row.text == want).collect();
     assert_eq!(
         row.len(),
@@ -155,7 +154,7 @@ fn two_notices_and_the_holds_notice_over_the_row_are_cut_with_a_count() {
         rows.iter().map(|r| &r.text).collect::<Vec<_>>()
     );
     assert_eq!(drawn_colour(&s, want), Some(oa_display::palette::ALERT));
-    assert!(want.len() <= 96);
+    assert!(want.len() <= 119);
 }
 
 // Each text the notice can take is drawn on the track-loss row in the alert colour, after the

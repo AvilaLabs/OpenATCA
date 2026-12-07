@@ -887,7 +887,7 @@ frame of their feed has been fed (as the ADS-B table is).
   fit within the profile's minimum width.
 - **OA-DSP-097** Track-loss notices (`TRACKS NOT SHOWN`, `ALERT TRACK LOST`, `DATA BLOCK +<m>
   DECLUTTERED`) have their own strip row below the notice row, so no notice shares a row with
-  `NOT PROVIDED` or the data age. The row holds 96 characters, which fits the strip's 778-pixel
+  `NOT PROVIDED` or the data age. The row holds 119 characters, which fits the strip's 962-pixel
   minimum width. The strip reserves the top 244 rows.
 - **OA-DSP-098** A target whose flight plan is not shown although one claims it carries the tag
   `FP?`: two or more flights claim the address, the plan's identity does not match, or the lookup
@@ -1087,13 +1087,20 @@ frame of their feed has been fed (as the ADS-B table is).
   above full or off a step is refused at startup by name. Absent and 100 leave every frame byte for byte as it is. At
   70 the weakest safety text keeps 3.15:1 against the dimmed background.
 - **OA-DSP-124** Status text gives way to an alert. The `SURVEILLANCE LOST` notice is drawn centred, or, when a row of a
-  conflict or terrain alert list stands where it would be drawn, below the lowest such row. The lists never move.
+  conflict or terrain alert list, of the coast list or of the status area stands where it would be drawn, below the
+  lowest such row, and again below any row it then reaches. The rows never move.
+  - **Overlap rule.** A row is stood where the notice would be drawn when the ink of the row and of the notice overlap.
+    The ink of a text row is its padded bounds less their 2 px margin on each side, so the padded boxes of the notice
+    and a row may touch or overlap while their ink stays apart. At 962 x 600 the notice's box touches the conflict list's
+    by 1 px with the ink 3 px apart. The status area's rows are 36 characters wide and reach in under the centred notice
+    on a frame narrower than about 1156 px, so the notice goes below them, and the least frame height keeps room for it
+    there (the status rows' end, 2 px, 2 px of padding, the notice's size and 2 px).
   - **Small frames.** Where there is no room below the rows the notice stays centred over them. It is never left out, and
     a frame is never refused for it.
   - **Refused entries.** A QUIT the console cannot honour is refused on the console row with its reason, and the session
     goes on. The same holds for the other limits of the console (OA-REG-082).
   - **Check.** Tests list every overlap of text, boxes and alert rings of different owners in worst-case frames from
-    778 x 600 to 1920 x 1080. No other text covers an alert in them.
+    962 x 600 to 1920 x 1080. No other text covers an alert in them.
   - **Open.** A data block can be drawn over the stamp line, and an alert mark can stand under an alert list row. The
     first needs a change to two pinned pictures, so it waits for the owner.
 - **OA-DSP-125** The strip says when a hold needs the controller: on the track-loss row, after the `ALT` and `RTE` lines, in the
@@ -1105,7 +1112,7 @@ frame of their feed has been fed (as the ADS-B table is).
     shows the row `HOLDS n EFC PASSED p DUE d [FLIGHT GONE g]` on the console row.
   - **Text.** `EFC PASSED p` and `HOLD FLIGHT GONE g`, only the parts that apply, joined by a space. A refused list is
     `HOLD LIST NOT SHOWN: ` and the reason, and the session goes on.
-  - **Cut.** The row holds 96 characters shared with the other notices. **The row rule** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
+  - **Cut.** The row holds 119 characters shared with the other notices. **The row rule** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
     line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
     holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
     log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
@@ -1150,7 +1157,7 @@ frame of their feed has been fed (as the ADS-B table is).
     stamp line, the raw display and the controller-tool and interaction rows) stay at today's sizes and are named here.
   - **Log.** The session's input log carries the profile as record 25, once before the first cutoff, so a replay gives the
     same frames.
-  - **Command line.** `--position-profile FILE` and `--frame-size WxH` (the session's own 800 x 600 frame when absent).
+  - **Command line.** `--position-profile FILE` and `--frame-size WxH` (the session's own 962 x 600 frame when absent).
     A profile on a frame that cannot hold its rows is refused before the first frame. The position is applied through
     the log record when the run has a log; a replay takes it from the log and is given the same `--frame-size`.
   - **Open.** Only the stamp line stays at today's size; the alert lists, the pair label and the coast list follow the profile (OA-DSP-129).
@@ -1180,7 +1187,7 @@ frame of their feed has been fed (as the ADS-B table is).
     overlapped by an alert list, the notice, the stamp line or the status area. Entries and their order do not change
     with the size.
   - **Band.** When the radar rectangle left under the band would be at least 320 px tall (the height it has at
-    800 x 600 today), the two alert lists stand in a band of their own under the status strip, and the band is part of the
+    962 x 600 today), the two alert lists stand in a band of their own under the status strip, and the band is part of the
     scope's top inset: the radar rectangle, its centre and its range begin under it, so no list row stands on traffic
     and no traffic element is drawn in the band. The band is reserved whether or not a list has rows, so the picture
     does not move when an alert opens. Its height is the list margin (8 px), the ten rows of the longer list at the row
@@ -1194,7 +1201,7 @@ frame of their feed has been fed (as the ADS-B table is).
     the terrain list's heading and eight rows), with its width (two columns of 38 characters) and height. The coast
     list, full (ten rows), has a row kind of its own, last in the check, with its width (8 px and 14 characters) and the
     bottom of its tenth row under the strip. A frame that cannot hold them is refused at startup, naming the row, instead of a list being cut at run time. At today's sizes the
-    800 x 600 frame holds the lists; the frame as a whole still fails first on the legend strip, as before.
+    962 x 600 frame holds the lists; the frame as a whole still fails first on the legend strip, as before.
   - **Same rows.** The same alerts are listed in the same order at every size; nothing is dropped or cut for the size.
   - **Open.** Only the stamp line stays at 12 px.
 

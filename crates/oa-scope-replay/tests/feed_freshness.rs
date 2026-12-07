@@ -131,10 +131,12 @@ fn status_heartbeat_does_not_refresh_message_age_or_clear_frozen_picture() {
     let lost = feed_status_from_health(FEED_NAME, &health, now_ns, limits);
     assert_eq!(lost.state, FeedState::Lost { age_ms: 20_000 });
     let texts = render_feed_status(lost, now_ns, Some(110 * S));
-    assert!(texts.iter().any(|line| line == "FEED ADSB LOST 20.0S"));
     assert!(texts
         .iter()
-        .any(|line| line.starts_with("PICTURE FROZEN 10.0S")));
+        .any(|line| line == "FEED ADSB LOST - REPORT TO TECHNICIAN, AGE 20.0S"));
+    assert!(texts
+        .iter()
+        .any(|line| line.starts_with("PICTURE FROZEN - REPORT TO TECHNICIAN, AGE 10.0S")));
 
     let mut status_only_wire = Vec::new();
     append_frame(
@@ -148,7 +150,9 @@ fn status_heartbeat_does_not_refresh_message_age_or_clear_frozen_picture() {
     let no_message = feed_status_from_health(FEED_NAME, &status_only, now_ns, limits);
     assert_eq!(no_message.state, FeedState::NoMessageSeen);
     let texts = render_feed_status(no_message, now_ns, None);
-    assert!(texts.iter().any(|line| line == "FEED ADSB NO MESSAGE SEEN"));
+    assert!(texts
+        .iter()
+        .any(|line| line == "FEED ADSB NO MESSAGE SEEN - REPORT TO TECHNICIAN"));
     assert!(texts.iter().any(|line| line.starts_with("PICTURE FROZEN")));
 
     let mut rejected_wire = Vec::new();
@@ -163,7 +167,9 @@ fn status_heartbeat_does_not_refresh_message_age_or_clear_frozen_picture() {
     let rejected = feed_status_from_health(FEED_NAME, &rejected_health, now_ns, limits);
     assert_eq!(rejected.state, FeedState::RejectedInput { count: 1 });
     let texts = render_feed_status(rejected, now_ns, None);
-    assert!(texts.iter().any(|line| line == "FEED ADSB REJECTED 1"));
+    assert!(texts
+        .iter()
+        .any(|line| line == "FEED ADSB REJECTED - REPORT TO TECHNICIAN, COUNT 1"));
 
     let mut fresh_wire = Vec::new();
     append_frame(
@@ -188,24 +194,30 @@ fn status_heartbeat_does_not_refresh_message_age_or_clear_frozen_picture() {
     assert!(!texts.iter().any(|line| line.starts_with("FEED ADSB ")));
     assert!(texts
         .iter()
-        .any(|line| line.starts_with("PICTURE FROZEN 10.0S")));
+        .any(|line| line.starts_with("PICTURE FROZEN - REPORT TO TECHNICIAN, AGE 10.0S")));
 
     let future = feed_status_from_health(FEED_NAME, &fresh, 118 * S, limits);
     assert_eq!(future.state, FeedState::ClockMismatch);
     let texts = render_feed_status(future, now_ns, Some(110 * S));
-    assert!(texts.iter().any(|line| line == "FEED ADSB CLOCK MISMATCH"));
+    assert!(texts
+        .iter()
+        .any(|line| line == "FEED ADSB CLOCK MISMATCH - REPORT TO TECHNICIAN"));
 
     let too_old = feed_status_from_health(FEED_NAME, &fresh, i64::MAX, limits);
     assert_eq!(too_old.state, FeedState::LostAgeOverflow);
     let texts = render_feed_status(too_old, now_ns, Some(110 * S));
-    assert!(texts.iter().any(|line| line == "FEED ADSB LOST >49D"));
+    assert!(texts
+        .iter()
+        .any(|line| line == "FEED ADSB LOST >49D - REPORT TO TECHNICIAN"));
 
     let mut disconnected_health = health.clone();
     disconnected_health.state = oa_feed::health::STATE_DISCONNECTED;
     let disconnected = feed_status_from_health(FEED_NAME, &disconnected_health, now_ns, limits);
     assert_eq!(disconnected.state, FeedState::Disconnected);
     let texts = render_feed_status(disconnected, now_ns, Some(110 * S));
-    assert!(texts.iter().any(|line| line == "FEED ADSB DISCONNECTED"));
+    assert!(texts
+        .iter()
+        .any(|line| line == "FEED ADSB DISCONNECTED - REPORT TO TECHNICIAN"));
 }
 
 #[test]
@@ -287,7 +299,8 @@ fn reserved_status_header_uses_compact_band_only_when_explicitly_enabled() {
             status_rows += 1;
             assert!(safety_rows.contains(&y));
         }
-        summary_visible |= text.starts_with('+') && text.contains("MORE STATES NOT SHOWN");
+        summary_visible |=
+            text.starts_with('+') && text.contains("MORE STATES NOT SHOWN - REPORT TO TECHNICIAN");
     }
     assert!(status_rows > 0);
     assert!(summary_visible);

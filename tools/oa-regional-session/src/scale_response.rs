@@ -89,7 +89,7 @@ pub struct ResponseConfig {
     /// The hold limits, given by the caller as the console takes them.
     pub holds: oa_hold::Config,
     /// A display of this size with the scope drawn at the same size, as the console does on a
-    /// screen (OA-REG-089); none is the 1,920 by 1,080 native frame with the 800x600 scope.
+    /// screen (OA-REG-089); none is the 1,920 by 1,080 native frame with the 962x600 scope.
     pub native: Option<(u32, u32)>,
     /// Measurement only: the frame digests of a command's inputs are not taken on the response
     /// path (the evidence then holds none), and the tool entry's frame is copied for the one that
