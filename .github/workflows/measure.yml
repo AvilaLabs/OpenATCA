@@ -52,6 +52,10 @@ on:
         description: Instead of the memory measurement, run the input-to-screen response time three times at 5,000 and 10,000 synthetic aircraft and check the limit (row w2-50, OA-REG-088)
         type: boolean
         default: false
+      coverage:
+        description: Instead of the memory measurement, measure statement coverage (stable) and branch coverage (pinned nightly) of the workspace tests and attach the tables (row w6-06, OA-MEAS-003)
+        type: boolean
+        default: false
       view_ranges:
         description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000'
         required: false
@@ -60,7 +64,7 @@ permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit }}
+    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage }}
     strategy:
       fail-fast: false
       matrix:
@@ -139,6 +143,74 @@ jobs:
         with:
           name: memory-report
           path: memory-report.tsv
+  # Structural coverage of the requirements-based tests (docs/assurance/SOFTWARE_VERIFICATION_PLAN.md section 4,
+  # PSAA.md 7.4). Two legs on one source: the stable compiler's line, function and region coverage, and the pinned
+  # nightly's branch coverage. Each builds the workspace tests with rustc's own `-C instrument-coverage` in a
+  # separate target directory, runs them, merges the raw profiles with `llvm-profdata` and reads them with
+  # `llvm-cov` of the compiler's `llvm-tools` component; nothing else is installed. The raw export and the tables
+  # of `.github/scripts/coverage_report.py` are the artifact, and no coverage data is committed. Run on CI only:
+  # the instrumented workspace is large. Doctests are not measured. Synthetic data only; no threshold is applied.
+  coverage:
+    if: ${{ inputs.coverage }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {leg: stable, toolchain: 1.89.0, flags: '-C instrument-coverage'}
+          - {leg: nightly-branch, toolchain: nightly-2026-08-21, flags: '-C instrument-coverage -Z coverage-options=branch'}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      RUSTFLAGS: ${{ matrix.flags }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Scratch space for the instrumented build
+        # The runner's system disk is about 14 GB free; /mnt has more. The target directory is not cached.
+        run: |
+          sudo mkdir -p /mnt/cov && sudo chown "$USER" /mnt/cov
+          echo "CARGO_TARGET_DIR=/mnt/cov/target" >> "$GITHUB_ENV"
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component llvm-tools,clippy,rustfmt
+      - name: Build the instrumented tests
+        run: |
+          set -euo pipefail
+          cargo +${{ matrix.toolchain }} test --workspace --no-run --locked --message-format=json > "$RUNNER_TEMP/build.json"
+          python3 .github/scripts/coverage_report.py objects "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/objects.txt"
+          wc -l < "$RUNNER_TEMP/objects.txt"
+          du -sh "$CARGO_TARGET_DIR"
+      - name: Run the tests
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/prof"
+          export LLVM_PROFILE_FILE="$RUNNER_TEMP/prof/%p-%m.profraw"
+          status=0
+          cargo +${{ matrix.toolchain }} test --workspace --no-fail-fast --locked 2>&1 | tee "$RUNNER_TEMP/test.log" | grep -E "^test result|^error|FAILED|Running" | grep -vE "ok\. 0 passed" | tail -n 400 || true
+          grep -cE "^test result: FAILED" "$RUNNER_TEMP/test.log" | sed 's/^/test binaries with failures: /' | tee -a "$GITHUB_STEP_SUMMARY" || true
+          ls "$RUNNER_TEMP/prof" | wc -l | sed 's/^/raw profiles: /' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Merge the profiles and read the coverage
+        run: |
+          set -euo pipefail
+          bin="$(rustc +${{ matrix.toolchain }} --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+          "$bin/llvm-profdata" merge -sparse "$RUNNER_TEMP"/prof/*.profraw -o "$RUNNER_TEMP/cov.profdata"
+          objects=()
+          while IFS= read -r exe; do objects+=(-object "$exe"); done < <(tail -n +2 "$RUNNER_TEMP/objects.txt")
+          mkdir -p "$RUNNER_TEMP/out"
+          "$bin/llvm-cov" export --summary-only -instr-profile "$RUNNER_TEMP/cov.profdata" "$(head -n 1 "$RUNNER_TEMP/objects.txt")" "${objects[@]}" > "$RUNNER_TEMP/out/export-${{ matrix.leg }}.json"
+          mkdir -p "$RUNNER_TEMP/out/${{ matrix.leg }}"
+          python3 .github/scripts/coverage_report.py table "$RUNNER_TEMP/out/export-${{ matrix.leg }}.json" --root "$GITHUB_WORKSPACE" --worst 20 --out-dir "$RUNNER_TEMP/out/${{ matrix.leg }}" | tee "$RUNNER_TEMP/out/${{ matrix.leg }}/report.md"
+          { echo "### coverage, ${{ matrix.leg }} (${{ matrix.toolchain }})"; cat "$RUNNER_TEMP/out/${{ matrix.leg }}/report.md"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach the coverage tables
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.leg }}
+          path: ${{ runner.temp }}/out
+          retention-days: 30
   # One runner, both targets, so the only difference between the two sides is the C library. A
   # measurement only; the path check is in repro.yml. This is
   # a dispatch input on this file, not a new workflow file, because a workflow can only be

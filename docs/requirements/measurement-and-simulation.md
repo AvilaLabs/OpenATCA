@@ -1004,3 +1004,19 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   under sections 3.1 to 3.4 of `docs/BENCHMARKS.md` is claimed by a metric, and no metric claims a row that
   is not there; each evidence entry names a metric, a known extractor, a readable file, a window and a code
   version; and `SCORECARD.md` is the text the generator writes. It runs in the `check` job of `ci.yml`.
+
+- **OA-MEAS-003** The `coverage` input of `.github/workflows/measure.yml` measures structural coverage of the
+  workspace tests on GitHub (SOFTWARE_VERIFICATION_PLAN.md section 4, PSAA.md 7.4), never on a laptop, in two legs
+  of one source. The stable leg builds the tests of every workspace package with the compiler's own
+  `-C instrument-coverage`, runs them, merges the raw profiles with `llvm-profdata` and reads them with `llvm-cov`,
+  both from the `llvm-tools` component of the same toolchain; its figures are lines, functions and regions. The
+  nightly leg does the same on the pinned nightly with `-Z coverage-options=branch` for the branch figures, and its
+  results are to be confirmed on the stable build. `.github/scripts/coverage_report.py` (standard library only)
+  turns each export into a table per crate, safety crates first (oa-track, oa-ca, oa-msaw, the display core,
+  oa-sha256), with the lines no test ran, and per file, and lists the 20 safety files of lowest line coverage (of at
+  least 10 lines) and the 20 with the most lines not run. Counted are the files of `crates/` and `tools/` except test,
+  example and bench files and build scripts; test code written inline in a source file counts in that file, because
+  the export cannot separate it, and doctests are not measured. The export and the tables are the artifact; no
+  coverage data is committed and no threshold is set.
+  - **Tests.** `.github/scripts/test_coverage_report.py` (the files counted, the crate of a file, the percentage
+    rounding, the safety order and sums, the ranking, the executables read from the build).
