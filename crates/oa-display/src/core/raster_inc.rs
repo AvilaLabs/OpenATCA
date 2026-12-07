@@ -644,7 +644,7 @@ mod tests {
             .collect()
     }
 
-    // REQ: OA-DSP-134
+    // REQ: OA-DSP-142
     #[test]
     fn the_rows_held_for_a_primitive_cover_every_row_it_writes() {
         let spec = FrameSpec {
@@ -708,7 +708,7 @@ mod tests {
         assert!(tables.iter().all(|n| *n > 100), "{tables:?}");
     }
 
-    // REQ: OA-DSP-134
+    // REQ: OA-DSP-142
     #[test]
     fn every_glyph_stroke_lies_within_the_rows_the_text_extent_assumes() {
         use crate::core::font::{strokes_of, GLYPHS, MAX_Y, MISSING};
@@ -814,7 +814,7 @@ mod tests {
         incremental_counts(&inc)
     }
 
-    // REQ: OA-DSP-134
+    // REQ: OA-DSP-142
     #[test]
     fn a_band_redraw_and_its_digest_equal_the_whole_draw_over_random_changes() {
         let mut bands = 0;
@@ -842,7 +842,7 @@ mod tests {
         assert!(bands > 150 && wholes > 20, "{bands} bands, {wholes} whole");
     }
 
-    // REQ: OA-DSP-134
+    // REQ: OA-DSP-142
     #[test]
     fn a_digest_from_a_saved_state_equals_the_whole_digest_for_a_change_at_any_row() {
         for (w, h, extra) in [(37u32, 100u32, 0u32), (64, 33, 2), (16, 16, 0), (5, 17, 0)] {
@@ -877,7 +877,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-DSP-134
+    // REQ: OA-DSP-142
     #[test]
     fn a_buffer_written_some_other_way_is_drawn_whole_and_a_band_of_the_frame_is_never_trusted() {
         let spec = FrameSpec {
@@ -965,7 +965,7 @@ mod tests {
         (spec, key(spec), build(&model))
     }
 
-    // REQ: OA-DSP-134
+    // REQ: OA-DSP-142
     #[test]
     fn the_band_is_the_rows_of_the_old_and_the_new_primitive_exactly() {
         let (spec, key, mut l) = fixed_world();
@@ -1037,7 +1037,7 @@ mod tests {
         assert_eq!(buf, whole);
     }
 
-    // REQ: OA-DSP-134
+    // REQ: OA-DSP-142
     #[test]
     fn a_list_larger_than_the_state_is_drawn_whole_and_the_state_is_not_trusted_after() {
         let (spec, key, l) = fixed_world();
@@ -1071,7 +1071,7 @@ mod tests {
         assert_eq!(buf, whole);
     }
 
-    // REQ: OA-DSP-134
+    // REQ: OA-DSP-142
     #[test]
     fn the_brightness_of_rows_dims_exactly_those_rows() {
         let spec = FrameSpec {

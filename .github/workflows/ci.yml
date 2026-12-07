@@ -613,7 +613,7 @@ jobs:
       - name: The evidence of the response run is the evidence main's runner writes, byte for byte
         # The same synthetic input through main's runner and this branch's, with the scope at its default size (main
         # draws no other). The log and its evidence file are compared with `cmp`, not by digest, so any frame, any
-        # control digest or any record that differs, or comes in another order, fails the job (OA-DSP-134).
+        # control digest or any record that differs, or comes in another order, fails the job (OA-DSP-142).
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin main

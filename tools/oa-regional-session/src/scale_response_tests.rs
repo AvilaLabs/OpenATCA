@@ -324,7 +324,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 
 // Every redraw of a small scale load, the cutoff steps and the commands, is compared with a draw of
 // the whole list: the same pixels, the same digest. Most command redraws draw a band.
-// REQ: OA-DSP-134
+// REQ: OA-DSP-142
 #[test]
 fn every_redraw_of_a_small_run_equals_the_whole_draw_and_all_but_the_first_draw_a_band() {
     crate::scale_run::set_check_redraws(true);

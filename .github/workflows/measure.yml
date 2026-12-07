@@ -305,7 +305,7 @@ jobs:
           done
           python3 .github/scripts/check_response_limit.py "$RUNNER_TEMP"/response-*.txt || status=1
           # Every redraw of a short run at each size, the cutoff steps and the commands, against a
-          # draw of the whole list beside it: the same pixels and the same digest (OA-DSP-134).
+          # draw of the whole list beside it: the same pixels and the same digest (OA-DSP-142).
           # Not timed; the check draws the whole list as well.
           for size in default 1920x1080 3840x2160; do
             size_args=(--period-ms 500)
