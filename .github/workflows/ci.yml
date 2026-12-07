@@ -486,12 +486,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - name: Record whether this runner has the SHA extensions
+      - name: Require that this runner has the SHA extensions
         run: |
           if grep -q -m1 -w sha_ni /proc/cpuinfo; then
             echo "sha_ni yes ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)); the SHA-NI digest path is checked here" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "sha_ni NO on this runner; the SHA-NI digest path is NOT exercised here" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "sha_ni NO on this runner; the SHA-NI digest path would not be exercised here, so the job fails" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
       - name: Configure isolated synthetic data root
         run: python3 .github/scripts/configure_test_data_root.py
@@ -1004,12 +1005,13 @@ jobs:
             targets: awc,gzip,nasr,tar,zip
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Record whether this runner has the SHA extensions
+      - name: Require that this runner has the SHA extensions
         run: |
           if grep -q -m1 -w sha_ni /proc/cpuinfo; then
             echo "sha_ni yes ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)); the SHA-NI digest path is checked here" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "sha_ni NO on this runner; the SHA-NI digest path is NOT exercised here" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "sha_ni NO on this runner; the SHA-NI digest path would not be exercised here, so the job fails" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
       - name: Configure synthetic test data root
         run: python3 .github/scripts/configure_test_data_root.py

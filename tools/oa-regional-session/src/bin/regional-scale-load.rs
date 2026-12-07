@@ -51,7 +51,8 @@ struct Args {
     /// Wall milliseconds between receipt cutoffs of `--input-response`.
     period_ms: u64,
     default_profile: bool,
-    /// Hash frames on the portable SHA-256 rounds, not the SHA extensions (OA-SHA-005).
+    /// Hash frames on the portable SHA-256 rounds, not the SHA extensions (OA-SHA-005). It covers
+    /// the frame digests only: every other hash is on the portable rounds already.
     scalar_sha256: bool,
     /// Compare every redraw with a draw of the whole list and fail on a difference.
     check_redraws: bool,

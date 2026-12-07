@@ -186,7 +186,8 @@ pub struct ConsoleOptions {
     /// display's own size on a device and 800x600 elsewhere (OA-REG-089).
     pub scope: Option<(u32, u32)>,
     /// `--scalar-sha256`: hash the frames on the portable rounds, not the SHA extensions, for a run
-    /// compared against one on them (OA-SHA-005).
+    /// compared against one on them (OA-SHA-005). It covers the frame digests only: every other
+    /// hash is on the portable rounds already.
     pub scalar_sha256: bool,
 }
 

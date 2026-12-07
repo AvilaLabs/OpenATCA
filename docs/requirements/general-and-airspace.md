@@ -815,9 +815,10 @@ This check is a library. No product binary runs it yet, and it has been run only
   feature, `unsafe_op_in_unsafe_fn` is denied, and `tools/allocator_validation.py` checks that the
   one `allow(unsafe_code)` is on `mod shani` and that no other file has `unsafe`; `oa-sha256` stays
   safe code. With `OA_REQUIRE_SHA_NI=1` (set on the x86 test and fuzz jobs) a CPU that lists
-  `sha_ni` must be on the SHA extensions path, and each job's summary says whether the runner has
-  them. The console and `regional-scale-load` take `--scalar-sha256`, print the path in use at
-  start, and the console's `settings.tsv` records it (`sha256_rounds`). It exists so a 3,840x2,160 frame (33 MB) is hashed in about a seventh of the
+  `sha_ni` must be on the SHA extensions path, and those jobs fail on a runner that has no `sha_ni`, so the
+  hardware path is never left untested. The console and `regional-scale-load` take `--scalar-sha256`, which puts the frame digests
+  (and only those: every other hash is on the portable rounds already) on the portable rounds, print the path in
+  use at start, and the console's `settings.tsv` records it (`sha256_rounds`). It exists so a 3,840x2,160 frame (33 MB) is hashed in about a seventh of the
   time (OA-REG-089).
 
 ### Archives (oa-zip)

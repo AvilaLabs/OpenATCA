@@ -139,3 +139,53 @@ fn recovery_keeps_the_log_and_its_evidence_when_asked_and_replays_in_a_fresh_pro
     assert!(String::from_utf8_lossy(&again.stderr).contains("recovery directory"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Derivation: the load tool replays a log in its own process and spawns none, so the path of the
+// rounds it prints at the start is the path the replay hashes on. A run with `--scalar-sha256` says
+// `scalar`, and a replay of its log with the flag says it too; a replay without the flag is a fresh
+// process on the CPU's own path, and it matches the evidence of the scalar run (the digests are the
+// same on both paths).
+// REQ: OA-SHA-005
+#[test]
+fn the_scalar_flag_names_the_rounds_of_the_run_and_its_replay_and_the_digests_are_the_same_either_way(
+) {
+    let dir = scratch("scalar");
+    let _ = std::fs::remove_dir_all(&dir);
+    let live = run(&[
+        "--recovery",
+        dir.to_str().expect("path"),
+        "--keep",
+        "--scalar-sha256",
+        "--aircraft",
+        "30",
+        "--warmup",
+        "2",
+        "--seconds",
+        "3",
+    ]);
+    let stdout = String::from_utf8_lossy(&live.stdout);
+    assert_eq!(live.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("sha256 rounds\tscalar"), "{stdout}");
+    assert!(
+        stdout.contains("replay matches live evidence: 5 records"),
+        "{stdout}"
+    );
+    let log = dir.join("session.oalog");
+    let log = log.to_str().expect("path");
+    let flagged = run(&["--recovery-replay", log, "--scalar-sha256"]);
+    let flagged_out = String::from_utf8_lossy(&flagged.stdout);
+    assert_eq!(flagged.status.code(), Some(0), "{flagged_out}");
+    assert!(
+        flagged_out.contains("sha256 rounds\tscalar"),
+        "{flagged_out}"
+    );
+    let plain = run(&["--recovery-replay", log]);
+    let plain_out = String::from_utf8_lossy(&plain.stdout);
+    assert_eq!(plain.status.code(), Some(0), "{plain_out}");
+    assert!(plain_out.contains("sha256 rounds\t"), "{plain_out}");
+    assert!(
+        plain_out.contains("replay matches live evidence: 5 records"),
+        "{plain_out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

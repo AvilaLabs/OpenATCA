@@ -1508,8 +1508,6 @@ frame of their feed has been fed (as the ADS-B table is).
     flight handed off, with this centre's view completed and another's active, which is not controlled, and the
     reverse, which is; and the alert reading the tracks with the automation mode lowered).
 
-- **OA-DSP-134** A redraw that changes part of the list draws only the pixel rows it changes, and its digest
-
 - **OA-DSP-142** A redraw that changes part of the list draws only the pixel rows it changes, and its digest
   is taken from the hasher's state above those rows. The pixels and the digest are those of drawing and hashing
   the whole list; the log, the evidence and every digest are the bytes they were. The display keeps, for each
