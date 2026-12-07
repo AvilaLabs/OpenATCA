@@ -43,6 +43,7 @@ extern crate alloc;
 pub mod calc;
 mod corridor;
 mod cycle;
+pub mod keys;
 mod own_rate;
 mod state;
 mod types;

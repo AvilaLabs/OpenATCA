@@ -346,6 +346,8 @@ jobs:
           python3 tools/test_gen_capacity.py
           python3 tools/gen_capacity.py --check
           python3 tools/test_disaster_floor_ci.py
+          python3 tools/test_gen_handbook_ref.py
+          python3 tools/gen_handbook_ref.py --check
           cargo +1.89.0 run --locked -p oa-trace -- --root "$GITHUB_WORKSPACE" | tee "$RUNNER_TEMP/oa-trace-vdd.txt"
           python3 tools/test_hazard_log.py
           python3 tools/hazard_log.py check

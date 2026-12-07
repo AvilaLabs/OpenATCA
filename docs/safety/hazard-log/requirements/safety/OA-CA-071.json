@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-071",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "The range of each conflict-alert key is read from the table the handbook is written from, so the check and the document cannot differ about what a facility may set."
+}

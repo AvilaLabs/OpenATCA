@@ -4,14 +4,19 @@ use alloc::vec::Vec;
 use oa_geo::aeqd::Frame;
 
 use crate::grid::{grid_tables, M_PER_DEG_LOW};
-use crate::solve::{
-    MAX_ABS_VRATE_FPS, MAX_ALT_FT, MAX_COORD_M, MAX_LOOK_AHEAD_S, MAX_RADIUS_M, MAX_REL_SPEED_MPS,
+use crate::keys::{
+    CA_EVAL_BUDGET, CA_GRID_BAND_M, CA_HYSTERESIS_NS, CA_LOOK_AHEAD_NS, CA_MAX_CANDIDATES,
+    CA_MAX_OPEN, CA_MAX_SPEED_MPS, CA_MAX_TRACKS, CA_N_VOLUMES, CA_R95_CAP_M, CA_VOLUME_H_M,
+    CA_VOLUME_LAT_E7, CA_VOLUME_LON_E7, CA_VOLUME_VERTICES, CA_VOLUME_V_FT, CA_VRATE_BOUND_FPM,
+    CA_WORK_BUDGET,
 };
+use crate::solve::{MAX_ABS_VRATE_FPS, MAX_ALT_FT, MAX_COORD_M, MAX_RADIUS_M, MAX_REL_SPEED_MPS};
 use crate::types::{
     Alert, AlertLog, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume, COAST_V_ALLOWANCE_FT,
-    F_R95_CLAMPED, MAX_ABS_ALT_FT, MAX_VOLUMES,
+    F_R95_CLAMPED, MAX_ABS_ALT_FT,
 };
 use crate::volume::volume_maxima;
+use oa_safety::keys::KeyDoc;
 
 // Checkpoint allocation belongs to the offline caller; no live update invokes this helper.
 fn checkpoint_vec<T: Clone>(source: &[T], capacity: usize) -> Option<Vec<T>> {
@@ -126,27 +131,27 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
     })
 }
 
-const MAX_TRACKS_LIMIT: usize = 1 << 20;
+pub(crate) const MAX_TRACKS_LIMIT: usize = 1 << 20;
 // The key table of the evaluation sort holds at most this many candidates (24 B each, about
 // 100 MiB); a cycle with more sorts by the comparator that recomputes the key.
 const SORT_KEYS_MAX: usize = 1 << 22;
-const MAX_OPEN_LIMIT: usize = 1 << 20;
+pub(crate) const MAX_OPEN_LIMIT: usize = 1 << 20;
 // Sizing (C2): a cycle finds at most `work_budget` candidate pairs, because the grid scan spends a
 // unit of work on each track it meets in a cell before it appends that pair; the regional session
 // sizes the table to the smaller of that and every pair of its tracks (8,388,608 pairs of 16 B,
 // 128 MiB, at 12,288 tracks), reserved but touched only as pairs are found. 2^27 = 134,217,728
 // leaves room for a larger profile without another change; no checked-in profile may reserve more
 // than it measured a need for.
-const MAX_CANDIDATES_LIMIT: usize = 1 << 27;
+pub(crate) const MAX_CANDIDATES_LIMIT: usize = 1 << 27;
 /// The largest speed the configuration may allow, metres per second (a bound of the solver).
-const MAX_SPEED_LIMIT_MPS: f64 = 1.0e3;
-const MAX_VOLUME_H_M: f64 = 1.0e5;
-const MAX_VOLUME_V_FT: f64 = 1.0e5;
+pub(crate) const MAX_SPEED_LIMIT_MPS: f64 = 1.0e3;
+pub(crate) const MAX_VOLUME_H_M: f64 = 1.0e5;
+pub(crate) const MAX_VOLUME_V_FT: f64 = 1.0e5;
 // Plausibility floors: 0.5 NM is 926 m. They catch unit errors (feet or nautical miles entered as
 // metres), not a judgement of what a facility's minima ought to be.
-const MIN_VOLUME_H_M: f64 = 926.0;
-const MIN_VOLUME_V_FT: f64 = 200.0;
-const NS_PER_S: f64 = 1.0e9;
+pub(crate) const MIN_VOLUME_H_M: f64 = 926.0;
+pub(crate) const MIN_VOLUME_V_FT: f64 = 200.0;
+pub(crate) const NS_PER_S: f64 = 1.0e9;
 
 /// The 95 % radius cap of the production alert configurations, metres: the largest the
 /// configuration check allows, a tenth of the solver's radius bound. A track's radius above it is
@@ -168,10 +173,6 @@ const _: () = {
     assert!(MAX_VOLUME_V_FT + 2.0 * COAST_V_ALLOWANCE_FT <= MAX_ALT_FT);
 };
 
-fn pos(x: f64) -> bool {
-    x.is_finite() && x > 0.0
-}
-
 fn check_area(a: &Area) -> Result<(), &'static str> {
     match a {
         Area::Box {
@@ -183,17 +184,17 @@ fn check_area(a: &Area) -> Result<(), &'static str> {
             if *lat_min_e7 >= *lat_max_e7 || *lon_min_e7 >= *lon_max_e7 {
                 return Err("volume box empty or reversed");
             }
-            if *lat_min_e7 < -900_000_000
-                || *lat_max_e7 > 900_000_000
-                || *lon_min_e7 < -1_800_000_000
-                || *lon_max_e7 > 1_800_000_000
+            if !CA_VOLUME_LAT_E7.admits(f64::from(*lat_min_e7))
+                || !CA_VOLUME_LAT_E7.admits(f64::from(*lat_max_e7))
+                || !CA_VOLUME_LON_E7.admits(f64::from(*lon_min_e7))
+                || !CA_VOLUME_LON_E7.admits(f64::from(*lon_max_e7))
             {
                 return Err("volume box off the globe");
             }
             Ok(())
         }
         Area::Polygon(p) => {
-            if p.n < 3 || usize::from(p.n) > oa_safety::geom::MAX_VERTICES {
+            if !CA_VOLUME_VERTICES.admits(f64::from(p.n)) {
                 return Err("volume polygon vertex count");
             }
             Ok(())
@@ -201,19 +202,36 @@ fn check_area(a: &Area) -> Result<(), &'static str> {
     }
 }
 
+/// A volume minimum inside its row; a positive value under the plausibility floor is refused with
+/// the text of the floor (a unit error), any other value outside the row by the key's name.
+fn check_minimum(
+    key: &KeyDoc,
+    v: f64,
+    floor: f64,
+    below: &'static str,
+) -> Result<(), &'static str> {
+    if v.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return Err(key.name);
+    }
+    if v < floor {
+        return Err(below);
+    }
+    key.require(v)
+}
+
 pub(crate) fn check_volume(v: &Volume) -> Result<(), &'static str> {
-    if !(pos(v.h_m) && v.h_m <= MAX_VOLUME_H_M) {
-        return Err("volume h_m");
-    }
-    if v.h_m < MIN_VOLUME_H_M {
-        return Err("volume h_m below 0.5 NM");
-    }
-    if !(pos(v.v_ft) && v.v_ft <= MAX_VOLUME_V_FT) {
-        return Err("volume v_ft");
-    }
-    if v.v_ft < MIN_VOLUME_V_FT {
-        return Err("volume v_ft below 200 ft");
-    }
+    check_minimum(
+        &CA_VOLUME_H_M,
+        v.h_m,
+        MIN_VOLUME_H_M,
+        "volume h_m below 0.5 NM",
+    )?;
+    check_minimum(
+        &CA_VOLUME_V_FT,
+        v.v_ft,
+        MIN_VOLUME_V_FT,
+        "volume v_ft below 200 ft",
+    )?;
     if v.alt_lo_ft > v.alt_hi_ft {
         return Err("volume altitude band reversed");
     }
@@ -224,44 +242,18 @@ pub(crate) fn check_volume(v: &Volume) -> Result<(), &'static str> {
 /// the candidate scan can need (look-ahead times twice the largest speed, plus the largest
 /// horizontal minimum and two radii) must stay within the solver's bound.
 pub fn ca_check(c: &CaConfig) -> Result<(), &'static str> {
-    if c.max_tracks == 0 || c.max_tracks > MAX_TRACKS_LIMIT {
-        return Err("max_tracks");
-    }
-    if c.max_open == 0 || c.max_open > MAX_OPEN_LIMIT {
-        return Err("max_open");
-    }
-    if c.max_candidates == 0 || c.max_candidates > MAX_CANDIDATES_LIMIT {
-        return Err("max_candidates");
-    }
-    if c.look_ahead_ns <= 0 || (c.look_ahead_ns as f64) > MAX_LOOK_AHEAD_S * NS_PER_S {
-        return Err("look_ahead_ns");
-    }
-    if c.hysteresis_ns <= 0 {
-        return Err("hysteresis_ns");
-    }
-    if !(c.vrate_bound_fpm >= crate::types::MIN_VRATE_BOUND_FPM
-        && c.vrate_bound_fpm < crate::types::MAX_ABS_VRATE_FPM)
-    {
-        return Err("vrate_bound_fpm");
-    }
-    if c.work_budget == 0 {
-        return Err("work_budget");
-    }
-    if c.eval_budget == 0 {
-        return Err("eval_budget");
-    }
-    if !(pos(c.max_speed_mps) && c.max_speed_mps <= MAX_SPEED_LIMIT_MPS) {
-        return Err("max_speed_mps");
-    }
-    if !(pos(c.r95_cap_m) && c.r95_cap_m <= R95_CAP_M) {
-        return Err("r95_cap_m");
-    }
-    if !(c.grid_band_m.is_finite() && (1_000.0..=MAX_COORD_M).contains(&c.grid_band_m)) {
-        return Err("grid_band_m");
-    }
-    if c.n_volumes > MAX_VOLUMES {
-        return Err("n_volumes");
-    }
+    CA_MAX_TRACKS.require(c.max_tracks as f64)?;
+    CA_MAX_OPEN.require(c.max_open as f64)?;
+    CA_MAX_CANDIDATES.require(c.max_candidates as f64)?;
+    CA_LOOK_AHEAD_NS.require(c.look_ahead_ns as f64)?;
+    CA_HYSTERESIS_NS.require(c.hysteresis_ns as f64)?;
+    CA_VRATE_BOUND_FPM.require(c.vrate_bound_fpm)?;
+    CA_WORK_BUDGET.require(c.work_budget as f64)?;
+    CA_EVAL_BUDGET.require(c.eval_budget as f64)?;
+    CA_MAX_SPEED_MPS.require(c.max_speed_mps)?;
+    CA_R95_CAP_M.require(c.r95_cap_m)?;
+    CA_GRID_BAND_M.require(c.grid_band_m)?;
+    CA_N_VOLUMES.require(c.n_volumes as f64)?;
     check_volume(&c.default_volume)?;
     for v in c.volumes.iter().take(c.n_volumes) {
         check_volume(v)?;

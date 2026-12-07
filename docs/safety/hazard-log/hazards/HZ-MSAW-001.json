@@ -59,7 +59,8 @@
     "OA-MSAW-083",
     "OA-MSAW-084",
     "OA-MSAW-092",
-    "OA-MSAW-093"
+    "OA-MSAW-093",
+    "OA-MSAW-206"
   ],
   "source_refs": [
     {
@@ -527,6 +528,31 @@
       "requirement_id": "OA-MSAW-093",
       "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
       "test_name": "terrain_west_of_the_antimeridian_is_read_and_the_east_side_is_counted_as_no_coverage"
+    },
+    {
+      "requirement_id": "OA-MSAW-206",
+      "file": "crates/oa-msaw/tests/keys.rs",
+      "test_name": "every_range_of_the_key_table_is_the_range_msaw_check_enforces"
+    },
+    {
+      "requirement_id": "OA-MSAW-206",
+      "file": "crates/oa-msaw/tests/keys.rs",
+      "test_name": "the_bounds_set_by_another_key_are_checked_against_that_key"
+    },
+    {
+      "requirement_id": "OA-MSAW-206",
+      "file": "crates/oa-msaw/tests/keys.rs",
+      "test_name": "the_derived_and_listed_rows_are_the_ranges_msaw_check_enforces"
+    },
+    {
+      "requirement_id": "OA-MSAW-206",
+      "file": "crates/oa-msaw/tests/keys.rs",
+      "test_name": "every_key_of_the_configuration_has_a_row_and_each_row_says_what_it_does"
+    },
+    {
+      "requirement_id": "OA-MSAW-206",
+      "file": "crates/oa-msaw/tests/keys.rs",
+      "test_name": "msaw_check_gives_the_result_of_the_original_checks_on_boundary_values"
     }
   ],
   "proof_refs": [

@@ -110,6 +110,11 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   with any held reason reads degraded, naming the lowest-coded reason first, and the banner shows the
   others on one `ALSO` line, cut at 80 characters with `+N MORE`. Lost suppressions, rejected and
   out-of-date obstacles and refused weather are held this way, so no reason hides another.
+- **OA-SAF-025** A configuration key is described by one `KeyDoc` row: name, type, unit, the lowest and highest
+  value allowed (each end included, excluded, unbounded, or set by another key), what it does and any further
+  condition. A value is admitted when it is finite and inside both ends; a bound set by another key is left to
+  the check that compares the two fields. A net's configuration check refuses a key with the key's name, and the
+  handbook's adaptation table is written from the same rows.
 - **OA-DSP-067** A newest track update dated after now is never fresh: the banner says `PICTURE TIME
   INCONSISTENT`.
 - **OA-DSP-068** Any loss in the safety record (event log overflow, suppressions lost, expired
@@ -506,6 +511,10 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     has no radar type, 40 NM is used for all); the track-based display mode; ADS-B and WAM as a basis for 3 NM; whether a
     facility's directive narrows the area further; the conflict probe's own minima (it keeps the default volume); the nuisance
     measurement of `scale_nuisance`, which counts 3 NM volumes without eligibility. Each is a hole to revisit after 0.1.0.
+- **OA-CA-071** Every key of the conflict-alert configuration has a row in `oa_ca::keys::CA_KEYS`, and
+  `ca_check` takes the range of each key from its row (OA-SAF-025). The refusal for a key, its text and the order
+  of the checks are those of OA-CA-013: a value one step outside either end of a row is refused by the key's name,
+  the end itself is accepted or refused as the row says, and a value that is not finite is refused.
 
 ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
 
@@ -865,6 +874,11 @@ FAA value.
     the line reads its tile, and a point or lookup box east of it has no tile, which is no terrain
     coverage, counted and listed by OA-MSAW-004 and never read as clear. A corridor whose threshold
     lies across the line from a point does not match it.
+- **OA-MSAW-206** Every key of the MSAW configuration has a row in `oa_msaw::keys::MSAW_KEYS`, and `msaw_check`
+  takes the range of each key from its row (OA-SAF-025). The refusal for a key, its text and the order of the
+  checks are those of OA-MSAW-001: a value one step outside either end of a row is refused by the key's name, the
+  end itself is accepted or refused as the row says, and a value that is not finite is refused. A bound set by
+  another key (warning_s, stale_hold_s, terminal_lookahead_s) is compared with that key by the check.
 
 ## M5 — Terrain and obstacles
 

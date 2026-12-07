@@ -3,15 +3,22 @@
 use alloc::vec::Vec;
 
 use crate::corridor::{corridor_index_new, CorridorIndex};
+use crate::keys::{
+    MSAW_ALTITUDE_LOSS_DEGRADE_SHARE, MSAW_APPROACH_ALLOWANCE_FT, MSAW_APPROACH_MIN_CLEARANCE_FT,
+    MSAW_CAPTURE_HEADING_DEG, MSAW_CORRIDORS, MSAW_DEPARTURE_MIN_CLEARANCE_FT, MSAW_HYSTERESIS_NS,
+    MSAW_LOOK_AHEAD_S, MSAW_MAX_ALTITUDE_AGE_S, MSAW_MAX_OPEN, MSAW_MAX_SPEED_MPS, MSAW_MAX_TRACKS,
+    MSAW_OBSTACLE_CLEARANCE_FT, MSAW_SAMPLES, MSAW_STALE_HOLD_S, MSAW_TERMINAL_LOOKAHEAD_S,
+    MSAW_TERRAIN_CLEARANCE_FT, MSAW_TRACKS_TIMES_SAMPLES, MSAW_TRACK_BUDGET,
+    MSAW_VELOCITY_UNCERTAINTY_MPS, MSAW_WARNING_S, MSAW_WIDE_DEGRADE_SHARE,
+};
 use crate::types::{
     Alert, AlertLog, CycleStats, MsawConfig, MsawTrack, SamplePoint, SkipLog, Skipped, CK_APPROACH,
-    CK_DEPARTURE, MAX_CLEARANCE_FT, MAX_CORRIDORS, MAX_CORRIDOR_LENGTH_M, MAX_LOOK_AHEAD_S,
-    MAX_OPEN_LIMIT, MAX_R95_M, MAX_RADIUS_M, MAX_SAMPLES, MAX_SPEED_LIMIT_MPS, MAX_TRACKS_LIMIT,
+    CK_DEPARTURE, MAX_CLEARANCE_FT, MAX_CORRIDOR_LENGTH_M, MAX_R95_M, MAX_RADIUS_M,
 };
 
 /// Most points of one cycle (`max_tracks` times `samples`): the table of points is allocated
 /// whole.
-const MAX_POINTS_LIMIT: usize = 1 << 24;
+pub(crate) const MAX_POINTS_LIMIT: usize = 1 << 24;
 
 /// The net of one facility. A subsystem (D5): fields private to the crate, interface the free
 /// functions.
@@ -92,89 +99,44 @@ pub fn msaw_checkpoint(source: &MsawState) -> Option<MsawState> {
     })
 }
 
-fn pos(x: f64) -> bool {
-    x.is_finite() && x > 0.0
-}
-
 /// Refuses a configuration that is out of range; the text names the key.
 pub fn msaw_check(c: &MsawConfig) -> Result<(), &'static str> {
-    if c.max_tracks == 0 || c.max_tracks > MAX_TRACKS_LIMIT {
-        return Err("max_tracks");
+    MSAW_MAX_TRACKS.require(c.max_tracks as f64)?;
+    MSAW_MAX_OPEN.require(c.max_open as f64)?;
+    MSAW_TRACK_BUDGET.require(c.track_budget as f64)?;
+    MSAW_LOOK_AHEAD_S.require(c.look_ahead_s)?;
+    if !(MSAW_WARNING_S.admits(c.warning_s) && c.warning_s <= c.look_ahead_s) {
+        return Err(MSAW_WARNING_S.name);
     }
-    if c.max_open == 0 || c.max_open > MAX_OPEN_LIMIT {
-        return Err("max_open");
-    }
-    if c.track_budget == 0 {
-        return Err("track_budget");
-    }
-    if !(pos(c.look_ahead_s) && c.look_ahead_s <= MAX_LOOK_AHEAD_S) {
-        return Err("look_ahead_s");
-    }
-    if !(c.warning_s.is_finite() && c.warning_s >= 0.0 && c.warning_s <= c.look_ahead_s) {
-        return Err("warning_s");
-    }
-    if c.samples < 2 || c.samples > MAX_SAMPLES {
-        return Err("samples");
-    }
-    if c.max_tracks.saturating_mul(c.samples) > MAX_POINTS_LIMIT {
-        return Err("max_tracks times samples");
-    }
-    if c.hysteresis_ns <= 0 {
-        return Err("hysteresis_ns");
-    }
-    for (v, name) in [
-        (c.terrain_clearance_ft, "terrain_clearance_ft"),
-        (c.obstacle_clearance_ft, "obstacle_clearance_ft"),
-        (c.approach_allowance_ft, "approach_allowance_ft"),
-        (c.approach_min_clearance_ft, "approach_min_clearance_ft"),
-        (c.departure_min_clearance_ft, "departure_min_clearance_ft"),
+    MSAW_SAMPLES.require(c.samples as f64)?;
+    MSAW_TRACKS_TIMES_SAMPLES.require(c.max_tracks.saturating_mul(c.samples) as f64)?;
+    MSAW_HYSTERESIS_NS.require(c.hysteresis_ns as f64)?;
+    for (v, key) in [
+        (c.terrain_clearance_ft, &MSAW_TERRAIN_CLEARANCE_FT),
+        (c.obstacle_clearance_ft, &MSAW_OBSTACLE_CLEARANCE_FT),
+        (c.approach_allowance_ft, &MSAW_APPROACH_ALLOWANCE_FT),
+        (c.approach_min_clearance_ft, &MSAW_APPROACH_MIN_CLEARANCE_FT),
+        (
+            c.departure_min_clearance_ft,
+            &MSAW_DEPARTURE_MIN_CLEARANCE_FT,
+        ),
     ] {
-        if !(0..=MAX_CLEARANCE_FT).contains(&v) {
-            return Err(name);
-        }
+        key.require(f64::from(v))?;
     }
-    if !(pos(c.max_speed_mps) && c.max_speed_mps <= MAX_SPEED_LIMIT_MPS) {
-        return Err("max_speed_mps");
+    MSAW_MAX_SPEED_MPS.require(c.max_speed_mps)?;
+    MSAW_WIDE_DEGRADE_SHARE.require(c.wide_degrade_share)?;
+    MSAW_MAX_ALTITUDE_AGE_S.require(c.max_altitude_age_s)?;
+    if !(MSAW_STALE_HOLD_S.admits(c.stale_hold_s) && c.stale_hold_s >= c.max_altitude_age_s) {
+        return Err(MSAW_STALE_HOLD_S.name);
     }
-    if !(c.wide_degrade_share.is_finite()
-        && c.wide_degrade_share >= 0.0
-        && c.wide_degrade_share <= 1.0)
-    {
-        return Err("wide_degrade_share");
-    }
-    if !(c.max_altitude_age_s.is_finite() && c.max_altitude_age_s > 0.0) {
-        return Err("max_altitude_age_s");
-    }
-    if !(c.stale_hold_s.is_finite()
-        && c.stale_hold_s >= c.max_altitude_age_s
-        && c.stale_hold_s <= MAX_LOOK_AHEAD_S)
-    {
-        return Err("stale_hold_s");
-    }
-    if !(c.altitude_loss_degrade_share.is_finite()
-        && c.altitude_loss_degrade_share >= 0.0
-        && c.altitude_loss_degrade_share <= 1.0)
-    {
-        return Err("altitude_loss_degrade_share");
-    }
-    if !(c.terminal_lookahead_s.is_finite()
-        && c.terminal_lookahead_s > 0.0
+    MSAW_ALTITUDE_LOSS_DEGRADE_SHARE.require(c.altitude_loss_degrade_share)?;
+    if !(MSAW_TERMINAL_LOOKAHEAD_S.admits(c.terminal_lookahead_s)
         && c.terminal_lookahead_s <= c.look_ahead_s)
     {
-        return Err("terminal_lookahead_s");
+        return Err(MSAW_TERMINAL_LOOKAHEAD_S.name);
     }
-    if !(c.capture_heading_deg.is_finite()
-        && c.capture_heading_deg > 0.0
-        && c.capture_heading_deg <= 90.0)
-    {
-        return Err("capture_heading_deg");
-    }
-    if !(c.velocity_uncertainty_mps.is_finite()
-        && c.velocity_uncertainty_mps >= 0.0
-        && c.velocity_uncertainty_mps <= MAX_SPEED_LIMIT_MPS)
-    {
-        return Err("velocity_uncertainty_mps");
-    }
+    MSAW_CAPTURE_HEADING_DEG.require(c.capture_heading_deg)?;
+    MSAW_VELOCITY_UNCERTAINTY_MPS.require(c.velocity_uncertainty_mps)?;
     // The query radius of a point is not held down (a held radius would not be conservative):
     // the configuration must keep it inside the bound.
     let half_step = c.look_ahead_s / ((c.samples - 1) as f64) / 2.0;
@@ -183,9 +145,7 @@ pub fn msaw_check(c: &MsawConfig) -> Result<(), &'static str> {
     {
         return Err("look_ahead_s and samples: query radius beyond the bound");
     }
-    if c.corridors.len() > MAX_CORRIDORS {
-        return Err("corridors");
-    }
+    MSAW_CORRIDORS.require(c.corridors.len() as f64)?;
     for p in c.corridors.iter() {
         let sane_m = |v: f64| v.is_finite() && v > 0.0 && v <= MAX_CORRIDOR_LENGTH_M;
         if !((CK_APPROACH..=CK_DEPARTURE).contains(&p.kind)

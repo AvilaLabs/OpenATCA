@@ -55,7 +55,8 @@
     "OA-CA-063",
     "OA-CA-064",
     "OA-CA-065",
-    "OA-CA-070"
+    "OA-CA-070",
+    "OA-CA-071"
   ],
   "source_refs": [
     {
@@ -768,6 +769,26 @@
       "requirement_id": "OA-CA-070",
       "file": "tools/oa-regional-session/src/separation_mode.rs",
       "test_name": "a_track_below_the_floor_of_the_band_inside_the_area_gets_the_radar_check"
+    },
+    {
+      "requirement_id": "OA-CA-071",
+      "file": "crates/oa-ca/tests/keys.rs",
+      "test_name": "every_range_of_the_key_table_is_the_range_ca_check_enforces"
+    },
+    {
+      "requirement_id": "OA-CA-071",
+      "file": "crates/oa-ca/tests/keys.rs",
+      "test_name": "every_key_of_the_configuration_has_a_row_and_each_row_says_what_it_does"
+    },
+    {
+      "requirement_id": "OA-CA-071",
+      "file": "crates/oa-ca/tests/keys.rs",
+      "test_name": "the_area_and_altitude_band_rows_are_the_ranges_ca_check_enforces"
+    },
+    {
+      "requirement_id": "OA-CA-071",
+      "file": "crates/oa-ca/tests/keys.rs",
+      "test_name": "ca_check_gives_the_result_of_the_original_checks_on_boundary_values"
     }
   ],
   "proof_refs": [

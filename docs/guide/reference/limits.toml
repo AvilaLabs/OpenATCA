@@ -1,0 +1,429 @@
+# The limits a technician or adaptation engineer meets. Each entry names one const in the code;
+# tools/gen_handbook_ref.py reads its value from the source and writes limits.md.
+
+[[limit]]
+key = "oa_ca::CA_PRESET_MAX_BYTES"
+file = "crates/oa-ca/src/preset.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "A conflict-alert preset file longer than this is refused whole."
+
+[[limit]]
+key = "oa_runway::FINAL_ADAPTATION_MAX_BYTES"
+file = "crates/oa-runway/src/adaptation.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "A final-monitor adaptation file longer than this is refused."
+
+[[limit]]
+key = "oa_runway::MAX_PAIRS"
+file = "crates/oa-runway/src/adaptation.rs"
+group = "Adaptation and input files"
+unit = "pairs"
+why = "Most parallel-final runway pairs one facility can issue."
+
+[[limit]]
+key = "oa_adapt::MAX_PVER_CATALOG_BYTES"
+file = "tools/oa-adapt/src/manifest.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Largest pver-catalog.oapv an adaptation package may carry."
+
+[[limit]]
+key = "oa_adapt::MAX_MANIFEST_BYTES"
+file = "tools/oa-adapt/src/manifest.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Largest manifest.oag2; a longer manifest fails package verification."
+
+[[limit]]
+key = "oa_adapt::MAX_RELEASE_BYTES"
+file = "tools/oa-adapt/src/manifest.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Longest adaptation release label in the manifest."
+
+[[limit]]
+key = "oa_airspace::MAX_SNAPSHOT_BYTES"
+file = "crates/oa-airspace/src/core/snapshot.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Largest airspace snapshot the session will load."
+
+[[limit]]
+key = "oa_airspace::MAX_ROUTE_TEXT_BYTES"
+file = "crates/oa-airspace/src/shell/route_parse.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Longest route text; longer input is refused before parsing."
+
+[[limit]]
+key = "oa_mva::MAX_FILE_BYTES"
+file = "crates/oa-mva/src/lib.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Largest minimum-vectoring-altitude chart file accepted."
+
+[[limit]]
+key = "oa_mva::MAX_SECTORS"
+file = "crates/oa-mva/src/lib.rs"
+group = "Adaptation and input files"
+unit = "sectors"
+why = "Most sectors in the whole MVA model."
+
+[[limit]]
+key = "oa_dof::MAX_FILE_BYTES"
+file = "crates/oa-dof/src/lib.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Largest obstacle (DOF) file read; a bigger file is refused."
+
+[[limit]]
+key = "oa_dof::MAX_LINES"
+file = "crates/oa-dof/src/lib.rs"
+group = "Adaptation and input files"
+unit = "lines"
+why = "Most lines read from an obstacle file."
+
+[[limit]]
+key = "oa_dof::MAX_LINE_BYTES"
+file = "crates/oa-dof/src/lib.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Longest obstacle line; a longer line is rejected and counted."
+
+[[limit]]
+key = "oa_adsb::MAX_GZIP_RATIO"
+file = "crates/oa-adsb/src/lib.rs"
+group = "Adaptation and input files"
+unit = "ratio"
+why = "Largest expansion allowed when a gzipped ADS-B trace is read."
+
+[[limit]]
+key = "oa_audit_log::MAX_CONFIG_BYTES"
+file = "crates/oa-audit-log/src/shell/watch.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Largest audit configuration file read."
+
+[[limit]]
+key = "oa_regional_session::MAX_SESSION_SETTINGS_BYTES"
+file = "tools/oa-regional-session/src/cli.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Largest session settings file."
+
+[[limit]]
+key = "oa_regional_session::MAX_SNAPSHOT_BYTES"
+file = "tools/oa-regional-session/src/cli.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Largest snapshot the session command line accepts."
+
+[[limit]]
+key = "oa_regional_session::RECORDED_HOUR_FRAMES"
+file = "tools/oa-regional-session/src/cli.rs"
+group = "Adaptation and input files"
+unit = "frames"
+why = "Frames in a recorded-hour run, one per second."
+
+[[limit]]
+key = "oa_feed::MAX_GZ_OUTPUT"
+file = "crates/oa-feed/src/shell/replay.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Largest decoded size of one compressed feed recording."
+
+[[limit]]
+key = "oa_stdds::MAX_STATES"
+file = "crates/oa-stdds/src/status.rs"
+group = "Adaptation and input files"
+unit = "states"
+why = "Most states kept per STDDS status message; further ones are counted as dropped."
+
+[[limit]]
+key = "oa_stdds::MAX_TEXT"
+file = "crates/oa-stdds/src/status.rs"
+group = "Adaptation and input files"
+unit = "bytes"
+why = "Longest text field kept from a STDDS status entry."
+
+[[limit]]
+key = "oa_ca::MAX_VOLUMES"
+file = "crates/oa-ca/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "volumes"
+why = "Most alerting volumes a CA preset can list besides the default."
+
+[[limit]]
+key = "oa_ca::MAX_LOOK_AHEAD_S"
+file = "crates/oa-ca/src/solve.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "s"
+why = "Longest CA look-ahead the configuration check allows."
+
+[[limit]]
+key = "oa_ca::MIN_VOLUME_H_M"
+file = "crates/oa-ca/src/state.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "m"
+why = "Smallest horizontal minimum accepted; catches feet or nautical miles typed as metres."
+
+[[limit]]
+key = "oa_ca::MIN_VOLUME_V_FT"
+file = "crates/oa-ca/src/state.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "ft"
+why = "Smallest vertical minimum accepted."
+
+[[limit]]
+key = "oa_ca::MAX_VOLUME_H_M"
+file = "crates/oa-ca/src/state.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "m"
+why = "Largest horizontal minimum a volume may state."
+
+[[limit]]
+key = "oa_ca::MAX_VOLUME_V_FT"
+file = "crates/oa-ca/src/state.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "ft"
+why = "Largest vertical minimum a volume may state."
+
+[[limit]]
+key = "oa_ca::COAST_V_ALLOWANCE_FT"
+file = "crates/oa-ca/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "ft"
+why = "Vertical minimum is widened by this for each coasting or uncertain aircraft."
+
+[[limit]]
+key = "oa_ca::MAX_ABS_ALT_FT"
+file = "crates/oa-ca/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "ft"
+why = "A row with an altitude beyond this is refused as bad data."
+
+[[limit]]
+key = "oa_ca::PROBE_HORIZON_MS"
+file = "crates/oa-ca/src/probe.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "ms"
+why = "How far ahead the conflict probe looks (20 minutes); an engineering value, not a facility minimum."
+
+[[limit]]
+key = "oa_ca::PROBE_HORIZONTAL_M"
+file = "crates/oa-ca/src/probe.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "m"
+why = "Horizontal threshold of the conflict probe (5 NM); an engineering value, not a facility minimum."
+
+[[limit]]
+key = "oa_ca::PROBE_VERTICAL_FT"
+file = "crates/oa-ca/src/probe.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "ft"
+why = "Vertical threshold of the conflict probe; an engineering value, not a facility minimum."
+
+[[limit]]
+key = "oa_msaw::MAX_LOOK_AHEAD_S"
+file = "crates/oa-msaw/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "s"
+why = "Longest MSAW look-ahead the configuration check allows."
+
+[[limit]]
+key = "oa_msaw::MAX_SAMPLES"
+file = "crates/oa-msaw/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "samples"
+why = "Most sample points per track along the predicted path."
+
+[[limit]]
+key = "oa_msaw::MAX_CORRIDORS"
+file = "crates/oa-msaw/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "corridors"
+why = "Most approach, runway and departure corridors a facility can load."
+
+[[limit]]
+key = "oa_msaw::MAX_CLEARANCE_FT"
+file = "crates/oa-msaw/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "ft"
+why = "Largest terrain, obstacle or corridor clearance a facility may set."
+
+[[limit]]
+key = "oa_msaw::MAX_R95_M"
+file = "crates/oa-msaw/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "m"
+why = "Largest 95 % radius used for a terrain lookup; a larger or unusable radius is held to it."
+
+[[limit]]
+key = "oa_msaw::WIDE_R95_M"
+file = "crates/oa-msaw/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "m"
+why = "A track radius above this counts toward the net reading degraded."
+
+[[limit]]
+key = "oa_msaw::MAX_SPEED_LIMIT_MPS"
+file = "crates/oa-msaw/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "m/s"
+why = "Largest speed limit the configuration may set."
+
+[[limit]]
+key = "oa_msaw::MAX_TRACKS_LIMIT"
+file = "crates/oa-msaw/src/types.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "tracks"
+why = "Largest per-cycle track capacity that can be configured."
+
+[[limit]]
+key = "oa_safety::MAX_VERTICES"
+file = "crates/oa-safety/src/geom.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "vertices"
+why = "Most vertices of an inhibition or alerting-volume polygon; a larger polygon is refused."
+
+[[limit]]
+key = "oa_safety::REASON_BYTES"
+file = "crates/oa-safety/src/inhibit.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "bytes"
+why = "Longest reason text on an inhibition request."
+
+[[limit]]
+key = "oa_safety::AUTHOR_BYTES"
+file = "crates/oa-safety/src/inhibit.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "bytes"
+why = "Longest author identifier on an inhibition request."
+
+[[limit]]
+key = "oa_hold::MAX_HOLDS"
+file = "crates/oa-hold/src/lib.rs"
+group = "Conflict alert, MSAW and area limits"
+unit = "holds"
+why = "Most holds in one hold table."
+
+[[limit]]
+key = "oa_workstation::MAX_ENTRY"
+file = "crates/oa-workstation/src/lib.rs"
+group = "Controller entry and displays"
+unit = "characters"
+why = "Longest keyboard entry; a longer one is refused."
+
+[[limit]]
+key = "oa_workstation::MAX_BLOCKS"
+file = "crates/oa-workstation/src/lib.rs"
+group = "Controller entry and displays"
+unit = "blocks"
+why = "Size of a workstation position's data block table."
+
+[[limit]]
+key = "oa_display::TAKE_CONFIRM_MICROS"
+file = "crates/oa-display/src/core/interaction.rs"
+group = "Controller entry and displays"
+unit = "microseconds"
+why = "Time the controller has to confirm a forced take with a second entry."
+
+[[limit]]
+key = "oa_display::UNDO_WINDOW_MICROS"
+file = "crates/oa-display/src/core/interaction.rs"
+group = "Controller entry and displays"
+unit = "microseconds"
+why = "Time after an accepted entry in which it can be undone."
+
+[[limit]]
+key = "oa_display::COMMAND_CAPACITY"
+file = "crates/oa-display/src/core/interaction.rs"
+group = "Controller entry and displays"
+unit = "entries"
+why = "Entries queued for the flight bridge; a full queue refuses with QUEUE FULL."
+
+[[limit]]
+key = "oa_display::MAX_TARGET_VIEWS"
+file = "crates/oa-display/src/core/interaction.rs"
+group = "Controller entry and displays"
+unit = "targets"
+why = "Largest controller view, in targets; a bigger view is refused."
+
+[[limit]]
+key = "oa_display::MAX_ALERT_MARKERS"
+file = "crates/oa-display/src/core/alert_markers.rs"
+group = "Controller entry and displays"
+unit = "markers"
+why = "Most alert markers drawn in one presentation call."
+
+[[limit]]
+key = "oa_display::MAX_COAST_ROWS"
+file = "crates/oa-display/src/core/coast_list.rs"
+group = "Controller entry and displays"
+unit = "rows"
+why = "Rows of the coast list drawn; the rest are counted on the last row."
+
+[[limit]]
+key = "oa_display::COAST_LISTED_S"
+file = "crates/oa-display/src/core/coast_list.rs"
+group = "Controller entry and displays"
+unit = "s"
+why = "How long a coasting track stays on the coast list."
+
+[[limit]]
+key = "oa_flight::PO_TIMEOUT_MS"
+file = "crates/oa-flight/src/pointout.rs"
+group = "Controller entry and displays"
+unit = "ms"
+why = "How long a point-out request waits for an answer before it times out."
+
+[[limit]]
+key = "oa_flight::MAX_ROUTE_POINTS"
+file = "crates/oa-flight/src/trajectory.rs"
+group = "Controller entry and displays"
+unit = "points"
+why = "Most points of one converted route; longer snapshots are refused."
+
+[[limit]]
+key = "oa_track_core::MAX_TRACKS"
+file = "crates/oa-track-core/src/params.rs"
+group = "Tracker timers and capacity"
+unit = "tracks"
+why = "Track table capacity of the tracker."
+
+[[limit]]
+key = "oa_track_core::DROP_AFTER_NS"
+file = "crates/oa-track-core/src/params.rs"
+group = "Tracker timers and capacity"
+unit = "ns"
+why = "A track with no update for this long is dropped."
+
+[[limit]]
+key = "oa_track_core::CONFIRM_WINDOW_NS"
+file = "crates/oa-track-core/src/params.rs"
+group = "Tracker timers and capacity"
+unit = "ns"
+why = "Floor of the time within which the next report decides whether a move is real."
+
+[[limit]]
+key = "oa_track_core::OOO_WINDOW_NS"
+file = "crates/oa-track-core/src/params.rs"
+group = "Tracker timers and capacity"
+unit = "ns"
+why = "A report older than the newest time seen by more than this is dropped and counted."
+
+[[limit]]
+key = "oa_track_core::REACQUIRE_GAP_NS"
+file = "crates/oa-track-core/src/params.rs"
+group = "Tracker timers and capacity"
+unit = "ns"
+why = "An update after a longer gap than this is flagged as re-acquired."
+
+[[limit]]
+key = "oa_track_core::COAST_MAX_R95_M"
+file = "crates/oa-track-core/src/params.rs"
+group = "Tracker timers and capacity"
+unit = "m"
+why = "Largest position uncertainty a coasting track may reach."

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-206",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "The range of each MSAW key is read from the table the handbook is written from, so the check and the document cannot differ about what a facility may set."
+}

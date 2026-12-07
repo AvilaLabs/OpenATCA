@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-025",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "A configuration range that the check and the document state separately can differ, so a facility is told a value is allowed that the net refuses, or the reverse; one row for both prevents it."
+}

@@ -53,6 +53,7 @@ extern crate alloc;
 
 mod cycle;
 mod grid;
+pub mod keys;
 mod preset;
 pub mod probe;
 mod probe_bound;
