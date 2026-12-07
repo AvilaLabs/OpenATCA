@@ -1222,6 +1222,26 @@ const WIDEST_PROBE: ProbeBanner = ProbeBanner {
     sua_inactive: u32::MAX,
 };
 
+/// Every degradation and unavailability reason a net line can name, for the reserved-row envelope.
+const HEADER_REASONS: [Reason; 16] = [
+    Reason::BudgetExceeded,
+    Reason::AltimeterRefused,
+    Reason::SurveillanceLost,
+    Reason::AltitudeMissing,
+    Reason::InputMissing,
+    Reason::Maintenance,
+    Reason::StateStale,
+    Reason::NeverReported,
+    Reason::TimeInconsistent,
+    Reason::SuppressionLogFull,
+    Reason::RadiusCapped,
+    Reason::DevelopmentParameters,
+    Reason::CycleFailed,
+    Reason::ObstacleRejected,
+    Reason::ObstacleOutOfDate,
+    Reason::TerrainNotLoaded,
+];
+
 /// Conservative reserved-row formatter envelope, not an observed producer-output maximum.
 /// Candidate field combinations are measured with the same renderer row formatter.
 pub(crate) fn reserved_header_maximum_width(
@@ -1262,24 +1282,7 @@ pub(crate) fn reserved_header_maximum_width(
         };
         net_line(&mut text, &inhibited);
         measure(&text)?;
-        for reason in [
-            Reason::BudgetExceeded,
-            Reason::AltimeterRefused,
-            Reason::SurveillanceLost,
-            Reason::AltitudeMissing,
-            Reason::InputMissing,
-            Reason::Maintenance,
-            Reason::StateStale,
-            Reason::NeverReported,
-            Reason::TimeInconsistent,
-            Reason::SuppressionLogFull,
-            Reason::RadiusCapped,
-            Reason::DevelopmentParameters,
-            Reason::CycleFailed,
-            Reason::ObstacleRejected,
-            Reason::ObstacleOutOfDate,
-            Reason::TerrainNotLoaded,
-        ] {
+        for reason in HEADER_REASONS {
             for area in [Area::Whole, Area::Polygon(u32::MAX)] {
                 let degraded = NetStatus {
                     net,
