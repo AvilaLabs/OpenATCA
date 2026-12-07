@@ -304,13 +304,11 @@ fn held_before_rows(inc: &mut Incremental, spec: &FrameSpec, buf: &[u8], lo: usi
             h.saved
                 .copy_within(0..old_rows * stride, (old_lo - new_lo) * stride);
             copy(new_lo..old_lo, &mut h.saved, 0);
-            if new_hi >= old_lo + old_rows {
-                copy(
-                    old_lo + old_rows..new_hi + 1,
-                    &mut h.saved,
-                    old_lo + old_rows - new_lo,
-                );
-            }
+            copy(
+                old_lo + old_rows..new_hi + 1,
+                &mut h.saved,
+                old_lo + old_rows - new_lo,
+            );
         }
         h.lo = new_lo;
         h.rows = new_rows;

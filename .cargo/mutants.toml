@@ -43,6 +43,10 @@ exclude_re = [
   # are saved, so the room guard is never reached and `<` and `<=` save the same states. (`==` and the
   # other mutants of the line stay and are killed.)
   '^crates/oa-display/src/core/raster_inc\.rs:\d+:\d+: replace < with <= in frame_digest_incremental$',
+  # The first and last row a held frame needs are the smaller and the larger of two rows, and when the
+  # two are equal both choices give the same row, so `<` and `<=` (and `>` and `>=`) pick the same row.
+  '^crates/oa-display/src/core/raster_inc\.rs:\d+:\d+: replace (<) with <= in held_before_rows$',
+  '^crates/oa-display/src/core/raster_inc\.rs:\d+:\d+: replace (>) with >= in held_before_rows$',
 ]
 # The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
 # that the input crate itself compiles only under `cfg(test)`; their own tests judge them.
