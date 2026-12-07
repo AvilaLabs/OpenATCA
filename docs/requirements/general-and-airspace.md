@@ -513,6 +513,20 @@ This check is a library. No product binary runs it yet, and it has been run only
   labels and map text do not overlap, and the overlap check finds the overlaps planted in a test
   fixture. The terminal map hides inner fix names and keeps the published final approach fixes.
 
+- **OA-DEMO-004** The demo's pilot entries are `HEADING n`, `SPEED n` and `RESUME`
+  (`oa_display::console::parse_demo`), OpenATCA words with no ERAM row. `HEADING` takes one to three digits from 1 to
+  360 and stores 360 as 0; `SPEED` takes one to three digits from 100 to 500 knots; `RESUME` takes no argument. A sign,
+  a decimal point, a letter, a second field, a value out of range or a lower-case word is refused with the text
+  `HEADING requires 1 to 360 degrees`, `SPEED requires 100 to 500 knots`, `RESUME takes no argument` or, for a lower-case
+  word, `unknown or malformed console action`. The console refuses all three words as unknown.
+  - **Tests.** `crates/oa-display/src/core/console.rs`.
+- **OA-DEMO-007** The words of the console's entry grammar that need no console state (`NEXT`, `QUIT`, `UNDO`, `ENTER`,
+  `SELECT`, `ACTOR`, the flight-data entries, the controller tools, `CA_SUPPRESS` and `CA_RESTORE`) are read by one
+  function in `oa-display`, used by the operated console and the browser demo, with the console's own refusal texts.
+  A demo line is at most 128 printable ASCII bytes.
+  - **Tests.** `crates/oa-display/src/core/console.rs`, and the console's own tests in
+    `tools/oa-regional-session/src/operator.rs`, which are unchanged.
+
 ### Traceability (oa-trace)
 
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and

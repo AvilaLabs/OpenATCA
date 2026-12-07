@@ -28,7 +28,7 @@ pub mod shell;
 
 pub use crate::core::raster::MAX_DISPLAY_PIXELS;
 pub use crate::core::{
-    alert_list, alert_markers, coast_list, crda_ghosts, ctl_tools, fit, font, interaction, list,
+    alert_list, alert_markers, coast_list, console, crda_ghosts, ctl_tools, fit, font, interaction, list,
     ownership, palette, profile, project, raster, raster_cache, safety, scene, status_area,
     status_strip, sua_outline, text, traffic, workstation,
 };

@@ -173,6 +173,8 @@
     "OA-DEMO-001",
     "OA-DEMO-002",
     "OA-DEMO-003",
+    "OA-DEMO-004",
+    "OA-DEMO-007",
     "OA-DOF-001",
     "OA-DOF-002",
     "OA-DOF-003",
@@ -8454,7 +8456,9 @@
         "OA-FLT-071",
         "OA-UI-028",
         "OA-DSP-141",
-        "OA-REG-096"
+        "OA-REG-096",
+        "OA-DEMO-004",
+        "OA-DEMO-007"
       ],
       "source_refs": [
         {
@@ -8787,6 +8791,51 @@
           "requirement_id": "OA-DSP-141",
           "file": "tools/oa-regional-session/src/surveillance/tests/pointout_tests.rs",
           "test_name": "the_placer_keeps_the_po_row_of_a_shortened_block"
+        },
+        {
+          "requirement_id": "OA-DEMO-004",
+          "file": "crates/oa-display/src/core/console.rs",
+          "test_name": "heading_takes_one_to_three_hundred_sixty_and_stores_north_as_zero"
+        },
+        {
+          "requirement_id": "OA-DEMO-004",
+          "file": "crates/oa-display/src/core/console.rs",
+          "test_name": "speed_takes_one_hundred_to_five_hundred_knots"
+        },
+        {
+          "requirement_id": "OA-DEMO-004",
+          "file": "crates/oa-display/src/core/console.rs",
+          "test_name": "resume_takes_no_argument"
+        },
+        {
+          "requirement_id": "OA-DEMO-007",
+          "file": "crates/oa-display/src/core/console.rs",
+          "test_name": "the_console_words_read_as_the_console_read_them"
+        },
+        {
+          "requirement_id": "OA-DEMO-007",
+          "file": "crates/oa-display/src/core/console.rs",
+          "test_name": "the_flight_data_intents_read_as_the_console_read_them"
+        },
+        {
+          "requirement_id": "OA-DEMO-007",
+          "file": "crates/oa-display/src/core/console.rs",
+          "test_name": "the_controller_tools_read_as_the_console_read_them"
+        },
+        {
+          "requirement_id": "OA-DEMO-007",
+          "file": "crates/oa-display/src/core/console.rs",
+          "test_name": "an_unknown_word_or_a_wrong_field_count_is_refused_with_the_console_text"
+        },
+        {
+          "requirement_id": "OA-DEMO-007",
+          "file": "crates/oa-display/src/core/console.rs",
+          "test_name": "a_demo_line_over_the_limit_or_with_a_control_byte_is_refused"
+        },
+        {
+          "requirement_id": "OA-DEMO-007",
+          "file": "crates/oa-display/src/core/console.rs",
+          "test_name": "a_demo_line_that_is_not_a_pilot_word_reads_as_a_console_entry"
         }
       ],
       "proof_refs": []
@@ -16717,6 +16766,18 @@
       "function": "controller_display_and_interaction",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "A demo frame with overlapping text or a false conflict alert would misstate what the display shows; the full-hour run, the independent overlap check and its planted-overlap fixture guard both."
+    },
+    {
+      "id": "OA-DEMO-004",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "Engineering safety candidate: a pilot entry misread, such as a heading of 360 taken as invalid, a signed value or a speed out of range, would make the demo fly a simulated aircraft the wrong way and misstate what the controller commanded; the grammar takes only plain digit runs in range and each refusal has its own test."
+    },
+    {
+      "id": "OA-DEMO-007",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "Engineering safety candidate: two readers of the same console words could diverge, so the demo would accept an entry the console refuses or the reverse; one function in the display core reads them for both, with the console's refusal texts, and the console's own tests run unchanged."
     },
     {
       "id": "OA-DOF-001",

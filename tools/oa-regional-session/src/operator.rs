@@ -14,7 +14,8 @@ use crate::runtime::{
 use crate::session::{flush_receipt_group, push_event, session_cursor_new, ReceiptBatch};
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH, MAX_FRAMES};
 use oa_airspace::core::model::Model;
-use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind, MAX_HALO_TENTHS};
+use oa_display::console::ConsoleAction;
+use oa_display::core::ctl_tools::CtlCommand;
 use oa_display::interaction::{
     FlightIdentity, Intent, PendingTake, TakeConfirm, TargetView, ENTRY_MESSAGES,
 };
@@ -477,173 +478,29 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     if let Some(parsed) = crate::sua::parse_sua(&fields) {
         return parsed.map(Action::Sua);
     }
-    match fields.as_slice() {
-        ["NEXT"] => Ok(Action::Next),
-        ["QUIT"] => Ok(Action::Quit),
-        ["UNDO"] => Ok(Action::Undo),
-        ["ENTER"] => Ok(Action::Enter),
-        ["PREVIEW", entry @ ..] => match parse_action(&entry.join(" "))? {
+    if let ["PREVIEW", entry @ ..] = fields.as_slice() {
+        return match parse_action(&entry.join(" "))? {
             Action::Intent(intent) => Ok(Action::Preview(intent)),
             _ => Err("PREVIEW requires an entry to preview".into()),
-        },
-        ["SELECT", address] => {
-            let address = address.strip_prefix("0x").unwrap_or(address);
-            let parsed =
-                u32::from_str_radix(address, 16).map_err(|_| "invalid hexadecimal address")?;
-            if parsed == 0 || parsed > 0x01ff_ffff {
-                return Err("SELECT requires a positive full address".into());
-            }
-            Ok(Action::Select(parsed))
-        }
-        ["CA_SUPPRESS", address] => {
-            let address = address.strip_prefix("0x").unwrap_or(address);
-            let parsed =
-                u32::from_str_radix(address, 16).map_err(|_| "invalid hexadecimal address")?;
-            if parsed == 0 || parsed > 0x01ff_ffff {
-                return Err("CA_SUPPRESS requires a positive full address".into());
-            }
-            Ok(Action::CaSuppress(parsed))
-        }
-        ["CA_RESTORE", id] => Ok(Action::CaRestore(
-            id.parse::<u32>()
-                .map_err(|_| "CA_RESTORE requires a suppression number")?,
-        )),
-        ["ACTOR", unit] => {
-            let parsed = unit.parse::<u32>().map_err(|_| "ACTOR must be 1 or 2")?;
-            if !(1..=2).contains(&parsed) {
-                return Err("ACTOR must be 1 or 2".into());
-            }
-            Ok(Action::Actor(parsed))
-        }
-        ["RBL", a, b] => Ok(Action::Ctl(CtlCommand::Line(
-            parse_anchor(a)?,
-            parse_anchor(b)?,
-        ))),
-        ["HALO", address, nm] => Ok(Action::Ctl(CtlCommand::Halo(
-            parse_address(address, "HALO")?,
-            parse_tenths(nm)?,
-        ))),
-        ["SEP", a, b] => Ok(Action::Ctl(CtlCommand::Sep(
-            parse_address(a, "SEP")?,
-            parse_address(b, "SEP")?,
-        ))),
-        ["TRAIL", n] => Ok(Action::Ctl(CtlCommand::Trail(
-            n.parse::<u8>().map_err(|_| "TRAIL must be 0 to 10")?,
-        ))),
-        ["LOOK", name] => Ok(Action::Ctl(CtlCommand::Look(parse_unit_name(name)?))),
-        ["CLEAR", kind] => Ok(Action::Ctl(CtlCommand::Clear(match *kind {
-            "RBL" => CtlKind::Lines,
-            "HALO" => CtlKind::Halos,
-            "SEP" => CtlKind::Seps,
-            "LOOK" => CtlKind::Looks,
-            "ALL" => CtlKind::All,
-            _ => return Err("CLEAR takes RBL, HALO, SEP, LOOK or ALL".into()),
-        }))),
-        ["ASSIGNED", feet] => Ok(Action::Intent(Intent::SetAssignedAltitude(
-            feet.parse::<i32>()
-                .map_err(|_| "ASSIGNED requires integer feet")?,
-        ))),
-        ["UNASSIGNED"] => Ok(Action::Intent(Intent::ClearAssignedAltitude)),
-        ["INTERIM", feet] => Ok(Action::Intent(Intent::SetInterimAltitude(
-            feet.parse::<i32>()
-                .map_err(|_| "INTERIM requires integer feet")?,
-        ))),
-        ["CLEAR_INTERIM"] => Ok(Action::Intent(Intent::ClearInterimAltitude)),
-        ["HO_OFFER", unit] => Ok(Action::Intent(Intent::OfferHandoff(parse_unit(unit)?))),
-        ["HO_ACCEPT", unit] => Ok(Action::Intent(Intent::AcceptHandoff(parse_unit(unit)?))),
-        ["HO_TAKE", unit] => Ok(Action::Intent(Intent::TakeHandoff(parse_unit(unit)?))),
-        ["HO_CANCEL", unit] => Ok(Action::Intent(Intent::CancelHandoff(parse_unit(unit)?))),
-        ["PO_REQUEST", unit] => Ok(Action::Intent(Intent::RequestPointOut(parse_unit(unit)?))),
-        ["PO_APPROVE", unit] => Ok(Action::Intent(Intent::ApprovePointOut(parse_unit(unit)?))),
-        ["PO_REFUSE", unit] => Ok(Action::Intent(Intent::RefusePointOut(parse_unit(unit)?))),
-        ["PO_CANCEL", unit] => Ok(Action::Intent(Intent::CancelPointOut(parse_unit(unit)?))),
-        _ => Err("unknown or malformed console action".into()),
+        };
     }
+    // The words that need no console state are read by the display core, which the browser demo
+    // shares (OA-DEMO-007).
+    Ok(match oa_display::console::parse_console(&fields)? {
+        ConsoleAction::Next => Action::Next,
+        ConsoleAction::Select(address) => Action::Select(address),
+        ConsoleAction::Actor(unit) => Action::Actor(unit),
+        ConsoleAction::Intent(intent) => Action::Intent(intent),
+        ConsoleAction::Undo => Action::Undo,
+        ConsoleAction::Enter => Action::Enter,
+        ConsoleAction::Ctl(command) => Action::Ctl(command),
+        ConsoleAction::CaSuppress(address) => Action::CaSuppress(address),
+        ConsoleAction::CaRestore(id) => Action::CaRestore(id),
+        ConsoleAction::Quit => Action::Quit,
+    })
 }
 
-pub(crate) fn parse_address(text: &str, verb: &str) -> Result<u32, String> {
-    let text = text.strip_prefix("0x").unwrap_or(text);
-    match u32::from_str_radix(text, 16) {
-        Ok(a) if a != 0 && a <= 0x01ff_ffff => Ok(a),
-        _ => Err(format!(
-            "{verb} requires a positive full hexadecimal address"
-        )),
-    }
-}
-
-/// A target address, or a fixed point as `lat,lon` in decimal degrees.
-fn parse_anchor(text: &str) -> Result<Anchor, String> {
-    let Some((lat, lon)) = text.split_once(',') else {
-        return Ok(Anchor::Target(parse_address(text, "RBL")?));
-    };
-    let bad = || "RBL point must be lat,lon in decimal degrees".to_owned();
-    let (lat_e7, lon_e7) = (
-        parse_degrees_e7(lat, 90).ok_or_else(bad)?,
-        parse_degrees_e7(lon, 180).ok_or_else(bad)?,
-    );
-    Ok(Anchor::Point { lat_e7, lon_e7 })
-}
-
-/// Decimal degrees as 1e-7 degree, by integer arithmetic (no float is read): an optional sign, at
-/// least one digit, and up to seven fraction digits; no more than `limit` degrees.
-pub(crate) fn parse_degrees_e7(text: &str, limit: i32) -> Option<i32> {
-    let (negative, digits) = match text.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let (whole, frac) = digits.split_once('.').unwrap_or((digits, ""));
-    if whole.is_empty()
-        || !whole.bytes().all(|b| b.is_ascii_digit())
-        || frac.len() > 7
-        || !frac.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let whole = whole.parse::<i32>().ok()?;
-    let mut fraction = 0i32;
-    for (i, b) in frac.bytes().enumerate() {
-        let place = 10i32.pow(6 - u32::try_from(i).ok()?);
-        fraction += i32::from(b - b'0') * place;
-    }
-    let value = whole.checked_mul(10_000_000)?.checked_add(fraction)?;
-    (value <= limit.checked_mul(10_000_000)?).then_some(if negative { -value } else { value })
-}
-
-/// A halo radius in nautical miles, to 0.1, as tenths.
-fn parse_tenths(text: &str) -> Result<u16, String> {
-    let bad = || format!("HALO radius must be 0.1 to {} NM", MAX_HALO_TENTHS / 10);
-    let (whole, frac) = text.split_once('.').unwrap_or((text, "0"));
-    let digit = match frac.as_bytes() {
-        [d] if d.is_ascii_digit() => u16::from(d - b'0'),
-        _ => return Err(bad()),
-    };
-    let whole = whole.parse::<u16>().map_err(|_| bad())?;
-    let tenths = whole
-        .checked_mul(10)
-        .and_then(|w| w.checked_add(digit))
-        .ok_or_else(bad)?;
-    if tenths == 0 || tenths > MAX_HALO_TENTHS {
-        return Err(bad());
-    }
-    Ok(tenths)
-}
-
-/// A unit or sector name: one to eight uppercase letters or digits.
-fn parse_unit_name(text: &str) -> Result<[u8; 8], String> {
-    if text.is_empty()
-        || text.len() > 8
-        || !text
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-    {
-        return Err("LOOK needs one to eight uppercase letters or digits".into());
-    }
-    let mut name = [0u8; 8];
-    for (slot, b) in name.iter_mut().zip(text.bytes()) {
-        *slot = b;
-    }
-    Ok(name)
-}
+pub(crate) use oa_display::console::{parse_address, parse_degrees_e7};
 
 /// The console row's name of a hold entry.
 fn hold_label(request: &crate::holds::HoldRequest) -> String {
@@ -687,16 +544,6 @@ pub(crate) fn ctl_row_text(command: CtlCommand, off_scope: bool) -> String {
     } else {
         label
     }
-}
-
-fn parse_unit(text: &str) -> Result<u32, String> {
-    let unit = text
-        .parse::<u32>()
-        .map_err(|_| "handoff unit must be 1 or 2")?;
-    if !(1..=2).contains(&unit) {
-        return Err("handoff unit must be 1 or 2".into());
-    }
-    Ok(unit)
 }
 
 /// Parse and cap a script before opening any device or output path.
