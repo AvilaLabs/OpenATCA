@@ -26,7 +26,9 @@
     "OA-REG-089",
     "OA-DSP-142",
     "OA-DSP-140",
-    "OA-DSP-145"
+    "OA-DSP-145",
+    "OA-DEMO-008",
+    "OA-DEMO-009"
   ],
   "source_refs": [
     {
@@ -754,6 +756,56 @@
       "requirement_id": "OA-DSP-145",
       "file": "crates/oa-display/src/core/font.rs",
       "test_name": "no_command_word_or_fixed_console_text_falls_back_to_the_crossed_box"
+    },
+    {
+      "requirement_id": "OA-DEMO-008",
+      "file": "crates/oa-pilot-sim/tests/model.rs",
+      "test_name": "clearances_that_cannot_be_taken_are_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-DEMO-008",
+      "file": "crates/oa-pilot-sim/tests/model.rs",
+      "test_name": "the_same_clearances_give_the_same_flight_every_time"
+    },
+    {
+      "requirement_id": "OA-DEMO-008",
+      "file": "crates/oa-pilot-sim/tests/model.rs",
+      "test_name": "every_number_of_the_model_has_a_source_and_matches_the_constants"
+    },
+    {
+      "requirement_id": "OA-DEMO-008",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "heading_speed_and_resume_reach_the_pilot_and_a_refused_entry_says_why"
+    },
+    {
+      "requirement_id": "OA-DEMO-008",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "the_same_entries_give_the_same_frames"
+    },
+    {
+      "requirement_id": "OA-DEMO-009",
+      "file": "crates/oa-demo-engine/tests/scenarios.rs",
+      "test_name": "the_conflict_alert_ends_within_the_delay_and_the_hysteresis_and_does_not_return"
+    },
+    {
+      "requirement_id": "OA-DEMO-009",
+      "file": "crates/oa-demo-engine/tests/scenarios.rs",
+      "test_name": "the_handoff_changes_the_ownership_drawn_and_says_so_on_the_response_line"
+    },
+    {
+      "requirement_id": "OA-DEMO-009",
+      "file": "crates/oa-demo-engine/tests/scenarios.rs",
+      "test_name": "a_handoff_entry_out_of_turn_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-DEMO-009",
+      "file": "crates/oa-demo-engine/tests/scenarios.rs",
+      "test_name": "the_level_off_ends_on_ten_thousand_and_the_second_alert_comes_from_ual1604"
+    },
+    {
+      "requirement_id": "OA-DEMO-009",
+      "file": "crates/oa-demo-engine/tests/scenarios.rs",
+      "test_name": "a_session_replays_from_its_input_log_to_the_same_frames"
     }
   ],
   "proof_refs": []

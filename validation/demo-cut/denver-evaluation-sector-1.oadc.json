@@ -1,0 +1,12 @@
+{
+  "aircraft": 257,
+  "asset": "oadc1",
+  "asset_bytes": 647360,
+  "asset_sha256": "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209",
+  "hidden_aircraft": 50,
+  "licence": "Contains airplane data from adsb.lol, licensed under ODbL 1.0.",
+  "rows": 26765,
+  "rule": "airborne, altitude at or above 9000 ft, inside 80.0 NM of 39.40 N 104.90 W, callsign ^[A-Z]{3,6}[0-9]{1,4}[A-Z]{0,2}$",
+  "source_sha256_oaf": "2d79f793c2cfd4e9e2c32c897b0e4e2659668eaf5ad7cb79157fb93c6fce5354",
+  "visits": 270
+}

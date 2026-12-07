@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-008",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "Engineering safety candidate: a simulated pilot that passed an assigned altitude, took an entry the screen refused, kept a recorded track after its aircraft was cleared or answered differently on a replay would put a flight on the scope that the controller did not clear; the model has exact-value tests at every rate boundary, refuses by name and leaves the recording in place, and replays to the same frames."
+}

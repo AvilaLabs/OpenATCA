@@ -7,7 +7,8 @@
 //!
 //! [`parse_demo`] adds three words that only the demo takes, `HEADING`, `SPEED` and `RESUME`
 //! (OA-DEMO-004). They are OpenATCA words with no ERAM row, and the console refuses them as an
-//! unknown entry, as before.
+//! unknown entry, as before. It also reads `HO_OFFER` and `HO_ACCEPT` with the name of a neighbour
+//! (`WEST`, `EAST`, `NORTH`, `SOUTH`); with a number they are the console's own entries.
 //!
 //! Nothing here reads a clock or a file; a line is plain ASCII and the result is plain `Copy` data.
 
@@ -53,11 +54,54 @@ pub enum PilotEntry {
     Resume,
 }
 
-/// A demo line: a pilot entry or an ordinary console entry.
+/// A neighbouring unit of the demo, named by the side of the sector it lies on. The demo's
+/// handoffs are with these four, not with facility identifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DemoUnit {
+    West,
+    East,
+    North,
+    South,
+}
+
+impl DemoUnit {
+    /// The unit's name as typed and as shown.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::West => "WEST",
+            Self::East => "EAST",
+            Self::North => "NORTH",
+            Self::South => "SOUTH",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "WEST" => Some(Self::West),
+            "EAST" => Some(Self::East),
+            "NORTH" => Some(Self::North),
+            "SOUTH" => Some(Self::South),
+            _ => None,
+        }
+    }
+}
+
+/// A handoff entry of the demo, which names its unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, one per entry.
+pub enum HandoffEntry {
+    /// `HO_OFFER unit`: offer the selected flight to the unit.
+    Offer(DemoUnit),
+    /// `HO_ACCEPT unit`: accept the flight the unit has offered.
+    Accept(DemoUnit),
+}
+
+/// A demo line: a pilot entry, a handoff with a named neighbour or an ordinary console entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // A7.2: cold struct, one per entry.
 pub enum DemoAction {
     Pilot(PilotEntry),
+    Handoff(HandoffEntry),
     Console(ConsoleAction),
 }
 
@@ -177,6 +221,16 @@ pub fn parse_demo(line: &str) -> Result<DemoAction, String> {
         ));
     }
     let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+    if let [word @ ("HO_OFFER" | "HO_ACCEPT"), name] = fields.as_slice() {
+        match (DemoUnit::parse(name), *word) {
+            (Some(unit), "HO_OFFER") => return Ok(DemoAction::Handoff(HandoffEntry::Offer(unit))),
+            (Some(unit), _) => return Ok(DemoAction::Handoff(HandoffEntry::Accept(unit))),
+            // A number is the console's own entry and is read as it always was; anything else is
+            // not a neighbour and is refused here, in the demo's words.
+            (None, _) if !digits_only(name) => return Err(HANDOFF_UNIT_REFUSAL.into()),
+            (None, _) => {}
+        }
+    }
     match fields.as_slice() {
         ["HEADING", degrees] => {
             let n = digits(degrees, 3)
@@ -196,6 +250,15 @@ pub fn parse_demo(line: &str) -> Result<DemoAction, String> {
         ["RESUME", ..] => Err("RESUME takes no argument".into()),
         other => parse_console(other).map(DemoAction::Console),
     }
+}
+
+/// The refusal of a demo handoff entry whose unit is neither a number nor a neighbour. The engine
+/// writes it after `REFUSED: `.
+pub const HANDOFF_UNIT_REFUSAL: &str = "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH";
+
+/// One or more ASCII digits and nothing else.
+fn digits_only(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// A run of at most `max_len` ASCII digits and nothing else (no sign, no space), as a number.
@@ -403,6 +466,112 @@ mod tests {
         assert_eq!(
             intent("HO_OFFER x"),
             Err("handoff unit must be 1 or 2".into())
+        );
+    }
+
+    // REQ: OA-DEMO-009
+    #[test]
+    fn a_handoff_names_its_neighbour_and_a_number_stays_the_consoles_own() {
+        for (name, unit) in [
+            ("WEST", DemoUnit::West),
+            ("EAST", DemoUnit::East),
+            ("NORTH", DemoUnit::North),
+            ("SOUTH", DemoUnit::South),
+        ] {
+            assert_eq!(unit.name(), name);
+            assert_eq!(
+                pilot(&format!("HO_OFFER {name}")),
+                Ok(DemoAction::Handoff(HandoffEntry::Offer(unit)))
+            );
+            assert_eq!(
+                pilot(&format!("HO_ACCEPT {name}")),
+                Ok(DemoAction::Handoff(HandoffEntry::Accept(unit)))
+            );
+        }
+        // A number is the console's entry, as before; an unknown name, a lower-case name and other
+        // handoff words are refused as the console refuses them.
+        assert_eq!(
+            pilot("HO_OFFER 1"),
+            Ok(DemoAction::Console(ConsoleAction::Intent(
+                Intent::OfferHandoff(1)
+            )))
+        );
+        assert_eq!(
+            pilot("HO_ACCEPT 2"),
+            Ok(DemoAction::Console(ConsoleAction::Intent(
+                Intent::AcceptHandoff(2)
+            )))
+        );
+        for line in [
+            "HO_OFFER MIDDLE",
+            "HO_ACCEPT west",
+            "HO_OFFER",
+            "HO_ACCEPT WEST EAST",
+        ] {
+            assert!(pilot(line).is_err(), "{line}");
+        }
+        // In the demo a unit that is neither a number nor a neighbour is refused in the demo's words,
+        // whichever way it is wrong; a number, which the console reads, is not.
+        let refusal = Err("HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH".to_owned());
+        for line in [
+            "HO_OFFER MIDDLE",
+            "HO_ACCEPT MIDDLE",
+            "HO_OFFER west",
+            "HO_ACCEPT West",
+            "HO_OFFER -1",
+            "HO_OFFER +1",
+            "HO_OFFER 1.5",
+            "HO_ACCEPT 1x",
+            "HO_ACCEPT x1",
+            "HO_OFFER 0x1",
+            "HO_OFFER WESTT",
+            "HO_OFFER WES",
+            "HO_OFFER ,",
+        ] {
+            assert_eq!(pilot(line), refusal, "{line}");
+        }
+        // A number of any size is the console's entry, with the console's words.
+        for line in [
+            "HO_OFFER 0",
+            "HO_OFFER 3",
+            "HO_ACCEPT 99",
+            "HO_OFFER 007",
+            "HO_ACCEPT 123456789012",
+        ] {
+            assert!(
+                !matches!(pilot(line), Err(ref e) if e == HANDOFF_UNIT_REFUSAL),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            pilot("HO_OFFER 3"),
+            Err("handoff unit must be 1 or 2".into())
+        );
+        assert_eq!(
+            pilot("HO_ACCEPT 99"),
+            Err("handoff unit must be 1 or 2".into())
+        );
+        // The product console's own reading and words are what they were, for a name as well.
+        assert_eq!(
+            parse_console(&["HO_OFFER", "MIDDLE"]),
+            Err("handoff unit must be 1 or 2".into())
+        );
+        assert_eq!(
+            parse_console(&["HO_ACCEPT", "WEST"]),
+            Err("handoff unit must be 1 or 2".into())
+        );
+        assert_eq!(
+            parse_console(&["HO_OFFER", "1"]),
+            Ok(ConsoleAction::Intent(Intent::OfferHandoff(1)))
+        );
+        // Another word with a unit name is not a handoff.
+        assert_eq!(
+            pilot("HO_TAKE WEST"),
+            Err("handoff unit must be 1 or 2".into())
+        );
+        assert_eq!(
+            pilot("LOOK WEST").map(|a| matches!(a, DemoAction::Console(_))),
+            Ok(true)
         );
     }
 

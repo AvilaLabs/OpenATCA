@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-005",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: a demo cut that drifted from its pinned hour, kept ground or low rows, lost its licence line or carried rows the tracker cannot take would show traffic that the page does not describe; the loader checks the pinned hash before it parses, the engine holds every row to the stated floor, and the cut script has exact rule, layout and determinism tests."
+}

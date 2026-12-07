@@ -34,6 +34,7 @@ members = [
     "crates/oa-display-present",
     "crates/oa-track-core",
     "crates/oa-demo-engine",
+    "crates/oa-pilot-sim",
     "crates/oa-scope-replay",
     "crates/oa-tiff",
     "crates/oa-dof",

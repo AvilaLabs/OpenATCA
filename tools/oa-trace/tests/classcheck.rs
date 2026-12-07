@@ -3464,6 +3464,7 @@ fn wasm32_package_allowlist_is_the_explicit_f2_runtime_closure() {
             "oa-geo",
             "oa-ieee",
             "oa-math",
+            "oa-pilot-sim",
             "oa-safety",
             "oa-sha256",
             "oa-track-core",

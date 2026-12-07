@@ -16,6 +16,8 @@ compile_error!("oa-demo-engine supports 64-bit targets and audited wasm32-unknow
 pub mod core;
 pub mod shell;
 
+pub use crate::core::handoff::{Handoff, HandoffTable};
+pub use crate::core::script::{Action, Event, Input, InputLog, Scenario, Session, SCENARIOS};
 pub use crate::core::{
     encode_frame_packet, normalize_host_key_modifiers, DemoEngine, DemoEngineConfig,
     EngineCounters, EngineError, FrameView, MapData, SlotIdentity, DEMO_FRAME_HEIGHT,
@@ -24,4 +26,5 @@ pub use crate::core::{
     POINTER_CANCEL, POINTER_DOWN, POINTER_MOVE, POINTER_UP, RECORDED_TICK_MS,
     SYNTHETIC_ADDRESS_BASE,
 };
+pub use crate::shell::cut::{denver_map, from_demo_cut, CutInfo};
 pub use crate::shell::from_oasd;

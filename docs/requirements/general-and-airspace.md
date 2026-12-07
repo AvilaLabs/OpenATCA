@@ -520,6 +520,14 @@ This check is a library. No product binary runs it yet, and it has been run only
   `HEADING requires 1 to 360 degrees`, `SPEED requires 100 to 500 knots`, `RESUME takes no argument` or, for a lower-case
   word, `unknown or malformed console action`. The console refuses all three words as unknown.
   - **Tests.** `crates/oa-display/src/core/console.rs`.
+- **OA-DEMO-005** The traffic the web demo ships is the public cut of the pinned adsb.lol hour and nothing FAA-derived
+  (`validation/demo-cut/`). `.github/scripts/demo_cut.py` makes it from the unpacked hour with the same bytes every run:
+  airborne reports at or above 9,000 ft inside 80 NM of 39.40 N, 104.90 W, with a ground speed and a track, of aircraft
+  whose most common callsign is an airline callsign, 128 slots with a slot rested 120 s between aircraft, and a count of
+  the aircraft the callsign rule hides. The asset carries the ODbL line, its pinned SHA-256 and the hash of its source
+  hour; the loader refuses any other bytes, a header that does not match its counts, rows out of time order, a slot past
+  128 or a row under the stated floor.
+  - **Tests.** `crates/oa-demo-engine/src/shell/cut.rs` and `.github/scripts/test_demo_cut.py`.
 - **OA-DEMO-006** The demo engine takes up to 128 aircraft at once, reports of any cadence, a caller's base map and a
   conflict alert volume of its own. A recorded demo scans every second, shows each aircraft's real address and callsign,
   and gives a slot that a later aircraft takes a new generation and flight key. Its alert volume (5 NM, 1,000 ft, 120 s
@@ -538,6 +546,47 @@ This check is a library. No product binary runs it yet, and it has been run only
   A demo line is at most 128 printable ASCII bytes.
   - **Tests.** `crates/oa-display/src/core/console.rs`, and the console's own tests in
     `tools/oa-regional-session/src/operator.rs`, which are unchanged.
+- **OA-DEMO-008** A simulated pilot flies an aircraft the controller has cleared (`crates/oa-pilot-sim`). `HEADING`, `SPEED`,
+  `ASSIGNED` and `RESUME` on a selected aircraft take it off its recording and are acted on 5 s after the entry, in
+  the order given, with a text readback (`DAL530 DESCENDING 11000`, `DAL530 LEVEL 11000`, `DAL530 SPEED 160 MINIMUM`).
+  The turn is the rate of a 25 degree bank at the ground speed, at most 3 degrees a second, the shorter way. A climb
+  is 2,000 ft/min below FL240 and 1,500 from FL240; a descent is 1,500 ft/min and 1,000 in the last 1,000 ft; within
+  100 ft of the assigned altitude the aircraft is placed on it and levels, and it never passes it. Speed changes by
+  1 kt a second to a value between 160 and 340 kt (250 kt below 10,000 ft) and a value outside is flown at the limit
+  and read back as `MINIMUM` or `MAXIMUM`; the speed the aircraft then flies is the one read back, also after it
+  climbs through 10,000 ft. Until its first clearance takes effect, for at most 5 s, the aircraft
+  keeps its recorded vertical rate, and then flies level; an aircraft that starts outside the sector's altitudes
+  stops its coast where it is and is not moved to the floor or ceiling. A position the geodesic refuses is read back
+  once as `UNABLE`, the aircraft is put back inside the valid range and flies on along its heading. An altitude outside the sector, a waiting fifth clearance
+  or an entry with no aircraft selected is refused by name and leaves the aircraft on its recording. The simulated
+  flight replaces the aircraft's recorded reports, ends when the slot takes its next aircraft, and is the same on every
+  host: only `+ - * /` and the geodesic of `oa-geo` are used. Every number is listed with its source or the words
+  "demo assumption" (`PARAMETERS`). The model has no wind and no type performance.
+  - **Tests.** `crates/oa-pilot-sim/tests/model.rs` and `crates/oa-demo-engine/src/core/mod.rs`.
+- **OA-DEMO-009** The demo has three scripted scenarios and free play, each a session that steps the engine one second
+  at a time and keeps every entry in a log that replays to the same frames (`oa_demo_engine::Session`, `InputLog`,
+  native only; the wasm half is not yet built). A scenario starts 3 minutes before its first event and ends 2 minutes
+  after its last. Its times are measured on the committed cut: the product's own conflict alert opens DAL530 and UAL1305
+  for good at 1,178 s (after a one-scan alert at 1,124 s), and with `SELECT A43B91` at 1,181 s and `ASSIGNED 11000` at
+  1,184 s it ends at 1,193 s, within the 5 s response delay and the 5 s hysteresis of the entry, and does not return. In
+  the handoff WEST holds UAL499 and offers it at 750 s; `HO_ACCEPT WEST` makes it this position's, drawn owned (white,
+  full block) where a flight held by a neighbour is drawn not owned (green, limited block); `HO_OFFER EAST` at 1,830 s is
+  taken by EAST 10 s later and the response line says so. `HO_OFFER` and `HO_ACCEPT` with `WEST`, `EAST`, `NORTH` or
+  `SOUTH` are the demo's handoff words (with a number they are the console's own); an accept with no offer from that unit,
+  an offer of a flight this position does not hold (only a flight a handoff has given to this position is held, so a
+  flight with no ownership entry cannot be offered) and a second offer are refused by name; `HO_OFFER` or `HO_ACCEPT`
+  with a unit that is neither a number nor one of the four names is refused as `HANDOFF UNIT MUST BE WEST, EAST, NORTH OR
+  SOUTH`. The last two response lines stay on the screen, so a neighbour's acceptance does not hide a pilot's readback
+  of the same second. A log holds at most 4,096 entries of at most 96 printable characters that the entry line can
+  type (at most 438,292 bytes), and a longer log or a log with another character is refused before it is replayed. With `ASSIGNED 10000` at 1,473 s UAL2050 levels
+  on 10,000 ft at 1,561 s and never passes it, and UAL1604 raises the scenario's second alert at 1,743 s. A flight no
+  handoff has touched has no owner and is drawn as before; a frame with no ownership entry is the frame `build_traffic`
+  draws. The alert volume of the demo setting (5 NM, 1,000 ft, 120 s) is measured and reported, not changed: 401 alert
+  records in the hour, an alert open in 3,383 of its 3,600 s, at most 14 open at once, and 43, 241 and 93 records in the
+  three windows (42, 241 and 88 with the reference entries).
+  - **Tests.** `crates/oa-demo-engine/tests/scenarios.rs`, `crates/oa-demo-engine/src/core/script.rs`,
+    `crates/oa-demo-engine/src/core/handoff.rs`, `crates/oa-display/src/core/console.rs` and
+    `crates/oa-display/tests/workstation.rs`.
 
 ### Traceability (oa-trace)
 

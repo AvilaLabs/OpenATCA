@@ -119,15 +119,15 @@ under 5 NM and 900 ft, almost all of them light aircraft at 5,000 to 8,000 ft, w
 | Floor | Rows | Aircraft | Compact | Deflate |
 |---|---|---|---|---|
 | 6,000 ft | 42,328 | 275 | 1.02 MB | 0.73 MB |
-| 9,000 ft (chosen) | 26,767 | 257 | 0.64 MB | 0.47 MB |
+| 9,000 ft (chosen) | 26,765 | 257 | 0.64 MB | 0.47 MB |
 | 10,000 ft | 20,854 | 244 | 0.50 MB | 0.37 MB |
 
 Compact is 24 bytes a row (10 ms time offset u32, address u32, lat and lon E7, altitude in 25 ft, speed, track,
-rate in 16 fpm). The whole hour fits, so the cut is the full 60 minutes of the chosen circle: 26,767 reports,
+rate in 16 fpm). The whole hour fits, so the cut is the full 60 minutes of the chosen circle: 26,765 reports,
 257 aircraft, mean 56 and peak 76 present at once (5 s interpolation, reports less than 90 s apart). Capacity
 asked of the engine: 128 tracks.
 
-Neighbour units are fixed names WEST, EAST, NORTH and SOUTH by boundary bearing, not facility identifiers.
+Neighbour units are the console's numbers 1 and 2 (`parse_unit`), not facility identifiers; the scenarios name which side each is on.
 
 Nets that run, and what they use. Conflict alert (`oa-ca`), 120 s look-ahead, one volume of 5 NM and 1000 ft
 (the en-route minimum of JO 7110.65, public), shown as "DEMO SETTING". Altitude conformance (`oa-track-core`) against
@@ -136,8 +136,9 @@ USGS terrain is shipped in version 1, a 15 arc-second grid of the circle is abou
 route conformance (no public flight plans), approach and area nets (no CIFP, no airspace). Never shown as
 running when not run (OA-DEMO-008). No CIFP, MVA or NASR file is read.
 
-Base map. Public-domain Natural Earth state lines and OurAirports airport points only. No fixes or airways
-(those are NASR).
+Base map. Version 1 draws the Colorado state line only. Its boundary is defined by law as the parallels 37 N and 41 N and the
+meridians 102 deg 03 min W and 109 deg 03 min W, so five corners draw it; nothing on the display comes from memory, and no outside
+map file was fetched. Airport points wait for a public-domain source (not yet chosen); Natural Earth state lines are a later step. No fixes or airways (those are NASR).
 
 ## (d) Command list, first version
 
@@ -156,8 +157,8 @@ APPLIED|UNCHANGED|REFUSED` (OA-DSP-143, in the landing queue as train/r-side-req
 | `SELECT address` | select a flight | ERAM-CMD-02 (selection) |
 | `ASSIGNED feet`, `UNASSIGNED` | assigned altitude; also the clearance to the pilot | ERAM-CMD-17 |
 | `INTERIM feet`, `CLEAR_INTERIM` | interim altitude (data entry, not a clearance) | ERAM-CMD-04, 16 |
-| `HO_OFFER unit`, `HO_ACCEPT unit`, `HO_TAKE unit`, `HO_CANCEL unit` | handoff with WEST, EAST, NORTH or SOUTH | ERAM-CMD-03, 02 |
-| `PO_REQUEST unit`, `PO_APPROVE unit`, `PO_REFUSE unit`, `PO_CANCEL unit` | point-out (neighbours answer by script) | ERAM-CMD-19 |
+| `HO_OFFER unit`, `HO_ACCEPT unit`, `HO_TAKE unit`, `HO_CANCEL unit` | handoff with unit 1 or 2 (the console's units are numbers) | ERAM-CMD-03, 02 |
+| `PO_REQUEST unit`, `PO_APPROVE unit`, `PO_REFUSE unit`, `PO_CANCEL unit` | point-out with unit 1 or 2 (neighbours answer by script) | ERAM-CMD-19 |
 | `RBL a b`, `HALO address nm`, `SEP a b`, `TRAIL n`, `LOOK unit`, `CLEAR kind` | controller tools | HALO ERAM-CMD-13, others OpenATCA only |
 | `PREVIEW entry`, `UNDO`, `ENTER`, `ACTOR unit`, `CA_SUPPRESS address`, `CA_RESTORE id` | console mechanics and alert suppression | OpenATCA only |
 | `HEADING degrees`, `SPEED knots`, `RESUME` | new for the demo (added to the same grammar): heading, speed, fly present heading | none, OpenATCA only |
@@ -181,6 +182,16 @@ step flies it with stated numbers.
 | Response delay | 5 s after the entry, fixed |
 | Readback | text in the response area, for example `DAL530 DESCENDING 11000` and on capture `DAL530 LEVEL 11000` |
 
+Built in `oa-pilot-sim` (OA-DEMO-008) with these readings of the table. The capture is a placement: within 100 ft of the
+assigned altitude the aircraft is put on it and levels, so the last step is at most 100 ft. Until its first clearance
+takes effect (5 s at most) the aircraft keeps its recorded vertical rate, then flies level; a heading or speed entry
+therefore ends a recorded descent. A speed outside 160 to 340 kt (250 below 10,000 ft) is flown at the limit and read
+back with `MINIMUM` or `MAXIMUM`. An altitude outside the sector (9,000 ft to 45,000 ft), a fifth waiting clearance and an
+entry with no aircraft selected are refused and leave the aircraft on its recording. The engine uppercases a typed entry
+before reading it. `ASSIGNED` is a clearance to the pilot only; it does not yet write the flight table, so altitude
+conformance has nothing to compare (step (e)). The console font has no underscore, so entries such as `HO_OFFER` draw a
+box for it until a glyph is added.
+
 The numbers sit in one table in `oa-pilot-sim`, each with its source or "demo assumption", and appear in
 the demo's about panel. The model is not a type-specific performance model and is shown as such. A pilot never
 refuses and never busts a level, so altitude conformance fires only on recorded aircraft that deviate from a
@@ -198,8 +209,8 @@ geometry. They are the starting point for Phase B, where the product's own `oa-c
    Resolution: `SELECT` DAL530 then `ASSIGNED 11000` once the alert shows, around 19:30, which stops the descent at 11,000, 1,900 ft above.
    Pass condition: the alert ends within the 5 s hysteresis plus the response delay and does not return.
 2. Handoff. UAL499 enters the circle at 11:55 on bearing 262 degrees at FL350 and leaves at 31:50 on bearing 87
-   degrees at FL350, 20 minutes inside. At 11:35 the script offers WEST's handoff; the controller selects UAL499 and types
-   `HO_ACCEPT WEST`. At about 30:30 the controller types `HO_OFFER EAST` and EAST accepts 10 s later by script; the data
+   degrees at FL350, 20 minutes inside. At 11:35 the script offers the handoff from unit 1; the controller selects UAL499 and types
+   `HO_ACCEPT 1`. At about 30:30 the controller types `HO_OFFER 2` and unit 2 accepts 10 s later by script; the data
    block ownership and the response lines are the check.
 3. Level-off. UAL2050 enters at 15:00 at FL220 on bearing 50 degrees, passes 10,421 ft descending at 1,245 fpm at
    26:00 and is level at 10,125 ft at 27:00 in the recording. The controller selects UAL2050 and enters `ASSIGNED 10000` at about 24:30;
@@ -208,6 +219,14 @@ geometry. They are the starting point for Phase B, where the product's own `oa-c
    between them, which should raise a second alert for free play.
 
 Each scenario starts 3 minutes before its first event so the tracks are confirmed, and ends 2 minutes after.
+
+Measured in step (e) on the committed cut, with the product's own `oa-ca` (OA-DEMO-009). The estimates above are replaced by these times, in seconds after 21:00:00Z.
+
+1. Conflict alert. DAL530 and UAL1305 alert for one scan at 1,124 s and then from 1,178 s (19:38, not 19:00). The reference controller enters `SELECT A43B91` at 1,181 s and `ASSIGNED 11000` at 1,184 s; the pilot acts at 1,189 s, DAL530 is level on 11,000 ft, and the alert has ended at 1,193 s, inside the 5 s delay and 5 s hysteresis of the entry (1,194 s), and does not return. Without the entry it stays open to 1,320 s. Window 998 s to 1,313 s.
+2. Handoff. UAL499 is on the scope from 718 s and not 11:55 on the plan's straight line; WEST offers it at 750 s (12:30, the plan's 11:35 is before it is on the scope), the controller enters `SELECT A1272F` at 755 s and `HO_ACCEPT WEST` at 758 s, and `HO_OFFER EAST` at 1,830 s; EAST takes it at 1,840 s, 10 s later (a demo assumption: there is no real neighbour). Window 570 s to 1,960 s.
+3. Level-off. The reference entries are at 1,470 s and 1,473 s (the plan's 24:30). The pilot acts at 1,478 s and UAL2050 is level on 10,000 ft at 1,561 s. UAL1604's alert with UAL2050 opens at 1,743 s (29:03) and ends at 1,752 s; without the clearance the pair alerts from 1,485 s. Window 1,290 s to 1,863 s.
+
+Alert volume of the demo setting (5 NM, 1,000 ft, 120 s): 401 alert records in the hour, an alert open in 3,383 of the 3,600 s, at most 14 open at once; 43, 241 and 93 records start inside the three windows (42, 241 and 88 with the reference entries). The setting is not changed.
 
 ## (g) Budgets (to be measured in Phase B, enforced in CI)
 
@@ -230,19 +249,16 @@ real neighbour, radar sources other than ADS-B, a claim of ERAM or STARS syntax 
 server, accounts, mobile layout, accessibility beyond keyboard entry (revisit after 0.1.0), and compiling
 `oa-regional-session` to wasm.
 
-## Requirements proposed
+## Requirements
 
-- OA-DEMO-004 The shipped data is the public cut of the pinned adsb.lol hour and nothing FAA-derived; the cut's
-  tool records the rule, floor, circle and the SHA-256 of input and output, and the page carries the ODbL line.
-- OA-DEMO-005 The engine takes 128 tracks and recorded reports of any cadence, and the ORD path keeps its digests.
-- OA-DEMO-006 The pilot model follows the table in (e); an aircraft leaves the recording at the clearance tick and
-  its path is deterministic.
-- OA-DEMO-007 The accepted entries are those of (d); an unknown entry is refused with a text; the banner and the
-  entry outcome line are drawn on every frame.
-- OA-DEMO-008 Each net is drawn running with its setting or OFF with its reason, and none is drawn running that is not.
-- OA-DEMO-009 A session replays from its input log to the same frame digests natively and in wasm, and each of the
-  three scenarios reaches its stated outcome.
-- OA-DEMO-010 The download, memory and time budgets of (g) hold in CI.
+Numbers as used in `docs/requirements/general-and-airspace.md`. Done: OA-DEMO-004 the pilot entries `HEADING`, `SPEED`
+and `RESUME`; OA-DEMO-005 the shipped traffic is the public cut of the pinned hour, made by a script, with its hash
+pinned and nothing FAA-derived; OA-DEMO-006 the engine takes 128 tracks, reports of any cadence, a caller's map and an
+alert volume of its own, refuses what the screen would misstate, and keeps the ORD digest; OA-DEMO-007 the console's
+entry grammar is read by one function for the console and the demo; OA-DEMO-008 the pilot model follows the
+table in (e) and is deterministic. To come: OA-DEMO-009 each of the three scenarios reaches its stated outcome and a session
+replays from its input log to the same frame digests natively and in wasm; OA-DEMO-010 the download, memory and time
+budgets of (g) hold in CI.
 
 ## Decisions taken (7 Dec 2026)
 

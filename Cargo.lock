@@ -160,6 +160,7 @@ dependencies = [
  "oa-flight",
  "oa-geo",
  "oa-math",
+ "oa-pilot-sim",
  "oa-safety",
  "oa-sealed",
  "oa-sha256",
@@ -352,6 +353,14 @@ version = "0.0.1"
 dependencies = [
  "oa-time-window",
  "oa-xml",
+]
+
+[[package]]
+name = "oa-pilot-sim"
+version = "0.0.1"
+dependencies = [
+ "oa-geo",
+ "oa-math",
 ]
 
 [[package]]

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-009",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "Engineering safety candidate: a scenario whose stated outcome was an estimate rather than what the product's own alert measured, a handoff that drew a flight as this position's when a neighbour held it, or a session that did not replay from its log would show a controller a result the product did not produce; the alert onsets and ends, the ownership drawn at each handoff step, the level-off and the replayed frame digests are exact-value tests on the committed cut."
+}

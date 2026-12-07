@@ -9,7 +9,9 @@ use crate::core::interaction::{present_interaction, InteractionState};
 use crate::core::list::{push_rect, push_text, DisplayError, DisplayList, ListCaps, ALIGN_LEFT};
 use crate::core::palette;
 use crate::core::project::Projection;
-use crate::core::traffic::{build_traffic, TargetSet, TrafficStats, TrafficStyle};
+use crate::core::traffic::{
+    build_traffic_owned, BlockOwnership, TargetSet, TrafficStats, TrafficStyle,
+};
 use oa_geo::Ellipsoid;
 use oa_workstation::{EntryOutcome, EntryReceipt, Position, R_SIDE};
 
@@ -263,6 +265,8 @@ pub struct RSideFrame<'a> {
     pub traffic_style: &'a TrafficStyle,
     pub interaction: &'a InteractionState,
     pub entry_receipt: Option<&'a EntryReceipt>,
+    /// Who owns each track, strictly increasing by address; empty when no track has an owner.
+    pub ownership: &'a [BlockOwnership],
 }
 
 /// Summary of what this demonstration frame appended.
@@ -289,12 +293,13 @@ pub fn build_r_side(
             "R-side prototype banner needs at least 40 pixels of height",
         ));
     }
-    let traffic = build_traffic(
+    let traffic = build_traffic_owned(
         list,
         frame.projection,
         frame.ellipsoid,
         frame.targets,
         frame.traffic_style,
+        frame.ownership,
     )?;
     let width = i32::try_from(frame.projection.width)
         .ok()

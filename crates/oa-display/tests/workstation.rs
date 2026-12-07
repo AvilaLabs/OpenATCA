@@ -77,6 +77,7 @@ fn build(
             traffic_style: &DEFAULT_STYLE,
             interaction: &interaction,
             entry_receipt: receipt,
+            ownership: &[],
         },
     )
 }
@@ -258,4 +259,135 @@ fn the_overlay_capacity_is_exact_and_a_list_without_it_is_refused() {
         None
     )
     .is_ok());
+}
+
+fn aircraft(addr: u32, name: &str, offset: i32) -> oa_display::traffic::Target {
+    use oa_display::traffic::*;
+    let mut callsign = [0u8; 8];
+    for (d, b) in callsign.iter_mut().zip(name.bytes()) {
+        *d = b;
+    }
+    Target {
+        lat_e7: ORD.0 + offset,
+        lon_e7: ORD.1 + offset,
+        track_ddeg: NO_U16,
+        gs_dkt: NO_U16,
+        alt_ft: 35_000,
+        addr,
+        ident: NO_IDENT,
+        ident_age_s: u32::MAX,
+        ident_state: IDENT_UNKNOWN,
+        callsign,
+        flags: 0,
+        vrate_fpm: 0,
+        reacq_age_s: NO_REACQ,
+        meas_age_s: 0,
+        r95_m: f32::NAN,
+        trail: [(0, 0); MAX_TRAIL],
+        trail_len: 0,
+    }
+}
+
+// Derivation: two targets, one given an owner and one not owned: the frame counts one owned, one not
+// owned and none of unknown ownership; with no ownership list both are of unknown ownership and the
+// list drawn is the list `build_traffic` draws, so a frame with no handoff is the frame it was.
+// REQ: OA-DEMO-009
+#[test]
+fn the_frame_takes_the_owner_of_each_track_and_an_empty_list_changes_nothing() {
+    use oa_display::traffic::{build_traffic, targets_push, BlockOwnership, Ownership};
+    let mut set: TargetSet = targets_new(2).unwrap();
+    targets_push(&mut set, &aircraft(1, "AAL1", 0)).unwrap();
+    targets_push(&mut set, &aircraft(2, "UAL2", 100_000)).unwrap();
+    let caps = ListCaps {
+        lines: 64,
+        circles: 64,
+        texts: 256,
+        text_bytes: 8192,
+        rects: 64,
+        polylines: 0,
+        poly_vertices: 0,
+    };
+    let proj = projection(600);
+    let pos = position(R_SIDE);
+    let interaction = interaction_new();
+    let frame = |ownership: &'static [BlockOwnership]| {
+        let mut l = list_new(caps).unwrap();
+        let report = build_r_side(
+            &mut l,
+            &RSideFrame {
+                projection: &proj,
+                ellipsoid: &oa_geo::wgs84(),
+                position: &pos,
+                targets: &set,
+                traffic_style: &DEFAULT_STYLE,
+                interaction: &interaction,
+                entry_receipt: None,
+                ownership,
+            },
+        )
+        .unwrap();
+        (l, report.traffic)
+    };
+    static OWNED: [BlockOwnership; 2] = [
+        BlockOwnership {
+            address: 1,
+            owner: Ownership::Owned,
+        },
+        BlockOwnership {
+            address: 2,
+            owner: Ownership::NotOwned,
+        },
+    ];
+    let (_, stats) = frame(&OWNED);
+    assert_eq!(
+        (
+            stats.owned_tracks,
+            stats.not_owned_tracks,
+            stats.ownership_unknown_tracks
+        ),
+        (1, 1, 0)
+    );
+    let (none, stats) = frame(&[]);
+    assert_eq!(
+        (
+            stats.owned_tracks,
+            stats.not_owned_tracks,
+            stats.ownership_unknown_tracks
+        ),
+        (0, 0, 2)
+    );
+    let mut plain = list_new(caps).unwrap();
+    build_traffic(&mut plain, &proj, &oa_geo::wgs84(), &set, &DEFAULT_STYLE).unwrap();
+    // The traffic of the two frames is the same drawing, every field of every primitive: the frame
+    // adds only its banner, one rectangle and one text, after the traffic.
+    assert_eq!(none.lines, plain.lines);
+    assert_eq!(none.circles, plain.circles);
+    assert_eq!(none.polylines, plain.polylines);
+    assert_eq!(none.poly_x, plain.poly_x);
+    assert_eq!(none.poly_y, plain.poly_y);
+    assert_eq!(none.caps, plain.caps);
+    let n = plain.rects.x0.len();
+    assert_eq!(none.rects.x0.len(), n + 1);
+    assert_eq!(none.rects.x0[..n], plain.rects.x0[..]);
+    assert_eq!(none.rects.y0[..n], plain.rects.y0[..]);
+    assert_eq!(none.rects.x1[..n], plain.rects.x1[..]);
+    assert_eq!(none.rects.y1[..n], plain.rects.y1[..]);
+    assert_eq!(none.rects.colour[..n], plain.rects.colour[..]);
+    assert_eq!(none.rects.layer[..n], plain.rects.layer[..]);
+    let n = plain.texts.x.len();
+    assert_eq!(none.texts.x.len(), n + 1);
+    assert_eq!(none.texts.x[..n], plain.texts.x[..]);
+    assert_eq!(none.texts.y[..n], plain.texts.y[..]);
+    assert_eq!(none.texts.size[..n], plain.texts.size[..]);
+    assert_eq!(none.texts.align[..n], plain.texts.align[..]);
+    assert_eq!(none.texts.start[..n], plain.texts.start[..]);
+    assert_eq!(none.texts.len[..n], plain.texts.len[..]);
+    assert_eq!(none.texts.colour[..n], plain.texts.colour[..]);
+    assert_eq!(none.texts.layer[..n], plain.texts.layer[..]);
+    assert!(none.text.starts_with(plain.text.as_str()));
+    assert_eq!(
+        none.text.len(),
+        plain.text.len() + texts_of(&none)[n].0.len()
+    );
+    assert!(!none.faulted && !plain.faulted);
 }

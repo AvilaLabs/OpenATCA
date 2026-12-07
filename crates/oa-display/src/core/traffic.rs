@@ -2744,6 +2744,31 @@ pub fn build_traffic_with_policy(
     )
 }
 
+/// [`build_traffic`] that also says who owns each track: `ownership` is strictly increasing by address
+/// and may leave a track out, which is then of unknown ownership. An empty list draws exactly what
+/// [`build_traffic`] draws.
+pub fn build_traffic_owned(
+    l: &mut DisplayList,
+    proj: &Projection,
+    ell: &Ellipsoid,
+    set: &TargetSet,
+    st: &TrafficStyle,
+    ownership: &[BlockOwnership],
+) -> Result<TrafficStats, DisplayError> {
+    build_traffic_inner(
+        l,
+        proj,
+        ell,
+        set,
+        st,
+        None,
+        BlockMarks {
+            ownership,
+            ..BlockMarks::default()
+        },
+    )
+}
+
 /// [`build_traffic_with_policy`] that also records, in `spans`, the text rows of each target's
 /// data block. `spans` keeps the capacity it was made with.
 pub fn build_traffic_spans(

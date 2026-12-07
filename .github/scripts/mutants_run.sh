@@ -58,6 +58,7 @@ case "${MUTANTS_SET:-blocking}" in
       --package oa-adsb-check
       --package oa-terminal-aids
       --package oa-route-conform
+      --package oa-pilot-sim
     )
     ;;
   follow-up)

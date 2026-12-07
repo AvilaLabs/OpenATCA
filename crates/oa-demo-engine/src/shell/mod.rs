@@ -1,6 +1,8 @@
 //! Class: shell (RULESET B1, B7). Validates a complete prepared OASD artifact before constructing
 //! pure engine state. File reads belong to the native runner binary; this API accepts bounded bytes.
 
+pub mod cut;
+
 use crate::core::{DemoEngine, DemoEngineConfig, EngineError, NORMAL_SAMPLE_INTERVAL_MS};
 use oa_demo_scenario::core::{SyntheticReport, NORMAL_ORD_DURATION_MS, NORMAL_ORD_SEED};
 use oa_demo_scenario::shell::ScenarioArtifact;

@@ -1,0 +1,11 @@
+# The web demo's traffic cut (row w6-11): the Denver evaluation sector out of the pinned adsb.lol hour.
+# Built by .github/scripts/demo_cut.py from validation/real-hour/PIN; checked by .github/scripts/test_demo_cut.py
+# and by crates/oa-demo-engine (the loader refuses any other bytes).
+asset=denver-evaluation-sector-1.oadc
+sha256_asset=5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209
+bytes_asset=647360
+sha256_source_oaf=2d79f793c2cfd4e9e2c32c897b0e4e2659668eaf5ad7cb79157fb93c6fce5354
+rows=26765
+visits=270
+aircraft=257
+hidden_aircraft=50

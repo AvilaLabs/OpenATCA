@@ -3,7 +3,11 @@
 
 mod ord_map;
 
+pub mod handoff;
+pub mod script;
+
 extern crate alloc;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
@@ -17,28 +21,32 @@ use oa_display::core::{
     project::{project, projection_new, Projection},
     raster::{frame_len, render, FrameSpec, RenderError},
     traffic::{
-        caps_add, targets_clear, targets_new, targets_push, traffic_caps, Target, TargetSet,
-        TrafficError, DEFAULT_STYLE, IDENT_UNKNOWN, MAX_TRAIL, NO_ALT, NO_IDENT, NO_REACQ,
-        NO_VRATE, T_COAST, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MOVE_UNCONFIRMED,
-        T_TWO_AIRCRAFT, T_UNCERTAIN,
+        caps_add, targets_clear, targets_new, targets_push, traffic_caps, BlockOwnership, Target,
+        TargetSet, TrafficError, TrafficStats, DEFAULT_STYLE, IDENT_UNKNOWN, MAX_TRAIL, NO_ALT,
+        NO_IDENT, NO_REACQ, NO_VRATE, T_COAST, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY,
+        T_MOVE_UNCONFIRMED, T_TWO_AIRCRAFT, T_UNCERTAIN,
     },
     workstation::{build_r_side, r_side_overlay_caps, RSideFrame},
 };
 
+use handoff::{Handoff, HandoffTable};
+use oa_display::core::console::{DemoUnit, HandoffEntry};
 use oa_flight::{
     flights_apply, flights_new, key_gufi, op_new, FlightConfig, FlightKey, FlightTable, Outcome,
     OP_SET_PLAN, ST_ACTIVE,
 };
 use oa_geo::Ellipsoid;
+use oa_pilot_sim::{Clearance, Pilot, Sector, Start};
 use oa_safety::{
     inhibit::{inhibits_new, InhibitTable},
     net::{state_table_new, StateTable},
 };
 use oa_track_core::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_live_iter, tracker_new,
-    tracker_predict, tracker_update, Measurement, TrackOutput, Tracker, TrackerConfig,
-    DEFAULT_CONFIG, M_HAS_VEL, O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
-    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_UNCERTAIN, RATE_KNOWN_MAX_STD_FPS,
+    tracker_predict, tracker_retire, tracker_update, Measurement, TrackOutput, Tracker,
+    TrackerConfig, DEFAULT_CONFIG, M_HAS_VEL, O_COAST, O_CODE_CONFLICT, O_HAS_ALT,
+    O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_UNCERTAIN,
+    RATE_KNOWN_MAX_STD_FPS,
 };
 use oa_workstation::{
     execute_prototype_entry, position_new, Context, Coordination, EntryReceipt, Position, R_SIDE,
@@ -279,6 +287,12 @@ pub struct EngineCounters {
     pub input_command_refused: u64,
     pub pointer_misses: u64,
     pub frames_rendered: u64,
+    /// Clearances the simulated pilots took (OA-DEMO-008).
+    pub pilot_clearances: u64,
+    /// Fixes of simulated aircraft given to the tracker.
+    pub pilot_fixes: u64,
+    /// Recorded reports dropped because the aircraft is flown by a simulated pilot.
+    pub recorded_reports_replaced: u64,
 }
 
 /// Error class for an engine operation. Refusals are explicit and do not expose partial frames.
@@ -408,6 +422,19 @@ pub struct DemoEngine {
     safety_inhibits: InhibitTable,
     input: [u8; 96],
     input_len: usize,
+    /// The simulated pilot of each slot the controller has cleared (recorded traffic only).
+    pilots: Vec<Option<Pilot>>,
+    /// The line under the scope that answers the last entry or carries a pilot's readback or what a
+    /// neighbour said.
+    response: String,
+    /// The line before it, kept so that two things said in one second are both on the screen.
+    earlier_response: String,
+    /// Who holds each flight a handoff has touched (recorded traffic only, OA-DEMO-009).
+    handoffs: HandoffTable,
+    /// The owner of each such flight in address order, rebuilt for each frame.
+    ownership: Vec<BlockOwnership>,
+    /// What the last frame drew of the traffic: its ownership counts are public.
+    last_traffic: TrafficStats,
     current_virtual_ms: Option<u64>,
     current_ns: i64,
     last_tick_ns: i64,
@@ -533,7 +560,7 @@ impl DemoEngine {
                 || !(-1_800_000_000..=1_800_000_000).contains(&report.lon_e7)
                 || report.altitude_ft < -2_000
                 || report.altitude_ft > 100_000
-                || report.ground_speed_dkt > 4_000
+                || report.ground_speed_dkt > if config.recorded { 8_000 } else { 4_000 }
                 || report.track_ddeg >= 3_600
             {
                 return Err(EngineError::Scenario(
@@ -655,8 +682,8 @@ impl DemoEngine {
         let caps = caps_add(
             &safety,
             &ListCaps {
-                texts: if config.recorded { 12 } else { 5 },
-                text_bytes: if config.recorded { 1024 } else { 512 },
+                texts: if config.recorded { 15 } else { 5 },
+                text_bytes: if config.recorded { 1536 } else { 512 },
                 lines: cap,
                 rects: 0,
                 circles: 0,
@@ -746,6 +773,12 @@ impl DemoEngine {
             safety_inhibits: inhibits_new(),
             input: [0; 96],
             input_len: 0,
+            pilots: vec![None; cap],
+            response: String::new(),
+            earlier_response: String::new(),
+            handoffs: HandoffTable::new(),
+            ownership: Vec::with_capacity(handoff::MAX_HANDOFFS),
+            last_traffic: TrafficStats::default(),
             current_virtual_ms: None,
             current_ns: initial_time_ns,
             last_tick_ns: initial_time_ns,
@@ -780,6 +813,10 @@ impl DemoEngine {
                 ));
             }
             self.advance_tracker_until(report_ns, false)?;
+            if self.replaced_by_pilot(&report) {
+                self.next_report += 1;
+                continue;
+            }
             let measurement = measurement_of(report, report_ns, self.config.position_sigma_m);
             tracker_update(&mut self.tracker, &measurement, &mut self.tracker_output);
             self.note_output_overflow();
@@ -791,6 +828,7 @@ impl DemoEngine {
         self.advance_tracker_until(target_ns, true)?;
         self.counters.reports_processed = self.counters.reports_processed.saturating_add(processed);
         self.current_virtual_ms = Some(virtual_ms);
+        self.neighbours_take_due(virtual_ms);
         Ok(())
     }
 
@@ -963,6 +1001,7 @@ impl DemoEngine {
     /// Builds the workstation frame with the actual CA state and explicit unconfigured nets.
     pub fn render_frame(&mut self) -> Result<FrameView<'_>, EngineError> {
         self.rebuild_targets()?;
+        self.handoffs.ownership(&mut self.ownership);
         list_clear(&mut self.display_list);
         self.projection = projection_new(
             self.view_centre_lat_e7,
@@ -974,7 +1013,7 @@ impl DemoEngine {
         )?;
         draw_map(&mut self.display_list, &self.projection, &self.map)?;
         let interaction_frame = &self.interaction;
-        build_r_side(
+        let drawn = build_r_side(
             &mut self.display_list,
             &RSideFrame {
                 projection: &self.projection,
@@ -984,8 +1023,10 @@ impl DemoEngine {
                 traffic_style: &DEMO_STYLE,
                 interaction: interaction_frame,
                 entry_receipt: self.receipt.as_ref(),
+                ownership: &self.ownership,
             },
         )?;
+        self.last_traffic = drawn.traffic;
         let (labels, overlaps, outside_overlaps, inside_overlaps) = declutter_labels(
             &mut self.display_list,
             &self.projection,
@@ -1027,6 +1068,9 @@ impl DemoEngine {
             15,
             oa_display::core::text::text_str(&range_text),
         )?;
+        if self.config.recorded {
+            self.draw_entry_lines()?;
+        }
         self.digest = render(&self.display_list, &self.frame_spec, &mut self.pixels)?;
         self.counters.frames_rendered = self.counters.frames_rendered.saturating_add(1);
         self.view_sequence = self
@@ -1052,6 +1096,47 @@ impl DemoEngine {
             ),
             msaw_available: false,
         })
+    }
+
+    /// The entry being typed and the answer to the last one, under the scope.
+    fn draw_entry_lines(&mut self) -> Result<(), EngineError> {
+        use oa_display::core::palette;
+        let typed = ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default())
+            .unwrap_or_default();
+        let mut entry = String::from("> ");
+        entry.push_str(&typed.to_ascii_uppercase());
+        // The font has no underscore glyph, so the cursor is a bar.
+        entry.push('|');
+        push_text(
+            &mut self.display_list,
+            (8 * 16, 700 * 16),
+            12,
+            ALIGN_LEFT,
+            palette::DIM_TEXT,
+            15,
+            &entry,
+        )?;
+        push_text(
+            &mut self.display_list,
+            (8 * 16, 684 * 16),
+            12,
+            ALIGN_LEFT,
+            palette::DIM_TEXT,
+            15,
+            &self.response,
+        )?;
+        if !self.earlier_response.is_empty() {
+            push_text(
+                &mut self.display_list,
+                (8 * 16, 668 * 16),
+                12,
+                ALIGN_LEFT,
+                palette::DIM_TEXT,
+                15,
+                &self.earlier_response,
+            )?;
+        }
+        Ok(())
     }
 
     /// Synthetic-preview diagnostic view of the actual bounded CA pair table.
@@ -1113,6 +1198,9 @@ impl DemoEngine {
     }
 
     fn submit_entry(&mut self) -> Result<(), EngineError> {
+        if self.config.recorded {
+            return self.submit_recorded_entry();
+        }
         self.input_sequence = self
             .input_sequence
             .checked_add(1)
@@ -1155,6 +1243,347 @@ impl DemoEngine {
         Ok(())
     }
 
+    /// The identity row a slot holds at a time (recorded traffic): the latest row of the slot
+    /// whose time has come.
+    fn due_identity(&self, ix: usize, at_ms: i64) -> Option<usize> {
+        self.identities
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| usize::from(row.index) == ix && row.from_ms <= at_ms)
+            .map(|(n, _)| n)
+            .next_back()
+    }
+
+    /// True when the slot's aircraft is flown by a simulated pilot, so that the recorded report is
+    /// not used. A report of the slot's next aircraft ends the simulated flight instead: its track
+    /// is retired and the report is used as any other (OA-DEMO-008).
+    fn replaced_by_pilot(&mut self, report: &SyntheticReport) -> bool {
+        let ix = usize::from(report.aircraft_index);
+        if !self.pilots.get(ix).is_some_and(Option::is_some) {
+            return false;
+        }
+        let current = self.histories.get(ix).map(|h| h.identity_row as usize);
+        if self.due_identity(ix, report.virtual_time_ms) != current {
+            self.end_pilot(ix);
+            return false;
+        }
+        self.counters.recorded_reports_replaced =
+            self.counters.recorded_reports_replaced.saturating_add(1);
+        true
+    }
+
+    fn end_pilot(&mut self, ix: usize) {
+        if let Some(slot) = self.pilots.get_mut(ix) {
+            *slot = None;
+        }
+        tracker_retire(&mut self.tracker, synthetic_address(ix as u16));
+    }
+
+    /// One second of every simulated aircraft: its fix goes to the tracker as a report at the tick,
+    /// before the tracker and the alert run, and what the pilot says is shown.
+    fn fly_pilots(&mut self, at_ns: i64) -> Result<(), EngineError> {
+        if !self.config.recorded {
+            return Ok(());
+        }
+        let at_ms = i64::div_euclid(at_ns - self.config.epoch_unix_ns, 1_000_000);
+        for ix in 0..self.pilots.len() {
+            if !self.pilots.get(ix).is_some_and(Option::is_some) {
+                continue;
+            }
+            let current = self.histories.get(ix).map(|h| h.identity_row as usize);
+            if self.due_identity(ix, at_ms) != current {
+                self.end_pilot(ix);
+                continue;
+            }
+            let Some(mut pilot) = self.pilots.get_mut(ix).and_then(Option::take) else {
+                continue;
+            };
+            let (fix, said) = pilot.step();
+            if let Some(slot) = self.pilots.get_mut(ix) {
+                *slot = Some(pilot);
+            }
+            let report = SyntheticReport {
+                virtual_time_ms: at_ms,
+                aircraft_index: ix as u16,
+                flags: 0,
+                lat_e7: fix.lat_e7,
+                lon_e7: fix.lon_e7,
+                altitude_ft: fix.altitude_ft,
+                ground_speed_dkt: fix.ground_speed_dkt,
+                track_ddeg: fix.track_ddeg,
+                vertical_rate_fpm: fix.vertical_rate_fpm,
+            };
+            let measurement = measurement_of(report, at_ns, self.config.position_sigma_m);
+            tracker_update(&mut self.tracker, &measurement, &mut self.tracker_output);
+            self.note_output_overflow();
+            output_clear(&mut self.tracker_output);
+            self.record_report(report)?;
+            self.counters.pilot_fixes = self.counters.pilot_fixes.saturating_add(1);
+            if !said.is_empty() {
+                let callsign = self
+                    .histories
+                    .get(ix)
+                    .map(|h| callsign_text(&h.callsign))
+                    .unwrap_or_default();
+                let mut line = String::new();
+                for (n, readback) in said.iter().enumerate() {
+                    if n > 0 {
+                        line.push_str(", ");
+                    }
+                    let text = readback.text(&callsign);
+                    // One callsign opens the line; the rest of the readbacks follow without it.
+                    let part = if n == 0 {
+                        text.as_str()
+                    } else {
+                        text.as_str().get(callsign.len() + 1..).unwrap_or_default()
+                    };
+                    line.push_str(part);
+                }
+                self.say(line);
+            }
+        }
+        Ok(())
+    }
+
+    /// An entry of a recorded demo: the words of the console and the pilot words (OA-DEMO-004).
+    fn submit_recorded_entry(&mut self) -> Result<(), EngineError> {
+        self.input_sequence = self
+            .input_sequence
+            .checked_add(1)
+            .ok_or(EngineError::Workstation("input sequence exhausted"))?;
+        self.counters.input_commands = self.counters.input_commands.saturating_add(1);
+        let line = ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default())
+            .map_err(|_| EngineError::Workstation("entry buffer is not UTF-8"))?
+            .to_ascii_uppercase();
+        self.input.fill(0);
+        self.input_len = 0;
+        let answer = match self.apply_recorded_entry(&line) {
+            Ok(text) => text,
+            Err(text) => {
+                self.counters.input_command_refused =
+                    self.counters.input_command_refused.saturating_add(1);
+                let mut refused = String::from("REFUSED: ");
+                refused.push_str(&text.to_ascii_uppercase());
+                refused
+            }
+        };
+        self.say(answer);
+        Ok(())
+    }
+
+    /// Puts a line on the response line; the line it replaces moves to the one before it, so the last
+    /// two stay on the screen.
+    fn say(&mut self, line: String) {
+        self.earlier_response = ::core::mem::replace(&mut self.response, line);
+    }
+
+    fn apply_recorded_entry(&mut self, line: &str) -> Result<String, String> {
+        use oa_display::core::console::{parse_demo, ConsoleAction, DemoAction, PilotEntry};
+        use oa_display::core::interaction::Intent;
+        let clearance = match parse_demo(line.trim())? {
+            DemoAction::Handoff(entry) => return self.apply_handoff(entry),
+            DemoAction::Pilot(PilotEntry::Heading(d)) => Clearance::Heading(d),
+            DemoAction::Pilot(PilotEntry::Speed(kt)) => Clearance::Speed(kt),
+            DemoAction::Pilot(PilotEntry::Resume) => Clearance::Resume,
+            DemoAction::Console(ConsoleAction::Intent(Intent::SetAssignedAltitude(ft))) => {
+                Clearance::Altitude(ft)
+            }
+            DemoAction::Console(ConsoleAction::Select(address)) => {
+                return self.select_by_address(address)
+            }
+            DemoAction::Console(_) => return Err("NOT IN THIS DEMO BUILD YET".into()),
+        };
+        let selected = interaction::selected_address(&self.interaction)
+            .and_then(|addr| self.index_of_address(addr))
+            .ok_or("SELECT AN AIRCRAFT FIRST")?;
+        let tick_ms = i64::div_euclid(self.last_tick_ns - self.config.epoch_unix_ns, 1_000_000);
+        // A refused clearance leaves the aircraft on its recording: the pilot is kept only once the
+        // clearance has been taken.
+        let existing = self.pilots.get_mut(selected).and_then(Option::take);
+        let kept = existing.is_some();
+        let mut pilot = match existing {
+            Some(pilot) => pilot,
+            None => {
+                let start = self.pilot_start(selected, tick_ms)?;
+                let sector = Sector {
+                    floor_ft: self.config.floor_ft,
+                    ceiling_ft: PILOT_CEILING_FT,
+                };
+                Pilot::new(start, sector)
+            }
+        };
+        let result = pilot.clear(clearance, tick_ms);
+        if kept || result.is_ok() {
+            if let Some(slot) = self.pilots.get_mut(selected) {
+                *slot = Some(pilot);
+            }
+        }
+        if let Err(refusal) = result {
+            return Err(refusal.text().into());
+        }
+        self.counters.pilot_clearances = self.counters.pilot_clearances.saturating_add(1);
+        Ok("ACCEPTED".into())
+    }
+
+    /// The state the tracker holds for a slot's aircraft at the last tick, as the start of its
+    /// simulated flight.
+    fn pilot_start(&self, ix: usize, tick_ms: i64) -> Result<Start, String> {
+        let key = synthetic_address(ix as u16);
+        let (row, _, _) = tracker_predict(&self.tracker, key, self.last_tick_ns)
+            .ok_or("NO TRACK FOR THAT AIRCRAFT")?;
+        if row.flags & O_HAS_ALT == 0 || !row.alt_ft.is_finite() {
+            return Err("NO ALTITUDE FOR THAT AIRCRAFT".into());
+        }
+        let east = f64::from(row.vel_east_mps);
+        let north = f64::from(row.vel_north_mps);
+        let speed_dkt = oa_math::hypot(east, north) * (3600.0 / 1852.0) * 10.0;
+        let mut track = oa_math::atan2(east, north).to_degrees();
+        if track < 0.0 {
+            track += 360.0;
+        }
+        let rate_known = row.vrate_fpm.is_finite();
+        Ok(Start {
+            at_ms: tick_ms,
+            lat_e7: row.lat_e7,
+            lon_e7: row.lon_e7,
+            altitude_ft: (row.alt_ft + if row.alt_ft >= 0.0 { 0.5 } else { -0.5 }) as i32,
+            ground_speed_dkt: oa_math::clamp_f64(speed_dkt + 0.5, 0.0, 8000.0) as u16,
+            track_ddeg: oa_math::clamp_f64(track * 10.0 + 0.5, 0.0, 3599.0) as u16,
+            vertical_rate_fpm: if rate_known {
+                oa_math::clamp_f32(row.vrate_fpm, -6000.0, 6000.0) as i32
+            } else {
+                0
+            },
+        })
+    }
+
+    /// `HO_OFFER unit` and `HO_ACCEPT unit` on the selected aircraft (OA-DEMO-009).
+    fn apply_handoff(&mut self, entry: HandoffEntry) -> Result<String, String> {
+        let address =
+            interaction::selected_address(&self.interaction).ok_or("SELECT AN AIRCRAFT FIRST")?;
+        match entry {
+            HandoffEntry::Offer(unit) => {
+                let now_ms = self.current_virtual_ms.unwrap_or(0);
+                self.handoffs.offer(address, unit, now_ms)?;
+            }
+            HandoffEntry::Accept(unit) => self.handoffs.accept(address, unit)?,
+        }
+        Ok("ACCEPTED".into())
+    }
+
+    /// The neighbours that take a flight offered to them by `virtual_ms` say so on the response line.
+    fn neighbours_take_due(&mut self, virtual_ms: u64) {
+        let mut taken = Vec::new();
+        self.handoffs.take_due(virtual_ms, &mut taken);
+        for (address, unit) in taken {
+            self.say_about(address, "HANDOFF ACCEPTED BY ", unit);
+        }
+    }
+
+    /// Writes `CALLSIGN <what><unit>` on the response line.
+    fn say_about(&mut self, address: u32, what: &str, unit: DemoUnit) {
+        let callsign = self
+            .index_of_address(address)
+            .and_then(|ix| self.histories.get(ix))
+            .map(|h| callsign_text(&h.callsign))
+            .unwrap_or_default();
+        let mut line = callsign;
+        line.push(' ');
+        line.push_str(what);
+        line.push_str(unit.name());
+        self.say(line);
+    }
+
+    /// A script puts a flight in the hands of a neighbour: its block is drawn as another position's
+    /// until the controller takes it (OA-DEMO-009). The aircraft need not be on the scope yet.
+    pub fn script_hold(&mut self, address: u32, unit: DemoUnit) -> Result<(), EngineError> {
+        self.handoffs
+            .hold(address, unit)
+            .map_err(EngineError::Scenario)
+    }
+
+    /// A script makes the neighbour that holds a flight offer it to this position.
+    pub fn script_offer(&mut self, address: u32) -> Result<(), EngineError> {
+        let unit = self
+            .handoffs
+            .offered_by_neighbour(address)
+            .map_err(EngineError::Scenario)?;
+        self.say_about(address, "HANDOFF OFFERED BY ", unit);
+        Ok(())
+    }
+
+    /// Where a flight is in a handoff, if one has touched it.
+    pub fn handoff_of(&self, address: u32) -> Option<Handoff> {
+        self.handoffs.get(address)
+    }
+
+    /// The open conflict alert between two aircraft, named by their real addresses, if there is one.
+    pub fn pair_alert(&self, address_a: u32, address_b: u32) -> Option<&oa_ca::Alert> {
+        let a = synthetic_address(u16::try_from(self.index_of_address(address_a)?).ok()?);
+        let b = synthetic_address(u16::try_from(self.index_of_address(address_b)?).ok()?);
+        self.active_ca_alerts().iter().find(|alert| {
+            (alert.addr_a, alert.addr_b) == (a, b) || (alert.addr_a, alert.addr_b) == (b, a)
+        })
+    }
+
+    /// Where a simulated pilot has put the aircraft with this address, if the controller cleared it.
+    pub fn flown_fix(&self, address: u32) -> Option<oa_pilot_sim::Fix> {
+        let ix = self.index_of_address(address)?;
+        self.pilots
+            .get(ix)
+            .and_then(Option::as_ref)
+            .map(oa_pilot_sim::Pilot::fix)
+    }
+
+    /// The tracks the last frame drew as owned by this position, as another position's and of unknown
+    /// ownership: a flight that no handoff has touched is of unknown ownership.
+    pub fn ownership_counts(&self) -> (u32, u32, u32) {
+        (
+            self.last_traffic.owned_tracks,
+            self.last_traffic.not_owned_tracks,
+            self.last_traffic.ownership_unknown_tracks,
+        )
+    }
+
+    /// The line under the scope: the answer to the last entry or what a pilot or neighbour said.
+    pub fn response(&self) -> &str {
+        &self.response
+    }
+
+    /// The line said before [`DemoEngine::response`], also on the screen.
+    pub fn earlier_response(&self) -> &str {
+        &self.earlier_response
+    }
+
+    /// `SELECT address`: the same selection as a click on the aircraft's symbol.
+    fn select_by_address(&mut self, address: u32) -> Result<String, String> {
+        let view = self
+            .target_views
+            .iter()
+            .find(|view| view.address == address)
+            .copied()
+            .ok_or("NO SUCH AIRCRAFT ON THE SCOPE")?;
+        let identity = (view.identity_present == 1).then_some(view.identity);
+        let result = interaction::select_target(
+            &mut self.interaction,
+            &self.target_views,
+            self.view_sequence,
+            view.address,
+            view.generation,
+            identity,
+        );
+        if result != InteractionResult::Applied {
+            return Err("THE SCOPE HAS NOT BEEN DRAWN YET".into());
+        }
+        if let Some(h) = self
+            .index_of_address(address)
+            .and_then(|index| self.histories.get(index))
+        {
+            self.coordination.id = h.callsign;
+        }
+        Ok("ACCEPTED".into())
+    }
+
     fn virtual_to_unix_ns(&self, virtual_ms: i64) -> Result<i64, EngineError> {
         virtual_ms
             .checked_mul(1_000_000)
@@ -1193,6 +1622,7 @@ impl DemoEngine {
             next = next
                 .checked_add(tick_ns)
                 .ok_or(EngineError::Time("tracker clock overflow"))?;
+            self.fly_pilots(next)?;
             tracker_advance(&mut self.tracker, next, &mut self.tracker_output);
             self.run_ca_scan(next);
             self.note_output_overflow();
@@ -1280,15 +1710,7 @@ impl DemoEngine {
             return;
         }
         let ix = usize::from(report.aircraft_index);
-        let due = self
-            .identities
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| {
-                usize::from(row.index) == ix && row.from_ms <= report.virtual_time_ms
-            })
-            .map(|(n, _)| n)
-            .next_back();
+        let due = self.due_identity(ix, report.virtual_time_ms);
         let (Some(due), Some(history)) = (due, self.histories.get_mut(ix)) else {
             return;
         };
@@ -1560,6 +1982,18 @@ fn target_flags(o: u16) -> u16 {
         }
     }
     flags
+}
+
+/// The highest altitude a simulated aircraft is cleared to: the top of the demo's flight levels.
+const PILOT_CEILING_FT: i32 = 45_000;
+
+/// A callsign as text: the bytes up to the first padding.
+fn callsign_text(callsign: &[u8; 8]) -> String {
+    callsign
+        .iter()
+        .take_while(|b| **b != 0 && **b != b' ')
+        .map(|b| char::from(*b))
+        .collect()
 }
 
 fn synthetic_address(index: u16) -> u32 {
@@ -3054,7 +3488,7 @@ mod tests {
             (DEN_LAT - 500_000, DEN_LON - 500_000),
             (DEN_LAT + 500_000, DEN_LON + 500_000),
         ]);
-        map.points.push((DEN_LAT, DEN_LON, "KDEN".to_owned()));
+        map.points.push((DEN_LAT, DEN_LON, "TESTPT".to_owned()));
         let reports = (0..=30_000)
             .step_by(5_000)
             .map(|t| {
@@ -3075,7 +3509,7 @@ mod tests {
         let texts: Vec<&str> = (0..engine.display_list.texts.x.len())
             .map(|n| super::text_at(&engine.display_list, n))
             .collect();
-        assert!(engine.display_list.text.contains("KDEN"), "{texts:?}");
+        assert!(engine.display_list.text.contains("TESTPT"), "{texts:?}");
         assert!(
             texts.contains(&"CA DEMO SETTING 5 NM 1000 FT 120 S LOOK-AHEAD"),
             "{texts:?}"
@@ -3572,6 +4006,404 @@ mod tests {
             ord_frame_fold()?,
             "7be5c954f36943dc239104ef6cb37dc1c037068eac7f55c5b7c18eb4ec5ce9f0"
         );
+        Ok(())
+    }
+
+    /// Types a line and presses Enter, as the page does.
+    fn type_line(engine: &mut super::DemoEngine, text: &str) -> Result<(), super::EngineError> {
+        for ch in text.bytes() {
+            let (usage, shift) = match ch {
+                b'a'..=b'z' => (0x04 + u32::from(ch - b'a'), 0),
+                b'1'..=b'9' => (0x1e + u32::from(ch - b'1'), 0),
+                b'0' => (0x27, 0),
+                b' ' => (0x2c, 0),
+                b'_' => (0x2d, 1),
+                _ => return Err(super::EngineError::Workstation("no key for that character")),
+            };
+            engine.handle_key(usage, shift, true, false)?;
+        }
+        engine.handle_key(0x28, 0, true, false)
+    }
+
+    /// One westbound airliner at 12,000 ft and 260 kt on a 5 s cadence, `n` reports.
+    fn westbound(n: i64) -> Vec<super::SyntheticReport> {
+        (0..n)
+            .map(|k| {
+                report(
+                    0,
+                    k * 5_000,
+                    DEN_LAT,
+                    DEN_LON - (k * 5_000) as i32 * 16,
+                    12_000,
+                    2_600,
+                    2_700,
+                )
+            })
+            .collect()
+    }
+
+    fn cleared_engine() -> Result<super::DemoEngine, super::EngineError> {
+        let who = vec![identity(0, 0, 0xA3_0001, "DAL530")];
+        let mut engine = recorded_engine(westbound(40), who, super::MapData::default())?;
+        for t in (1..=60).map(|s| s * 1_000) {
+            engine.advance_to(t)?;
+        }
+        engine.render_frame()?;
+        Ok(engine)
+    }
+
+    fn run_to(
+        engine: &mut super::DemoEngine,
+        from_s: u64,
+        to_s: u64,
+    ) -> Result<(), super::EngineError> {
+        for s in from_s..=to_s {
+            engine.advance_to(s * 1_000)?;
+        }
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-008
+    #[test]
+    fn a_selected_aircraft_flies_the_clearance_and_the_pilot_reads_it_back(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = cleared_engine()?;
+        type_line(&mut engine, "select a30001")?;
+        assert_eq!(engine.response, "ACCEPTED");
+        type_line(&mut engine, "assigned 11000")?;
+        assert_eq!(engine.response, "ACCEPTED");
+        assert_eq!(engine.counters.pilot_clearances, 1);
+        // The pilot answers after its delay, and not before.
+        run_to(&mut engine, 61, 64)?;
+        assert_eq!(engine.response, "ACCEPTED");
+        run_to(&mut engine, 65, 65)?;
+        assert_eq!(engine.response, "DAL530 DESCENDING 11000");
+        // 1,000 ft at 1,000 ft a minute, less the capture, takes under a minute and a half more.
+        run_to(&mut engine, 66, 125)?;
+        run_to(&mut engine, 126, 170)?;
+        assert_eq!(engine.response, "DAL530 LEVEL 11000");
+        let fix = engine
+            .pilots
+            .first()
+            .and_then(Option::as_ref)
+            .map(oa_pilot_sim::Pilot::fix);
+        assert_eq!(
+            fix.map(|f| (f.altitude_ft, f.vertical_rate_fpm)),
+            Some((11_000, 0))
+        );
+        // From the entry on the recorded reports of that aircraft are not used, and the tracker holds
+        // the simulated flight: the screen shows 11,000 ft.
+        assert!(engine.counters.recorded_reports_replaced > 0);
+        assert_eq!(engine.counters.pilot_fixes, 110);
+        engine.render_frame()?;
+        let (row, _, _) = oa_track_core::tracker_predict(
+            &engine.tracker,
+            super::synthetic_address(0),
+            engine.current_ns,
+        )
+        .ok_or(super::EngineError::Tracker("no track"))?;
+        assert!((row.alt_ft - 11_000.0).abs() < 20.0, "{}", row.alt_ft);
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-008
+    #[test]
+    fn heading_speed_and_resume_reach_the_pilot_and_a_refused_entry_says_why(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = cleared_engine()?;
+        type_line(&mut engine, "heading 270")?;
+        assert_eq!(engine.response, "REFUSED: SELECT AN AIRCRAFT FIRST");
+        type_line(&mut engine, "select a30002")?;
+        assert_eq!(engine.response, "REFUSED: NO SUCH AIRCRAFT ON THE SCOPE");
+        type_line(&mut engine, "select a30001")?;
+        for (line, said) in [
+            ("assigned 8999", "REFUSED: ALTITUDE OUTSIDE THE SECTOR"),
+            ("assigned 45001", "REFUSED: ALTITUDE OUTSIDE THE SECTOR"),
+            ("heading 361", "REFUSED: HEADING REQUIRES 1 TO 360 DEGREES"),
+            ("speed 99", "REFUSED: SPEED REQUIRES 100 TO 500 KNOTS"),
+            ("resume now", "REFUSED: RESUME TAKES NO ARGUMENT"),
+            ("fly", "REFUSED: UNKNOWN OR MALFORMED CONSOLE ACTION"),
+            ("ho_offer 1", "REFUSED: NOT IN THIS DEMO BUILD YET"),
+        ] {
+            type_line(&mut engine, line)?;
+            assert_eq!(engine.response, said, "{line}");
+        }
+        assert_eq!(engine.counters.pilot_clearances, 0);
+        assert_eq!(engine.counters.input_command_refused, 9);
+        assert!(
+            engine.pilots.first().is_some_and(Option::is_none),
+            "a refused entry does not take the aircraft off its recording"
+        );
+        type_line(&mut engine, "heading 180")?;
+        type_line(&mut engine, "speed 240")?;
+        assert_eq!(engine.counters.pilot_clearances, 2);
+        run_to(&mut engine, 61, 70)?;
+        assert_eq!(engine.response, "DAL530 HEADING 180, SPEED 240");
+        type_line(&mut engine, "resume")?;
+        run_to(&mut engine, 71, 76)?;
+        assert_eq!(engine.response, "DAL530 PRESENT HEADING");
+        assert_eq!(engine.counters.pilot_clearances, 3);
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-008
+    #[test]
+    fn the_entry_line_and_the_answer_are_drawn_under_the_scope() -> Result<(), super::EngineError> {
+        let mut engine = cleared_engine()?;
+        type_line(&mut engine, "select a30001")?;
+        for ch in [0x0b, 0x08, 0x04] {
+            engine.handle_key(ch, 0, true, false)?;
+        }
+        engine.render_frame()?;
+        let texts: Vec<&str> = (0..engine.display_list.texts.x.len())
+            .map(|n| super::text_at(&engine.display_list, n))
+            .collect();
+        assert!(texts.contains(&"> HEA|"), "{texts:?}");
+        assert!(texts.contains(&"ACCEPTED"), "{texts:?}");
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-008
+    #[test]
+    fn the_same_entries_give_the_same_frames() -> Result<(), super::EngineError> {
+        let fly = || -> Result<([u8; 32], super::EngineCounters), super::EngineError> {
+            let mut engine = cleared_engine()?;
+            type_line(&mut engine, "select a30001")?;
+            type_line(&mut engine, "assigned 10500")?;
+            run_to(&mut engine, 61, 90)?;
+            type_line(&mut engine, "heading 200")?;
+            run_to(&mut engine, 91, 130)?;
+            let frame = engine.render_frame()?;
+            Ok((frame.pixel_digest, frame.counters))
+        };
+        assert_eq!(fly()?, fly()?);
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-008
+    #[test]
+    fn a_slot_taken_by_the_next_aircraft_ends_the_simulated_flight(
+    ) -> Result<(), super::EngineError> {
+        let mut rows = westbound(13);
+        // The next aircraft of the slot, 120 s after the first one's last report, 30 km away.
+        rows.extend((0..8).map(|k| {
+            report(
+                0,
+                180_000 + k * 5_000,
+                DEN_LAT + 3_000_000,
+                DEN_LON,
+                20_000,
+                2_000,
+                900,
+            )
+        }));
+        let who = vec![
+            identity(0, 0, 0xA3_0001, "DAL530"),
+            identity(0, 180_000, 0xA3_0002, "UAL77"),
+        ];
+        let mut engine = recorded_engine(rows, who, super::MapData::default())?;
+        run_to(&mut engine, 1, 60)?;
+        engine.render_frame()?;
+        type_line(&mut engine, "select a30001")?;
+        type_line(&mut engine, "heading 90")?;
+        run_to(&mut engine, 61, 179)?;
+        assert!(
+            engine.pilots.first().is_some_and(Option::is_some),
+            "it flies until the slot is taken"
+        );
+        run_to(&mut engine, 180, 200)?;
+        assert!(engine.pilots.first().is_some_and(Option::is_none));
+        engine.render_frame()?;
+        assert_eq!(engine.target_views.len(), 1);
+        assert_eq!(
+            engine.target_views.first().map(|v| v.address),
+            Some(0xA3_0002)
+        );
+        Ok(())
+    }
+
+    fn session_on_one_flight() -> Result<super::script::Session, super::EngineError> {
+        let who = vec![identity(0, 0, 0xA3_0001, "DAL530")];
+        let engine = recorded_engine(westbound(40), who, super::MapData::default())?;
+        let mut session = super::script::Session::new(engine, None)?;
+        session.run_to(60_000)?;
+        Ok(session)
+    }
+
+    // REQ: OA-DEMO-009
+    #[test]
+    fn a_line_with_an_untypable_character_is_refused_whole_and_the_next_entry_works(
+    ) -> Result<(), super::EngineError> {
+        let mut session = session_on_one_flight()?;
+        session.enter("select a30001")?;
+        assert_eq!(session.engine().response, "ACCEPTED");
+        let before = session.engine().counters;
+        for line in [
+            "assigned 11000.",
+            ".assigned 11000",
+            "assigned. 11000",
+            "assigned 11000;",
+            "assigned 11000\u{e9}",
+            "assigned\t11000",
+            "-",
+        ] {
+            assert!(session.enter(line).is_err(), "{line}");
+            // Nothing was typed, nothing was submitted, nothing was drawn and nothing was logged.
+            let engine = session.engine();
+            assert_eq!(engine.input_len, 0, "{line}");
+            assert!(engine.input.iter().all(|&b| b == 0), "{line}");
+            assert_eq!(engine.counters, before, "{line}");
+            assert_eq!(engine.response, "ACCEPTED", "{line}");
+            assert_eq!(session.log().entries.len(), 1, "{line}");
+        }
+        session.enter("assigned 11000")?;
+        assert_eq!(session.engine().response, "ACCEPTED");
+        assert_eq!(session.engine().counters.pilot_clearances, 1);
+        assert_eq!(session.log().entries.len(), 2);
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-009
+    #[test]
+    fn a_session_keeps_the_most_entries_a_log_holds_and_refuses_one_more(
+    ) -> Result<(), super::EngineError> {
+        use super::script::MAX_LOG_ENTRIES;
+        let mut session = session_on_one_flight()?;
+        session.pad_log(MAX_LOG_ENTRIES - 2);
+        session.enter("select a30001")?;
+        assert_eq!(session.log().entries.len(), MAX_LOG_ENTRIES - 1);
+        session.enter("")?;
+        assert_eq!(session.log().entries.len(), MAX_LOG_ENTRIES);
+        let frames = session.engine().counters.frames_rendered;
+        assert_eq!(
+            session.enter(""),
+            Err(super::EngineError::Workstation(
+                "input log has more entries than a session keeps"
+            ))
+        );
+        assert_eq!(session.log().entries.len(), MAX_LOG_ENTRIES);
+        assert_eq!(session.engine().counters.frames_rendered, frames);
+        // The log it holds is one that encodes and reads back.
+        let log = session.log();
+        let bytes = log.encode().map_err(super::EngineError::Workstation)?;
+        assert_eq!(super::script::InputLog::decode(&bytes), Ok(log));
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-009
+    #[test]
+    fn a_log_with_too_many_entries_is_refused_before_a_replay_starts(
+    ) -> Result<(), super::EngineError> {
+        use super::script::{InputLog, Session, MAX_LOG_ENTRIES};
+        let who = vec![identity(0, 0, 0xA3_0001, "DAL530")];
+        let log = |n: usize| InputLog {
+            entries: (0..n).map(|_| (0, String::new())).collect(),
+            end_ms: 0,
+        };
+        let engine = recorded_engine(westbound(40), who, super::MapData::default())?;
+        assert!(matches!(
+            Session::replay(engine, None, &log(MAX_LOG_ENTRIES + 1)),
+            Err(super::EngineError::Workstation(
+                "input log has more entries than a session keeps"
+            ))
+        ));
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-009
+    #[test]
+    fn a_flight_no_handoff_has_given_to_this_position_cannot_be_offered(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = cleared_engine()?;
+        type_line(&mut engine, "select a30001")?;
+        // No entry: not held by this position, so not offered, and the refusal says so.
+        type_line(&mut engine, "ho_offer west")?;
+        assert_eq!(engine.response, "REFUSED: YOU DO NOT HOLD THAT FLIGHT");
+        assert_eq!(engine.handoff_of(0xA3_0001), None);
+        // A neighbour holds it and offers it: accepted, it is ours, and then it can be offered.
+        engine.script_hold(0xA3_0001, super::DemoUnit::North)?;
+        engine.script_offer(0xA3_0001)?;
+        type_line(&mut engine, "ho_offer south")?;
+        assert_eq!(engine.response, "REFUSED: YOU DO NOT HOLD THAT FLIGHT");
+        type_line(&mut engine, "ho_accept north")?;
+        assert_eq!(engine.response, "ACCEPTED");
+        type_line(&mut engine, "ho_offer south")?;
+        assert_eq!(engine.response, "ACCEPTED");
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-009
+    #[test]
+    fn a_handoff_to_a_unit_that_is_not_a_neighbour_is_refused_by_name_and_a_number_is_not_the_demos(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = cleared_engine()?;
+        type_line(&mut engine, "select a30001")?;
+        engine.script_hold(0xA3_0001, super::DemoUnit::West)?;
+        engine.script_offer(0xA3_0001)?;
+        let refusals = engine.counters.input_command_refused;
+        for line in [
+            "ho_offer middle",
+            "ho_accept middle",
+            "ho_offer weste",
+            "ho_accept 1x",
+        ] {
+            type_line(&mut engine, line)?;
+            assert_eq!(
+                engine.response, "REFUSED: HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH",
+                "{line}"
+            );
+        }
+        assert_eq!(engine.counters.input_command_refused, refusals + 4);
+        // Nothing changed: the flight is still offered by WEST, and the console's number is as it was.
+        assert_eq!(
+            engine.handoff_of(0xA3_0001),
+            Some(super::Handoff::OfferedToUs(super::DemoUnit::West))
+        );
+        type_line(&mut engine, "ho_accept 2")?;
+        assert_eq!(engine.response, "REFUSED: NOT IN THIS DEMO BUILD YET");
+        type_line(&mut engine, "ho_accept west")?;
+        assert_eq!(engine.response, "ACCEPTED");
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-009
+    #[test]
+    fn a_neighbours_acceptance_and_a_pilots_readback_in_one_second_are_both_kept(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = cleared_engine()?;
+        engine.script_hold(0xA3_0001, super::DemoUnit::West)?;
+        engine.script_offer(0xA3_0001)?;
+        assert_eq!(engine.response, "DAL530 HANDOFF OFFERED BY WEST");
+        type_line(&mut engine, "select a30001")?;
+        type_line(&mut engine, "ho_accept west")?;
+        // Offered at 60 s, EAST takes it at 70 s.
+        type_line(&mut engine, "ho_offer east")?;
+        assert_eq!(
+            (engine.earlier_response(), engine.response()),
+            ("ACCEPTED", "ACCEPTED")
+        );
+        run_to(&mut engine, 61, 65)?;
+        // Cleared at 65 s, the pilot acts at 70 s: the same second.
+        type_line(&mut engine, "heading 180")?;
+        run_to(&mut engine, 66, 69)?;
+        assert_eq!(engine.response(), "ACCEPTED");
+        run_to(&mut engine, 70, 70)?;
+        assert_eq!(engine.response(), "DAL530 HANDOFF ACCEPTED BY EAST");
+        assert_eq!(engine.earlier_response(), "DAL530 HEADING 180");
+        // Both are drawn.
+        engine.render_frame()?;
+        let texts: Vec<&str> = (0..engine.display_list.texts.x.len())
+            .map(|n| super::text_at(&engine.display_list, n))
+            .collect();
+        assert!(
+            texts.contains(&"DAL530 HANDOFF ACCEPTED BY EAST"),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&"DAL530 HEADING 180"), "{texts:?}");
+        // Another line moves them up by one: the readback goes.
+        type_line(&mut engine, "resume")?;
+        assert_eq!(engine.earlier_response(), "DAL530 HANDOFF ACCEPTED BY EAST");
+        assert_eq!(engine.response(), "ACCEPTED");
         Ok(())
     }
 }
