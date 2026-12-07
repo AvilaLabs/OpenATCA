@@ -212,9 +212,7 @@ pub fn incremental_hold_enable(inc: &mut Incremental) -> Result<(), RenderError>
 /// buffer and the rows later redraws saved. False when nothing can be held (holding is off or
 /// [`HELD_MAX`] frames are held), and the caller takes the digest itself.
 pub fn incremental_hold(inc: &mut Incremental, first: Sha256) -> bool {
-    if inc.held_rows == 0 || inc.held_len >= HELD_MAX {
-        return false;
-    }
+    // `held` is empty until enabled and has exactly `HELD_MAX` frames after.
     let at = inc.held_len;
     let Some(h) = inc.held.get_mut(at) else {
         return false;
@@ -275,7 +273,11 @@ fn held_before_rows(inc: &mut Incremental, spec: &FrameSpec, buf: &[u8], lo: usi
         let (new_lo, new_hi) = if h.rows == 0 {
             (lo, hi)
         } else {
-            (lo.min(h.lo), hi.max(h.lo + h.rows - 1))
+            let last = h.lo + h.rows - 1;
+            (
+                if lo < h.lo { lo } else { h.lo },
+                if hi > last { hi } else { last },
+            )
         };
         let new_rows = new_hi - new_lo + 1;
         if new_rows > max_rows {
@@ -299,12 +301,10 @@ fn held_before_rows(inc: &mut Incremental, spec: &FrameSpec, buf: &[u8], lo: usi
         } else {
             let (old_lo, old_rows) = (h.lo, h.rows);
             h.saved.resize(new_rows * stride, 0);
-            if new_lo < old_lo {
-                h.saved
-                    .copy_within(0..old_rows * stride, (old_lo - new_lo) * stride);
-                copy(new_lo..old_lo, &mut h.saved, 0);
-            }
-            if new_hi + 1 > old_lo + old_rows {
+            h.saved
+                .copy_within(0..old_rows * stride, (old_lo - new_lo) * stride);
+            copy(new_lo..old_lo, &mut h.saved, 0);
+            if new_hi >= old_lo + old_rows {
                 copy(
                     old_lo + old_rows..new_hi + 1,
                     &mut h.saved,
@@ -2122,6 +2122,21 @@ mod tests {
         held_before_rows(&mut inc, &spec, &cur, 44, 45);
         cur[44 * 24..46 * 24].fill(0x44);
         assert_eq!((inc.held[0].lo, inc.held[0].rows), (36, 10));
+        incremental_take(&mut inc, &spec, &cur, &mut out);
+        assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &whole);
+        // A band that starts on the row after the saved rows joins them, one row at a time.
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        let mut cur = buf.clone();
+        held_before_rows(&mut inc, &spec, &cur, 40, 41);
+        cur[40 * 24..42 * 24].fill(0x55);
+        held_before_rows(&mut inc, &spec, &cur, 42, 42);
+        assert_eq!((inc.held[0].lo, inc.held[0].rows), (40, 3));
+        assert_eq!(inc.held[0].saved, rows(&buf, 40, 42));
+        held_before_rows(&mut inc, &spec, &cur, 39, 39);
+        assert_eq!((inc.held[0].lo, inc.held[0].rows), (39, 4));
+        assert_eq!(inc.held[0].saved, rows(&buf, 39, 42));
+        cur[39 * 24..40 * 24].fill(0x66);
+        cur[42 * 24..43 * 24].fill(0x66);
         incremental_take(&mut inc, &spec, &cur, &mut out);
         assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &whole);
         // A frame already hashed is left alone by later redraws.

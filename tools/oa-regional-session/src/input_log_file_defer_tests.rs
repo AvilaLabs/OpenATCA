@@ -18,6 +18,21 @@ use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for};
 use oa_display::core::ctl_tools::{CtlCommand, CtlKind};
 
+/// The bytes of a file the test's own run wrote, through the guarded open.
+fn read_bytes(path: &std::path::Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    oa_sealed::open(path)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    bytes
+}
+
+fn read_text(path: &std::path::Path) -> String {
+    String::from_utf8(read_bytes(path)).unwrap()
+}
+
 enum Op {
     Input(LogInput),
     /// The frame is shown: the digests are taken here when deferring.
@@ -72,8 +87,8 @@ fn run(name: &str, deferring: bool, ops: &[Op]) -> (Vec<u8>, String) {
     }
     let summary = log.finish();
     assert!(summary.stop.is_none());
-    let bytes = std::fs::read(dir.join("run.log")).unwrap();
-    let evidence = std::fs::read_to_string(evidence_path(&dir.join("run.log"))).unwrap();
+    let bytes = read_bytes(&dir.join("run.log"));
+    let evidence = read_text(&evidence_path(&dir.join("run.log")));
     let _ = std::fs::remove_dir_all(&dir);
     (bytes, evidence)
 }
@@ -147,7 +162,7 @@ fn a_line_that_waits_is_written_before_the_lines_of_later_records() {
     let path = evidence_path(&dir.join("run.log"));
     let lines = || {
         // The writer is buffered, so the lines of a record are seen once it is flushed.
-        std::fs::read_to_string(&path).unwrap().lines().count()
+        read_text(&path).lines().count()
     };
     let before = lines();
     // A refused input is applied while the frame waits; its own line comes after the held one.
@@ -156,7 +171,7 @@ fn a_line_that_waits_is_written_before_the_lines_of_later_records() {
     assert_eq!(regional_held_digests(&runtime), 0);
     let summary = log.finish();
     assert!(summary.stop.is_none());
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = read_text(&path);
     let kinds: Vec<&str> = text
         .lines()
         .map(|l| l.split('\t').nth(1).unwrap())
@@ -196,7 +211,7 @@ fn a_digest_that_fails_or_is_lost_is_written_as_a_refusal_in_its_place() {
     log.apply(&mut runtime, &console("E").into_input());
     let summary = log.finish();
     assert!(summary.stop.is_none());
-    let text = std::fs::read_to_string(evidence_path(&dir.join("run.log"))).unwrap();
+    let text = read_text(&evidence_path(&dir.join("run.log")));
     let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
     let tail: Vec<(&str, &str)> = rows[rows.len() - 5..]
         .iter()
