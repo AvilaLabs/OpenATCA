@@ -1,6 +1,8 @@
 //! The `PO` tag on the live scope: set from the point-outs open at the end of each cutoff, drawn
 //! for the two positions in it and no other, and gone when the point-out ends or its flight does.
 
+#![allow(clippy::indexing_slicing)]
+
 use super::*;
 
 const TRACK_ADDRESS: u32 = 0x000abc;
