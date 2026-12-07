@@ -2016,4 +2016,266 @@ mod tests {
         );
         assert!(out[1].is_none());
     }
+
+    fn held_world(h: u32) -> (FrameSpec, Incremental, Vec<u8>) {
+        let spec = FrameSpec {
+            width: 5,
+            height: h,
+            stride: 24,
+        };
+        let buf = noise(&spec, 77);
+        let inc = incremental_new(&caps(), &spec).unwrap();
+        (spec, inc, buf)
+    }
+
+    // Derivation: a held frame may save an eighth of the frame's rows (at least one); 7 and 8 rows
+    // take 1, 16 take 2, 2,160 take 270; room for that many rows of the stride is made for each of
+    // the HELD_MAX frames once, and nothing is held before it.
+    // REQ: OA-DSP-142
+    #[test]
+    fn room_for_held_frames_is_made_once_and_holds_two_frames_and_no_more() {
+        for (h, rows) in [
+            (7u32, 1usize),
+            (8, 1),
+            (15, 1),
+            (16, 2),
+            (80, 10),
+            (2160, 270),
+        ] {
+            let (_, mut inc, _) = held_world(h);
+            assert_eq!(inc.held_rows, 0);
+            assert!(!incremental_hold(&mut inc, Sha256::new()));
+            incremental_hold_enable(&mut inc).unwrap();
+            assert_eq!(inc.held_rows, rows, "height {h}");
+            assert_eq!(inc.held.len(), HELD_MAX);
+            assert!(inc.held.iter().all(|f| f.saved.capacity() >= rows * 24));
+            assert!(incremental_hold(&mut inc, Sha256::new()));
+            // Making room again changes nothing.
+            incremental_hold_enable(&mut inc).unwrap();
+            assert_eq!((inc.held_rows, incremental_held(&inc)), (rows, 1));
+            assert!(incremental_hold(&mut inc, Sha256::new()));
+            assert!(!incremental_hold(&mut inc, Sha256::new()));
+            assert_eq!(incremental_held(&inc), HELD_MAX);
+        }
+    }
+
+    // Derivation: a frame 80 rows tall saves at most 10 rows. A redraw of rows 20 to 29 is exactly
+    // 10 and saves them; rows 25 to 32 would make the union 20 to 32, 13 rows, and the frame is
+    // hashed then. Rows joined from below and above come from the buffer as it stands, the rows
+    // between two bands included, and the rows the first band saved stay as they were.
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_held_frame_saves_the_rows_a_redraw_will_overwrite_up_to_its_room_and_hashes_beyond() {
+        let (spec, mut inc, buf) = held_world(80);
+        incremental_hold_enable(&mut inc).unwrap();
+        let row = |b: &[u8], y: usize| b[y * 24..(y + 1) * 24].to_vec();
+        let rows =
+            |b: &[u8], a: usize, z: usize| (a..=z).flat_map(|y| row(b, y)).collect::<Vec<u8>>();
+        let whole = frame_digest(&spec, &buf).unwrap();
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        held_before_rows(&mut inc, &spec, &buf, 20, 29);
+        assert_eq!((inc.held[0].lo, inc.held[0].rows), (20, 10));
+        assert!(inc.held[0].done.is_none());
+        assert_eq!(inc.held[0].saved, rows(&buf, 20, 29));
+        // The same rows again, and rows inside: nothing more to save.
+        held_before_rows(&mut inc, &spec, &buf, 22, 24);
+        assert_eq!((inc.held[0].lo, inc.held[0].rows), (20, 10));
+        // One more row than the room.
+        held_before_rows(&mut inc, &spec, &buf, 25, 32);
+        assert!(inc.held[0].done.is_some());
+        assert_eq!(inc.held[0].rows, 0);
+        assert!(inc.held[0].saved.is_empty());
+        let mut out = std::array::from_fn(|_| None);
+        incremental_take(&mut inc, &spec, &buf, &mut out);
+        assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &whole);
+        // Joining from below, from above, and across a gap, with the buffer changed between.
+        let mut cur = buf.clone();
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        held_before_rows(&mut inc, &spec, &cur, 40, 41);
+        assert_eq!((inc.held[0].lo, inc.held[0].rows), (40, 2));
+        assert_eq!(inc.held[0].saved, rows(&buf, 40, 41));
+        // The band is drawn; the rows of the frame as it was stay saved.
+        for y in 40..=41 {
+            cur[y * 24..(y + 1) * 24].fill(0x11);
+        }
+        held_before_rows(&mut inc, &spec, &cur, 46, 47);
+        assert_eq!((inc.held[0].lo, inc.held[0].rows), (40, 8));
+        assert_eq!(inc.held[0].saved, rows(&buf, 40, 47));
+        held_before_rows(&mut inc, &spec, &cur, 38, 38);
+        assert_eq!((inc.held[0].lo, inc.held[0].rows), (38, 10));
+        assert_eq!(inc.held[0].saved, rows(&buf, 38, 47));
+        held_before_rows(&mut inc, &spec, &cur, 30, 30);
+        assert!(inc.held[0].done.is_some());
+        assert_eq!(inc.held[0].rows, 0);
+        incremental_take(&mut inc, &spec, &cur, &mut out);
+        // The frame was hashed with its saved rows, not the buffer's changed ones.
+        let mut want = buf.clone();
+        want[..].copy_from_slice(&buf);
+        assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &whole);
+        // Joined but not over the room: the frame is the buffer with the saved rows put back.
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        let mut cur = buf.clone();
+        held_before_rows(&mut inc, &spec, &cur, 40, 41);
+        cur[40 * 24..42 * 24].fill(0x22);
+        held_before_rows(&mut inc, &spec, &cur, 36, 38);
+        cur[36 * 24..39 * 24].fill(0x33);
+        held_before_rows(&mut inc, &spec, &cur, 44, 45);
+        cur[44 * 24..46 * 24].fill(0x44);
+        assert_eq!((inc.held[0].lo, inc.held[0].rows), (36, 10));
+        incremental_take(&mut inc, &spec, &cur, &mut out);
+        assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &whole);
+        // A frame already hashed is left alone by later redraws.
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        incremental_resolve_held(&mut inc, &spec, &buf);
+        assert!(inc.held[0].done.is_some());
+        held_before_rows(&mut inc, &spec, &cur, 1, 2);
+        assert_eq!(inc.held[0].rows, 0);
+        incremental_take(&mut inc, &spec, &cur, &mut out);
+        assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &whole);
+    }
+
+    // REQ: OA-DSP-142
+    #[test]
+    fn what_is_taken_is_what_was_held_in_the_order_held_and_nothing_is_held_after() {
+        let (spec, mut inc, buf) = held_world(48);
+        incremental_hold_enable(&mut inc).unwrap();
+        let mut out = std::array::from_fn(|_| None);
+        // Nothing held: nothing taken.
+        incremental_take(&mut inc, &spec, &buf, &mut out);
+        assert!(out.iter().all(Option::is_none));
+        // The hasher a frame is held with starts its digest.
+        let mut first = Sha256::new();
+        first.update(b"x").unwrap();
+        assert!(incremental_hold(&mut inc, first.clone()));
+        // A stale result of an earlier take in the slots is cleared.
+        out[0] = Some(Err(RenderError::Hash));
+        out[1] = Some(Err(RenderError::Hash));
+        incremental_take(&mut inc, &spec, &buf, &mut out);
+        let mut want = first;
+        for row in buf.chunks_exact(24).take(48) {
+            want.update(&row[..20]).unwrap();
+        }
+        assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &want.finalize());
+        assert!(out[1].is_none());
+        assert_eq!(incremental_held(&inc), 0);
+        // (The saved states belong to one starting hasher, so the next frames use a new state.)
+        let mut inc = incremental_new(&caps(), &spec).unwrap();
+        incremental_hold_enable(&mut inc).unwrap();
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        incremental_take(&mut inc, &spec, &buf, &mut out);
+        let plain = frame_digest(&spec, &buf).unwrap();
+        assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &plain);
+        assert_eq!(out[1].as_ref().unwrap().as_ref().unwrap(), &plain);
+        // Taken once: a second take has nothing. One held frame leaves the second slot empty.
+        incremental_take(&mut inc, &spec, &buf, &mut out);
+        assert!(out.iter().all(Option::is_none));
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        incremental_take(&mut inc, &spec, &buf, &mut out);
+        assert!(out[0].is_some() && out[1].is_none());
+        // A frame nothing was redrawn after is hashed from the saved states, from the mark of the
+        // first row changed since the last digest.
+        let mut inc2 = incremental_new(&caps(), &spec).unwrap();
+        incremental_hold_enable(&mut inc2).unwrap();
+        frame_digest_incremental(&spec, &buf, &mut inc2, Sha256::new()).unwrap();
+        inc2.dirty_from = 40;
+        assert!(incremental_hold(&mut inc2, Sha256::new()));
+        assert!(incremental_hold(&mut inc2, Sha256::new()));
+        incremental_take(&mut inc2, &spec, &buf, &mut out);
+        assert_eq!(inc2.hashed_rows, 48 - 32);
+        assert_eq!(out[0], out[1]);
+        // Frames that were overwritten are hashed whole from their saved rows.
+        incremental_resolve_held(&mut inc2, &spec, &buf);
+        assert!(inc2.held.iter().all(|f| f.done.is_none()));
+    }
+
+    // A whole draw, or a redraw the state cannot follow, takes the digest of a held frame before it
+    // writes the buffer.
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_whole_draw_hashes_the_held_frames_before_it_writes_the_buffer() {
+        let spec = FrameSpec {
+            width: 40,
+            height: 60,
+            stride: 160,
+        };
+        let key = key(spec);
+        let b = brightness_new(100).unwrap();
+        let small = ListCaps {
+            texts: 2,
+            text_bytes: 100,
+            ..caps()
+        };
+        // 1 the first draw (invalid state), 2 a static layer changed, 3 the list too big for the
+        // state, 4 a frame of another size.
+        let lists = [
+            build_with(&small, &[text_prim(10, 8)]),
+            build_with(&small, &[text_prim(10, 8), text_prim(30, 2)]),
+            build_with(&small, &[text_prim(10, 8), text_prim(30, 8)]),
+            build_with(
+                &caps(),
+                &[text_prim(10, 8), text_prim(30, 8), text_prim(45, 8)],
+            ),
+        ];
+        let mut scratch = raster_scratch_new(&caps()).unwrap();
+        let mut cache = static_cache_new(&spec).unwrap();
+        let mut inc = incremental_new(&small, &spec).unwrap();
+        incremental_hold_enable(&mut inc).unwrap();
+        let mut buf = vec![PAD; frame_len(&spec)];
+        let mut out = std::array::from_fn(|_| None);
+        for (i, l) in lists.iter().enumerate() {
+            let before = buf.clone();
+            assert!(incremental_hold(&mut inc, Sha256::new()));
+            let drawn = rasterize_incremental(
+                l,
+                &spec,
+                &mut buf,
+                &mut Caches {
+                    scratch: &mut scratch,
+                    cache: &mut cache,
+                    key: &key,
+                },
+                &mut inc,
+                b,
+            )
+            .unwrap();
+            assert_eq!(drawn, Drawn::Whole, "draw {i}");
+            incremental_take(&mut inc, &spec, &buf, &mut out);
+            assert_eq!(
+                out[0].as_ref().unwrap().as_ref().unwrap(),
+                &frame_digest(&spec, &before).unwrap(),
+                "draw {i}"
+            );
+        }
+        // The same for a frame of another size than the state's.
+        let wide = FrameSpec {
+            width: 50,
+            height: 60,
+            stride: 200,
+        };
+        let mut cache = static_cache_new(&wide).unwrap();
+        let key = self::key(wide);
+        let mut buf = noise(&wide, 3);
+        let before = buf.clone();
+        let mut inc = incremental_new(&small, &spec).unwrap();
+        incremental_hold_enable(&mut inc).unwrap();
+        // The held frame is of the state's spec, but the buffer is the wide one: it is hashed as
+        // the buffer, row by row, before the draw.
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        rasterize_incremental(
+            &lists[0],
+            &wide,
+            &mut buf,
+            &mut Caches {
+                scratch: &mut scratch,
+                cache: &mut cache,
+                key: &key,
+            },
+            &mut inc,
+            b,
+        )
+        .unwrap();
+        assert!(inc.held[0].done.is_some());
+        let _ = before;
+    }
 }
