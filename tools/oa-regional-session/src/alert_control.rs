@@ -1023,7 +1023,7 @@ fn audit_one(
     };
     let event = audit_event(end.principal, role, &planned, &cmd, Ok(&applied))?;
     let (checkpoint, _) =
-        oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event)
+        crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
             .map_err(|error| format!("alert control end audit append: {error:?}"))?;
     audit.checkpoint = checkpoint;
     Ok(())
@@ -1079,7 +1079,7 @@ pub(crate) fn run(
             let event =
                 audit_event(cmd.principal, role, &planned, cmd, Ok(&applied)).map_err(refuse)?;
             let (checkpoint, receipt) =
-                oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event)
+                crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
                     .map_err(|error| refuse(format!("alert control audit append: {error:?}")))?;
             audit.checkpoint = checkpoint;
             *inhibits = *trial;
@@ -1096,7 +1096,7 @@ pub(crate) fn run(
         Err(reason) => {
             let event =
                 audit_event(cmd.principal, role, &planned, cmd, Err(&reason)).map_err(refuse)?;
-            match oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event) {
+            match crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event) {
                 Ok((checkpoint, _)) => {
                     audit.checkpoint = checkpoint;
                     Err(AlertControlRefusal {

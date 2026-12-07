@@ -532,7 +532,7 @@ pub(crate) fn run(
     };
     let event = audit_event(role, cmd, time_ns, outcome.as_ref().map_err(String::as_str))
         .map_err(refuse)?;
-    match oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event) {
+    match crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event) {
         Ok((checkpoint, receipt)) => {
             audit.checkpoint = checkpoint;
             if let (Some(live), Some(trial)) = (session.as_deref_mut(), trial) {

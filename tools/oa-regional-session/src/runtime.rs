@@ -2354,7 +2354,7 @@ pub fn regional_acknowledge_quarantine_before_commit(
     oa_audit_core::validate_event(&event)
         .map_err(|error| format!("quarantine audit event: {error:?}"))?;
     let (audit_checkpoint, receipt) =
-        oa_audit_log::shell::append_receipt(audit_log, expected_checkpoint, event)
+        crate::entry_audit::append_receipt(audit_log, expected_checkpoint, event)
             .map_err(|error| format!("quarantine audit append: {error:?}"))?;
     let released = queue_acknowledge(&mut runtime.quarantine_queue, source, receipt)
         .map_err(|error| format!("quarantine release commit: {error:?}"))?;

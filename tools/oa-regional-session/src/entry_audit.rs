@@ -25,6 +25,24 @@ pub fn local_unit_registry() -> Result<PrincipalRegistry, String> {
         .map_err(|error| format!("local unit registry: {error:?}"))
 }
 
+/// Appends one record to the chain at `path`. Every audit append in this crate goes through here.
+/// In a test run it also holds the read side of the spawn gate, so a test that starts a child
+/// process (see `probe_cycle::test_support`) never starts it while another test holds the log
+/// open: a child made by `fork` carries a copy of every open descriptor until it execs, and the
+/// copy keeps the log's lock held, so the next append would meet "audit log is locked".
+pub(crate) fn append_receipt(
+    path: &std::path::Path,
+    expected: oa_audit_core::Checkpoint,
+    event: Event,
+) -> Result<(oa_audit_core::Checkpoint, oa_audit_core::AuditReceipt), oa_audit_log::shell::LogError>
+{
+    #[cfg(test)]
+    let _no_spawn = crate::probe_cycle::test_support::SPAWN_GATE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    oa_audit_log::shell::append_receipt(path, expected, event)
+}
+
 /// How an entry ended.
 // A7.2: cold enum, size guard waived; one per entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,9 +170,8 @@ pub fn append_entry(
     )
     .map_err(|error| format!("entry principal refused: {error:?}"))?;
     let event = event_for(record)?;
-    let (checkpoint, receipt) =
-        oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event)
-            .map_err(|error| format!("entry audit append: {error:?}"))?;
+    let (checkpoint, receipt) = append_receipt(&audit.audit_log, audit.checkpoint, event)
+        .map_err(|error| format!("entry audit append: {error:?}"))?;
     audit.checkpoint = checkpoint;
     Ok(receipt.sequence())
 }
@@ -179,5 +196,48 @@ mod tests {
     fn hex_writes_two_lowercase_digits_per_byte() {
         assert_eq!(hex(&[]), "");
         assert_eq!(hex(&[0x00, 0xab, 0x0f, 0xff]), "00ab0fff");
+    }
+
+    // Derivation: a child process made while a log is open holds a copy of the log's descriptor,
+    // and so its lock, until it execs. Every append takes the read side of the spawn gate and a
+    // test spawn takes the write side, so while a spawn holds the gate an append waits, and it
+    // goes through once the gate is let go.
+    // REQ: OA-AUDIT-006
+    #[test]
+    fn an_append_waits_while_a_test_spawn_holds_the_gate() {
+        let dir = std::env::temp_dir().join(format!("oa-entry-spawn-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("entry-audit.log");
+        let (target, target_len) = oa_audit_core::target(b"ENTRY gate").unwrap();
+        let (details, details_len) = oa_audit_core::details(b"gate").unwrap();
+        let event = Event {
+            principal: 1,
+            role: Role::Operate,
+            action: Action::ControllerEntry,
+            target,
+            target_len,
+            time_ns: 1,
+            details,
+            details_len,
+        };
+        let gate = crate::probe_cycle::test_support::SPAWN_GATE
+            .write()
+            .unwrap();
+        let (sent, appended) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let done = append_receipt(&path, oa_audit_core::genesis(), event).is_ok();
+                sent.send(done).unwrap();
+            });
+            assert_eq!(
+                appended.recv_timeout(std::time::Duration::from_millis(300)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+                "the append went through while a spawn held the gate"
+            );
+            drop(gate);
+            assert_eq!(appended.recv(), Ok(true));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

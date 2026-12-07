@@ -1311,6 +1311,23 @@ pub(crate) mod test_support {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    /// Held for writing while a test starts a child process, and for reading by every audit
+    /// append in a test run (`entry_audit::append_receipt`).
+    pub(crate) static SPAWN_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+    /// Starts `command` with piped output while holding the spawn gate, which is let go once the
+    /// child has exec'd (`spawn` returns then), not when it ends.
+    pub(crate) fn spawn_gated(command: &mut std::process::Command) -> std::process::Child {
+        let _gate = SPAWN_GATE
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        command
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
     /// Resident bytes of the three per-flight tables, page granular.
     pub(crate) fn tables_resident(workspace: &ProbeWorkspace) -> u64 {
         let pages = crate::scale_resident::Pagemap::default();
@@ -1346,11 +1363,12 @@ pub(crate) mod test_support {
         if std::env::var_os(CHILD).is_some() {
             return true;
         }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--test-threads=1", "--nocapture"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
+        let child = spawn_gated(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--test-threads=1", "--nocapture"])
+                .env(CHILD, "1"),
+        );
+        let output = child.wait_with_output().unwrap();
         assert!(
             output.status.success(),
             "{}{}",
