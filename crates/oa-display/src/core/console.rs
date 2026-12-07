@@ -591,4 +591,109 @@ mod tests {
         );
         assert_eq!(pilot("FOO"), Err(UNKNOWN_ENTRY.to_owned()));
     }
+
+    // REQ: OA-DEMO-007
+    #[test]
+    fn an_address_takes_the_last_full_value_and_no_more() {
+        assert_eq!(
+            console("CA_SUPPRESS 1FFFFFF"),
+            Ok(ConsoleAction::CaSuppress(0x01ff_ffff))
+        );
+        assert_eq!(
+            console("CA_SUPPRESS 2000000"),
+            Err("CA_SUPPRESS requires a positive full address".to_owned())
+        );
+        assert_eq!(
+            console("CA_SUPPRESS 0"),
+            Err("CA_SUPPRESS requires a positive full address".to_owned())
+        );
+        assert_eq!(
+            console("SELECT 1FFFFFF"),
+            Ok(ConsoleAction::Select(0x01ff_ffff))
+        );
+        assert_eq!(
+            console("SELECT 2000000"),
+            Err("SELECT requires a positive full address".to_owned())
+        );
+    }
+
+    // REQ: OA-DEMO-007
+    #[test]
+    fn clear_takes_each_kind_by_its_own_word() {
+        for (word, kind) in [
+            ("RBL", CtlKind::Lines),
+            ("HALO", CtlKind::Halos),
+            ("SEP", CtlKind::Seps),
+            ("LOOK", CtlKind::Looks),
+            ("ALL", CtlKind::All),
+        ] {
+            assert_eq!(
+                console(&format!("CLEAR {word}")),
+                Ok(ConsoleAction::Ctl(CtlCommand::Clear(kind))),
+                "{word}"
+            );
+        }
+        assert_eq!(
+            console("CLEAR ROUTE"),
+            Err("CLEAR takes RBL, HALO, SEP, LOOK or ALL".to_owned())
+        );
+    }
+
+    // REQ: OA-DEMO-007
+    #[test]
+    fn a_degree_value_is_digits_with_at_most_seven_fraction_digits_inside_the_limit() {
+        assert_eq!(parse_degrees_e7("1.1234567", 90), Some(11_234_567));
+        assert_eq!(parse_degrees_e7("-1.5", 90), Some(-15_000_000));
+        assert_eq!(parse_degrees_e7("+2", 90), Some(20_000_000));
+        assert_eq!(parse_degrees_e7("90", 90), Some(900_000_000));
+        assert_eq!(parse_degrees_e7("90.0000001", 90), None);
+        assert_eq!(parse_degrees_e7("91", 90), None);
+        assert_eq!(parse_degrees_e7("1.12345678", 90), None);
+        for bad in ["", "-", ".5", "1a", "1.2a", "a.5", "1.-2", "--1", "1..2"] {
+            assert_eq!(parse_degrees_e7(bad, 90), None, "{bad:?}");
+        }
+    }
+
+    // REQ: OA-DEMO-007
+    #[test]
+    fn a_unit_name_is_one_to_eight_uppercase_letters_or_digits() {
+        assert!(console("LOOK ABCDEFGH").is_ok());
+        assert!(console("LOOK A").is_ok());
+        let refusal = Err("LOOK needs one to eight uppercase letters or digits".to_owned());
+        assert_eq!(console("LOOK ABCDEFGHI"), refusal);
+        assert_eq!(console("LOOK abc"), refusal);
+        assert_eq!(console("LOOK AB-C"), refusal);
+    }
+
+    // REQ: OA-DEMO-007
+    #[test]
+    fn a_halo_radius_is_one_tenth_to_one_hundred_nautical_miles() {
+        let refusal = Err("HALO radius must be 0.1 to 100 NM".to_owned());
+        assert_eq!(
+            console("HALO A43B91 100.0"),
+            Ok(ConsoleAction::Ctl(CtlCommand::Halo(0xA4_3B91, 1000)))
+        );
+        assert_eq!(console("HALO A43B91 100.1"), refusal);
+        assert_eq!(console("HALO A43B91 0.0"), refusal);
+        assert_eq!(console("HALO A43B91 1.a"), refusal);
+        assert_eq!(console("HALO A43B91 2.55"), refusal);
+    }
+
+    // REQ: OA-DEMO-004
+    #[test]
+    fn a_digit_run_is_plain_digits_within_its_length() {
+        assert_eq!(digits("007", 3), Some(7));
+        assert_eq!(digits("0001", 3), None);
+        assert_eq!(digits("", 3), None);
+        assert_eq!(digits("1a", 3), None);
+        assert_eq!(digits("+1", 3), None);
+        assert_eq!(digits("99999", 5), None);
+    }
+
+    // REQ: OA-DEMO-007
+    #[test]
+    fn an_empty_unit_name_is_refused() {
+        assert!(parse_unit_name("").is_err());
+        assert!(parse_unit_name("A").is_ok());
+    }
 }
