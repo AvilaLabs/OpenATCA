@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-016",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: a blunder trajectory that reaches the NTZ can be missed if bounded prediction columns are incomplete, misidentified, or evaluated after output mutation. The monitor validates the complete bounded prediction set before output and uses stable runway/end and track identity; the test is a synthetic engineering case, not operational effectiveness evidence. The synthetic A2 pipeline test supplies actual tracker output to the monitor and observes caution before warning for one fixed path; it does not establish general prediction accuracy, real-sensor performance, or operational effectiveness."
+}

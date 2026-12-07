@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-005",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: misordering an EST and CHG can leave a flight-plan message sequence ambiguous. The fixture tests framed transport ordering and parsing only; applying the amendment to shared flight state remains a separate caller integration."
+}

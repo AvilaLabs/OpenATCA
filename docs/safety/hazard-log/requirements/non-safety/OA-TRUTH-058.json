@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-058",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The smoother's forward and smoothed states and full covariances, and the interpolated state and covariance between and at reports, equal the Kalman and Rauch-Tung-Striebel equations evaluated independently; the process noise is the white-jerk matrix element by element; the 3 x 3 inverse is exact and a singular or non-finite matrix has none."
+}

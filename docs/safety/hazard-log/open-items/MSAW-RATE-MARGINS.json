@@ -1,0 +1,5 @@
+{
+  "type": "UNMET",
+  "id": "MSAW-RATE-MARGINS",
+  "detail": "The terrain warning's predicted descent (OA-MSAW-018) takes the tracker's rate less two standard deviations and the aircraft's own reported descent times 1.2 from a report at most 10 s old, over at least 4 s where it is the change of altitude. The four figures are ours and were set from the replay of one recording of a descent to the ground; they are not derived from a standard or from a population of aircraft, and the replay's terrain covered a small part of that recording, so its figures of warnings per hour are not a nuisance rate for any airspace. The recording's ADS-B reports carry no vertical rate, so the reported-rate branch was exercised in tests only. Mitigates HZ-MSAW-001. Next step: replay further recordings with terrain coverage, and with reported rates, before the margins are fixed."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-023",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Names follow the XML 1.0 fifth-edition `NameStartChar` and `NameChar` productions exactly, decoding UTF-8 code points, with an ASCII fast path; a colon only separates one prefix from a local name, and neither part may be empty."
+}

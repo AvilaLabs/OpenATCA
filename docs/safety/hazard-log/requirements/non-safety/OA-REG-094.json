@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-094",
+  "function": "session_input_log",
+  "rationale": "This states the limits the bundle inherits from the input log, its own bounds on the other files and what it does not claim, and adds no behaviour; the one test pins the bounds as constants and at the boundary.",
+  "register_clause": "The limits of a bundle are the log's: a record of at most 8 MiB and a log file of at most 4 GiB, the same 4 GiB for the evidence file, 64 MiB for the adaptation snapshot, 4,096 bytes for the settings and 512 for the build id, each read no further than its bound. The bundle is not signed and has no authenticity, its build id names a commit and does not bind it to source or to an executable, it replays only the settings of the synthetic scale load, and equal results on every CPU depend on floating point arithmetic, which the portability drill checks."
+}

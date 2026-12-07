@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-013",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: An out-of-range configuration is refused with the name of the value: capacities, look-ahead, hysteresis, budgets, speed, radius cap, grid band, volumes (minima, altitude band, area), and a look-ahead and speed whose reach is beyond the bound the solver is proved for. Log capacities above 2^24, an area of more than 32 points and a configuration text above 1 MiB are refused; an allocation that fails is an error, never an abort."
+}

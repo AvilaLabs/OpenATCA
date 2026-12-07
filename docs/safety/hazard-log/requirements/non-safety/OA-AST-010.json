@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-010",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The same for a CAT062 record (time, WGS-84 and Cartesian position, velocity, Mode 3/A, aircraft derived data with address, identification and selected altitude, track number, track status, system track update ages, measured flight level, geometric altitude, rate of climb)."
+}

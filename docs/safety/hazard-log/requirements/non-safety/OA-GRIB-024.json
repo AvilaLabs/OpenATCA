@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-024",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Template 5.40 refuses what does not hold together: a compression type other than lossless, a sample depth or point count that differs from the section, a section that is not 23 octets, and a damaged codestream (typed `Jpeg2000(error)`); the next message of a file is still decoded."
+}

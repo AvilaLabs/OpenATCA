@@ -1,0 +1,6 @@
+{
+  "id": "OA-IWXXM-007",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "A QNH or temperature that can only be a unit error, such as inHg read as hPa, would corrupt altitude correction if used."
+}

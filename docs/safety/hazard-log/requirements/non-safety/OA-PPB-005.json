@@ -1,0 +1,6 @@
+{
+  "id": "OA-PPB-005",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The header gives the sensors and their plane offsets in nautical miles and the reference point; a header without the data marker, a reference point or a sensor is refused, and a line longer than 65,536 bytes is refused."
+}

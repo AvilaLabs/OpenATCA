@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-443",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Address adoption gives a radar-born track the address its aircraft broadcasts, or retires it into the address track, so one aircraft has one track; it is on by default, and an aircraft with no ADS-B track on the same discrete code and altitude as a close address track can be taken for it, so its radar track is retired and its position is shown as the other's."
+}

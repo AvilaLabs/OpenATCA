@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-014",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Columns of different lengths and out-of-range configuration values are refused with a typed error, out-of-range coordinates are removed and counted, empty input gives an empty truth, and the gates are the design's values (NACp 8, NIC 7, SIL 3, version 2, 60 s, 120 s, 10 s, 50 m)."
+}

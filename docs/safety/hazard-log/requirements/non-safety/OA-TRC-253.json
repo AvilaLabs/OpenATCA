@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-253",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "A `pub trait` is sealed only by the leading path of a supertrait (`sealed::Sealed`), never by a path inside its generic arguments (`Iterator<Item = sealed::Private>`), and a `use` tree is read per item (`use crate::{sealed::Sealed, open::Other}` seals through `Sealed` only). `pub use` of any glob, and of a sealing trait, fails, and so does a `pub use` of a module that holds one (`crate::sealed`, `sealed::{self}`). A module is reachable only if it and every module around it is `pub`, so a `pub mod` inside a private module seals. A blanket impl of a sealing trait fails when a type parameter appears anywhere in the self type."
+}

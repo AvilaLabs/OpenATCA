@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-031",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A radar site's `epoch_ns` outside half the signed 64-bit nanosecond range is refused by `simulate_radar` with `SimError::BadSite(\"epoch\")`, and the scan index, the scan start and the beam azimuth use checked or widened arithmetic, so no epoch or window overflows."
+}

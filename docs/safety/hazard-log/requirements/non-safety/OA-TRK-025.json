@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-025",
+  "function": "offline_tracker_metrics_and_bench_adapter",
+  "rationale": "This clause specifies measurement, scoring, benchmark, or CLI behavior for saved tracker runs; it does not select live operational tracks or alerts.",
+  "register_clause": "The scoring run's configuration comes from the measured interval distribution of set A: the expected interval is the median, the initiation interval the 90th percentile, the drop time truth's leg gap (120 s)."
+}

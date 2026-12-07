@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-039",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Each target state has its own drawing, never colour alone: a tracking target is an 8 px square with a centre dot; coasting adds an X through the symbol and the data block tag `CST`; uncertain is a 12 px diamond with its 95% radius drawn as a circle of true scale and the tag `UNC`; a track reacquired within the configured seconds has a 9 px circle in the alert colour and the tag `REACQ`. Flags map to symbols exactly as the table in the `traffic` module says."
+}

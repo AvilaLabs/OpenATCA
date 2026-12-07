@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-015",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: An answered-message table of at most 128 entries matches each LAM, RLA, PLA or LRM to the message it answers by kind and number, reports an overdue one (resending first when configured), and refuses a new message, numbering nothing, when full. A response-expected send whose next number remains pending is refused and counted without advancing the sequence."
+}

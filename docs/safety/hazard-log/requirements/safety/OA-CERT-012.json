@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-012",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A tracker that stops reporting a target must fail PVER, not pass on a stale row."
+}

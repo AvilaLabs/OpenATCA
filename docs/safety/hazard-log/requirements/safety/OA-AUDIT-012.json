@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-012",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: if a running technician status view does not consume the audit verifier result, an operator may see stale or incomplete integrity status. The bounded shell poller reuses exact externally pinned verification and the existing Tech Ops alarm transitions; it emits no computed head and remains unauthenticated, process-local, and outside any migration gate."
+}

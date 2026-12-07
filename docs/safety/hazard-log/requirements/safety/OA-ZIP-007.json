@@ -1,0 +1,6 @@
+{
+  "id": "OA-ZIP-007",
+  "function": "bounded_archive_and_compressed_input",
+  "hazard_id": "HZ-ARCHIVE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: The streaming inflater and gzip reader allocate only when created: a fixed 32 KiB window, three Huffman tables and fixed-size arrays, and no growable collection. The window and the tables keep their address and size through pushes, resets and members. (A counting allocator needs an `unsafe` impl, which RULESET A0 forbids in this crate, so the check is on the buffers themselves.)"
+}

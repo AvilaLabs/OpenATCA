@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-008",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Template 5.2 (complex packing) decodes groups of any width and length from the group tables (NG entries in each table, the last length taken from the template), and honours missing-value management 1 and 2 for single points and for whole groups."
+}

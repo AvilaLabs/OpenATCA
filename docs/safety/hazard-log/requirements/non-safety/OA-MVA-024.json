@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-024",
+  "function": "offline_mva_dataset_validation",
+  "rationale": "This validates labels or empirical source files; it does not make the minimum-altitude decision.",
+  "register_clause": "On the real `raw/mva-zjx` files (skipped when absent) all 20 messages load, including `SAV_LHW_MVA` as a sub-area chart with 17 sectors."
+}

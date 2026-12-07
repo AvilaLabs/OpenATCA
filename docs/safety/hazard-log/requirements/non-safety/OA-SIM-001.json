@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-001",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The generator is xoshiro256** seeded by SplitMix64, written from the published algorithms; both reproduce their published output sequences, streams for different (seed, aircraft, scan) words differ and repeat exactly, and uniform and normal draws have the right moments."
+}

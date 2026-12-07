@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-150",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A feed's candidate frames behind the clock continue one run only when each is within the tolerance of the one before, in either direction: a genuine step back whose three frames arrive up to a second out of order confirms on the third; candidates ahead of the clock continue a run when each is not more than the tolerance before the one before and not more than 30 minutes after it. Candidates a day apart each start a new run and never confirm."
+}

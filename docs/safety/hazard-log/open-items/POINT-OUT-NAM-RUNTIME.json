@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "POINT-OUT-NAM-RUNTIME",
+  "revisit": true,
+  "detail": "Point-outs between facilities (POI, PLA, POA and POJ of the ICD, in oa-nam) have an adapter beside nam_handoff (OA-A7-010) that applies them to the point-out book, but the regional runtime does not call it, so the session does not carry them and a point-out to another facility is made by voice. The ICD defines no cancel and no timeout of its own. Revisit after 0.1.0: wire the adapter into the runtime, the input log and the audit chain. Mitigates HZ-ENTRY-001 when closed."
+}

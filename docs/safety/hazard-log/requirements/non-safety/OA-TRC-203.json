@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-203",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "Core code that names a path into a `shell` module (`crate::shell`, `super::shell`, `<crate>::shell`, or `shell` in a `use` group) fails."
+}

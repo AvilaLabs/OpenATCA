@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-078",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: A late report applied by re-filtering keeps the track's run of rejected reports when the replay itself had no rejection, restart or resync (OA-TRK-231), so the rejection that would have re-initialised the filter still does."
+}

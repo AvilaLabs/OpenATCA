@@ -1,0 +1,6 @@
+{
+  "id": "OA-ZIP-011",
+  "function": "bounded_archive_and_compressed_input",
+  "hazard_id": "HZ-ARCHIVE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: Never panics: every byte flip, deletion, insertion and truncation of valid streams, and seeded noise in several chunkings, give output and errors for the streaming inflater and the gzip reader; the streaming inflater gives the same output and error for every chunking of the same input."
+}

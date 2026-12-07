@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-344",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: The first update row after a track was uncertain (an uncertain row was emitted since its last update row), after a gap of more than `reacquire_gap_ns` (15 s by default; `i64::MAX` turns the gap rule off) since its previous applied update, or after a re-anchor on a report, carries `O_REACQUIRED`; the following update rows do not."
+}

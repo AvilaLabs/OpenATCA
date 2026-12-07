@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-018",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Six-bit characters code A to Z, space and 0 to 9 and nothing else (six octets of zero in an identification are the one exception, see OA-AST-026); a latitude of exactly +-90 degrees is accepted and one count more is refused."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-009",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The rasterizer clips every primitive to the buffer exactly: a clipped line, circle and rectangle equal the part inside the buffer of the unclipped drawing; lines entirely outside, crossing each edge and on each corner behave correctly; nothing is written outside the visible pixels, however extreme the coordinates; and a line is the same whichever end comes first."
+}

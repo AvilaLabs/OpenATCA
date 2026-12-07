@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-063",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The banner says `PICTURE FROZEN` with the age when the newest track update is at least the configured limit old, nothing one nanosecond before it, and says so when there has been no update; a limit that is not positive is refused."
+}

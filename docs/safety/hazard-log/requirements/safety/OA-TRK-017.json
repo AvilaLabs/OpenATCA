@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-017",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: fixed-capacity tracker state and the separate allocator gate constrain surveillance_track_state_and_numeric_integrity; a capacity change or allocation regression can undermine bounded track-state handling. The capacity-stability probe itself does not prove absence of same-capacity reallocations; the standalone C5 counting-allocator gate remains the allocation evidence. Register clause: After the tracker is built, every tracker-owned vector keeps its capacity through a run with confirmations, late measurements, drops, restarts and overflow of the output, the log and the track table. The fixed-capacity diagnostic checks capacities only; it does not prove that no same-capacity reallocation occurred. The standalone counting-allocator gate is the allocation proof required by C5."
+}

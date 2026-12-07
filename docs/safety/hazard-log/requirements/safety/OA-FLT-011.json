@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-011",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: A change older than the value a field holds is refused as stale and one at the same time with another value is refused (the earlier stays); an older restatement of the held value is no error; the rule holds for altitudes, the plan state and ownership."
+}

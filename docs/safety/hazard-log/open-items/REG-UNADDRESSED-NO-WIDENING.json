@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "REG-UNADDRESSED-NO-WIDENING",
+  "revisit": true,
+  "detail": "The widening of the prior and the registration not converging status are fed by references whose plots carry a Mode S address and whose plots the wide gate or the estimator's gate refuses. A radar whose plots carry no address reaches them only through the association gate, which a bias of about 550 m or more (in the scenario, 2 km, or 0.8 degree with 400 m) keeps from ever applying a plot to its reference: such a radar keeps the 75 m prior, takes no reference and says nothing. Revisit after 0.1.0. Mitigates HZ-SURV-ASSOC-001 when closed (OA-TRK-445)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-025",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Latencies of 7 to 10.5 s (as measured on the live TBFM feed) fall in distinct 1 s bins, and p50, p95 and the maximum come out as numbers in that range; a printed quantile never exceeds the maximum."
+}

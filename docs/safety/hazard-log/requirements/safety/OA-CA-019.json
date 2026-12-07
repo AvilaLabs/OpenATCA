@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-019",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: Proved (Kani, bounded): the same for the vertical solver and the vertical miss, which is not negative."
+}

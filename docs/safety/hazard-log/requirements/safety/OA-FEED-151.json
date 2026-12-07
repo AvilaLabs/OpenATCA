@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-151",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Every latency bin edge is exact: the first value of each bin, one above it and one below it (the previous bin) land where documented, negatives land in bin 0 and anything from 600000 ms in the overflow bin."
+}

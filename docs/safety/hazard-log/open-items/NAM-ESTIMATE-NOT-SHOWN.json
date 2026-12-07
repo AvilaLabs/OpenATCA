@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-ESTIMATE-NOT-SHOWN",
+  "revisit": true,
+  "detail": "The boundary estimate kept from an EST or ABI (OA-NAM-040) is held and readable through nam_flight_estimate, but no scope, list or conflict function reads it, so a controller does not see it and no probe uses it. Revisit after 0.1.0: show it in the flight's entry and let the probe take it. Mitigates HZ-FLIGHTDATA-001 when closed."
+}

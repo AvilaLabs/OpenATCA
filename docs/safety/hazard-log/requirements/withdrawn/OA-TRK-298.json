@@ -1,0 +1,10 @@
+{
+  "id": "OA-TRK-298",
+  "source_document": "docs/requirements/tracking.md",
+  "source_clause": "WITHDRAWN: proximity-based candidate merging and cancellation conflicts with E7. Replaced by OA-TRK-323 and OA-TRK-324; anonymous hypotheses stay separate and visibly unidentified.",
+  "superseded_by": [
+    "OA-TRK-323",
+    "OA-TRK-324"
+  ],
+  "rationale": "This register clause is explicitly withdrawn; its replacement clause(s) carry the current engineering requirement."
+}

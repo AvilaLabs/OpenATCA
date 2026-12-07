@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-008",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "Raising the radius never removes a region from the result. Tested by a sweep of radii at six positions (`a_larger_radius_only_adds_occupancy`) and by OA-RWY-009."
+}

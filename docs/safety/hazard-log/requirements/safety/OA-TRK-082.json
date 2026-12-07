@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-082",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Time passes for the tracks when every sensor is quiet: advancing the fusion layer to a time with nothing pending still runs the tracker to the end of the last completed bucket, so a track with no reports gets its fixed-rate rows, is marked coasting and is dropped at the drop time."
+}

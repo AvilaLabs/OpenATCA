@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-010",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The rasterizer is integer only and deterministic: the frame depends only on the list and the frame geometry, not on what the buffer held before or on the stride."
+}

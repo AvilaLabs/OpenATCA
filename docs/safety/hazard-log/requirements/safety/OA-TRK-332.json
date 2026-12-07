@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-332",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: Read-only forecasts distinguish an absent track from numerical or coordinate failure. Fusion counts failed eligible forecasts as loss, including association and registration queries; an ineligible tentative hard-address track is classified before forecasting. A failed forecast never establishes that an existing key has disappeared."
+}

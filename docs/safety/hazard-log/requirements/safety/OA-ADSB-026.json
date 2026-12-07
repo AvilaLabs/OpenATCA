@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-026",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: Rows of a trace whose address is 0x000000 or 0xFFFFFF (misconfigured transponders, shared by unrelated aircraft) are counted in `Stats::reserved_address` and not output; the same digits with the non-ICAO mark are an ordinary identifier."
+}

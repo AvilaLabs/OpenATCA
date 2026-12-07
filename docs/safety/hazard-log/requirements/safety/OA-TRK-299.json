@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-299",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: If a work or pair limit leaves any anonymous gate unfinished in one radar-bucket, every anonymous assignment from that radar-bucket is invalid: an omitted edge can connect apparent components or change a winner. Every anonymous plot is deferred from both update and initiation and the plots whose own gating was unfinished are counted by `anon_plots_ungated`, all plots deferred because the graph is incomplete are counted by `assoc_incomplete_deferred`, and the batch is counted by `assoc_incomplete_batches`. Hard-address assignments remain independent. The association loop starts at a plot that depends deterministically on the bucket and radar, spreading completed gate work around the scan. When gating completes, the result is independent of that starting point. A solver refusal on a complete graph likewise defers every anonymous plot and counts it in `assoc_refused_deferred`."
+}

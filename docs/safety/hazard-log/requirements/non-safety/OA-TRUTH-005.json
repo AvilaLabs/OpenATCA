@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-005",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "On a straight track with known noise (5 m per axis, 10 minutes) the smoothed position is under 4 m RMS from the true path and the velocity under 1.5 m/s RMS, the velocity points the right way, and the reported 95 % radius is above the real error and under 50 m."
+}

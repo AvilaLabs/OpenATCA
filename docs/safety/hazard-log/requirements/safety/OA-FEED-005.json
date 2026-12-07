@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-005",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Bytes that are not a magic are reported as a bad-magic error at their offset and skipped exactly up to the next frame."
+}

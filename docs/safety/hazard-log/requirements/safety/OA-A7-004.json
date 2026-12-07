@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-004",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: a locally timed-out FPL or RTI may be mistaken for a protocol-mandated timeout or external peer response. The implementation uses explicit local timer configuration and reports no response; it does not claim Rev G sets the tested RTI timer or implements a VSP failure rule."
+}

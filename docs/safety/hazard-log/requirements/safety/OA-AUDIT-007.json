@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-007",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: accepting a noncanonical or ambiguous local role table could assign a migration action to the wrong configured principal role. Bounded parser tests cover strict IDs, roles, status, ordering, row and byte limits; principal IDs remain claims and are not authenticated credentials."
+}

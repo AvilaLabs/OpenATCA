@@ -1,0 +1,5 @@
+{
+  "type": "UNMET",
+  "id": "WORKLOAD-DATA-BLOCK-AVOIDANCE",
+  "detail": "Data blocks sit at a fixed offset and do not yet avoid one another (OA-DSP-040); there is no leader-line rule and no per-field stale or doubtful mark. Mitigates HZ-DISPLAY-001 when closed."
+}

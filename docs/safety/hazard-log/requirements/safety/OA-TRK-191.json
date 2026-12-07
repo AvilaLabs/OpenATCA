@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-191",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: No single measurement moves the tracker clock by more than the step limit once tracks are live: one measurement 299 s ahead is held, the clock does not move and no track is swept; repeated measurements 299 s, 598 s and so on ahead from one address and one sensor never move it, and the real measurements that follow are all applied."
+}

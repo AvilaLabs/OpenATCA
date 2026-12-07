@@ -1,0 +1,6 @@
+{
+  "id": "OA-TFMS-008",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: A traffic management initiative flight list becomes one flight row per entry, with the entry's status, update type and time, FCA identifier and the number of `fxaFlight` elements; the message's own time and facility go to every entry."
+}

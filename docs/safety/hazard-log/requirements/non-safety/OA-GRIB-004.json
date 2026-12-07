@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-004",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Grid template 3.0 (regular latitude/longitude) is read, with the stated far corner checked against Ni, Nj and the increments; longitude wraps on a global grid."
+}

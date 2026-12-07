@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-233",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: A velocity up to the envelope is accepted (2,916 and 3,000 kt with and without velocity pass alike); one above it is refused as a bad velocity and counted, and no track is made from it."
+}

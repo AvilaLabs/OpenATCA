@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-034",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `canon_nan(x)` returns the one fixed NaN (`0x7ff8000000000000`) for every NaN, including those an invalid operation makes at run time (`0.0 / 0.0`, `inf - inf`, `inf * 0.0`, `oa_ieee::sqrt(-1.0)`, tried under `black_box` so the compiler cannot fold them), negative and payload NaNs, and every other value (signed zeros, subnormals, infinities) unchanged bit for bit."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-001",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Reports are selected on NACp >= 8 (and at most 11), NIC >= 7, SIL 3 and, where the version is present, ADS-B version >= 2; a row failing one of these, carrying readsb's stale flag, or with a source other than ADS-B (MLAT, TIS-B, ADS-R, ...) is removed and counted under one named reason, and rows in always equal rows kept plus rows removed."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-010",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Each aircraft gets its own Mode A code (never 0000, 7500, 7600 or 7700); Mode S profiles put the aircraft address on the plot and non-Mode S profiles do not."
+}

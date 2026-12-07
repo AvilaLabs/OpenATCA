@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-061",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A track table too small for the traffic drops aircraft from the scope and the nets; the scale profile shows 10,000 simultaneous tracks held with no loss."
+}

@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "REG-ON-CARD-REGRESSIONS",
+  "revisit": true,
+  "detail": "With registration on, the 75 m prior of OA-TRK-445 improves position, longer swaps and the first-lie band against the 250 m prior on the four live recordings, but the 5 NM update probability is 2 to 4 points lower (Knoxville 0.979 to 0.957, Potomac A 0.939 to 0.918, Potomac B 0.956 to 0.913) and Potomac duplicates are higher (A 84 to 116, B 90 to 97). Registration is off by default and the off path is unchanged. Resolve before registration is turned on by default. Mitigates HZ-SURV-ASSOC-001 when closed (OA-TRK-445)."
+}

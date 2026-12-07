@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-015",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Truncating every block of the corpus at every byte never panics: with LEN left alone every cut is refused, and with LEN made to match every cut is refused except those on a record boundary, which are valid blocks."
+}

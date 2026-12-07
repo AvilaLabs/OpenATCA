@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-001",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Decodes an AIXM 5.1 basic message with one `event:Event` into one row, in a caller-owned struct-of-arrays: event identifier (UUID), NOTAM series, number, year, type (new, replace, cancel), the referenced NOTAM (series, number, year, all three or none), location designator, affected FIR, ICAO location, cross-reference id, issue time and cancellation time; verified on hand-written messages."
+}

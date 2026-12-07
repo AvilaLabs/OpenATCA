@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-015",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The same operations in the same order give the same table, logs included, and the same digest after every step."
+}

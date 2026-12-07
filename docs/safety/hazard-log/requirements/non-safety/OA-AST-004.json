@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-004",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A block that is shorter than its header, has a LEN below three or past the input, holds no record, or is of a category other than 021, 034, 048 and 062 is refused with a typed error naming the category and byte offset; an error in the second record names record index 1 and a stream-absolute offset."
+}

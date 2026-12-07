@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-202",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains migration_selector_and_rollback; failure can contribute to the stated hazard. Register clause: The state mirror accepts only bounded, sorted, unique snapshots whose unit, policy, side, source epoch, state version, sequence, time basis, family coverage and health validate. Partial, missing, unsupported, unknown, stale, duplicate, out-of-order, or gapped evidence refuses."
+}

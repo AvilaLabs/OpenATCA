@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-020",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The emitter category that sets the jump cap is taken only from reports that pass the quality rules and are kept, and a cap-raising one must persist (`oa_adsb::category_observe`): one report printing B7 or a reserved code does not let a 2,782 kt jump into truth, and a category printed by every report does raise the cap after three."
+}

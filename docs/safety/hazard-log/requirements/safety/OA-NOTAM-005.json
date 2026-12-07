@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-005",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The classification codes are read: Q code (`selectionCode`), scenario, classification (INTL, DOM, MIL) and the traffic, purpose and scope letters as bit sets; short codes are trimmed of surrounding white space; a letter outside the vocabulary or repeated is a field error."
+}

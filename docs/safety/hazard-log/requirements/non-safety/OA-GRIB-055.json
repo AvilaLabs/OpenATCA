@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-055",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "A group width is the width reference plus a 32-bit table entry, added in 64 bits and refused as `BadPacking` above 32 bits; no header field is added to or shifted before it is checked. The descriptor that overflowed 32 bits (reference 32, delta 0xFFFFFFFF) is the committed fuzz seed `fuzz/seeds/grib2/width-overflow.grib2`."
+}

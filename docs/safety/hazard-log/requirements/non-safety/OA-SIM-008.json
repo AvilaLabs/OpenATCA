@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-008",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "CAT048 output decodes with `oa-asterix` to the same plots within the element quantisation (range 1/512 NM, azimuth half of 360/2^16 degree, time 1/256 s plus the millisecond floor), with Mode A, flight level, address, SIM flag and target type, one block per scan."
+}

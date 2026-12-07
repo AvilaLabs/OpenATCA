@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-041",
+  "function": "offline_tracker_metrics_and_bench_adapter",
+  "rationale": "This clause specifies measurement, scoring, benchmark, or CLI behavior for saved tracker runs; it does not select live operational tracks or alerts.",
+  "register_clause": "A tracker filled to `MAX_TRACKS` aircraft with more reports each than the ring holds refuses the next aircraft under its own counter, re-filters a late report of a track in the full table, and reallocates no buffer."
+}

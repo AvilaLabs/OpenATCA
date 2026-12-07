@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-036",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "ADS-B is a feed kind of its own that sorts after TFMS and FNS in the merge key, so at an equal receive time SWIM frames come first and ADS-B last, whatever order the streams were named in; the merged order is still the global sort of the total key (OA-RPL-021)."
+}

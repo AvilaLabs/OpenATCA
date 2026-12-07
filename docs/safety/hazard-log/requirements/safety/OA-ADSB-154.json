@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-154",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: Every field of an `ADS2` record (geometric altitude, vertical rate, category, NIC, NACp, NACv, SIL, SIL type, version, GVA, SDA and the rest) is encoded at its documented offset and decoded back unchanged."
+}

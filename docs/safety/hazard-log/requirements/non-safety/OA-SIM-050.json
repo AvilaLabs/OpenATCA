@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-050",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Every realism effect is opt-in and off in the three sourced profiles, whose CAT048 bytes for a fixed clip and seed stay those recorded before the effects existed. Each effect draws from its own random stream, so turning one on changes no other effect's draws."
+}

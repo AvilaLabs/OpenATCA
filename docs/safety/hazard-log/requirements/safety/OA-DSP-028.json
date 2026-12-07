@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-028",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The legend sits in a fixed strip at the top of the screen that the projection excludes from its map area, so the legend never hides map data and the range circle fits below it; legend rows stay inside the strip and do not overlap."
+}

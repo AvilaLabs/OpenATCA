@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-205",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The tombstone table is of fixed size (set when the NOTAM table is made, by default the size of the NOTAM table); when it is full the oldest tombstone is evicted and counted (`tomb_evicted`). Tombstones are part of the state hash, after the NOTAMs, only when there are some or a tombstone counter is not zero."
+}

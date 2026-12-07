@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEO-008",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: In the local east-north frame (`aeqd`) a true velocity at the frame origin converts to the frame by the analytic differential (east times sphere radius over prime-vertical radius, north times it over the meridian radius) and back to 1e-6 m/s, at origin latitudes 45, 89, 89.99 and 89.9999 degrees in both hemispheres; no finite displacement is used."
+}

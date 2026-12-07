@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-009",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: The candidate grid finds every pair inside its radius (look-ahead times the closing speed bound, plus the largest horizontal minimum and both 95 % radii), the same pairs for any grid cell size and at least those a brute-force exact test finds; a pair with both altitudes and rates known that cannot come within the vertical minimum in the look-ahead is skipped and counted; a pair with an unknown rate is not skipped."
+}

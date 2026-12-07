@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-035",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: After `new_session`, `session::step` allocates nothing through activation, message traffic, retries, a full pending table and deactivation (the `nam_session` route of `validation/oa-alloc-check`)."
+}

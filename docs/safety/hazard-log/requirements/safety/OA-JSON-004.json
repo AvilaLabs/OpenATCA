@@ -1,0 +1,6 @@
+{
+  "id": "OA-JSON-004",
+  "function": "structured_weather_and_trajectory_input",
+  "hazard_id": "HZ-STRUCTURED-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains structured_weather_and_trajectory_input; failure can contribute to the stated hazard. Register clause: Strings decode the eight short escapes and `\\u` including surrogate pairs; a lone or mis-ordered surrogate, a bad escape and an unescaped control character are refused with their own errors."
+}

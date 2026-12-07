@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-088",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: A bucket already processed is not processed again: inputs for it that arrive after the advance past it are counted late and dropped, so batching the calls does not change what is associated. An advance closes every bucket before its time, whether or not the bucket held an input."
+}

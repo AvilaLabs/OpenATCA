@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-BASE-PRESSURE-ALTITUDE",
+  "revisit": true,
+  "detail": "The base altitude compares pressure altitude, but JO 7210.3 para 12-6-12 sets it between ground level and 500 feet AGL. Revisit after 0.1.0: use height above the ground of the target's position."
+}

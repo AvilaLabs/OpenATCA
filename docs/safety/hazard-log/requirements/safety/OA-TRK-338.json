@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-338",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: A coasting track's tick row is published only while the 95% radius of its predicted horizontal position (the semi-major axis of the 95% ellipse of the output covariance) is at most 926 m (0.5 NM, the size ESASSP uses for a large position error); a row past that, or with a covariance that is not a number, is withheld and counted in `rows_coast_withheld`. The track is kept until its drop age, and its next update is published as usual. Withheld rows are designed behaviour, not lost work, in capacity checks."
+}

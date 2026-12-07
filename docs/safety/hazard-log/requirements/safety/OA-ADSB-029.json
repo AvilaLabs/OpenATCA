@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-029",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: The emitter category the jump rule uses comes from `category_observe`: an ordinary class is taken at once, a cap-raising one (`A0`, `A6`, `B0`, `B6`, `B7`) only after three consecutive printed categories agree, and a reserved code is ignored and never raises the cap above the ordinary one. The summary applies it, and a report that is itself a jump does not count."
+}

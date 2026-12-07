@@ -1,0 +1,6 @@
+{
+  "id": "OA-QUAR-001",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Flight-data, surveillance, and adaptation items carry a source-class partition, nonzero source-instance and item identity, and explicit typed refusal-reason bits. Queue identity and caller-supplied claims are not authenticated. Each source class has an independent queue so one full partition cannot consume another class's capacity."
+}

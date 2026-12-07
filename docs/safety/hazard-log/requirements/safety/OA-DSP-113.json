@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-113",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "A stale cached background would draw the wrong map under live traffic, putting boundaries, airways or fixes in the wrong place."
+}

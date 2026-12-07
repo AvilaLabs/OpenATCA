@@ -1,0 +1,6 @@
+{
+  "id": "OA-AWC-015",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: No input panics: every prefix of a sample for each product and 400 seeded random byte mutations of each give tables or typed errors."
+}

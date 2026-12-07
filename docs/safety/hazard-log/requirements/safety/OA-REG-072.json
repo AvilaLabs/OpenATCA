@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-072",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "A malformed input row ending the run would stop flight processing for every flight; setting it aside must not hide a broken log, which still stops the run."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-009",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: Local controller requests preserve receipt/source sequence order with authoritative flight updates. The bridge checks full displayed and current identity, generation, command/track freshness and actor authority; every queued request is completed explicitly, and invariant failure poisons the session."
+}

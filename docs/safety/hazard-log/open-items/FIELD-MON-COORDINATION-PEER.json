@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "FIELD-MON-COORDINATION-PEER",
+  "detail": "Field monitoring (w5-06) has no indicator yet for a peer facility's state differing from ours after a coordination exchange. Smallest counter that would give one: coordination_peer_state_differs, counting the exchanges whose acknowledged state differs from the state sent. Nothing is built by the monitoring row. Mitigates HZ-COORDINATION-001 when closed.",
+  "revisit": true
+}

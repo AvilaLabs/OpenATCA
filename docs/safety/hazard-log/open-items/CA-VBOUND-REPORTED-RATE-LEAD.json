@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "CA-VBOUND-REPORTED-RATE-LEAD",
+  "revisit": true,
+  "detail": "OA-CA-064: on the real descent of 19,000 ft/min on the 17 November 2026 public hour (a1f109/a9ed9a) the alert opens 6 s before onset against 11 s on main, so 5 s of warning remain lost as a known cost of the bound. The reported-rate interval work (wip/ca-rate-interval) is expected to recover it and must report that lead when it lands. A variant that widened only on a second fast report was measured and declined (lead 1 s, 187 fewer nuisance alerts of 208,539)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-015",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Text is anchored left, centre or right at the top of its capitals, and its extent is the glyph grid scaled by the size."
+}

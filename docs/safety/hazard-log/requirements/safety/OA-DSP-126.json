@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-126",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "A route deviation that is raised but not shown, or shown only where the block is not drawn, reaches no controller."
+}

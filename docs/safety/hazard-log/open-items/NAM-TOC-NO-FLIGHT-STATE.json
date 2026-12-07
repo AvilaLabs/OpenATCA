@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-TOC-NO-FLIGHT-STATE",
+  "revisit": true,
+  "detail": "A TOC from the origin maps to no flight operation, because the flight table has only the offered and accepted handoff states and none between accepted and taken, so the flight table does not show that the origin has transferred control. Revisit after 0.1.0: add a transferred state if the ICD state table needs one. Mitigates HZ-COORDINATION-001 when closed."
+}

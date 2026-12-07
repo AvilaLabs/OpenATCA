@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-027",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A numeric option of `oa-sensorsim` that is NaN, infinite or not a number is refused with an error naming it."
+}

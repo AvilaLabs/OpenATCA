@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-440",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "An address track whose aircraft has landed or stopped reporting keeps an aircraft's identity while it follows another; flagging it and ending it on a different code stops the identity moving to a stranger."
+}

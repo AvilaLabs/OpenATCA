@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-023",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: missing or misbound acknowledgement for a suppressed alert could leave the controller without an accurate warning state. Receipts are bounded and bind the canonical pair and exact alert start; lost receipt entries are counted and degrade the net, and acknowledgements do not close or transfer to another alert instance. Receipt source/time remain supplied claims. Register clause: Every actual pair, group or area suppression records a bounded receipt with the canonical aircraft pair, the alert instance start, source and time; that receipt is the acknowledgement of that instance. A full receipt log counts the lost entry while suppression still applies and degrades the net. Acknowledgement does not resolve or close the detected conflict, and cannot carry to a later alert instance."
+}

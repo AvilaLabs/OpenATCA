@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-025",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The calendar helper refuses years outside 1970 to 9999, months outside 1 to 12 and days that do not exist in the month; hour 24 is refused."
+}

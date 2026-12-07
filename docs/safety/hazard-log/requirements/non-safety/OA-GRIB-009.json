@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-009",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Template 5.3 (complex packing with spatial differencing) decodes orders 1 and 2 with descriptors of any width and a negative minimum; with missing-value management the differencing runs over the non-missing points only."
+}

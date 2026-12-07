@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-005",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "The oa-zip inflater decodes the system `gzip` output (levels 1, 6, 9) of the same inputs; the test skips when `gzip` is missing."
+}

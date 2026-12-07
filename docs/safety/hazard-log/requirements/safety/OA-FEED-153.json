@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-153",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Latency is the receive time in whole milliseconds minus the JMS time: exact values land in the maximum and the histogram, equal times are zero (not skew), a stamp ahead by one millisecond is skew."
+}

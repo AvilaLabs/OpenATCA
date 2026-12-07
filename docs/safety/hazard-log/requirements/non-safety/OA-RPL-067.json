@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-067",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A flight stays as long as its latest SFDPS flight status allows without a message: active 2 hours, proposed 4 hours, completed, cancelled or dropped 10 minutes, no status seen 30 minutes (each configurable), judged at the sweep."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-002",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The FSPEC is read and written bit 8 first with the LSB as FX: FRN 1 to 7 in the first octet, 8 to 14 in the second, and so on; the encoder writes the shortest FSPEC and sets FX only between octets."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-339",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: The ADS-B adapter takes the per-axis velocity noise from a configurable table by NACv (`vel_sigma_mps`, 1-sigma m/s; entries 1 to 4 must be positive and not a number), whose default is calibrated against the measured error of the reported velocity on the 2026-11-14 ZAU clip (`NACV_VEL_SIGMA_MPS`); the NACv-bound table (`NACV_BOUND_VEL_SIGMA_MPS`, the bound over 2.448) remains selectable. A velocity whose table entry is not positive is not used and is counted."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-100",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "(proof) `rd` and `take` never panic, overflow or read out of bounds for any start and length over inputs of up to 6 octets, and advance the position only on success by exactly the octets read; `sext` keeps the low bits and stays in range, for every value and width of 1 to 32 bits."
+}

@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NOHOP-COAST-TURN-LIMIT",
+  "revisit": true,
+  "detail": "An aircraft that turns while its radar track coasts three scans or more can be farther from the track than the coast gate of OA-TRK-439 is wide: a standard-rate turn takes a light aircraft about 3.8 km off the straight extrapolation, against a gate of 1.85 km, and the track is lost to a new one unless its discrete code is on the track. A turn term in the gate was tried and not kept: wandering keys rose from 0 to 3 and the longer strong swaps of the Potomac recordings from 44 to 86 and from 47 to 65. Revisit after 0.1.0. Mitigates HZ-SURV-ASSOC-001 when closed."
+}

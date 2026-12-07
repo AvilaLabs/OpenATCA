@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-038",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `hypot` was split into the operand ordering (`order_by_bits`), the first step of the slow path (`hypot_slow_operands`), the double-double core (`hypot_dd`: `dd_operands`, `hypot_dd_root`, `scale_round`) so that each is proved apart: the split code equals the code before it bit for bit (`fast`, `slow` and `hypot`, on a million inputs: zero, subnormals, the limits of the fast paths, the domain edge 5e7, ratios near 2^-60, arbitrary bit patterns). The reference-data tests of OA-MATH-005 are unchanged."
+}

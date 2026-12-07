@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-006",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: associating a framed handoff with the wrong flight or endpoint may misstate coordination state. The synthetic regional adapter requires a caller-supplied full FlightKey, exact facility/sector mapping, and configured endpoint units, then applies operations to that same key. It does not infer identity from callsign or establish operational ownership."
+}

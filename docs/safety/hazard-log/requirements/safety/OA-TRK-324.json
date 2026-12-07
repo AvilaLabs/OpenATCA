@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-324",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Every emitted or predicted row keyed in the reserved radar-only namespace carries `O_IDENTITY_UNCONFIRMED` (bit 16): the key is a local tracking handle and may describe the same aircraft as another hypothesis. Full aircraft addresses do not carry that flag solely for being addresses."
+}

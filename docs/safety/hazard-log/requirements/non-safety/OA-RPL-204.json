@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-204",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A tombstone is kept until the cancelled NOTAM's end (or cancelled) time if it was held and had one, else for seven days of replay time from the cancellation (a redelivery arrives within hours; a week is far past any seen), then dropped at the next sweep (`tomb_expired`). A confirmed step of the replay clock moves a tombstone held for replay time with the clock (OA-RPL-263)."
+}

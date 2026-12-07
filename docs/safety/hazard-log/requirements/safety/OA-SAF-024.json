@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-024",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "A degradation hidden behind another reason, or forgotten when a log clears, would show a net as healthier than it is."
+}

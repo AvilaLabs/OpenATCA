@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-054",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: The corridor grid index gives the answer of looking at every corridor."
+}

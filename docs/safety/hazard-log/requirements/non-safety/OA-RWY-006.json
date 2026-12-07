@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-006",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "The occupancy regions are the rectangle, an approach area for each end measured outward from the landing threshold (1,500 m long, 100 m wider than the runway on each side) and a departure area beyond each physical end (1,000 m long, 50 m wider on each side). These dimensions are development values, not FAA values. The test `every_edge_of_every_region_at_the_interval_ends` probes each of the four edges of all five regions on the edge, inside, and outside by the margin and just past it, and the KMDW test checks the hand-worked interval ends."
+}

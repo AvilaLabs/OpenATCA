@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-009",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: An aircraft address held by two live flights, and a callsign, departure and arrival held by two live flights, are each listed as a conflict naming both; both flights stay in the table; the address lookup returns the latest claimant and a flight whose plans ended is no conflict."
+}

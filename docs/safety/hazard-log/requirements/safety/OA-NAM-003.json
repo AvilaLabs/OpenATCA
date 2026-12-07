@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-003",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: Every example message printed in Part II (sections 3.1.1 to 3.8.2) parses, encodes to its canonical text, and frames and unframes, each with its section and page as the citation."
+}

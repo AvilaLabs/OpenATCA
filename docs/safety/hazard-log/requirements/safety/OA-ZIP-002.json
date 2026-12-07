@@ -1,0 +1,6 @@
+{
+  "id": "OA-ZIP-002",
+  "function": "bounded_archive_and_compressed_input",
+  "hazard_id": "HZ-ARCHIVE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: Inflates DEFLATE streams per RFC 1951 (stored, fixed and dynamic Huffman blocks), verifying each entry's CRC-32 and uncompressed size."
+}

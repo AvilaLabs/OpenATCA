@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-007",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The NOTAM text and the schedule are kept in a bounded string table, entity-decoded with white space kept exactly; a text longer than the limit, empty, or in several text nodes is a field error and takes no table space."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-001",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: a malformed, misordered, or misattributed inter-center message can leave coordination state unclear. The fixture exercises Rev G RTI/RLA/RTA/LAM bytes through encode, frame, unframe, and parse while retaining message numbers and peer identity. RLA and LAM are not treated as proof of operational ownership; both facility sessions are synthetic."
+}

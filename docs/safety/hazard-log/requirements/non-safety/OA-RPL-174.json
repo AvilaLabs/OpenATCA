@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-174",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A confirmed step whose size does not fit in 64 bits is not applied: the clock and every age are kept, the candidate state is kept as it was, and the step is counted under `clock-step-overflow`."
+}

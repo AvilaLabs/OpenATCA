@@ -1,0 +1,6 @@
+{
+  "id": "OA-FFI-001",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "The experimental C ABI exports the version query, WGS-84 geodesic/rhumb/separation and polygon operations, source-defined scalar math helpers, one-shot SHA-256, and bounded status-message copy over existing safe `oa-*` APIs. Message queries and short buffers report the NUL-inclusive required size and never partially overwrite the destination. Fixed-width status/error shapes, argument locations (including the raw `location` field when `location_kind` is none), and all-or-nothing scalar outputs match the hand-written header; pointer validity, alignment, extent and non-overlap are documented caller preconditions, never arbitrary-address validation claims."
+}

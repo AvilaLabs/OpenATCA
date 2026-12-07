@@ -1,4 +1,4 @@
-# Field monitoring targets, one entry per hazard of docs/safety/hazard-log.json (PROGRAM_SAFETY_PLAN.md,
+# Field monitoring targets, one entry per hazard of docs/safety/hazard-log/ (PROGRAM_SAFETY_PLAN.md,
 # section 10, row w5-06). Read by .github/scripts/field_monitoring.py, which checks that every hazard
 # has an entry and that every counter named here exists in the code, and writes
 # docs/safety/FIELD_MONITORING.md.

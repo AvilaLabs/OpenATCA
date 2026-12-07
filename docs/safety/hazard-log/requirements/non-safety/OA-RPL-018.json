@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-018",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A frame earlier than one already seen, by no more than the clock's step tolerance (10 minutes), does not move replay time back and is counted as a time regression; a larger difference follows OA-RPL-061 to OA-RPL-063."
+}

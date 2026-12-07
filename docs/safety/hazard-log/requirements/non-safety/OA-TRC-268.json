@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-268",
+  "function": "workspace_static_boundary_verification",
+  "rationale": "A version description built from a failing trace would present unverified software as traced; the generator refuses it.",
+  "register_clause": "The candidate version description refuses a trace report that records a failure (a requirement without tests; an unknown, malformed or duplicate ID; an I/O error; a class-check failure; a hazard-trace issue; an accreditation error) and one that lacks any of its closing PASS sections."
+}

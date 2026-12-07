@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-029",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "`oa-sensorsim` reads its clip with the reader of `oa-truth` (OA-TRUTH-045): a clip over 4 GiB or one whose frame headers claim more than 50 million rows is refused with a typed message."
+}

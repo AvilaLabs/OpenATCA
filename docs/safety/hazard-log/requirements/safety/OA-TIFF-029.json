@@ -1,0 +1,6 @@
+{
+  "id": "OA-TIFF-029",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Before the elevation array is sized from the declared dimensions, every strip or tile must lie inside the file and be able to hold what the declaration needs (at least its uncompressed size, or its size over 1032 when compressed, the most DEFLATE can reach); a file of a few hundred bytes declaring 8192 by 8192 is refused with a typed error and nothing allocated."
+}

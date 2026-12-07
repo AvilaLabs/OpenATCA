@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-028",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A CAT062 record written in a pre-standard layout (the Ed 0.17 UAP, the 100 datagrams of the sample `asterix.pcap`) is refused by the Ed 1.21 decoder and not misread; on the real file all 100 are refused and all 100 tile their blocks exactly under the Ed 0.17 layout with a constant data source and a time of track that never runs backwards."
+}

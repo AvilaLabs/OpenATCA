@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-133",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "A view change that leaves a layer at the old view, moves with no command, hides an alert whose aircraft left the screen, or is not the view a replay reaches would show a controller a picture that disagrees with the traffic or with the record."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-101",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "An alert the controller cannot find on the aircraft it concerns, or cannot tell is new, delays the response the alert exists for."
+}

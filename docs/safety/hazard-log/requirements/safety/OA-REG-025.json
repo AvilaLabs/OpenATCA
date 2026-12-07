@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-025",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "A code lost between recording and scope, or shown as 0000 when unknown, would hide or invent an emergency."
+}

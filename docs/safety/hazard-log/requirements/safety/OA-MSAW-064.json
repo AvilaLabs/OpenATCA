@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-064",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: The prediction uses `terminal_lookahead_s` when the track starts inside an aligned approach capture box and outside a departure corridor. Otherwise it uses `look_ahead_s`. Both include the present position. When `warning_s` is at least `terminal_lookahead_s`, violations found on the shorter prediction are warnings."
+}

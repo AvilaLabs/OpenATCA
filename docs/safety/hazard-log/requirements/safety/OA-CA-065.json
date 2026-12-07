@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-065",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: An unknown vertical rate is the aircraft's own reported rate, from its newest report at most 25 s before and which its altitudes do not disagree with, plus or minus the larger of 1,000 ft/min and a quarter of it and 500 ft/min for each second of the age of the report, the interval holding zero, and the default bound of OA-CA-064 otherwise; a rate that OA-CA-064 widens on is never given. An aircraft whose rate changes by more than that margin since its report is no longer covered where the default bound covered it. The altitude of an aircraft of known rate is aged by the drift of its rate (OA-CA-064). On the 17 November 2026 public hour no loss alert open at its first second of loss on a04b88e is lost; the lead on the real 19,000 ft/min descent is 6 s (main 11 s) and the interval cannot recover it. The values are Avila Labs' own development values, not FAA values."
+}

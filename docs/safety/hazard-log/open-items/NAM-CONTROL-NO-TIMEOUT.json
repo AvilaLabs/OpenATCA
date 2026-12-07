@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-CONTROL-NO-TIMEOUT",
+  "revisit": true,
+  "detail": "No timeout is synthesized for an AOC that does not follow a TOC, so a flight whose target never assumes control stays accepted with the origin as owner. The ICD limit is not known to the repository. Revisit after 0.1.0: add the limit and the recovery when the ICD gives one. Mitigates HZ-COORDINATION-001 when closed."
+}

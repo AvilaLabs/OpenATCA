@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-037",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A mixed SFDPS, TBFM and ADS-B replay of hand-made recordings gives the same checkpoints, counters and final hash in every stream order and read size, with the right frame, row, aircraft and error counts."
+}

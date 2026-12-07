@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "REG-NOTICE-NO-SESSION-CALLER",
+  "revisit": true,
+  "detail": "The scope banners REG SUSPECT (OA-TRK-074) and REG NOT CONVERGING (OA-TRK-445) are built by registration_notice of oa-scope-replay from each radar's RegState, and the digest and log of the regional session carry them, but no production code calls registration_notice: the regional session runs one tracker, not the fusion (its own code says fusion is R4), so no RegState reaches its feed statuses (radar_work_notice has the same gap). Both statuses are therefore silent in production until a session runs the fusion. Revisit when a session runs the fusion: call registration_notice for every radar of fusion_registration each frame, with a test through the session that a suspect radar and a not-converging radar each appear on the scope. Mitigates HZ-SURV-ASSOC-001 when closed (OA-TRK-445, OA-TRK-074)."
+}

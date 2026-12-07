@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-088",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A position count converts to 1e-7 degree rounded to nearest with ties away from zero, for both signs and for each width, and the conversion back rounds the same way. A raw count that is past 180 degrees (or a width beyond 32 bits) gives no position instead of a wrapped one."
+}

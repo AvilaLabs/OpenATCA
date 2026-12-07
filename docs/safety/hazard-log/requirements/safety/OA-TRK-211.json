@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-211",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: At 80 N and 500 km east, where the meridians have converged by 24 degrees, an elongated plot covariance accepts a residual along the range axis and rejects the same residual across it."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-005",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: Over the track budget the lowest predicted heights above the highest terrain of the track's own cell (a track with none given first; height plus the descent over the look-ahead, ties by address) are evaluated first, the rest are counted and listed, and the net reads degraded (`BudgetExceeded`) with the count; rows past the track capacity are counted the same way."
+}

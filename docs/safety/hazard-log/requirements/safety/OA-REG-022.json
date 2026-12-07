@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-022",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Ground state expires after 15 s and never wins a source-time tie or a contradicted report. So a stale or doubtful ground report cannot remove an airborne aircraft from conflict alert and MSAW."
+}

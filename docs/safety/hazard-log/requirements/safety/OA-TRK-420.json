@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-420",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Leaving a track out of a radar's association could drop a real update; the prefilter leaves out only tracks that provably cannot reach the plots, and its output is the same bits as without it."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-206",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains migration_selector_and_rollback; failure can contribute to the stated hazard. Register clause: `authorize_window` consumes `oa-migration::TransitionResult` directly and refuses a refusal, wrong stage edge, wrong unit/window, policy/source/evidence mismatch, or invalid declared principal identifiers. A distinct opaque M2 `PromotionIntent` is created for each re-entry from the current readiness token, increasing action sequence, event key, and the same supervisor ID bound by the M1 grant; role must be allowed by M2 policy. Selection rechecks the exact grant, readiness epochs/versions/sequences, policy handles, intent sequence and time. The trace records the M2 intent event key/action sequence and the reused M1 window sequence separately."
+}

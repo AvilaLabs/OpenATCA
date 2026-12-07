@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-134",
+  "function": "offline_encounter_and_migration_evaluation",
+  "register_clause": "The Mode C intruder alert judges pairs of one controlled track and one untracked Mode C target against caller-supplied horizontal and vertical limits and look-ahead with the conflict-alert solver, counts every target not judged by its reason, takes no threshold from the FAA (none is public) and has no default; the regional session runs it only when given a config, draws and logs nothing, and a run with the config is byte for byte the run without it.",
+  "rationale": "A non-safety assessment while the alert is not drawn, not logged and read by no safety net: it changes no product output and only counts what it would raise. When it is drawn to a controller it becomes a safety net and is reassessed."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-080",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A descriptor and a quality item with every extension present decode from the wire to the values worked out by hand from the bit layout and encode back to the same bytes."
+}

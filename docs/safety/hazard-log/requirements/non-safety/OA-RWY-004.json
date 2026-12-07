@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-004",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "A runway is refused, and counted under its own one of 16 reasons, when its width is missing, zero or over 500 ft, its length is missing, an end name is bad, a displacement is negative or not finite, a physical end or landing threshold is missing, a displaced coordinate has no displacement length to check it against, a coordinate is invalid or outside the plane, or the ends are under 1 m apart. Nothing is guessed."
+}

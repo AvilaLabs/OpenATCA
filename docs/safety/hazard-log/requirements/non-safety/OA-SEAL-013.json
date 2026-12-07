@@ -1,0 +1,6 @@
+{
+  "id": "OA-SEAL-013",
+  "function": "sealed_data_access_control",
+  "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
+  "register_clause": "Every retained library function that takes a path and opens it for reading opens through the guard: `oa_zip::read_archive_file`, `oa_nasr::open`, `oa_dof::read_file` and `oa_tiff::read_file`; a sealed path is an I/O error that names OA-SEAL-001."
+}

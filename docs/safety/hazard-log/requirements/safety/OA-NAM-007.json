@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-007",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: The transport frame is a four-digit uppercase hexadecimal length followed by the message; partial input waits, lowercase or non-hex digits and lengths outside 17 to 1800 are refused, and the frame length must match the message."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-162",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "A command-line date is refused unless its day exists in its month (28 or 29 days in February by the Gregorian leap rule, 30 in April, June, September and November) and every field is plain digits, with no sign."
+}

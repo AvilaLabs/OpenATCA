@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-006",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Product templates 4.0, 4.1, 4.8 and 4.11 give parameter (named for TMP, RH, UGRD, VGRD, VVEL, HGT and PRES; the raw discipline, category and number are always kept), fixed surface type and scaled value (isobaric in Pa, height above ground in m), reference time and forecast lead; other templates are refused."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MEAS-003",
+  "function": "offline_benchmark_scorecard_generation",
+  "rationale": "This measures which lines the tests run and writes tables in continuous integration; it changes no product code or output and has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The coverage input of measure.yml builds the workspace tests with the compiler's own instrumentation on the stable toolchain (lines, functions, regions) and on the pinned nightly (branches), runs them, and attaches per-crate and per-file tables, safety crates first, with the lines no test ran and the 20 safety files of lowest coverage; no coverage data is committed and no threshold is set."
+}

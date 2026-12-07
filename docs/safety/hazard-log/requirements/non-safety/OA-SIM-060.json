@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-060",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A realism value that is not finite or is outside its stated range is refused by `simulate_radar` with `SimError::BadSite` naming the field; the edge values are accepted."
+}

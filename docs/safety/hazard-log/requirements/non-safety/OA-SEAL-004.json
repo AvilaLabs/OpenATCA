@@ -1,0 +1,6 @@
+{
+  "id": "OA-SEAL-004",
+  "function": "sealed_data_access_control",
+  "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
+  "register_clause": "Nothing switches the guard off: it reads no environment variable, flag or file, and an unknown option of the checker is a usage error."
+}

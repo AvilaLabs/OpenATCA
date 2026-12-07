@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-102",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "(proof) Walking any item of the CAT021, CAT048 and CAT062 UAPs (every slot, SP and RE included) over any bytes of up to 24 octets never panics, overflows or reads out of bounds; a walk that succeeds ends after its start and inside the input, and an error is positioned inside the input."
+}

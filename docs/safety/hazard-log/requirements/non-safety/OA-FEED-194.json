@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-194",
+  "function": "offline_feed_recording_retention_and_inventory",
+  "rationale": "This is a technician query over archived segment intervals, not per-frame coverage or live feed, track, flight, or alert state.",
+  "register_clause": "The technician `recordings` query accepts a nonempty half-open UTC Unix-second range and lists regular requested-feed segments whose known closed interval overlaps the range, in path order. Open, unowned, or malformed-interval segments with a start before the range end remain visible as candidates with an unknown end; no end is fabricated. The query reports segment intervals, not per-frame coverage; replay remains a separate command."
+}

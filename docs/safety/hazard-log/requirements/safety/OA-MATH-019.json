@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-019",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: The crate sources contain no call to a platform maths function (`sin`, `exp`, `powf`, `floor`, `mul_add` and the rest of a fixed list, as methods, `f64::` calls or bare `f64::` paths used as values), no float `%` (only the listed integer shifts and the exact `fmod` line of `rem_euclid`), no `unsafe`, and the manifest lists no dependency; the check is itself tested against planted calls."
+}

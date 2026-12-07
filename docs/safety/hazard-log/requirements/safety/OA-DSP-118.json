@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-118",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "An aircraft leaving its assigned altitude without the controller noticing can enter airspace assigned to another aircraft."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-100",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "(proof) `clock_observe` never panics or overflows for any clock state, feed index (any `usize`) and frame time (any `i64`, including the extremes) from any reachable candidate state (every candidate count at most `CLOCK_CONFIRM_FRAMES`); a step is returned only on the frame that completes a run of `CLOCK_CONFIRM_FRAMES` consecutive candidates of that frame's feed, with the saturated difference as its delta, every candidate count is then cleared, no step is returned from an empty candidate state, and a frame never adds candidates to another feed."
+}

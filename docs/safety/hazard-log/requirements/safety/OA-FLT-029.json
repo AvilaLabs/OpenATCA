@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-029",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The adapter makes a callsign upper case and trimmed, and the replay keeps the latest position of each flight, bounded, as of the time it ages in."
+}

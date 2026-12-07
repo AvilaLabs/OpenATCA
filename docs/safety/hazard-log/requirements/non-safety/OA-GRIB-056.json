@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-056",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "A reference time (and the end of a statistical interval) must be on the Gregorian calendar: day within the month (leap years by the 4, 100, 400 rule), hour 0 to 23, minute 0 to 59, second 0 to 60; 2023-02-29, 1900-02-29, February 30 and 31 and April 31 are refused, 2000-02-29 and 2024-02-29 are read."
+}

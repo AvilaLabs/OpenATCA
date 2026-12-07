@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-044",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: `oa-scope-replay` runs the tracker over an ADS-B clip from a warm-up before a start time and writes one PPM per step with a `hashes.txt` of `frame_index time sha256` lines. The same inputs give the same hashes, with or without the images; a frame does not depend on earlier frames. A bad number, time or step is a usage error and a window without reports is a plain failure."
+}

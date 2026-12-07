@@ -1,0 +1,6 @@
+{
+  "id": "OA-SEAL-015",
+  "function": "sealed_data_access_control",
+  "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
+  "register_clause": "`oa-adsb-clip` creates the sidecar and then the clip, each with `create_new` (`O_EXCL`), so nothing is replaced, truncated or followed (a dangling link included) and no second name for an existing file appears; an existing output or `.source` is refused, and a failure removes the files this run created and only those, and refuses to clip a report whose time is in a sealed window: exit 2, nothing written, the count printed as `sealed-window rows dropped: N` (the reports are counted, not clipped). Otherwise it writes `<out>.source` next to the clip (not for `--out -`): each input path with its SHA-256, the window (`--from`, `--to` in Unix nanoseconds, `none` when open) and the counts (rows seen, outside the box, outside the window, kept, frames, sealed-window rows dropped). A test makes the clip name appear between the pre-check and the create (a hook that exists only in test builds) and fails if the create is `File::create` again; another checks the cleanup of a write failure."
+}

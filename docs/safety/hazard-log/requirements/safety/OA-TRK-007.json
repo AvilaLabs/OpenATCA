@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-007",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: The vertical filter (level and climb/descent models, quantisation as noise of variance step squared over 12) tracks a profile of level, 2,000 fpm climb, level and 1,500 fpm descent with 25 ft quantised altitudes to under 12 ft RMS and 120 fpm RMS, and its model probabilities exceed 0.9 in the middle of each phase."
+}

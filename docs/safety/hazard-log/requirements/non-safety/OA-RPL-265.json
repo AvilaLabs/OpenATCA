@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-265",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "`replay_state_digest` covers the basis of each live NOTAM tombstone's time (a span of replay time, or the notice's own end), which decides whether a step of the replay clock moves it: two states that differ only in that flag have different digests. Nothing is added while no tombstone is held, and `replay_hash` is unchanged."
+}

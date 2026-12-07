@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-013",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Resolves an element's or attribute's prefix to its namespace URI span through the in-scope declarations, with a free function, including default namespaces, `xmlns=\"\"` and unprefixed attributes. Each element carries the head of a chain of its in-scope declarations, so a call follows at most `max_ns_bindings` links (OA-XML-022)."
+}

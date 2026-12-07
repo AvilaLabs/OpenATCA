@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-004",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: The tolerant parser accepts the typography of the printed examples (en dashes, a space beside a hyphen), counts the spaces it dropped, and refuses an example with a real defect (POA 3.7.3.3); the strict parser refuses any space beside a hyphen."
+}

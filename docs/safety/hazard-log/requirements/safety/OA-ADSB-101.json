@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-101",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: (proof) For every byte string of up to 176 octets the payload header check never panics, and a header it accepts has a length of exactly header plus count records; for a payload with a valid header and 4 records of either layout (the record decoder and the column append taken as their stated contracts), `decode_payload_lenient` and `decode_payload` never panic or overflow, kept plus dropped equals the records, each anomaly count is at most the kept records, and the strict decoder reports only a record below the count."
+}

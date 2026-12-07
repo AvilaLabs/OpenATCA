@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-003",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Position noise is the NACp 95 % bound over 2.448 per axis; with those values the mean normalised innovation squared of a position is 2.0 (within 1.7 to 2.4), and a report that claims three times the true accuracy pushes it above 3."
+}

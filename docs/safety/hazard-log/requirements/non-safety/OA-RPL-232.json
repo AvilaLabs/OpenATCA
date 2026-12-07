@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-232",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "`checkpoint_ring` of 0 and a checkpoint spacing under 1 second are refused when the pipeline is built (a checkpoint hashes every table, so a shorter spacing would hash on every frame)."
+}

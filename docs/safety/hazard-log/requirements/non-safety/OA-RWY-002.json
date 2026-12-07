@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-002",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "A runway is built from the published length, width, alignment, end coordinates, displaced-threshold coordinates and declared distances. It keeps each physical end and each landing threshold apart, and the rectangle is the one between the physical ends at the published width (tests on KMDW 04L/22R, displaced at both ends, and on KAUS 18L/36R and KSFO 10L/28R, from the NASR 2026-10-29 values)."
+}

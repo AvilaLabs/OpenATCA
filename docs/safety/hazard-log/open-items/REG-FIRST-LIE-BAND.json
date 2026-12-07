@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "REG-FIRST-LIE-BAND",
+  "revisit": true,
+  "detail": "A lie told by a majority of references from the first report, all displaced by one amount, is learned as the radar's bias when it is up to about 400 m in range (the gate of the 75 m prior); the estimate is pulled by almost the whole lie and the published history holds it. Lies of about 410 to 450 m are learned, raised suspect and taken back, with one ghost track more than registration off (7 against 6 in the scenario); 550 m and more are refused. With the earlier 250 m prior the learned band was up to about 800 m. Revisit after 0.1.0, and at once for any facility whose estimated bias exceeds the largest of the table of OA-TRK-445 (150 m, 0.2216 degree) or any radar that raises registration not converging. Mitigates HZ-SURV-ASSOC-001 when closed (OA-TRK-445, OA-TRK-074)."
+}

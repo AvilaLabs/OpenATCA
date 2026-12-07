@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-051",
+  "function": "sector_combine_and_split",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A handoff toward a position that no longer holds the sector would never be accepted."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-070",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The snapshot format version is 3 (per-volume completeness added); a snapshot of an earlier version is refused with an error that names the version and says to rebuild, never read with a default completeness."
+}

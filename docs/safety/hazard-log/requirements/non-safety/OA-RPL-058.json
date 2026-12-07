@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-058",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "TFMS and FNS STATUS and REJECT frames are counted as other frames and apply nothing."
+}

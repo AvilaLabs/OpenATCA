@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-009",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The circle is the centre of `coordinates` (`DDMM[NS]DDDMM[EW]`, whole minutes, range checked) in 1e-7 degree and the `radius` (1 to 999 nautical miles) in metres; a centre or radius alone is kept but is not a circle."
+}

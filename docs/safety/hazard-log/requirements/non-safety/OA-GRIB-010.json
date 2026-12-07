@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-010",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Section 6 indicators 0 (bitmap follows), 254 (previous bitmap) and 255 (none) are honoured; the number of set bits must equal the number of data values; missing points are NaN and counted."
+}

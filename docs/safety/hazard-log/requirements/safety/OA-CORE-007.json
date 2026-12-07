@@ -1,0 +1,6 @@
+{
+  "id": "OA-CORE-007",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Decoder time-window values and their half-open interval operations live in the dependency-light `oa-time-window` crate. The five XML codec crates depend on that value crate, not on `oa-sealed`, for their production decoder APIs; guarded callers obtain the active window through `oa_sealed::sealed_drop_window()`. Global pre-scan and row/frame drop behavior stays unchanged."
+}

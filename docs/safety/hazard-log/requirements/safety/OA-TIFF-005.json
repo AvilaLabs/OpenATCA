@@ -1,0 +1,6 @@
+{
+  "id": "OA-TIFF-005",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Applies predictor 2 (horizontal differencing, 16-bit integers) and predictor 3 (floating point byte planes), in both byte orders, with every compression and in both layouts, restoring float bit patterns exactly; a predictor that does not fit the sample type is refused."
+}

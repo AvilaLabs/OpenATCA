@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-009",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: A measurement that arrives out of order inside the window is applied by re-filtering from stored state (decided again in time order, OA-TRK-230): with every fifth neighbour pair swapped, each swap is re-filtered and replayed exactly once and the output after the last swap is bit-identical to the in-order run."
+}

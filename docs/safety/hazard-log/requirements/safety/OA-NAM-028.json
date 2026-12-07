@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-028",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: The LRM code and field follow the profile: a missing time in 13 or 16 is code 21 and in 14 is 24; under `EramAttachment2` a bad message number and a bad 03(c) in RTI, RTA, RLA and RTU are 57, and codes 17 and 63 to 66 take the field of Attachment 2 Table 2-2."
+}

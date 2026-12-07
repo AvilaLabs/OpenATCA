@@ -1,0 +1,6 @@
+{
+  "id": "OA-PPB-002",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Every plot line of a sensor in the header is used or counted under exactly one reason: no range, range outside 0.3 to 324 NM, no azimuth, azimuth over 4095, a sensor not in the header. The counts of lines, readable lines, plots used and every reason add up."
+}

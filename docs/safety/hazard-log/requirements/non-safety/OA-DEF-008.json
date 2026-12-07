@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-008",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "Sync flush ends on a byte boundary with an empty stored block; the output cut there, closed with an empty final block, decodes (also in system `gzip`) to exactly the data written before the flush. A flush with no new input emits nothing."
+}

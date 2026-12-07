@@ -1,0 +1,6 @@
+{
+  "id": "OA-L23-001",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: stale, future, incomparable, or ambiguously keyed service/processor observations could conceal unavailable or degraded monitoring. The tagged test exercises an actual assess_inventory result through inventory_resource_inputs, including newest retained sample times and a service id equal to a processor id; kind plus parent service disambiguate them, and duplicate full keys refuse before output mutation. The monitor still evaluates caller-supplied inventory; this does not establish independent sensor/processor health. The oa-safety NetStatus shell adapter remains unapplied pending the regional-session-to-oa-techops F1 link."
+}

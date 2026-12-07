@@ -1,0 +1,6 @@
+{
+  "id": "OA-PPB-006",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A plot becomes the tracker's plot with range in metres (1,852 per nautical mile), azimuth as ACP counts over 4,096 turns in degrees clockwise from north, and the registration offsets added when asked; a time inside a sealed window is dropped and counted."
+}

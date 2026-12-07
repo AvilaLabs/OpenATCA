@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-011",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: A track is confirmed by 2 reports within 3 expected intervals, one expected interval after the first (the initiation delay is logged); a lone report expires, a second report after the window restarts the track, and a second report implying more than 700 kt restarts it (each counted), keeping the first report's time so the window still expires and is counted (`init_window_expired`)."
+}

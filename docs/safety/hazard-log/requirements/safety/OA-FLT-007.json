@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-007",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: A flight holds one plan view per reporting centre, because each centre reports its own status for the national plan; a second centre's proposal after the first one's activation is not a step back; a dropped view reinstated is counted; more centres than views are refused, never evicted."
+}

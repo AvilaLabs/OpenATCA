@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-274",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The longitude cover of a wide polygon set (more than half a turn) takes the largest gap between neighbouring vertex longitudes from one sort, not a scan of every vertex against every other: the work grows as n log n, and the cover equals the pairwise method's."
+}

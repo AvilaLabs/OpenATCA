@@ -1,0 +1,210 @@
+{
+  "id": "HZ-NET-STATE-001",
+  "function": "safety_net_state_and_display",
+  "cause": "A safety net is stale, degraded, unavailable, or inhibited without the state being correctly published and shown. A failure message that does not say what failed and what to do next has the same effect.",
+  "effect": "A controller may believe a warning function is active when it is not, or misunderstand why an alert was suppressed.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A hidden unavailable or inhibited safety net can remove a barrier; no external barriers are credited.",
+  "mitigation_requirement_ids": [
+    "OA-RWY-017",
+    "OA-SAF-001",
+    "OA-SAF-002",
+    "OA-SAF-003",
+    "OA-SAF-004",
+    "OA-SAF-005",
+    "OA-SAF-006",
+    "OA-SAF-007",
+    "OA-SAF-008",
+    "OA-SAF-009",
+    "OA-SAF-010",
+    "OA-SAF-011",
+    "OA-SAF-012",
+    "OA-SAF-013",
+    "OA-SAF-014",
+    "OA-SAF-015",
+    "OA-SAF-016",
+    "OA-SAF-017",
+    "OA-SAF-018",
+    "OA-SAF-019",
+    "OA-SAF-024",
+    "OA-L23-001"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-SAF-001 through OA-SAF-020 in the owning functional sections"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-RWY-017"
+    },
+    {
+      "document": "docs/requirements/operations.md",
+      "locator": "OA-L23-001"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-RWY-017",
+      "file": "crates/oa-runway/src/final_monitor.rs",
+      "test_name": "stale_prediction_sets_degraded"
+    },
+    {
+      "requirement_id": "OA-SAF-001",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "a_net_that_never_reported_or_stopped_reporting_is_unavailable"
+    },
+    {
+      "requirement_id": "OA-SAF-002",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "the_staleness_limit_comes_from_configuration_and_reports_cannot_go_back"
+    },
+    {
+      "requirement_id": "OA-SAF-003",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "each_state_is_reported_with_its_reason_area_count_and_age"
+    },
+    {
+      "requirement_id": "OA-SAF-004",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "a_running_net_with_an_inhibition_in_force_is_inhibited_and_a_degraded_one_says_both"
+    },
+    {
+      "requirement_id": "OA-SAF-005",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "an_invalid_inhibition_is_refused_and_counted"
+    },
+    {
+      "requirement_id": "OA-SAF-006",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "a_full_table_refuses_and_counts_and_never_evicts"
+    },
+    {
+      "requirement_id": "OA-SAF-007",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "an_inhibition_is_in_force_from_its_start_to_just_before_its_end"
+    },
+    {
+      "requirement_id": "OA-SAF-008",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "the_altitude_band_is_inclusive_at_both_ends"
+    },
+    {
+      "requirement_id": "OA-SAF-009",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "the_query_names_the_inhibitions_that_hide_a_position_altitude_and_time"
+    },
+    {
+      "requirement_id": "OA-SAF-010",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "every_suppression_is_logged_and_a_full_log_counts_the_overflow"
+    },
+    {
+      "requirement_id": "OA-SAF-011",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "an_explicit_removal_is_logged_with_who_did_it"
+    },
+    {
+      "requirement_id": "OA-SAF-012",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "an_expired_inhibition_is_reported_once_and_leaves_the_table"
+    },
+    {
+      "requirement_id": "OA-SAF-013",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "an_expiry_that_cannot_be_logged_waits_in_the_table_and_is_never_lost"
+    },
+    {
+      "requirement_id": "OA-SAF-014",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "polygons_are_validated_and_tested_without_floating_point"
+    },
+    {
+      "requirement_id": "OA-SAF-015",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "a_backdated_report_that_is_worse_replaces_the_state_and_any_other_is_refused"
+    },
+    {
+      "requirement_id": "OA-SAF-016",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "a_report_dated_beyond_the_horizon_is_refused_and_cannot_lock_the_net_out"
+    },
+    {
+      "requirement_id": "OA-SAF-017",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "a_full_event_log_refuses_creation_and_removal_and_loses_no_record"
+    },
+    {
+      "requirement_id": "OA-SAF-018",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "a_start_horizon_a_maximum_extent_and_ids_are_required_and_enforced"
+    },
+    {
+      "requirement_id": "OA-SAF-019",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "lost_suppressions_mark_only_their_net_degraded_until_the_log_is_cleared"
+    },
+    {
+      "requirement_id": "OA-L23-001",
+      "file": "crates/oa-techops/src/monitor.rs",
+      "test_name": "monitor_states_and_stale_clock_become_unknown"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "crates/oa-display/tests/safety.rs",
+      "test_name": "every_degraded_reason_of_a_net_is_on_the_banner_beside_its_own_line"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "crates/oa-display/tests/safety.rs",
+      "test_name": "the_also_line_is_held_to_its_width_and_says_how_many_it_left_out"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "crates/oa-display/tests/safety.rs",
+      "test_name": "the_banner_has_room_for_a_second_line_for_every_net"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "a_lost_suppression_latches_for_the_life_of_the_table_and_is_shown"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "the_table_mark_and_the_latch_of_a_lost_suppression_show_the_larger_count"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "the_latch_is_held_by_largest_count_and_zero_holds_nothing"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "every_degraded_reason_in_force_is_shown_together"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "an_unavailable_net_stays_unavailable_with_standing_reasons_held"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "the_reason_list_and_texts_cover_every_code"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "lost_suppressions_stay_on_the_net_when_the_log_is_cleared_each_cycle"
+    },
+    {
+      "requirement_id": "OA-SAF-024",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_full_suppression_log_in_a_surveillance_cycle_stays_latched_and_on_the_banner"
+    }
+  ],
+  "proof_refs": []
+}

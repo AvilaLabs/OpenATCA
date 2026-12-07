@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-201",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Each flight keeps the timestamp of the newest SFDPS message applied to it. A message older than that does not change the flight's status, controlling unit or computer id and is counted as a stale amendment (`stale_amendments`). A message with no usable timestamp is applied as before and counted (`no_source_time`). The source times and the counters are part of the state hash, written only when some flight has a source time or a counter is not zero."
+}

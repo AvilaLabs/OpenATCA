@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-060",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "An operator suppression or inhibit hides alerts from the controller; an unaudited, unlimited or silently ended control would suppress a real conflict without a record."
+}

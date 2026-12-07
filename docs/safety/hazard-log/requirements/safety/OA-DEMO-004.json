@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-004",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Engineering safety candidate: a pilot entry misread, such as a heading of 360 taken as invalid, a signed value or a speed out of range, would make the demo fly a simulated aircraft the wrong way and misstate what the controller commanded; the grammar takes only plain digit runs in range and each refusal has its own test."
+}

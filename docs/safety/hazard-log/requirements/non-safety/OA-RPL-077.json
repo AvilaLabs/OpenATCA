@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-077",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "An ADS-B record whose position or flags are out of range is dropped and counted under the bad-record error kind, one for each; the other records of its payload are applied, and a record with only an unknown source, a bad measurement or a set reserved byte is kept."
+}

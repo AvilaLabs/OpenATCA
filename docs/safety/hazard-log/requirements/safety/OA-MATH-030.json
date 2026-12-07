@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-030",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: Proved (Kani, `quadrant_signs_follow_the_quadrant_table`): for every quadrant 0 to 3 and every sign bit of y and of x, `sin_sign` and `cos_sign` equal the quadrant table (sin negative for y, never, not y, always; cos the sine of the next quadrant)."
+}

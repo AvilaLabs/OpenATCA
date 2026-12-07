@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-199",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Confirmation delays measurements, it does not lose them: the far-ahead measurements of a run (the last 8, kept in a buffer allocated at construction) are applied in arrival order at the new clock, before the measurement that completed the run, each through the track's own ordering (in order, duplicate, late), and counted (`time_held_applied`); a run that is refuted (an accepted measurement, a step back, or a break in the run) discards its held measurements, which stay counted in `time_held`. One aircraft from one sensor at 17 s intervals has every report applied and none held; two aircraft reporting together 17 s apart on one sensor lose no report."
+}

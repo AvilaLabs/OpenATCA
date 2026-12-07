@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-006",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: Every refused operation is counted by operation and reason and listed with its key, times, message and the state it found; a full list counts the entries it could not hold, so the counts stay exact whatever the list holds, and operations equal applied plus unchanged plus refused."
+}

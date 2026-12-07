@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-250",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The `src/lib.rs` of every crate of class core (`oa-ieee` included) and split has, at the top level and outside test code, `#[cfg(not(target_pointer_width = \"64\"))]` followed by `compile_error!(..);`, so the crate does not build for a target whose `usize` is not 64 bits. The attribute stands alone: at the start of the file, or after the `]` of an inner attribute, a `;` or a `}`, never directly after another outer attribute (`#[cfg(any())]` stacked on it). In a split crate's `lib.rs` this is the one attribute and the one macro call allowed besides `mod core;`, `mod shell;` and re-exports (B7). That is the one target cfg core code may have; any other, any other `target_pointer_width` cfg included, still fails. The check reads the string, so `\"32\"`, a missing `compile_error!` or a guard inside a module fails."
+}

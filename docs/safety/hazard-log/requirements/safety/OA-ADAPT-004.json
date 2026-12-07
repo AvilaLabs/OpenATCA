@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADAPT-004",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: issuing a CA preset with the wrong facility, malformed geometry or policy, or damaged component identity could feed incorrect warning configuration. The shared parser and exact read-back, component, and facility checks constrain byte and identity errors, but do not authenticate the issuer or establish operational approval. The directly tagged test verifies preset issuance/read-back and identity damage; it does not establish operational validity."
+}

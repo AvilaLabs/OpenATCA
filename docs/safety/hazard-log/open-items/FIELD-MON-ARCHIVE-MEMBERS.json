@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "FIELD-MON-ARCHIVE-MEMBERS",
+  "detail": "Field monitoring (w5-06) has no indicator yet for archive members that are missing or repeated while the stream still decodes. Smallest counter that would give one: members_expected_vs_read, counting the members the archive's own index lists against the members read, one number per archive. Nothing is built by the monitoring row. Mitigates HZ-ARCHIVE-001 when closed.",
+  "revisit": true
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-080",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A confirmed step marks every flight, programme and NOTAM row as stale until it is updated; the marked rows are counted (`stale_marked`) and the rows still stale can be counted at any time (`pipeline_stale_count`); eviction ages are as before."
+}

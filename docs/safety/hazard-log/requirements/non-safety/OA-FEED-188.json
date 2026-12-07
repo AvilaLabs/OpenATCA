@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-188",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "The release binary `oa-feed-work-check` reports the maximum service-turn wall time and exits nonzero above 1 s; the `ci` workflow runs it in release. It separately labels valid-capacity and malformed-input safety cases, accounts CRC refusals/skips as rejection rather than valid-frame loss, and checks defer/resume and compaction ownership exactly; its `#[test]` asserts only these deterministic checks, not wall time."
+}

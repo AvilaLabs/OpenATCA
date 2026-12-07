@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-005",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Reports, per boundary, the maximum separation between geodesic and rhumb-line interpretations of its edges."
+}

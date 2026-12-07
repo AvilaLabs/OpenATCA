@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-185",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "A shared remaining allowance across overlapping corrupt maximum-size frames stops CRC work at its exact cap, retains the next candidate on refusal, and after budget renewal yields the valid tail frame."
+}

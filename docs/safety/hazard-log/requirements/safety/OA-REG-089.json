@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-089",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "Engineering safety candidate: A console that draws a fixed 800x600 scope in the middle of a larger display leaves most of the screen unused and the traffic crowded into a small picture, so blocks are left off or overlap; a scope drawn at a size the status rows, key row and alert list were not laid out for would cut or cover them. The size is the display's own within 800x600 to 8,192 a side, the layout is checked at three sizes, the default and every existing digest are unchanged, and a replay that is not given the size its log had does not match."
+}

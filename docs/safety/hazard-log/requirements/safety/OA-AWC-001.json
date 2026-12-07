@@ -1,0 +1,6 @@
+{
+  "id": "OA-AWC-001",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: Timestamps are strict ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`, optional fraction of one to three digits, years 2000 to 2099); other forms, impossible dates and `:60` are refused. Station and aircraft identifiers are 3 to 4 (aircraft type 2 to 4) upper-case letters or digits."
+}

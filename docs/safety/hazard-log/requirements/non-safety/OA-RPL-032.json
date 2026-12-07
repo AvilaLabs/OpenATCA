@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-032",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "An ADS-B report older than the aircraft's held report is refused whole and counted (per aircraft, in total and per feed); an equal time applies."
+}

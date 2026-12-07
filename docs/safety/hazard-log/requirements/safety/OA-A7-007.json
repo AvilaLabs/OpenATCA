@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-007",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: conflating RLA routing, RTA acceptance/retraction, LRM rejection, or RTU with ownership transfer could misrepresent the handoff. Synthetic tests preserve distinct operations; RTU yields no ownership operation and no protocol timeout is inferred. This does not establish operational peer state."
+}

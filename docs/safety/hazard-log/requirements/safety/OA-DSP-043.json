@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-043",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The shell (`oa-scope-replay`, which links the tracker; the display crate does not) converts tracker rows into targets: the newest row at or before the frame's time, none from a track silent for more than 3 s, ground speed and track from the velocity (no track under 1 knot), the altitude only with the altitude flag, the coasting and uncertain flags, the radius from the covariance, history rows a fixed step apart, the reacquired age from the newest flagged row inside the window, the newest callsign heard at or before the time (never a later one). Targets off the map are kept out of the set so they cannot use its capacity."
+}

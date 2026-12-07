@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-006",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Serializes the model deterministically: identical inputs produce a byte-identical snapshot and identical SHA-256."
+}

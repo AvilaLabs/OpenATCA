@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-007",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: `min_altitude_at` returns the highest minimum altitude of the sectors of the requested set that contain the point, with how many contain it, and `None` where no sector does; sets are never mixed."
+}

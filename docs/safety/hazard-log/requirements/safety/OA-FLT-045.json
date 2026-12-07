@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-045",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "A malformed or unknown owner, handoff or altitude kept as sure would authorize commands and predict clearances on stale data."
+}

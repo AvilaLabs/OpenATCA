@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-042",
+  "function": "offline_tracker_metrics_and_bench_adapter",
+  "rationale": "This clause specifies measurement, scoring, benchmark, or CLI behavior for saved tracker runs; it does not select live operational tracks or alerts.",
+  "register_clause": "Tracker table memory is linear in track capacity. The full default table and rollback pool fit within 2,300 bytes per track plus the raw-altitude history from OA-TRK-355 (32 bytes per track and 32 bytes per reserved snapshot). At 38,000 tracks without the fixed rollback pool, the table still uses less than 2,300 bytes per track."
+}

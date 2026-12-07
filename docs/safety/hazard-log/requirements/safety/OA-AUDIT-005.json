@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-005",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: a privileged migration change without its preceding audit intent could leave the selected output changed without a durable record. Direct tests cover the selector receipt gate, adaptation shell pre-commit behavior, and regional-session quarantine append-before-ack path. Migration still has no normal shell action caller in this snapshot; the quarantine path covers only an explicit in-process queue-front handoff."
+}

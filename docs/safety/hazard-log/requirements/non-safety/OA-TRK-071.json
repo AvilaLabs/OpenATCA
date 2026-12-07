@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-071",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "The assignment (union-find, component grouping, Hungarian method, greedy fallback, the pair lookup and the ambiguity pass) runs in buffers allocated at start: their addresses and capacities are the same after solves of every shape, and an input with more tracks, plots or pairs than the buffers hold is refused with a typed error (counted by the fusion layer), never grown into. Fusion's own association buffers are likewise unchanged across a run with holds and forced resolutions."
+}

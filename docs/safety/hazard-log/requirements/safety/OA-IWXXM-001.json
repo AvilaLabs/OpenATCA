@@ -1,0 +1,6 @@
+{
+  "id": "OA-IWXXM-001",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: The bounded shell decoder accepts the explicitly supported IWXXM 2025-2 METAR/SPECI fragment only under exact IWXXM 2025-2, AIXM 5.1.1 and GML 3.2 expanded names, preserving kind, status, permissible usage, station designator, automated-station flag, issue and observation times, exact supported temperature/QNH quantities, and a required but nillable `surfaceWind` property. Within a non-nil wind object, mean speed is required but nillable; mean direction is optional, as are variability and gust, with supported units/operators/nil reasons."
+}

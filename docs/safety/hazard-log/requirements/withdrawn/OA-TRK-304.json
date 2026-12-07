@@ -1,0 +1,9 @@
+{
+  "id": "OA-TRK-304",
+  "source_document": "docs/requirements/tracking.md",
+  "source_clause": "WITHDRAWN: fresh-track proximity does not prove ownership of a free plot. Replaced by OA-TRK-323; the plot remains available to its own candidate.",
+  "superseded_by": [
+    "OA-TRK-323"
+  ],
+  "rationale": "This register clause is explicitly withdrawn; its replacement clause(s) carry the current engineering requirement."
+}

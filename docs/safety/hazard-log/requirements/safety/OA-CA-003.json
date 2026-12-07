@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-003",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: A pair is in conflict when the horizontal and vertical intervals meet in an overlap of positive length or both hold at `t = 0`; the prediction reports the time to loss (the start of the overlap, zero when current), both predicted misses and whether the loss is current; an alert carries its first and peak time to loss and the misses."
+}

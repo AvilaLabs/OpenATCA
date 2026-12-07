@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-083",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A refusal in the FSPEC of a record that is not the first (empty, cut short, not the shortest, too long, a slot the category leaves unused, no data source identifier) names the record and the byte offset of the FSPEC octet or of the record."
+}

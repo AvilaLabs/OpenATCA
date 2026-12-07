@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-070",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: The assignment solver refuses a gate that is not a finite positive number, with a typed error and every plot left unassigned (a NaN or infinite penalty makes the padded problem meaningless); the same solver then works on a valid gate."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-100",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: (proof) For every sequence number and every reachable health counter, `observe_seq` never panics or overflows; a forward jump adds exactly one gap event and the saturated number of missing frames, a late frame inside the last gap takes exactly one off `missing` and counts as reordered, and no other frame changes `gaps` or `missing`; the open gap stays inside `missing`, and `missing` never exceeds the sum of the gap lengths added."
+}

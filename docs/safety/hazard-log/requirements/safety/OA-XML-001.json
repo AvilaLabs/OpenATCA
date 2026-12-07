@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-001",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Accepts the XML declaration with version 1.0 and encoding UTF-8 (any case) or none, and an optional standalone pseudo-attribute and UTF-8 byte order mark; rejects any other version, any other encoding, and a malformed declaration, each with its own error."
+}

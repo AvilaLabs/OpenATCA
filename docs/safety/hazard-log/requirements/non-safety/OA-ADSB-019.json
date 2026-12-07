@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-019",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "The frame splitter ends a frame at the span (a report exactly one span later starts the next) or at 60 000 reports, clamps the span to 1 to 60000 ms, and its ranges are contiguous, non-empty, in order and cover every report once."
+}

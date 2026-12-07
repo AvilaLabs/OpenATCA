@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-198",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Proved (Kani, `gate_accept_is_within_window_and_limit`): an accepted measurement is never more than the step limit ahead of the clock nor older than the out-of-order window."
+}

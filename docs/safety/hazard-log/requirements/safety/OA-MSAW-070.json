@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-070",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: In the runway strip and last 1 NM of a capture box, the floor is the highest of the approach surface less its allowance, terrain and obstacle top. A predicted touchdown requires an aligned track whose 95 % circle fits within the pavement plus 60 m. It requires a known nonpositive vertical rate, no rise over the last 10 s, and altitude with a current altimeter setting and without stale extrapolation or cold-temperature correction. At that point, the predicted altitude must be at or below the runway elevation interpolated between the thresholds. The net omits the touchdown and subsequent rollout points from floor checks and counts the rollout points, including those outside every runway strip."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-062",
+  "function": "unused_grib2_subset",
+  "rationale": "Specifies a GRIB2 decoding subset not connected to a live product path; a missing level is kept distinct from 0.",
+  "register_clause": "A fixed-surface level whose value is missing decodes as absent (`None`), and crosses the C ABI as NaN; it is never 0."
+}

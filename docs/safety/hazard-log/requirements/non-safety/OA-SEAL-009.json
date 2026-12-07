@@ -1,0 +1,6 @@
+{
+  "id": "OA-SEAL-009",
+  "function": "sealed_data_access_control",
+  "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
+  "register_clause": "Of the four-day recording `scds/rec-20261119`, the sealed list seals the name prefixes `day2*`, `day3*` and `day4*` (hold-out days A, B and C of protocol P-001, and any renamed or partial copy beside them such as `day2.tmp`) and `runs*` (the recorder's run log, which covers every day); `day1` (the tune day, usable freely) and `bin` are not sealed, so a path below them is accepted. The recorder (`bin/run-days.sh`) writes only `day1` to `day4` and `runs.log` at the top of the folder. The folder itself holds sealed entries and is refused as a holding directory (OA-SEAL-002), like `scds`. A path through `..` or a link into day2 to day4 is refused, and so is a copy that keeps the components `scds/rec-20261119/day2` (or day3, day4, runs); a copy renamed outside those components is not caught by any path rule. Tests: `only_days_two_to_four_and_the_run_log_of_the_recording_are_sealed` (Rust, `crates/oa-sealed/tests/guard.rs`; Python, `tools/test_sealed_guard.py`)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-271",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Monotonic times are compared only between frames of the same stream: two recordings of the same feed from different recorder runs, whose monotonic origins happen to make a gap look genuine, are not classified, and `process_frame_mono` and `clock_observe_mono` take the stream. A feed's monotonic reference is dropped when a step confirmed by another feed forgets or re-bases its record."
+}

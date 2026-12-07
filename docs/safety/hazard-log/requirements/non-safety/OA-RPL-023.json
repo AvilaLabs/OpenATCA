@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-023",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The `oa-replay` command line gives each file the feed kind of the flag that names it, sets the checkpoint spacing, age limit, sweep spacing and capacity, and rejects missing, zero, non-numeric and unknown arguments."
+}

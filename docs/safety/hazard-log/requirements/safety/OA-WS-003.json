@@ -1,0 +1,6 @@
+{
+  "id": "OA-WS-003",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: Conflating point-out and handoff ownership state can misrepresent who controls a flight during coordination. The requirement tests the OpenATCA flight-state contract only; it does not claim ERAM/STARS behavior. Register clause: Prototype point-out request/acknowledgment and handoff offer/accept/control are distinct operations with recipient/owner checks; the tests exercise only the `oa-flight` coordination contract and do not assert operational-system parity. Source test: `handoff_and_pointout_have_distinct_shared_state`."
+}

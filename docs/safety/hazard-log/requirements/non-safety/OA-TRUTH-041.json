@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-041",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A query whose converted latitude, longitude or velocity is not finite (a state past the frame's chart) is refused as too uncertain, never returned as a sample."
+}

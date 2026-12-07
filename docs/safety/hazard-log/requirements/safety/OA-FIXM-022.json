@@ -1,0 +1,6 @@
+{
+  "id": "OA-FIXM-022",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: The assigned altitude is decoded with its form as a state: `simple` and `vfrPlus` (the value in `assigned_ft`), `vfr` (no number and no `AssignedAlt` field), `block` (limits `above` to `below`; that `above` is the lower limit is read from the recording and is unconfirmed) and `altFixAlt` (altitude before and after a named fix; the meaning of the two is unconfirmed); the form is its own field and no number stands for VFR."
+}

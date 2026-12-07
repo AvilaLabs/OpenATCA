@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEN-006",
+  "function": "repository_architecture_and_verification",
+  "rationale": "This constrains repository architecture or proof-runner behavior; it does not change aircraft state, alerts, or controller output.",
+  "register_clause": "The named-proof runner records its pinned tool versions and rejects mismatched versions, source bindings or scoped loop diagnostics. Scoped loop presets accept only a registered complete identity family at the declared bounds. In fail-fast mode, the suite stops launching proofs after a non-passing result, reports its diagnostics, records remaining selected proofs as `NOT_RUN`, and cannot report an overall pass."
+}

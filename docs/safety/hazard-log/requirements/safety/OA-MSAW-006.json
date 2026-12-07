@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-006",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: Synthetic Guam case: an approach descending early onto rising terrain alerts at caution and then at warning."
+}

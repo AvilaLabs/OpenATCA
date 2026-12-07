@@ -1,0 +1,6 @@
+{
+  "id": "OA-TAR-058",
+  "function": "offline_tar_archive_reader",
+  "rationale": "This bounds a generic archive reader for offline datasets; it has no direct controller or alert effect.",
+  "register_clause": "One `next_entry` call consumes at most `max_meta_records` long-name, long-link and PAX header records (zero-length ones included) and `max_meta_total_bytes` of their content; a chain longer than either is refused with a typed `TooManyMeta` error carrying the offset and the reader then refuses further calls, so a caller never waits on an unbounded run of extension headers. The default ceilings are 64 records and 1 MiB."
+}

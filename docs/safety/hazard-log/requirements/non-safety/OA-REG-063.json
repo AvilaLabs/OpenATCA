@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-063",
+  "function": "runtime_resource_bounds",
+  "rationale": "Start-time page writes and the reported ceiling make memory use visible and remove later page faults; they change no table contents and no output, so they have no direct runtime control effect.",
+  "register_clause": "The operated console profile writes one value into every page of each reserved table's spare capacity once at start, before any input, so table use after start causes no page fault; every other profile leaves this off. At start the console prints one line with the bytes reserved, the bytes so written and the operating-system memory ceiling, or `unknown` when none is readable. The ceiling is read from the process's own cgroup `memory.max`; `max`, a missing or unreadable file, and text that is not a number all read as unknown. Writing pages changes no table's length or contents."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-028",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Two NACp 8 reports 70 m apart at one instant (each inside its 92.6 m 95 % radius) are kept as one position measured twice."
+}

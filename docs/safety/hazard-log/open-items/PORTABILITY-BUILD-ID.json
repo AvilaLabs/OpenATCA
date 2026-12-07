@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "PORTABILITY-BUILD-ID",
+  "revisit": true,
+  "detail": "The build id of a facility bundle (OA-REG-092) is the commit the program was built from. It is checked for form and against the verifying binary's own, but it is not a hash of the program or of its source, so a bundle is not bound to an executable and a program built from other source can print the same id. Revisit after 0.1.0: carry the SHA-256 of the executable or of the source tree in the build id. Mitigates HZ-EVIDENCE-001 when closed."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DOF-012",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Ignoring obstacle accuracy places the floor below a real obstacle top by up to its stated error."
+}

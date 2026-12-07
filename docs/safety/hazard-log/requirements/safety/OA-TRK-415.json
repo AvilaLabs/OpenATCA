@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-415",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Radar input that is silently dropped, mis-scaled, or carries a garbled code as identity would put wrong or missing targets in the tracker; every record is a plot or a counted refusal, and garbled codes never become identity."
+}

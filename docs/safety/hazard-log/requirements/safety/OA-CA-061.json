@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-061",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "A suppressed conflict alert that is not marked, or that outlasts its alert, can hide a loss of separation from the controller."
+}

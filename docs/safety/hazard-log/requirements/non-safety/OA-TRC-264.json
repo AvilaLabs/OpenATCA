@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-264",
+  "function": "workspace_static_boundary_verification",
+  "rationale": "This pins the package allowlist for a static target-width check; it does not change runtime behavior. Register clause: The `wasm32-unknown-unknown` width-guard exception names exactly the reviewed F2 runtime closure packages in `WASM32_PACKAGE_ALLOWLIST`; every other core or split package remains 64-bit only.",
+  "register_clause": "The `wasm32-unknown-unknown` width-guard exception names exactly the reviewed F2 runtime closure packages in `WASM32_PACKAGE_ALLOWLIST`; every other core or split package remains 64-bit only."
+}

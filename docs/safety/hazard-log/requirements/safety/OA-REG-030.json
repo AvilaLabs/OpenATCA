@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-030",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "One outage refused every later group, silently ending the recording at the first gap."
+}

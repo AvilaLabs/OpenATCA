@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-014",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "An archive split into parts gives the same result as the whole; the first part alone ends in a typed truncation after delivering every complete trace before the cut; a sink error stops the scan."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-006",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Decimal degrees are converted to 1e-7 degrees with integer arithmetic only; more than 7 decimals, signs other than a leading minus, exponents and empty parts are refused."
+}

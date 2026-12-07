@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-024",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `powi(x, n)` never forms the power of opposite sign first: it is `m^|n|` in double-double (reciprocal for negative `n`) times `2^(e n)` with `x = m 2^e`, rounded once, so `powi(2, -1024)` is the subnormal 2^-1024 and `powi(2, -1075)` the tie 2^-1075, which rounds to zero."
+}

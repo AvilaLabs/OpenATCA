@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-014",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: a role table longer than its fixed capacity that stopped the parser by a panic instead of a refusal could take down the process that gates a migration action. The 129th row is refused with a named error before any entry moves, wherever its id sorts; a full table of 128 rows is still accepted."
+}

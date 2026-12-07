@@ -1,0 +1,6 @@
+{
+  "id": "OA-STD-014",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: An ASDE-X Cat11 `positionReport` parses into a typed report with `airport`, time, position, altitude, heading, speed, velocity, vertical rate, sequence and track numbers, Mode S address, Mode 3/A code, callsign, aircraft type, runway and target type; the Cat10 `mlatReport` and `adsbReport`, the FIXM-mediated forms and the other STDDS products are classified only."
+}

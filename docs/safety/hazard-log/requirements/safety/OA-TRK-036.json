@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-036",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: A pair at or above the gate is never assigned; a plot whose assigned track has a competitor within the ambiguity margin is marked ambiguous."
+}

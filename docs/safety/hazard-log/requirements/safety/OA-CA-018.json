@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-018",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: Proved (Kani, bounded): for every relative position, velocity, limit and look-ahead within the stated bounds, the horizontal solver returns no NaN or infinity and an ordered interval inside the look-ahead."
+}

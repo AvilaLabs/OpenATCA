@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-020",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Current evidence covers persisted regional settings bound by the run manifest digest. The former J2 export/reimport and cold-replay selector is historical source only; no current-release export or cold-replay route is claimed."
+}

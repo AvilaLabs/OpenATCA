@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-022",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: The fast path answers for at least a stated fraction of the committed reference inputs and of 300,000 random inputs of a typical range, per function (sin/cos 0.97, `sin_cos` and `tan` 0.94, atan, atan2, asin, acos 0.97, exp 0.95, ln and hypot and cbrt 0.99, pow 0.91 on the random inputs; 0.38 to 0.97 on the committed inputs, which are mostly extreme)."
+}

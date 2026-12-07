@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-026",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: `--record` writes `<feed>-<UTC start>.oaf.gz` (gzip, level 6) and `--record-raw` keeps the plain `.oaf`; the two are exclusive; the recorded frames are the input frames exactly."
+}

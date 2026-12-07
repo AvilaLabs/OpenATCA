@@ -1,0 +1,6 @@
+{
+  "id": "OA-RTE-004",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Supported CIFP IF/TF/DF procedure transitions preserve exact point and transition identity and their published altitude, speed and turn constraints; unsupported path terminators are refused."
+}

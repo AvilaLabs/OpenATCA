@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-022",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: The namespace bindings in scope at any point (the sum of the declarations over the open elements) are limited by `max_ns_bindings`, default 64, and the binding table has exactly that capacity, so every prefix lookup, while parsing and in `resolve_elem_ns` and `resolve_attr_ns`, is at most that many comparisons. The real corpus (19,025 messages) peaks at 15 bindings in scope; 64 is 4x that, rounded up to a power of two. In the worst case the default admits (64 live, the prefix found last) parsing costs under 10x the time per byte of the same message without the prefix."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-039",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Replaying a real ADS-B clip written by `oa-adsb-clip` (`OPENATCA_ADSB_CLIP`) twice and with another read size gives identical checkpoints and final hash, with no error and no refused aircraft (skipped if unset)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-336",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: At the production sensor-table capacity, live-sensor counting stays within the table bound and cannot increase when only the clock advances with the same nonnegative drop interval. Updating an existing sensor preserves its maximum accepted timestamp; inserting a new sensor into a full table replaces the first least-recent slot and saturating-increments eviction exactly once, preserving every other entry. - Proved with Kani, at the production capacity: the count cannot increase when only the clock advances (`full-sensor-monotonicity`), and the update and insert behaviour (`full-sensor-note-existing`, `full-sensor-note-new`). Each proof states its fixture, timestamp domain and capacity; none implies that the whole clock policy is correct. - Tested, not proved: the count equals the number of sensors inside the drop interval, against an i128 reference, on 20,000 random full tables with clocks over all of `i64`, `i64::MIN` and `i64::MAX` stored, and drops up to one day."
+}

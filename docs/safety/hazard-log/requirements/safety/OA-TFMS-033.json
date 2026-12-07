@@ -1,0 +1,6 @@
+{
+  "id": "OA-TFMS-033",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "A source time far in the future would raise held maxima and refuse every later true row as out of order."
+}

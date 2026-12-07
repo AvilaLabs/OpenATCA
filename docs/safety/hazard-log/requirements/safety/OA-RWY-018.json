@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-018",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: a too-close parallel-final pair refused before evaluation could otherwise be silently absent from monitoring. The pure helper returns an explicit refusal below the configured minimum separation. The test proves the refusal result only; caller reporting/degraded-state integration and facility authorization are not established by this module."
+}

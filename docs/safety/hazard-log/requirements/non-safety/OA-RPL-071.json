@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-071",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Wild frames that are scattered, or that disagree in direction or order, never confirm a step and each is counted as held; confirmed forward and backward steps are counted separately."
+}

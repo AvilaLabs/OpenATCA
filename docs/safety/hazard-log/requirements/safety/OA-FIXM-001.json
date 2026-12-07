@@ -1,0 +1,6 @@
+{
+  "id": "OA-FIXM-001",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Decodes a FIXM 3.0 + FAA NAS 3.0 `MessageCollection` of flight messages into one row per `message`, in document order, with source, centre, message time (Unix ms), GUFI, callsign, computer id, flight plan id, departure and arrival points, status, flight type, assigned and reported altitude, position and position time, ground speed, track velocity, aircraft type, route text, operator, beacon code, controlling and handoff units, runway times and sequence numbers; verified on hand-written messages of source types TH, HZ, FH, AH, OH, DH, CL, BA and LH."
+}

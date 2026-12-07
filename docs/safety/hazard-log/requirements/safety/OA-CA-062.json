@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-062",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "A control entered under the wrong role, or removed under the wrong kind, can hide alerts nobody decided to hide."
+}

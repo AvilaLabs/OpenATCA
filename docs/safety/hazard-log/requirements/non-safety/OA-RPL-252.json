@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-252",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A report that fits neither reading while a step is pending is refused as too far ahead and counted, and the step stays pending until a report that fits."
+}

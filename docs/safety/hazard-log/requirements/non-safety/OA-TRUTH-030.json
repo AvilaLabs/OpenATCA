@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-030",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A mixed-NACp same-time pair is judged at its own bound: NACp 8 with NACp 10 is kept at 139 m and quarantined at 144 m (bound 141.5 m)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-414",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Resync behaviour and vertical-rate validity decide whether a track position or climb rate shown to controllers and used by the safety nets is correct, and whether an unknown rate is shown as known."
+}

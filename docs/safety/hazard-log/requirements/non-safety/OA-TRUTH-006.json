@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-006",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "On a constant-rate turn (8 km radius, 200 m/s, 5 m noise) the smoothed position is under 6 m RMS and 20 m worst, and the velocity within 5 m/s."
+}

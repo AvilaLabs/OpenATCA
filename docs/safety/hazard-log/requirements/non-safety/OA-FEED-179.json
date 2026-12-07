@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-179",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "A feed label is one safe filename component: 1 to 64 ASCII letters, digits, `-`, `_` and `.`, not starting with `.`. `--feed` and a label derived from the env file name are refused at parse time, and `Recorder::open` refuses one again before touching the directory."
+}

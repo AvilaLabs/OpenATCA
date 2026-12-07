@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-059",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: Within `airport_area_nm` of an airport with a CIFP approach, below `airport_area_ceiling_ft_agl`, the clearance above terrain and above obstacles is `airport_area_clearance_ft`, where the whole query circle is inside the area; never an inhibit; the lowest of overlapping areas applies and a `gtm_clearance` line overrides it for terrain."
+}

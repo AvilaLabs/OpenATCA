@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-011",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A checker that exits as success on a failed certification or an unverified audit log passes failed work to any gate that reads the exit code."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-602",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains migration_comparison_and_safety_evidence; failure can contribute to the stated hazard. Register clause: The generated package carries source hazard IDs and mitigations, shadow rows with every non-equivalent outcome and its review classification/reference, shadow/live exposure, quarantine/rollback events, and reported H5 flip/rollback drill metrics. Review must bind the exact comparison, source identities, policy, function, scope, window, source epochs, reviewer role and evidence hash; unresolved, worse, pending or unverified references block completeness. Fewer than 100 drills reported as recorded-traffic drills with a hash-verified artifact remain explicit; the label and claim that the artifact represents a performed drill are not authenticated by this tool. Unassessed ICD limits, missing/unknown fields, and any unverified source claim also remain explicit. The output is evidence organization for human assessment only: it is never FAA approval, a safety-acceptance decision, or promotion authority."
+}

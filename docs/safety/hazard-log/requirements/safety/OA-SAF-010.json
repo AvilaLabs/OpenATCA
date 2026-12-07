@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-010",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: Every suppression is recorded (net, inhibition id, time, position) in a bounded log; an entry that does not fit is counted as overflow, the suppression still applies, and no entry is evicted."
+}

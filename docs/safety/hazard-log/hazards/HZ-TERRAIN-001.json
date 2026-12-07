@@ -1,0 +1,548 @@
+{
+  "id": "HZ-TERRAIN-001",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "cause": "Elevation, obstacle, or minimum-altitude data are missing, shifted, stale, or treated as complete despite a gap.",
+  "effect": "A terrain or obstacle warning may be absent or use an unsafe floor.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A missed terrain warning can contribute to controlled flight into terrain; no probability or external barrier credit is assigned.",
+  "mitigation_requirement_ids": [
+    "OA-DOF-001",
+    "OA-DOF-002",
+    "OA-DOF-003",
+    "OA-DOF-004",
+    "OA-DOF-005",
+    "OA-DOF-006",
+    "OA-DOF-007",
+    "OA-DOF-009",
+    "OA-DOF-010",
+    "OA-DOF-011",
+    "OA-DOF-012",
+    "OA-DOF-013",
+    "OA-DOF-014",
+    "OA-J2K-001",
+    "OA-J2K-002",
+    "OA-J2K-003",
+    "OA-J2K-004",
+    "OA-J2K-005",
+    "OA-J2K-006",
+    "OA-J2K-007",
+    "OA-J2K-008",
+    "OA-J2K-009",
+    "OA-J2K-010",
+    "OA-J2K-011",
+    "OA-J2K-012",
+    "OA-J2K-013",
+    "OA-J2K-014",
+    "OA-J2K-050",
+    "OA-J2K-051",
+    "OA-MVA-001",
+    "OA-MVA-002",
+    "OA-MVA-003",
+    "OA-MVA-004",
+    "OA-MVA-005",
+    "OA-MVA-006",
+    "OA-MVA-007",
+    "OA-MVA-008",
+    "OA-MVA-009",
+    "OA-MVA-010",
+    "OA-MVA-011",
+    "OA-MVA-012",
+    "OA-MVA-014",
+    "OA-MVA-021",
+    "OA-MVA-022",
+    "OA-MVA-023",
+    "OA-MVA-074",
+    "OA-MVA-075",
+    "OA-MVA-076",
+    "OA-MVA-077",
+    "OA-MVA-078",
+    "OA-MVA-079",
+    "OA-MVA-080",
+    "OA-MVA-081",
+    "OA-MVA-082",
+    "OA-MVA-083",
+    "OA-MVA-084",
+    "OA-MVA-085",
+    "OA-TIFF-001",
+    "OA-TIFF-002",
+    "OA-TIFF-003",
+    "OA-TIFF-004",
+    "OA-TIFF-005",
+    "OA-TIFF-006",
+    "OA-TIFF-007",
+    "OA-TIFF-008",
+    "OA-TIFF-009",
+    "OA-TIFF-010",
+    "OA-TIFF-016",
+    "OA-TIFF-029",
+    "OA-TIFF-030",
+    "OA-TIFF-081",
+    "OA-TIFF-082",
+    "OA-TIFF-085",
+    "OA-TIFF-086",
+    "OA-TIFF-089",
+    "OA-TIFF-095",
+    "OA-TIFF-096",
+    "OA-TIFF-097"
+  ],
+  "source_refs": [
+    {
+      "document": "REQUIREMENTS.md",
+      "locator": "OA-DOF-001 through OA-TIFF-095 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-DOF-001",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "parses_every_field"
+    },
+    {
+      "requirement_id": "OA-DOF-002",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "coordinates_are_exact_and_bounded"
+    },
+    {
+      "requirement_id": "OA-DOF-003",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "accuracy_codes_decode_per_readme"
+    },
+    {
+      "requirement_id": "OA-DOF-004",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "each_bad_field_is_a_typed_line_error"
+    },
+    {
+      "requirement_id": "OA-DOF-005",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "counts_line_endings_and_header_checks"
+    },
+    {
+      "requirement_id": "OA-DOF-006",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "bounding_box_query"
+    },
+    {
+      "requirement_id": "OA-DOF-007",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "never_panics_on_damage"
+    },
+    {
+      "requirement_id": "OA-DOF-009",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "a_non_finite_box_bound_is_refused_not_read_as_zero_degrees"
+    },
+    {
+      "requirement_id": "OA-DOF-010",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "seconds_field_edges_are_exact"
+    },
+    {
+      "requirement_id": "OA-J2K-001",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "mq_decoder_reads_the_jbig2_annex_h_test_sequence"
+    },
+    {
+      "requirement_id": "OA-J2K-002",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "tag_tree_decodes_a_hand_written_bit_string"
+    },
+    {
+      "requirement_id": "OA-J2K-003",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "header_bits_stuff_after_ff_and_end_on_a_byte"
+    },
+    {
+      "requirement_id": "OA-J2K-004",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "inverse_5_3_on_known_vectors"
+    },
+    {
+      "requirement_id": "OA-J2K-005",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "code_blocks_round_trip_through_all_three_passes"
+    },
+    {
+      "requirement_id": "OA-J2K-006",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "whole_codestreams_round_trip_exactly"
+    },
+    {
+      "requirement_id": "OA-J2K-007",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "frozen_codestreams_decode_to_their_known_samples"
+    },
+    {
+      "requirement_id": "OA-J2K-008",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "markers_outside_the_profile_are_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-J2K-009",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "packet_damage_is_refused_with_typed_errors"
+    },
+    {
+      "requirement_id": "OA-J2K-010",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "no_truncation_or_mutation_makes_the_decoder_panic"
+    },
+    {
+      "requirement_id": "OA-J2K-011",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "block_and_pass_limits_are_enforced"
+    },
+    {
+      "requirement_id": "OA-J2K-012",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "coc_and_qcc_override_cod_and_qcd_in_either_order"
+    },
+    {
+      "requirement_id": "OA-J2K-013",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "tier_1_work_is_counted_and_bounded_before_any_block_is_decoded"
+    },
+    {
+      "requirement_id": "OA-J2K-014",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "segment_bound_is_refused_before_any_table_is_built"
+    },
+    {
+      "requirement_id": "OA-J2K-050",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "lifting_is_widened_and_refuses_a_result_that_overflows_32_bits"
+    },
+    {
+      "requirement_id": "OA-J2K-051",
+      "file": "crates/oa-j2k/src/tests.rs",
+      "test_name": "a_block_size_that_overflows_is_refused_not_wrapped"
+    },
+    {
+      "requirement_id": "OA-MVA-001",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "loads_a_chart_in_the_faa_shape"
+    },
+    {
+      "requirement_id": "OA-MVA-002",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "holes_are_rings_with_the_hole_bit"
+    },
+    {
+      "requirement_id": "OA-MVA-003",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "refuses_what_it_does_not_understand_and_keeps_the_model"
+    },
+    {
+      "requirement_id": "OA-MVA-004",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "refuses_bad_values"
+    },
+    {
+      "requirement_id": "OA-MVA-005",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "refuses_duplicates_and_bounds"
+    },
+    {
+      "requirement_id": "OA-MVA-006",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "degrees_parse_exactly_without_floats"
+    },
+    {
+      "requirement_id": "OA-MVA-007",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "min_altitude_is_the_highest_containing_sector"
+    },
+    {
+      "requirement_id": "OA-MVA-008",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "edges_and_vertices_are_inside_and_holes_are_outside"
+    },
+    {
+      "requirement_id": "OA-MVA-009",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "radius_lookahead_counts_edges_not_just_vertices"
+    },
+    {
+      "requirement_id": "OA-MVA-010",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "queries_refuse_bad_input"
+    },
+    {
+      "requirement_id": "OA-MVA-011",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "ring_integrity_counts_defects_without_repairing"
+    },
+    {
+      "requirement_id": "OA-MVA-012",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "coverage_finds_gaps_and_overlaps"
+    },
+    {
+      "requirement_id": "OA-MVA-014",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "terrain_scan_takes_samples_inside_the_polygon_only"
+    },
+    {
+      "requirement_id": "OA-MVA-021",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "sub_area_chart_names_load_with_their_sub_area"
+    },
+    {
+      "requirement_id": "OA-MVA-022",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "unknown_chart_names_are_refused_with_a_clear_error"
+    },
+    {
+      "requirement_id": "OA-MVA-023",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "sub_area_charts_are_queried_apart_and_joined_conservatively"
+    },
+    {
+      "requirement_id": "OA-MVA-074",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "the_antimeridian_aliases_answer_alike"
+    },
+    {
+      "requirement_id": "OA-MVA-075",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "sector_with_nodata_is_incomplete_and_margin_is_upper_bound"
+    },
+    {
+      "requirement_id": "OA-MVA-076",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "non_finite_terrain_samples_are_nodata_in_the_scan"
+    },
+    {
+      "requirement_id": "OA-MVA-077",
+      "file": "crates/oa-mva/src/check/coverage.rs",
+      "test_name": "a_small_cell_area_matches_the_exact_wgs84_zone_area"
+    },
+    {
+      "requirement_id": "OA-MVA-078",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "namespaced_attributes_do_not_stand_in_for_the_expected_ones"
+    },
+    {
+      "requirement_id": "OA-MVA-079",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "a_chart_across_the_antimeridian_is_refused_not_overflowed"
+    },
+    {
+      "requirement_id": "OA-MVA-080",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "every_pair_of_three_overlapping_sectors_is_reported_in_any_order"
+    },
+    {
+      "requirement_id": "OA-MVA-081",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "overlap_cap_stops_the_painting"
+    },
+    {
+      "requirement_id": "OA-MVA-082",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "escaped_namespace_uris_load_like_plain_ones"
+    },
+    {
+      "requirement_id": "OA-MVA-083",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "ring_checks_refuse_a_sector_over_the_pair_budget_before_testing_any_pair"
+    },
+    {
+      "requirement_id": "OA-MVA-084",
+      "file": "crates/oa-mva/src/tests.rs",
+      "test_name": "clearance_refuses_a_sector_that_is_not_in_the_model_instead_of_reading_it_as_empty"
+    },
+    {
+      "requirement_id": "OA-MVA-085",
+      "file": "crates/oa-mva/src/check/coverage.rs",
+      "test_name": "overlaps_that_tie_on_cells_and_names_keep_the_sector_pair_order"
+    },
+    {
+      "requirement_id": "OA-TIFF-001",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "both_byte_orders_and_header_checks"
+    },
+    {
+      "requirement_id": "OA-TIFF-002",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "strips_and_tiles_uncompressed"
+    },
+    {
+      "requirement_id": "OA-TIFF-003",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "deflate_both_tags_with_adler_check"
+    },
+    {
+      "requirement_id": "OA-TIFF-004",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "lzw_round_trips_and_refuses_damage"
+    },
+    {
+      "requirement_id": "OA-TIFF-005",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "predictors_two_and_three"
+    },
+    {
+      "requirement_id": "OA-TIFF-006",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "sample_formats_and_refusals"
+    },
+    {
+      "requirement_id": "OA-TIFF-007",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "half_pixel_convention"
+    },
+    {
+      "requirement_id": "OA-TIFF-008",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "georeferencing_is_validated"
+    },
+    {
+      "requirement_id": "OA-TIFF-009",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "nodata_becomes_nan_and_is_counted"
+    },
+    {
+      "requirement_id": "OA-TIFF-010",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "bounded_and_never_panics"
+    },
+    {
+      "requirement_id": "OA-TIFF-016",
+      "file": "crates/oa-tiff/tests/real_data.rs",
+      "test_name": "real_tiles_registration_against_neighbours"
+    },
+    {
+      "requirement_id": "OA-TIFF-029",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "declared_size_is_checked_against_the_data_before_allocating"
+    },
+    {
+      "requirement_id": "OA-TIFF-030",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "caller_grid_and_working_limits_refuse_before_output_allocation"
+    },
+    {
+      "requirement_id": "OA-TIFF-081",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "decimal_nodata_is_compared_in_the_sample_type"
+    },
+    {
+      "requirement_id": "OA-TIFF-082",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "infinite_samples_are_nodata"
+    },
+    {
+      "requirement_id": "OA-TIFF-085",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "a_non_finite_double_in_a_tag_is_a_bad_value"
+    },
+    {
+      "requirement_id": "OA-TIFF-086",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "a_non_finite_gdal_nodata_text_is_refused"
+    },
+    {
+      "requirement_id": "OA-TIFF-089",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "vertical_units_are_read_and_converted_to_metres"
+    },
+    {
+      "requirement_id": "OA-TIFF-095",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "the_fuzzer_found_offset_overflow_is_refused_not_a_panic"
+    },
+    {
+      "requirement_id": "OA-DOF-011",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "a_partly_rejected_obstacle_file_degrades_msaw_for_the_whole_session"
+    },
+    {
+      "requirement_id": "OA-DOF-011",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "refused_weather_shows_beside_refused_obstacle_lines_not_instead_of_them"
+    },
+    {
+      "requirement_id": "OA-DOF-012",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "accuracy_bounds_round_up_and_unknown_takes_the_largest"
+    },
+    {
+      "requirement_id": "OA-DOF-012",
+      "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+      "test_name": "the_obstacle_top_adds_the_vertical_accuracy_of_its_code"
+    },
+    {
+      "requirement_id": "OA-DOF-012",
+      "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+      "test_name": "the_obstacle_counts_for_a_circle_within_its_horizontal_accuracy_of_its_position"
+    },
+    {
+      "requirement_id": "OA-DOF-012",
+      "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+      "test_name": "an_obstacle_near_a_cell_edge_reaches_the_neighbouring_cell_by_its_footprint"
+    },
+    {
+      "requirement_id": "OA-DOF-012",
+      "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+      "test_name": "merged_files_keep_each_obstacles_accuracy_and_record"
+    },
+    {
+      "requirement_id": "OA-DOF-013",
+      "file": "crates/oa-dof/src/tests.rs",
+      "test_name": "currency_day_count_and_the_56_day_limit_are_exact"
+    },
+    {
+      "requirement_id": "OA-DOF-013",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "an_obstacle_file_is_out_of_date_the_day_after_56_days_and_before_it_is_in_force"
+    },
+    {
+      "requirement_id": "OA-DOF-014",
+      "file": "tools/oa-regional-session/src/msaw_provider/dof_zip_tests.rs",
+      "test_name": "the_limits_of_a_dof_zip_hold_the_published_zip_with_room"
+    },
+    {
+      "requirement_id": "OA-DOF-014",
+      "file": "tools/oa-regional-session/src/msaw_provider/dof_zip_tests.rs",
+      "test_name": "a_dof_zip_may_hold_128_entries_and_not_129"
+    },
+    {
+      "requirement_id": "OA-DOF-014",
+      "file": "tools/oa-regional-session/src/msaw_provider/dof_zip_tests.rs",
+      "test_name": "the_declared_bytes_of_a_dof_zip_may_total_256_mib_and_not_a_byte_more"
+    },
+    {
+      "requirement_id": "OA-DOF-014",
+      "file": "tools/oa-regional-session/src/msaw_provider/dof_zip_tests.rs",
+      "test_name": "a_dof_zip_without_dof_dat_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-DOF-013",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "the_shortfalls_of_the_obstacle_data_are_counted_by_file_and_saturate"
+    },
+    {
+      "requirement_id": "OA-TIFF-096",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "a_file_without_declared_nodata_refuses_an_elevation_outside_the_plausible_range"
+    },
+    {
+      "requirement_id": "OA-TIFF-096",
+      "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+      "test_name": "a_tile_with_a_void_sentinel_and_no_declared_nodata_is_refused_whole_and_counted"
+    },
+    {
+      "requirement_id": "OA-TIFF-096",
+      "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+      "test_name": "a_declared_nodata_tile_and_a_plausible_tile_still_load"
+    },
+    {
+      "requirement_id": "OA-TIFF-097",
+      "file": "crates/oa-tiff/src/tests.rs",
+      "test_name": "only_navd88_or_no_vertical_datum_is_accepted"
+    }
+  ],
+  "proof_refs": []
+}

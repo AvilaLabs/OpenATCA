@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-262",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: A change of frame carries every model's position mean, velocity mean and the whole state covariance (position and velocity blocks and their cross terms) by the differential of the change of frame; a quarter turn exchanges the east and north blocks and cross terms."
+}

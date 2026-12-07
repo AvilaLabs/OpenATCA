@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-194",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Proved (Kani, `gate_step_forward_needs_a_confirmed_run`): with live tracks, a far-ahead measurement steps at once when only its own track and sensor are live, and otherwise only as the third of three consecutive ones from the distinct sensors and addresses of OA-TRK-192."
+}

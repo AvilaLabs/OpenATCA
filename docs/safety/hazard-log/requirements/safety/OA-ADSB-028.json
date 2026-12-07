@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-028",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: `jump_verdict` decides whether a displacement is possible from the distance, the time gap, the emitter category and the reported ground speeds: not over the category's hard cap (1,000 kt ordinary and reserved codes, 2,000 kt high-performance, unmanned and no-information, 4,088 kt space), consistent with a reported ground speed (at most 1.2 times the larger plus 40 kt plus 2 kt per second of gap), and under the class ceiling when no ground speed is given. A 900 kt aircraft reporting 900 kt is plausible; a 450 kt aircraft that jumps 2,782 kt is not; a displacement within the position allowance is always plausible."
+}

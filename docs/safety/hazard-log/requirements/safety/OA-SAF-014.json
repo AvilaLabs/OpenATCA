@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-014",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: A polygon of 3 to 32 vertices is accepted only if no vertex is at a pole or off the globe, no consecutive vertices repeat, no edge spans 180 degrees of longitude, no edge folds back over its neighbour, no two edges cross or touch and its area is not zero; point-in-polygon is integer arithmetic in 128 bits, correct for a concave polygon and at the extremes of the range."
+}

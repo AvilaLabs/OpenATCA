@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-075",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A flight's age limit follows its latest status: a message with no status leaves it, a new status replaces it."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-090",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A value is packed into an unsigned element of a given width exactly when it fits: the largest value of the width is accepted, the next is refused, and a 32-bit element takes every value."
+}

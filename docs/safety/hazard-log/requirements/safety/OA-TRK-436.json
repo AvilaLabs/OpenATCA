@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-436",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "A confirmed track missing from the kept list would lose its tick rows and be passed over by the guard against a second track for one aircraft; a test checks the list against a scan of every slot after each step of a long random run."
+}

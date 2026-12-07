@@ -1,0 +1,6 @@
+{
+  "id": "OA-424-001",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Parses the CIFP header record and the cycle of every data record. Records carry the cycle of their last change, so earlier cycles are expected; a record whose cycle is later than the header's is rejected. (Amended 2026-11-14: the original text, \"rejecting a file that mixes cycles\", contradicted how the FAA codes CIFP.)"
+}

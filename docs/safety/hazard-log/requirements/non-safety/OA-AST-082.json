@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-082",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A refusal in a block header (short input, LEN below the header, LEN past the input, category not carried, no record) names its byte offset, counted from the start of the block plus the offset the caller gave for it."
+}

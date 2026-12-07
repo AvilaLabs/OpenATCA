@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-POINTOUT-NO-CANCEL",
+  "revisit": true,
+  "detail": "The ICD gives the requesting facility no cancel for a POI, so OA-A7-010 maps none, and a POI that is unwanted ends only at the book's 60 s expiry, OpenATCA's own value. Revisit after 0.1.0 if the ICD or the operator procedure defines one. Mitigates HZ-COORDINATION-001 when closed."
+}

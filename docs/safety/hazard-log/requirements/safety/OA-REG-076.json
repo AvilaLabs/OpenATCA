@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-076",
+  "function": "session_input_log",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A log that can be altered or read against the wrong adaptation would give a misleading record of a session."
+}

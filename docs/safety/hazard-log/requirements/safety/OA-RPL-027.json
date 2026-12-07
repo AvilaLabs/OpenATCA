@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-027",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: A frame whose receive time goes backwards inside one stream is not reordered (that would need unbounded lookahead): it is emitted in file order and the pipeline counts a time regression."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-087",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "In the aircraft derived data of a CAT062 record (I062/380) an unparsed subitem that repeats one the record already gives typed, or that stands for the address or the selected altitude, is refused as a duplicate; the same subitem number with no typed counterpart is written; subitem number zero is refused, and so is a record with no subitem."
+}

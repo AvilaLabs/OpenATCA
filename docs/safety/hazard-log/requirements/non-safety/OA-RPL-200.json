@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-200",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The position time is written only together with a position: a row whose position is absent or malformed leaves the flight's position time as it was, whatever `positionTime` it carries, so a later valid position older than that row's time (but not older than the held one) is applied."
+}

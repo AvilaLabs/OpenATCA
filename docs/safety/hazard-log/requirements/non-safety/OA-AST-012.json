@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-012",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Untyped items, including SP and RE and compound, repetitive and extended items, are written back in FRN order to the same bytes whatever order they are given in."
+}

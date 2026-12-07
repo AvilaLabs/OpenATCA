@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-014",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Decodes a span's references into a caller-supplied buffer and fails, without writing past it, when the buffer is too small. All or nothing: on any error (too small, bad reference, span out of range) the buffer is unchanged. It validates and measures in a first pass and writes in a second, because restoring would need a saved copy of the buffer, which cannot be had without allocating."
+}

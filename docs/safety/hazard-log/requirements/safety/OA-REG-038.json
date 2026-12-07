@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-038",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "A live track with no row is absent from the nets without any sign (audit 1D F5)."
+}

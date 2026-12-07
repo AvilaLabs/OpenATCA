@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-183",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "A maximum-size frame with a damaged CRC is refused when its exact CRC byte allowance is one short, then reported as a CRC error after retry with the full allowance and charges exactly those bytes."
+}

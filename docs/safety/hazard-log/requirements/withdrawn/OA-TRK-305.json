@@ -1,0 +1,9 @@
+{
+  "id": "OA-TRK-305",
+  "source_document": "docs/requirements/tracking.md",
+  "source_clause": "WITHDRAWN: exactly one track per anonymous aircraft assumed proximity established identity. OA-TRK-323 retains source hypotheses; tracking quality reports their duplicates explicitly.",
+  "superseded_by": [
+    "OA-TRK-323"
+  ],
+  "rationale": "This register clause is explicitly withdrawn; its replacement clause(s) carry the current engineering requirement."
+}

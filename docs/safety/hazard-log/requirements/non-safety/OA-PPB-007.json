@@ -1,0 +1,6 @@
+{
+  "id": "OA-PPB-007",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The scan period of a radar is fitted from its plots' times and azimuths (a plot is a beam crossing, so time minus azimuth over 360 times the period is the same at every scan), and the epoch is a north crossing of that fit."
+}

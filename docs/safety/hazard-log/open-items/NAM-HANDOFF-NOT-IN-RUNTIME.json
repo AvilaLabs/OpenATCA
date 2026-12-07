@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-HANDOFF-NOT-IN-RUNTIME",
+  "revisit": true,
+  "detail": "The NAM handoff adapter, with the TOC and AOC of OA-A7-009, is a library: the regional runtime does not receive RTI, RTA, TOC or AOC and so does not call it. Revisit after 0.1.0: wire the adapter into the runtime with the session ingress. Mitigates HZ-COORDINATION-001 when closed."
+}

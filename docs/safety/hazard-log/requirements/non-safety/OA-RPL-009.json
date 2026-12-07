@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-009",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A flight is evicted only when its last update is more than its age limit (default 30 minutes, configurable, for a flight with no status seen; see OA-RPL-067 for the others) older than the replay time, at a sweep that runs on a fixed cadence of replay time (multiples of the sweep spacing, default one minute). Exactly the limit is not older than it. Nothing is evicted between sweeps."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-021",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Recordings are read as streams and merged with a fixed-capacity min-heap, one head frame per stream, ordered by `(recv_unix_ns, feed kind, seq, stream index, byte offset)`: a total order, equal to a global sort of the same frames whenever each stream is in receive order. Memory is bounded by the number of streams times a fixed per-stream buffer, not by the input length (peak resident memory on the real recordings is reported by the binary's `timing` line)."
+}

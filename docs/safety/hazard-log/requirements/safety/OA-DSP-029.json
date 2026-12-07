@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-029",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Each range ring is labelled where it crosses the 45 degree north-east diagonal from the centre, and no two ring labels overlap at any ring spacing or screen size."
+}

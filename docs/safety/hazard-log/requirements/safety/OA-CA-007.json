@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-007",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: A track that had a known altitude and has none raises one `ALTITUDE_LOST` event, once per loss and again only after the altitude has returned and gone; the event log is bounded, counts what it loses and degrades the net."
+}

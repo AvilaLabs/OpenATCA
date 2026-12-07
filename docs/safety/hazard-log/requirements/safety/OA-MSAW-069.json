@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-069",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: The net reads InputMissing when more than `altitude_loss_degrade_share` of a cycle's airborne tracks are not monitored for altitude."
+}

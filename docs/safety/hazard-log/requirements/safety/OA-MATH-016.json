@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-016",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `powi(x, n)` gives exact results where the exact result is representable: every power of two from 2^-1074 to 2^1023 (subnormals included) from either sign of `n`, and small integer powers."
+}

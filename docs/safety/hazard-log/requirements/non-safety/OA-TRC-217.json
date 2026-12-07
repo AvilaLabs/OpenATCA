@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-217",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "In core code the only `extern crate` is `extern crate alloc;`."
+}

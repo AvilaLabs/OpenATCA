@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-070",
+  "function": "offline_encounter_and_migration_evaluation",
+  "register_clause": "`regional-scale-load --memory` reports, per structure, the reserved capacity and the largest use seen at the end of any frame, from each buffer's own capacity and length and `size_of`; what it cannot see (another crate's private buffers, hash and tree map overhead, temporaries inside a step) is named in the row and the trailer, never estimated. `--stages` prints each stage's time by traffic level. The sampler only reads: a run with it computes the same frames as a run without it.",
+  "rationale": "Measurement tooling: the sampler only reads, and a test pins that a run with it computes the same frames."
+}

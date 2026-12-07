@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-015",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: a missed caution or warning for a track entering the NTZ, or a misleading rendered state, could delay response. The bounded segment rule limits warning to the interval from outer fix to threshold; prediction timing and the display hook are tested, including invalid packet/capacity refusal. Cadence/lookahead values are engineering policy, not facility adaptation or operational detection evidence. A separate synthetic A2 pipeline test generates deterministic radar scans, feeds converted plots through the real tracker, and supplies tracker rows to the monitor to exercise a caution-to-warning progression at the modeled scan cadence. Its detection probability is fixed to 1 for this test and it is not a real-radar performance or operational effectiveness measurement."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-151",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: The matrix solve of the assignment breaks an exact cost tie by the lowest track index: two tracks equally good for one plot give it to the lower, whatever the order of the pairs."
+}

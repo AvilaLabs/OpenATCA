@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-059",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The `realistic_mssr` profile is the MSSR_EUROCONTROL_1997 profile with every secondary-radar effect on and the primary-radar clutter off. Each value cites a public source beside it or is marked GUESS with the reason, and the crate README lists them all with their sources."
+}

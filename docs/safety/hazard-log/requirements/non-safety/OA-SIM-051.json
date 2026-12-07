@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-051",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Misses come in runs when a fade is set: a two-state chain per aircraft, stepped once per revolution in coverage, whose long-run detection probability and mean fade length in scans are its parameters. Detection can also fall with range: a factor of 1 out to a knee, then linear to an edge factor at the coverage range."
+}

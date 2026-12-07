@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-195",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Proved (Kani, `gate_step_back_needs_span_count_and_spread`): a step back needs at least six late refusals with no accepted measurement between, spanning at least the out-of-order window of their own times, from at least min(2, live sensors) sensors and min(3, live tracks) addresses, and moves the clock to the newest of them; a sensor counts as live for this only if its newest accepted time is no later than the run's newest time plus the window (a sensor live only because of data ahead of the real time must not raise the bar for the real ones)."
+}

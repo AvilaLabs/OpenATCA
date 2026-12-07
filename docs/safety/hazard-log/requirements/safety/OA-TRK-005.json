@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-005",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: On straight flight the pair costs nothing against one straight filter, and the model probabilities follow the aircraft: the turn probability is above 0.8 in the middle of a turn and below 0.1 on a straight leg, and the turn rate estimate is within 0.5 degree per second of a 3 degree per second turn."
+}

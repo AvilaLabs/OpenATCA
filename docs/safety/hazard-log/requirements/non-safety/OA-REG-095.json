@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-095",
+  "function": "migration_comparison_and_safety_evidence",
+  "rationale": "This is a continuous-integration job that runs the bundle programs on three machines and compares what they print; it changes no product behaviour, and the checker that judges it is tested.",
+  "register_clause": "On an x86-64 runner, an aarch64 runner and a second x86-64 image, a bundle exported from the synthetic scale load is verified and replayed cold, and the three replays must give the export's record count, state digest and pixel digest; the checker fails the job on any difference or on a runner that printed none."
+}

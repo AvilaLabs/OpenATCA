@@ -1,0 +1,6 @@
+{
+  "id": "OA-SEAL-007",
+  "function": "sealed_data_access_control",
+  "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function. No current credit is assigned to that loader.",
+  "register_clause": "The retained guard checks the path and verifies the opened descriptor path when available; it refuses a swapped-in sealed link and multiply linked files (`crates/oa-sealed/tests/guard.rs::a_file_opened_after_a_swapped_in_link_is_caught_on_the_descriptor`, `a_file_with_a_second_hard_link_is_refused_when_opened`). The retained `oa-replay::list_recordings` checks the directory and each entry through the guard before testing whether an entry is a file (`crates/oa-replay/src/shell/source.rs::list_recordings`); refusal is exercised by `crates/oa-replay/tests/sealed.rs::the_source_helpers_refuse_links_into_sealed_data`."
+}

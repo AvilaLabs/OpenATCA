@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-006",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "An item whose FX chain does not end inside the record or within 32 octets, a repetitive item with a factor of zero or that runs past the block, an explicit-length field shorter than two octets or past the block, a compound item with no subitem, with a subitem the category does not define (naming the subitem), with FX on its last defined primary octet or (in an item decoded into fields) with a trailing all-zero primary octet, and a fixed item or subitem cut short are refused with the item number and byte offset."
+}

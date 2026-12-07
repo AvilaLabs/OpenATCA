@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-053",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A leg whose reports pass 3,000 km (0.4709 rad of arc) from its first report is split there and counted under `frame_range`, at the first report past the limit and not before."
+}

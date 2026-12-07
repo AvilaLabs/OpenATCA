@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-353",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: An old path that has a snapshot but cannot be predicted at the report's time (its distance is not a number) is not agreement with anything (RT-276): the report is applied as it is, `moves_old_path_unpredictable` counts it (only if the report is applied; a refused one counts as a decision rejected), and the move stays, marked, until the window ends, when the next applied report leaves it standing (undecided) as usual. A report that agrees with the moved track does not confirm the move meanwhile; with no snapshot at all (the pool was full) the old path is unknown, not unpredictable, and the moved track decides as before."
+}

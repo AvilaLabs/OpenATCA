@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-001",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: A measurement (time of applicability, sensor id, position with covariance, optional velocity with covariance, optional barometric or geometric altitude with quantisation, optional vertical rate, address and identity; one 72-byte record) is validated before use: a position out of range, a covariance that is not finite and positive definite, a bad velocity, an altitude or rate out of range, and a missing address are refused with a typed reason and counted; no track is made from them. Bad configurations (zero capacity, M above N, a non-positive time, an unknown filter mode) are refused."
+}

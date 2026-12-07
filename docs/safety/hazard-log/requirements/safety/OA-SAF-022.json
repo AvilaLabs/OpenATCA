@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-022",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: an unauthorized group rule could suppress valid conflict warnings for aircraft outside the intended operation. The feature is limited to a caller-provided enabled facility adaptation and military-special-operation purpose, suppresses only pairs wholly inside the bounded member set, and refuses invalid, disabled, or nonmatching cases. Adaptation issuance, purpose, and caller authority are not independently authenticated here; operator policy and authorization evidence remain open. Register clause: Group suppression is available only when the facility\u2019s issued adaptation enables it and its purpose is a military special operation. Its bounded member set contains distinct nonzero addresses; an alert is suppressed only when both endpoints belong to that set, so every outsider pair remains active. Other purposes, a disabled facility policy, an invalid set or a full table are refused and counted."
+}

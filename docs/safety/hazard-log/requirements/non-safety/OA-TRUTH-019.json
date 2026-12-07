@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-019",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Reports of the reserved addresses 0x000000 and 0xFFFFFF are removed as invalid and give no aircraft or leg; the same digits with the non-ICAO mark are kept."
+}

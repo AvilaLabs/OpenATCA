@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-019",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The `oa-sensorsim` binary writes the plots (CSV and CAT048) of an OAF1 clip, gives the same bytes for the same arguments, and refuses to run without the bias, coverage and split parameters."
+}

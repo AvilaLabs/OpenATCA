@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-024",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Engineering safety candidate: a controller entry that binds to the wrong aircraft or flight, or is lost or retargeted silently, can put a wrong clearance, handoff or flight data change into effect. Register clause: `UNDO` is refused, with the flight unchanged and the entry kept where the refusal does not spend it, as `UNDO REFUSED: NOTHING TO UNDO` when there is no entry (including a second undo), `NOT YOUR ENTRY` when another unit made it, `TOO LATE` more than 10 s after it, `HANDOFF BACK INSTEAD` for an accept or a take, `CHANGED SINCE` when the field it changed has changed since (another entry or a flight-data update), and `CANNOT RESTORE` when the prior value was an altitude form no typed intent can restore."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-039",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: Proved (Kani, `root::proofs`), for finite `x` and `y` with `|x|, |y| <= 5e7`, the parts of `hypot` that do not depend on an exact product: the ordering (`hypot-operands-ordered`), the first step of the slow path (`hypot-slow-operands`), the scaling of the operands (`hypot-dd-operands`), the sum of two squares given bounds on their parts (`hypot-dd-sum`) and the scaling back (`hypot-scale-round`). Not proved, each over 10 minutes in CBMC (registered disabled): the exact square of a scaled operand (`hypot-dd-square`), the double-double root (`hypot-dd-root`), the plain fast path (`hypot-fast-plain`) and the scaled fast path (`hypot-fast-scaled`); all four need the exactness of the Veltkamp-split products, which is a multiplier-equivalence problem for the SAT solver. So `hypot` finite and not negative on that domain is not proved."
+}

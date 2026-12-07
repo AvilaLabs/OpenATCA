@@ -1,0 +1,6 @@
+{
+  "id": "OA-JSON-009",
+  "function": "structured_weather_and_trajectory_input",
+  "hazard_id": "HZ-STRUCTURED-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains structured_weather_and_trajectory_input; failure can contribute to the stated hazard. Register clause: The document is a flat arena in document order; `elements`, `members`, `get`, `skip` and the kind accessors give the right nodes for nested arrays and objects, and queries of the wrong kind or an out-of-range index return empty or `None`."
+}

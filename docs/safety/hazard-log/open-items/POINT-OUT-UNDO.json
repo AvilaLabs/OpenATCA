@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "POINT-OUT-UNDO",
+  "revisit": true,
+  "detail": "A point-out cannot be undone (UNDO says UNDO REFUSED: CANNOT RESTORE); its owner cancels it with PO_CANCEL. Revisit after 0.1.0: decide whether UNDO should cancel an unanswered request. Mitigates HZ-ENTRY-001 when closed."
+}

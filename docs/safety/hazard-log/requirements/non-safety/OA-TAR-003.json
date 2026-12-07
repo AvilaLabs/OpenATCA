@@ -1,0 +1,6 @@
+{
+  "id": "OA-TAR-003",
+  "function": "offline_tar_archive_reader",
+  "rationale": "This bounds a generic archive reader for offline datasets; it has no direct controller or alert effect.",
+  "register_clause": "If the stream ends early, at any byte offset, the reader returns a typed `Truncated` (offset, stage, entry, declared size, data present) after the complete entries, never an error and never a panic; a stream ending between entries without the end marker, or inside the marker, is also `Truncated`; the reader stays finished."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-074",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: The meridian at 180 degrees east and west is one place: containment, sector distance and radius queries give the same answer for a point at +180 and at -180, and a sector on either side of the seam is found from either alias (a sector whose own extent crosses the seam is refused at load by the extent limit)."
+}

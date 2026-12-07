@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-045",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "The retained oa-sensorsim clip consumer supplies the shared oa_truth::clip::read_clip reader with 4 GiB and 50-million declared-row caps; it refuses byte/row overflow with typed ClipError before payload reading/frame decoding respectively. These are caller-supplied consumer limits, not immutable shared-reader maxima.",
+  "register_clause": "The retained oa-sensorsim clip consumer supplies the shared oa_truth::clip::read_clip reader with 4 GiB and 50-million declared-row caps; it refuses byte/row overflow with typed ClipError before payload reading/frame decoding respectively. These are caller-supplied consumer limits, not immutable shared-reader maxima."
+}

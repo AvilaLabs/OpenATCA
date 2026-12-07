@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-029",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: A namespace declaration's value is an attribute value: references (and attribute normalisation) are expanded before it is stored, into a buffer reserved in `Parser::new` (2,048 bytes per binding slot; overflow is `Limit` on namespace bindings). Every namespace comparison uses the expanded URI: duplicate expanded attribute names, the reserved `xml` and `xmlns` bindings, and what `resolve_*_ns` returns, which a decoder reads with `ns_uri_bytes`."
+}

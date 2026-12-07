@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-232",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "Every core and split crate declares `[lints] workspace = true` and has `#![forbid(unsafe_code)]` as an inner attribute at the top of `src/lib.rs` (`oa-ieee` included); core code has none of the tokens `unsafe`, `extern`, `#[link`, `no_mangle`, `export_name`, `link_section`."
+}

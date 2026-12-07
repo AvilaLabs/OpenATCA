@@ -1,0 +1,6 @@
+{
+  "id": "OA-TBFM-020",
+  "function": "offline_sample_and_coverage_diagnostics",
+  "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
+  "register_clause": "`spd` carries its unit with the value (`spd_unit`: none, knots, Mach, unknown), read from the value's form because the feed has no marker: `ddd.d` is knots, `d.dd` is Mach (all jets in the recorded sample), any other form is stored with the unknown unit and counted (`unknown_units`); units are never mixed in a column without it."
+}

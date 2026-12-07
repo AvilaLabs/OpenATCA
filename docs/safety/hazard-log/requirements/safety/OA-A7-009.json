@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-009",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: a TOC or AOC applied to a handoff that was not accepted, out of order, from the wrong peer or for another handoff could move flight ownership to the wrong unit, and a control state handed out twice could take one handoff twice. The adapter gives a control state once, and only to a handoff the target accepted, takes ownership only on the target's AOC after the origin's TOC, requires both to reference the handoff's RTI and name its peers, applies the capture-time and sequence checks of every other event, and refuses anything else with the state unchanged. Tests are synthetic; this does not establish live transport, the ICD's own state table, a timeout, or operational approval."
+}

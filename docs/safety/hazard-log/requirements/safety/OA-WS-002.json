@@ -1,0 +1,6 @@
+{
+  "id": "OA-WS-002",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: An incorrect assigned/interim altitude edit or ownership check can alter the presented flight state. The requirement is a prototype interaction contract, not a certified controller interface. Register clause: Prototype altitude edits preserve assigned/interim distinction, enforce the current owning-sector check before shared flight-state mutation, and clear interim altitude with the existing nil form. These are OpenATCA model behaviors, not an ERAM procedure claim. Source test: `shared_altitude_edits_require_ownership_and_preserve_interim_distinction`."
+}

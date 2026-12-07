@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-010",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Queries refuse a latitude or longitude that is out of range or not finite and a radius that is not positive, finite and at most 200 nm; an empty model answers `None`."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-026",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Engineering safety candidate: a controller entry that binds to the wrong aircraft or flight, or is lost or retargeted silently, can put a wrong clearance, handoff or flight data change into effect. Register clause: Every accepted, refused, expired and undone controller entry is appended to the `oa_audit_log` chain before it takes effect, with the actor unit, the flight's full identity, the intent, the prior value, the new value, the result, the recorded time and the wall and monotonic clock readings; each record says `PRINCIPAL UNAUTHENTICATED` because the unit, not a named person, stands in for the principal. An entry whose record cannot be appended is refused and the flight is unchanged; a flight-data refusal after the record was written is appended as a second record. The console journal keeps its own rows, including `PREVIEW`, `UNDO`, `TAKE_PENDING`, `TAKE_EXPIRED` and `RESULT`."
+}

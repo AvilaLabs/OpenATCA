@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-060",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: When every net is running with a fresh state, no inhibition is in force, every feed is live and the newest track update is within the limit, the safety build draws nothing at all, so a traffic frame (and each ZAU map frame, sha256 e34d3091...a062, 306bc3de...a0c3 and 06dca517...ac84) is byte for byte what it was."
+}

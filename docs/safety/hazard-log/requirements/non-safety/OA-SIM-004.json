@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-004",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A plot is made at the instant the beam azimuth equals the target azimuth: exactly the scan start plus the azimuth fraction of the period for a stationary target (to the nanosecond), and, for a moving target, at a time where the beam azimuth equals the azimuth of the truth position at that time (checked through the public truth query), inside the revolution, and not where a frozen-target solve puts it."
+}

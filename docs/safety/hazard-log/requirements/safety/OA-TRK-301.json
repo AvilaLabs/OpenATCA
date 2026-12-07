@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-301",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Initiation tests an anonymous plot against the anonymous candidates near it, found in a grid of the candidates by predicted position (cells and a wide list of fixed capacity for the candidates whose reach exceeds the standard one), and converts the plot once. The candidates tested for a plot are every candidate the all-candidates test could pass; a candidate that finds the wide list full is not tested in that bucket and is counted in `init_wide_full`; `init_tests` counts the exact tests and `init_visits` the candidates the grid returned."
+}

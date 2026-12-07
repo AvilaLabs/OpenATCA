@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-016",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Enforces every limit (input bytes, depth, elements, attributes, attributes per element, name length, text nodes, namespace bindings in scope): a message at the limit parses and one unit over is refused with an error naming the limit and the byte offset."
+}

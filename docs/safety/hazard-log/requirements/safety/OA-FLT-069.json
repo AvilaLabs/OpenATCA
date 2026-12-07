@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-069",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A point-out that never ends, or ends a tick early or late, would leave a coordination open that the receiving controller never saw or has already lost, and a flight shown as pointed out that is not."
+}

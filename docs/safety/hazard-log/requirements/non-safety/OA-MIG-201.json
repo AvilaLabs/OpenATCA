@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-201",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "`oa-migration-switch` is a zero-dependency, recorded/synthetic-only core. Its swap unit is the exact function/scope/half-open-window tuple plus bound policy/source-epoch digests; it has no network, file, clock, or live-system interface."
+}

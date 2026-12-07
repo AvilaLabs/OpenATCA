@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-250",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A confirmed step is held by the ADS-B table as pending, without moving any report time, until the next report settles whether the report times follow the recorder's clock or keep their own: the report's lag behind the clock is read both ways, and a reading fits when the report is at most 2 minutes ahead and at most 30 minutes behind. If only the first fits, or both and its lag is no larger in size, the held times shift by the step; otherwise if the second fits the table's `offset_ns` takes the step and the held times stay. A report stamped by a clock that did not step, after a forward or backward step, is applied, not refused out of order or too far ahead. Each resolution is counted (`domain_follows_clock`, `domain_kept_own`). The offset and the pending step are hashed only when either is non-zero."
+}

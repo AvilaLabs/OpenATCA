@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-001",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Loads one FAA AIXM 5.1 chart message (MVA FUS3, MVA FUS5 or the center MIA \"TAV\") into struct-of-arrays sectors: facility and set taken from the message name, sector id, minimum altitude in feet MSL, and vertices stored as exact 1e-7 degrees."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-277",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Opt-in offline replay verification takes a positive admitted-frame count, an ordered-input digest and a replay-state digest from an independent witness. The prefix flag checks its exact admitted-frame boundary. The terminal flag checks the final count and both digests, including when a recording ends cleanly at the wrong boundary. Either flag suppresses intermediate checkpoints and withholds the final summary on a mismatch or a partial replay. A bridge `REJECT` marker is counted and makes the replay partial. A partial replay that reaches the final verification check reports aggregate blocker counts on standard error. The optional settings precondition verifies a separate versioned digest of the effective replay settings and ordered logical feed streams before any recording path is used."
+}

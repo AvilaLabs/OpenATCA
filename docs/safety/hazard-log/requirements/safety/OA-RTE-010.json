@@ -1,0 +1,6 @@
+{
+  "id": "OA-RTE-010",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The normalized route instruction parser preserves full fix identity and refuses labels or numeric fields that exceed their declared bounds rather than truncating them."
+}

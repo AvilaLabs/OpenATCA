@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-025",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The map hides detail by default and says so. Every layer (own boundary, neighbour boundaries, high airways J and Q, low airways V and T, VOR-class navaids, airports, fixes, labels, rings) can be switched off. Every range threshold keys on the display range (the zoom, nautical miles from the centre to the nearest edge of the map area), never on a symbol's distance from the centre, and each is configurable. Defaults: fixes and labels of fixes, minor navaids and other airports at a range of 40 NM or less; terminal waypoints 20 NM or less; runway thresholds and localizers 15 NM or less; airports without a coded instrument procedure and NDB, DME and TACAN 40 NM or less; VOR, VORTAC and VOR-DME and airports with a coded instrument procedure always, with their labels out to 100 NM. A `HIDDEN:` legend line names everything left out by a layer switch or a threshold at the current range."
+}

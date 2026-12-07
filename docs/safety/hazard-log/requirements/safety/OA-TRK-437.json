@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-437",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "A radar plot that no aircraft could have flown to would pull a track onto another aircraft and show a false identity; the refusal is exact at the bound, never refuses a flight at or under it, and leaves ADS-B untouched."
+}

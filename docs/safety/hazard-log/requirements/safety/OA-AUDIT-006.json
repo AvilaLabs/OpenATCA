@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-006",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: a log read or append directed through an unverified path could invalidate the audit gate used for a migration change. Synthetic path-refusal, descriptor, rename, and symlink tests exercise fail-closed shell behavior; no protected recording is read and no authenticated-origin claim is made."
+}

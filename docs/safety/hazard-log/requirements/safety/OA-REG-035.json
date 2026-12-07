@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-035",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "An outage that ends a replay, or a gap crossed without marking the feeds down, would hide that the picture had no data."
+}

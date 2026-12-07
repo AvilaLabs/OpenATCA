@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-160",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: `parse_iso` reads `YYYY-MM-DDTHH:MM:SSZ` to the exact Unix second and refuses an out-of-range month, day, hour, minute or second (a leap second 60 is the next minute) and any other shape."
+}

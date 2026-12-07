@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-022",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The operations of one message share its time and its message number and are not a tie on a shared stamp: a plan made active and then departed in one message, and an owner and the handoff it ends, all apply; another message at the same time with another value is still a tie. An owner older than the handoff it would end leaves the handoff and its stamp as they are and is counted. A question is not advanced past an operation refused for its key or its time. Taking control, once a unit has accepted, is by that unit."
+}

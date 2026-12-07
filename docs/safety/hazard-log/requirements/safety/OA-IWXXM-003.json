@@ -1,0 +1,6 @@
+{
+  "id": "OA-IWXXM-003",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: Inputs exceeding the document/table/work/scalar bounds are refused, and malformed XML, timestamp, quantity units and decimal forms do not produce a normalized report. Inline property wrappers have exact child cardinality/order; selected element-only parents reject hidden text."
+}

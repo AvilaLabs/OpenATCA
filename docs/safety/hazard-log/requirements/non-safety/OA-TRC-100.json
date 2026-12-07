@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-100",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "A `// REQ:` tag above `#[kani::proof]` (or an unwind bound and then the proof, in either order) is accepted as a proof harness and listed as one; a tag above an unwind bound with no proof is malformed."
+}

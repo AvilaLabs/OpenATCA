@@ -1,0 +1,6 @@
+{
+  "id": "OA-SHA-001",
+  "function": "generic_content_hash_utility",
+  "rationale": "This specifies a generic digest primitive and deterministic vectors; it supports provenance but does not select or apply aviation data.",
+  "register_clause": "Computes SHA-256 per FIPS 180-4, matching every NIST CAVP SHA-256 byte-oriented test vector (short, long and Monte Carlo messages)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-041",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: A target set at capacity refuses the target, counts it and returns a typed error; it never truncates silently, and the frame shows `TARGETS NOT DRAWN: N` in the alert colour. Targets off the map area or under the legend strip are counted as off screen, not as refused. The traffic tables are sized for the set's capacity and a frame allocates nothing in the list."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MEAS-001",
+  "function": "offline_benchmark_scorecard_generation",
+  "rationale": "This generates a report that compares offline measurements with published bars; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The scorecard generator writes docs/scorecard/SCORECARD.md from the bars file and the named evidence text, one row per metric with our value, the three bars and a verdict; a metric with no evidence or an unknown bar says so with the next step."
+}

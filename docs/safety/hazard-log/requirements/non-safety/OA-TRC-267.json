@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-267",
+  "function": "workspace_static_boundary_verification",
+  "rationale": "A ratchet that can be loosened in the commit it checks gives no evidence; growth against the base commit fails.",
+  "register_clause": "The B9 unsplit list names only crates declared unsplit; a stale name fails. In CI the unsplit allowlist and the platform-float budget may only shrink against the base commit: a new crate, a new budget entry or a raised budget fails, naming the crate."
+}

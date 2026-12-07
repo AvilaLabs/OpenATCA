@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-067",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "A radar that has failed must show as lost, and one over empty sky must not; reading liveness from plots would get both wrong."
+}

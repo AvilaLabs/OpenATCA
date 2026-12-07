@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-171",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: A payload record whose report time is before 2000-01-01T00:00Z or at or after 2100-01-01T00:00Z (`TIME_MIN_NS`, `TIME_MAX_NS`) is dropped and counted (`dropped`, `bad_time`); the strict decoder refuses the payload."
+}

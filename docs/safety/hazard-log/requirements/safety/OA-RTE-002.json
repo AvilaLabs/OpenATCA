@@ -1,0 +1,6 @@
+{
+  "id": "OA-RTE-002",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Duplicate exact fix identities are reported as ambiguous and refuse the route; lookup order never hides a duplicate."
+}

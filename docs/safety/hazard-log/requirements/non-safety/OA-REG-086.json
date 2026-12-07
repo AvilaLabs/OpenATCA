@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-086",
+  "function": "runtime_resource_bounds",
+  "rationale": "This changes where the runtime keeps a copy of a flight view during one cutoff and nothing it computes or presents; the frames, digests and refusals are held identical by the recorded frame digests and the scale output. It has no direct runtime control effect.",
+  "register_clause": "The per-track flight view rows of a cutoff hold a place in a table of the corroborated flight views, not the 336-byte view each, so a track with no flight costs one small row (at most 48 bytes, where it cost 376) and 12,288 rows are well under a megabyte. The runtime keeps the table between cutoffs with the other frame buffers and empties it before each cutoff. Frames, digests and every refusal are unchanged. Evidence: on the real recorded hour (`measure.yml`, `real_hour`, three runs) the peak resident memory fell from 54,676, 54,864 and 54,972 KiB to 52,384, 52,500 and 52,480 KiB."
+}

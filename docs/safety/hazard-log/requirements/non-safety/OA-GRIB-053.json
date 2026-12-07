@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-053",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Scratch is 28 bytes per point-and-group (16 per group, 12 per point): the RAP 130 grid (151,987 points) needs under 5 MB even with a group per point and HRRR CONUS (1,905,141 points) 53 MB, so an ordinary field, including a constant one, decodes under the default."
+}

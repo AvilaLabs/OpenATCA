@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-CPL-AIRCRAFT-DATA-NOT-APPLIED",
+  "revisit": true,
+  "detail": "A CPL carries the aircraft identification (callsign), flight rules and type, aircraft type, wake category, equipment and Field 18 data, and a MOD carries Field 22 amendments other than Field 15, that OA-NAM-041 does not apply: they are neither stored nor reported, and a CPL or MOD whose callsign differs from the plan's is not refused, because the flight core models none of them and the plan is named by the supplied key. Revisit after 0.1.0: store them or refuse a message that carries any, and refuse a callsign mismatch. Mitigates HZ-FLIGHTDATA-001 when closed."
+}

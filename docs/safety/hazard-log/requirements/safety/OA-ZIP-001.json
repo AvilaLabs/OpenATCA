@@ -1,0 +1,6 @@
+{
+  "id": "OA-ZIP-001",
+  "function": "bounded_archive_and_compressed_input",
+  "hazard_id": "HZ-ARCHIVE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: Reads ZIP archives (central directory, local headers, stored and deflate entries), rejecting encrypted, multi-disk and ZIP64-beyond-limits archives with a clear error."
+}

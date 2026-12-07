@@ -1,0 +1,5 @@
+{
+  "type": "UNMET",
+  "id": "WORKLOAD-STATUS-PRIORITY",
+  "detail": "No rule that status or mode text can never displace or hide an active alert, and failure lines do not name the next step. Mitigates HZ-DISPLAY-001 and HZ-NET-STATE-001 when closed."
+}

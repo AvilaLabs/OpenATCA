@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-009",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "There is no extrapolation: no truth before a leg's first or after its last report or between legs (no bracket), none inside a leg unless a real report lies within 10 s on both sides (gap; exactly 10 s is allowed), none for an unknown address, and an address differing only in the non-ICAO bit is a different aircraft."
+}

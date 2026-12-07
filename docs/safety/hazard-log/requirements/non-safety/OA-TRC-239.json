@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-239",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "`rust-toolchain.toml` pins 1.89.0 with the components `clippy` and `rustfmt`, as the CI workflow installs it; `fuzz/rust-toolchain.toml` pins the fuzz nightly."
+}

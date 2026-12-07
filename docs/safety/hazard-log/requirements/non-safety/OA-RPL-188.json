@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-188",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "(proof) A step is returned only for three candidates; a backward step also needs the vote (at least as many backers of the new time as of the old clock); a refused backward step is held and counted with the run kept at the limit; three forward candidates in a row are always a step; a forward step, a backward step, a counted refusal and a lone-forward advance are each reachable."
+}

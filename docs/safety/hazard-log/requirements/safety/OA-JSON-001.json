@@ -1,0 +1,6 @@
+{
+  "id": "OA-JSON-001",
+  "function": "structured_weather_and_trajectory_input",
+  "hazard_id": "HZ-STRUCTURED-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains structured_weather_and_trajectory_input; failure can contribute to the stated hazard. Register clause: Parses exactly RFC 8259: every JSONTestSuite `y_` case is accepted and every `n_` case refused (gated on `OPENATCA_DATA/raw/jsontestsuite`, 95 and 188 cases), and a hand-written set of valid and invalid texts (leading zeros, `+`, `NaN`, trailing commas, single quotes, comments, vertical tab as whitespace, unterminated values) agrees."
+}

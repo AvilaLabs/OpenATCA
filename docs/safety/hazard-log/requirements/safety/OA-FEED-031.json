@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-031",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: The `oa-feed` binary in `--stdin` mode records a compressed file that `gzip -t` accepts and that decodes to the input, and `oa-feed replay` of it prints exactly what replay of the raw recording prints."
+}

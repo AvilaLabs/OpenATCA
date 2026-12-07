@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-079",
+  "function": "offline_encounter_and_migration_evaluation",
+  "register_clause": "`regional-scale-load --recovery DIR` runs the synthetic scale load with a file-backed input log, replays the log from the file on a new runtime with the session's own replay (a kept log can be replayed in a fresh process of the binary), and reports session seconds, records, log bytes, live and replay wall times, replay speed in session seconds per wall second, the time to the first published frame and whether every evidence line, frame digests included, equalled the live run's. A mismatch exits 1. It writes only into the directory it is given, uses no checkpoint and enforces no time limit.",
+  "rationale": "Measurement tooling: it runs outside any session, changes no product behaviour or log byte, and only reports how long a replay takes; the replay it times is the one the session already has."
+}

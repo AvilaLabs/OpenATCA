@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-007",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "TBFM rows set the metering columns: meter fix, ETA at the meter fix, STA (the scheduling-fix time where the feed has no meter-fix time), runway and the frozen flag (`sfz`). A TBFM row older than the flight's last TBFM message time is refused whole and counted as out of order."
+}

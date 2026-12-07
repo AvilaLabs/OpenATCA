@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-028",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "A full barometric table must not refuse surveillance; the aircraft keeps its position with its altitude age unknown."
+}

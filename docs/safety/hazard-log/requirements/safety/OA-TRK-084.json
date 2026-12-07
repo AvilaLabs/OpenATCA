@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-084",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: The fusion layer's bookkeeping does not grow with the run: the per-address registration table is cut back to the tracks the tracker holds whenever it reaches the tracker's capacity (an address the tracker refused is not recorded), and the radar-only track records stop at a limit, counted, and can be drained by the caller."
+}

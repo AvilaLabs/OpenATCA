@@ -1,0 +1,6 @@
+{
+  "id": "OA-CORE-002",
+  "function": "guarded_archive_path_policy",
+  "rationale": "This is a caller path-access policy for private archives, not a rule for decoding or applying aviation data.",
+  "register_clause": "A clip above the configured byte or report-count limit is refused. A truncated frame counts as damaged while earlier complete frames remain available for replay."
+}

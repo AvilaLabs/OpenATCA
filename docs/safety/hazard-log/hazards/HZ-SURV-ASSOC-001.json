@@ -1,0 +1,904 @@
+{
+  "id": "HZ-SURV-ASSOC-001",
+  "function": "plot_to_track_association_and_identity",
+  "cause": "A valid plot is assigned to the wrong track, a necessary candidate is omitted, or ambiguity is resolved without positive identity evidence. An aircraft with no ADS-B track, close to an address track on the same discrete Mode 3/A code and altitude, can have its radar track retired into the address track.",
+  "effect": "Aircraft identity or trajectory continuity can be silently swapped or fragmented.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A wrong aircraft association can mislead separation decisions; engineering severity is a candidate only.",
+  "mitigation_requirement_ids": [
+    "OA-TRK-001",
+    "OA-TRK-002",
+    "OA-TRK-003",
+    "OA-TRK-004",
+    "OA-TRK-005",
+    "OA-TRK-006",
+    "OA-TRK-007",
+    "OA-TRK-008",
+    "OA-TRK-009",
+    "OA-TRK-010",
+    "OA-TRK-011",
+    "OA-TRK-012",
+    "OA-TRK-013",
+    "OA-TRK-014",
+    "OA-TRK-015",
+    "OA-TRK-016",
+    "OA-TRK-018",
+    "OA-TRK-019",
+    "OA-TRK-020",
+    "OA-TRK-030",
+    "OA-TRK-031",
+    "OA-TRK-032",
+    "OA-TRK-033",
+    "OA-TRK-034",
+    "OA-TRK-035",
+    "OA-TRK-036",
+    "OA-TRK-037",
+    "OA-TRK-038",
+    "OA-TRK-039",
+    "OA-TRK-048",
+    "OA-TRK-049",
+    "OA-TRK-050",
+    "OA-TRK-051",
+    "OA-TRK-052",
+    "OA-TRK-053",
+    "OA-TRK-054",
+    "OA-TRK-286",
+    "OA-TRK-287",
+    "OA-TRK-289",
+    "OA-TRK-292",
+    "OA-TRK-294",
+    "OA-TRK-295",
+    "OA-TRK-299",
+    "OA-TRK-300",
+    "OA-TRK-301",
+    "OA-TRK-306",
+    "OA-TRK-307",
+    "OA-TRK-309",
+    "OA-TRK-310",
+    "OA-TRK-312",
+    "OA-TRK-313",
+    "OA-TRK-323",
+    "OA-TRK-324",
+    "OA-TRK-325",
+    "OA-TRK-326",
+    "OA-REG-024",
+    "OA-REG-027",
+    "OA-REG-028",
+    "OA-REG-029",
+    "OA-REG-036",
+    "OA-REG-040",
+    "OA-REG-032",
+    "OA-REG-033",
+    "OA-TRK-418",
+    "OA-TRK-434",
+    "OA-TRK-436",
+    "OA-TRK-437",
+    "OA-TRK-438",
+    "OA-TRK-439",
+    "OA-TRK-440",
+    "OA-TRK-419",
+    "OA-TRK-420",
+    "OA-DSP-119",
+    "OA-TRK-429",
+    "OA-DSP-131",
+    "OA-TRK-431",
+    "OA-TRK-443",
+    "OA-TRK-445"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/tracking.md",
+      "locator": "OA-TRK-001 through OA-TRK-326 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-TRK-001",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "invalid_measurements_are_refused_with_a_reason"
+    },
+    {
+      "requirement_id": "OA-TRK-002",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "straight_flight_is_tracked_better_than_the_raw_reports"
+    },
+    {
+      "requirement_id": "OA-TRK-003",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "position_noise_comes_from_nacp_and_innovations_are_consistent"
+    },
+    {
+      "requirement_id": "OA-TRK-004",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "constant_rate_turns_are_followed_and_the_imm_beats_one_straight_filter"
+    },
+    {
+      "requirement_id": "OA-TRK-005",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "the_imm_costs_nothing_on_straight_flight_and_turn_probability_follows_the_turn"
+    },
+    {
+      "requirement_id": "OA-TRK-006",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "accelerating_flight_is_tracked"
+    },
+    {
+      "requirement_id": "OA-TRK-007",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "climbs_descents_and_level_flight_are_tracked_in_altitude_with_quantisation"
+    },
+    {
+      "requirement_id": "OA-TRK-008",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "a_far_track_is_as_accurate_as_one_at_the_origin"
+    },
+    {
+      "requirement_id": "OA-TRK-009",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "out_of_order_measurements_inside_the_window_are_refiltered_to_the_in_order_state"
+    },
+    {
+      "requirement_id": "OA-TRK-010",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "measurements_older_than_the_window_or_the_stored_states_are_counted_and_dropped"
+    },
+    {
+      "requirement_id": "OA-TRK-011",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "a_track_is_confirmed_by_two_reports_of_three_and_restarts_on_an_implausible_second"
+    },
+    {
+      "requirement_id": "OA-TRK-012",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "a_silent_track_coasts_after_three_intervals_and_is_dropped_after_sixty_seconds"
+    },
+    {
+      "requirement_id": "OA-TRK-013",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "ticks_are_whole_seconds_at_a_fixed_rate_with_one_row_per_confirmed_track"
+    },
+    {
+      "requirement_id": "OA-TRK-014",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "the_same_measurements_give_the_same_bytes"
+    },
+    {
+      "requirement_id": "OA-TRK-015",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "capacity_is_bounded_and_overflow_is_counted_not_silent"
+    },
+    {
+      "requirement_id": "OA-TRK-016",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "aircraft_crossing_close_together_keep_their_own_identity"
+    },
+    {
+      "requirement_id": "OA-TRK-018",
+      "file": "crates/oa-track/tests/adsb.rs",
+      "test_name": "measurement_noise_comes_from_nacp_and_nacv"
+    },
+    {
+      "requirement_id": "OA-TRK-019",
+      "file": "crates/oa-track/tests/adsb.rs",
+      "test_name": "quality_carry_forward_defaults_and_geometric_altitude"
+    },
+    {
+      "requirement_id": "OA-TRK-020",
+      "file": "crates/oa-track/tests/adsb.rs",
+      "test_name": "gating_is_the_same_code_as_the_truth_builder"
+    },
+    {
+      "requirement_id": "OA-TRK-030",
+      "file": "crates/oa-track/src/core/radar.rs",
+      "test_name": "conversion_inverts_the_exact_forward_model_to_a_millimetre"
+    },
+    {
+      "requirement_id": "OA-TRK-031",
+      "file": "crates/oa-track/src/core/radar.rs",
+      "test_name": "covariance_matches_a_monte_carlo_of_the_conversion"
+    },
+    {
+      "requirement_id": "OA-TRK-032",
+      "file": "crates/oa-track/src/core/radar.rs",
+      "test_name": "height_comes_from_mode_c_then_the_supplied_track_height_else_refused"
+    },
+    {
+      "requirement_id": "OA-TRK-033",
+      "file": "crates/oa-track/src/core/radar.rs",
+      "test_name": "bias_is_subtracted_and_its_variance_added"
+    },
+    {
+      "requirement_id": "OA-TRK-034",
+      "file": "crates/oa-track/src/core/radar.rs",
+      "test_name": "invalid_sites_and_plots_are_refused"
+    },
+    {
+      "requirement_id": "OA-TRK-035",
+      "file": "crates/oa-track/src/core/assoc.rs",
+      "test_name": "the_assignment_is_optimal_against_exhaustive_search"
+    },
+    {
+      "requirement_id": "OA-TRK-036",
+      "file": "crates/oa-track/src/core/assoc.rs",
+      "test_name": "ambiguity_marks_plots_with_a_close_second_track"
+    },
+    {
+      "requirement_id": "OA-TRK-037",
+      "file": "crates/oa-track/src/core/registration.rs",
+      "test_name": "the_estimate_converges_to_the_true_bias_with_an_honest_uncertainty"
+    },
+    {
+      "requirement_id": "OA-TRK-038",
+      "file": "crates/oa-track/src/core/registration.rs",
+      "test_name": "outliers_are_rejected_and_the_estimate_is_clamped"
+    },
+    {
+      "requirement_id": "OA-TRK-039",
+      "file": "crates/oa-track/src/core/registration.rs",
+      "test_name": "a_less_certain_reference_counts_less"
+    },
+    {
+      "requirement_id": "OA-TRK-048",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "a_radar_only_track_is_confirmed_by_three_plots_in_four_scans"
+    },
+    {
+      "requirement_id": "OA-TRK-049",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "a_mode_a_code_alone_never_assigns_a_plot"
+    },
+    {
+      "requirement_id": "OA-TRK-050",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "a_mode_s_address_is_a_hard_constraint_and_keys_the_track"
+    },
+    {
+      "requirement_id": "OA-TRK-051",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "labels_are_never_read_by_a_decision"
+    },
+    {
+      "requirement_id": "OA-TRK-052",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "crossing_tracks_at_one_altitude_are_held_not_swapped"
+    },
+    {
+      "requirement_id": "OA-TRK-053",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "registration_learns_the_bias_from_adsb_tracks_and_corrects_radar_only_ones"
+    },
+    {
+      "requirement_id": "OA-TRK-054",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "invalid_configuration_and_inputs_are_refused"
+    },
+    {
+      "requirement_id": "OA-TRK-286",
+      "file": "crates/oa-track/tests/adsb.rs",
+      "test_name": "a_geometric_flagged_altitude_passes_flagged_like_a_geometric_column"
+    },
+    {
+      "requirement_id": "OA-TRK-287",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "a_site_epoch_outside_the_supported_years_is_refused_at_config_time"
+    },
+    {
+      "requirement_id": "OA-TRK-289",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "the_fusion_tracker_config_passes_validation_for_every_accepted_rotation_period"
+    },
+    {
+      "requirement_id": "OA-TRK-292",
+      "file": "crates/oa-track/tests/fixed_map.rs",
+      "test_name": "insert_lookup_overwrite_and_remove"
+    },
+    {
+      "requirement_id": "OA-TRK-294",
+      "file": "crates/oa-track-core/src/hfilter.rs",
+      "test_name": "the_model_probabilities_are_the_log_weight_softmax_in_every_regime"
+    },
+    {
+      "requirement_id": "OA-TRK-295",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "the_carried_sines_follow_the_origin_through_many_updates"
+    },
+    {
+      "requirement_id": "OA-TRK-299",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "plots_the_work_limit_left_ungated_start_no_candidate"
+    },
+    {
+      "requirement_id": "OA-TRK-300",
+      "file": "crates/oa-track/src/core/coarse.rs",
+      "test_name": "candidate_query_has_no_false_negatives_against_independent_exact_reference"
+    },
+    {
+      "requirement_id": "OA-TRK-301",
+      "file": "crates/oa-track/src/core/coarse.rs",
+      "test_name": "the_point_grid_returns_every_point_within_the_radius"
+    },
+    {
+      "requirement_id": "OA-TRK-306",
+      "file": "crates/oa-track/src/core/coarse.rs",
+      "test_name": "the_fine_grid_finds_every_track_of_the_window_at_the_poles_and_the_seam"
+    },
+    {
+      "requirement_id": "OA-TRK-309",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "vertical_precheck_matches_the_full_gate_at_forecast_time"
+    },
+    {
+      "requirement_id": "OA-TRK-310",
+      "file": "crates/oa-track/src/core/radar.rs",
+      "test_name": "a_plot_over_the_antenna_converts_to_a_covariance_the_tracker_accepts"
+    },
+    {
+      "requirement_id": "OA-TRK-312",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "a_coordinate_that_is_not_a_number_or_does_not_fit_is_refused"
+    },
+    {
+      "requirement_id": "OA-TRK-313",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "a_plot_at_the_antipode_of_the_frame_is_a_counted_jump_and_never_a_nan_state"
+    },
+    {
+      "requirement_id": "OA-TRK-323",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "identity_close_parallel_aircraft_seen_by_one_radar_each_keep_both_source_tracks"
+    },
+    {
+      "requirement_id": "OA-TRK-324",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "identity_namespace_flags_updates_ticks_and_predictions_without_guessing_a_match"
+    },
+    {
+      "requirement_id": "OA-TRK-325",
+      "file": "crates/oa-track/src/core/coarse.rs",
+      "test_name": "budgeted_point_grid_returns_the_same_keys_in_column_order"
+    },
+    {
+      "requirement_id": "OA-TRK-326",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "local_identity_key_exhaustion_is_refused_without_reusing_a_key"
+    },
+    {
+      "requirement_id": "OA-REG-024",
+      "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+      "test_name": "an_anonymous_address_never_attaches_to_a_flight_by_address"
+    },
+    {
+      "requirement_id": "OA-REG-024",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "anonymous_address_is_its_own_unconfirmed_track"
+    },
+    {
+      "requirement_id": "OA-REG-027",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "the_shared_altitude_bounds_are_minus_2000_to_100000_inclusive"
+    },
+    {
+      "requirement_id": "OA-REG-027",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "a_parsed_altitude_outside_the_bounds_keeps_the_position_and_drops_altitude_and_rate"
+    },
+    {
+      "requirement_id": "OA-REG-027",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "a_malformed_altitude_is_still_a_parse_error_and_an_absent_one_is_not_counted"
+    },
+    {
+      "requirement_id": "OA-REG-027",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "a_position_without_altitude_round_trips_through_the_serializer"
+    },
+    {
+      "requirement_id": "OA-REG-027",
+      "file": "tools/oa-regional-session/src/main.rs",
+      "test_name": "staged_input_counts_each_position_whose_altitude_was_outside_the_bounds"
+    },
+    {
+      "requirement_id": "OA-REG-027",
+      "file": "tools/oa-regional-input/src/recordings.rs",
+      "test_name": "the_adapter_keeps_a_row_whose_altitude_is_outside_the_bounds"
+    },
+    {
+      "requirement_id": "OA-REG-027",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "an_altitude_outside_the_bounds_keeps_the_position_and_is_counted"
+    },
+    {
+      "requirement_id": "OA-REG-028",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_baro_table_at_capacity_counts_a_new_aircraft_and_still_updates_a_known_one"
+    },
+    {
+      "requirement_id": "OA-REG-028",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "baro_evidence_is_dropped_only_once_older_than_the_longest_age_any_consumer_accepts"
+    },
+    {
+      "requirement_id": "OA-REG-029",
+      "file": "tools/oa-regional-input/src/recordings_stream.rs",
+      "test_name": "every_sfdps_count_of_the_adapter_reaches_the_aggregate"
+    },
+    {
+      "requirement_id": "OA-REG-036",
+      "file": "tools/oa-regional-session/src/cli.rs",
+      "test_name": "the_index_and_compact_report_publish_every_tracker_count_and_the_track_state"
+    },
+    {
+      "requirement_id": "OA-REG-036",
+      "file": "tools/oa-regional-session/src/track_counts.rs",
+      "test_name": "every_tracker_counter_is_published_cumulative_and_as_a_delta"
+    },
+    {
+      "requirement_id": "OA-REG-040",
+      "file": "tools/oa-regional-session/src/cli.rs",
+      "test_name": "the_index_and_compact_report_publish_every_tracker_count_and_the_track_state"
+    },
+    {
+      "requirement_id": "OA-REG-032",
+      "file": "tools/oa-regional-input/src/recordings.rs",
+      "test_name": "receipt_group_counters_with_no_event_are_gone_and_the_live_ones_are_driven"
+    },
+    {
+      "requirement_id": "OA-REG-033",
+      "file": "tools/oa-regional-input/src/recordings.rs",
+      "test_name": "a_new_aircraft_at_a_full_quality_cache_is_counted_and_tracked_low_quality"
+    },
+    {
+      "requirement_id": "OA-REG-033",
+      "file": "tools/oa-regional-input/src/recordings_stream.rs",
+      "test_name": "every_refusal_count_of_the_adapter_reaches_the_aggregate"
+    },
+    {
+      "requirement_id": "OA-REG-033",
+      "file": "tools/oa-regional-session/tests/recording_import_cli.rs",
+      "test_name": "a_window_import_marks_a_feed_outage_and_writes_every_refusal_count"
+    },
+    {
+      "requirement_id": "OA-TRK-418",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "an_icao_address_keeps_a_plausible_pair_up_to_its_own_window_and_another_key_does_not"
+    },
+    {
+      "requirement_id": "OA-TRK-418",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "a_pair_on_the_predicted_position_of_a_confirmed_track_of_another_address_is_not_extended"
+    },
+    {
+      "requirement_id": "OA-TRK-418",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "the_window_of_a_key_is_the_icao_one_only_below_the_radar_handles_and_with_no_marker"
+    },
+    {
+      "requirement_id": "OA-TRK-418",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "a_lone_report_of_an_icao_address_is_ended_by_the_sweep_at_its_own_window"
+    },
+    {
+      "requirement_id": "OA-TRK-418",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "scrambled_input_with_the_default_icao_window_refuses_the_extension_of_a_shadowing_pair"
+    },
+    {
+      "requirement_id": "OA-TRK-418",
+      "file": "crates/oa-track/tests/plausibility.rs",
+      "test_name": "the_icao_window_runs_to_the_drop_age_and_the_non_icao_window_does_not"
+    },
+    {
+      "requirement_id": "OA-TRK-418",
+      "file": "crates/oa-track/tests/scoring_icao_window.rs",
+      "test_name": "the_icao_window_does_not_add_false_tracks_and_does_not_lose_aircraft"
+    },
+    {
+      "requirement_id": "OA-TRK-418",
+      "file": "crates/oa-track/tests/scoring_icao_window.rs",
+      "test_name": "a_repeated_ghost_address_adds_no_false_track_with_the_icao_window"
+    },
+    {
+      "requirement_id": "OA-TRK-418",
+      "file": "crates/oa-track-core/src/types.rs",
+      "test_name": "check_config_bounds_the_icao_window_and_the_speed_bound_exactly"
+    },
+    {
+      "requirement_id": "OA-TRK-434",
+      "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+      "test_name": "a_track_the_reach_bound_passes_over_is_never_one_the_full_prediction_would_find"
+    },
+    {
+      "requirement_id": "OA-TRK-434",
+      "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+      "test_name": "a_report_inside_the_radius_of_the_predicted_position_is_never_skipped_however_far_it_is"
+    },
+    {
+      "requirement_id": "OA-TRK-434",
+      "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+      "test_name": "the_reach_bound_falls_through_where_it_cannot_bound"
+    },
+    {
+      "requirement_id": "OA-TRK-434",
+      "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+      "test_name": "the_bounded_scan_finds_the_same_first_track_as_the_full_one_over_a_busy_scene"
+    },
+    {
+      "requirement_id": "OA-TRK-434",
+      "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+      "test_name": "a_mismatch_between_the_scans_is_counted"
+    },
+    {
+      "requirement_id": "OA-TRK-434",
+      "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+      "test_name": "the_reach_bound_itself_covers_the_predicted_mean_without_its_margin"
+    },
+    {
+      "requirement_id": "OA-TRK-436",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "the_confirmed_list_always_equals_a_scan_of_the_states_through_random_sequences"
+    },
+    {
+      "requirement_id": "OA-TRK-436",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "a_rolled_back_move_restores_the_state_the_ring_and_the_filter_and_keeps_the_track_listed"
+    },
+    {
+      "requirement_id": "OA-TRK-436",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "a_full_output_table_counts_every_row_of_the_skipped_ticks_of_every_confirmed_track"
+    },
+    {
+      "requirement_id": "OA-TRK-436",
+      "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+      "test_name": "a_confirmed_track_under_the_address_of_the_scanning_track_is_never_found"
+    },
+    {
+      "requirement_id": "OA-TRK-436",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "a_late_report_after_the_confirming_one_leaves_the_track_confirmed_at_its_time"
+    },
+    {
+      "requirement_id": "OA-TRK-437",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "a_plot_beyond_the_reach_since_the_last_update_is_refused_and_one_inside_it_is_not"
+    },
+    {
+      "requirement_id": "OA-TRK-437",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "a_real_fast_aircraft_is_never_refused_for_its_speed"
+    },
+    {
+      "requirement_id": "OA-TRK-438",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "radar_plots_refused_as_jumps_never_re_anchor_a_track_and_ads_b_still_does"
+    },
+    {
+      "requirement_id": "OA-TRK-439",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "the_coarse_window_stops_growing_at_the_speed_bound_over_one_scan"
+    },
+    {
+      "requirement_id": "OA-TRK-439",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "a_track_that_missed_three_scans_takes_a_plot_inside_the_tight_gate_or_on_its_code"
+    },
+    {
+      "requirement_id": "OA-TRK-439",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "a_track_that_misses_three_scans_and_resumes_on_its_path_is_the_same_track"
+    },
+    {
+      "requirement_id": "OA-TRK-440",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "an_address_track_is_unconfirmed_from_fifteen_seconds_without_ads_b_and_confirmed_again_by_a_report"
+    },
+    {
+      "requirement_id": "OA-TRK-440",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "an_address_track_silent_for_fifteen_seconds_ends_on_the_second_off_path_plot_of_another_code"
+    },
+    {
+      "requirement_id": "OA-TRK-440",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "a_landing_aircrafts_address_track_does_not_take_the_next_aircrafts_plots_or_code"
+    },
+    {
+      "requirement_id": "OA-TRK-440",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "a_code_change_on_a_continuous_position_is_taken_by_the_address_track"
+    },
+    {
+      "requirement_id": "OA-TRK-419",
+      "file": "crates/oa-track/tests/network_scale.rs",
+      "test_name": "one_track_per_aircraft_across_unit_boundaries_at_120_sites"
+    },
+    {
+      "requirement_id": "OA-TRK-419",
+      "file": "crates/oa-track/tests/network_scale.rs",
+      "test_name": "one_track_per_aircraft_across_unit_boundaries_at_543_sites"
+    },
+    {
+      "requirement_id": "OA-TRK-419",
+      "file": "crates/oa-track/tests/network_scale.rs",
+      "test_name": "two_close_aircraft_keep_their_identities_across_a_boundary_at_120_sites"
+    },
+    {
+      "requirement_id": "OA-TRK-419",
+      "file": "crates/oa-track/tests/network_scale.rs",
+      "test_name": "two_close_aircraft_keep_their_identities_across_a_boundary_at_543_sites"
+    },
+    {
+      "requirement_id": "OA-TRK-419",
+      "file": "crates/oa-track/tests/network_scale.rs",
+      "test_name": "a_lost_sensor_or_unit_mid_crossing_keeps_one_track_at_120_sites"
+    },
+    {
+      "requirement_id": "OA-TRK-419",
+      "file": "crates/oa-track/tests/network_scale.rs",
+      "test_name": "a_lost_sensor_or_unit_mid_crossing_keeps_one_track_at_543_sites"
+    },
+    {
+      "requirement_id": "OA-TRK-419",
+      "file": "crates/oa-track/tests/network_scale.rs",
+      "test_name": "network_limits_fit_the_543_site_grid"
+    },
+    {
+      "requirement_id": "OA-TRK-419",
+      "file": "crates/oa-track/tests/fixed_map.rs",
+      "test_name": "a_source_ordinal_past_a_byte_is_a_distinct_key"
+    },
+    {
+      "requirement_id": "OA-TRK-419",
+      "file": "crates/oa-track/tests/fixed_map.rs",
+      "test_name": "the_wide_ordinal_key_hashes_like_the_byte_key_below_256"
+    },
+    {
+      "requirement_id": "OA-TRK-419",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "the_initiation_capped_mask_counts_each_source_once_across_words"
+    },
+    {
+      "requirement_id": "OA-TRK-420",
+      "file": "crates/oa-track/src/shell/fusion/prefilter_tests.rs",
+      "test_name": "a_track_is_left_out_exactly_when_it_cannot_reach_the_radars_plots"
+    },
+    {
+      "requirement_id": "OA-TRK-420",
+      "file": "crates/oa-track/src/shell/fusion/prefilter_tests.rs",
+      "test_name": "the_range_prefilter_changes_nothing_on_a_dense_random_sky"
+    },
+    {
+      "requirement_id": "OA-TRK-420",
+      "file": "crates/oa-track/src/shell/fusion/prefilter_tests.rs",
+      "test_name": "the_range_prefilter_changes_nothing_on_the_crossing_flights_at_120_sites"
+    },
+    {
+      "requirement_id": "OA-TRK-420",
+      "file": "crates/oa-track/src/shell/fusion/prefilter_tests.rs",
+      "test_name": "the_range_prefilter_changes_nothing_on_the_crossing_flights_at_543_sites"
+    },
+    {
+      "requirement_id": "OA-TRK-420",
+      "file": "crates/oa-track/src/shell/fusion/prefilter_tests.rs",
+      "test_name": "the_reach_of_a_radar_is_its_farthest_plot_plus_the_registration_limit"
+    },
+    {
+      "requirement_id": "OA-DSP-119",
+      "file": "crates/oa-display/tests/traffic.rs",
+      "test_name": "two_tracks_on_one_discrete_code_both_carry_dup_and_are_counted"
+    },
+    {
+      "requirement_id": "OA-TRK-429",
+      "file": "crates/oa-track/src/core/code_conflict.rs",
+      "test_name": "discrete_codes_are_the_ones_not_ending_in_00"
+    },
+    {
+      "requirement_id": "OA-TRK-429",
+      "file": "crates/oa-track/src/core/code_conflict.rs",
+      "test_name": "raised_when_the_runs_have_overlapped_for_two_scans_exactly"
+    },
+    {
+      "requirement_id": "OA-TRK-429",
+      "file": "crates/oa-track/src/core/code_conflict.rs",
+      "test_name": "the_overlap_boundary_is_the_sum_of_the_two_periods"
+    },
+    {
+      "requirement_id": "OA-TRK-429",
+      "file": "crates/oa-track/tests/network_capacity.rs",
+      "test_name": "hidden_close_pair_with_different_discrete_codes_raises_the_flag_on_the_surviving_key"
+    },
+    {
+      "requirement_id": "OA-DSP-131",
+      "file": "crates/oa-display/tests/traffic.rs",
+      "test_name": "two_aircraft_is_a_tag_after_id_and_never_red"
+    },
+    {
+      "requirement_id": "OA-DSP-131",
+      "file": "crates/oa-scope-replay/tests/replay.rs",
+      "test_name": "every_tracker_doubt_flag_reaches_the_target_as_its_own_flag"
+    },
+    {
+      "requirement_id": "OA-DSP-131",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "each_tracker_doubt_flag_maps_to_its_own_target_bit"
+    },
+    {
+      "requirement_id": "OA-DSP-131",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_code_conflict_row_shows_the_two_aircraft_tag_on_the_session_scope"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "two_radars_on_one_path_never_raise"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "two_radars_on_paths_900_m_apart_raise_after_three_observations"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "the_bias_term_is_by_range_and_azimuth_and_not_divided_by_the_plot_count"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_turn_seen_by_both_radars_is_one_curve_and_raises_nothing"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/tests/radar_split.rs",
+      "test_name": "the_detector_off_and_on_give_the_same_rows_but_for_its_flag"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/tests/radar_split.rs",
+      "test_name": "a_single_aircraft_without_bias_raises_no_flag"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "a_report_inside_the_gate_with_the_same_code_and_altitude_gives_the_radar_track_its_address"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "nothing_is_taken_across_a_code_that_differs_is_not_discrete_or_is_missing"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "nothing_is_taken_when_the_altitudes_differ_by_more_than_300_feet"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "two_radar_tracks_that_both_qualify_take_nothing"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "an_address_that_already_has_a_track_is_never_taken_by_a_radar_track"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "a_radar_track_and_an_address_track_that_agree_through_three_ambiguous_plots_become_one"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "a_third_track_in_the_gate_of_the_plot_forgets_the_pair"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "a_pair_that_does_not_agree_or_is_not_a_radar_track_and_an_address_is_not_followed"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "with_the_adoption_off_the_address_starts_its_own_track"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "a_radar_handle_is_rekeyed_to_a_free_address_and_nothing_else_is"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "the_gate_flips_at_chi_square_9_21_and_at_1852_metres"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "a_second_track_in_the_gate_blocks_only_while_it_may_be_the_aircraft"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "a_ready_pair_retires_only_on_evidence_that_still_holds_at_the_bucket_time"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "a_ready_pair_whose_tracks_no_longer_agree_on_code_or_altitude_is_dropped"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "three_agreeing_plots_must_span_4_and_a_half_seconds"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "the_adoption_starts_off_and_turning_it_on_again_keeps_what_it_holds"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "a_held_code_counts_only_within_36_seconds_of_the_decision_on_either_side"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "the_two_tracks_must_lie_within_1852_metres_east_as_well_as_north"
+    },
+    {
+      "requirement_id": "OA-TRK-443",
+      "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+      "test_name": "an_address_with_no_adsb_report_counted_is_not_fresh"
+    },
+    {
+      "requirement_id": "OA-TRK-445",
+      "file": "crates/oa-track/src/core/registration.rs",
+      "test_name": "a_radar_that_has_taken_a_reference_does_not_widen"
+    },
+    {
+      "requirement_id": "OA-TRK-445",
+      "file": "crates/oa-track/src/core/registration.rs",
+      "test_name": "the_gate_of_a_refused_residual_is_four_sigma_of_the_two_variances_on_each_axis"
+    },
+    {
+      "requirement_id": "OA-TRK-445",
+      "file": "crates/oa-track/src/core/registration.rs",
+      "test_name": "a_run_of_refused_residuals_on_one_side_widens_the_range_prior_one_step"
+    },
+    {
+      "requirement_id": "OA-TRK-445",
+      "file": "crates/oa-track/src/core/registration.rs",
+      "test_name": "residuals_that_change_side_or_stay_inside_the_gate_widen_nothing"
+    },
+    {
+      "requirement_id": "OA-TRK-445",
+      "file": "crates/oa-track/src/core/registration.rs",
+      "test_name": "at_the_largest_prior_another_run_raises_not_converging_once_and_a_reference_clears_it"
+    },
+    {
+      "requirement_id": "OA-TRK-445",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "a_radar_biased_beyond_the_prior_takes_its_references_through_the_widening"
+    },
+    {
+      "requirement_id": "OA-TRK-445",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "a_radar_two_kilometres_off_reaches_the_largest_prior_and_raises_not_converging"
+    },
+    {
+      "requirement_id": "OA-TRK-445",
+      "file": "crates/oa-scope-replay/tests/outage_drill.rs",
+      "test_name": "a_radar_whose_registration_is_not_converging_appears_on_a_fresh_scope_with_its_count"
+    }
+  ],
+  "proof_refs": [
+    {
+      "requirement_id": "OA-TRK-307",
+      "file": "crates/oa-track/src/core/fixed_map.rs",
+      "proof_name": "fixed_map_agrees_with_a_reference_model_2_slots"
+    }
+  ]
+}

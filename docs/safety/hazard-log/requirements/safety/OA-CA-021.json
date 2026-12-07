@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-021",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: Proved (Kani, bounded): an unknown altitude never removes a conflict: whenever a pair is in conflict with the altitude known it is in conflict with it unknown, starting no later and no less current. (Kani proof `ca-unknown-altitude`.)"
+}

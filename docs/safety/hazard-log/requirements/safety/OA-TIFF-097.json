@@ -1,0 +1,6 @@
+{
+  "id": "OA-TIFF-097",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Elevations on another vertical datum would shift every terrain floor by the datum separation."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-309",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: The allowance for a change of climb rate widens the gate and not the cost: a pair inside the gate only by the allowance costs `RESCUED_COST_FRACTION` of the total gate, so it is assigned only where no better pair wants either side, and the allowance stops growing at `GATE_MANEUVER_MAX_DT_S`."
+}

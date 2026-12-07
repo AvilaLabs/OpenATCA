@@ -1,0 +1,6 @@
+{
+  "id": "OA-CORE-003",
+  "function": "guarded_archive_path_policy",
+  "rationale": "This is a caller path-access policy for private archives, not a rule for decoding or applying aviation data.",
+  "register_clause": "Output rows refused by the configured replay buffer are counted in cumulative frame health, and each frame returns at most the configured number of rows."
+}

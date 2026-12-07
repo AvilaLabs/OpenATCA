@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-070",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A full book that drops an open point-out, or one that disturbs the flight table, would lose a coordination without a record or move the flight digests a replay is checked by."
+}

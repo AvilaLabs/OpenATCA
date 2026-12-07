@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-016",
+  "function": "offline_mva_dataset_validation",
+  "rationale": "This validates labels or empirical source files; it does not make the minimum-altitude decision.",
+  "register_clause": "On the real files every ring closes, no polygon crosses itself, and there are no spikes, zero-area rings or holes outside their exterior."
+}

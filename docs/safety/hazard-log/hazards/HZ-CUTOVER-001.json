@@ -1,0 +1,182 @@
+{
+  "id": "HZ-CUTOVER-001",
+  "function": "migration_selector_and_rollback",
+  "cause": "A candidate function is activated without current scoped authority/evidence, or rollback loses selected state or delivery ordering.",
+  "effect": "A migration may change output or lose state while legacy output is not safely recoverable.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Unsafe activation or failed rollback can alter operational outputs; no live operation or authority approval is claimed.",
+  "mitigation_requirement_ids": [
+    "OA-MIG-101",
+    "OA-MIG-202",
+    "OA-MIG-203",
+    "OA-MIG-204",
+    "OA-MIG-205",
+    "OA-MIG-206",
+    "OA-MIG-207",
+    "OA-MIG-208",
+    "OA-AUDIT-001",
+    "OA-AUDIT-002",
+    "OA-AUDIT-003",
+    "OA-AUDIT-004",
+    "OA-AUDIT-005",
+    "OA-AUDIT-006",
+    "OA-AUDIT-007",
+    "OA-AUDIT-008",
+    "OA-AUDIT-014"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/migration.md",
+      "locator": "OA-MIG-101 through OA-MIG-208 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-MIG-101",
+      "file": "crates/oa-migration/src/lib.rs",
+      "test_name": "evaluates_scoped_numeric_evidence_and_audit_result"
+    },
+    {
+      "requirement_id": "OA-MIG-202",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "test_name": "stale_epoch_and_acknowledgement_mismatch_refuse"
+    },
+    {
+      "requirement_id": "OA-MIG-203",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "test_name": "h1_h5_make_before_break_and_rollback"
+    },
+    {
+      "requirement_id": "OA-MIG-204",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "test_name": "h1_h5_make_before_break_and_rollback"
+    },
+    {
+      "requirement_id": "OA-MIG-205",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "test_name": "h1_h5_make_before_break_and_rollback"
+    },
+    {
+      "requirement_id": "OA-MIG-206",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "test_name": "readiness_intent_refuses_a_changed_source_epoch"
+    },
+    {
+      "requirement_id": "OA-MIG-207",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "test_name": "typed_m1_result_rejects_wrong_window_policy_refusal_and_replay"
+    },
+    {
+      "requirement_id": "OA-MIG-208",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "test_name": "coordination_capacity_refuses_flip_before_any_notice_or_selection"
+    },
+    {
+      "requirement_id": "OA-AUDIT-001",
+      "file": "crates/oa-audit-log/src/shell/mod.rs",
+      "test_name": "append_verifies_trusted_tail_and_detects_deletion_reorder_and_tamper"
+    },
+    {
+      "requirement_id": "OA-AUDIT-002",
+      "file": "crates/oa-audit-core/src/tests.rs",
+      "test_name": "bounded_event_registry_and_exact_receipt_binding"
+    },
+    {
+      "requirement_id": "OA-AUDIT-003",
+      "file": "crates/oa-audit-log/src/shell/mod.rs",
+      "test_name": "audit_failure_does_not_run_committed_action"
+    },
+    {
+      "requirement_id": "OA-AUDIT-004",
+      "file": "crates/oa-audit-log/src/shell/mod.rs",
+      "test_name": "truncated_record_and_missing_expected_tail_fail_closed"
+    },
+    {
+      "requirement_id": "OA-AUDIT-005",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "test_name": "h1_h5_make_before_break_and_rollback"
+    },
+    {
+      "requirement_id": "OA-AUDIT-006",
+      "file": "crates/oa-audit-log/src/shell/mod.rs",
+      "test_name": "protected_aliases_are_refused_before_log_io"
+    },
+    {
+      "requirement_id": "OA-AUDIT-006",
+      "file": "crates/oa-audit-log/src/shell/mod.rs",
+      "test_name": "append_open_stays_anchored_to_verified_parent_after_rename_and_replacement"
+    },
+    {
+      "requirement_id": "OA-AUDIT-006",
+      "file": "crates/oa-audit-log/src/shell/mod.rs",
+      "test_name": "append_refuses_leaf_symlinks_without_touching_the_target"
+    },
+    {
+      "requirement_id": "OA-AUDIT-007",
+      "file": "crates/oa-audit-core/src/principal.rs",
+      "test_name": "local_registry_rejects_noncanonical_ids_roles_statuses_and_row_order"
+    },
+    {
+      "requirement_id": "OA-AUDIT-007",
+      "file": "crates/oa-audit-core/src/principal.rs",
+      "test_name": "local_registry_row_and_byte_limits_refuse_without_truncation"
+    },
+    {
+      "requirement_id": "OA-AUDIT-014",
+      "file": "crates/oa-audit-core/src/principal.rs",
+      "test_name": "local_registry_accepts_exactly_the_full_table_of_unsorted_rows"
+    },
+    {
+      "requirement_id": "OA-AUDIT-014",
+      "file": "crates/oa-audit-core/src/principal.rs",
+      "test_name": "local_registry_refuses_a_row_past_the_full_table_wherever_its_id_sorts"
+    },
+    {
+      "requirement_id": "OA-AUDIT-008",
+      "file": "crates/oa-audit-log/src/shell/mod.rs",
+      "test_name": "principal_registry_loader_checks_external_pin_and_parses_exact_opened_bytes"
+    },
+    {
+      "requirement_id": "OA-AUDIT-008",
+      "file": "crates/oa-audit-log/src/shell/mod.rs",
+      "test_name": "principal_registry_loader_refuses_oversize_and_sealed_paths"
+    },
+    {
+      "requirement_id": "OA-AUDIT-003",
+      "file": "crates/oa-audit-log/src/shell/mod.rs",
+      "test_name": "lock_contention_fails_before_commit_without_waiting"
+    },
+    {
+      "requirement_id": "OA-AUDIT-005",
+      "file": "tools/oa-adapt/src/cli.rs",
+      "test_name": "issue_command_computes_next_version_and_records_field_change"
+    },
+    {
+      "requirement_id": "OA-AUDIT-005",
+      "file": "crates/oa-quarantine/src/tests.rs",
+      "test_name": "acknowledgement_is_explicit_and_invalid_timing_never_mutates_queue"
+    },
+    {
+      "requirement_id": "OA-AUDIT-002",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "test_name": "quarantine_maintainer_appends_before_ack_and_refuses_audit_failure"
+    },
+    {
+      "requirement_id": "OA-AUDIT-003",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "test_name": "quarantine_maintainer_appends_before_ack_and_refuses_audit_failure"
+    },
+    {
+      "requirement_id": "OA-AUDIT-005",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "test_name": "quarantine_maintainer_appends_before_ack_and_refuses_audit_failure"
+    },
+    {
+      "requirement_id": "OA-AUDIT-006",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "test_name": "quarantine_maintainer_appends_before_ack_and_refuses_audit_failure"
+    }
+  ],
+  "proof_refs": []
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-082",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Namespace URIs are compared in their expanded form (read with `oa_xml::ns_uri_bytes`), so an AIXM, GML, XLink or XSI namespace written with character references loads like the plain one."
+}

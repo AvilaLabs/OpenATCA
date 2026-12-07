@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-047",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "A position without a time, or a stale one, shown as current would misplace the flight."
+}

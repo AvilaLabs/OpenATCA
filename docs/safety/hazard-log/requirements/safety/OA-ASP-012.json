@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-012",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The snapshot writer enforces the limits the reader enforces (ARTCC length, file size), so every file it writes can be read back; a model whose column values are out of range (coordinates, altitudes, bearings, codes) fails validation."
+}

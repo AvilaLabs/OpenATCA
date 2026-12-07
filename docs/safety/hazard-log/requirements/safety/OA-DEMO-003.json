@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-003",
+  "function": "controller_display_and_interaction",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "A demo frame with overlapping text or a false conflict alert would misstate what the display shows; the full-hour run, the independent overlap check and its planted-overlap fixture guard both."
+}

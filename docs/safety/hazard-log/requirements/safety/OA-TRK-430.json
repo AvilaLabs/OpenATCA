@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-430",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "A track whose later reports were all refused, shown with the age of a report it never used, looks fresher than it is; the age is taken from the last report applied, and a missing time shows OLD?."
+}

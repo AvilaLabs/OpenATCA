@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-003",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Reports every point present in both sources whose positions differ by more than 1 m, with the distance."
+}

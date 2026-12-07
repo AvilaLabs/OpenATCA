@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-069",
+  "function": "offline_encounter_and_migration_evaluation",
+  "register_clause": "`regional-scale-load --clip FILE` runs a recorded ADS-B clip through the same normalizer, runtime, profile and measurement as the synthetic load: one receipt cutoff per second, counted from the clip's first cutoff, with empty seconds ticked. A receipt off the one-second grid or out of order is refused and the run fails naming its second; a failed feed fails the run, and only the run's own stop at `--to` ends it cleanly. `--from` and `--to` set the window. The report gives the frame times in microseconds, the peaks, and each frame's counts and warnings added to the totals, with warnings grouped by their first characters up to a cap of kinds. `--progress` prints a line every tenth frame. A drawn run writes the frames named by `--snap` and, after the warmup and with `--out`, the busiest frame. With `--msaw` the synthetic terrain warning table is sized to its composed allowance, never above the row capacity. Wall time and memory are measurements only.",
+  "rationale": "Measurement tooling: it runs a recorded clip through the session to measure it, and changes nothing the session computes."
+}

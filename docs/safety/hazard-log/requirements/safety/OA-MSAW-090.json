@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-090",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "A chart that is wrong, damaged or swapped would corrupt the below-chart evidence; the session refuses it by digest and ring checks, and the chart never changes an alert."
+}

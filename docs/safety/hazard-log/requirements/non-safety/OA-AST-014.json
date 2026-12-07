@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-014",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The encoder refuses a value that does not fit its element, a character outside the six-bit set, a latitude beyond 90 degrees, an item given twice, a raw item that is not exactly one well-formed item or whose slot does not exist, an empty block, too many records and a block over 65 535 octets, with the record, item and kind."
+}

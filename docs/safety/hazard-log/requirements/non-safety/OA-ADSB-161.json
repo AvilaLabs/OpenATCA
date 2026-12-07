@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-161",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "The clip command line reads every flag (`--out`, `--box`, `--from`, `--to`, `--frame-ms`, `--allow-truncated`, `--help`, `-h`, parts), with times as Unix seconds or ISO, and refuses a missing value, an unknown option, a bad box, a frame span outside 1 to 60000 ms, a missing output or no parts."
+}

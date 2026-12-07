@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-009",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: No trace input panics: every prefix of a sample and 5 000 seeded random byte mutations give reports or an error, and every kept report is in range."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-252",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The header of every `impl` in core code (inherent or trait, any self type: `&F`, `Box<F>`, `Wrap<T>`, `Box<dyn Fn()>`) is a boundary: its generic bounds, `where` clause and callback types are judged like those of a reachable item (OA-TRC-245, 246), and a trait `impl`'s are judged whether or not it has `pub` methods; the body of an impl is core's own code. An inherent `impl` header counts for its plain `pub` methods. The allowlist names a header by trait and self type with their generic arguments and no spaces (`impl@Default/for/Wrap<T>`, `impl@Wrap<T>`), not by a head word."
+}

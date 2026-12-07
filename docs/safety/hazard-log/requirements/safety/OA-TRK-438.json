@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-438",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "A track that re-anchors onto whatever plots follow it hops to another aircraft after the first one lands or leaves; refusing the re-anchor for radar plots ends the track instead, and a radar-keyed track that has refused its jumps ends at once so the aircraft's own plots start a track and no ghost coasts beside it."
+}

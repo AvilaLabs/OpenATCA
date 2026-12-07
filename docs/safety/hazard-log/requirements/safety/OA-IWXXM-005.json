@@ -1,0 +1,6 @@
+{
+  "id": "OA-IWXXM-005",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: dropping, misclassifying, or over-accepting official METAR/SPECI and bounded TAF weather values could mislead a downstream weather or warning consumer. The decoder tests the full named official example set, retaining supported typed values and refusing unsupported collection, translation-failed, and cancellation constructs with context. The example corpus and tests do not establish general IWXXM conformance or operational weather truth."
+}

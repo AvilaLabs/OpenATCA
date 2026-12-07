@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-142",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "Engineering safety candidate: a redraw that draws only some rows would leave a stale mark, a missing alert or an old console row on the scope if it missed a primitive that changed, and a digest hashed from a saved state would record a frame that is not the one shown if the state were stale. The rows held for a primitive are a margin over the rows it writes (tested over random primitives, far-off coordinates and every glyph), the changed primitives are found by comparing hashes of every field that reaches a pixel, the whole list is drawn whenever a static layer changed, the state is not the buffer's or a table is over its size, and the tests draw and hash the whole list beside every redraw of a scale load, step and command and fail on one differing byte or digest. A check mode does the same on a run."
+}

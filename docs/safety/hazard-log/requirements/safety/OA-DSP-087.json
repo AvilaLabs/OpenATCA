@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-087",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Rounding up would show an aircraft higher than measured, above a floor it may be under; the block rounds down."
+}

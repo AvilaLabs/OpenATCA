@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-027",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "An implausible altitude must not cost the aircraft its position; the altitude alone is unknown."
+}

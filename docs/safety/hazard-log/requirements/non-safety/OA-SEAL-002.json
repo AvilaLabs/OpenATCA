@@ -1,0 +1,6 @@
+{
+  "id": "OA-SEAL-002",
+  "function": "sealed_data_access_control",
+  "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
+  "register_clause": "A path is resolved before it is checked (relative paths, `..`, every link, a symlinked parent directory, a path not yet created through its nearest existing ancestor) and is refused, with a message that names the rule, if it is, is inside, resolves into or names (an entry's components in a row, as given or resolved) a sealed entry, if it is a directory that holds one, or if a link on it cannot be resolved. The shared guard owns the path rule only; keeping a sealed day's rows out of a file that also holds unsealed rows is a content rule that needs the tool's own parser (OA-SEAL-014). A file with more than one hard link is refused when it is opened, with a message that says why: a second name for sealed data under a neutral name passes the name check, and the real path of a descriptor is only one of its names (OA-SEAL-007). Consequences: `cp -al`, `rsync --link-dest` and hard-link dedup trees give files with a second name and are refused when opened, so such data is copied (`cp`, `rsync` without links) before it is read; a file whose metadata cannot be read is refused too (the check fails closed)."
+}

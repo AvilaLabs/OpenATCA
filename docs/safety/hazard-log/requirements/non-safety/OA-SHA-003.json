@@ -1,0 +1,6 @@
+{
+  "id": "OA-SHA-003",
+  "function": "generic_content_hash_utility",
+  "rationale": "This specifies a generic digest primitive and deterministic vectors; it supports provenance but does not select or apply aviation data.",
+  "register_clause": "Matches the straightforward reference implementation on 10,000 deterministic pseudo-random messages of 0 to 2,000 bytes, hashed one-shot and in chunks at random split points."
+}

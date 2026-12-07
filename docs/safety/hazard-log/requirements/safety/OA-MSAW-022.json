@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-022",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: The time of a predicted violation is clamped inside its span for bounded inputs (Kani)."
+}

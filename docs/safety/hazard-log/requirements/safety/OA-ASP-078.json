@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-078",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The calendar helper refuses impossible dates: year 1 to 9999, month 1 to 12, a day that exists in the month; `airac_cycle` returns `None` for them."
+}

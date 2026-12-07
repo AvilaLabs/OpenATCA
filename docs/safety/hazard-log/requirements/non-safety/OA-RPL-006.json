@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-006",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A TBFM row with no `gufi` links through the `(centre, tmaId)` pair, held in a second fixed-size index; a row that matches nothing is counted as unlinked and applies nothing. The same `tmaId` from another centre is another key."
+}

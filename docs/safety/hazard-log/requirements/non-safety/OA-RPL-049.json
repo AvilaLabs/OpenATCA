@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-049",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "FNS new, replacement and cancellation NOTAMs are keyed by series, number and year (a local-format NOTAM, which has no series, by its location in the series' place): a replacement removes the NOTAM it names and is stored, a cancellation removes the NOTAM it names and is not stored, and a replacement or cancellation naming nothing held is counted."
+}

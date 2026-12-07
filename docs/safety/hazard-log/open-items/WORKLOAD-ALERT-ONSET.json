@@ -1,0 +1,5 @@
+{
+  "type": "UNMET",
+  "id": "WORKLOAD-ALERT-ONSET",
+  "detail": "A conflict alert opens on the first cycle in conflict (OA-CA-012); no persistence or confirmation for borderline geometry, no severity grade, and no nuisance-alert rate measured on recorded traffic. Mitigates HZ-CA-001 when closed."
+}

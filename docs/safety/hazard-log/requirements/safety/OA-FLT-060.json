@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-060",
+  "function": "route_conformance",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "A distance to the route that reads low would hide a deviation."
+}

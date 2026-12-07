@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-004",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The features of a message (airport, runway, runway direction, runway element, taxiway, taxiway element, navaid, unit, obstacle area, vertical structure, radar system, primary surveillance radar) are recorded as a kind mask and the most specific kind, with the airport designator and ICAO indicator, the runway (or runway direction) designator, the navaid type and the unit designator; member order does not matter."
+}

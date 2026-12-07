@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-119",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Two aircraft on one discrete code can be taken for each other, so a clearance or a data block can go to the wrong one."
+}

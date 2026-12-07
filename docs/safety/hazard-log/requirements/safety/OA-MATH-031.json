@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-031",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: Proved (Kani, `magic_number_rounds_half_even`): for every double of magnitude below 2^51, the magic-number sum with 1.5 * 2^52 leaves the value rounded to an integer, ties to even, in the low bits (`magic_int`) and as the double `t - ROUND_MAGIC`."
+}

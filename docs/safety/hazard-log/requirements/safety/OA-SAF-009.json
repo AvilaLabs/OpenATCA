@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-009",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: The query names the inhibitions that hide an alert at a position, altitude and time: on the net, in force, the point strictly inside the area (a point on an edge or vertex is not hidden), the altitude in the band. An unknown altitude is hidden by none. The pure query logs nothing."
+}

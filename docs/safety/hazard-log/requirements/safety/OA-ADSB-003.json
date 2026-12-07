@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-003",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: All 14 readsb source types are recognised by name in readsb's order; rows from files before 2022 (7 to 9 columns) decode with the source absent; extra columns are ignored."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-103",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "(proof) `parse_block` (the framing stage of `decode_block`) over any byte string of up to 3 octets, which holds the refusals of a short header, a LEN below three or past the input, no record and an unsupported category, never panics or overflows, and a block it accepts occupies more than zero and at most the input's octets. Whole blocks of 4 octets and more are beyond what the solver finishes (see `docs/VERIFICATION.md`)."
+}

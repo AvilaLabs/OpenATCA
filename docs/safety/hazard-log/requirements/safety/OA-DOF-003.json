@@ -1,0 +1,6 @@
+{
+  "id": "OA-DOF-003",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Accuracy codes decode per the README tables to feet and metres (horizontal 1 to 8, vertical A to H; unknown, blank and invalid codes decode to none), and every lighting and marking letter of the README has a name."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-066",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A position taken by the wrong controller, a relief that leaves a position empty or unrecorded, a replay under another registry, or a preference that moves a safety setting would let an entry or a scope setting be attributed to or made by someone who did not hold the position."
+}

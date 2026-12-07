@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-008",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: bypassing session admission or hiding sequence/correlation status could expose invalid coordination data. The adapter requires an opaque token from the NAM session, counts delivered sequence gaps while keeping those messages visible, and refuses mapper operations for duplicate, wrong-peer, discarded, unmatched-LRM, or unmatched-response actions. Tests are synthetic; no operational transport, timing, or ownership assurance is claimed."
+}

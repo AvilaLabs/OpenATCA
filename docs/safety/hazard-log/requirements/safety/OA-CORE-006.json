@@ -1,0 +1,6 @@
+{
+  "id": "OA-CORE-006",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Airspace model construction accepts caller-provided archive bytes and has no project-specific sealed-data dependency. The private `oa-adapt` command owns path policy, guarded-opens the input descriptors it consumes, and leaves model algorithms unchanged."
+}

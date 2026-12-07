@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-150",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Every refused frame (each error kind) adds one to the health `frame_errors` figure and moves nothing else; the skipped-byte figure is set from the reader's running total; both show as `errors=` and `skipped=` in the summary line."
+}

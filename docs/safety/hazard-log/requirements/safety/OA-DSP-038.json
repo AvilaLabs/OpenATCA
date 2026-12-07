@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-038",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Live traffic enters the display as plain data: one displayed target (position, ground track and speed, altitude if known, address, callsign, coasting and uncertain flags, the age of the last reacquisition, the 95% radius in metres, a bounded history) and a fixed-capacity set of them per frame. The display crate does not depend on the tracker. A style with a leader outside 0 to 30 minutes, a trail above 16 positions, or a capacity above 2^20 targets is refused, and nothing is allocated for it."
+}

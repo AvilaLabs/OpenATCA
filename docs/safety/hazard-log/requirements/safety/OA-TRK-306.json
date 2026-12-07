@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-306",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: The production association index is a fixed-capacity polar posting array: one posting per standard-width track, keyed by an upper-bounded 512 m window band and a 500 m slant-range cell, with unsupported or singular track terms in an ALWAYS class. A query seeks only the radial cells widened by a full cell at both ends, then applies `coarse_passes` (including its wrapped azimuth/cross-range test) to each visited posting. It returns ascending track indexes; the polar query uses budgeted heapsort or a stable two-pass radix ordering according to the candidate count. For every plot in the supported range/azimuth domain, the output is a superset of the tracks `coarse_passes` accepts, including width/range boundaries, wrapped azimuths, nadir and non-finite terms. This universal property is an implementation requirement, not a claim established by a finite test set. The fixed build/query work cap and incomplete-graph fallback are OA-TRK-300; this association index does not use geographic projection, latitude bands, or longitude seam cells."
+}

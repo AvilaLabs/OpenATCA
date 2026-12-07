@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-034",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: The sequence-gap total saturates instead of overflowing when sequence numbers jump by more than the counter can hold."
+}

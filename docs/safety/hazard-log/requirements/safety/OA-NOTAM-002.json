@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-002",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Times are strict: ISO-8601 UTC (`Z` only, real calendar dates, no leap second, 1970 to 9999, a fraction of at most three digits) and the compact `YYYYMMDDhhmm` form read to exact Unix milliseconds; every other form is refused."
+}

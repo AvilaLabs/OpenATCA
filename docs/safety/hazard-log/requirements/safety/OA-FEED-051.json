@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-051",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: A recording that fails while writing (a write, an idle flush or the final finish) is a persistent failed state of the recorder: the failure is kept with its first error, every later frame is counted as lost rather than silently dropped, the final summary prints the failure and the lost count, and `oa-feed` exits non-zero when a requested recording failed (feed consumption may continue, and the log says so). Tested with a writer that fails on demand."
+}

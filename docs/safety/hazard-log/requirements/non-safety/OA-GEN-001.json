@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEN-001",
+  "function": "repository_architecture_and_verification",
+  "rationale": "This constrains repository architecture or proof-runner behavior; it does not change aircraft state, alerts, or controller output.",
+  "register_clause": "All crates forbid `unsafe` code."
+}

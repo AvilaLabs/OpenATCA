@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-016",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The table allocates nothing after it is made: the capacity of every collection is unchanged by twenty thousand operations with sweeps."
+}

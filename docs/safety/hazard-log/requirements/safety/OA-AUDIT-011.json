@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-011",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: a broken privileged-action log, invalid role/action record, or stale external checkpoint contract could leave an evidence reviewer without a reliable view of audit integrity. The bounded watcher uses the existing exact-checkpoint verifier, distinguishes checkpoint races and partial writes from proven broken records, and reports role/action refusals separately. It does not gate privileged commits, authenticate the checkpoint publisher or principal, attest identity, or prevent replacement of both log and checkpoint."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-345",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: A row whose position covariance is not a number is never emitted: it is counted in `nan_covariance` as lost output, and, like a row not representable, in `rows_computed`, so that the rows computed equal the rows emitted, refused as not representable, refused for a covariance that is not a number, and lost to a full table. `rows_coast_withheld` is replaced by `rows_uncertain`, which is designed behaviour and not lost work in capacity checks. The uncertainty of a track coasting through a turn that began after its last report is known to be too small (the true error passes the radius); that limit is recorded by a test, not hidden."
+}

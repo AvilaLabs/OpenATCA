@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-064",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A replay whose frames are never more than 2 minutes from the clock (small regressions included) hashes exactly as it did before the step rules, so the existing hashes hold."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-033",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A `sigma_scale` or `accel_q` above 1e6 is refused at configuration (`BadConfig`): the covariance squares them and would overflow to infinity and NaN."
+}

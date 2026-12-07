@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-024",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: The latency histogram has 10 ms bins to 100 ms, 100 ms bins to 1 s, 1 s bins to 60 s, 10 s bins to 600 s and one overflow bin; each bin's upper edge is the next bin's start, and a p50, p95 or maximum in the overflow bin prints as `>=600000`."
+}

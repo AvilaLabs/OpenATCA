@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-085",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: The overlaps of a chart come out in one fixed order: largest first, then by sector name, then (two pairs that tie on both) by the sector pair as the model orders the sectors, and the pairs are collected in an ordered map, never a hash map, so the report is the same on every run and whatever order the pairs were found in. Tested with two pairs that tie on cells and names, collected in every order."
+}

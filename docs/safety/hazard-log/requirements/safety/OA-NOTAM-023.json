@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-023",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: A namespace URI written with a character reference compares as its expanded text, so its elements are not counted as another namespace."
+}

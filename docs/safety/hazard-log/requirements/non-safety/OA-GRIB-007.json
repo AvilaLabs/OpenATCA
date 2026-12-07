@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-007",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Data representation template 5.0 (simple packing) decodes exactly `(R + X * 2^E) / 10^D` for every bit width from 0 to 32, and a field of zero bits per value is constant."
+}

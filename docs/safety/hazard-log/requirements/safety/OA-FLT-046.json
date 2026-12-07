@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-046",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Messages not decoded but a run reported complete would hide lost flight data."
+}

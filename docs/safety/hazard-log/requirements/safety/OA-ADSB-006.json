@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-006",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: The box (edges inclusive) and the time window (`[from, to)`) are applied while decoding; rows outside are counted separately and not delivered; the ZAU box is 38.5 to 46.5 N, 83.5 to 93.5 W."
+}

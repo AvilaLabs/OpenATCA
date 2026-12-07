@@ -1,0 +1,6 @@
+{
+  "id": "OA-TFMS-011",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Every field has its own refusal naming the field and the kind (missing, too long, bad character, format, time, vocabulary, range, duplicate, inconsistent, not a leaf, text), with the offset of the value."
+}

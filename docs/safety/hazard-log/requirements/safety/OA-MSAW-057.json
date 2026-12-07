@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-057",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: the retained evaluator test checks the in-memory BelowMva skip/counter and absence of an alert above the floor. The removed below_mva.csv and per-hour publication behavior is historical source only and receives no current verification credit."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-L23-002",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: duplicated, ambiguously attached, prematurely cleared, or mis-acknowledged alarm instances can misstate an active warning. Each alarm binds the full resource key (kind, parent service, id) and explicit shared ClockDomainId; out-of-order and cross-domain transitions refuse without mutation, and per-instance repeats remain idempotent. The state is an in-memory local lifecycle, not alarm delivery, display integration, durable audit, or authenticated acknowledgement."
+}

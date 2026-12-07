@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-170",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A confirmed step shifts every ADS-B report time by the step (when the report times follow the recorder, see OA-RPL-250) as it does the other tables' ages, and marks each aircraft stale (counted in `stale_marked`, counted by `adsb_stale_count`): a forward step of an hour keeps every aircraft that was live, and a backward step of ten minutes accepts the next genuine reports."
+}

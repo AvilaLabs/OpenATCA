@@ -1,0 +1,6 @@
+{
+  "id": "OA-CORE-005",
+  "function": "guarded_archive_path_policy",
+  "rationale": "This is a caller path-access policy for private archives, not a rule for decoding or applying aviation data.",
+  "register_clause": "Reusable ZIP and NASR packages have no project-specific sealed-data dependency. ZIP accepts caller-owned bounded readers; every OpenATCA private archive/data caller retains guarded opens on the descriptor actually consumed. Generic library path conveniences do not apply project policy; private real-data/seal tests live in the guarded caller harness."
+}

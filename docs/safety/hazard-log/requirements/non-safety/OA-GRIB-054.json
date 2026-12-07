@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-054",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "A complex field that declares more groups than points is refused with a typed error before its tables are read."
+}

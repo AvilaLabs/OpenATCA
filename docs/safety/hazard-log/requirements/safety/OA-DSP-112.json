@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-112",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A controller who misreads who owns a flight, or whether a handoff went through, may act on traffic that is not theirs or leave traffic unworked."
+}

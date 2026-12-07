@@ -1,0 +1,6 @@
+{
+  "id": "OA-TBFM-021",
+  "function": "offline_sample_and_coverage_diagnostics",
+  "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
+  "register_clause": "A schedule flag with a word other than `YES` or `NO` keeps the flight, stores the flag as unknown and is counted (`unknown_words`); an unknown change type still refuses the flight. `msgId` (ten digits) is stored as `u64`."
+}

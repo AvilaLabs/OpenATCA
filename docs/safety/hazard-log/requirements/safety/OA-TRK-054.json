@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-054",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Registration learns a radar bias from ADS-B tracks of NACp 9 or better (at least 3 updates, newest at most 5 s old, predicted position sigma at most 15 m, altitude known, range at least 5 km), applies it to radar-only plots and publishes per-radar estimates over time. Invalid configuration and input are refused."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FIXM-015",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Route text is kept in the bounded string table, entity-decoded; a route longer than the limit, or empty, is a field error and takes no table space."
+}

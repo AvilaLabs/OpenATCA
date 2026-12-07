@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-011",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "Output is a pure function of input, level and write boundaries (no clock, no randomness); a compressor is reusable after `finish` or `reset` with identical output, and allocates only in `new`."
+}

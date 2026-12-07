@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-269",
+  "function": "workspace_static_boundary_verification",
+  "rationale": "A floating action tag lets CI behaviour change without a commit in this repository; every action is pinned to a commit.",
+  "register_clause": "Every `uses:` in a workflow names a 40-character commit SHA or a local action; a tag or branch fails, naming the line."
+}

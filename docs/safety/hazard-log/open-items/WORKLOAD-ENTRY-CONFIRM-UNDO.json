@@ -1,0 +1,5 @@
+{
+  "type": "UNMET",
+  "id": "WORKLOAD-ENTRY-CONFIRM-UNDO",
+  "detail": "No confirmation or undo for entries that change ownership, clearance or flight data, no controller command log, and no entry count per task. Mitigates HZ-ENTRY-001 when closed."
+}

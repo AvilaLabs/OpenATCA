@@ -1,0 +1,6 @@
+{
+  "id": "OA-PPB-013",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The incident replay also gives the fused tracks to the session's terrain warning, once a second on the rows stamped at that second and sorted by address, when the command line names an input manifest; the terrain, obstacle and chart files are the manifest's, none kept in the repository. It reports the service's counts, the episodes and the tracks warned, per hour, and for the event aircraft whether and when it was first cautioned and warned against the event and the end of the replayed tracks. The vertical rate is the one the session gives (OA-MSAW-018): the tracker's less two standard deviations and flagged unknown above 5 ft/s, and, in the run that includes the ADS-B reports, the worse of that and the descent of the aircraft's own reports, from the change of their altitude since the recording carries no rate. A manifest that does not load is an error. It quotes no row of the file."
+}

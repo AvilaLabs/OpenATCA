@@ -1,0 +1,6 @@
+{
+  "id": "OA-NASR-001",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Validates each NASR CSV file against the FAA's `*_CSV_DATA_STRUCTURE.csv`: every column present, maximum lengths, numeric types, nullability. Violations are collected, not fatal, and reported with file, line and column."
+}

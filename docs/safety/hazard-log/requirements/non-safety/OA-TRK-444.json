@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-444",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This scores a tracker run against synthetic or recorded truth; the values are evaluation outputs, never operational identity or track inputs.",
+  "register_clause": "The scorecard's ESASSP block prints the data-item metrics of EUROCONTROL-SPEC-0147 Ed 1.3 Vol 1 (correlated errors, relative time of applicability, probability of update with a correct altitude and identity, incorrect altitude, altitude error, rate of climb, speed and track angle errors), each with its limit and a pass or fail, against a reference built from the truth samples."
+}

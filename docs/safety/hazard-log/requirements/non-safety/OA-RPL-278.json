@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-278",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "Real traffic checked in CI on every commit, with every report accounted for, so a tracker regression on real data cannot land unseen.",
+  "register_clause": "Five minutes of real adsb.lol traffic (`testdata/adsblol/`, ODbL 1.0) run through the tracker in CI with no private data. The test checks the excerpt's SHA-256 first, accounts for every report (applied, jump-rejected, duplicate, refused, no track, tentative track), and pins the tracker's counts and output digest. Prediction error on applied reports is pinned at p50 and p95 with a 10 % margin, and at p99 and maximum exactly while finding TRK-F1 is open."
+}

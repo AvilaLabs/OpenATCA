@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-246",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "`Fn`, `FnMut`, `FnOnce`, `dyn` and a `fn(..)` pointer in the signature of a reachable item (OA-TRC-245), in a `pub` field of a `pub` struct or union, in the body of a `pub enum` or `pub type`, or by naming a type alias of the same crate (private or not) whose body holds one, fail unless the allowlist names the item. Private and `pub(crate)` items, and bodies, may use closures, `dyn` and fn pointers."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-021",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: The `ADS2` payload carries the measurements (wind speed and direction, true and indicated airspeed, Mach, magnetic and true heading, outer and total air temperature, roll, track rate) in 80-byte records at the documented offsets, round-trips them, and refuses a record whose direction, heading or roll is out of range."
+}

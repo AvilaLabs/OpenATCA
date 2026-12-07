@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "FIELD-MON-DISPLAY-LEGIBILITY",
+  "detail": "Field monitoring (w5-06) has no indicator yet for text too small or too dim to read. Smallest counter that would give one: text_below_floor_frames, counting the frames drawn with a text row under the configured minimum height or contrast. Nothing is built by the monitoring row. Mitigates HZ-DISPLAY-002 when closed.",
+  "revisit": true
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADAPT-001",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: An adaptation package manifest is canonical, versioned and bounded. Its exact bytes have a SHA-256 identity that must match a separately supplied expected digest. The manifest identifies release, facility, change record, reader API range and exactly one required airspace snapshot component. Unknown schema versions, incompatible reader ranges, duplicate or missing components, noncanonical encodings, extra files, malformed fields and unsupported paths refuse."
+}

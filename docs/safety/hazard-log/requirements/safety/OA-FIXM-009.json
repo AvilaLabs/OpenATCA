@@ -1,0 +1,6 @@
+{
+  "id": "OA-FIXM-009",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Elements and attributes outside the structure seen in real data are counted per path in a bounded table (overflow is counted too); they are never errors, and only the topmost unknown element of a subtree is counted."
+}

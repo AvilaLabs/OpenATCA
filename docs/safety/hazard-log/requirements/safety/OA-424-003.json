@@ -1,0 +1,6 @@
+{
+  "id": "OA-424-003",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Parses airway (ER) records into ordered fixes with route type and altitudes."
+}

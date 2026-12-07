@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-075",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Boundary records sharing a key (source, stratum, facility, multiple, name) merge only when identical. Records that differ are a conflict: all are refused, counted (`boundary_conflicts`) and named in the boundary notes, whatever the input order."
+}

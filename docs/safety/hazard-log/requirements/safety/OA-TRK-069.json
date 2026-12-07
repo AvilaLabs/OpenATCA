@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-069",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: A time of applicability or an advance beyond about 146 years either side of the epoch is refused and counted under its own reason, and a tick must be between 100 ms and a quarter of the range, so rounding to a tick and stepping from tick to tick cannot overflow or stop advancing."
+}

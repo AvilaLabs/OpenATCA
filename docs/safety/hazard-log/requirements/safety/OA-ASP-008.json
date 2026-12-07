@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-008",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The selection area's bounding filter never excludes a point that is inside the area or its buffer: it is correct for areas and volumes crossing the antimeridian and includes the poleward bulge of every geodesic edge. A boundary that cannot be turned into an outline is an error, never read as \"does not touch\"."
+}

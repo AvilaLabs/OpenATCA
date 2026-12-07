@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-017",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The SFDPS adapter turns one decoded message into the operations it carries and no others: the plan from the status, a departure from an actual departure time on an active plan, the assigned, interim and requested altitudes with their forms (an interim stated as none is the state \"none\", not a number; VFR is never a number), the controlling unit, the aircraft address and the identity; each carries the message's own time and the time it was received."
+}

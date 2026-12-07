@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-028",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `powi(x, n)` agrees with `pow(x, n)` to within two ulps over random bases and exponents up to 10,000 in magnitude."
+}

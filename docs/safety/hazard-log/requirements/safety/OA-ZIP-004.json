@@ -1,0 +1,6 @@
+{
+  "id": "OA-ZIP-004",
+  "function": "bounded_archive_and_compressed_input",
+  "hazard_id": "HZ-ARCHIVE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: A ZIP64 extra field must hold exactly the values whose central-directory field is 0xFFFFFFFF, once; any other combination is rejected. An archive entry cannot be built outside the parser."
+}

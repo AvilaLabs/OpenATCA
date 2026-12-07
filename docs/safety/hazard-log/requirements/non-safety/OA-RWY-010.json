@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-010",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "A non-finite, negative or beyond-1e9 m position or radius occupies every region and is marked unknown, and so does every position and radius on a runway with any non-finite number. Tested, not proved: at the edge values, and on 30,000 random runways with a position, a radius or one of the runway's 16 numbers set to NaN, infinity or beyond the limit (`a_position_radius_or_runway_that_is_not_known_occupies_every_region_for_random_runways`)."
+}

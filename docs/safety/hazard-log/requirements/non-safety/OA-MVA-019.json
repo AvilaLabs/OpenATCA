@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-019",
+  "function": "offline_mva_dataset_validation",
+  "rationale": "This validates labels or empirical source files; it does not make the minimum-altitude decision.",
+  "register_clause": "On the real Rockford FUS3 chart (every chart with `OPENATCA_MVA_FULL`) the 3DEP terrain and DOF obstacle maxima are found for every sector and every margin is positive; the test skips when the terrain or DOF files are absent."
+}

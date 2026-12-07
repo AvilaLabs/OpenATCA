@@ -7,9 +7,11 @@ import io
 import json
 from pathlib import Path
 
+import hazard_log
+
 
 ROOT = Path(__file__).resolve().parents[1]
-LOG = ROOT / "docs/safety/hazard-log.json"
+LOG = hazard_log.LOG_DIR
 OUT = ROOT / "docs/safety/generated"
 
 # Current register profile: 1,695,053 bytes, depth 6, 32,489 JSON nodes,
@@ -102,17 +104,13 @@ def _preflight_json(raw, source):
 
 def _bounded_read(path):
     source = str(path)
-    # read(limit + 1) makes the cap effective even if the file changes after
-    # metadata is read, and avoids an unbounded read_text allocation.
-    with path.open("rb") as stream:
-        raw = stream.read(MAX_LOG_BYTES + 1)
+    # hazard_log.load bounds the files it reads; the canonical bytes are then held to the
+    # same size, depth, node and text limits the single file was.
+    raw = hazard_log.canonical_bytes(hazard_log.load(path))
     if len(raw) > MAX_LOG_BYTES:
         raise ValueError(f"{source}: input exceeds {MAX_LOG_BYTES}-byte limit")
     _preflight_json(raw, source)
-    try:
-        return json.loads(raw.decode("utf-8"))
-    except UnicodeDecodeError as error:
-        raise ValueError(f"{source}: input is not valid UTF-8") from error
+    return json.loads(raw.decode("utf-8"))
 
 
 def load_log(path=LOG):
@@ -240,7 +238,7 @@ def render_markdown(rows, data):
     def cell(value):
         return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", "<br>")
     lines = [
-        "<!-- Generated from docs/safety/hazard-log.json and its oa-trace references. -->",
+        "<!-- Generated from docs/safety/hazard-log/ and its oa-trace references. -->",
         "",
         f"**Assessment status: {data['assessment_status']} | Coverage status: {data['coverage_status']} | Not an accredited SSA.**",
         "",

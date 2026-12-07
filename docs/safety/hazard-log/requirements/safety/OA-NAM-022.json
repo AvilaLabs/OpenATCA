@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-022",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: An IRQ received in INACTIVE is reported to the application and nothing is sent (Rev G B.1.6); with `inactive_ignores_irq` it is ignored as in the IRD Figure 3-3. Supersedes \"every other event is ignored\" of OA-NAM-010."
+}

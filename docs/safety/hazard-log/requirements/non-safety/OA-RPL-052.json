@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-052",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A NOTAM keeps its circle, altitude limits and references, affected feature, polygon and vertex counts and the bounding box of its polygon vertices: the latitude range and the smallest longitude interval covering them, with the west end larger than the east end when the interval runs through 180 degrees."
+}

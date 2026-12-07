@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-014",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: A full alert log counts what it loses (`overflow`), the lost alerts degrade the net, and the consumer clears the log keeping the allocation and the count. Alerts ended when the run finishes and lost to a full log come after the last cycle's report: they are counted apart (`finish_dropped`) and the final net state is degraded with their count."
+}

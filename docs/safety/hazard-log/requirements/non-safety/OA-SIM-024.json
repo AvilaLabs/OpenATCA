@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-024",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Encoding a plot whose azimuth is not finite or is outside 0 to 360 degrees, or whose range is not finite, is refused with a typed error; it is never encoded as north or zero. 360 degrees wraps to 0."
+}

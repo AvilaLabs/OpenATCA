@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-190",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: The step limit is a configuration value (`clock_step_limit_ns`, default the out-of-order window); a configuration with a limit below the window or not below the drop age is refused."
+}

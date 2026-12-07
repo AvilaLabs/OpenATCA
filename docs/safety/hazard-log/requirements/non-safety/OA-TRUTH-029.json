@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-029",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Two same-time reports far beyond the bound of OA-TRUTH-022 are quarantined."
+}

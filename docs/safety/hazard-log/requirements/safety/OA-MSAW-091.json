@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-091",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "A malformed clearance area could crash the terrain lookups or silently change a floor; it is refused at load, counted, and the net shows degraded for the session."
+}

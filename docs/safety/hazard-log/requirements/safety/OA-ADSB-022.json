@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-022",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: An `ADS1` payload as the first clips wrote it still decodes, with the measurements absent and its own rules (64-byte records, zero bytes after offset 57, up to 60 000 records)."
+}

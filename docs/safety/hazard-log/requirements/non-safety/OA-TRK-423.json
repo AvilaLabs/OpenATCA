@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-423",
+  "function": "synthetic_truth_and_offline_scoring",
+  "register_clause": "The scorecard runs three modes on the same truth and the same simulated plots: ADS-B only, with no plots; radar only, with every Mode S address stripped and no ADS-B, where every output key must be a radar handle; and fused, with the plots as simulated plus ADS-B. A run on a recorded hour prints aggregates only and refuses any row inside a sealed window.",
+  "rationale": "The scorecard measures tracking quality offline. It reads output rows and truth only and changes nothing the tracker or the safety nets produce."
+}

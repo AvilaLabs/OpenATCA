@@ -36,7 +36,7 @@ belongs to the FAA rather than to us, the plan says so and says what we hand ove
 | Toolchain | Rust 1.89.0 with clippy and rustfmt; named nightlies for proof and fuzz jobs only | `rust-toolchain.toml`, `.github/workflows/` | Exact toolchain version; changing it is a reviewed change made together with the workflows and `rust-version` |
 | Site adaptation | Airspace, fixes, sectors, maps and parameters for one facility | Issued adaptation sets, built and checked by `tools/oa-adapt` | Adaptation version, SHA-256 digest, issuer and approver IDs, reason |
 | Requirements and design | Requirements, scope, interface and design documents | `REQUIREMENTS.md`, `docs/requirements/`, `SCOPE.md`, `docs/` | Git commit; requirement IDs `OA-XXX-NNN` |
-| Safety records | Hazard log and the tables generated from it | `docs/safety/hazard-log.json`; tables built by `tools/generate_safety_tables.py` | Git commit of the hazard log; tables attached to each release |
+| Safety records | Hazard log and the tables generated from it | `docs/safety/hazard-log/` (one file per entry); tables built by `tools/generate_safety_tables.py` | Git commit of the hazard log; tables attached to each release |
 | Security records | Control map and OSCAL output | `docs/security/` | Git commit |
 | Rules | The engineering ruleset every change is checked against | `docs/RULESET.md` | Git commit; rule IDs |
 | Verification evidence | Test, proof, fuzz, replay and drill results | CI run logs, release attachments, `validation/` | CI run ID and the commit it ran on |

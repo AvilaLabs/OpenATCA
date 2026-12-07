@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-051",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Rows of one instant: the kept row is the first in the order barometric altitude, geometric altitude, vertical rate, ground speed, track, whichever input order; geometric as well as barometric altitudes more than 25 ft apart make the instant ambiguous (25 ft is not), an absent one does not; every pair of distinct eligible positions is compared once and no pair twice."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-002",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: Each flag bit (stale, new leg, rate is geometric, altitude is geometric) is read as readsb writes it; a geometric altitude is reported as geometric and not as barometric; `\"ground\"` sets the ground flag; null altitude, speed, track and rate are absent."
+}

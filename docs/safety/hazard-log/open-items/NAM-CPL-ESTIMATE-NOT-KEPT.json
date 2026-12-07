@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-CPL-ESTIMATE-NOT-KEPT",
+  "revisit": true,
+  "detail": "The Field 14 boundary estimate that a CPL carries is not kept: OA-NAM-041 applies only the route of a CPL, so a CPL leaves the plan's earlier estimate dropped and stores none. Revisit after 0.1.0: keep the CPL estimate as an EST does. Mitigates HZ-FLIGHTDATA-001 when closed."
+}

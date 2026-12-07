@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-007",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A leg 400 km long stays within 4 m RMS of the true path: the local frame adds no position error, and velocity is true east and north."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-J2K-005",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: The EBCOT block decoder (Annex D) reproduces what an independently written block encoder codes, for all four sub-band orientations (zero-coding contexts of Table D.1), blocks of 1 x 1 to 64 x 64 and sparse, dense and signed data; more coding passes than bit-planes allow are refused."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-062",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: An inhibition in force is drawn as a closed outline in the alert colour with a label giving the net, the end time in UTC, the author and the reason cut to 16 characters; one not yet started or already ended is not drawn; the net's banner line reads inhibited with the count."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-171",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A stale mark is cleared only by an accepted update that carries what the row shows: an ADS-B report that is accepted, an SFDPS row whose position was not refused as older and that carries a position or a flight status. A refused older position, or an SFDPS amendment with neither, leaves the row stale."
+}

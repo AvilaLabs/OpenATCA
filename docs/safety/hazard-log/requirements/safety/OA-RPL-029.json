@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-029",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: TFMS and FNS payloads are decoded (OA-RPL-041 to OA-RPL-059); a payload of the wrong kind of document is counted under its typed error, and nothing is left in a \"not applied\" bucket (the `not_applied` count stays in the summary line and is always 0)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-081",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: A plot in the overhead cone (within about three degrees of the vertical, where the height barely depends on the elevation) is converted, by bisection on the elevation, to within 5 mm of the point it was made from; a plot whose altitude is higher than its range reaches by up to 500 m (the range error of a radar) converts to the point under the vertical, and only a larger discrepancy is refused, with its own error."
+}

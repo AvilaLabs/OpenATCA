@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-068",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: At any age above zero a track is judged at `min(alt, alt + vrate x age)` (a descent, never a climb); past `max_altitude_age_s` it is flagged stale-extrapolated on the alert and the track, and a rate that is not known is carried as a descent of at least 1,000 ft/min (the prediction of OA-MSAW-018), flagged; an alert open on it is held open."
+}

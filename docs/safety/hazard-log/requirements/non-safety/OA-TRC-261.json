@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-261",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "`capacity` as a method call, as any path (`Vec::capacity`, `Vec::<u8>::capacity`, a path value passed to `map` or bound by `let`) and `spare_capacity_mut` fail in core code, since the allocator chooses the value; a field named `capacity` and `with_capacity` do not, and `try_reserve`-style probes are left alone. The allocation probe of the display tests is in a shell module."
+}

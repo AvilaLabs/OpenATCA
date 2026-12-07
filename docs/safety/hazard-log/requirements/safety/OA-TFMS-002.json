@@ -1,0 +1,6 @@
+{
+  "id": "OA-TFMS-002",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Scalar fields have strict parsers: names (bounded, upper-case letters, digits and a few separators), unsigned integers, altitudes (hundreds of feet with an optional letter), decimal and degrees-minutes-seconds angles to 1e-7 degree, booleans, vocabularies and whole words; each refuses anything else."
+}

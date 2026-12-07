@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-003",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Range and azimuth bias are added exactly (with the random error set to zero, measured minus true equals the bias to 1e-9)."
+}

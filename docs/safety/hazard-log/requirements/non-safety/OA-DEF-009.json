@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-009",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "Every feed directory of the real SWIM sample (`OPENATCA_SCDS`, `*.msg` concatenated) round-trips at levels 1, 6 and 9; the test reports ratio and MB/s per level against `gzip -6` and `xz -6`, requires level 6 to be within 10% of `gzip -6` (release builds), reports level 6 speed against a 30 MB/s target with a warning below it, and skips when the variable is unset."
+}

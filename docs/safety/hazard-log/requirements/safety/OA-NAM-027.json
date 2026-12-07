@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-027",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: The retry number of a repeated IRQ follows the profile: the same number under `Core` (Rev G B.1.6), a new number under `EramAttachment2` (Attachment 2 2.10)."
+}

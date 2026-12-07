@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-003",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The output has a stated capacity for rows, text bytes, polygons and vertices, reserved once; rows round-trip through the columns, a push at capacity writes nothing and says so, and the staged row keeps its budgeted size (RULESET A3, A7, C2)."
+}

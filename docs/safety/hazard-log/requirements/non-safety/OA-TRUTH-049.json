@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-049",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A state past the chart of the leg's frame (the antipode of its origin) is refused as too uncertain; no NaN velocity or position is returned as truth. The velocity conversion uses `oa_geo::aeqd::try_frame_velocity` and handles `None`."
+}

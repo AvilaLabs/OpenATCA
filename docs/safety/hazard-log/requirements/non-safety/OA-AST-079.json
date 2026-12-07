@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-079",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Each flag and field of the CAT021 target report descriptor extension (I021/040: GBS, SIM, TST, CL) is read from its own bits, an extension that is absent gives no value, and the primary subfield gives ATP, ARC, RC and RAB at their own bits."
+}

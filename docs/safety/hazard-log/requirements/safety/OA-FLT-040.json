@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-040",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The replay drops the position and the refile time of a flight when the table removes the flight; positions held, positions refused (table full), refile times held and refiles refused are printed, also at zero, and so are positions left out for a parent-message stamp too far ahead of receipt or a position stamp later than its availability time; the two timestamp rejection counts are separate. A rejected position does not replace the last usable position."
+}

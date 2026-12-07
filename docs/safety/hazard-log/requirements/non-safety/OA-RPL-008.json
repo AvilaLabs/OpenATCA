@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-008",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A TBFM `DEL` change type, on the `air` or on the `mrp` section, clears the metering columns and the frozen flag. It does not delete the flight, and metering can start again."
+}

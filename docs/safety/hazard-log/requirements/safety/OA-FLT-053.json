@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-053",
+  "function": "sector_combine_and_split",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A change that silently left out flights or sectors past a limit would orphan them."
+}

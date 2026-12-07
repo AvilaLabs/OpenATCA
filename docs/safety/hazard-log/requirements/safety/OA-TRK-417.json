@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-417",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A track that jumps far with a refused altitude would keep an old altitude under a new position; restarting it at the report keeps the position and altitude from one aircraft."
+}

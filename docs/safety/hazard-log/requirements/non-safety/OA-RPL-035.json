@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-035",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "An ADS-B payload whose header or length `oa_adsb::decode_payload_lenient` refuses (length, magic, layout, too many records) is counted under its own error kind and applies none of its reports; no corruption of a payload panics."
+}

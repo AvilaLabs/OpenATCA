@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-180",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "`utc_stamp` and `utc_iso` accept Unix times from 0001-01-01T00:00:00Z to 9999-12-31T23:59:59Z and return `None` outside them; a recording is not named from a clock outside that range."
+}

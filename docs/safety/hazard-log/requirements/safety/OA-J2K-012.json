@@ -1,0 +1,6 @@
+{
+  "id": "OA-J2K-012",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: COC and QCC override COD and QCD for component 0 in either order; a COC, QCC or second COD that names another component or repeats is refused."
+}

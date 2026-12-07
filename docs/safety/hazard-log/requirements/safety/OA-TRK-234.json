@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-234",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Exact repeats (same time, address and sensor) of a far-ahead or a late measurement do not add members to a run, in the gate or in the held buffer: three repeats of one far-ahead report do not step the clock, with other tracks live or with one track live that another sensor delivers."
+}

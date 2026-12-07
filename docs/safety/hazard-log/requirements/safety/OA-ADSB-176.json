@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-176",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Squawk text read as decimal refused every emergency code at the tracker, so the aircraft vanished (audit E3)."
+}

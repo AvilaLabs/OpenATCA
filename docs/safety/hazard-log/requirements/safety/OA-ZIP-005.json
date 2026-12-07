@@ -1,0 +1,6 @@
+{
+  "id": "OA-ZIP-005",
+  "function": "bounded_archive_and_compressed_input",
+  "hazard_id": "HZ-ARCHIVE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: The streaming inflater (`Inflater`) takes input in pieces of any size and gives exactly the output of the one-shot `inflate` for every chunking from 1 byte up, for stored, fixed and dynamic blocks; it reports the bytes it consumed and the end of the stream, so bytes after the stream are left to the caller; and `inflate` is built on it. Output reaches the sink in runs of at most one window, and an error from the sink is returned unchanged."
+}

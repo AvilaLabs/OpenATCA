@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-002",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: The staleness limit and the future horizon come from configuration with no default (a non-positive limit or a negative horizon is refused); an age equal to the limit is still current."
+}

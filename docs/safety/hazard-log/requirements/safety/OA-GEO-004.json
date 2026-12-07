@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEO-004",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: Solves the WGS-84 direct problem with error below 1 mm against the same reference values."
+}

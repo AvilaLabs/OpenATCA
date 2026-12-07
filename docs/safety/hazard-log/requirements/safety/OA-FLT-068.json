@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-068",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A point-out that a second request doubles, an answer taken from the wrong position, or an entry that changes the owner or a handoff would let a flight be worked from a position that was never given it, or hide who holds it."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-073",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: a probe cycle that runs over its work, or leaves a pair out without saying so, could report a pair clear that was never evaluated. The cycle does bounded work set from the measured worst pair with a twofold margin, evaluates pairs closest first, lists a pair it did not evaluate as not evaluated and shows the count on the safety banner. Synthetic tests and development timings establish this only, not operational hardware cost."
+}

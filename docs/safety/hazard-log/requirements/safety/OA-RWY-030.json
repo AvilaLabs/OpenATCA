@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-030",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: the session must run the parallel-final monitor for every adapted pair, refuse to start on a pair it cannot prepare, mark a stale aircraft degraded rather than clear, and show the same state on the strip, marker and NTZ band. A missing or silently clear monitor could leave an NTZ blunder unalerted. Synthetic and one development recorded hour establish the wiring only, not operational adaptation accuracy."
+}

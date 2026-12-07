@@ -1,0 +1,6 @@
+{
+  "id": "OA-SEAL-003",
+  "function": "sealed_data_access_control",
+  "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
+  "register_clause": "A tool that walks a directory checks every file it opens, through the guard's opener, not only its arguments."
+}

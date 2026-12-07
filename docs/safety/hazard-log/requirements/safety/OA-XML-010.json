@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-010",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Rejects duplicate attributes on one element, by qualified name and by expanded name (namespace URI and local name, Namespaces in XML 1.0 section 6.3: `a:x` and `b:x` bound to one URI are duplicates, wherever on the element the declarations sit). The cost per element is O(a^2) in its attributes, `a` at most `max_attrs_per_elem` (64 by default)."
+}

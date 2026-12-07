@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-019",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Replaying the same recordings twice, or with the input read in any chunking (1 byte to 16 MiB), or with the streams named in another order, gives identical checkpoints, counters and final state hash."
+}

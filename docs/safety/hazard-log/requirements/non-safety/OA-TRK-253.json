@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-253",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "Interval statistics of measurements at the extremes of the clock, and the fusion tracker configuration for a radar period at the largest value, saturate and do not overflow."
+}

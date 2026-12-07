@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-017",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: Every LRM code the codec can produce is in the code table, in increasing order, with the ICD's field and text."
+}

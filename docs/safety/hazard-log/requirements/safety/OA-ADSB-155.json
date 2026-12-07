@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-155",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: Every field of an `ADS1` record that the layout has decodes unchanged, the measurements of the later layout are absent, and a non-zero reserved byte is counted and ignored. The trace's `nic_baro` is read as 0 or 1, and a value outside that, or a null, is counted by field."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-040",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Product states and shortfalls missing from the frame index hid degraded frames from review."
+}

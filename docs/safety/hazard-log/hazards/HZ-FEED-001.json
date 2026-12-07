@@ -1,0 +1,587 @@
+{
+  "id": "HZ-FEED-001",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "cause": "A structured message or feed frame is misframed, misparsed, mis-timed, or its refusal/loss is not represented.",
+  "effect": "Feed-derived aircraft or status state may be missing, stale, or misleading.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Loss or corruption of source state can increase workload or remove a detection input; facility-specific classification is not established.",
+  "mitigation_requirement_ids": [
+    "OA-CSV-001",
+    "OA-CSV-002",
+    "OA-CSV-003",
+    "OA-CSV-004",
+    "OA-CSV-005",
+    "OA-FEED-001",
+    "OA-FEED-002",
+    "OA-FEED-003",
+    "OA-FEED-004",
+    "OA-FEED-005",
+    "OA-FEED-006",
+    "OA-FEED-007",
+    "OA-FEED-008",
+    "OA-FEED-009",
+    "OA-FEED-010",
+    "OA-FEED-011",
+    "OA-FEED-012",
+    "OA-FEED-013",
+    "OA-FEED-014",
+    "OA-FEED-015",
+    "OA-FEED-016",
+    "OA-FEED-017",
+    "OA-FEED-018",
+    "OA-FEED-019",
+    "OA-FEED-020",
+    "OA-FEED-021",
+    "OA-FEED-022",
+    "OA-FEED-023",
+    "OA-FEED-024",
+    "OA-FEED-025",
+    "OA-FEED-026",
+    "OA-FEED-027",
+    "OA-FEED-028",
+    "OA-FEED-029",
+    "OA-FEED-030",
+    "OA-FEED-031",
+    "OA-FEED-032",
+    "OA-FEED-033",
+    "OA-FEED-034",
+    "OA-FEED-050",
+    "OA-FEED-051",
+    "OA-FEED-100",
+    "OA-FEED-150",
+    "OA-FEED-151",
+    "OA-FEED-152",
+    "OA-FEED-153",
+    "OA-FEED-154",
+    "OA-FEED-155",
+    "OA-FEED-156",
+    "OA-FEED-157",
+    "OA-FEED-158",
+    "OA-FEED-159",
+    "OA-FEED-170",
+    "OA-FEED-171",
+    "OA-FEED-172",
+    "OA-FEED-173",
+    "OA-GEN-003",
+    "OA-GEN-004",
+    "OA-QUAR-001",
+    "OA-QUAR-002",
+    "OA-QUAR-003",
+    "OA-QUAR-004",
+    "OA-XML-001",
+    "OA-XML-002",
+    "OA-XML-003",
+    "OA-XML-004",
+    "OA-XML-005",
+    "OA-XML-006",
+    "OA-XML-007",
+    "OA-XML-008",
+    "OA-XML-009",
+    "OA-XML-010",
+    "OA-XML-011",
+    "OA-XML-012",
+    "OA-XML-013",
+    "OA-XML-014",
+    "OA-XML-015",
+    "OA-XML-016",
+    "OA-XML-017",
+    "OA-XML-018",
+    "OA-XML-019",
+    "OA-XML-021",
+    "OA-XML-022",
+    "OA-XML-023",
+    "OA-XML-024",
+    "OA-XML-025",
+    "OA-XML-026",
+    "OA-XML-027",
+    "OA-XML-028",
+    "OA-XML-029",
+    "OA-XML-030"
+  ],
+  "source_refs": [
+    {
+      "document": "REQUIREMENTS.md",
+      "locator": "OA-CSV-001 through OA-XML-029 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-CSV-001",
+      "file": "crates/oa-csv/tests/csv.rs",
+      "test_name": "plain_fields_lf_and_crlf"
+    },
+    {
+      "requirement_id": "OA-CSV-002",
+      "file": "crates/oa-csv/tests/csv.rs",
+      "test_name": "fields_are_read_by_header_name"
+    },
+    {
+      "requirement_id": "OA-CSV-003",
+      "file": "crates/oa-csv/tests/csv.rs",
+      "test_name": "error_line_is_the_physical_line"
+    },
+    {
+      "requirement_id": "OA-CSV-004",
+      "file": "crates/oa-csv/tests/csv.rs",
+      "test_name": "field_count_mismatch_is_rejected"
+    },
+    {
+      "requirement_id": "OA-CSV-005",
+      "file": "crates/oa-csv/tests/csv.rs",
+      "test_name": "a_byte_order_mark_is_skipped_however_the_reader_splits_it"
+    },
+    {
+      "requirement_id": "OA-FEED-001",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "frame_round_trip_every_kind_and_field"
+    },
+    {
+      "requirement_id": "OA-FEED-002",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "golden_vector_from_the_java_encoder"
+    },
+    {
+      "requirement_id": "OA-FEED-003",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "chunking_at_every_byte_boundary_gives_identical_frames"
+    },
+    {
+      "requirement_id": "OA-FEED-004",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "crc_error_is_reported_and_the_reader_resyncs"
+    },
+    {
+      "requirement_id": "OA-FEED-005",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "bad_magic_is_reported_and_garbage_is_skipped_exactly"
+    },
+    {
+      "requirement_id": "OA-FEED-006",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "oversize_length_is_refused_before_any_payload_arrives"
+    },
+    {
+      "requirement_id": "OA-FEED-007",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "unknown_kind_is_refused_and_skipped"
+    },
+    {
+      "requirement_id": "OA-FEED-008",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "truncated_tail_is_its_own_error_with_skipped_count"
+    },
+    {
+      "requirement_id": "OA-FEED-009",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "no_panic_on_byte_flips_truncations_and_noise_and_every_byte_is_accounted_for"
+    },
+    {
+      "requirement_id": "OA-FEED-010",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "reader_memory_is_fixed_and_a_maximum_frame_fits"
+    },
+    {
+      "requirement_id": "OA-FEED-011",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "health_counts_sizes_and_kinds"
+    },
+    {
+      "requirement_id": "OA-FEED-012",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "rates_over_one_and_sixty_seconds_with_injected_times"
+    },
+    {
+      "requirement_id": "OA-FEED-013",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "sequence_gaps_duplicates_and_regressions"
+    },
+    {
+      "requirement_id": "OA-FEED-014",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "latency_histogram_and_clock_skew"
+    },
+    {
+      "requirement_id": "OA-FEED-015",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "status_frames_drive_connection_state_and_reconnects"
+    },
+    {
+      "requirement_id": "OA-FEED-016",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "time_since_last_frame_comes_from_the_injected_clock"
+    },
+    {
+      "requirement_id": "OA-FEED-017",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "hot_structs_keep_their_budgeted_sizes"
+    },
+    {
+      "requirement_id": "OA-FEED-018",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "replay_is_deterministic_and_matches_the_fixture"
+    },
+    {
+      "requirement_id": "OA-FEED-019",
+      "file": "crates/oa-feed/src/shell/record.rs",
+      "test_name": "recording_name_watermark_accepts_raw_and_gzip_and_rejects_noncanonical_names"
+    },
+    {
+      "requirement_id": "OA-FEED-020",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "utc_names_are_correct_calendar_times"
+    },
+    {
+      "requirement_id": "OA-FEED-021",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "every_error_names_its_byte_offset"
+    },
+    {
+      "requirement_id": "OA-FEED-022",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "command_line_parsing"
+    },
+    {
+      "requirement_id": "OA-FEED-023",
+      "file": "crates/oa-feed/tests/stdin.rs",
+      "test_name": "stdin_mode_records_verbatim_and_replay_agrees"
+    },
+    {
+      "requirement_id": "OA-FEED-024",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "latency_bins_have_the_documented_edges_and_an_overflow_bin"
+    },
+    {
+      "requirement_id": "OA-FEED-025",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "latencies_of_seven_to_ten_seconds_are_resolved"
+    },
+    {
+      "requirement_id": "OA-FEED-026",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "command_line_parsing"
+    },
+    {
+      "requirement_id": "OA-FEED-027",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "a_clock_step_back_flushes_a_quiet_compressed_feed"
+    },
+    {
+      "requirement_id": "OA-FEED-028",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "compressed_rotation_and_cap_count_bytes_on_disk"
+    },
+    {
+      "requirement_id": "OA-FEED-029",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "replay_chooses_by_magic_not_by_name"
+    },
+    {
+      "requirement_id": "OA-FEED-030",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "compressed_replay_summary_is_identical_to_raw"
+    },
+    {
+      "requirement_id": "OA-FEED-031",
+      "file": "crates/oa-feed/tests/stdin.rs",
+      "test_name": "stdin_mode_records_compressed_and_replay_matches_the_raw_recording"
+    },
+    {
+      "requirement_id": "OA-FEED-032",
+      "file": "crates/oa-feed/tests/real_data.rs",
+      "test_name": "real_recordings_compress_and_replay_identically"
+    },
+    {
+      "requirement_id": "OA-FEED-033",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "a_clock_step_back_flushes_a_quiet_compressed_feed"
+    },
+    {
+      "requirement_id": "OA-FEED-034",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "sequence_gap_total_saturates"
+    },
+    {
+      "requirement_id": "OA-FEED-050",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "nonzero_reserved_bytes_are_refused_and_counted"
+    },
+    {
+      "requirement_id": "OA-FEED-051",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "a_failed_write_is_a_persistent_failed_state_with_a_count"
+    },
+    {
+      "requirement_id": "OA-FEED-150",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "refused_frames_and_skipped_bytes_are_counted_and_summarised"
+    },
+    {
+      "requirement_id": "OA-FEED-151",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "every_latency_bin_edge_is_exact"
+    },
+    {
+      "requirement_id": "OA-FEED-152",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "a_repeat_of_the_last_seq_is_a_duplicate_and_the_expected_one_is_not_a_gap"
+    },
+    {
+      "requirement_id": "OA-FEED-153",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "latency_is_the_receive_time_minus_the_jms_time_in_whole_milliseconds"
+    },
+    {
+      "requirement_id": "OA-FEED-154",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "latency_quantile_needs_samples_and_a_denominator"
+    },
+    {
+      "requirement_id": "OA-FEED-155",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "summary_text_for_a_disconnected_feed_and_for_no_latency_samples"
+    },
+    {
+      "requirement_id": "OA-FEED-156",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "push_takes_exactly_what_fits_and_compacts_when_room_is_short"
+    },
+    {
+      "requirement_id": "OA-FEED-157",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "a_frame_is_available_exactly_when_all_of_its_bytes_are"
+    },
+    {
+      "requirement_id": "OA-FEED-158",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "offset_is_the_absolute_stream_position_through_resync_and_compaction"
+    },
+    {
+      "requirement_id": "OA-FEED-159",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "recording_size_defaults_are_two_gib_and_256_mib"
+    },
+    {
+      "requirement_id": "OA-FEED-170",
+      "file": "crates/oa-feed/src/shell/record.rs",
+      "test_name": "closed_segments_sync_file_then_directory_on_rotation_and_finish"
+    },
+    {
+      "requirement_id": "OA-FEED-171",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "a_stop_at_the_size_cap_gives_an_exit_reason_and_a_healthy_recording_gives_none"
+    },
+    {
+      "requirement_id": "OA-FEED-172",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "a_pair_swapped_on_the_wire_is_one_reordered_frame_and_nothing_missing"
+    },
+    {
+      "requirement_id": "OA-FEED-173",
+      "file": "crates/oa-feed/src/shell/tests.rs",
+      "test_name": "read_frames_counts_a_frame_cut_short_at_the_end_of_the_stream"
+    },
+    {
+      "requirement_id": "OA-GEN-003",
+      "file": "crates/oa-airspace/tests/snapshot.rs",
+      "test_name": "the_reader_rejects_input_over_its_stated_limits"
+    },
+    {
+      "requirement_id": "OA-GEN-004",
+      "file": "crates/oa-airspace/tests/snapshot.rs",
+      "test_name": "no_mutation_of_a_snapshot_makes_the_reader_panic"
+    },
+    {
+      "requirement_id": "OA-QUAR-001",
+      "file": "crates/oa-quarantine/src/tests.rs",
+      "test_name": "la_2014_altitude_block_and_route_shape_isolated_from_interleaved_healthy_inputs"
+    },
+    {
+      "requirement_id": "OA-QUAR-002",
+      "file": "crates/oa-quarantine/src/tests.rs",
+      "test_name": "la_2014_altitude_block_and_route_shape_isolated_from_interleaved_healthy_inputs"
+    },
+    {
+      "requirement_id": "OA-QUAR-003",
+      "file": "crates/oa-quarantine/src/tests.rs",
+      "test_name": "nats_2023_duplicate_name_shape_is_ambiguous_only_without_full_fix_identity"
+    },
+    {
+      "requirement_id": "OA-QUAR-004",
+      "file": "crates/oa-quarantine/src/tests.rs",
+      "test_name": "work_and_elapsed_time_overruns_are_named_refusals_and_reason_counts"
+    },
+    {
+      "requirement_id": "OA-QUAR-004",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "test_name": "quarantine_maintainer_appends_before_ack_and_refuses_audit_failure"
+    },
+    {
+      "requirement_id": "OA-XML-001",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "xml_declaration_accepted_forms"
+    },
+    {
+      "requirement_id": "OA-XML-002",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "accepts_elements_attributes_comments_cdata_whitespace"
+    },
+    {
+      "requirement_id": "OA-XML-003",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f3_leading_zero_char_reference"
+    },
+    {
+      "requirement_id": "OA-XML-004",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "doctype_is_rejected_billion_laughs_and_xxe"
+    },
+    {
+      "requirement_id": "OA-XML-005",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "processing_instructions_are_rejected"
+    },
+    {
+      "requirement_id": "OA-XML-006",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "undefined_and_malformed_entities_are_rejected"
+    },
+    {
+      "requirement_id": "OA-XML-007",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "invalid_utf8_is_rejected_with_offset"
+    },
+    {
+      "requirement_id": "OA-XML-008",
+      "file": "crates/oa-xml/src/parse.rs",
+      "test_name": "char_production_boundaries"
+    },
+    {
+      "requirement_id": "OA-XML-009",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f6_truncation_is_unexpected_eof"
+    },
+    {
+      "requirement_id": "OA-XML-010",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f1_duplicate_attribute_by_expanded_name"
+    },
+    {
+      "requirement_id": "OA-XML-011",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "content_outside_root_is_rejected"
+    },
+    {
+      "requirement_id": "OA-XML-012",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "undeclared_prefix_is_rejected"
+    },
+    {
+      "requirement_id": "OA-XML-013",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f2b_resolution_cost_is_bounded"
+    },
+    {
+      "requirement_id": "OA-XML-014",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f8_decode_into_no_partial_write_on_error"
+    },
+    {
+      "requirement_id": "OA-XML-015",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f9_span_eq_and_decode_agree_on_bad_reference"
+    },
+    {
+      "requirement_id": "OA-XML-016",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "every_limit_triggers_at_limit_plus_one_and_passes_at_limit"
+    },
+    {
+      "requirement_id": "OA-XML-017",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f6_truncation_is_unexpected_eof"
+    },
+    {
+      "requirement_id": "OA-XML-018",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "every_error_carries_its_offset"
+    },
+    {
+      "requirement_id": "OA-XML-019",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "parser_reuse_keeps_tables_fixed_and_results_independent"
+    },
+    {
+      "requirement_id": "OA-XML-021",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "tree_links_are_consistent"
+    },
+    {
+      "requirement_id": "OA-XML-022",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f2_prefix_lookup_is_not_linear_in_bindings"
+    },
+    {
+      "requirement_id": "OA-XML-023",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f4_names_reject_noncharacters_and_non_name_chars"
+    },
+    {
+      "requirement_id": "OA-XML-024",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f5_reserved_namespace_bindings"
+    },
+    {
+      "requirement_id": "OA-XML-025",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f7_line_end_normalisation"
+    },
+    {
+      "requirement_id": "OA-XML-026",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f10_out_of_range_span_is_refused"
+    },
+    {
+      "requirement_id": "OA-XML-027",
+      "file": "crates/oa-xml/tests/adversarial.rs",
+      "test_name": "f11_parser_new_does_not_panic_on_extreme_limits"
+    },
+    {
+      "requirement_id": "OA-XML-028",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "comments_and_cdata_split_text_into_pieces_that_join"
+    },
+    {
+      "requirement_id": "OA-XML-029",
+      "file": "crates/oa-xml/tests/xml.rs",
+      "test_name": "escaped_namespace_uris_are_expanded_before_comparison"
+    },
+    {
+      "requirement_id": "OA-XML-030",
+      "file": "crates/oa-xml/src/parse.rs",
+      "test_name": "whitespace_between_comments_is_walked_once"
+    },
+    {
+      "requirement_id": "OA-XML-030",
+      "file": "crates/oa-xml/src/parse.rs",
+      "test_name": "a_walk_reaches_data_and_its_answer_is_reused"
+    },
+    {
+      "requirement_id": "OA-XML-030",
+      "file": "crates/oa-xml/src/parse.rs",
+      "test_name": "a_run_that_ends_where_the_walk_stopped_is_not_walked_again"
+    },
+    {
+      "requirement_id": "OA-XML-030",
+      "file": "crates/oa-xml/src/parse.rs",
+      "test_name": "no_walk_state_survives_into_the_next_parse"
+    }
+  ],
+  "proof_refs": [
+    {
+      "requirement_id": "OA-FEED-100",
+      "file": "crates/oa-feed/src/core/health.rs",
+      "proof_name": "observe_seq_accumulation_saturates"
+    }
+  ]
+}

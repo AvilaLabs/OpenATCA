@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-070",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A TBFM document with more rows than the row table applies the rows that fit; the others are counted, one each, as capacity errors."
+}

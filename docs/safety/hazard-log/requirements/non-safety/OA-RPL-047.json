@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-047",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A TFMS payload that is not well-formed XML, not a TFMS document, has a refused field or is counted under its own typed error and applies nothing; the next good payload applies. A payload with more rows than the row tables hold applies the rows that fit (OA-RPL-073)."
+}

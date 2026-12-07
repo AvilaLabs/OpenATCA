@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-001",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: The horizontal loss interval of a pair is the solved quadratic `|r + v t| < H` inside `[0, T]`, from the closest-approach time and the perpendicular miss; the edges are strict (a pass at exactly `H` is not a loss), a relative speed under 5e-5 m/s is zero (inside for the whole look-ahead or never), the discriminant is handled exactly, and the smallest horizontal miss over the look-ahead is reported."
+}

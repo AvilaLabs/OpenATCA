@@ -1,0 +1,6 @@
+{
+  "id": "OA-SHA-002",
+  "function": "generic_content_hash_utility",
+  "rationale": "This specifies a generic digest primitive and deterministic vectors; it supports provenance but does not select or apply aviation data.",
+  "register_clause": "Hashes streamed input incrementally with the same result as one-shot hashing, for every split point of the test messages."
+}

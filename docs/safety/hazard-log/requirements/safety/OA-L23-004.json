@@ -1,0 +1,6 @@
+{
+  "id": "OA-L23-004",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: stale, unordered, or over-limit caller-reported latency and tracks-per-scan values could mislead an assurance decision. The model retains supplied clock-domain/freshness values and refuses invalid percentile ordering or configured-limit exceedance; these remain self-reported claims, not measured SLOs or operational performance evidence."
+}

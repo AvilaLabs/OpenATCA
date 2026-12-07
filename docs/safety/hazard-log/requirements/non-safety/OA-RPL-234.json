@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-234",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A failed write of a checkpoint line, the summary or the timing line stops `oa-replay`, prints one line on stderr (a closed pipe is named) and exits with status 1; the checkpoint whose line failed is not counted as printed."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-104",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "For Python source, `oa-trace` discovers only `test_*.py` modules and links a `# REQ:` tag directly above a Python `def test_*` as a test (not a proof), and reports malformed IDs and tags attached to non-test definitions."
+}

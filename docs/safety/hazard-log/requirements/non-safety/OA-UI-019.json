@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-019",
+  "function": "presentation_intent_queue_contract",
+  "rationale": "This defines a pure UI request/presentation seam; authority validation and execution belong to a separate bridge.",
+  "register_clause": "Interaction status uses the existing display list with bounded text and explicit viewport/capacity refusal."
+}

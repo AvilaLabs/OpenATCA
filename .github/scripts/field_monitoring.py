@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
 """Check docs/safety/field-monitoring.toml against the hazard log and the code, and write the table.
 
-Every hazard of docs/safety/hazard-log.json needs an entry; every counter an entry names must exist in
-the file it names; every gap must name a hazard-log open item that is a HOLE (revisit: true).
+Every hazard of the hazard log (docs/safety/hazard-log/, read by tools/hazard_log.py) needs an entry;
+every counter an entry names must exist in the file it names; every gap must name a hazard-log open
+item that is a HOLE (revisit: true).
 Usage: field_monitoring.py check | table   (run from the repository root; stdlib only)
 """
-import json, re, sys, tomllib
+import re, sys, tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import hazard_log  # noqa: E402
+
 TOML = ROOT / "docs/safety/field-monitoring.toml"
-LOG = ROOT / "docs/safety/hazard-log.json"
 TABLE = ROOT / "docs/safety/FIELD_MONITORING.md"
 BASES = {"requirement", "measured", "code", "ours"}
 
 
 def load():
-    return tomllib.loads(TOML.read_text()), json.loads(LOG.read_text())
+    return tomllib.loads(TOML.read_text()), hazard_log.load()
 
 
 def found(kind, name, text):

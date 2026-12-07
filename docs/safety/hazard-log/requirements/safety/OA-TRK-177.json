@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-177",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Association uses the polar posting index and per-track wide list specified in OA-TRK-300 and OA-TRK-306. Each returned candidate is checked with `coarse_passes` before exact gating. Candidate visits and exact gates are charged to the bucket-shared `MAX_BUCKET_TESTS`; polar index construction and queries are charged to the bucket-shared `MAX_BUCKET_POLAR_WORK`. No equal per-radar work share is promised. A cap that leaves an anonymous candidate graph incomplete is counted and defers that radar-bucket's anonymous plots as specified by OA-TRK-299. Universal candidate-superset correctness is required by OA-TRK-300/306; finite tests and observed run times are evidence for selected cases, not proof of that invariant or a strict real-time latency qualification."
+}

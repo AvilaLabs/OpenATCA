@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-029",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "An unknown issue time ordered as the oldest would refuse a real update or resurrect a cancelled NOTAM."
+}

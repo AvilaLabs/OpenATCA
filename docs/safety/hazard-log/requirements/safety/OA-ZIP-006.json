@@ -1,0 +1,6 @@
+{
+  "id": "OA-ZIP-006",
+  "function": "bounded_archive_and_compressed_input",
+  "hazard_id": "HZ-ARCHIVE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: The streaming inflater and the gzip reader keep hard limits: a total output cap (across all members for gzip) and a compression-ratio cap above a small exempt size, each its own error; a gzip bomb stops at the cap with an error and the good prefix delivered."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-403",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: Radar initiation reserves enough shared bucket work to read and compact the largest candidate list a radar's plots could leave. A candidate that reaches confirmation can retire into the tracker when search uses all its remaining allowance. Other radars can use any credit left after actual retirement work is charged."
+}

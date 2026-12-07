@@ -1,0 +1,6 @@
+{
+  "id": "OA-CSV-002",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Fields are accessed by header name; a missing column is an error naming it."
+}

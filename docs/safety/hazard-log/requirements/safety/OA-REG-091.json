@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-091",
+  "function": "session_input_log",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A bundle that omits a file, names the wrong run, or carries digests the live run did not write would give a reviewer a misleading record of a session. Export copies each file and hashes it in one pass, takes the digests from the evidence the live run wrote, refuses a run whose log stopped or whose evidence does not match its records, and verifies what it wrote before it prints the receipt."
+}

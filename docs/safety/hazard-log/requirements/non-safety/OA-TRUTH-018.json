@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-018",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A position jump of 2,782 kt in a 450 kt track is removed and counted, whether or not the reports carry a ground speed."
+}

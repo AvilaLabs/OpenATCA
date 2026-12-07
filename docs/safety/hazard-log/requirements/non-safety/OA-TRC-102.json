@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-102",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The last line of the text report says it is a traceability result (every requirement linked, ids unique, no test or proof run) and ends in `PASS` or `FAIL`."
+}

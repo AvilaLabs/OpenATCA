@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-073",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "A flooded bucket costs a bounded amount: plots of one radar beyond 16,384 in a bucket, pairs beyond the pair limit and exact gate tests beyond the test limit are counted and not processed; the ambiguity and pair-lookup passes are one pass over the pairs, so 20,000 plots over 20,000 tracks are associated in under 3 s in a debug build (the quadratic scans took over 3 s of that alone and grow with the square), and a call that finds no input ready does not scan the queue."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ZIP-009",
+  "function": "bounded_archive_and_compressed_input",
+  "hazard_id": "HZ-ARCHIVE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: Each kind of gzip damage has its own error: bad magic (first and second byte, and at a later member), unsupported method, reserved flags, over-long name, header CRC-16, invalid DEFLATE data, CRC-32 and ISIZE; after an error the reader refuses further input."
+}

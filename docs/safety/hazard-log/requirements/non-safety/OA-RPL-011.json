@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-011",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A full table refuses a new flight (from either feed) and counts it; it never evicts early to make room. Existing flights keep updating, and the refused flight is admitted once a sweep has freed a slot (INTERFACES IF-R1)."
+}

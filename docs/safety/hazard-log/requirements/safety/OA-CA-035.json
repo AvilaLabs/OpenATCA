@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-035",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: an incorrect suppression presentation flag or lost suppression receipt can hide or misrepresent an active conflict warning. The cycle retains detector state and original alert identity, clears presentation suppression when finite control expires, and counts refused lookups/receipt loss. The core does not establish external authority or credential provenance for a caller-provided control. Register clause: The cycle that uses the facility inhibition/control table records area, pair and group suppression receipts for actual conflicts. A suppressed conflict remains in detector state under its original alert start with a current presentation-suppressed flag; when the finite control ends, that same instance is presented again and the flag clears. The report separates detected, suppressed/acknowledged and presented pair cycles; lost receipts and refused lookups are counted and degrade the net."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-343",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: (supersedes the withholding of OA-TRK-338, whose text stands as the history) A confirmed track emits its row at every tick while it is alive, coasting or not: no row is withheld for its uncertainty. A row whose 95% horizontal uncertainty radius (the semi-major axis of the 95% ellipse of its position covariance, `r95_m_of`) is over `coast_max_r95_m` (926 m by default; infinity turns it off) carries `O_UNCERTAIN`, whether the track is coasting or live, and is counted in `rows_uncertain`. A coasting track keeps its coasting flag, so a consumer sees live, then coasting, then coasting and uncertain, and never an absent track."
+}

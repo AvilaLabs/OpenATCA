@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEO-016",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: The local frame's forward and inverse projection agree with the library-function form to 2e-12 degrees and 2 micrometres at every origin latitude and out to 12,000 km; a frame recentred a hundred thousand times from the sine and cosine of its latitude carried with it keeps them within 1e-13 of those of its origin, and a point that cannot carry them (near a pole, across the antimeridian, far from the origin) takes the frame `frame_new` makes."
+}

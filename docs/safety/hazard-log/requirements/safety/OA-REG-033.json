@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-033",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Refusal counts kept but never published hid lost input (RULESET S2)."
+}

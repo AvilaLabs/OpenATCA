@@ -1,0 +1,6 @@
+{
+  "id": "OA-RTE-012",
+  "function": "offline_route_command_shell",
+  "rationale": "This specifies snapshot hashing, CLI/path refusal, or report handling around conversion, not a live controller command.",
+  "register_clause": "The route command converts a supplied model snapshot and binds the report to the exact snapshot and instruction bytes with their SHA-256 hashes."
+}

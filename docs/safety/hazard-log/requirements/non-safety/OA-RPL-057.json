@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-057",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A mixed SFDPS, TFMS, FNS replay from hand-made recordings gives the same checkpoints, errors and final hash whatever the order the files are named in and however they are chunked."
+}

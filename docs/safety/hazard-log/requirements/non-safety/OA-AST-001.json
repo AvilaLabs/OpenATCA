@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-001",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A data block is CAT, a two-octet LEN that counts the header and every record (at most 65 535), and records that tile the block exactly; several blocks in one buffer decode one after another, and a stream whose last block is cut short is refused."
+}

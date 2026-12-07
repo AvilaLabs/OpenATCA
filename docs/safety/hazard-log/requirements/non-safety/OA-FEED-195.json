@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-195",
+  "function": "offline_feed_recording_retention_and_inventory",
+  "rationale": "This refuses invalid recording-capacity configuration and reports sync ordering for stored segments; it has no direct live feed, track, flight, or alert state effect.",
+  "register_clause": "Measured-retention configuration refuses a window below 45 days, absent/zero measurement, empty source, arithmetic overflow, and conflicting explicit cap; its summary reports the exact configured retention, supplied rate, derived cap and source. On Linux, combining retention with `--sync-closed-segments` preserves file-then-directory sync ordering; a closed receipt is created only after both sync stages succeed."
+}

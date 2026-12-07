@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-445",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "A radar's registration estimate starts with a prior spread of 75 m and 0.12 degree, ours from 20 radars of four recordings, and its plots are widened by it until references narrow it; too wide a prior costs updates on a radar with no ADS-B in its coverage, too narrow a one leaves the plots of two unchecked radars that disagree by their real biases apart, so a track splits or an alert comes late. The conflict-alert calibration draws the biases from the prior and keeps its 10 s bound."
+}

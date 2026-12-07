@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-056",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Each quality gate passes at its limit and fails one step below (NACp 8 to 11, NIC 7, SIL 3, version 2); a row missing any one of NACp, NIC or SIL has no quality, a missing version is allowed; the NACp and NACv tables are the standard's values."
+}

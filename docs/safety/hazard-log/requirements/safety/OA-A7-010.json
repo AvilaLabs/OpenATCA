@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-010",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: a POI, POA or POJ applied to the wrong flight or units, from the wrong peer, out of order or after the point-out ended could open, approve or refuse a point-out that no controller asked for or answered. The adapter acts only on session-admitted messages for the flight and units the caller names, requires the answer from the POI's destination to its origin and to reference the POI, applies the book's own transitions and timeout, and refuses anything else with the book and state unchanged. Tests are synthetic; this does not establish live transport, the audit and replay of a NAM point-out, or operational approval."
+}

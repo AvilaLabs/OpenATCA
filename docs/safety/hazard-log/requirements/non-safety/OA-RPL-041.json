@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-041",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The TFMS flight table keeps, per flight reference, the latest value of each estimate and time the messages carried (estimated and actual departure and arrival, original, runway, gate, fix and coordination times, estimate flags and types, status), leaving a value alone when a later row lacks it; identity (acid, departure, arrival, identifier) fills an empty column and a disagreement is counted."
+}

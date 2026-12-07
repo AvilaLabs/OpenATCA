@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-011",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "An invalid site or profile (latitude, period, azimuth, coverage past the CAT048 range element, earth factor, non-finite bias, probability above one) is refused with a typed error, and a plot range past the CAT048 element is refused at encoding (see OA-SIM-024 and OA-SIM-025)."
+}

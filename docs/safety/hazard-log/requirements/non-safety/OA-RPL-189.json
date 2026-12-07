@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-189",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The limit of the single-feed rule: in a single-feed recording one wild frame less than 30 minutes after the feed's last is accepted (a gap and a glitch cannot be told apart), one more than 30 minutes after it is held as a candidate."
+}

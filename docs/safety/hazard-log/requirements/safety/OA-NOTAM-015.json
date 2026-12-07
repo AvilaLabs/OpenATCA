@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-015",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The decoder never panics: every truncation, deletion, duplication and replacement of each byte of messages with every feature kind and field, and seeded random damage, give a row or an error, with every present column inside its model range and the tables unchanged after a refusal."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-039",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: the retained test checks warning preservation and degraded/recovered net status during a terrain gap. The removed shell test\u2019s broader no-coverage, missing-altitude and over-budget listing/output behavior is historical source only and receives no current verification credit."
+}

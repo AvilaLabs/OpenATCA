@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-031",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: The plot covariance is first order in range, azimuth and height (along-range from range and height error, cross-range from azimuth times the ground range) with the range and altitude quantisation variance added, and matches a Monte Carlo of the conversion."
+}

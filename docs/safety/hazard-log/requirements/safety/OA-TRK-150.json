@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-150",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: A report of a track whose newest report gives no ground speed (no category, a radar-only track) is judged against the filter's own estimated ground speed once the track has two updates, not against the 2,000 kt ceiling of \"no category\": a track steadily flying 300 kt is restarted by a report displaced as a 1,500 kt move, a 900 kt track is not restarted by its own next report, and a track with one update (no estimate yet) is judged as before."
+}

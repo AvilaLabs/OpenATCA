@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-011",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: Removing an inhibition before its end is an explicit action that names who did it, is refused for an unknown id or an invalid name, and is logged with the time and the name."
+}

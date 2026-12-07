@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-104",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "A controller who cannot tell owned traffic from other traffic may act on an aircraft that is not theirs or miss one that is; the limited block never hides an alert or emergency."
+}

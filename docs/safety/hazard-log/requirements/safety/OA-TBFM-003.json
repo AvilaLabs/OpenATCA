@@ -1,0 +1,6 @@
+{
+  "id": "OA-TBFM-003",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: The output is a caller-owned struct-of-arrays with a stated capacity, one `Vec` per column sharing an index, reserved once; rows round-trip through the columns, a push at capacity writes nothing and says so, and the staged row keeps its budgeted size (RULESET A3, A7, C2)."
+}

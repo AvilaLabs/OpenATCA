@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-009",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The same seed, truth and site give identical plots and identical CAT048 bytes; a different seed differs; an aircraft's plots do not depend on which other aircraft are in the truth."
+}

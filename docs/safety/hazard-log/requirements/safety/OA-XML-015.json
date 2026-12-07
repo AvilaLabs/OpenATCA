@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-015",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Compares a span to a string, decoding references on the fly without allocating, and returns the error `decode_into` would return for the same span: it does not stop at the first mismatch, so the rest of the span is validated either way."
+}

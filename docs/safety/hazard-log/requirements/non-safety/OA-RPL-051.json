@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-051",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A NOTAM leaves the table at the first sweep after its end or cancelled time in replay time; one with no end time leaves after thirty days without an update; a reader can ask how many are in force at a time."
+}

@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "POINT-OUT-SYMBOL-ONLY",
+  "revisit": true,
+  "detail": "A symbol-only data block (no altitude and no flight shown) carries no PO row, because it holds only doubt tags and the layout counts such targets as blockless; a point-out on that target is not seen on the scope, only in the entry's result and on the chain. Revisit after 0.1.0: give the block its row and count it in the layout. Mitigates HZ-ENTRY-001 when closed."
+}

@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-HYSTERESIS",
+  "revisit": true,
+  "detail": "The alert has no hysteresis, so a pair that leaves and returns across a limit is a new episode and the episode count is higher than an alert log with conflict alert's hysteresis would give. Revisit after 0.1.0: add hysteresis before any rate is quoted or adopted."
+}

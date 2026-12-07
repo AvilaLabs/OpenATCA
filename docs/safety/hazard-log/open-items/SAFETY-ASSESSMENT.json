@@ -1,0 +1,5 @@
+{
+  "type": "TODO-PROSE",
+  "id": "SAFETY-ASSESSMENT",
+  "detail": "Complete the system/function hazard analysis with facility context, operational barriers, probability allocation, and approved severity before assigning assurance levels."
+}

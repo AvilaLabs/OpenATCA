@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-SKIPPED-NEIGHBOUR-CLEAR",
+  "revisit": true,
+  "detail": "An untracked target near a track that was skipped (unconfirmed, radar disagreeing, ambiguous or over budget) is judged against the tracks that remain and can be reported clear. Revisit after 0.1.0: report it as not fully judged."
+}

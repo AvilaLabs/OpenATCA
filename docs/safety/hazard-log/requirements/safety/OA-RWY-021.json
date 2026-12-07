@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-021",
+  "function": "runway_assignment_verification",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: incomplete identity, malformed geometry, capacity overflow or partial output could bind an ARV result to the wrong flight or path. The bounded pure core preserves the full supplied identity and refuses before output mutation. The tests establish synthetic API behavior only; caller source binding and operational warning delivery are not implemented."
+}

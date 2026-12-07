@@ -1,0 +1,6 @@
+{
+  "id": "OA-FIXM-019",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: A message's `xsi:type` is read as a QName: its prefix is resolved with the namespaces in scope and the (namespace, local name) pair must be the NAS namespace and `FlightMessageType` (an undeclared prefix, or a foreign namespace, is `NotFlightMessage`). Namespace URIs compare by their expanded text, so an escaped spelling of a FIXM, NAS or XSI URI decodes like the plain one."
+}

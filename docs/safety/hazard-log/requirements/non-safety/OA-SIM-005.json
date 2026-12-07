@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-005",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Detection, false-plot and split-plot rates match the profile within 4.5 binomial standard deviations; false plots are uniform in area over the coverage disc and in azimuth, timed by the beam; split plots repeat the plot time and differ by the stated range and azimuth offsets."
+}

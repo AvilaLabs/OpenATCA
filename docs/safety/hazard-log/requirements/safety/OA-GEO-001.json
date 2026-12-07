@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEO-001",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `LatLon` rejects latitude outside [-90, 90], longitude outside [-180, 180], and non-finite values."
+}

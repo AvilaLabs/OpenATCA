@@ -1,0 +1,6 @@
+{
+  "id": "OA-TAR-005",
+  "function": "offline_tar_archive_reader",
+  "rationale": "This bounds a generic archive reader for offline datasets; it has no direct controller or alert effect.",
+  "register_clause": "A size over the entry limit, a name over the name limit, a long-name or PAX record over the metadata limit, a bad checksum, a non-octal size, a non-UTF-8 name, a negative base-256 size and data after a lone zero block are each refused with a typed error carrying the offset, and the reader then refuses further calls."
+}

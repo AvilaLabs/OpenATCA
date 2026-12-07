@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-013",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "Scanning a day archive decodes gzip and plain trace files, skips other entries, counts and names a corrupt gzip and a JSON error without stopping, delivers one batch per trace with reports, and applies the time window."
+}

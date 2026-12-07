@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-012",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: An alert that does not fit the open table is logged at once and counted, and the net reads degraded."
+}

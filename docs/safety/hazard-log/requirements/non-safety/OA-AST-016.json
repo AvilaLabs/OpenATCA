@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-016",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "4000 random mutations of the corpus (and 4000 arbitrary byte strings) never panic, and every mutation that is accepted re-encodes to exactly the bytes it was decoded from."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-176",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "`OAF2` frames decode identically however the stream is chunked, damage in one is a CRC error at its offset with resynchronisation on to the next frame of either version, and every byte is delivered or counted skipped."
+}

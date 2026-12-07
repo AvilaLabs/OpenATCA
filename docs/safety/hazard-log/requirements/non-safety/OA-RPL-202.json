@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-202",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A claim on a flight-plan identifier held by another flight succeeds only if that flight's newest SFDPS message is older than the claiming message; otherwise the old message does not take the identifier, and is counted (`plan_refused_old`). A TBFM update for the identifier links to the owner. A claim with no source time (TBFM, or an SFDPS message with no timestamp) takes the identifier as before."
+}

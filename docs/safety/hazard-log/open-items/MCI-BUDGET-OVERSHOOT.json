@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-BUDGET-OVERSHOOT",
+  "revisit": true,
+  "detail": "The pair budget is checked before each controlled track, so a frame can form up to one track's pairs more than the budget. Revisit after 0.1.0: check it per pair or cap each track."
+}

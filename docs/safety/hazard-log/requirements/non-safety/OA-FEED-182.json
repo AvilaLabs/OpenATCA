@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-182",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "A copy-work refusal leaves the reader unchanged and charges no copied bytes; retry copies the complete offered input exactly once. A copy allowance equal to the bytes taken passes and one byte less is refused; likewise a compaction allowance equal to the buffered bytes that must move passes and one byte less is refused with nothing moved."
+}

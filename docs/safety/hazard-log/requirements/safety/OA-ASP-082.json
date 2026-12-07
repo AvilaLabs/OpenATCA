@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-082",
+  "function": "adaptation_sector_tiling_check",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "An input too large to check must not read as a checked adaptation."
+}

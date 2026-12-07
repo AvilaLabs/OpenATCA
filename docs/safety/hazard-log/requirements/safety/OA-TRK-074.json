@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-074",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Radar registration uses a reference aircraft only after it has made five steady residuals and at least four distinct references are current, and only when its mean residual agrees with the median of the others'; a few references that misreport their position (two of twelve, 250 m) do not move the estimate, which stays within 10 m and 0.015 degree of the truth, and two references alone teach nothing. Through the fusion layer, two of eight ADS-B aircraft displaced 200 m leave the estimate within 20 m."
+}

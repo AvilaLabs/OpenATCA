@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-044",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A time difference is never saturated: where it can exceed an `i64` (the quality carry age, the query bracket, interpolation) the overflow reads as \"not within\", and the steps of one leg the smoother subtracts without a check never exceed `leg_gap_ms`."
+}

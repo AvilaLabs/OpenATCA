@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-ABI-AFTER-HANDOVER-STORED",
+  "revisit": true,
+  "detail": "An ABI (advance boundary information) is meant for the receiving centre before handover, but the NAM flight runtime holds no handover state, so OA-NAM-040 stores an ABI for any held plan even after the flight has been handed over. Revisit after 0.1.0: refuse or ignore an ABI once the plan's flight is handed over. Mitigates HZ-FLIGHTDATA-001 when closed."
+}

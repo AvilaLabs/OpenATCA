@@ -1,0 +1,6 @@
+{
+  "id": "OA-JSON-003",
+  "function": "structured_weather_and_trajectory_input",
+  "hazard_id": "HZ-STRUCTURED-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains structured_weather_and_trajectory_input; failure can contribute to the stated hazard. Register clause: Numbers are kept as their source text; `as_f64` returns `None` when the value is not finite, and `as_i64` returns `None` for a fraction, an exponent or a value outside `i64` (`i64::MIN` and `i64::MAX` are accepted)."
+}

@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-NO-ALTITUDE-INTRUDER",
+  "revisit": true,
+  "detail": "An untracked target that reports no altitude is not judged (counted NoAltitude), so a Mode A only intruder is never alerted. Revisit after 0.1.0: decide with the controllers whether such a target is alerted horizontally."
+}

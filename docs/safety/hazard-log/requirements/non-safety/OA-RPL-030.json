@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-030",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The ADS-B aircraft table keeps, per address (the 24-bit address, with the non-ICAO bit making a separate key), the latest report (time, latitude, longitude, barometric altitude, ground speed, track, flags, source type) and counts; callsign, squawk, category and the quality fields (NIC, NACp, NACv, SIL, SIL type, version, GVA, SDA) are carried forward from reports that have them."
+}

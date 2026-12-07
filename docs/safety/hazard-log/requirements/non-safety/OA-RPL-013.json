@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-013",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The state hash does not depend on slot assignment or eviction history, and changes when any column changes; an empty table's hash does not depend on capacity."
+}

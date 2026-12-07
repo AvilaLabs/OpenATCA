@@ -1,0 +1,6 @@
+{
+  "id": "OA-ZIP-062",
+  "function": "bounded_archive_and_compressed_input",
+  "hazard_id": "HZ-ARCHIVE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: Offsets read from the archive (the zip64 locator and record, a local header) are added to constants with checked arithmetic: a value that would wrap is a typed truncation error, never a panic or a wrapped offset."
+}

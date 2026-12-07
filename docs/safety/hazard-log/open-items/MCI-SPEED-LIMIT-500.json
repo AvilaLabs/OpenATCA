@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-SPEED-LIMIT-500",
+  "revisit": true,
+  "detail": "A track with a speed over 500 m/s (our own range limit) is counted SpeedOutOfRange and not judged, though a fast military aircraft may exceed it. Revisit after 0.1.0: set the limit from a sourced maximum."
+}

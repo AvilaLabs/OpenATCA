@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-017",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Every parse, decode and apply failure is counted under its own kind (XML, unsupported root, bad GUFI, bad timestamp, malformed field, TBFM field, and the rest); REJECT and STATUS frames are counted and not decoded. Nothing is silently skipped."
+}

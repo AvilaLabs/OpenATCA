@@ -1,0 +1,6 @@
+{
+  "id": "OA-E1-002",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: a false `implemented` disposition can overstate assurance coverage if its test or CI evidence reference is absent or invalid, or provider inheritance is treated as verified. Exact source references are checked and missing facts remain explicit; these statuses are engineering evidence handling, not compliance findings, an ATO, or FAA authorization."
+}

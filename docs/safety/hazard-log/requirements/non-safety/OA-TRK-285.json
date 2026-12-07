@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-285",
+  "function": "synthetic_truth_and_fusion_study",
+  "rationale": "This builds or scores synthetic paths and study data; truth labels and evaluation metrics are not tracker runtime inputs.",
+  "register_clause": "A synthetic path is refused when its start or any knot position is not finite or lies more than 20,037,508 m (half the Earth's circumference) from the plane origin, or when an altitude or vertical rate is past 204,800 ft or 262,144 fpm; no truth is built from it."
+}

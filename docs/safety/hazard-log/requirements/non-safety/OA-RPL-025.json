@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-025",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Replaying the real SCDS recordings under `OPENATCA_REC` (SFDPS and TBFM) twice and with another read size gives identical checkpoints and the same final state hash, with no frame, gzip or clock error and TBFM rows linked to SFDPS flights (skipped if unset). The final hash equals that of the earlier all-in-memory replay."
+}

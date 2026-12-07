@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-013",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Reaching a row, text, polygon or vertex capacity is a refusal naming the table, with the rows, string table, polygons and vertices exactly as before (IF-R1); a document over the element limit is refused likewise."
+}

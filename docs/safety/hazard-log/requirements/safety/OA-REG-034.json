@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-034",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "A recorder clock lag silently removing most of a feed would present a partial picture as complete (RULESET S8)."
+}

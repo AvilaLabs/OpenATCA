@@ -1,0 +1,6 @@
+{
+  "id": "OA-TBFM-022",
+  "function": "offline_sample_and_coverage_diagnostics",
+  "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
+  "register_clause": "Values are trimmed of outer whitespace; the site-adapted labels (`gat`, `cfg`, `scn`, `cat`) may hold interior spaces (printable ASCII), identifiers and fixes may not. The TBFM schema is not in the repository, so that labels allow spaces is a decision, not a confirmed rule."
+}

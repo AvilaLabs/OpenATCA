@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-008",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Barometric altitude is not smoothed: exact at a report time, the linear interpolation between the bracketing reports otherwise, absent if either lacks it; vertical rate is the reported rate interpolated, else the altitude difference over a bracket of 2 s or more."
+}

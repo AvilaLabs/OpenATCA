@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-062",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A forward step of the receive times confirmed by three consecutive frames (each no earlier than the one before, all more than 2 minutes ahead) moves the clock to the third frame and shifts the last-update times in the flight, TFMS, programme and NOTAM tables by the same amount, so no flight is evicted by the step and eviction goes on from the new time."
+}

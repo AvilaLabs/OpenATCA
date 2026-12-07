@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-021",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Admitting every ADS-B row with a valid position, at its own accuracy, keeps a real aircraft from being lost at input for its quality, source type or stale flag. Low-quality and tentative tracks are counted per frame."
+}

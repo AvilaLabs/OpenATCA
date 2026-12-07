@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-007",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The stroke font has every character of A to Z, 0 to 9 and ` .,/-+:()*#` with the up and down arrows and `<` `>`, sorted for lookup, with every stroke on the 5 by 8 grid; lowercase folds to capitals and an unknown character draws a crossed box."
+}

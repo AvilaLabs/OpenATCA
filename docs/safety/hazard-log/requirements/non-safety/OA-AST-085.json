@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-085",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A refusal by the typed layer in a record that is not the first (a value out of range, a compound primary subfield that is not the shortest, which is named before a failure of the same item) names the record, the item and the offset."
+}

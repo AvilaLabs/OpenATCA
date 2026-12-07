@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-002",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Accepts elements, attributes in either quote style, namespace declarations, comments, CDATA sections and whitespace, and produces a flat struct-of-arrays document in which every name, value and text is a span into the input; whitespace-only text between markup is not stored. `Parser::new` returns a `Result` (OA-XML-027)."
+}

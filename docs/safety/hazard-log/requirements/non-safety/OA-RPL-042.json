@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-042",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A TFMS flight row older (by `sourceTimeStamp`) than the flight's latest is refused whole and counted; an equal time applies."
+}

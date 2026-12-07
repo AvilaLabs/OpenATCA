@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-019",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: an accidentally changed default or a replay profile that exceeds its declared bounds could make a recorded comparison incomplete or its resource behavior misleading. The explicit profile is bounded and leaves historical defaults unchanged; capacity exhaustion refuses. This is offline recorded-replay evidence, not operational runtime or traffic-capacity evidence."
+}

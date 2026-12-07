@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-181",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A forward run of `CLOCK_CONFIRM_FRAMES` candidates is a step with no vote (in merged order the other feeds are silent over the gap); a backward run is a step only if the feeds backing the new time (the stepping feed and every other feed with an open candidate on that side within the tolerance of the frame) are at least as many as those backing the old clock (every other feed with an accepted frame, no candidate and a last frame within the tolerance of the clock). A refused backward run is counted in `steps_outvoted` and asks again on the feed's next candidate."
+}

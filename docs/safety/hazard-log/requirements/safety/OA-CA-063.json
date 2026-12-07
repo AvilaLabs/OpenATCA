@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-063",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "A hysteresis or look-ahead other than the stated one would end an alert early, split one conflict into several, or open alerts on a different horizon than the one the controller is told."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-010",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: In INACTIVE, an Activate request sends an IRQ and goes to ACTIVATING; every other event is ignored, and a request to send is refused (NAS-IC-82422100 Figure 3-3)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-196",
+  "function": "raw_capture_rate_measurement_for_retention",
+  "rationale": "This is a bounded offline measurement over operator-supplied raw recordings. It may inform retention sizing, but does not update live feed, track, flight, or alert state; its clause explicitly disclaims capture continuity and a future traffic maximum.",
+  "register_clause": "`oa-feed measure-rate` accepts at most 256 guarded regular raw-OAF files, with per-file and aggregate byte caps, and uses the production frame reader/sealed-window gate to aggregate only validated frame byte counts by receive-time UTC hour. It refuses gzip, damaged/truncated/unframed input and sealed-window drops, emits aggregate counts and first/last frame times without payloads or IDs, and discloses that edge buckets may be partial and capture continuity is unverified. Its observed sample peak is operator-supplied measurement input; it does not establish a future traffic maximum or continuous hourly coverage."
+}

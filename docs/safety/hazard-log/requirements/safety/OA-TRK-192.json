@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-192",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: A measurement more than the limit ahead is held unless it completes a run of three consecutive far-ahead measurements (each no earlier than the one before by more than the window) from at least min(2, live sensors) distinct sensors and min(3, live tracks) distinct addresses, the run kept in a bounded buffer of the last 8; with no live track, or with every live track its own address and every live sensor its own sensor, it steps at once (nothing else is at stake). A run from one sensor does not step while two are live and steps when a second joins; a whole-feed pause of 30 s steps after three measurements and the tracks continue; one aircraft from one sensor after a 15 s gap steps at once. A live sensor is one with a measurement accepted within the drop age of the clock, kept in a table of 64 (a full table reuses the least recently accepted place and counts it)."
+}

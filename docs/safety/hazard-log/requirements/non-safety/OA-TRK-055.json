@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-055",
+  "function": "synthetic_truth_and_fusion_study",
+  "rationale": "This builds or scores synthetic paths and study data; truth labels and evaluation metrics are not tracker runtime inputs.",
+  "register_clause": "Synthetic truth is exact by construction: a smooth analytic path (straight legs, turns, climbs) written as one-second knots, interpolated by `oa_truth::truth_at` within a centimetre of the analytic path."
+}

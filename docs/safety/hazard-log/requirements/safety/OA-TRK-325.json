@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-325",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Initiation has a named work budget shared by all radars of a bucket. The remaining budget is divided among radars with plots, carrying unused credit forward. Candidate visits, address lookups, index construction/query, exact tests and retirement are charged before their work; exhaustion preserves unvisited candidates, explicitly refuses omitted plots and restores scratch buffers. Partial plot pairs never reach the assignment solver."
+}

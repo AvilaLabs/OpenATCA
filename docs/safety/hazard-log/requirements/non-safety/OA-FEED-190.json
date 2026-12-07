@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-190",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "The compatibility `FrameReader::push` and `next` use a work allowance sized to the reader's own buffer, so a large buffer never stalls silently: an 8 MiB buffer takes 6 MiB offered in one `push`, decodes it with `next`, and reports no work refusal."
+}

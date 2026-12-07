@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-026",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Same-time rows identical in position and NACp are collapsed before the conflict check, so 1,000 identical rows cost no pair evaluations beyond the rows themselves."
+}

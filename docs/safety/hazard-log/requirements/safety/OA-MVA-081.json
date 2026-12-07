@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-081",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Rasterising stops as soon as the overlap-record cap is reached (the remaining sectors are not painted), and a chart is also refused once its cell visits (one per cell of each sector, so overlap repeats count, one per row of a sector's row table and one per row an edge crosses) pass `MAX_CELL_VISITS` (40 million, about 6 times the largest real chart's 6.99 million), so the cost of a refusal, and of an accepted chart, is bounded by that budget."
+}

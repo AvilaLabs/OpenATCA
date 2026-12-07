@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-429",
+  "function": "radar_only_code_conflict",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Two radars reporting different codes on one track can mean two aircraft drawn as one; the flag shows it without changing the track."
+}

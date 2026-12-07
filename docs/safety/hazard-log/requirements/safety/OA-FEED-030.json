@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-030",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Replaying a compressed recording gives a health record, summary and byte count identical to replaying the same frames uncompressed; a file cut by a crash replays every frame up to the cut and is reported truncated with the bytes recovered; damaged gzip data is reported and the frames before it still replay."
+}

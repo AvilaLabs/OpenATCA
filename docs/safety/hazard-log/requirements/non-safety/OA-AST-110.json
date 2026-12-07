@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-110",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A record worked out by hand from the Ed 2.4 item definitions (I010, I040 with first extension, I131, I080, I073, I140, I090 with two extensions, I210, I145, I155, I160, I170, I020) decodes to the expected values and encodes to the same octets in Ed 2.4."
+}

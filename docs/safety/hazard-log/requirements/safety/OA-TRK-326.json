@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-326",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Aircraft addresses offered to fusion or radar validation fit 24 bits plus the non-ICAO flag (at most `0x01ff_ffff`), or the radar's absent-address marker. An address outside that domain is refused and counted before it can enter a pending queue or claim a reserved local radar key. Local key exhaustion is refused without wrapping, issuing the absent marker or reusing a key."
+}

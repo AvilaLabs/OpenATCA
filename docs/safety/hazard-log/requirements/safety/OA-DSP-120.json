@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-120",
+  "function": "terminal_aids",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "A ghost at the wrong place would space an aircraft against a point that is not there."
+}

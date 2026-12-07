@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-022",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: A ring coordinate too large for the scaler (twelve integer digits at 1e-7, or a sum past `i64`) is refused, not wrapped: the polygons field is a counted error with nothing kept, and a following message still decodes."
+}

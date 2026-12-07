@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-268",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A recording with no monotonic time (`OAF1` frames, or `process_frame`) replays exactly as before the field existed: the same clock, tables, counters and `replay_state_digest`."
+}

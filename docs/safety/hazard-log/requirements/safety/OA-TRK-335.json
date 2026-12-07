@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-335",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: A numerical refusal inside a per-track update or late replay restores every saved track-transaction field, history entry, prior output column and overflow value, including refusal after a partial replay emitted output. The saved statistics are restored except for one saturating numerical-refusal increment. Event admission and any clock/tick work preceding that transaction remain recorded. No partially replayed state or row is committed."
+}

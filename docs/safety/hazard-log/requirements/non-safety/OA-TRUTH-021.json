@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-021",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The quality values carried forward within an aircraft come only from rows that are in range, not stale and from an ADS-B source: a row from another source does not vouch for the ADS-B rows after it."
+}

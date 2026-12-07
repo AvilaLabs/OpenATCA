@@ -1,0 +1,6 @@
+{
+  "id": "OA-STD-043",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: The TAIS `track/coast` decodes as a boolean like the other track flags (`true`, `false`, `1`, `0`; an element is no longer skipped): absent stays absent, a present but unreadable value is a counted field error and the field is absent, and the stats keep its presence count and a `[false, true]` count (fifth flag), which the summary prints."
+}

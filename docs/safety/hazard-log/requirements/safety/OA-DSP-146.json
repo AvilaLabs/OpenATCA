@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-146",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "When tracking fails, track availability is silently absent and the scope would go blank. The scope draws the latest raw reports as bare positions under a banner with the age of the newest report, the track nets say they are not running, and tracks return only after 10 healthy frames, so a controller is told of the degraded state and is not shown a conflict-alert picture that is no longer being computed."
+}

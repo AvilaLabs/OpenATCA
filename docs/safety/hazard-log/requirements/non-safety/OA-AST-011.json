@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-011",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "`encode(decode(bytes))` equals the bytes for every block the decoder accepts, and `decode(encode(record))` equals the record, for blocks with every typed item and every untyped item."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-178",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "`--duration` is refused above 10 years (`MAX_DURATION_SECS`, 315 360 000 s) and `--summary-every` above one day (`MAX_SUMMARY_SECS`, 86 400 s), including `u64::MAX`, at parse time; at the limits a run does not panic. Every `Instant` offset in the binary is checked."
+}

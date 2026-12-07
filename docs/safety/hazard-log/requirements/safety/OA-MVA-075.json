@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-075",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. The retained code marks a sector incomplete after nodata or missing tiles and keeps its margin as an upper bound. Exclusion from the former complete-terrain distribution and the per-sector nodata report were CLI behavior, historical source only."
+}

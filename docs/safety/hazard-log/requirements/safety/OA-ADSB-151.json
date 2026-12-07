@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-151",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: A pair beyond the position allowance whose time gap is not a positive number (NaN, zero, negative) or whose distance is not a number is a jump of the cap kind; within the allowance it is plausible whatever the gap; the allowance widens the cap and the ceiling alike."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-033",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: Message-number arithmetic in the session is reduced modulo 1000 before it is used, so no `u16` value in `next_number`, `rx_last_number` or a header number can overflow it."
+}

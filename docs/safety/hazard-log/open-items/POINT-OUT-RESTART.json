@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "POINT-OUT-RESTART",
+  "revisit": true,
+  "detail": "Open point-outs are held in the session only. A restart without replaying the input log loses them and leaves their requests on the audit chain with no end, so a position that was told of a point-out is not told it is gone, and the controllers re-enter any that are still needed. Revisit after 0.1.0: carry them in the checkpoint, or record an ended entry for each at start. Mitigates HZ-ENTRY-001 when closed."
+}

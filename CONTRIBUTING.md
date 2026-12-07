@@ -48,11 +48,17 @@ cargo run -p oa-trace -- --root "$PWD"
 cargo test -p oa-sealed --test targets
 ```
 
-If you change `docs/safety/hazard-log.json`, also run:
+If you change anything under `docs/safety/hazard-log/`, also run:
 
 ```sh
+python3 tools/test_hazard_log.py && python3 tools/hazard_log.py check
 python3 tools/test_generate_safety_tables.py && python3 tools/generate_safety_tables.py
 ```
+
+The hazard log is kept as one file per entry, so two changes that touch different entries do not
+collide. A new requirement's assessment goes in `docs/safety/hazard-log/requirements/<class>/<ID>.json`,
+where the class is `safety`, `non-safety` or `withdrawn`. A test link goes in the hazard's
+`verification_refs` in `docs/safety/hazard-log/hazards/<id>.json`.
 
 ## Sign-off
 

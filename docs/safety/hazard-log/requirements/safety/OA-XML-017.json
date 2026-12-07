@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-017",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Never panics: every truncation, every single-byte replacement, deletion and duplication of valid messages, and arbitrary byte strings, give a document or an error."
+}

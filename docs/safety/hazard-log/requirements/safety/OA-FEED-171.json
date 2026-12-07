@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-171",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: A recording that stopped at its size cap makes the run exit non-zero with the reason printed (`Recorder::exit_reason`; a failure takes precedence over the cap); a healthy recording has no reason. Tested on the mapping function."
+}

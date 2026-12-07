@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-023",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Template 5.40 decodes a hand-built message: the codestream's samples are the packed integers and are scaled by `(R + X * 2^E) / 10^D`; a bitmap spreads the values over the grid; a field of 0 bits per value is constant and has no codestream."
+}

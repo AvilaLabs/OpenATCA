@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-002",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `atan`, `asin`, `acos` and `atan2` are faithfully rounded over their whole domains against the same kind of reference, including arguments near 1, subnormals and ratios beyond 2^60."
+}

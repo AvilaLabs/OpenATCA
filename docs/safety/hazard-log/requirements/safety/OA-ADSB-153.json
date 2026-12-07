@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-153",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: `is_jump` is true exactly when `jump_verdict` is not `Plausible`."
+}

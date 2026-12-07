@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-060",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The clip reader's caps are 4 GiB and 50 million rows; a row total exactly at the cap is accepted and one past it refused; after the cap is crossed later frames change nothing; frames that are not messages are ignored; dropped records, undecodable payloads and a cut frame are each counted once; `ClipError` has its message texts."
+}

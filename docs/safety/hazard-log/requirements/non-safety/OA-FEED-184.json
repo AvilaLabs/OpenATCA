@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-184",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "After the first bad-magic byte is reported, a resynchronisation scan refused with zero candidate-position allowance retains the unexamined suffix at its current offset; retry finds the next frame, counts each examined start position and records every skipped prefix byte. The scan is charged the buffered bytes minus three: that allowance passes and one position less is refused."
+}

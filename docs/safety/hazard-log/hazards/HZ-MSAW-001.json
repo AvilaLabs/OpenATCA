@@ -1,0 +1,539 @@
+{
+  "id": "HZ-MSAW-001",
+  "function": "minimum_safe_altitude_warning",
+  "cause": "Missing or contradictory altitude, missing terrain/obstacle coverage, stale evidence, or unreported degradation causes an unsafe path to be evaluated as clear.",
+  "effect": "A terrain or obstacle warning may be absent or misleading during descent or approach.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A missed terrain warning can contribute to controlled flight into terrain; consequence candidate only.",
+  "mitigation_requirement_ids": [
+    "OA-MSAW-001",
+    "OA-MSAW-002",
+    "OA-MSAW-003",
+    "OA-MSAW-004",
+    "OA-MSAW-005",
+    "OA-MSAW-006",
+    "OA-MSAW-007",
+    "OA-MSAW-008",
+    "OA-MSAW-009",
+    "OA-MSAW-010",
+    "OA-MSAW-011",
+    "OA-MSAW-012",
+    "OA-MSAW-013",
+    "OA-MSAW-014",
+    "OA-MSAW-015",
+    "OA-MSAW-016",
+    "OA-MSAW-017",
+    "OA-MSAW-018",
+    "OA-MSAW-019",
+    "OA-MSAW-020",
+    "OA-MSAW-021",
+    "OA-MSAW-022",
+    "OA-MSAW-023",
+    "OA-MSAW-024",
+    "OA-MSAW-039",
+    "OA-MSAW-042",
+    "OA-MSAW-043",
+    "OA-MSAW-044",
+    "OA-MSAW-045",
+    "OA-MSAW-046",
+    "OA-MSAW-053",
+    "OA-MSAW-054",
+    "OA-MSAW-057",
+    "OA-MSAW-090",
+    "OA-MSAW-091",
+    "OA-MSAW-058",
+    "OA-MSAW-059",
+    "OA-MSAW-060",
+    "OA-MSAW-064",
+    "OA-MSAW-065",
+    "OA-MSAW-067",
+    "OA-MSAW-068",
+    "OA-MSAW-069",
+    "OA-MSAW-070",
+    "OA-MSAW-075",
+    "OA-MSAW-079",
+    "OA-MSAW-080",
+    "OA-MSAW-081",
+    "OA-MSAW-082",
+    "OA-MSAW-083",
+    "OA-MSAW-084",
+    "OA-MSAW-092",
+    "OA-MSAW-093"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-MSAW-001 through OA-MSAW-079 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-MSAW-001",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_configuration_out_of_range_is_refused_naming_the_key"
+    },
+    {
+      "requirement_id": "OA-MSAW-002",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "aircraft_on_the_ground_are_excluded_and_counted"
+    },
+    {
+      "requirement_id": "OA-MSAW-003",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_track_with_no_altitude_is_counted_and_listed_and_the_net_stays_running"
+    },
+    {
+      "requirement_id": "OA-MSAW-004",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "no_terrain_or_chart_coverage_is_counted_and_never_treated_as_safe"
+    },
+    {
+      "requirement_id": "OA-MSAW-005",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "over_budget_the_lowest_predicted_altitudes_are_evaluated_first_and_the_rest_counted"
+    },
+    {
+      "requirement_id": "OA-MSAW-006",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "guam_synthetic_an_early_descent_onto_rising_terrain_alerts_caution_then_warning"
+    },
+    {
+      "requirement_id": "OA-MSAW-007",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "guam_synthetic_with_an_inhibition_there_is_no_alert_and_the_inhibition_is_visible"
+    },
+    {
+      "requirement_id": "OA-MSAW-008",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_floor_is_the_higher_of_terrain_and_obstacle_with_clearances_and_the_chart_is_none"
+    },
+    {
+      "requirement_id": "OA-MSAW-009",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_corridor_gives_its_floor_only_where_the_whole_query_circle_is_inside"
+    },
+    {
+      "requirement_id": "OA-MSAW-010",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_grade_follows_the_time_to_the_violation"
+    },
+    {
+      "requirement_id": "OA-MSAW-011",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "one_alert_per_track_ends_after_the_hysteresis"
+    },
+    {
+      "requirement_id": "OA-MSAW-012",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_full_open_table_logs_the_alert_at_once_and_counts_it"
+    },
+    {
+      "requirement_id": "OA-MSAW-013",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_full_log_counts_what_it_drops_and_the_net_reads_degraded"
+    },
+    {
+      "requirement_id": "OA-MSAW-014",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_cycle_out_of_order_or_with_the_wrong_floors_publishes_unavailable"
+    },
+    {
+      "requirement_id": "OA-MSAW-015",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_sample_points_follow_the_straight_path_with_a_radius_that_covers_the_gaps"
+    },
+    {
+      "requirement_id": "OA-MSAW-016",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_descent_between_two_points_is_judged_at_the_lowest_altitude_of_the_span"
+    },
+    {
+      "requirement_id": "OA-MSAW-017",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_report_gives_the_reason_of_highest_priority_and_the_whole_count"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "an_unknown_vertical_rate_predicts_a_descent_and_is_flagged"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_prediction_is_the_rate_less_two_standard_deviations_when_the_rate_is_known"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "an_unknown_rate_is_predicted_at_least_a_1000_fpm_descent"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_aircrafts_own_descent_counts_one_and_two_tenths_rounded_up"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_worst_of_the_tracker_and_the_own_rate_is_taken_in_both_directions"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_reported_climb_or_level_rate_never_lowers_the_descent_prediction"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_reported_rate_of_the_newest_report_is_the_own_rate_and_the_newest_report_must_be_fresh"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "without_a_reported_rate_the_own_rate_is_the_change_of_altitude_over_at_least_four_seconds"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_reference_altitude_is_held_to_ten_seconds_then_the_report_before_the_newest_takes_over"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_report_after_a_gap_over_ten_seconds_starts_the_reference_again"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "twenty_reports_a_second_keep_the_reference_in_the_ten_seconds"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_evidence_is_sixteen_bytes_and_holds_the_altitude_and_rate_bounds"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_rate_the_shell_flags_unknown_is_published_unknown_and_counted_with_the_rate_it_gives"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_terrain_warning_rate_takes_the_aircrafts_own_reported_descent_within_ten_seconds"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_reported_rate_and_the_rate_of_the_altitudes_are_read_apart"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_age_the_own_rate_is_given_at_is_the_callers_and_the_terrain_warning_takes_ten_seconds"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_reported_rate_is_held_inside_the_field_and_never_becomes_none"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_altitude_and_the_reference_time_are_packed_apart_and_read_back_exactly"
+    },
+    {
+      "requirement_id": "OA-MSAW-018",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_level_own_rate_does_not_lower_a_climbing_known_track"
+    },
+    {
+      "requirement_id": "OA-MSAW-019",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_bad_row_is_counted_and_listed_and_an_unusable_radius_takes_the_largest_and_none_is_shrunk"
+    },
+    {
+      "requirement_id": "OA-MSAW-020",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_descent_between_two_points_is_judged_at_the_lowest_altitude_of_the_span"
+    },
+    {
+      "requirement_id": "OA-MSAW-021",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_higher_floor_never_removes_an_alert_over_a_sweep"
+    },
+    {
+      "requirement_id": "OA-MSAW-022",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_descent_between_two_points_is_judged_at_the_lowest_altitude_of_the_span"
+    },
+    {
+      "requirement_id": "OA-MSAW-023",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_capacity_above_its_bound_is_refused_naming_the_key"
+    },
+    {
+      "requirement_id": "OA-MSAW-024",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_same_cycles_give_the_same_alerts"
+    },
+    {
+      "requirement_id": "OA-MSAW-039",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "resilience_terrain_gap_during_active_warning_recovers_with_clean_control"
+    },
+    {
+      "requirement_id": "OA-MSAW-042",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_normal_three_degree_approach_in_its_corridor_does_not_alert"
+    },
+    {
+      "requirement_id": "OA-MSAW-044",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "no_obstacle_data_is_no_coverage_and_the_net_reads_degraded"
+    },
+    {
+      "requirement_id": "OA-MSAW-045",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_track_flagged_with_no_altimeter_setting_is_counted_listed_and_evaluated"
+    },
+    {
+      "requirement_id": "OA-MSAW-046",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_sample_points_follow_the_straight_path_with_a_radius_that_covers_the_gaps"
+    },
+    {
+      "requirement_id": "OA-MSAW-053",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_departure_climbing_normally_does_not_alert_and_one_levelling_off_below_its_floor_does"
+    },
+    {
+      "requirement_id": "OA-MSAW-054",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_corridor_index_gives_the_answer_of_looking_at_every_corridor"
+    },
+    {
+      "requirement_id": "OA-MSAW-057",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "below_the_chart_but_above_the_alert_floor_is_listed_and_counted_and_never_an_alert"
+    },
+    {
+      "requirement_id": "OA-MSAW-058",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "an_area_clearance_replaces_the_general_one_outside_the_corridors"
+    },
+    {
+      "requirement_id": "OA-MSAW-059",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_visual_base_leg_in_an_airport_area_alerts_only_for_a_tower_and_the_floor_is_never_an_inhibit"
+    },
+    {
+      "requirement_id": "OA-MSAW-060",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "an_approach_inside_the_capture_box_is_judged_by_the_surface_and_outside_it_by_the_general_floor"
+    },
+    {
+      "requirement_id": "OA-MSAW-064",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "an_airport_area_keeps_the_general_look_ahead_and_only_a_capture_box_shortens_it"
+    },
+    {
+      "requirement_id": "OA-MSAW-065",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "an_altitude_past_the_hold_is_not_monitored_is_counted_and_listed_and_ends_an_open_alert"
+    },
+    {
+      "requirement_id": "OA-MSAW-067",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "an_explicit_area_clearance_is_a_lower_bound_inside_a_corridor_too"
+    },
+    {
+      "requirement_id": "OA-MSAW-068",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_stale_altitude_within_the_hold_is_extrapolated_down_never_up_and_says_so"
+    },
+    {
+      "requirement_id": "OA-MSAW-069",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_net_degrades_when_more_than_the_share_of_airborne_tracks_lose_their_altitude"
+    },
+    {
+      "requirement_id": "OA-MSAW-070",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_normal_three_degree_landing_from_8_nm_to_touchdown_gives_no_alert"
+    },
+    {
+      "requirement_id": "OA-MSAW-075",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_3_5_degree_approach_flown_on_its_path_does_not_alert"
+    },
+    {
+      "requirement_id": "OA-MSAW-079",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "the_box_rules_apply_to_an_aligned_track_and_a_reciprocal_or_crossing_one_gets_the_general_rules"
+    },
+    {
+      "requirement_id": "OA-MSAW-080",
+      "file": "tools/oa-regional-session/src/msaw_provider/qnh.rs",
+      "test_name": "cold_correction_is_capped_at_the_limit_height_never_skipped"
+    },
+    {
+      "requirement_id": "OA-MSAW-080",
+      "file": "tools/oa-regional-session/src/msaw_provider/qnh.rs",
+      "test_name": "cold_correction_above_the_limit_never_raises_an_altitude"
+    },
+    {
+      "requirement_id": "OA-MSAW-081",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "msaw_is_given_the_lower_of_the_measured_and_the_predicted_altitude_at_the_measurement_age"
+    },
+    {
+      "requirement_id": "OA-MSAW-082",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_failed_cycle_is_published_unavailable_with_the_cycle_failed_reason"
+    },
+    {
+      "requirement_id": "OA-MSAW-082",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "cycle_failed_reason_has_the_next_code_and_a_banner_sized_text"
+    },
+    {
+      "requirement_id": "OA-MSAW-082",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "a_forced_cycle_error_publishes_cycle_failed_with_its_kind_and_stays_latched"
+    },
+    {
+      "requirement_id": "OA-MSAW-082",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "rows_over_the_capacity_fail_the_cycle_with_the_capacity_kind"
+    },
+    {
+      "requirement_id": "OA-MSAW-083",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "weather_doubt_degrades_a_running_net_with_its_count_and_keeps_a_worse_report"
+    },
+    {
+      "requirement_id": "OA-MSAW-083",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "a_cycle_over_refused_weather_publishes_degraded_with_the_count"
+    },
+    {
+      "requirement_id": "OA-MSAW-083",
+      "file": "tools/oa-regional-session/src/msaw_provider/qnh.rs",
+      "test_name": "metar_refusals_disagreements_and_skips_are_counted_by_reason"
+    },
+    {
+      "requirement_id": "OA-MSAW-084",
+      "file": "tools/oa-regional-session/src/msaw_provider/qnh.rs",
+      "test_name": "a_metar_is_used_only_from_the_time_it_was_received"
+    },
+    {
+      "requirement_id": "OA-MSAW-084",
+      "file": "tools/oa-regional-session/src/msaw_provider/qnh.rs",
+      "test_name": "a_newer_metar_not_yet_received_leaves_the_older_one_in_use"
+    },
+    {
+      "requirement_id": "OA-MSAW-090",
+      "file": "tools/oa-regional-session/src/msaw_provider/chart_load_tests.rs",
+      "test_name": "a_loaded_chart_counts_a_track_below_it_and_a_point_outside_it_is_chart_absent"
+    },
+    {
+      "requirement_id": "OA-MSAW-090",
+      "file": "tools/oa-regional-session/src/msaw_provider/chart_load_tests.rs",
+      "test_name": "a_track_below_the_chart_and_above_the_terrain_floor_still_raises_no_alert"
+    },
+    {
+      "requirement_id": "OA-MSAW-090",
+      "file": "tools/oa-regional-session/src/msaw_provider/chart_load_tests.rs",
+      "test_name": "the_loaded_chart_is_published_with_its_name_digest_and_sector_count"
+    },
+    {
+      "requirement_id": "OA-MSAW-091",
+      "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+      "test_name": "each_malformed_area_is_refused_and_counted_and_each_good_one_is_kept"
+    },
+    {
+      "requirement_id": "OA-MSAW-091",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "a_refused_clearance_area_degrades_msaw_for_the_whole_session_and_none_does_not"
+    },
+    {
+      "requirement_id": "OA-MSAW-092",
+      "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+      "test_name": "the_loaded_cifp_is_published_with_its_name_digest_and_counts_on_every_frame"
+    },
+    {
+      "requirement_id": "OA-MSAW-092",
+      "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+      "test_name": "a_session_with_no_cifp_runs_and_publishes_none"
+    },
+    {
+      "requirement_id": "OA-MSAW-092",
+      "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+      "test_name": "a_cifp_whose_digest_differs_is_refused_and_so_is_a_missing_one"
+    },
+    {
+      "requirement_id": "OA-MSAW-092",
+      "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+      "test_name": "a_file_that_is_not_the_declared_one_is_refused_as_that_even_if_it_is_not_a_cifp"
+    },
+    {
+      "requirement_id": "OA-MSAW-092",
+      "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+      "test_name": "a_malformed_cifp_is_refused"
+    },
+    {
+      "requirement_id": "OA-MSAW-092",
+      "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+      "test_name": "a_service_is_refused_for_cifp_settings_the_data_did_not_load"
+    },
+    {
+      "requirement_id": "OA-MSAW-092",
+      "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+      "test_name": "the_manifest_declares_the_cifp_with_its_digest_and_refuses_a_bad_row"
+    },
+    {
+      "requirement_id": "OA-MSAW-092",
+      "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+      "test_name": "cifp_settings_need_a_loaded_cifp_and_the_margin_is_never_taken"
+    },
+    {
+      "requirement_id": "OA-MSAW-093",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "an_eastbound_path_across_the_antimeridian_wraps_its_longitude_to_the_west"
+    },
+    {
+      "requirement_id": "OA-MSAW-093",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_westbound_path_across_the_antimeridian_wraps_its_longitude_to_the_east"
+    },
+    {
+      "requirement_id": "OA-MSAW-093",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_point_at_exactly_180_degrees_is_kept_and_the_next_one_east_of_it_wraps"
+    },
+    {
+      "requirement_id": "OA-MSAW-093",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_longitude_is_carried_across_the_line_by_whole_turns_and_only_outside_the_range"
+    },
+    {
+      "requirement_id": "OA-MSAW-093",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "a_path_that_does_not_cross_the_antimeridian_is_projected_as_before"
+    },
+    {
+      "requirement_id": "OA-MSAW-093",
+      "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+      "test_name": "terrain_west_of_the_antimeridian_is_read_and_the_east_side_is_counted_as_no_coverage"
+    }
+  ],
+  "proof_refs": [
+    {
+      "requirement_id": "OA-MSAW-043",
+      "file": "crates/oa-msaw/src/calc.rs",
+      "proof_name": "the_corridor_floor_is_never_below_terrain_or_obstacles_plus_the_approach_clearance"
+    }
+  ]
+}

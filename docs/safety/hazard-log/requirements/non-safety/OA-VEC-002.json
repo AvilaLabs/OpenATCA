@@ -1,0 +1,6 @@
+{
+  "id": "OA-VEC-002",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "The standalone Rust loader enforces the versioned schema, exact fields, duplicate key rejection, safe relative paths, bounded reads/JSON/work, case and member SHA-256/size bindings, symlink refusal, and exact closed file inventory for the immutable checked-in corpus. It is not a defense against concurrent hostile filesystem mutation. Every refusal stops validation; no malformed or unlisted case is skipped."
+}

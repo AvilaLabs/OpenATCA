@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-101",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "(proof) The FSPEC parser returns, for every input, either a non-empty list of FRNs with a position inside the input, or an error positioned inside the input, without panic or overflow. CAT048: every input (the FSPEC is read or refused within the 4 octets the UAP can address, so 5 octets cover all). CAT021 and CAT062: inputs of up to 3 octets."
+}

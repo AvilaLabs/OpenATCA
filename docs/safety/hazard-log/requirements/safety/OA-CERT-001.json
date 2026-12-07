@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-001",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: a damaged, substituted, or mis-scoped PVER catalog could make synthetic qualification evidence incomplete or misleading. The catalog is versioned, bounded, content-pinned and explicitly synthetic; it is not recorded truth or an authority-provided operational target set."
+}

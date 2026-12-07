@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-013",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: In DEACTIVATING, a TRS or a TRQ or the TRS timeout goes to INACTIVE; responses are still processed and sent; pending messages are abandoned and counted when the session ends (3.2.2.4.1.4)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-017",
+  "function": "offline_notam_sample_compatibility",
+  "rationale": "This checks real-message sample compatibility and does not specify an active operational consumer.",
+  "register_clause": "Every real FNS message of the local sample (`OPENATCA_SCDS`, directories named `fns*`) decodes with no rejection, no field error and no unknown path; the test reports messages, rows, rejections by reason, field errors by field, feature kinds, rows with geometry and throughput, which must be at least 20,000 messages per second (parse and decode, one thread, release builds); it skips when the variable is unset."
+}

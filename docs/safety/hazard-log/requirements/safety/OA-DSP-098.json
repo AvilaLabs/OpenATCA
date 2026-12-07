@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-098",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "A target whose flight plan is held back for doubt must not look like a target with no plan; FP? marks it."
+}

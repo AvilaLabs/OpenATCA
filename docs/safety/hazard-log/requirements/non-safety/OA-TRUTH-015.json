@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-015",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "On the real ZAU ADS-B clip (skipped when `OPENATCA_ADSB_CLIP` is unset) the accounting balances, the model's 95 % radius covers 85 to 99.5 % of hidden reports, the leave-one-out horizontal p95 is under the 50 m gate, nothing is answered before an aircraft's first report, and two builds are identical."
+}

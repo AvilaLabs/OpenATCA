@@ -1,0 +1,6 @@
+{
+  "id": "OA-CORE-001",
+  "function": "guarded_archive_path_policy",
+  "rationale": "This is a caller path-access policy for private archives, not a rule for decoding or applying aviation data.",
+  "register_clause": "Replaying a recorded ADS-B clip uses measurement time, preserves tracker row times and coasting flags, and produces the same update stream for the same clip and settings."
+}

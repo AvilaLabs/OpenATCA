@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-034",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: What is proved and what is tested for OA-CA-033: - Nothing in it is proved. Tested by deterministic random pairs in `grid::tests`: - the squared chord of two vectors with components in [-1, 1] is finite and not negative; - the chord is never longer than the exact distance the evaluation uses, on 200,000 pairs up to 85 degrees and 400 km apart, the smallest ratio being 1.000000068; - where the flat test is valid it accepts every pair the exact projection accepts; - the chord is symmetric and zero for one point; - the flat test's validity only narrows as a tangent or the radius grows. A proof of this did not finish in ten minutes. - Tested in `tests/ca.rs` through the full grid and cycle against an exact oracle: - a pair at its reach at the tangent point, up to 85 degrees, both hemispheres, three band sizes; - pairs across \u00b1180 degrees at 60, 75 and 84.9 degrees, found at 0.99 of their reach and not at 1.05. - The cell-search reach is shown numerically and by these tests, not by an analytic proof."
+}

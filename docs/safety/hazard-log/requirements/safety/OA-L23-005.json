@@ -1,0 +1,6 @@
+{
+  "id": "OA-L23-005",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: fixed-capacity resource/alarm handling that partially accepts excess entries could make a monitoring record incomplete. The bounded lists refuse before partial status. No display or Remote Maintenance Monitoring integration is implemented; RMM remains UNMET."
+}

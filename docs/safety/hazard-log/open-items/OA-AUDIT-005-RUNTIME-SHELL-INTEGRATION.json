@@ -1,0 +1,5 @@
+{
+  "type": "UNMET",
+  "id": "OA-AUDIT-005-RUNTIME-SHELL-INTEGRATION",
+  "detail": "At this source snapshot, tools/oa-adapt issue and oa-regional-session's explicit in-process manual quarantine handoff are production shell callers of the durable audit append API. A normal migration flip/rollback shell caller is still absent; certification integration is tracked separately. The quarantine handoff covers only the runtime queue front for the current bounded replay and makes no authentication or external manual-workflow claim."
+}

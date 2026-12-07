@@ -23,6 +23,8 @@ import unittest
 from unittest.mock import patch
 
 import generate_vdd
+import hazard_log
+from hazard_log_fixture import write_layout
 
 
 DOC_ROOTS = ("crates/", "tools/", "docs/", "validation/", "python/", "fuzz/", "demo/", ".github/")
@@ -33,16 +35,19 @@ LINK_RE = re.compile(r"\[([^\[\]\n]*)\]\(([^)\n]+)\)")
 EVIDENCE_LINK_RE = re.compile(r"https?://[^\s)<>`\"']*github\.com/AvilaLabs/OpenATCA-evidence[^\s)<>`\"']*", re.I)
 FENCE_RE = re.compile(r"^```([\w-]*)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
 COMMAND_RE = re.compile(r"(?P<cargo>(?<![\w./-])cargo(?:\\\r?\n|[^\n`])*)|(?P<bare>^[ \t]*(?:\$[ \t]*)?[A-Za-z_./][\w./-]*)(?=[ \t\n]|$)", re.M)
+HAZARD_LOG_DIR = "docs/safety/hazard-log"  # one file per entry; scanned below as the one document it assembles to
 DOC_FILE_CAP, DOC_FILE_BYTES, DOC_TOTAL_BYTES = 512, 2 * 1024 * 1024, 16 * 1024 * 1024
 
 def _doc_path_errors(root: Path, tracked_only: bool = False) -> list[str]:
     tracked = None
     if tracked_only:
         tracked = set(filter(None, generate_vdd._git_text(root, "ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0")))
-        names = [n for n in tracked if n.endswith(".md") or (n.startswith("docs/") and n.endswith(".json"))]
+        names = [n for n in tracked if (n.endswith(".md") or (n.startswith("docs/") and n.endswith(".json")))
+                 and not n.startswith(HAZARD_LOG_DIR + "/")]
         paths = [root / n for n in names]
     else:
-        paths = [p for p in root.rglob("*") if p.is_file() and (p.suffix == ".md" or (p.suffix == ".json" and "docs" in p.relative_to(root).parts))]
+        paths = [p for p in root.rglob("*") if p.is_file() and (p.suffix == ".md" or (p.suffix == ".json" and "docs" in p.relative_to(root).parts))
+                 and HAZARD_LOG_DIR not in p.relative_to(root).as_posix()]
     if len(paths) > DOC_FILE_CAP:
         return [f"documentation inventory exceeds {DOC_FILE_CAP} files"]
     errors, documents, total = [], [], 0
@@ -95,6 +100,10 @@ def _doc_path_errors(root: Path, tracked_only: bool = False) -> list[str]:
             visit(json.loads(text), path)
         else:
             scan(text, path)
+    if (root / HAZARD_LOG_DIR).is_dir():
+        text = hazard_log.canonical_bytes(hazard_log.load(root / HAZARD_LOG_DIR)).decode("utf-8")
+        documents.append((root / HAZARD_LOG_DIR / "log.json", text))
+        visit(json.loads(text), root / HAZARD_LOG_DIR / "log.json")
     return sorted(set(errors + _documented_command_errors(root, documents, tracked)))
 
 def _documented_command_errors(root, documents, tracked=None):
@@ -225,8 +234,8 @@ class VddFixture(unittest.TestCase):
             "pub const FORMAT_VERSION: u32 = 3;\npub const FORMAT_VERSION_NOTE: u32 = 4;\n",
         )
         self._write("REQUIREMENTS.md", "- **OA-GEN-001** smoke\n")
-        self.hazard_bytes = b'{"schema":"test"}\n'
-        self._write("docs/safety/hazard-log.json", self.hazard_bytes.decode("utf-8"))
+        write_layout(self.repo / "docs/safety/hazard-log", {"schema": "test", "hazards": [{"id": "HZ-1"}]})
+        self.hazard_bytes = hazard_log.canonical_bytes(hazard_log.load(self.repo / "docs/safety/hazard-log"))
         self._write("docs/safety/generated/pha.csv", "id\n")
         self._write("docs/safety/generated/osa.csv", "id\n")
         self._write("docs/safety/generated/ssar.csv", "id\n")

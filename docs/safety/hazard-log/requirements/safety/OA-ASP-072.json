@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-072",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The build computes the AIRAC cycle (28-day, epoch 2026-01-22 is cycle 2601) of the NASR effective date and requires it to equal the CIFP header cycle; otherwise it refuses with `BuildError::CycleMismatch` naming both cycles. With `allow_cycle_mismatch` (`oa-adapt build --allow-cycle-mismatch`) it builds and the model carries the mismatch text (`cycle_override`), which is written in the snapshot (format version 4; a snapshot without a mismatch stays version 3 and byte-identical), shown in the report and listed by the diff."
+}

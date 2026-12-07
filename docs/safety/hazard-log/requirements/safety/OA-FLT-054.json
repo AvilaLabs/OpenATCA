@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-054",
+  "function": "holds_table",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "A hold silently replaced, or accepted with no fix, would lose an aircraft from the list of those told to hold."
+}

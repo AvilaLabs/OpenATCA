@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-053",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A target above the cone-of-silence elevation, or below the terrain horizon of its azimuth sector, is not detected and is counted as blind, not as in coverage; a target exactly at either limit is seen. The crate holds no terrain: the horizon table is filled by the caller."
+}

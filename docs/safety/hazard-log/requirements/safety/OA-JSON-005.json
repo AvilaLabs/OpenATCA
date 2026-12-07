@@ -1,0 +1,6 @@
+{
+  "id": "OA-JSON-005",
+  "function": "structured_weather_and_trajectory_input",
+  "hazard_id": "HZ-STRUCTURED-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains structured_weather_and_trajectory_input; failure can contribute to the stated hazard. Register clause: Invalid UTF-8 anywhere in the input, a byte-order mark, and any non-whitespace after the top-level value are refused, the last with the offset of the first extra byte."
+}

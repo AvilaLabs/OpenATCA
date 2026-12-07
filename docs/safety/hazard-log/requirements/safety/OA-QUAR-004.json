@@ -1,0 +1,6 @@
+{
+  "id": "OA-QUAR-004",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Every outcome carries a caller-supplied monotonic clock domain, start/completion timestamps, elapsed-time limit, work count, and work limit. Clock regression, invalid limits, counter overflow, unknown reasons, and invalid identities are explicit errors. Exceeding the declared work or elapsed-time limit adds a named refusal reason and is counted; this pure core does not measure wall time or verify the caller's work accounting."
+}

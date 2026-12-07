@@ -1,0 +1,6 @@
+{
+  "id": "OA-MEAS-004",
+  "function": "offline_benchmark_scorecard_generation",
+  "rationale": "This generates a report that compares offline CI measurements with published capacity figures; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The capacity check fails unless every published figure has a source, every measured value is read from the evidence of a named CI run, every figure not met or not fully measured carries a hole with revisit, and CAPACITY.md is the generated text."
+}

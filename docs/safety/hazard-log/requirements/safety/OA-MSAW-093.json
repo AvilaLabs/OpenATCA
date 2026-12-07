@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-093",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "A path point that stayed on the 180 degree line after a track crossed it would have its terrain and obstacle floors looked up in the wrong place and could hide a predicted terrain conflict; the longitude is carried across the line, a path that does not cross is unchanged, and a lookup with no tile on the far side is counted as no coverage and never read as clear."
+}

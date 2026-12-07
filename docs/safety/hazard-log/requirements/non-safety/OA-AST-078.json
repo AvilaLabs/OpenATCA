@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-078",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Each field of the CAT021 quality indicators (I021/090: NICBARO, SIL, NACp in the first extension; SILS, SDA, GVA in the second; PIC in the third) is read from its own bits, so that a value in one field never shows in its neighbour, and an extension that is absent gives no value."
+}

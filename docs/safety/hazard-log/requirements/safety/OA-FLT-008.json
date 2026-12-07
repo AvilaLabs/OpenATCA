@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-008",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: Two plans for one flight are listed as conflicts: a different plan identifier on a live plan, and the key filed again, which is a plan setting a plan identifier new to the flight on a view whose plan had ended (the view takes the plan) or for a centre the flight has no view for while all its plans have ended (a new view). This is the only way past an ended plan. A plan for a new centre on a flight whose plans have all ended with a plan identifier the flight already has, or none, is refused as terminal."
+}

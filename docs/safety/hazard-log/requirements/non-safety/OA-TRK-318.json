@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-318",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "The coarse query lists each track at most once as it appends, so its output never holds more entries than the index has tracks and a buffer sized for the tracks is never grown, whatever the pieces of the rectangle share (tracks on the boundary of two pieces included); the tracks listed are the same as when the output was sorted and deduplicated afterwards."
+}

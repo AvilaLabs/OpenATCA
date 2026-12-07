@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-009",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: `sectors_within_radius` lists every sector of the set whose polygon (edge or interior, holes included) comes within the radius, not only those with a vertex within it, using a distance metric that never exceeds the true WGS-84 distance."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-067",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: A NASR runway end with a displaced threshold (length above zero) and no displaced-threshold coordinate makes no THRESHOLD point (the physical end is not the threshold); the report lists its airport and runway as \"threshold unknown: displaced, no coordinate\". A CIFP threshold for the same runway takes precedence and the end is not listed; a displacement of zero uses the physical end."
+}

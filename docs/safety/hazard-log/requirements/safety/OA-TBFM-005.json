@@ -1,0 +1,6 @@
+{
+  "id": "OA-TBFM-005",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: An `mrp` section becomes one row with its own `mrpType` and the meter route names: TRACON, meter fix, delay and scheduling fixes, the four arcs, gate, runway, configuration, category and scenario."
+}

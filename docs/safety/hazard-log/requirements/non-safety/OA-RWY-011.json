@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-011",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "For every runway of the kind `build_runway` makes and every finite radius of at least zero, a target whose coordinates in the runway axes lie inside the rectangle touches it. Tested, not proved: 1e-6 m inside the edges and on the edges themselves with a radius above zero (`a_target_inside_the_runway_rectangle_touches_it_at_every_radius`), and on 30,000 random runways (`a_target_inside_a_random_runway_rectangle_touches_it_at_every_radius`)."
+}

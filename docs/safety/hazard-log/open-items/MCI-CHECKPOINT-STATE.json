@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-CHECKPOINT-STATE",
+  "revisit": true,
+  "detail": "A checkpoint taken during a run with the alert does not hold the alert's episode memory, so a restart from it counts pairs still in alert as new episodes. Revisit after 0.1.0: save the state or document the restart as a new run."
+}

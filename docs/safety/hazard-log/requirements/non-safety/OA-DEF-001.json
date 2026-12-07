@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-001",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "Compresses to a raw RFC 1951 DEFLATE stream that the oa-zip inflater decodes to exactly the input, at levels 1 to 9 (others are clamped), for empty input, one byte, all-same bytes, random bytes and data at 32 KiB, 64 KiB and buffer-slide boundaries (each +-1)."
+}

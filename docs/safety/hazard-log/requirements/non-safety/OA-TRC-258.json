@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-258",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "(an integer primitive name cannot be declared, renamed or made a generic parameter, in core or, for `signum`, anywhere) In core code a `to_bits` token fails (method or path, any qualifier) unless it is the method on the result of `oa_math::canon_nan(..)` / `canon_nan_f32(..)`, alone or in extra parentheses. `to_le_bytes`, `to_be_bytes` and `to_ne_bytes` are allowed only as a path with an integer primitive qualifier (`u64::to_le_bytes(x)`); the method form fails whatever the receiver. No receiver is inferred, so a shadowing closure parameter, a `match` binding, a type alias, `<f64 as T>::to_bits`, a user `len()` or a struct-literal field cannot pass. Planted failing and passing cases, the review's bypasses and RT-281 among them."
+}

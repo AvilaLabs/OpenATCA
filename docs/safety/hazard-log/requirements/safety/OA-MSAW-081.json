@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-081",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Treating a predicted climb as measured would credit altitude never observed, raising the altitude MSAW judges."
+}

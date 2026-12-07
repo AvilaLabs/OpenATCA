@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-014",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: an incorrectly constructed runway pair or NTZ can place a final-monitor volume incorrectly. The source now tests adaptation from built runway geometry by bounded centerline extension and course/separation checks. These extension endpoints are engineering geometry, not published FAF/procedure fixes; profile thresholds are not universal minima or facility authorization."
+}

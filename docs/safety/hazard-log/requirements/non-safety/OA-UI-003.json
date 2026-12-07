@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-003",
+  "function": "presentation_intent_queue_contract",
+  "rationale": "This defines a pure UI request/presentation seam; authority validation and execution belong to a separate bridge.",
+  "register_clause": "Target-view operations refuse more than 4,096 rows before scanning."
+}

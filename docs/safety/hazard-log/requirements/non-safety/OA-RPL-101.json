@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-101",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "(proof) From any state the pipeline can hold (every feed with an accepted frame has it at or before the clock), one frame that is accepted moves a running clock forward by at most `CLOCK_TOLERANCE_NS` (2 minutes), or by at most `FEED_GAP_MAX_NS` (30 minutes) when no other feed has ever had an accepted frame, and the state stays consistent with the clock that results."
+}

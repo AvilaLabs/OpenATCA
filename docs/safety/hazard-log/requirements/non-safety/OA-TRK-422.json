@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-422",
+  "function": "synthetic_truth_and_offline_scoring",
+  "register_clause": "The track scorecard compares published track rows with true flight paths every 6 s and reports horizontal and vertical position error (p50, p95, p99, nearest rank), time to first track, drops, false tracks, identity swaps and duplicate tracks per aircraft. Claim. A track alive at a scoring time (latest row at most 5 s old, advanced by its own velocity and vertical rate) claims the nearest true aircraft within 1,852 m horizontally and, when both carry an altitude, 500 ft vertically. Ties go to the lower aircraft id. The nearest claimant is the primary; the others are duplicates. Faults. A drop is a gap of more than 3 scans between tracked times within one stretch of truth; a hole in the truth starts a new stretch. A false track is alive at a scoring time and never claims an aircraft. A swap is a change of claimed aircraft between runs of at least 2 scoring times. Duplicates count once per aircraft, at their peak. Inputs. The scorer reads only output rows and truth, never a plot's label or the tracker's own assignments. The gates and limits are placeholders until a sourced value replaces them.",
+  "rationale": "The scorecard measures tracking quality offline. It reads output rows and truth only and changes nothing the tracker or the safety nets produce."
+}

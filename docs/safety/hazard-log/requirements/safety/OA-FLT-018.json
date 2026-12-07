@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-018",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: A controlling unit the FAA gives as unknown makes no owner operation, a handoff `receivingUnit` with no event makes no handoff operation, and a handoff event missing a unit it needs makes none; each is counted. The handoff events make their own operations: offer, update, acceptance, retraction, failure and taking control."
+}

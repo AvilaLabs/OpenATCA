@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-215",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "A core crate depending on a shell or unsplit crate fails whichever dependency table, rename or path form declares it; a path dependency that is not a workspace member fails."
+}

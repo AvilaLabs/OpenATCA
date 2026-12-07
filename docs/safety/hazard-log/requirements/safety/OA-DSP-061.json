@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-061",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Every net that is not plainly running is one banner line in the alert colour above the other layers, under the legend strip, giving the name, state, reason, area, count and age of the state (and the inhibitions in force); numbers are capped so no line is cut; the banner is a function of the state alone, so it cannot be dismissed and ends with the condition."
+}

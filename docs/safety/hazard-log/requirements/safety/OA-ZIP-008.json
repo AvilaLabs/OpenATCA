@@ -1,0 +1,6 @@
+{
+  "id": "OA-ZIP-008",
+  "function": "bounded_archive_and_compressed_input",
+  "hazard_id": "HZ-ARCHIVE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains bounded_archive_and_compressed_input; failure can contribute to the stated hazard. Register clause: The gzip reader parses every header form (FEXTRA, FNAME, FCOMMENT and FHCRC in any combination), verifies CRC-32 and ISIZE, and reads concatenated members, identically for every chunking from 1 byte up and in agreement with the system `gzip` (skipped if missing)."
+}

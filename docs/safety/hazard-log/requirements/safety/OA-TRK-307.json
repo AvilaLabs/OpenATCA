@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-307",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Proved (Kani, `fixed_map_agrees_with_a_reference_model_2_slots`): `FixedMap` agrees with a reference list through any sequence of insert, get, remove and retain: no key is lost or duplicated, `len` is the number of held keys, an insert is refused exactly when the key is new and the table is full, and nothing panics or indexes out of bounds."
+}

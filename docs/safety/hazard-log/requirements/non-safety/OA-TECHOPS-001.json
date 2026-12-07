@@ -1,0 +1,6 @@
+{
+  "id": "OA-TECHOPS-001",
+  "function": "offline_technical_operations_report",
+  "rationale": "This reports supplied records; it does not control a live safety function.",
+  "register_clause": "The expected processor inventory is bounded and duplicate expected identities are refused. Every expected processor has a result, including absent processors; unexpected report identities are counted separately and never added to the expected denominator. Epoch history is an explicit input: absent history is `INCOMPLETE`, and a regressed epoch is named as a mismatch."
+}

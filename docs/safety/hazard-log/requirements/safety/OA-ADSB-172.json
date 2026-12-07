@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-172",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: The trace decoder refuses and counts (`REJ_TIME`) a row whose absolute time (base plus offset) is outside `TIME_MIN_NS..TIME_MAX_NS`, so every row it produces is one the payload reader accepts."
+}

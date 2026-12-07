@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-050",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "`oa-grib2` refuses a decoded value that is not finite after scaling with a typed error for simple and complex packing; only a point the field marks missing comes out as NaN. The retained `crates/oa-grib2/src/tests.rs::scaling_that_leaves_the_f32_range_is_refused` test covers this decoder behavior."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-011",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: In ACTIVATING, an IRS answering one of our IRQs goes to ACTIVE; an IRS timeout resends the IRQ; the optional retry limit sends a TRQ and goes to INACTIVE; a received IRQ is answered with an IRQ and an IRS; a received TRQ is answered with a TRS; a Deactivate request sends a TRQ and goes to INACTIVE; anything else is ignored (3.2.2.4.1.2)."
+}

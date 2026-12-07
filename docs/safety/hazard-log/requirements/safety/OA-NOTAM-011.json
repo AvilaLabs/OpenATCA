@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-011",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Every field has its own refusal: a malformed value is a counted field error, the row is kept, the field is absent and its bit is set in the row's error word; a single-valued field given twice, or an empty value element, is an error rather than first-wins."
+}

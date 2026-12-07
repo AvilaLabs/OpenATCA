@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-235",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A failing after-frame hook stops `run_streams_with` at that frame and its error is returned; no later frame is read."
+}

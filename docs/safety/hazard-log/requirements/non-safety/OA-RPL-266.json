@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-266",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A recording with a monotonic time per frame and a genuine gap (the wall time elapsed is the monotonic time elapsed, up to a difference within the clock tolerance of 2 minutes, the frame ahead of the clock) is accepted at once at its own time (`Tick::RealGap`): no age is shifted, no row is marked stale, and a flight silent for the gap expires under its age limit (an ACTIVE flight after 3 hours), also when the first frame after the gap waited seconds in the recorder before it was stamped (OA-RPL-272)."
+}

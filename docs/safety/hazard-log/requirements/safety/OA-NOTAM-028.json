@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-028",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "A conflicting or unlimited floor resolved silently could hide a restriction; the wider volume is kept, or the bound is refused when the references differ."
+}

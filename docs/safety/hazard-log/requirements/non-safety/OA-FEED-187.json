@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-187",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "Work cancellation leaves complete buffered frames unclassified as malformed and retains them for explicit disposition; only normal end-of-stream finalization reports a truncated tail."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-008",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: oversized or malformed certification inputs could produce incomplete evidence or excessive resource use, while a misleading role claim could be mistaken for authority. Preflight limits and unique local registry claims are explicit, but the registry is caller-provided policy data and does not authenticate identity or authorize an external action."
+}

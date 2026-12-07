@@ -1,0 +1,6 @@
+{
+  "id": "OA-TAR-006",
+  "function": "offline_tar_archive_reader",
+  "rationale": "This bounds a generic archive reader for offline datasets; it has no direct controller or alert effect.",
+  "register_clause": "Entry data the caller did not read is skipped; link, device and directory entries carry no data whatever the size field says."
+}

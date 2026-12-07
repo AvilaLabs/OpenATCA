@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-031",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The frame hash is computed only on request (`--hash`, or in tests), not on every frame; the command line takes `--hide` and the range thresholds, and a bad layer name is a usage error."
+}

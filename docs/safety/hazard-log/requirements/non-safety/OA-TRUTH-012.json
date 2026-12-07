@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-012",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The same input gives the same truth and statistics bit for bit, in any input order, and one changed report changes the SHA-256 digest of the model."
+}

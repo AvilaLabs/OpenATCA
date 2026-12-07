@@ -1,0 +1,518 @@
+{
+  "id": "HZ-COORDINATION-001",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "cause": "An inter-center coordination message is misparsed, misrouted, duplicated, delayed, or a session/request state is misrepresented.",
+  "effect": "A peer facility may receive missing or misleading coordination information, causing an incorrect or stale flight-plan/handoff picture.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A coordination error can increase workload or contribute to an incorrect transfer of control. The operational integration, procedures, and independent barriers are not assessed; this is an engineering candidate only.",
+  "mitigation_requirement_ids": [
+    "OA-A7-001",
+    "OA-A7-002",
+    "OA-A7-003",
+    "OA-A7-004",
+    "OA-A7-005",
+    "OA-A7-006",
+    "OA-A7-007",
+    "OA-A7-008",
+    "OA-A7-009",
+    "OA-A7-010",
+    "OA-NAM-001",
+    "OA-NAM-002",
+    "OA-NAM-003",
+    "OA-NAM-004",
+    "OA-NAM-005",
+    "OA-NAM-006",
+    "OA-NAM-007",
+    "OA-NAM-008",
+    "OA-NAM-009",
+    "OA-NAM-010",
+    "OA-NAM-011",
+    "OA-NAM-012",
+    "OA-NAM-013",
+    "OA-NAM-014",
+    "OA-NAM-015",
+    "OA-NAM-016",
+    "OA-NAM-017",
+    "OA-NAM-019",
+    "OA-NAM-020",
+    "OA-NAM-021",
+    "OA-NAM-022",
+    "OA-NAM-023",
+    "OA-NAM-024",
+    "OA-NAM-025",
+    "OA-NAM-026",
+    "OA-NAM-027",
+    "OA-NAM-028",
+    "OA-NAM-029",
+    "OA-NAM-030",
+    "OA-NAM-031",
+    "OA-NAM-032",
+    "OA-NAM-033",
+    "OA-NAM-034",
+    "OA-NAM-035",
+    "OA-FLT-049",
+    "OA-FLT-050",
+    "OA-FLT-051",
+    "OA-FLT-052",
+    "OA-FLT-053",
+    "OA-FLT-063"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-A7-001 through OA-A7-005 in the ACC-to-ACC framed-byte peer fixture section"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-A7-006 through OA-A7-009 and OA-A7-010 in the ACC-to-ACC framed-byte peer fixture section"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-NAM-001 through OA-NAM-035 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-A7-001",
+      "file": "crates/oa-nam/tests/handoff_peer.rs",
+      "test_name": "initiating_facility_retracts_an_rti_with_rta_bytes"
+    },
+    {
+      "requirement_id": "OA-A7-001",
+      "file": "crates/oa-nam/tests/handoff_peer.rs",
+      "test_name": "radar_handoff_messages_cross_two_facilities_as_encoded_bytes"
+    },
+    {
+      "requirement_id": "OA-A7-002",
+      "file": "crates/oa-nam/tests/handoff_peer.rs",
+      "test_name": "rejection_recoordination_and_duplicate_or_out_of_order_rti_are_visible"
+    },
+    {
+      "requirement_id": "OA-A7-003",
+      "file": "crates/oa-nam/tests/handoff_peer.rs",
+      "test_name": "rejection_recoordination_and_duplicate_or_out_of_order_rti_are_visible"
+    },
+    {
+      "requirement_id": "OA-A7-004",
+      "file": "crates/oa-nam/tests/handoff_peer.rs",
+      "test_name": "flight_plan_timeout_and_est_then_chg_are_wire_ordered"
+    },
+    {
+      "requirement_id": "OA-A7-004",
+      "file": "crates/oa-nam/tests/handoff_peer.rs",
+      "test_name": "rti_no_response_uses_only_the_explicit_local_timer_policy"
+    },
+    {
+      "requirement_id": "OA-A7-005",
+      "file": "crates/oa-nam/tests/handoff_peer.rs",
+      "test_name": "flight_plan_timeout_and_est_then_chg_are_wire_ordered"
+    },
+    {
+      "requirement_id": "OA-A7-006",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "encoded_nam_rla_and_rta_apply_to_the_exact_full_flight_key"
+    },
+    {
+      "requirement_id": "OA-A7-006",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "changed_target_rti_does_not_silently_recoordinate_an_existing_offer"
+    },
+    {
+      "requirement_id": "OA-A7-007",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "encoded_lrm_fails_and_initiator_rta_retracts_as_distinct_flight_operations"
+    },
+    {
+      "requirement_id": "OA-A7-007",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "encoded_rtu_is_not_forged_into_an_ownership_change"
+    },
+    {
+      "requirement_id": "OA-A7-008",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "encoded_session_sequence_and_response_correlation_gate_flight_mapping"
+    },
+    {
+      "requirement_id": "OA-A7-009",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "a_toc_then_an_aoc_after_an_accepted_handoff_take_control_for_the_target_unit"
+    },
+    {
+      "requirement_id": "OA-A7-009",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "only_a_handoff_the_target_accepted_has_a_control_state"
+    },
+    {
+      "requirement_id": "OA-A7-009",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "control_messages_out_of_order_from_the_wrong_peer_or_for_another_handoff_are_refused_unchanged"
+    },
+    {
+      "requirement_id": "OA-A7-009",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "a_control_message_with_only_the_sender_or_only_the_receiver_wrong_is_refused"
+    },
+    {
+      "requirement_id": "OA-A7-009",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "a_toc_is_checked_for_time_and_sequence_as_an_aoc_is"
+    },
+    {
+      "requirement_id": "OA-A7-010",
+      "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+      "test_name": "a_poi_opens_the_point_out_and_a_poa_or_a_poj_ends_it_through_the_book"
+    },
+    {
+      "requirement_id": "OA-A7-010",
+      "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+      "test_name": "a_poi_that_does_not_match_the_target_is_refused_and_the_book_is_unchanged"
+    },
+    {
+      "requirement_id": "OA-A7-010",
+      "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+      "test_name": "an_answer_from_the_wrong_peer_for_another_poi_or_of_the_wrong_kind_is_refused_unchanged"
+    },
+    {
+      "requirement_id": "OA-A7-010",
+      "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+      "test_name": "an_answer_after_the_book_timeout_or_for_a_point_out_no_longer_open_is_the_books_refusal"
+    },
+    {
+      "requirement_id": "OA-A7-010",
+      "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+      "test_name": "the_same_messages_give_the_same_book_and_transitions"
+    },
+    {
+      "requirement_id": "OA-A7-010",
+      "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+      "test_name": "a_poi_with_no_sector_leaves_the_sector_of_the_answer_unchecked"
+    },
+    {
+      "requirement_id": "OA-NAM-001",
+      "file": "crates/oa-nam/tests/roundtrip.rs",
+      "test_name": "every_kind_has_a_spec_and_a_mnemonic_that_parses_back"
+    },
+    {
+      "requirement_id": "OA-NAM-002",
+      "file": "crates/oa-nam/tests/roundtrip.rs",
+      "test_name": "parse_then_encode_is_byte_exact_on_every_seed"
+    },
+    {
+      "requirement_id": "OA-NAM-003",
+      "file": "crates/oa-nam/tests/vectors.rs",
+      "test_name": "fpl_1_sherbrooke_to_montpelier"
+    },
+    {
+      "requirement_id": "OA-NAM-004",
+      "file": "crates/oa-nam/tests/vectors.rs",
+      "test_name": "poa_1_printed_with_a_defect_is_refused_and_the_corrected_form_parses"
+    },
+    {
+      "requirement_id": "OA-NAM-005",
+      "file": "crates/oa-nam/tests/malformed.rs",
+      "test_name": "every_malformed_variant_is_refused_with_its_reason_and_field"
+    },
+    {
+      "requirement_id": "OA-NAM-006",
+      "file": "crates/oa-nam/tests/malformed.rs",
+      "test_name": "length_bounds_are_enforced"
+    },
+    {
+      "requirement_id": "OA-NAM-007",
+      "file": "crates/oa-nam/tests/malformed.rs",
+      "test_name": "frame_roundtrip_and_refusals"
+    },
+    {
+      "requirement_id": "OA-NAM-008",
+      "file": "crates/oa-nam/tests/vectors.rs",
+      "test_name": "chg_3_acid_change"
+    },
+    {
+      "requirement_id": "OA-NAM-009",
+      "file": "crates/oa-nam/tests/vectors.rs",
+      "test_name": "lrm_1_illegal_acid"
+    },
+    {
+      "requirement_id": "OA-NAM-010",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "inactive_activate_sends_irq_and_goes_activating"
+    },
+    {
+      "requirement_id": "OA-NAM-011",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "activating_irs_for_our_irq_goes_active"
+    },
+    {
+      "requirement_id": "OA-NAM-012",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "active_idle_sends_asm_and_a_lam_clears_it"
+    },
+    {
+      "requirement_id": "OA-NAM-013",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "deactivating_trs_goes_inactive"
+    },
+    {
+      "requirement_id": "OA-NAM-014",
+      "file": "crates/oa-nam/tests/peer_fixture.rs",
+      "test_name": "stalled_peer_times_out_in_bounded_batches_then_reconnects"
+    },
+    {
+      "requirement_id": "OA-NAM-015",
+      "file": "crates/oa-nam/tests/peer_fixture.rs",
+      "test_name": "stalled_peer_times_out_in_bounded_batches_then_reconnects"
+    },
+    {
+      "requirement_id": "OA-NAM-016",
+      "file": "crates/oa-nam/tests/peer_fixture.rs",
+      "test_name": "stalled_peer_times_out_in_bounded_batches_then_reconnects"
+    },
+    {
+      "requirement_id": "OA-NAM-017",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "lrm_table_matches_the_icd"
+    },
+    {
+      "requirement_id": "OA-NAM-019",
+      "file": "crates/oa-nam/tests/review.rs",
+      "test_name": "chg_optional_13b_and_field_18_only_for_the_sole_acid_change"
+    },
+    {
+      "requirement_id": "OA-NAM-020",
+      "file": "crates/oa-nam/tests/review.rs",
+      "test_name": "field_10_equipment_syntax"
+    },
+    {
+      "requirement_id": "OA-NAM-021",
+      "file": "crates/oa-nam/tests/review.rs",
+      "test_name": "profile_default_is_eram_attachment_2"
+    },
+    {
+      "requirement_id": "OA-NAM-022",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "irq_in_inactive_follows_b16_and_the_ird_figure_is_an_option"
+    },
+    {
+      "requirement_id": "OA-NAM-023",
+      "file": "crates/oa-nam/tests/peer_fixture.rs",
+      "test_name": "stalled_peer_times_out_in_bounded_batches_then_reconnects"
+    },
+    {
+      "requirement_id": "OA-NAM-024",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "a_message_from_or_to_the_wrong_unit_is_refused_with_an_lrm"
+    },
+    {
+      "requirement_id": "OA-NAM-025",
+      "file": "crates/oa-nam/tests/peer_fixture.rs",
+      "test_name": "stalled_peer_times_out_in_bounded_batches_then_reconnects"
+    },
+    {
+      "requirement_id": "OA-NAM-026",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "reconnect_starts_a_fresh_inbound_sequence_and_abandons_old_requests"
+    },
+    {
+      "requirement_id": "OA-NAM-027",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "profile_sets_the_irq_retry_number_rule"
+    },
+    {
+      "requirement_id": "OA-NAM-028",
+      "file": "crates/oa-nam/tests/review.rs",
+      "test_name": "lrm_code_for_missing_time_depends_on_the_field"
+    },
+    {
+      "requirement_id": "OA-NAM-029",
+      "file": "crates/oa-nam/tests/review.rs",
+      "test_name": "abi_field_22_has_no_required_order"
+    },
+    {
+      "requirement_id": "OA-NAM-030",
+      "file": "crates/oa-nam/tests/review.rs",
+      "test_name": "poa_with_the_rev_f_ssr_form_parses"
+    },
+    {
+      "requirement_id": "OA-NAM-031",
+      "file": "crates/oa-nam/tests/review.rs",
+      "test_name": "rev_e_differs_in_asm_poi_poa_and_poj"
+    },
+    {
+      "requirement_id": "OA-NAM-032",
+      "file": "crates/oa-nam/src/shell/schema.rs",
+      "test_name": "an_unknown_kind_has_no_spec_never_another_messages"
+    },
+    {
+      "requirement_id": "OA-NAM-033",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "message_number_arithmetic_cannot_overflow_from_any_field_value"
+    },
+    {
+      "requirement_id": "OA-NAM-034",
+      "file": "crates/oa-nam/tests/session.rs",
+      "test_name": "wrapped_number_still_pending_is_refused_without_advancing_sequence"
+    },
+    {
+      "requirement_id": "OA-NAM-035",
+      "file": "validation/oa-alloc-check/src/nam_window.rs",
+      "test_name": "the_script_reaches_every_state_and_bound_it_claims"
+    },
+    {
+      "requirement_id": "OA-FLT-049",
+      "file": "crates/oa-sector-plan/tests/refusals.rs",
+      "test_name": "refusal_order_is_the_documented_one"
+    },
+    {
+      "requirement_id": "OA-FLT-049",
+      "file": "crates/oa-sector-plan/tests/properties.rs",
+      "test_name": "exhaustive_refusals_change_nothing"
+    },
+    {
+      "requirement_id": "OA-FLT-049",
+      "file": "crates/oa-sector-plan/tests/properties.rs",
+      "test_name": "the_plan_does_not_depend_on_input_order"
+    },
+    {
+      "requirement_id": "OA-FLT-050",
+      "file": "crates/oa-sector-plan/tests/properties.rs",
+      "test_name": "exhaustive_three_sectors_three_positions_one_flight"
+    },
+    {
+      "requirement_id": "OA-FLT-050",
+      "file": "crates/oa-sector-plan/tests/properties.rs",
+      "test_name": "twenty_thousand_random_sequences_against_the_reference_model"
+    },
+    {
+      "requirement_id": "OA-FLT-051",
+      "file": "crates/oa-sector-plan/tests/semantics.rs",
+      "test_name": "both_sides_moved_gives_one_item_with_both_facts"
+    },
+    {
+      "requirement_id": "OA-FLT-051",
+      "file": "crates/oa-sector-plan/tests/semantics.rs",
+      "test_name": "receiving_sector_moved_names_the_new_holder"
+    },
+    {
+      "requirement_id": "OA-FLT-052",
+      "file": "crates/oa-sector-plan/tests/semantics.rs",
+      "test_name": "audit_record_says_what_changed"
+    },
+    {
+      "requirement_id": "OA-FLT-052",
+      "file": "crates/oa-sector-plan/tests/semantics.rs",
+      "test_name": "undo_is_an_ordinary_change_with_a_new_version"
+    },
+    {
+      "requirement_id": "OA-FLT-053",
+      "file": "crates/oa-sector-plan/tests/refusals.rs",
+      "test_name": "flight_count_boundary"
+    },
+    {
+      "requirement_id": "OA-FLT-053",
+      "file": "crates/oa-sector-plan/tests/refusals.rs",
+      "test_name": "target_length_boundary"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "the_config_file_is_read_strictly_and_every_fault_names_its_line"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "the_plan_counts_each_flight_once_and_names_what_changed_for_the_controllers"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "a_move_of_two_sectors_and_an_undo_are_one_change_each"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "an_undo_with_nothing_before_it_and_a_stale_version_are_refused_and_audited"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "a_repeated_an_unknown_sector_and_an_unknown_position_are_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "a_full_flight_table_is_taken_and_one_more_is_refused_with_both_numbers"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "every_refusal_before_the_plan_is_in_its_order_and_audited_only_when_it_can_be"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "needs_action_handoffs_stay_listed_until_the_handoff_ends_and_never_by_time"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "idents_are_named_up_to_three_then_counted"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "a_sector_command_has_its_exact_bytes_and_round_trips_in_every_form"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "a_malformed_sector_record_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "the_position_names_are_typed_as_the_display_draws_a_unit"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sector_console.rs",
+      "test_name": "each_fault_in_a_sector_line_is_refused_with_its_reason"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/tests/operator_sectors.rs",
+      "test_name": "a_controller_lists_plans_moves_and_undoes_sectors_and_a_replay_agrees"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/tests/operator_sectors.rs",
+      "test_name": "without_a_config_every_sector_command_is_refused_and_a_move_needs_an_actor_with_one"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/tests/operator_sectors.rs",
+      "test_name": "the_sector_config_is_one_file_named_once_and_a_bad_file_stops_the_run_by_line"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/tests/operator_sectors.rs",
+      "test_name": "a_replay_given_another_sector_config_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/src/sectors_tests.rs",
+      "test_name": "the_config_digest_is_the_files_and_another_file_is_refused_by_both_digests"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/tests/sector_failures.rs",
+      "test_name": "a_failing_audit_write_refuses_the_move_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-FLT-063",
+      "file": "tools/oa-regional-session/tests/sector_failures.rs",
+      "test_name": "a_failing_log_write_stops_the_log_and_not_the_session"
+    }
+  ],
+  "proof_refs": []
+}

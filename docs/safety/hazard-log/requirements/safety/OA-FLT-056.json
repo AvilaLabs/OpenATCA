@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-056",
+  "function": "holds_table",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "An expect-further-clearance time dropped without a word would leave a holding aircraft with no time to act on."
+}

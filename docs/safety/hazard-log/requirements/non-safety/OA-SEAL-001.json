@@ -1,0 +1,6 @@
+{
+  "id": "OA-SEAL-001",
+  "function": "sealed_data_access_control",
+  "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
+  "register_clause": "The sealed hold-out data is listed once, in `crates/oa-sealed/sealed_paths.txt` (the data root, the entries `scds/rec-20261119/day2`, `day3`, `day4`, `runs*`, `scds/stdds-20261119-holdout*`, `scds/stdds-smoke-20261119*`, the days of OA-SEAL-010, and the windows of OA-SEAL-011); the Rust guard compiles the file in and the Python guard reads it, and both parse it to the same set. A list that does not parse refuses every path."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-010",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: An airway leg ends at the next row only when that row belongs to the same airway, lies further along it and starts at the point the leg names as its end; otherwise the leg has no end point and the report lists it. A gap flag is stored with its leg."
+}

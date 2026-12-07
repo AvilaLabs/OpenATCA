@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-264",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "When a merge or an after-frame hook ends the run with an error, the frame and gzip error counts found so far are already in the pipeline's own counts, and the error is still returned."
+}

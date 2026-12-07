@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-080",
+  "function": "adaptation_sector_tiling_check",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "A faulty ring would make the tiling result meaningless, so it has to be named and fail."
+}

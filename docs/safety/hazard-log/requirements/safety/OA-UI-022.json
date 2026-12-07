@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-022",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Engineering safety candidate: a controller entry that binds to the wrong aircraft or flight, or is lost or retargeted silently, can put a wrong clearance, handoff or flight data change into effect. Register clause: A take (forced handoff) is the only entry that waits for a second entry. The first `HO_TAKE` is held with its flight, generation and unit and shows `TAKE PENDING`; `ENTER` within 5 s sends it. The pending take expires when 5 s have passed (5 s exactly is expired), is recorded as expired and shows `TAKE EXPIRED`; it is also dropped when the frame advances or input is lost. Every other intent is sent on its single entry."
+}

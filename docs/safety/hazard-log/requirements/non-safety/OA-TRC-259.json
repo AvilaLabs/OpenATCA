@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-259",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "In core code the helpers of `oa_math` (`canon_nan`, `canon_nan_f32` and every public function of `order.rs`, listed in the checker and compared with the source by a test) are called only as `oa_math::<name>(..)`. A `use` of one, `use oa_math::*`, and any other occurrence of the name (a bare call, a local, a parameter, a definition, a path through another crate) fails. The planted case imports `canon_nan` and passes a parameter of that name; it fails on both. `oa-math` itself defines them. `oa_math` itself is only the external crate: a core `mod oa_math`, `use .. as oa_math`, `extern crate .. as oa_math`, a local of that name or a `crate::oa_math` path fails. A test compares the list with the public functions of `order.rs` and `nan.rs` (indented, `const` and re-exported forms included) and with the crate root's re-exports."
+}

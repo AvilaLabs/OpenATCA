@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-262",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The only C ABI unsafe exception is the exact `crates/openatca-core-ffi` package classified `shell`, with local `unsafe_code = \"deny\"`, explicit runtime Clippy denials, exact core dependencies `oa-geo`, `oa-ieee`, `oa-math`, and `oa-sha256`, an exact named provisional export inventory enforced by `oa-trace`, and exactly `src/lib.rs` plus `src/ffi.rs` in its Rust source inventory. The root denies unsafe; only `ffi.rs` has one module-level unsafe allowance, and each unsafe block has an immediately preceding `// SAFETY:` comment. The checker also pins the reviewed unsafe-block counts by owning function. A different package name/path/class, extra source file, dependency, allowance, or unexplained unsafe block fails."
+}

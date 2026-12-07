@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-013",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The unit LSBs are named constants that cite the specification section; positions convert between raw counts and 1e-7 degree with at most half an LSB of error and the count survives the round trip through e-7 degree exactly; times convert between 1/128 s counts and milliseconds."
+}

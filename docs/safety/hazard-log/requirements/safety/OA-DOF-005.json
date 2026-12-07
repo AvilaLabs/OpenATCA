@@ -1,0 +1,6 @@
+{
+  "id": "OA-DOF-005",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Counts physical lines and rejected lines (the kept list is capped, the total is not), accepts CRLF and LF and a missing final newline, skips nothing silently, and refuses files with a missing or malformed currency line or header as a whole."
+}

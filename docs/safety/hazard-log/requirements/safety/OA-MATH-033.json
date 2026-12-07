@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-033",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `rem_euclid(a, b)` equals the standard library's `f64::rem_euclid` bit for bit on two million inputs (bearing wraps, mixed signs, arbitrary bit patterns, wide exponent range) and on the edge values, a NaN result excepted, which has the crate's one fixed bit pattern."
+}

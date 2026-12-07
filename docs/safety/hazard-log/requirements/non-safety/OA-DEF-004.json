@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-004",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "The system `gzip -t` and `gzip -dc` accept our output, including concatenated members, for all levels and for chunked writes."
+}

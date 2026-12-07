@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest import mock
 
 import generate_safety_tables as gen
+import hazard_log
+from hazard_log_fixture import write_layout
 
 
 def fixture():
@@ -67,16 +69,24 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(outputs_a, outputs_b)
 
     def test_bounded_read_accepts_exact_byte_limit_and_rejects_one_over_before_parse(self):
-        encoded = json.dumps(fixture()).encode("utf-8")
         with tempfile.TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "hazards.json"
-            path.write_bytes(encoded)
-            with mock.patch.object(gen, "MAX_LOG_BYTES", len(encoded)):
+            path = write_layout(Path(temp_dir) / "hazard-log", fixture())
+            size = len(hazard_log.canonical_bytes(hazard_log.load(path)))
+            with mock.patch.object(gen, "MAX_LOG_BYTES", size):
                 self.assertEqual(gen._bounded_read(path)["schema"], "openatca.hazard-log")
-            with mock.patch.object(gen, "MAX_LOG_BYTES", len(encoded) - 1), \
-                 mock.patch.object(gen.json, "loads", side_effect=AssertionError("parsed oversized input")):
+            with mock.patch.object(gen, "MAX_LOG_BYTES", size - 1), \
+                 mock.patch.object(gen, "_preflight_json", side_effect=AssertionError("parsed oversized input")):
                 with self.assertRaisesRegex(ValueError, "input exceeds"):
                     gen._bounded_read(path)
+
+    def test_the_folder_is_read_through_hazard_log_and_a_bad_layout_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = write_layout(Path(temp_dir) / "hazard-log", fixture())
+            data = gen.load_log(path)
+            self.assertEqual(data["safety_requirement_ids"], ["OA-TEST-001"])
+            (path / "hazards" / "stray.txt").write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "only <id>.json files belong here"):
+                gen.load_log(path)
 
     def test_json_depth_and_node_limits_accept_boundary_and_reject_over(self):
         with mock.patch.object(gen, "MAX_JSON_DEPTH", 4), mock.patch.object(gen, "MAX_JSON_NODES", 20):
@@ -126,9 +136,8 @@ class GeneratorTests(unittest.TestCase):
             {"requirement_id": "OA-TEST-001", "file": "proof.rs", "proof_name": "proof"}
         ]
         with tempfile.TemporaryDirectory() as temp_dir:
-            input_path = Path(temp_dir) / "hazards.json"
+            input_path = write_layout(Path(temp_dir) / "hazard-log", data)
             output_path = Path(temp_dir) / "generated"
-            input_path.write_text(json.dumps(data), encoding="utf-8")
             with mock.patch.object(gen, "MAX_REFERENCES", 1):
                 with self.assertRaisesRegex(ValueError, "references exceed"):
                     gen.generate(log_path=input_path, out=output_path)
@@ -136,9 +145,8 @@ class GeneratorTests(unittest.TestCase):
 
     def test_output_budget_is_checked_before_render_or_output_creation(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            input_path = Path(temp_dir) / "hazards.json"
+            input_path = write_layout(Path(temp_dir) / "hazard-log", fixture())
             output_path = Path(temp_dir) / "generated"
-            input_path.write_text(json.dumps(fixture()), encoding="utf-8")
             with mock.patch.object(gen, "MAX_GENERATED_BYTES", 1), \
                  mock.patch.object(gen, "render_markdown", side_effect=AssertionError("rendered before budget")), \
                  mock.patch.object(gen, "render_csv", side_effect=AssertionError("rendered before budget")):

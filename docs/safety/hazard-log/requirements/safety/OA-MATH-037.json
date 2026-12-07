@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-037",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: Outside `order.rs`, no source of `oa-math` calls `total_cmp`, `is_sign_negative` or `is_sign_positive` (method, path call or path as a value): the sign and order of a NaN come from the `*_canon_*` functions only. The purity scan fails on one, and a planted-detection test shows the matcher finds each form."
+}

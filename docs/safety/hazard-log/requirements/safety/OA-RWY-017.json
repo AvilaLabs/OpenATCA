@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-017",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: a stale prediction shown as current can conceal that the monitor is degraded. The profile marks a report at least 4.8 s old as degraded; this is a development threshold, not a facility-approved adaptation or live-feed freshness claim."
+}

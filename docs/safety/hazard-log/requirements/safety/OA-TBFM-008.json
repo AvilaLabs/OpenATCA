@@ -1,0 +1,6 @@
+{
+  "id": "OA-TBFM-008",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Every message is classified: `air` (flight data), adaptation, control, other, empty, and the `mis` heartbeat and sync markers; non-flight kinds produce no rows and are counted, and the centre and envelope time are reported for all of them."
+}

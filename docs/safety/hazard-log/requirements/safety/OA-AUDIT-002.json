@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-002",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: an incorrect role-to-action decision could permit a migration flip or rollback under an insufficient role claim. Tests verify the role registry and caller-supplied role claims only; no credentials, identity, or operational authority are authenticated."
+}

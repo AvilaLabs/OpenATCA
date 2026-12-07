@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-017",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The bounds are named constants (block length 65 535, records per block, extension chain 32, repetitions 255, primary subfield 8) and hold at the edge: a block of exactly 65 535 octets and 255 repetitions are accepted, one more is not."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AWC-002",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: A METAR row carries station, observation time, position, altimeter (tenths of hPa), temperature and dew point (tenths of a degree), wind (`VRB` coded), gust, visibility in hundredths of a mile with the \"or more\" flag for `\"10+\"` (strings and numbers both read), flight category and the raw text; absent and null fields give the `NONE` sentinels."
+}

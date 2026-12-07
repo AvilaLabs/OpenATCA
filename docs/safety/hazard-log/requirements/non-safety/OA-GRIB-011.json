@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-011",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Data representation templates other than 5.0, 5.2, 5.3 and 5.40 (5.41 PNG, and the unassigned numbers) are refused with `UnsupportedPacking(template)`; the message is recorded as skipped and the next message of the file is still decoded."
+}

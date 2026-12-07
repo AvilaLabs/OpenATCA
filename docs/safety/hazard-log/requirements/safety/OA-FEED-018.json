@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-018",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Replaying recorded files gives an identical health record and summary every time, equal to reading the same bytes as one stream, from frame fields only (never the clock)."
+}

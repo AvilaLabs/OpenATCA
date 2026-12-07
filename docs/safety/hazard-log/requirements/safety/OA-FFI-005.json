@@ -1,0 +1,6 @@
+{
+  "id": "OA-FFI-005",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; a misprojected grid, timestamp, unit, or bitmap value could contribute to incorrect weather context. Synthetic ABI vectors cover field projection and refusal behavior only; freshness, coverage, and consumer behavior remain unqualified."
+}

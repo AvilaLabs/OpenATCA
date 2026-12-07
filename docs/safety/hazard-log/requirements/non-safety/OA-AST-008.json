@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-008",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A CAT021 record built by hand from the specification (data source, target report descriptor, high-resolution position, target address, quality indicators with an extension, Mode 3/A, flight level) decodes to the expected values and encodes to the expected bytes, the bytes derived from the LSBs in the test."
+}

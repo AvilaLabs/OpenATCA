@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEN-005",
+  "function": "repository_architecture_and_verification",
+  "rationale": "This constrains repository architecture or proof-runner behavior; it does not change aircraft state, alerts, or controller output.",
+  "register_clause": "Every struct held in quantity as an array element asserts its exact size at compile time, and every index type is four bytes with one shared `NONE` sentinel (RULESET A4, A7)."
+}

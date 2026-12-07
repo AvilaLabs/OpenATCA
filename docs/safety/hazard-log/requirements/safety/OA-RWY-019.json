@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-019",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: warning for a track beyond the final-monitor segment or for a predicted entry only after the threshold can mislead the controller. The monitor explicitly clears those endpoint cases. Synthetic tests establish this bounded policy only, not the accuracy of operational runway coordinates or the full source-to-display path."
+}

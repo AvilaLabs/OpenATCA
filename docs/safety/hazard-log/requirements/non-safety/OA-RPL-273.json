@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-273",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A cancellation removes the held NOTAM it names only when that version was issued at or before the cancellation; a version issued after it is kept and the cancellation is counted (`cancel_stale`, hashed only when not zero). Either way the cancellation leaves its tombstone, so the NOTAM held and the tombstone issued time are the same in every arrival order of a notice, its cancellation and its reissue."
+}

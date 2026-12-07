@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-014",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: Message numbers run 000 to 999 and wrap; a received message from or to the wrong unit is discarded; received numbers are classified first, in order, duplicate or gap. Entering INACTIVE clears the inbound sequence baseline so the next tracked number is classified first."
+}

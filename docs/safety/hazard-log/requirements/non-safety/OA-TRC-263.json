@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-263",
+  "function": "workspace_static_boundary_verification",
+  "rationale": "This narrows a static source-checker exception for the WASM display shell; it does not change any runtime display or safety decision. Register clause: The WASM display-shell omission is accepted only for `oa-display`, with the exact inverse `wasm32-unknown-unknown` cfg on both `mod shell` and its shell re-export, and `oa-sealed` declared exactly once under the matching non-WASM Cargo target table. Wrong packages, targets, modules or unconditional dependencies fail closed; this exception does not permit shell code in `core`.",
+  "register_clause": "The WASM display-shell omission is accepted only for `oa-display`, with the exact inverse `wasm32-unknown-unknown` cfg on both `mod shell` and its shell re-export, and `oa-sealed` declared exactly once under the matching non-WASM Cargo target table. Wrong packages, targets, modules or unconditional dependencies fail closed; this exception does not permit shell code in `core`."
+}

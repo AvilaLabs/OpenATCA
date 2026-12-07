@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-042",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: In a final-approach corridor a normal approach does not alert and an early descent over a ridge does (by the surface, and by terrain plus the approach clearance alone); outside the corridor or straddling its edge the normal floor applies."
+}

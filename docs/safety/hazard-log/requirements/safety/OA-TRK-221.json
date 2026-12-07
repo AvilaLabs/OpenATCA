@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-221",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: At nadir and near nadir, including ground range below 1 m, every track the exact coarse predicate accepts is retained by a completed polar query. If its work cap prevents completion, the query clears partial output and the incomplete anonymous graph is deferred under OA-TRK-299."
+}

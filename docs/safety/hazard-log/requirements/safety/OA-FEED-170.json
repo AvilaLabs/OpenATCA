@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-170",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: When a flush or the finish of a compressed recording fails, the frames written since the last successful flush, which the compressor still held, are counted as lost with the frame that hit the error (`lost_frames`); a raw recording holds none back. In opt-in closed-segment sync mode, generic write/flush/finish failures also count accepted active-segment frames not classified as lost as persistence-unconfirmed; the write that triggers the failure remains counted as lost. Tested with a writer that fails on demand."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-006",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: a report detached from verified audit history could present stale or altered evidence as committed. Report generation verifies the supplied checkpoint and chain; principal and UTC claims remain caller supplied and the report does not establish operational qualification."
+}

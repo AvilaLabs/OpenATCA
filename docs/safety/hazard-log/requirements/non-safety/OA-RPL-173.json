@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-173",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The stale marks are part of the state hash, in every table, written only when some row is stale so a replay with none hashes as it did."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-060",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: An approach corridor is a capture box of constant half-width `approach_half_width_nm` from the threshold to the fix (5 NM when absent or farther); a track outside the box falls to the general rules; the departure corridor widens to 2 NM."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-313",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: A plot at the antipode of a filter's frame, where the chart has no differential, is a counted position jump (`jump_rejected`), leaves the filter unchanged, and never puts NaN in a state; the tracker uses the `try_*` forms of the frame functions of `oa_geo::aeqd` and handles `None`."
+}

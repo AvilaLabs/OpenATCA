@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-433",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "register_clause": "When the fusion layer's addressed-report queue or plot queue is full, each new input is one loss, taken by a cursor that steps once per loss around a circle of the queue's places plus the places lost at the last drain, so the losses are spread over aircraft and radars instead of falling on the same ones every second. A displaced place keeps arrival order for equal times. An input with Mode A 7500, 7600 or 7700 is dropped last. Every loss is counted by reason in the layer's statistics, never silently, and with room in the queue nothing changes.",
+  "rationale": "Queue sizes bound memory and work. An input over the cap is lost and counted, not dropped silently, and the association that safety depends on is covered by OA-TRK-299 and OA-TRK-419."
+}

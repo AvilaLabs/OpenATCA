@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-186",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "A work refusal is renewable only when its kind-specific required amount fits a fresh profile; cumulative counter overflow and amounts above the fresh allowance require explicit stream cancellation. The live loop decides each turn by pure functions: it stops only when stopping, the stop condition holds and no input or drain is owed; it services when input or a drain is owed, else it receives. A retryable push refusal defers with no drain pending, a retryable drain refusal defers with a drain pending, and a refusal a fresh allowance cannot satisfy, a counter overflow, or a push that takes no bytes cancels the stream with an error naming the refusal, the reader-buffer bytes, the unpushed input bytes and the deferral count."
+}

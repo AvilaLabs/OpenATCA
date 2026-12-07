@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-156",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: `push` takes exactly what fits (a full buffer, then one byte over takes 0), an emptied buffer takes a full buffer again, and when consumed bytes at the front are in the way it compacts so all that then fits is taken and no byte is lost."
+}

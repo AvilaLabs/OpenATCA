@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-012",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: In ACTIVE, silence for the idle time sends an ASM; a LAM clears it; no LAM in time sends an IRQ and goes to ACTIVATING; a received ASM is answered with a LAM and a received IRQ with an IRS; a received TRQ is answered with a TRS and the session re-activates; a Deactivate request sends a TRQ and goes to DEACTIVATING (3.2.2.4.1.3)."
+}

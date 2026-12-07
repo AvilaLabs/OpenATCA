@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-057",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Timing jitter moves each true plot's time of applicability by a normally distributed amount of the stated sigma and changes nothing else; the plots stay in time order."
+}

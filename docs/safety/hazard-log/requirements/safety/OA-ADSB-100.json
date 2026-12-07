@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-100",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: (proof) The record decoder, for every `ADS2` record (80 octets) and every `ADS1` record (64 octets), never panics or overflows; a record it keeps has a position inside +-90 and +-180 degrees, a source type that is absent, known or `unknown`, and anomaly bits among the three that exist."
+}

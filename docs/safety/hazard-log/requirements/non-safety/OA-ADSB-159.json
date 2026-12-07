@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-159",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "The archive scan counts trace and other entries (a cut entry is not a trace entry), keeps at most 16 refusal messages while counting every refusal, refuses an entry over the trace size limit unread, and applies the gzip ratio limit only above 1 MiB of output."
+}

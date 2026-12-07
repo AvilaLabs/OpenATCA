@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-054",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Only Mode A/C replies garble. A Mode A/C plot whose reply overlaps another Mode A/C reply within the range and azimuth windows (both inclusive, across north too) is garbled with a chance that rises with the number of overlapping replies: its Mode A code is corrupted, its altitude moved by 1 to 5 quanta and its G bit set. A Mode S aircraft replies in Mode A/C at a stated share; its other replies neither garble nor count as overlapping. The address is never corrupted."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TBFM-019",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: A flight is decoded all or nothing, not the message: an `air` with a refused field is rolled back (rows and counters) and counted with its field and reason (`rejected`, `first_reject`, per field and per reason), its sibling flights are kept, and a `tma` with bad attributes goes the same way; a bad envelope, a wrong root, an XML error and a capacity overrun still refuse the whole message. Statistics and the replay pipeline count the refused flights."
+}

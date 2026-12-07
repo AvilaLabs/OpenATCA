@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-275",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A NOTAM is its series (or `!` and its location when it has none), number and year. A local-format row that cancels or replaces names the referred NOTAM by number and year; the referred series is `!` and the row's own location, so the cancellation removes that office's NOTAM and not another office's of the same number."
+}

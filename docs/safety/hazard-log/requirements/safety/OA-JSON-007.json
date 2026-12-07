@@ -1,0 +1,6 @@
+{
+  "id": "OA-JSON-007",
+  "function": "structured_weather_and_trajectory_input",
+  "hazard_id": "HZ-STRUCTURED-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains structured_weather_and_trajectory_input; failure can contribute to the stated hazard. Register clause: Nothing recurses: a million nested arrays parse (with the depth limit raised) and are walked without overflowing the stack, and the default depth limit refuses them."
+}

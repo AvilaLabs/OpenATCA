@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-355",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: The vertical filter cross-checks a reported barometric vertical rate against accepted raw barometric altitude history when the earlier altitude is more than 0 s and at most 10 s older. A rate above four unknown-state prior standard deviations (7,200 ft/min) is not used to initialize velocity until its integrated displacement both exceeds the quantization uncertainty and agrees with the independent altitude delta. An insufficient high-rate sample does not move the raw-altitude anchor, so dense samples can accumulate evidence. A clearly contradictory rate is omitted while an accepted altitude still updates the filter. The raw history advances only on accepted, strictly later barometric altitudes; repeated altitude-gate rejection resynchronizes from the raw altitude-derived rate only when its displacement exceeds the same uncertainty bound. Coverage: tracker-entry tests for stable altitude under -15,000 ft/min, corroborated rapid descent, and a contradictory rate during an established descent; Kani rollback field comparisons include the raw history."
+}

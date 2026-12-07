@@ -1,0 +1,6 @@
+{
+  "id": "OA-TAR-001",
+  "function": "offline_tar_archive_reader",
+  "rationale": "This bounds a generic archive reader for offline datasets; it has no direct controller or alert effect.",
+  "register_clause": "Reads ustar entries with prefix names, directories, empty files and data padded to 512-byte blocks, and finds the end-of-archive marker."
+}

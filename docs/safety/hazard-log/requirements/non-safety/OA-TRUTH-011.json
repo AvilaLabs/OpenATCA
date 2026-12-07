@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-011",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Leave-one-out hides every fifth report of each leg, predicts it from the rest under the bracket rule and publishes N, mean, RMS, median, p95, p99 and max of the horizontal, cross-track, along-track and altitude residuals, the share of predictions under the gate and the share of hidden reports inside their predicted 95 % radius; on known noise the residuals have the expected size and the radius is honest; the measurement can be switched off."
+}

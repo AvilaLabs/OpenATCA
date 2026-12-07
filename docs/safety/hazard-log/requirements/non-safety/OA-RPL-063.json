@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-063",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The same for a step back: three consecutive frames more than 2 minutes behind the clock move it back (the earlier ones are counted as time regressions as before), the tables' times shift with it, and time is not frozen."
+}

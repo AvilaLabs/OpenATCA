@@ -1,0 +1,6 @@
+{
+  "id": "OA-TBFM-010",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Every field has its own refusal: a missing required attribute (`envSrce`, `envTime`, `msgTime`, `msgId`, `tmaId`, `aid`, `airType`), a name longer than its column, a character outside printable ASCII, a malformed number, transponder code, centre or time, a word outside the vocabulary, a field twice in one element, a value element with children or with text in several nodes; each is reported with the field and the reason. An element sent empty is not an error: it is recorded in the row's `cleared` mask."
+}

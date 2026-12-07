@@ -1,0 +1,6 @@
+{
+  "id": "OA-J2K-013",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Tier-1 work (samples visited over all coding passes of all included blocks) is counted from the packet headers and refused with `WorkBudget` before any block is decoded when it exceeds `work_budget`: at most `3 * (bits + 8)` visits per sample and at most `WORK_FLOOR` plus `WORK_PER_BYTE` per byte of tile body, which every real RAP, HRRR and GEFS field passes with margin."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-007",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "`occupies` reports whether a target touches the rectangle, either approach area or either departure area, with its position widened by its 95 % radius plus the 1.5 m plane error bound and a 1e-6 m rounding pad. A non-finite position or radius, negative radius, coordinate beyond 1e9 m, non-finite runway geometry, or inconsistent published and derived runway widths counts as occupying every region and is marked unknown. Every comparison is written so that a NaN reads as touching. Tests `unknown_position_or_radius_occupies_everything`, `a_runway_with_a_non_finite_number_never_clears_a_target`, `a_torn_finite_width_change_is_unknown_while_a_coherent_geometry_change_can_clear` and `real_coordinates_run_end_to_end_through_the_plane_and_the_test` (KMDW, from latitude and longitude)."
+}

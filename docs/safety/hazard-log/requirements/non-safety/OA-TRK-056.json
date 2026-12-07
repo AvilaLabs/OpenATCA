@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-056",
+  "function": "synthetic_truth_and_fusion_study",
+  "rationale": "This builds or scores synthetic paths and study data; truth labels and evaluation metrics are not tracker runtime inputs.",
+  "register_clause": "Synthetic paths are ordered and bounded (addresses, legs, times); invalid input is refused."
+}

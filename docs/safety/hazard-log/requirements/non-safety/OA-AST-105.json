@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-105",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A CAT062 position (I062/105) with a longitude beyond 180 degrees (2^25 counts) is refused by the decoder and by the encoder as an invalid value of that item, as a latitude beyond 90 degrees is; exactly +-180 degrees is accepted, and a raw longitude that would wrap in the unit conversion (0x40000000) is refused."
+}

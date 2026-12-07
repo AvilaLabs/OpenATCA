@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-193",
+  "function": "offline_feed_recording_retention_and_inventory",
+  "rationale": "This deletes only verified expired archive segments under explicit ownership/identity checks; it does not alter the live feed path or operational track/alert state. Its source clause preserves the residual concurrent-writer limitation.",
+  "register_clause": "Retention cleanup runs before the storage-cap decision and removes only canonical expired feed segments with a V2 owner marker bound to the segment device/inode and a matching closed receipt. The path and opened regular-file descriptor identities are checked before deletion; a replacement inode, unmarked file, malformed marker, non-regular file or symlink is preserved. The cleanup is bounded by the recorder's directory-entry limit. These sidecars are not cryptographic authentication: retention assumes the recording directory is not concurrently modified by an untrusted writer, and path-based unlink retains a narrow TOCTOU window against a concurrent same-directory replacement."
+}

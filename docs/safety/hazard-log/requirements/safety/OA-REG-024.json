@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-024",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "An anonymous address is tracked but never attached to a flight by address, because it carries no positive identity evidence."
+}

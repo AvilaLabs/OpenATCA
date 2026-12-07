@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-035",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `cmp_canon_f64`/`_f32` order two floats by the IEEE-754 total order after both went through `canon_nan` (`-inf < negatives < -0.0 < +0.0 < positives < +inf < NaN`, every NaN equal to every other, a negative or payload NaN included); `is_sign_negative_canon_f64`/`_f32` read the sign bit after `canon_nan` (true for `-0.0`, false for every NaN); `copysign_canon_f64`/`_f32` give the magnitude of the first argument with the sign of the second after `canon_nan` (a NaN magnitude gives the canonical NaN); `signum_canon_f64`/`_f32` give `1.0` or `-1.0` by the sign bit (`-1.0` for `-0.0`) and the canonical NaN for any NaN, tested over every kind of value. Code calls these in place of `total_cmp`, `is_sign_negative`, `is_sign_positive`, `copysign` and `signum`, whose results depend on the sign and payload of a NaN (see OA-TRC-247 and OA-TRC-260)."
+}

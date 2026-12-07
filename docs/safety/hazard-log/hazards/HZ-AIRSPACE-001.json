@@ -1,0 +1,665 @@
+{
+  "id": "HZ-AIRSPACE-001",
+  "function": "navigation_and_adaptation_data",
+  "cause": "A facility, runway, route, procedure, airspace, or adaptation record is misdecoded, incomplete, associated with the wrong source, or stale; a processor may load an adaptation set that differs from the separately pinned issued set.",
+  "effect": "A route, boundary, or facility constraint may be misplaced or missing from downstream display and warning functions.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Incorrect navigation or airspace information can contribute to unsafe routing or terrain exposure; facility adaptation is not approved here.",
+  "mitigation_requirement_ids": [
+    "OA-424-001",
+    "OA-424-002",
+    "OA-424-003",
+    "OA-424-004",
+    "OA-424-005",
+    "OA-424-006",
+    "OA-424-007",
+    "OA-424-008",
+    "OA-ADAPT-001",
+    "OA-ADAPT-002",
+    "OA-ADAPT-003",
+    "OA-ASP-001",
+    "OA-ASP-002",
+    "OA-ASP-003",
+    "OA-ASP-004",
+    "OA-ASP-005",
+    "OA-ASP-006",
+    "OA-ASP-007",
+    "OA-ASP-008",
+    "OA-ASP-009",
+    "OA-ASP-010",
+    "OA-ASP-011",
+    "OA-ASP-012",
+    "OA-ASP-013",
+    "OA-ASP-014",
+    "OA-ASP-064",
+    "OA-ASP-065",
+    "OA-ASP-066",
+    "OA-ASP-067",
+    "OA-ASP-068",
+    "OA-ASP-069",
+    "OA-ASP-070",
+    "OA-ASP-071",
+    "OA-ASP-072",
+    "OA-ASP-073",
+    "OA-ASP-074",
+    "OA-ASP-075",
+    "OA-ASP-076",
+    "OA-ASP-077",
+    "OA-ASP-078",
+    "OA-CORE-006",
+    "OA-CORE-007",
+    "OA-NASR-001",
+    "OA-NASR-002",
+    "OA-NASR-003",
+    "OA-NASR-004",
+    "OA-NASR-005",
+    "OA-NASR-006",
+    "OA-NOTAM-001",
+    "OA-NOTAM-002",
+    "OA-NOTAM-003",
+    "OA-NOTAM-004",
+    "OA-NOTAM-005",
+    "OA-NOTAM-006",
+    "OA-NOTAM-007",
+    "OA-NOTAM-008",
+    "OA-NOTAM-027",
+    "OA-NOTAM-028",
+    "OA-NOTAM-029",
+    "OA-NOTAM-030",
+    "OA-NOTAM-009",
+    "OA-NOTAM-010",
+    "OA-NOTAM-011",
+    "OA-NOTAM-012",
+    "OA-NOTAM-013",
+    "OA-NOTAM-014",
+    "OA-NOTAM-015",
+    "OA-NOTAM-016",
+    "OA-NOTAM-019",
+    "OA-NOTAM-022",
+    "OA-NOTAM-023",
+    "OA-NOTAM-024",
+    "OA-NOTAM-025",
+    "OA-RPL-027",
+    "OA-RPL-028",
+    "OA-RPL-029",
+    "OA-RTE-001",
+    "OA-RTE-002",
+    "OA-RTE-003",
+    "OA-RTE-004",
+    "OA-RTE-005",
+    "OA-RTE-010",
+    "OA-RTE-011",
+    "OA-ADAPT-004",
+    "OA-DEMO-001",
+    "OA-ASP-079",
+    "OA-ASP-080",
+    "OA-ASP-081",
+    "OA-ASP-082",
+    "OA-ASP-083",
+    "OA-NASR-007"
+  ],
+  "source_refs": [
+    {
+      "document": "REQUIREMENTS.md",
+      "locator": "OA-424-001 through OA-RTE-011 in the owning functional sections"
+    },
+    {
+      "document": "docs/requirements/general-and-airspace.md",
+      "locator": "OA-ADAPT-004"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-424-001",
+      "file": "crates/oa-arinc424/tests/cifp_full.rs",
+      "test_name": "the_real_cifp_parses_with_zero_errors_and_expected_content"
+    },
+    {
+      "requirement_id": "OA-424-002",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "a_leg_naming_a_terminal_ndb_resolves_to_it_by_airport"
+    },
+    {
+      "requirement_id": "OA-424-003",
+      "file": "crates/oa-arinc424/tests/cifp_full.rs",
+      "test_name": "the_real_cifp_parses_with_zero_errors_and_expected_content"
+    },
+    {
+      "requirement_id": "OA-424-004",
+      "file": "crates/oa-arinc424/tests/cifp_full.rs",
+      "test_name": "the_real_cifp_parses_with_zero_errors_and_expected_content"
+    },
+    {
+      "requirement_id": "OA-424-005",
+      "file": "crates/oa-arinc424/tests/cifp_full.rs",
+      "test_name": "the_real_cifp_parses_with_zero_errors_and_expected_content"
+    },
+    {
+      "requirement_id": "OA-424-006",
+      "file": "crates/oa-arinc424/tests/cifp_full.rs",
+      "test_name": "the_real_cifp_parses_with_zero_errors_and_expected_content"
+    },
+    {
+      "requirement_id": "OA-424-007",
+      "file": "crates/oa-arinc424/tests/file_and_limits.rs",
+      "test_name": "coordinates_parse_to_signed_degrees_and_reject_bad_input"
+    },
+    {
+      "requirement_id": "OA-424-008",
+      "file": "crates/oa-arinc424/tests/field_classes.rs",
+      "test_name": "a_field_outside_its_alphabet_or_range_is_an_error_naming_the_field"
+    },
+    {
+      "requirement_id": "OA-ADAPT-001",
+      "file": "tools/oa-adapt/src/manifest.rs",
+      "test_name": "verifies_independent_pin_and_decodes_the_hashed_component"
+    },
+    {
+      "requirement_id": "OA-ADAPT-002",
+      "file": "tools/oa-adapt/src/manifest.rs",
+      "test_name": "verifies_independent_pin_and_decodes_the_hashed_component"
+    },
+    {
+      "requirement_id": "OA-ADAPT-003",
+      "file": "tools/oa-adapt/src/manifest.rs",
+      "test_name": "issue_chains_exactly_one_version_and_records_field_change_approval_claims"
+    },
+    {
+      "requirement_id": "OA-ADAPT-003",
+      "file": "crates/oa-techops/src/tests.rs",
+      "test_name": "issued_adaptation_pin_is_checked_for_each_processor_at_startup_and_on_demand"
+    },
+    {
+      "requirement_id": "OA-ASP-001",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "the_fixture_builds_a_valid_model_for_zau"
+    },
+    {
+      "requirement_id": "OA-ASP-002",
+      "file": "crates/oa-airspace/src/core/geom.rs",
+      "test_name": "the_spherical_estimate_stays_within_the_scale_error_plus_the_bow_bound_of_the_exact_distance"
+    },
+    {
+      "requirement_id": "OA-ASP-003",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "matching_sources_report_no_disagreement"
+    },
+    {
+      "requirement_id": "OA-ASP-004",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "a_reference_to_a_point_neither_source_has_is_listed"
+    },
+    {
+      "requirement_id": "OA-ASP-005",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "zau_boundary_separation_is_reported_with_its_edge"
+    },
+    {
+      "requirement_id": "OA-ASP-006",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "building_twice_gives_byte_identical_snapshots_and_hashes"
+    },
+    {
+      "requirement_id": "OA-ASP-007",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "a_snapshot_diffed_with_itself_is_empty"
+    },
+    {
+      "requirement_id": "OA-ASP-008",
+      "file": "crates/oa-airspace/tests/geometry.rs",
+      "test_name": "the_bounding_filter_keeps_points_on_both_sides_of_the_antimeridian"
+    },
+    {
+      "requirement_id": "OA-ASP-009",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "an_airspace_circle_or_arc_without_a_usable_radius_is_an_error_naming_the_record"
+    },
+    {
+      "requirement_id": "OA-ASP-010",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "an_airway_leg_ends_at_the_next_row_only_when_that_row_continues_the_same_airway"
+    },
+    {
+      "requirement_id": "OA-ASP-011",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "same_identifier_airports_pair_only_within_one_nautical_mile"
+    },
+    {
+      "requirement_id": "OA-ASP-012",
+      "file": "crates/oa-airspace/src/core/snapshot.rs",
+      "test_name": "the_writer_refuses_a_length_the_reader_refuses"
+    },
+    {
+      "requirement_id": "OA-ASP-013",
+      "file": "tools/oa-adapt/tests/cli.rs",
+      "test_name": "arguments_are_strict_about_hex_duplicates_empty_values_and_unknown_flags"
+    },
+    {
+      "requirement_id": "OA-ASP-014",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "two_same_ident_ndbs_in_one_region_both_survive_and_a_scoped_reference_finds_its_own"
+    },
+    {
+      "requirement_id": "OA-ASP-064",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "special_use_time_code_and_level_are_carried_into_the_model"
+    },
+    {
+      "requirement_id": "OA-ASP-065",
+      "file": "crates/oa-airspace/tests/geometry.rs",
+      "test_name": "a_volume_that_crosses_the_area_without_a_vertex_in_either_is_selected"
+    },
+    {
+      "requirement_id": "OA-ASP-066",
+      "file": "crates/oa-airspace/tests/geometry.rs",
+      "test_name": "a_cell_crossed_by_a_thin_area_is_selected_wherever_the_strip_lies"
+    },
+    {
+      "requirement_id": "OA-ASP-067",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "a_displaced_threshold_without_a_coordinate_is_unknown_not_the_physical_end"
+    },
+    {
+      "requirement_id": "OA-ASP-068",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "an_arc_whose_coded_radius_disagrees_with_its_points_is_reported_per_volume"
+    },
+    {
+      "requirement_id": "OA-ASP-069",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "a_cifp_volume_without_its_end_marker_is_stored_marked_incomplete"
+    },
+    {
+      "requirement_id": "OA-ASP-070",
+      "file": "crates/oa-airspace/tests/snapshot.rs",
+      "test_name": "damaged_headers_trailing_bytes_and_truncation_are_errors"
+    },
+    {
+      "requirement_id": "OA-ASP-071",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "a_procedure_resolves_its_own_airports_terminal_fix_not_another_airports"
+    },
+    {
+      "requirement_id": "OA-ASP-072",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "a_date_maps_to_its_airac_cycle"
+    },
+    {
+      "requirement_id": "OA-ASP-073",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "two_airports_with_one_identifier_in_two_regions_keep_their_own_runways_and_procedures"
+    },
+    {
+      "requirement_id": "OA-ASP-074",
+      "file": "crates/oa-airspace/tests/geometry.rs",
+      "test_name": "a_boundary_needing_more_samples_than_the_budget_is_refused"
+    },
+    {
+      "requirement_id": "OA-ASP-075",
+      "file": "crates/oa-airspace/src/shell/build.rs",
+      "test_name": "boundaries_with_one_key_and_different_content_are_a_counted_conflict_in_any_order"
+    },
+    {
+      "requirement_id": "OA-ASP-076",
+      "file": "crates/oa-airspace/src/shell/build.rs",
+      "test_name": "a_failed_round_trip_measurement_is_counted_not_taken_as_zero_error"
+    },
+    {
+      "requirement_id": "OA-ASP-077",
+      "file": "crates/oa-airspace/tests/airspace.rs",
+      "test_name": "procedure_airports_that_are_not_in_the_sources_are_counted"
+    },
+    {
+      "requirement_id": "OA-ASP-078",
+      "file": "crates/oa-airspace/src/core/airac.rs",
+      "test_name": "days_from_civil_matches_known_dates_and_refuses_impossible_ones"
+    },
+    {
+      "requirement_id": "OA-CORE-006",
+      "file": "tools/oa-adapt/tests/cli.rs",
+      "test_name": "build_writes_the_snapshot_and_report_and_a_rebuild_is_byte_identical"
+    },
+    {
+      "requirement_id": "OA-CORE-007",
+      "file": "crates/oa-time-window/src/lib.rs",
+      "test_name": "half_open_and_empty_windows_keep_their_boundaries"
+    },
+    {
+      "requirement_id": "OA-NASR-001",
+      "file": "crates/oa-nasr/tests/parsers.rs",
+      "test_name": "structure_files_parse_into_schemas"
+    },
+    {
+      "requirement_id": "OA-NASR-002",
+      "file": "crates/oa-nasr/tests/parsers.rs",
+      "test_name": "arb_base_has_zau_with_computed_position"
+    },
+    {
+      "requirement_id": "OA-NASR-003",
+      "file": "crates/oa-nasr/tests/parsers.rs",
+      "test_name": "dms_conversion_signs_and_ranges"
+    },
+    {
+      "requirement_id": "OA-NASR-004",
+      "file": "crates/oa-nasr/tests/parsers.rs",
+      "test_name": "airways_have_ordered_segments_with_mea_and_gap_flags"
+    },
+    {
+      "requirement_id": "OA-NASR-005",
+      "file": "crates/oa-nasr/tests/parsers.rs",
+      "test_name": "star_has_body_and_transitions_with_runway_associations"
+    },
+    {
+      "requirement_id": "OA-NASR-006",
+      "file": "crates/oa-nasr/tests/parsers.rs",
+      "test_name": "class_airspace_flags_per_airport"
+    },
+    {
+      "requirement_id": "OA-NOTAM-001",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "an_event_becomes_one_row_with_identity_place_and_times"
+    },
+    {
+      "requirement_id": "OA-NOTAM-002",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "iso_and_compact_times_parse_to_unix_ms"
+    },
+    {
+      "requirement_id": "OA-NOTAM-003",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "rows_round_trip_through_the_columns"
+    },
+    {
+      "requirement_id": "OA-NOTAM-004",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "each_feature_kind_is_found_and_the_most_specific_names_the_row"
+    },
+    {
+      "requirement_id": "OA-NOTAM-005",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "classification_and_q_line_codes_are_read"
+    },
+    {
+      "requirement_id": "OA-NOTAM-006",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "start_and_end_come_from_both_sources_which_must_agree"
+    },
+    {
+      "requirement_id": "OA-NOTAM-007",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "text_and_schedule_are_kept_in_the_string_table"
+    },
+    {
+      "requirement_id": "OA-NOTAM-008",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "altitude_limits_convert_to_feet_with_their_reference"
+    },
+    {
+      "requirement_id": "OA-NOTAM-009",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "the_circle_is_a_centre_and_a_radius_in_metres"
+    },
+    {
+      "requirement_id": "OA-NOTAM-010",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "polygons_are_vertex_spans_in_a_shared_array"
+    },
+    {
+      "requirement_id": "OA-NOTAM-011",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "every_field_has_its_own_refusal_and_the_row_is_kept"
+    },
+    {
+      "requirement_id": "OA-NOTAM-012",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "a_message_that_is_not_one_event_is_refused_whole"
+    },
+    {
+      "requirement_id": "OA-NOTAM-013",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "reaching_a_capacity_is_a_reported_refusal_with_nothing_kept"
+    },
+    {
+      "requirement_id": "OA-NOTAM-014",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "unknown_paths_are_counted_not_refused"
+    },
+    {
+      "requirement_id": "OA-NOTAM-015",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "mutated_messages_never_panic_and_keep_every_column_in_range"
+    },
+    {
+      "requirement_id": "OA-NOTAM-016",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "decoding_reuses_its_memory_and_leaks_no_state"
+    },
+    {
+      "requirement_id": "OA-NOTAM-019",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "field_names_bits_and_tables_agree"
+    },
+    {
+      "requirement_id": "OA-NOTAM-022",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "decimal_overflow_in_a_ring_is_refused_and_the_next_message_decodes"
+    },
+    {
+      "requirement_id": "OA-NOTAM-023",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "a_namespace_written_with_a_character_reference_is_the_same_namespace"
+    },
+    {
+      "requirement_id": "OA-NOTAM-024",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "a_referred_number_and_year_without_a_series_is_a_local_format_reference"
+    },
+    {
+      "requirement_id": "OA-NOTAM-025",
+      "file": "crates/oa-notam/src/scalar.rs",
+      "test_name": "impossible_dates_and_years_out_of_range_are_refused"
+    },
+    {
+      "requirement_id": "OA-RPL-027",
+      "file": "crates/oa-replay/tests/pipeline.rs",
+      "test_name": "a_frame_going_backwards_inside_a_file_is_not_reordered_and_is_counted"
+    },
+    {
+      "requirement_id": "OA-RPL-028",
+      "file": "crates/oa-replay/tests/pipeline.rs",
+      "test_name": "rotated_files_chain_to_the_same_replay_as_one_file"
+    },
+    {
+      "requirement_id": "OA-RPL-029",
+      "file": "crates/oa-replay/tests/pipeline.rs",
+      "test_name": "tfms_and_fns_payloads_are_decoded_and_a_foreign_document_is_a_typed_error"
+    },
+    {
+      "requirement_id": "OA-RTE-001",
+      "file": "crates/oa-airspace/tests/route_conversion.rs",
+      "test_name": "direct_fix_is_full_identity_and_dct_is_explicit"
+    },
+    {
+      "requirement_id": "OA-RTE-002",
+      "file": "crates/oa-airspace/tests/route_conversion.rs",
+      "test_name": "duplicate_full_identities_are_ambiguous"
+    },
+    {
+      "requirement_id": "OA-RTE-003",
+      "file": "crates/oa-airspace/tests/route_conversion.rs",
+      "test_name": "airway_expands_only_contiguous_legs_and_keeps_mea"
+    },
+    {
+      "requirement_id": "OA-RTE-004",
+      "file": "crates/oa-airspace/tests/route_conversion.rs",
+      "test_name": "cifp_if_tf_transition_preserves_constraints_and_identity"
+    },
+    {
+      "requirement_id": "OA-RTE-005",
+      "file": "crates/oa-airspace/tests/route_conversion.rs",
+      "test_name": "malformed_columns_work_and_step_limits_refuse_atomically"
+    },
+    {
+      "requirement_id": "OA-RTE-010",
+      "file": "tools/oa-adapt/tests/route_cli.rs",
+      "test_name": "normalized_instructions_preserve_full_keys_and_reject_truncation"
+    },
+    {
+      "requirement_id": "OA-RTE-011",
+      "file": "tools/oa-adapt/tests/route_cli.rs",
+      "test_name": "parser_refusal_accounts_for_the_unexamined_suffix_and_byte_cap_is_unknown"
+    },
+    {
+      "requirement_id": "OA-ADAPT-004",
+      "file": "tools/oa-adapt/src/manifest.rs",
+      "test_name": "v3_issued_facility_preset_roundtrips_exact_body_and_refuses_identity_damage"
+    },
+    {
+      "requirement_id": "OA-ADAPT-003",
+      "file": "tools/oa-adapt/src/local_inventory.rs",
+      "test_name": "startup_verifies_pin_and_on_demand_reports_local_loaded_and_disk_digests"
+    },
+    {
+      "requirement_id": "OA-ADAPT-003",
+      "file": "tools/oa-adapt/src/local_inventory.rs",
+      "test_name": "on_demand_uses_runtime_fingerprint_and_preserves_timestamp_and_unavailable_fields"
+    },
+    {
+      "requirement_id": "OA-ADAPT-003",
+      "file": "tools/oa-adapt/src/fleet_cli.rs",
+      "test_name": "g2_every_processor_matches"
+    },
+    {
+      "requirement_id": "OA-ADAPT-003",
+      "file": "tools/oa-adapt/src/fleet_cli.rs",
+      "test_name": "g2_one_processor_stale_loaded"
+    },
+    {
+      "requirement_id": "OA-ADAPT-003",
+      "file": "tools/oa-adapt/src/fleet_cli.rs",
+      "test_name": "g2_disk_differs_from_loaded"
+    },
+    {
+      "requirement_id": "OA-ADAPT-003",
+      "file": "tools/oa-adapt/src/fleet_cli.rs",
+      "test_name": "g2_missing_processor"
+    },
+    {
+      "requirement_id": "OA-ADAPT-003",
+      "file": "tools/oa-adapt/src/fleet_cli.rs",
+      "test_name": "g2_field_change_end_to_end"
+    },
+    {
+      "requirement_id": "OA-ASP-074",
+      "file": "crates/oa-airspace/src/core/geom.rs",
+      "test_name": "incomplete_segment_fallbacks_debit_the_shared_sample_budget"
+    },
+    {
+      "requirement_id": "OA-ASP-074",
+      "file": "crates/oa-airspace/src/core/geom.rs",
+      "test_name": "incomplete_segment_fallback_refuses_after_valid_sampling_exhausts_budget"
+    },
+    {
+      "requirement_id": "OA-NOTAM-027",
+      "file": "crates/oa-replay/tests/tfms_fns.rs",
+      "test_name": "an_estimated_end_is_not_a_hard_end_and_leaves_only_by_age"
+    },
+    {
+      "requirement_id": "OA-NOTAM-027",
+      "file": "crates/oa-replay/tests/tfms_fns.rs",
+      "test_name": "a_permanent_notam_never_ages_out_and_an_unknown_end_does_and_is_counted_apart"
+    },
+    {
+      "requirement_id": "OA-NOTAM-028",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "metres_round_to_the_wider_foot_and_an_unlimited_floor_is_a_field_error"
+    },
+    {
+      "requirement_id": "OA-NOTAM-028",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "same_reference_limits_keep_the_wider_and_different_references_are_a_field_error"
+    },
+    {
+      "requirement_id": "OA-NOTAM-029",
+      "file": "crates/oa-replay/tests/tfms_fns.rs",
+      "test_name": "an_update_with_an_unknown_issue_time_is_applied_and_counted"
+    },
+    {
+      "requirement_id": "OA-NOTAM-029",
+      "file": "crates/oa-replay/tests/tfms_fns.rs",
+      "test_name": "a_cancellation_with_an_unknown_issue_time_is_applied_and_its_tombstone_holds_by_receive_time"
+    },
+    {
+      "requirement_id": "OA-NOTAM-029",
+      "file": "crates/oa-replay/tests/tfms_fns.rs",
+      "test_name": "a_tombstone_with_a_known_issue_time_does_not_order_a_notice_with_none"
+    },
+    {
+      "requirement_id": "OA-NOTAM-030",
+      "file": "crates/oa-notam/tests/notam.rs",
+      "test_name": "known_elements_the_decoder_does_not_read_are_counted_as_ignored"
+    },
+    {
+      "requirement_id": "OA-DEMO-001",
+      "file": "crates/oa-demo-scenario/src/shell/resolve.rs",
+      "test_name": "approach_final_stops_at_explicit_map_and_requires_the_marker"
+    },
+    {
+      "requirement_id": "OA-ASP-079",
+      "file": "crates/oa-sector-check/tests/sweep.rs",
+      "test_name": "seeded_sweep_of_random_tilings_and_one_change_each"
+    },
+    {
+      "requirement_id": "OA-ASP-079",
+      "file": "crates/oa-sector-check/tests/tiling.rs",
+      "test_name": "a_gap_and_an_overlap_of_equal_area_do_not_cancel"
+    },
+    {
+      "requirement_id": "OA-ASP-079",
+      "file": "crates/oa-sector-check/tests/tiling.rs",
+      "test_name": "a_one_unit_gap_is_found_at_the_extreme_coordinates"
+    },
+    {
+      "requirement_id": "OA-ASP-080",
+      "file": "crates/oa-sector-check/tests/rings.rs",
+      "test_name": "every_bad_ring_is_named_in_one_run_and_the_boundary_first"
+    },
+    {
+      "requirement_id": "OA-ASP-081",
+      "file": "crates/oa-sector-check/tests/tiling.rs",
+      "test_name": "the_order_of_sectors_in_the_input_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-ASP-081",
+      "file": "crates/oa-sector-check/tests/tiling.rs",
+      "test_name": "near_misses_are_listed_apart_from_the_failure"
+    },
+    {
+      "requirement_id": "OA-ASP-082",
+      "file": "crates/oa-sector-check/tests/limits.rs",
+      "test_name": "pieces_in_a_layer_exactly_at_the_limit_and_one_past"
+    },
+    {
+      "requirement_id": "OA-ASP-082",
+      "file": "crates/oa-sector-check/tests/limits.rs",
+      "test_name": "vertices_in_all"
+    },
+    {
+      "requirement_id": "OA-ASP-083",
+      "file": "crates/oa-sector-check/tests/prefilter.rs",
+      "test_name": "filtered_and_unfiltered_paths_agree_on_seeded_inputs"
+    },
+    {
+      "requirement_id": "OA-NASR-007",
+      "file": "crates/oa-nasr/tests/parsers.rs",
+      "test_name": "a_column_listed_twice_for_one_file_is_refused_at_its_second_row"
+    },
+    {
+      "requirement_id": "OA-NASR-007",
+      "file": "crates/oa-nasr/tests/parsers.rs",
+      "test_name": "a_structure_file_of_many_columns_for_one_file_is_checked_in_one_pass"
+    }
+  ],
+  "proof_refs": []
+}

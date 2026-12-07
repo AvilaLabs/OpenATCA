@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-048",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "A code given to two flights, or an emergency code issued as an ordinary one, misidentifies aircraft on the scope."
+}

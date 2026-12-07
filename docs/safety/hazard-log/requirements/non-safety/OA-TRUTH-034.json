@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-034",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A variance that is NaN or infinite has no horizontal radius: the query refuses it as too uncertain, the uncertainty statistics count it as a miss, and a leave-one-out prediction with a non-finite state or variance counts as not predicted. It is never zero uncertainty."
+}

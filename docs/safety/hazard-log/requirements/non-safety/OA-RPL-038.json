@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-038",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "`--adsb <file>` and `--adsb-dir <dir>` give a file or a directory of rotated recordings the ADS-B feed kind; the binary prints the ADS-B feed line, an `adsb` table line and the errors, identical run to run and across read sizes and rotation."
+}

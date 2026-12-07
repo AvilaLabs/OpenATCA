@@ -1,0 +1,6 @@
+{
+  "id": "OA-RTE-013",
+  "function": "offline_route_command_shell",
+  "rationale": "This specifies snapshot hashing, CLI/path refusal, or report handling around conversion, not a live controller command.",
+  "register_clause": "The route command refuses a sealed snapshot path before conversion output is written."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-027",
+  "function": "presentation_intent_queue_contract",
+  "rationale": "This defines a pure UI request/presentation seam; authority validation and execution belong to a separate bridge.",
+  "register_clause": "The queue stores, with each entry, the value it replaces; the bridge captures it from the flight view just before applying the entry. The last accepted entry, with the actor and a fingerprint of the field it changed, is kept in the interaction state for undo. Replaying a script that includes undo gives identical state."
+}

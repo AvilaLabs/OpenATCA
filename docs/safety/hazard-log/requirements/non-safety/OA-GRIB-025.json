@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-025",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "The value count of section 5 is checked against the grid's point count (or the bitmap's set bits) before anything is unpacked or allocated, for templates 5.0, 5.2, 5.3 and 5.40, and the unpackers refuse a count beyond `MAX_GRID_POINTS` when called directly; a message claiming 4,294,967,295 values with zero bits each, or one group of that length, is refused with a typed error and nothing is sized from the claim."
+}

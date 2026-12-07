@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-055",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Until a TFMS or an FNS frame has been fed the replay hash is the one it was before they were applied, so SFDPS and TBFM replays (with or without ADS-B) hash unchanged."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-001",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "Lists every requirement without a test or proof and every test or proof tag naming an unknown requirement, and exits non-zero if either list is non-empty. A Kani harness (`// REQ:` above `#[kani::proof]`, with an optional `#[kani::unwind(n)]`) counts as a proof harness and the report marks it as one, apart from tests."
+}

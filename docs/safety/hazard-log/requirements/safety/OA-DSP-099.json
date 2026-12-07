@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-099",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "A track built on old surveillance must not be taken for a fresh one; OLD nn gives the age of the newest measurement and OLD? says it is unknown, never fresh."
+}

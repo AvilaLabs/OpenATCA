@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-254",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The progress line's replayed span is computed with saturating arithmetic: a stream whose clock steps are each representable but whose total span is not does not stop the run."
+}

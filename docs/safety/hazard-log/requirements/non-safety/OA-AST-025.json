@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-025",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A compound item kept as raw bytes may have a primary subfield whose last octet sets no bit (real trackers write one in I062/390) and goes back as it came; a compound item with no subitem is still refused; in a compound item decoded into fields the trailing zero octet is refused, naming its byte."
+}

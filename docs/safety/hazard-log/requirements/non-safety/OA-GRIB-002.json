@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-002",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Every input is bounded and inconsistent input is refused with a typed error: message length (`MAX_MESSAGE_BYTES`), grid points (`MAX_GRID_POINTS`, `MAX_MESSAGE_POINTS`), fields per message (`MAX_FIELDS_PER_MESSAGE`), section lengths, section order, end marker `7777`, truncation, a point count that disagrees with the grid, and group lengths that do not add up. Damage to the message framing stops the file walk and is reported without losing the messages before it."
+}

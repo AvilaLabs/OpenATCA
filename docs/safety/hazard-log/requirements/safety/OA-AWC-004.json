@@ -1,0 +1,6 @@
+{
+  "id": "OA-AWC-004",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: Duplicate METARs (same station, observation time and type, as in overlapping hourly files) are removed by `finalize_metar`, keeping the greatest receipt time then text; duplicates and keys whose copies differ are counted, and the table is identical whatever the order of the files."
+}

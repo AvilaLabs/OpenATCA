@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-080",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Skipping the cold correction above the limit height made the judged altitude jump up by hundreds of feet."
+}

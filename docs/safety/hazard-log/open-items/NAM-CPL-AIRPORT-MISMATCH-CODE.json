@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-CPL-AIRPORT-MISMATCH-CODE",
+  "revisit": true,
+  "detail": "A CPL for a held plan, or a MOD, that names other airports than the plan is refused as UnknownPlan with the manual-coordination LRM, because the code table has no entry for a plan identity conflict. Revisit after 0.1.0: carry a specific reason to the sender. Mitigates HZ-FLIGHTDATA-001 when closed."
+}

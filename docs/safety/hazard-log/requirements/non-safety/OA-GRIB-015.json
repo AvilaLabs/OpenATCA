@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-015",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "No input makes the decoder panic: every truncation of a message and thousands of randomly mutated messages produce a value or a typed error."
+}

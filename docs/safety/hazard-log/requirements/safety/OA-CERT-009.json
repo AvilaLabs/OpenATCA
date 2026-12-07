@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-009",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: PVER output detached from its tracker configuration, runner claim, artifact digest, or target-level result could be misread as stronger certification evidence. These records bind the local synthetic run inputs and results; they do not attest remote deployment or runtime identity."
+}

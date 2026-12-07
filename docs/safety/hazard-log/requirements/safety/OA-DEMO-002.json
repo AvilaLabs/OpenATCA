@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-002",
+  "function": "controller_display_and_interaction",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: overflow in pointer distance can trap the demo engine or select a wrong target. Widened deltas and pick-radius bounds precede squaring; regression exercises extreme i32 inputs and an actual valid target."
+}

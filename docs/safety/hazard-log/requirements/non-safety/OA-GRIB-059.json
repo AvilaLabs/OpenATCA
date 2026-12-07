@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-059",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Section and message lengths that would wrap an offset are added with checked arithmetic: a damaged length at the top of the address space ends the scan or is refused with a typed error, never a panic."
+}

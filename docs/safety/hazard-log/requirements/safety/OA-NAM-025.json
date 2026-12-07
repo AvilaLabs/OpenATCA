@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-025",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: An LRM that answers no message of ours still pending, or answers our ASM, is delivered to the application with its reference; other unmatched responses are discarded."
+}

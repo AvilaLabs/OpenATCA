@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-333",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "Starting with `output_new` and using the output append/clear operations, every stored row fills all fifteen columns, preserves prior rows bit for bit (including floating-point payloads), and keeps their lengths equal and within the configured capacity. A full buffer preserves every column and saturating-increments its overflow counter. Clearing empties every column while preserving the configured capacity, accumulated overflow and each column's reserved capacity."
+}

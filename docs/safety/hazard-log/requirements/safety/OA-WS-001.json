@@ -1,0 +1,6 @@
+{
+  "id": "OA-WS-001",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: Malformed or ambiguous prototype input accepted as a command could select an unintended flight-state operation. The grammar remains explicitly experimental and makes no deployed-system syntax claim. Register clause: The experimental parser accepts only the documented bounded prototype grammar; unknown commands, extra fields, malformed numbers and entries over 96 ASCII bytes are refused. Source test: `bounded_grammar_refuses_unknown_ambiguous_and_malformed_commands`."
+}

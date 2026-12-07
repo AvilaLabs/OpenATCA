@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-010",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `pow` follows C99 Annex F for every combination of zeros, ones, negative bases, odd and even integer exponents, non-integer exponents, infinities and NaN, including `pow(x, +-0) = 1` and `pow(1, y) = 1` for NaN operands."
+}

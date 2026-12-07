@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-276",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Offline stream advance renews its finite reader allowance only between bounded steps; over input of six scan quotas of garbage followed by a valid frame it emits that frame, conserves source bytes, takes at least five steps, and no step's measured scan, CRC, copy or compaction work exceeds one quota."
+}

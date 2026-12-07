@@ -1,0 +1,547 @@
+{
+  "id": "HZ-SURV-STATE-001",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "cause": "A filter, covariance, capacity, or rollback failure changes track state without explicit refusal or preserved prior state.",
+  "effect": "Track position, motion, uncertainty, or availability becomes incorrect or silently absent.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Corrupted or lost track state can contribute to loss of separation; this is not a facility system safety assessment.",
+  "mitigation_requirement_ids": [
+    "OA-TRK-017",
+    "OA-TRK-066",
+    "OA-TRK-210",
+    "OA-TRK-211",
+    "OA-TRK-220",
+    "OA-TRK-221",
+    "OA-TRK-222",
+    "OA-TRK-260",
+    "OA-TRK-261",
+    "OA-TRK-262",
+    "OA-TRK-263",
+    "OA-TRK-302",
+    "OA-TRK-303",
+    "OA-TRK-329",
+    "OA-TRK-330",
+    "OA-TRK-331",
+    "OA-TRK-332",
+    "OA-TRK-335",
+    "OA-TRK-336",
+    "OA-TRK-337",
+    "OA-TRK-338",
+    "OA-TRK-339",
+    "OA-TRK-340",
+    "OA-TRK-341",
+    "OA-TRK-342",
+    "OA-TRK-343",
+    "OA-TRK-344",
+    "OA-TRK-345",
+    "OA-TRK-346",
+    "OA-TRK-347",
+    "OA-TRK-348",
+    "OA-TRK-414",
+    "OA-TRK-349",
+    "OA-TRK-350",
+    "OA-TRK-351",
+    "OA-TRK-352",
+    "OA-TRK-353",
+    "OA-TRK-354",
+    "OA-TRK-355",
+    "OA-TRK-401",
+    "OA-TRK-403",
+    "OA-REG-061",
+    "OA-TRK-416",
+    "OA-TRK-417",
+    "OA-REG-075",
+    "OA-DSP-146"
+  ],
+  "source_refs": [
+    {
+      "document": "REQUIREMENTS.md",
+      "locator": "OA-TRK-066 through OA-TRK-409 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-TRK-210",
+      "file": "crates/oa-track/src/core/radar.rs",
+      "test_name": "covariance_matches_the_finite_difference_jacobian_at_any_latitude"
+    },
+    {
+      "requirement_id": "OA-TRK-211",
+      "file": "crates/oa-track/src/core/radar.rs",
+      "test_name": "long_range_high_latitude_covariance_is_oriented_at_the_target"
+    },
+    {
+      "requirement_id": "OA-TRK-220",
+      "file": "crates/oa-track/src/core/coarse.rs",
+      "test_name": "a_track_beyond_the_pole_is_found_when_no_sample_point_is_near_it"
+    },
+    {
+      "requirement_id": "OA-TRK-221",
+      "file": "crates/oa-track/src/core/coarse.rs",
+      "test_name": "a_ring_of_tracks_round_a_pole_inside_the_rectangle_is_found"
+    },
+    {
+      "requirement_id": "OA-TRK-222",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "a_short_budget_tests_the_nearest_candidates_then_defers_the_partial_graph"
+    },
+    {
+      "requirement_id": "OA-TRK-260",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "the_gate_uses_the_plot_covariance_in_the_frame_of_the_projection"
+    },
+    {
+      "requirement_id": "OA-TRK-261",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "a_known_ellipse_is_the_same_ellipse_after_recentring"
+    },
+    {
+      "requirement_id": "OA-TRK-262",
+      "file": "crates/oa-track-core/src/hfilter.rs",
+      "test_name": "a_frame_change_transforms_the_whole_covariance_and_every_mean"
+    },
+    {
+      "requirement_id": "OA-TRK-263",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "a_new_track_returns_its_covariance_and_velocity_in_east_and_north"
+    },
+    {
+      "requirement_id": "OA-TRK-302",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "a_track_coasts_after_three_of_the_intervals_of_the_radars_that_update_it"
+    },
+    {
+      "requirement_id": "OA-TRK-303",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "a_candidate_does_not_take_a_hit_after_its_window_when_the_radar_was_silent"
+    },
+    {
+      "requirement_id": "OA-TRK-329",
+      "file": "crates/oa-track-core/src/hfilter.rs",
+      "test_name": "ct_prediction_integrates_the_turn_rate_spread_in_the_state_mean"
+    },
+    {
+      "requirement_id": "OA-TRK-331",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "invalid_anchor_refuses_ring_full_update_without_partial_commit_and_recovers"
+    },
+    {
+      "requirement_id": "OA-TRK-336",
+      "file": "crates/oa-track-core/src/time_gate.rs",
+      "test_name": "the_live_count_of_a_full_table_is_the_number_of_sensors_inside_the_drop_interval"
+    },
+    {
+      "requirement_id": "OA-TRK-337",
+      "file": "tools/test_allocator_validation.py",
+      "test_name": "test_exercised_and_injected_results_pass"
+    },
+    {
+      "requirement_id": "OA-TRK-338",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "a_coasting_track_is_never_absent_and_says_when_it_is_uncertain"
+    },
+    {
+      "requirement_id": "OA-TRK-339",
+      "file": "crates/oa-track/tests/adsb.rs",
+      "test_name": "the_velocity_noise_comes_from_the_configured_table_by_nacv"
+    },
+    {
+      "requirement_id": "OA-TRK-341",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "the_manoeuvre_allowance_widens_the_gate_and_not_the_update"
+    },
+    {
+      "requirement_id": "OA-TRK-342",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "consistent_rejected_reports_re_anchor_only_when_the_move_is_possible"
+    },
+    {
+      "requirement_id": "OA-TRK-343",
+      "file": "crates/oa-scope-replay/tests/outage_drill.rs",
+      "test_name": "visible_tracker_ca_alert_survives_silent_durable_replacement"
+    },
+    {
+      "requirement_id": "OA-TRK-344",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "an_adsb_gap_keeps_the_mode_s_track_live_and_reacquires_when_both_sources_are_absent"
+    },
+    {
+      "requirement_id": "OA-TRK-345",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "a_coasting_track_is_never_absent_and_says_when_it_is_uncertain"
+    },
+    {
+      "requirement_id": "OA-TRK-346",
+      "file": "crates/oa-track/tests/reanchor.rs",
+      "test_name": "the_options_have_their_defaults_and_are_checked"
+    },
+    {
+      "requirement_id": "OA-TRK-347",
+      "file": "crates/oa-track-core/src/confirm.rs",
+      "test_name": "the_window_and_the_limit_follow_the_rate_and_the_gap"
+    },
+    {
+      "requirement_id": "OA-TRK-348",
+      "file": "crates/oa-track-core/src/confirm.rs",
+      "test_name": "the_decision_table"
+    },
+    {
+      "requirement_id": "OA-TRK-349",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "a_marked_track_with_a_full_pool_reaches_the_window_statistics_without_a_panic"
+    },
+    {
+      "requirement_id": "OA-TRK-350",
+      "file": "crates/oa-track/tests/large_move.rs",
+      "test_name": "a_move_under_the_threshold_is_applied_exactly_as_without_the_rule"
+    },
+    {
+      "requirement_id": "OA-TRK-351",
+      "file": "crates/oa-track/tests/large_move.rs",
+      "test_name": "the_rule_has_defaults_that_are_on_and_checked"
+    },
+    {
+      "requirement_id": "OA-TRK-352",
+      "file": "crates/oa-track/tests/large_move.rs",
+      "test_name": "one_report_at_the_old_place_does_not_roll_back_a_genuine_relocation"
+    },
+    {
+      "requirement_id": "OA-TRK-353",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "an_old_path_that_cannot_be_predicted_confirms_nothing_and_the_move_stays_marked"
+    },
+    {
+      "requirement_id": "OA-TRK-354",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "the_snapshot_of_the_capture_equals_the_snapshot_taken_in_every_field"
+    },
+    {
+      "requirement_id": "OA-TRK-355",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "contradictory_barometric_rate_is_discarded_without_losing_altitude"
+    },
+    {
+      "requirement_id": "OA-TRK-401",
+      "file": "crates/oa-track-core/src/hfilter.rs",
+      "test_name": "a_lag_of_zero_is_the_plain_velocity_update_bit_for_bit"
+    },
+    {
+      "requirement_id": "OA-TRK-403",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "initiation_retires_complete_evidence_after_search_budget_exhaustion"
+    },
+    {
+      "requirement_id": "OA-TRK-017",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "all_tracker_buffer_capacities_stay_fixed_through_bounded_updates_and_flush"
+    },
+    {
+      "requirement_id": "OA-TRK-066",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "an_absent_altitude_is_not_a_number_in_the_output_columns"
+    },
+    {
+      "requirement_id": "OA-TRK-066",
+      "file": "crates/oa-track/tests/core.rs",
+      "test_name": "the_digest_does_not_depend_on_how_an_absent_altitude_is_written"
+    },
+    {
+      "requirement_id": "OA-TRK-330",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "invalid_filter_covariance_refuses_an_update_without_changing_the_state"
+    },
+    {
+      "requirement_id": "OA-TRK-332",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "an_unrepresentable_forecast_interval_is_an_error_without_state_changes"
+    },
+    {
+      "requirement_id": "OA-TRK-332",
+      "file": "crates/oa-track/src/shell/fusion.rs",
+      "test_name": "track_collection_reports_forecast_failure_separately_from_absence"
+    },
+    {
+      "requirement_id": "OA-TRK-340",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "a_consistent_velocity_is_not_gated"
+    },
+    {
+      "requirement_id": "OA-TRK-340",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "a_velocity_far_off_the_track_is_dropped_and_the_position_kept"
+    },
+    {
+      "requirement_id": "OA-TRK-340",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "the_sixty_metre_per_second_case_is_far_beyond_a_gross_outlier_gate"
+    },
+    {
+      "requirement_id": "OA-TRK-414",
+      "file": "crates/oa-scope-replay/tests/real_adsb_excerpt.rs",
+      "test_name": "five_minutes_of_real_adsb_traffic_track_with_every_loss_counted"
+    },
+    {
+      "requirement_id": "OA-TRK-414",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "a_first_refusal_with_the_default_resync_is_what_the_proofs_model"
+    },
+    {
+      "requirement_id": "OA-TRK-414",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "a_resync_carries_a_vertical_channel_that_agrees_with_the_report"
+    },
+    {
+      "requirement_id": "OA-REG-061",
+      "file": "tools/oa-regional-session/tests/scale_tracks.rs",
+      "test_name": "every_aircraft_of_a_reduced_conus_load_is_tracked_and_nothing_is_dropped"
+    },
+    {
+      "requirement_id": "OA-REG-061",
+      "file": "tools/oa-regional-session/tests/scale_tracks.rs",
+      "test_name": "the_profile_ceilings_are_admitted_and_one_past_each_is_refused"
+    },
+    {
+      "requirement_id": "OA-REG-061",
+      "file": "tools/oa-regional-session/tests/scale_tracks.rs",
+      "test_name": "a_gap_of_any_length_is_taken_on_a_table_of_one_cutoff"
+    },
+    {
+      "requirement_id": "OA-TRK-416",
+      "file": "crates/oa-scope-replay/tests/real_onset_speed.rs",
+      "test_name": "the_real_onsets_reach_far_over_the_bound_without_the_rule_and_stay_under_it_with_it"
+    },
+    {
+      "requirement_id": "OA-TRK-416",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "a_speed_over_the_bound_becomes_the_displacement_over_the_time_with_its_covariance"
+    },
+    {
+      "requirement_id": "OA-TRK-416",
+      "file": "crates/oa-track-core/src/filter.rs",
+      "test_name": "only_the_first_application_counts_a_repaired_speed_and_a_replay_does_not"
+    },
+    {
+      "requirement_id": "OA-TRK-416",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "the_speed_bound_is_one_thousand_knots"
+    },
+    {
+      "requirement_id": "OA-TRK-416",
+      "file": "crates/oa-track/tests/plausibility.rs",
+      "test_name": "a_posterior_speed_over_the_bound_is_replaced_by_displacement_over_time"
+    },
+    {
+      "requirement_id": "OA-TRK-416",
+      "file": "crates/oa-track/tests/plausibility.rs",
+      "test_name": "a_report_within_half_a_second_keeps_the_predicted_velocity"
+    },
+    {
+      "requirement_id": "OA-TRK-416",
+      "file": "crates/oa-track-core/src/types.rs",
+      "test_name": "check_config_bounds_the_icao_window_and_the_speed_bound_exactly"
+    },
+    {
+      "requirement_id": "OA-TRK-417",
+      "file": "crates/oa-track-core/src/tracker.rs",
+      "test_name": "a_large_move_with_a_refused_altitude_restarts_the_track_and_one_without_stays_a_move"
+    },
+    {
+      "requirement_id": "OA-TRK-417",
+      "file": "crates/oa-track/tests/plausibility.rs",
+      "test_name": "a_large_move_whose_altitude_was_refused_restarts_the_track"
+    },
+    {
+      "requirement_id": "OA-REG-075",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "first_report_symbols_leave_every_alert_output_byte_identical"
+    },
+    {
+      "requirement_id": "OA-REG-075",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "unconfirmed_first_report_expires_counted_and_unshown"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "crates/oa-display/tests/traffic.rs",
+      "test_name": "unmarking_clears_only_the_named_flag_and_counts_the_targets_that_had_it"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "crates/oa-scope-replay/tests/raw_prepare.rs",
+      "test_name": "the_prepared_targets_are_bare_fresh_and_replace_the_last_frame"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "crates/oa-scope-replay/tests/raw_prepare.rs",
+      "test_name": "the_failure_notice_is_two_alert_lines_and_a_line_too_wide_is_refused_whole"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "five_reports_with_none_taken_trip_it_in_that_frame_and_four_do_not"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "it_returns_on_exactly_the_recovery_frame_and_any_bad_frame_restarts_the_count"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "a_frame_with_no_report_taken_is_not_healthy_and_does_not_count"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "a_console_that_stops_showing_surveillance_ends_the_picture_and_logs_it"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "a_stale_output_with_reports_arriving_trips_it_at_exactly_the_limit"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "a_refused_report_after_accepted_ones_starts_no_stale_clock_and_keeps_the_streak"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "the_stale_output_limits_are_exact_on_both_sides_and_read_arrival_times_only"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "a_report_stamped_ahead_of_the_frame_is_refused_counted_and_sets_no_time"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "only_refusals_that_are_a_failure_to_take_count_toward_a_failure"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "the_reducer_columns_are_rebuilt_in_place_without_allocating"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "the_first_report_after_a_long_gap_is_not_a_stale_output"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "no_report_arriving_is_an_outage_and_not_a_tracking_failure"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "the_table_keeps_the_newest_report_of_each_address_and_is_bounded"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "a_report_is_refused_and_counted_only_while_the_drill_is_on_and_is_kept_either_way"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "a_report_older_than_the_keep_time_is_dropped_and_the_age_line_still_reads_the_newest"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "a_report_a_month_from_the_first_restarts_the_table_and_one_a_day_away_does_not"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/raw_fallback.rs",
+      "test_name": "the_log_is_bounded_and_counts_what_it_cannot_hold"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/scale_drill.rs",
+      "test_name": "the_drill_passes_a_run_that_steps_down_at_once_and_returns_on_the_stated_frame"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/scale_drill.rs",
+      "test_name": "a_second_with_no_report_does_not_count_toward_the_recovery"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/scale_drill.rs",
+      "test_name": "the_drill_fails_a_blank_frame_and_a_raw_frame_without_the_notice"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/scale_drill.rs",
+      "test_name": "the_synthetic_load_steps_down_in_the_first_failed_frame_and_returns_on_the_stated_one"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/scale_drill.rs",
+      "test_name": "the_flag_reads_from_and_to_and_refuses_the_rest"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+      "test_name": "a_late_report_refused_after_accepted_ones_never_trips_or_breaks_the_recovery"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+      "test_name": "the_raw_picture_keeps_a_report_by_arrival_age_and_the_notice_states_its_source_age"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+      "test_name": "a_reconnect_replay_of_seen_reports_is_counted_apart_and_does_not_trip"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+      "test_name": "an_alert_open_at_failure_is_withheld_through_the_raw_picture_and_carries_on_after"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+      "test_name": "a_terrain_warning_open_at_failure_is_counted_as_withheld"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+      "test_name": "the_notice_adds_how_many_positions_are_not_shown"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+      "test_name": "a_full_raw_table_is_counted_in_the_notice_and_does_not_refuse_the_frame"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+      "test_name": "invalid_and_unprojectable_raw_positions_never_reach_the_frame_checks"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+      "test_name": "the_raw_picture_nets_return_an_empty_unavailable_cycle_and_say_so_in_the_state_table"
+    },
+    {
+      "requirement_id": "OA-DSP-146",
+      "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+      "test_name": "a_raw_frame_withholds_the_products_as_tracking_failed_and_keeps_the_pending_pointouts"
+    }
+  ],
+  "proof_refs": [
+    {
+      "requirement_id": "OA-TRK-335",
+      "file": "crates/oa-track-core/src/tracker/proofs.rs",
+      "proof_name": "numerical_refusal_dispatch_routes_and_accounts_once"
+    }
+  ]
+}

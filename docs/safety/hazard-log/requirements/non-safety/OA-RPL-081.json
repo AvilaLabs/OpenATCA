@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-081",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A frame time equal to `i64::MIN`, the clock's \"no frame yet\" value, is held and counted, never taken as the clock or as a candidate: five such frames neither step the clock nor let a later frame a day ahead be taken as a first frame, and before the first frame it is held as well."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-424-004",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Parses SID (PD), STAR (PE) and approach (PF) records into ordered legs with path-terminator, fix, altitude and speed constraints, keeping continuation records attached to their primary record."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-002",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The assigned, interim and requested altitudes are separate fields. Each holds a form: one altitude, VFR on top plus an altitude, VFR with no number, a block (assigned only), an altitude at a named fix (assigned only), or explicitly none (interim only). A form the field cannot hold, an out-of-range value, an unused number that is not zero, an altitude operation with no altitude, or an at-fix altitude without its fix is refused as a bad value and changes nothing."
+}

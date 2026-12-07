@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-012",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Rejects an undeclared namespace prefix on an element or attribute, honouring declaration scope; `xml` is predefined."
+}

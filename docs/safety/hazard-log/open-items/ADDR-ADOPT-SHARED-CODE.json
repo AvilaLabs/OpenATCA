@@ -1,0 +1,5 @@
+{
+  "type": "UNMET",
+  "id": "ADDR-ADOPT-SHARED-CODE",
+  "detail": "An aircraft with no ADS-B track, close to an aircraft with an address track on the same discrete Mode 3/A code and altitude, can be retired into that address track by the second rule of OA-TRK-443 when its plots and the address's reports fall in one gate and no third track is in the gate of the plot. Its radar track ends and its position is shown as the other's. The conditions reduce this and do not remove it. Mitigates HZ-SURV-ASSOC-001 when closed or accepted by the owner."
+}

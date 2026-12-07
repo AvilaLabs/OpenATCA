@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-103",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "A wrong altitude form would show an aircraft level, approaching or past its clearance when it is not."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-002",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Quality fields are carried forward within an aircraft for at most 60 s; a row with no NACp, NIC or SIL value that young is not truth and is counted as such."
+}

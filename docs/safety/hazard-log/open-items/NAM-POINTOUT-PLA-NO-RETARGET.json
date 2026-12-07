@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-POINTOUT-PLA-NO-RETARGET",
+  "revisit": true,
+  "detail": "A PLA names the sector that will take the point-out, as an RLA does for a handoff, but the point-out book cannot re-aim an open entry, so OA-A7-010 accepts a PLA only for the sector the POI named and refuses any other. Revisit after 0.1.0: cancel and reopen to the routed unit, or let the core re-aim. Mitigates HZ-COORDINATION-001 when closed."
+}

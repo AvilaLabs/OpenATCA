@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-005",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: The vertical minimum is widened by a named constant (100 ft) for each aircraft whose track is coasting or uncertain; the alert carries the coasting, uncertain, radar-only and identity-unconfirmed flags of either track."
+}

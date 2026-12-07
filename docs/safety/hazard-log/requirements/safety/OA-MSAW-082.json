@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-082",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "A failed cycle published as missing input misleads the technician about the cause."
+}

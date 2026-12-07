@@ -1,0 +1,6 @@
+{
+  "id": "OA-TECHOPS-005",
+  "function": "offline_technical_operations_report",
+  "rationale": "This reports supplied records; it does not control a live safety function.",
+  "register_clause": "Inventory, report-row, metric-row and per-window sequence caps are checked before scanning or bitmap initialization. Invalid time/window contracts, duplicate expected IDs, over-capacity inputs and arithmetic overflow return explicit refusal errors without partial PASS."
+}

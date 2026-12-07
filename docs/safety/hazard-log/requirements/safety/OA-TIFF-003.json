@@ -1,0 +1,6 @@
+{
+  "id": "OA-TIFF-003",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Decompresses Deflate (tags 8 and 32946) through the zlib wrapper, checking the header, refusing a preset dictionary and verifying the Adler-32 and the exact decompressed size."
+}

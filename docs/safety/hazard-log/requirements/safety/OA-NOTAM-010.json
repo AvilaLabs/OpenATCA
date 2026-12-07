@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-010",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Polygons (`posList` of runway and taxiway element surfaces) are spans of a shared vertex array of 1e-7 degree coordinates, closing vertex not repeated, each with its feature kind; a coordinate out of range or not a number, an open ring, fewer than four points, an odd number of values, a reference system other than EPSG:4326 as a URN, or a ring over the vertex limit is a field error on the row, none of the message's polygons is kept, and nothing is dropped silently."
+}

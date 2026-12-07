@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-075",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "An unconfirmed report drawn as a track, or read by a safety net, would show or alert on an aircraft that may not be there; leaving it off hides a real one."
+}

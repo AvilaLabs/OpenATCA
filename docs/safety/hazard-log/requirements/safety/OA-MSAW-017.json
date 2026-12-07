@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-017",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: The net report gives the reason of highest priority (budget, input) and the count of every shortfall of the cycle; rows told lost upstream degrade the next cycle."
+}

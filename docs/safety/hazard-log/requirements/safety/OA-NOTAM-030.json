@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-030",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Known elements the decoder does not read, such as an operational status, are counted so new or ignored FAA fields are seen (RULESET S2, S3)."
+}

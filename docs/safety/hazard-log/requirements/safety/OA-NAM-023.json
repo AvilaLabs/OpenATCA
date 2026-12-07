@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-023",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: Messages awaiting a response stay pending across ACTIVE to ACTIVATING, are timed out while ACTIVATING, and a late response still matches; they are abandoned only when the session goes INACTIVE. Supersedes the abandonment on re-activation implied by OA-NAM-012."
+}

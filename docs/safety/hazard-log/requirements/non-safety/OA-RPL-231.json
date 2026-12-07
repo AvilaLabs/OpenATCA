@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-231",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Consumers take checkpoints out with `pipeline_drain_checkpoints`: a run that drains as it goes (the `oa-replay` binary, the benchmark loader) drops none, even with a ring of one."
+}

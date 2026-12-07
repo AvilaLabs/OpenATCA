@@ -1,0 +1,6 @@
+{
+  "id": "OA-SHA-004",
+  "function": "generic_content_hash_utility",
+  "rationale": "This specifies a generic digest primitive and deterministic vectors; it supports provenance but does not select or apply aviation data.",
+  "register_clause": "Reports throughput in MB/s at 1 KiB, 64 KiB and 8 MiB (release builds only, informational, no assertion on speed) alongside the system `sha256sum` when present."
+}

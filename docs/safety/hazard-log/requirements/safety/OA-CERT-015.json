@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-015",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A report that trusted a stored outcome byte could show a certification the record does not support."
+}

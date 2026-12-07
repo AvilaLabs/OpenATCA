@@ -1,0 +1,98 @@
+{
+  "id": "HZ-ARCHIVE-001",
+  "function": "bounded_archive_and_compressed_input",
+  "cause": "A bounded archive or compressed stream is decoded with missing, duplicated, shifted, or corrupted member data presented as complete.",
+  "effect": "Downstream facility, terrain, obstacle, or flight input may be missing or misleading.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "An archive decoding failure can hide source-data loss before it reaches an operationally relevant consumer; likelihood and consumer controls are not assessed.",
+  "mitigation_requirement_ids": [
+    "OA-ZIP-001",
+    "OA-ZIP-002",
+    "OA-ZIP-003",
+    "OA-ZIP-004",
+    "OA-ZIP-005",
+    "OA-ZIP-006",
+    "OA-ZIP-007",
+    "OA-ZIP-008",
+    "OA-ZIP-009",
+    "OA-ZIP-010",
+    "OA-ZIP-011",
+    "OA-ZIP-061",
+    "OA-ZIP-062"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/general-and-airspace.md",
+      "locator": "OA-ZIP-001 through OA-ZIP-062 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-ZIP-001",
+      "file": "crates/oa-zip/tests/archive.rs",
+      "test_name": "stored_archive_lists_and_extracts"
+    },
+    {
+      "requirement_id": "OA-ZIP-002",
+      "file": "crates/oa-zip/src/crc32.rs",
+      "test_name": "known_values"
+    },
+    {
+      "requirement_id": "OA-ZIP-003",
+      "file": "crates/oa-zip/src/inflate.rs",
+      "test_name": "output_limit_enforced"
+    },
+    {
+      "requirement_id": "OA-ZIP-004",
+      "file": "crates/oa-zip/tests/archive.rs",
+      "test_name": "a_zip64_extra_field_must_match_the_fields_that_ask_for_it"
+    },
+    {
+      "requirement_id": "OA-ZIP-005",
+      "file": "crates/oa-deflate/tests/stream.rs",
+      "test_name": "streaming_equals_one_shot_for_every_chunking"
+    },
+    {
+      "requirement_id": "OA-ZIP-006",
+      "file": "crates/oa-deflate/tests/stream.rs",
+      "test_name": "bomb_stops_at_the_output_cap_and_the_ratio_cap"
+    },
+    {
+      "requirement_id": "OA-ZIP-007",
+      "file": "crates/oa-zip/src/inflate.rs",
+      "test_name": "state_is_fixed_after_creation"
+    },
+    {
+      "requirement_id": "OA-ZIP-008",
+      "file": "crates/oa-deflate/tests/stream.rs",
+      "test_name": "gzip_reader_reads_concatenated_members_at_every_chunking"
+    },
+    {
+      "requirement_id": "OA-ZIP-009",
+      "file": "crates/oa-deflate/tests/stream.rs",
+      "test_name": "each_kind_of_gzip_damage_has_its_own_error"
+    },
+    {
+      "requirement_id": "OA-ZIP-010",
+      "file": "crates/oa-deflate/tests/stream.rs",
+      "test_name": "a_file_cut_at_a_flush_is_recovered_exactly"
+    },
+    {
+      "requirement_id": "OA-ZIP-011",
+      "file": "crates/oa-deflate/tests/stream.rs",
+      "test_name": "damaged_streams_never_panic_and_streaming_is_chunking_independent"
+    },
+    {
+      "requirement_id": "OA-ZIP-061",
+      "file": "crates/oa-zip/tests/archive.rs",
+      "test_name": "duplicate_names_are_found_exactly_and_cheaply"
+    },
+    {
+      "requirement_id": "OA-ZIP-062",
+      "file": "crates/oa-zip/tests/archive.rs",
+      "test_name": "offsets_near_the_top_of_the_address_space_are_refused_not_added_to"
+    }
+  ],
+  "proof_refs": []
+}

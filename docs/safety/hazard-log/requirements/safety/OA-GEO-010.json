@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEO-010",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: At exactly a pole east and north are those of the limit along the frame origin's own meridian: east is the origin's east, north continues along that meridian through the pole. The differential there is finite, for the pole as origin and as a point, and mirrors in the south."
+}

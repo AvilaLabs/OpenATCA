@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-POINTOUT-LRM-NOT-MAPPED",
+  "revisit": true,
+  "detail": "An LRM that answers a POI is not mapped by OA-A7-010: the session admits only a PLA as the correlated answer to a POI, so a refusal of the POI at the protocol level leaves the point-out open until the book's 60 s expiry. Revisit after 0.1.0: map the correlated LRM to a refusal. Mitigates HZ-COORDINATION-001 when closed."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-198",
+  "function": "offline_feed_recording_retention_and_inventory",
+  "rationale": "A test excerpt must be reproducible from its source and never cut from a sealed window.",
+  "register_clause": "`oa-feed slice` copies the frames of a recording received in a half-open window `[from, to)`, byte for byte, to a new file. It refuses an inverted window, a damaged or truncated frame, an existing output file and a window that overlaps a sealed window, and leaves no output on failure."
+}

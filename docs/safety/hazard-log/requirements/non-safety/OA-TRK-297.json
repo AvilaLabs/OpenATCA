@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-297",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "The fusion layer records where a bucket's work goes and what its work limits leave out: tracks predicted for association, coarse-window width, wide-list tracks and overflow, emitted coarse candidates and visits, exact gate work, polar build/query work and attempted query count, anonymous plots deferred when association work is incomplete, initiation tests and work, the separate bounded initiation-refusal pass visits, and candidates alive at most. Polar work shares `MAX_BUCKET_POLAR_WORK` across all radars in a bucket. `polar_index_query_work` per `polar_index_queries` is charged work per attempted lookup (including a capped lookup); `polar_index_build_work` per `polar_index_track_visits` is charged work per slot visit across the wide-track classification and posting-build passes, including sorting work in the numerator. These are work counters, not elapsed-time or latency measurements. Candidate visits and exact gates share `MAX_BUCKET_TESTS`; neither budget promises an equal per-radar share. Counters are diagnostics and are not read back by the layer."
+}

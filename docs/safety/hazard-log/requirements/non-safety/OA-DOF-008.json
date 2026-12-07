@@ -1,0 +1,6 @@
+{
+  "id": "OA-DOF-008",
+  "function": "offline_obstacle_dataset_crosscheck",
+  "rationale": "This is a real-data comparison fixture; the requirement does not establish a live alert consumer.",
+  "register_clause": "The real `DOF.DAT` (`OPENATCA_DATA`) parses with no rejected line, the line and obstacle counts agree, the per-state and per-country files are subsets whose total falls short by under 100 obstacles, and positions are inside the world; skipped when the data is absent."
+}

@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-COST",
+  "revisit": true,
+  "detail": "The alert costs about 2.0 to 2.7 ms of a 36 ms step on the continental hour (about 6 %), the building of the track rows about 0.75 ms and the pairs 0.5 to 1.7 ms. Revisit after 0.1.0: sort a compact key and not the full rows, and avoid the midpoint trigonometry for pairs the screen drops."
+}

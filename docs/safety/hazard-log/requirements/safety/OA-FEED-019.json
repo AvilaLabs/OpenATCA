@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-019",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Recording rotates at the size limit on frame boundaries, names files `<feed>-<UTC start>-<NNNN>.oaf` (raw; `.oaf.gz` when compressed, OA-FEED-026) with a zero-padded counter from 0001 within one naming second. If the local clock steps back while recording, each new file keeps the latest naming second and advances its counter so name order remains creation order. These rotations are counted. Recording counts existing files toward the total cap, stops once with a warning at the cap and never deletes a file."
+}

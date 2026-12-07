@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-012",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: An inhibition whose end has passed is reported once as an expiry event (review) and leaves the table; it no longer suppresses; creation is logged with the author."
+}

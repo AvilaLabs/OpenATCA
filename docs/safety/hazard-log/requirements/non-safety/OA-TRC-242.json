@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-242",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "`canon_nan` and `canon_nan_f32` in core are `oa_math`'s: reached as `oa_math::canon_nan(..)` (an import is not allowed, see OA-TRC-259); a fn, binding, method or import of that name from anywhere else fails. The bits and bytes of a float are OA-TRC-258."
+}

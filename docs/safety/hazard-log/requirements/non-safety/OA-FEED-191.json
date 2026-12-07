@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-191",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "The live loop prints a stderr warning (not recorded output) once each time the work-deferral count reaches a power of two of 1,024 or more, and not at any other count."
+}

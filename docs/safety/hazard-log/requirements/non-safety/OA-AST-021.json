@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-021",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A refusal renders as text naming the category, the record, the data item (and subitem) and the byte, and leaves out the parts that do not apply."
+}

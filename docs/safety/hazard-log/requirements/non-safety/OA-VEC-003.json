@@ -1,0 +1,6 @@
+{
+  "id": "OA-VEC-003",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "The Rust checker executes two SHA-256 known answers, selected WGS-84 geodesic inverse/direct and rhumb inverse cases, and selected ASTERIX CAT021 Ed 2.4/2.7, CAT048 Ed 1.32 and CAT062 Ed 1.21 decode projections. It checks typed geodesy and ASTERIX refusals, named geodesy decimal references with stated tolerances/units, and only the ASTERIX fields named by each projection. Direct coverage is limited to zero distance; ASTERIX and other module coverage is partial. This profile makes no C/Python parity, complete module coverage, conformance, or Stable claim."
+}

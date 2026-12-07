@@ -1,0 +1,6 @@
+{
+  "id": "OA-TFMS-019",
+  "function": "offline_sample_and_coverage_diagnostics",
+  "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
+  "register_clause": "Counters over many documents (accepted, messages, rows by kind, rejects by reason, field errors by field, unknown and ignored paths) are folded by a free function."
+}

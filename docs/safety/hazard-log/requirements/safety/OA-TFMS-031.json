@@ -1,0 +1,6 @@
+{
+  "id": "OA-TFMS-031",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "A text link never re-checked could keep another flight's TFMS data attached after the identifier disagrees."
+}

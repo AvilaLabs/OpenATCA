@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-013",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "The conversion from degrees to the local plane gives no position for a non-finite input, and any position it gives is finite, within 20 km on each axis and inside the extent's disc. Tested, not proved: on 30,000 random origins and points, up to `f64::MAX`, NaN and infinity included (`a_point_in_the_local_plane_is_finite_and_inside_the_extent_or_refused_for_random_origins_and_points`)."
+}

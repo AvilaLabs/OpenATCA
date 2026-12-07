@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-083",
+  "function": "runtime_resource_bounds",
+  "rationale": "The monitor reads table lengths and counters once a frame and prints a technician line on a change; it writes nothing into any table, frame or file and so has no direct runtime control effect. The 80 %, 70 % and full levels are Avila Labs' own choice, with no FAA source.",
+  "register_clause": "Once a frame each monitored fixed-capacity table reports the entries it holds, its capacity and the entries it has refused; a table warns the technician at 80 % of its capacity, clears below 70 %, and is full when it holds its capacity or has refused an entry since the previous frame. A change of state prints one line on standard error naming the table, its entries and capacity, the percentage and the entries refused, and the session end prints the count of warnings and full states raised."
+}

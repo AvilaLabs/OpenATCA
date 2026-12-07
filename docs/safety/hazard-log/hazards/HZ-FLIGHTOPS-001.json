@@ -1,0 +1,659 @@
+{
+  "id": "HZ-FLIGHTOPS-001",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "cause": "An update, ownership transition, or predicted route/time is applied to the wrong flight or loses source/unknown status.",
+  "effect": "The presented trajectory or current flight state can be misleading during coordination.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Misleading predicted or authoritative flight state can contribute to coordination error; no live-operation claim is made.",
+  "mitigation_requirement_ids": [
+    "OA-FLT-001",
+    "OA-FLT-002",
+    "OA-FLT-003",
+    "OA-FLT-004",
+    "OA-FLT-005",
+    "OA-FLT-006",
+    "OA-FLT-007",
+    "OA-FLT-008",
+    "OA-FLT-009",
+    "OA-FLT-010",
+    "OA-FLT-011",
+    "OA-FLT-012",
+    "OA-FLT-013",
+    "OA-FLT-014",
+    "OA-FLT-015",
+    "OA-FLT-016",
+    "OA-FLT-017",
+    "OA-FLT-018",
+    "OA-FLT-045",
+    "OA-FLT-019",
+    "OA-FLT-022",
+    "OA-FLT-023",
+    "OA-FLT-029",
+    "OA-FLT-031",
+    "OA-FLT-033",
+    "OA-FLT-040",
+    "OA-FLT-046",
+    "OA-FLT-047",
+    "OA-FLT-041",
+    "OA-FLT-042",
+    "OA-FLT-043",
+    "OA-FLT-044",
+    "OA-REG-001",
+    "OA-REG-002",
+    "OA-REG-003",
+    "OA-REG-004",
+    "OA-REG-005",
+    "OA-REG-006",
+    "OA-REG-007",
+    "OA-REG-008",
+    "OA-REG-009",
+    "OA-REG-010",
+    "OA-REG-011",
+    "OA-REG-012",
+    "OA-REG-013",
+    "OA-REG-014",
+    "OA-REG-015",
+    "OA-REG-016",
+    "OA-REG-017",
+    "OA-REG-018",
+    "OA-WS-001",
+    "OA-WS-002",
+    "OA-WS-003",
+    "OA-REG-071",
+    "OA-REG-072",
+    "OA-DSP-118",
+    "OA-FLT-054",
+    "OA-FLT-055",
+    "OA-FLT-056",
+    "OA-FLT-057",
+    "OA-FLT-058",
+    "OA-FLT-059",
+    "OA-FLT-061",
+    "OA-FLT-062"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-001 through OA-FLT-042 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-FLT-001",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "keys_are_gufi_or_the_tfms_triple_and_nothing_less"
+    },
+    {
+      "requirement_id": "OA-FLT-002",
+      "file": "crates/oa-flight/tests/controller_workflow.rs",
+      "test_name": "accepted_controller_state_replays_after_table_replacement_then_takes_control_once"
+    },
+    {
+      "requirement_id": "OA-FLT-003",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "a_field_keeps_when_it_last_changed_and_the_message_it_came_from"
+    },
+    {
+      "requirement_id": "OA-FLT-004",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "an_operation_is_available_no_earlier_than_stamp_plus_lag_and_the_clock_never_goes_back"
+    },
+    {
+      "requirement_id": "OA-FLT-005",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "the_lifecycle_allows_exactly_the_stated_steps"
+    },
+    {
+      "requirement_id": "OA-FLT-006",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "every_refusal_is_counted_by_operation_and_reason_and_listed"
+    },
+    {
+      "requirement_id": "OA-FLT-007",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "each_centre_has_its_own_plan_view_of_one_flight"
+    },
+    {
+      "requirement_id": "OA-FLT-008",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "two_plans_for_one_flight_are_listed_as_conflicts"
+    },
+    {
+      "requirement_id": "OA-FLT-009",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "an_address_or_callsign_route_on_two_live_flights_is_a_conflict"
+    },
+    {
+      "requirement_id": "OA-FLT-010",
+      "file": "crates/oa-flight/tests/controller_workflow.rs",
+      "test_name": "two_sector_offer_accept_timeout_and_stale_duplicate_delivery"
+    },
+    {
+      "requirement_id": "OA-FLT-011",
+      "file": "crates/oa-flight/tests/controller_workflow.rs",
+      "test_name": "two_sector_offer_accept_timeout_and_stale_duplicate_delivery"
+    },
+    {
+      "requirement_id": "OA-FLT-012",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "a_flight_leaves_only_by_a_logged_removal_and_a_full_table_refuses_instead_of_evicting"
+    },
+    {
+      "requirement_id": "OA-FLT-013",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "every_short_sequence_of_operations_leaves_a_valid_record"
+    },
+    {
+      "requirement_id": "OA-FLT-014",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "random_long_sequences_keep_every_invariant_and_every_removal_is_logged"
+    },
+    {
+      "requirement_id": "OA-FLT-015",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "the_same_operations_give_the_same_record_bit_for_bit"
+    },
+    {
+      "requirement_id": "OA-FLT-016",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "the_table_allocates_nothing_after_it_is_made"
+    },
+    {
+      "requirement_id": "OA-FLT-017",
+      "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+      "test_name": "a_full_message_makes_the_plan_altitude_owner_address_and_identity_operations"
+    },
+    {
+      "requirement_id": "OA-FLT-018",
+      "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+      "test_name": "the_unknown_owner_and_the_receiving_unit_without_an_event_make_no_operation_and_are_counted"
+    },
+    {
+      "requirement_id": "OA-FLT-019",
+      "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+      "test_name": "a_replay_applies_the_lag_and_a_question_sees_only_what_had_aged_in"
+    },
+    {
+      "requirement_id": "OA-FLT-022",
+      "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+      "test_name": "a_flight_first_seen_active_with_an_actual_departure_departs"
+    },
+    {
+      "requirement_id": "OA-FLT-023",
+      "file": "crates/oa-flight-sfdps/tests/cli.rs",
+      "test_name": "a_sealed_recording_directory_is_refused_with_exit_2"
+    },
+    {
+      "requirement_id": "OA-FLT-029",
+      "file": "crates/oa-flight-sfdps/tests/cli.rs",
+      "test_name": "normal_replay_cli_reports_held_position_and_future_message_time_rejection"
+    },
+    {
+      "requirement_id": "OA-FLT-031",
+      "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+      "test_name": "a_plan_filed_again_over_an_ended_one_is_remembered_with_its_time"
+    },
+    {
+      "requirement_id": "OA-FLT-033",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "every_flight_that_claims_an_address_is_counted_and_the_flying_ones_copied_newest_first"
+    },
+    {
+      "requirement_id": "OA-FLT-040",
+      "file": "crates/oa-flight-sfdps/src/replay.rs",
+      "test_name": "a_forgotten_flight_frees_its_place_so_the_table_fills_to_capacity_again"
+    },
+    {
+      "requirement_id": "OA-FLT-041",
+      "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+      "test_name": "future_position_time_does_not_replace_usable_evidence_before_a_valid_followup"
+    },
+    {
+      "requirement_id": "OA-FLT-042",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "an_explicit_assigned_altitude_clear_is_nil_not_vfr_or_unstated"
+    },
+    {
+      "requirement_id": "OA-FLT-043",
+      "file": "crates/oa-flight-sfdps/src/audit.rs",
+      "test_name": "build_tokens_cannot_inject_trace_records"
+    },
+    {
+      "requirement_id": "OA-FLT-044",
+      "file": "crates/oa-flight-sfdps/tests/cli.rs",
+      "test_name": "audited_cli_refuses_a_backwards_window_before_creating_its_output"
+    },
+    {
+      "requirement_id": "OA-REG-001",
+      "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+      "test_name": "actual_flight_operations_amend_clear_and_transfer_only_on_take"
+    },
+    {
+      "requirement_id": "OA-REG-002",
+      "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+      "test_name": "address_join_keeps_ambiguity_full_gufi_and_cutoff_refusal_visible"
+    },
+    {
+      "requirement_id": "OA-REG-003",
+      "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+      "test_name": "identity_binding_requires_an_explicit_flight_operation_and_source_precision_is_not_truncated"
+    },
+    {
+      "requirement_id": "OA-REG-004",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "finished_ca_episodes_and_altitude_loss_are_captured_once_per_cycle"
+    },
+    {
+      "requirement_id": "OA-REG-005",
+      "file": "tools/oa-regional-session/tests/cli.rs",
+      "test_name": "full_synthetic_session_has_closed_identical_evidence_and_valid_images"
+    },
+    {
+      "requirement_id": "OA-REG-006",
+      "file": "tools/oa-regional-session/tests/protocol.rs",
+      "test_name": "rejects_event_bodies_from_the_wrong_normalized_source"
+    },
+    {
+      "requirement_id": "OA-REG-007",
+      "file": "tools/oa-regional-session/tests/runtime.rs",
+      "test_name": "feed_loss_is_visible_without_erasing_or_reidentifying_traffic"
+    },
+    {
+      "requirement_id": "OA-REG-008",
+      "file": "tools/oa-regional-session/tests/cli.rs",
+      "test_name": "timed_guard_precedes_payload_interpretation_and_output_creation"
+    },
+    {
+      "requirement_id": "OA-REG-009",
+      "file": "tools/oa-regional-session/tests/commands.rs",
+      "test_name": "handoff_offer_accept_then_take_preserves_owner_until_take"
+    },
+    {
+      "requirement_id": "OA-REG-010",
+      "file": "tools/oa-regional-session/tests/recovery.rs",
+      "test_name": "integrated_runtime_recomputes_retained_prefix_across_process_death"
+    },
+    {
+      "requirement_id": "OA-REG-011",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "actual_msaw_uses_datum_altitude_and_escalates_a_known_descent"
+    },
+    {
+      "requirement_id": "OA-REG-012",
+      "file": "tools/oa-regional-session/src/msaw_bridge.rs",
+      "test_name": "malformed_terrain_isolates_msaw_while_tracker_ca_and_scope_continue"
+    },
+    {
+      "requirement_id": "OA-REG-013",
+      "file": "tools/oa-regional-session/tests/recording_import_cli.rs",
+      "test_name": "synthetic_oaf_import_runs_through_tracking_and_stage_contract"
+    },
+    {
+      "requirement_id": "OA-REG-014",
+      "file": "tools/oa-regional-session/tests/performance.rs",
+      "test_name": "parser_preserves_hashed_bytes_and_explicit_zero_rates"
+    },
+    {
+      "requirement_id": "OA-REG-015",
+      "file": "tools/oa-regional-session/tests/runtime.rs",
+      "test_name": "selection_and_console_replace_only_controls_and_keep_the_observation_epoch"
+    },
+    {
+      "requirement_id": "OA-REG-016",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "unrelated_motion_repeats_and_unmapped_keys_do_not_refresh_console_idle"
+    },
+    {
+      "requirement_id": "OA-REG-017",
+      "file": "tools/oa-regional-input/src/recordings.rs",
+      "test_name": "fixm_capacity_and_receipt_group_losses_are_separate_and_later_frame_survives"
+    },
+    {
+      "requirement_id": "OA-REG-018",
+      "file": "tools/oa-regional-session/src/route.rs",
+      "test_name": "route_refusal_fence_is_scoped_and_preserved_for_historical_cutoffs"
+    },
+    {
+      "requirement_id": "OA-WS-001",
+      "file": "crates/oa-workstation/tests/workstation.rs",
+      "test_name": "bounded_grammar_refuses_unknown_ambiguous_and_malformed_commands"
+    },
+    {
+      "requirement_id": "OA-WS-002",
+      "file": "crates/oa-workstation/tests/workstation.rs",
+      "test_name": "shared_altitude_edits_require_ownership_and_preserve_interim_distinction"
+    },
+    {
+      "requirement_id": "OA-WS-003",
+      "file": "crates/oa-workstation/tests/workstation.rs",
+      "test_name": "handoff_and_pointout_have_distinct_shared_state"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "crates/oa-flight-sfdps/src/compat.rs",
+      "test_name": "a_malformed_status_and_an_unknown_owner_expect_one_doubt_operation_that_the_adapter_makes"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+      "test_name": "a_malformed_or_unknown_field_makes_one_doubt_operation_naming_it"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+      "test_name": "a_replayed_flight_keeps_its_old_status_and_owner_marked_in_doubt_until_valid_ones_arrive"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "a_status_that_arrived_malformed_marks_the_plan_in_doubt_until_a_valid_status_comes"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "an_unknown_controlling_unit_marks_the_owner_in_doubt_until_a_valid_owner_comes"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "a_doubt_operation_is_refused_for_no_bits_unknown_bits_or_an_unknown_flight"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "crates/oa-workstation/tests/workstation.rs",
+      "test_name": "an_owner_in_doubt_refuses_owner_authorized_commands_until_a_valid_owner_clears_it"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "crates/oa-workstation/tests/workstation.rs",
+      "test_name": "a_handoff_in_doubt_refuses_accept_and_control_until_a_valid_handoff_value_clears_it"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "tools/oa-regional-input/src/recordings.rs",
+      "test_name": "doubt_operation_maps_to_a_normalized_event_and_is_never_unknown"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "tools/oa-regional-session/src/recordings_runtime_tests.rs",
+      "test_name": "sfdps_doubt_operation_is_emitted_serialized_applied_and_reaches_the_view"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+      "test_name": "doubt_event_reaches_the_shared_view_bits_and_a_valid_value_clears_them"
+    },
+    {
+      "requirement_id": "OA-FLT-045",
+      "file": "tools/oa-regional-session/tests/route_adapter.rs",
+      "test_name": "a_clearance_or_owner_in_doubt_is_never_issued_as_a_sure_value"
+    },
+    {
+      "requirement_id": "OA-FLT-046",
+      "file": "crates/oa-flight-sfdps/tests/cli.rs",
+      "test_name": "a_run_that_could_not_decode_every_message_is_incomplete_in_the_report_and_the_audit_footer"
+    },
+    {
+      "requirement_id": "OA-FLT-046",
+      "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+      "test_name": "messages_the_decoder_could_not_fit_are_counted_in_the_report_and_the_audit"
+    },
+    {
+      "requirement_id": "OA-FLT-047",
+      "file": "crates/oa-flight-sfdps/src/replay.rs",
+      "test_name": "a_position_more_than_60_s_older_than_its_message_is_refused_as_current"
+    },
+    {
+      "requirement_id": "OA-FLT-047",
+      "file": "crates/oa-flight-sfdps/src/replay.rs",
+      "test_name": "a_position_with_no_position_time_is_counted_not_dropped_silently"
+    },
+    {
+      "requirement_id": "OA-FLT-047",
+      "file": "crates/oa-flight-sfdps/tests/sfdps.rs",
+      "test_name": "a_position_without_a_usable_time_or_far_older_than_its_message_is_counted_and_not_kept"
+    },
+    {
+      "requirement_id": "OA-REG-071",
+      "file": "tools/oa-regional-session/tests/runtime.rs",
+      "test_name": "u2_style_plan_through_too_many_fixes_is_quarantined_and_others_run_unchanged"
+    },
+    {
+      "requirement_id": "OA-REG-071",
+      "file": "tools/oa-regional-session/tests/runtime.rs",
+      "test_name": "nats_style_duplicate_name_plan_is_quarantined_and_others_run_unchanged"
+    },
+    {
+      "requirement_id": "OA-REG-071",
+      "file": "tools/oa-regional-session/tests/runtime.rs",
+      "test_name": "quarantine_table_is_bounded_and_overflow_is_counted_not_fatal"
+    },
+    {
+      "requirement_id": "OA-REG-072",
+      "file": "tools/oa-regional-session/tests/cli.rs",
+      "test_name": "unparseable_rows_are_set_aside_and_the_run_continues"
+    },
+    {
+      "requirement_id": "OA-REG-072",
+      "file": "tools/oa-regional-session/tests/runtime.rs",
+      "test_name": "unparsed_rows_are_counted_bounded_and_never_stop_the_session"
+    },
+    {
+      "requirement_id": "OA-DSP-118",
+      "file": "crates/oa-track-core/src/alt_conform.rs",
+      "test_name": "level_then_leaving_alerts_after_the_hold"
+    },
+    {
+      "requirement_id": "OA-DSP-118",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_level_bust_shows_the_alt_tag_and_is_counted_until_the_track_returns"
+    },
+    {
+      "requirement_id": "OA-FLT-054",
+      "file": "crates/oa-hold/tests/limits.rs",
+      "test_name": "a_second_enter_is_refused_never_a_replace"
+    },
+    {
+      "requirement_id": "OA-FLT-054",
+      "file": "crates/oa-hold/tests/limits.rs",
+      "test_name": "every_refusal_leaves_the_table_unchanged_byte_for_byte"
+    },
+    {
+      "requirement_id": "OA-FLT-055",
+      "file": "crates/oa-hold/tests/limits.rs",
+      "test_name": "a_late_call_with_the_old_hold_s_version_is_refused_on_the_new_hold"
+    },
+    {
+      "requirement_id": "OA-FLT-055",
+      "file": "crates/oa-hold/tests/limits.rs",
+      "test_name": "amend_replaces_the_whole_record_by_compare_and_set"
+    },
+    {
+      "requirement_id": "OA-FLT-056",
+      "file": "crates/oa-hold/tests/limits.rs",
+      "test_name": "an_efc_is_never_lost_by_omission"
+    },
+    {
+      "requirement_id": "OA-FLT-056",
+      "file": "crates/oa-hold/tests/limits.rs",
+      "test_name": "an_amend_with_an_unchanged_efc_is_not_checked_against_the_time"
+    },
+    {
+      "requirement_id": "OA-FLT-057",
+      "file": "crates/oa-hold/tests/limits.rs",
+      "test_name": "the_due_list_has_the_stated_order"
+    },
+    {
+      "requirement_id": "OA-FLT-057",
+      "file": "crates/oa-hold/tests/limits.rs",
+      "test_name": "the_due_list_is_never_truncated_and_writes_nothing_when_refused"
+    },
+    {
+      "requirement_id": "OA-FLT-058",
+      "file": "crates/oa-hold/tests/limits.rs",
+      "test_name": "the_stack_is_by_altitude_and_shows_shared_altitudes_without_dropping_any"
+    },
+    {
+      "requirement_id": "OA-FLT-059",
+      "file": "crates/oa-route-conform/tests/states.rs",
+      "test_name": "raise_needs_the_count_and_clear_needs_the_count"
+    },
+    {
+      "requirement_id": "OA-FLT-059",
+      "file": "crates/oa-route-conform/tests/states.rs",
+      "test_name": "every_reason_is_reached_and_a_raised_alert_stays_raised"
+    },
+    {
+      "requirement_id": "OA-FLT-059",
+      "file": "crates/oa-route-conform/tests/states.rs",
+      "test_name": "a_changed_route_restarts_and_reports_the_end"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_conform.rs",
+      "test_name": "with_a_cap_of_one_and_three_flights_each_is_judged_every_third_cutoff"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_conform.rs",
+      "test_name": "the_flights_judged_in_a_cutoff_are_exactly_the_cap_and_the_rest_are_counted"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_conform.rs",
+      "test_name": "a_setup_is_refused_by_name_and_the_gap_boundary_is_exact"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_conform.rs",
+      "test_name": "an_update_that_is_not_judged_never_ends_an_alert"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "test_name": "the_lookup_finds_a_route_and_names_every_way_it_does_not"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/tests/input_log_session.rs",
+      "test_name": "the_route_settings_are_logged_and_replay_with_identical_evidence_and_are_absent_without"
+    },
+    {
+      "requirement_id": "OA-DSP-118",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_level_bust_names_its_aircraft_on_the_strip_with_or_without_a_block"
+    },
+    {
+      "requirement_id": "OA-DSP-118",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_alt_line_is_exact_before_the_rte_line_and_fits_the_row"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/src/holds_tests.rs",
+      "test_name": "a_command_before_the_session_clock_is_refused_and_one_at_it_is_taken"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/src/holds_tests.rs",
+      "test_name": "without_limits_every_command_is_refused_with_its_words_and_audited"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/src/holds_tests.rs",
+      "test_name": "the_unaudited_refusals_name_their_reason_and_write_no_record"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/src/holds_tests.rs",
+      "test_name": "flight_numbers_are_never_reused_and_a_stale_cancel_is_refused"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/src/holds_tests.rs",
+      "test_name": "a_hold_whose_flight_has_gone_stays_until_the_controller_cancels_it"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/src/holds_tests.rs",
+      "test_name": "a_hold_command_has_its_exact_bytes_and_round_trips_in_every_form"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/src/holds_tests.rs",
+      "test_name": "a_malformed_hold_record_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/src/holds_tests.rs",
+      "test_name": "a_time_of_day_is_the_next_one_ahead_of_the_session_clock"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/tests/operator_holds.rs",
+      "test_name": "a_controller_enters_amends_lists_and_cancels_a_hold_and_a_replay_agrees"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/tests/operator_holds.rs",
+      "test_name": "an_unselected_flight_and_a_missing_actor_are_refused_never_guessed"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/tests/operator_holds.rs",
+      "test_name": "the_hold_limits_are_both_or_neither_and_are_checked_at_startup"
+    },
+    {
+      "requirement_id": "OA-FLT-061",
+      "file": "tools/oa-regional-session/src/hold_console.rs",
+      "test_name": "each_fault_in_a_hold_line_is_refused_with_its_reason"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_session_tests.rs",
+      "test_name": "a_judged_deviation_is_raised_through_the_real_store_and_stays_without_an_amendment"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_session_tests.rs",
+      "test_name": "an_amendment_through_the_aircraft_ends_the_alert_on_its_cutoff_and_says_so_once"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_session_tests.rs",
+      "test_name": "an_amendment_that_still_misses_the_aircraft_ends_the_alert_with_its_line_and_raises_it_again"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_session_tests.rs",
+      "test_name": "a_refused_amendment_leaves_the_alert_standing_and_says_why"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_session_tests.rs",
+      "test_name": "an_amendment_for_another_flight_changes_nothing_of_this_flights_alert"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_session_tests.rs",
+      "test_name": "a_logged_judged_deviation_replays_with_the_same_evidence_and_the_alert_on_the_same_cutoffs"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_session_tests.rs",
+      "test_name": "a_replay_with_another_route_setting_is_refused_by_name_and_a_run_with_another_limit_differs"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/tests/route_replay.rs",
+      "test_name": "a_judged_deviation_replays_from_disk_and_the_caller_s_route_settings_are_not_read"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/tests/route_replay.rs",
+      "test_name": "a_replay_checked_against_a_run_with_another_limit_or_none_names_where_it_differs"
+    }
+  ],
+  "proof_refs": []
+}

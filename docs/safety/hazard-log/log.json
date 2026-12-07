@@ -1,0 +1,56 @@
+{
+  "schema": "openatca.hazard-log",
+  "version": 1,
+  "assessment_status": "DRAFT_NOT_ASSESSED",
+  "coverage_status": "DECLARED_FUNCTION_SCOPE_ONLY",
+  "classification_basis": {
+    "reference": "FAA Allocation Report: Remote Tower Systems for Non-Federal Applications, 2021-09-16, Table 8-1",
+    "classes": [
+      "Catastrophic",
+      "Hazardous",
+      "Major",
+      "Minor",
+      "NoEffect"
+    ],
+    "method": "Engineering candidate consequence classes only. No system safety assessment, probability allocation, external barrier credit, or DO-278A assurance level is assigned."
+  },
+  "unclassified_requirement_policy": {
+    "classification": "unresolved",
+    "function": "unassigned",
+    "rationale": "Every active register ID has an explicit safety, non-safety, or unresolved function assessment. Unresolved IDs remain an open engineering question rather than being silently assigned a function."
+  },
+  "source_documents": [
+    {
+      "path": "unpublished maintainer input; not public verification evidence",
+      "locators": [
+        "Summary table items 7-11, 14-19",
+        "section 2 software and data failures",
+        "section 3 accidents and serious incidents"
+      ]
+    },
+    {
+      "path": "unpublished maintainer input; not public verification evidence",
+      "locators": [
+        "RT-001",
+        "RT-011",
+        "RT-106",
+        "RT-317"
+      ]
+    },
+    {
+      "path": "REQUIREMENTS.md",
+      "locators": [
+        "OA-GEN-003/004",
+        "OA-TRK",
+        "OA-SAF",
+        "OA-DSP",
+        "OA-CA",
+        "OA-MSAW",
+        "OA-MVA",
+        "OA-QUAR",
+        "OA-REG",
+        "OA-MIG"
+      ]
+    }
+  ]
+}

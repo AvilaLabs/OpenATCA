@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-027",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The Reserved Expansion Field and the Special Purpose Field of CAT021, CAT048 and CAT062 are kept as raw bytes and round-trip, and a length past the record is refused."
+}

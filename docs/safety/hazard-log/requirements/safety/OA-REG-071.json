@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-071",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "One unusual flight plan stopping a whole facility's flight processing, as at ERAM Los Angeles in 2014 and NATS in 2023, takes every flight's data away from every controller at once."
+}

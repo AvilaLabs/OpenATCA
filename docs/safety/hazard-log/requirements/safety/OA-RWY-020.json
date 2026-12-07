@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-020",
+  "function": "runway_assignment_verification",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: an omitted or incorrect parallel-path match may leave a wrong-runway or taxiway alignment undetected in this core result. The helper only compares caller-supplied synthetic or adapted geometry and predicted tracks. It is not connected to an operational controller warning, authenticates no assignment/go-around source, and makes no operational detection or facility-authorization claim."
+}

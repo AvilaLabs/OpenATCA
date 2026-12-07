@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "FIELD-MON-GEOMETRY-CROSS-CHECK",
+  "detail": "Field monitoring (w5-06) has no indicator yet for a geometry result accepted with an incorrect value. Smallest counter that would give one: geometry_cross_check_disagree, counting the results that differ between the primary computation and an independent one. Nothing is built by the monitoring row. Mitigates HZ-GEOMETRY-001 when closed.",
+  "revisit": true
+}

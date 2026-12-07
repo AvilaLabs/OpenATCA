@@ -1,0 +1,6 @@
+{
+  "id": "OA-J2K-009",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Packet damage is refused: a packet running past the data, bytes after the last packet, and exponents that leave a band no magnitude bit-planes."
+}

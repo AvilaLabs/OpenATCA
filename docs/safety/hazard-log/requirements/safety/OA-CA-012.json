@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-012",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: One conflict is one alert from its first cycle in conflict to its last, ended when the pair has been out of conflict for the hysteresis (a return within it continues the alert, a later one is a new alert), with its start, peak (the smallest time to loss) and end."
+}

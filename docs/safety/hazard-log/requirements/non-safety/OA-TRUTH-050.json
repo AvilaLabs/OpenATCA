@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-050",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Every limit of `TruthConfig` is exact: NACp gate 1 to 11, NIC at most 11, SIL at most 3, version at most 7, carry time not negative and the other time gates positive and at most one day, floating settings finite and positive (the covariance ones capped), jump allowance zero or more, `jump_resync` at least 1, `min_leg_points` at least 3, `loo_stride` at least 2; each is accepted at the limit and refused one step beyond. `MAX_REPORTS` is 200 Mi reports, exactly that many are accepted and one more refused, and every `TruthError` has its message text."
+}

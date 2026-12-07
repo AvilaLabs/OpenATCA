@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-001",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `sin`, `cos` and `tan` are faithfully rounded (error below 1 ulp, measured against a correctly rounded mpmath reference) for every finite argument tested, including arguments near multiples of pi/2, the hardest known cases for argument reduction, subnormals and magnitudes up to the largest finite double."
+}

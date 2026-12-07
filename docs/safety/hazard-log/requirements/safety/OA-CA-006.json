@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-006",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: A pair with an altitude unknown on either track is tested horizontally only and its alert carries `ALT_UNKNOWN`; a pair that is horizontally clear stays clear; an unknown altitude never removes a conflict (rule 4)."
+}

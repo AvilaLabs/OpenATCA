@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-002",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "Uses maximum-length (258) matches and the maximum distance (32768); data that repeats a 32 KiB block compresses to about one copy, and a repeat just outside the window is still decoded correctly."
+}

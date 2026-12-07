@@ -1,0 +1,487 @@
+{
+  "id": "HZ-SURV-INPUT-001",
+  "function": "surveillance_wire_measurement_decoding",
+  "cause": "A surveillance wire field, timestamp, address, quality, or measurement unit is decoded incorrectly or lost without visible refusal.",
+  "effect": "The tracker may receive a wrong position, altitude, identity, or time.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Incorrect surveillance input can contribute to a misleading traffic picture and loss of separation; no probability allocation is made.",
+  "mitigation_requirement_ids": [
+    "OA-ADSB-001",
+    "OA-ADSB-002",
+    "OA-ADSB-003",
+    "OA-ADSB-004",
+    "OA-ADSB-005",
+    "OA-ADSB-006",
+    "OA-ADSB-007",
+    "OA-ADSB-008",
+    "OA-ADSB-009",
+    "OA-ADSB-010",
+    "OA-ADSB-011",
+    "OA-ADSB-021",
+    "OA-ADSB-022",
+    "OA-ADSB-023",
+    "OA-ADSB-024",
+    "OA-ADSB-025",
+    "OA-ADSB-026",
+    "OA-ADSB-027",
+    "OA-ADSB-028",
+    "OA-ADSB-029",
+    "OA-ADSB-100",
+    "OA-ADSB-101",
+    "OA-ADSB-150",
+    "OA-ADSB-151",
+    "OA-ADSB-152",
+    "OA-ADSB-153",
+    "OA-ADSB-154",
+    "OA-ADSB-155",
+    "OA-ADSB-156",
+    "OA-ADSB-157",
+    "OA-ADSB-158",
+    "OA-ADSB-160",
+    "OA-ADSB-170",
+    "OA-ADSB-171",
+    "OA-ADSB-172",
+    "OA-ADSB-173",
+    "OA-ADSB-176",
+    "OA-REG-021",
+    "OA-REG-037",
+    "OA-REG-038",
+    "OA-REG-039",
+    "OA-REG-025",
+    "OA-REG-026",
+    "OA-TRK-415",
+    "OA-REG-065",
+    "OA-REG-066",
+    "OA-REG-067",
+    "OA-TRK-425",
+    "OA-TRK-426",
+    "OA-TRK-427",
+    "OA-TRK-428"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-ADSB-001 through OA-ADSB-175 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-ADSB-001",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "full_row_with_object_decodes_every_field"
+    },
+    {
+      "requirement_id": "OA-ADSB-002",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "every_flag_bit_and_altitude_form"
+    },
+    {
+      "requirement_id": "OA-ADSB-003",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "all_fourteen_source_types_and_old_nine_column_rows"
+    },
+    {
+      "requirement_id": "OA-ADSB-004",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "aircraft_object_fields_and_their_ranges"
+    },
+    {
+      "requirement_id": "OA-ADSB-005",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "only_time_position_shape_and_flags_refuse_a_row_and_are_counted_by_reason"
+    },
+    {
+      "requirement_id": "OA-ADSB-006",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "box_and_time_window_filter_while_decoding"
+    },
+    {
+      "requirement_id": "OA-ADSB-007",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "structural_errors_refuse_the_whole_trace_and_touch_nothing"
+    },
+    {
+      "requirement_id": "OA-ADSB-008",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "row_count_bound_is_enforced"
+    },
+    {
+      "requirement_id": "OA-ADSB-009",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "damaged_traces_never_panic"
+    },
+    {
+      "requirement_id": "OA-ADSB-010",
+      "file": "crates/oa-adsb/tests/payload.rs",
+      "test_name": "payload_round_trips_and_has_the_documented_layout"
+    },
+    {
+      "requirement_id": "OA-ADSB-011",
+      "file": "crates/oa-adsb/tests/payload.rs",
+      "test_name": "bad_payloads_are_refused_and_append_nothing"
+    },
+    {
+      "requirement_id": "OA-ADSB-021",
+      "file": "crates/oa-adsb/tests/payload.rs",
+      "test_name": "measurements_round_trip_at_the_documented_offsets"
+    },
+    {
+      "requirement_id": "OA-ADSB-022",
+      "file": "crates/oa-adsb/tests/payload.rs",
+      "test_name": "legacy_ads1_payloads_still_decode_with_measurements_absent"
+    },
+    {
+      "requirement_id": "OA-ADSB-023",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "wind_temperature_and_speed_measurements_are_per_row_and_never_carried"
+    },
+    {
+      "requirement_id": "OA-ADSB-024",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "malformed_measurements_are_left_absent_and_counted_without_refusing_the_row"
+    },
+    {
+      "requirement_id": "OA-ADSB-025",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "an_unknown_or_null_minor_field_keeps_the_row_and_is_counted_by_field_and_value"
+    },
+    {
+      "requirement_id": "OA-ADSB-026",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "rows_of_a_reserved_address_are_counted_and_never_output"
+    },
+    {
+      "requirement_id": "OA-ADSB-027",
+      "file": "crates/oa-adsb/tests/payload.rs",
+      "test_name": "a_bad_record_does_not_refuse_the_frame_the_valid_ones_are_kept_and_the_bad_one_counted"
+    },
+    {
+      "requirement_id": "OA-ADSB-028",
+      "file": "crates/oa-adsb/tests/payload.rs",
+      "test_name": "the_speed_rule_passes_real_fast_aircraft_and_catches_position_jumps"
+    },
+    {
+      "requirement_id": "OA-ADSB-029",
+      "file": "crates/oa-adsb/tests/payload.rs",
+      "test_name": "a_cap_raising_category_must_persist_and_a_reserved_code_never_raises_the_cap"
+    },
+    {
+      "requirement_id": "OA-ADSB-150",
+      "file": "crates/oa-adsb/tests/speed.rs",
+      "test_name": "hard_cap_of_every_category_code"
+    },
+    {
+      "requirement_id": "OA-ADSB-151",
+      "file": "crates/oa-adsb/tests/speed.rs",
+      "test_name": "a_gap_that_is_not_a_positive_number_is_a_jump_beyond_the_slack"
+    },
+    {
+      "requirement_id": "OA-ADSB-152",
+      "file": "crates/oa-adsb/tests/speed.rs",
+      "test_name": "the_ground_speed_allowance_is_1_2_g_plus_40_plus_2_per_second"
+    },
+    {
+      "requirement_id": "OA-ADSB-153",
+      "file": "crates/oa-adsb/tests/speed.rs",
+      "test_name": "is_jump_is_true_exactly_when_the_verdict_is_not_plausible"
+    },
+    {
+      "requirement_id": "OA-ADSB-154",
+      "file": "crates/oa-adsb/tests/fields.rs",
+      "test_name": "every_field_of_an_ads2_record_round_trips"
+    },
+    {
+      "requirement_id": "OA-ADSB-155",
+      "file": "crates/oa-adsb/tests/fields.rs",
+      "test_name": "every_field_of_an_ads1_record_decodes_and_the_measurements_are_absent"
+    },
+    {
+      "requirement_id": "OA-ADSB-156",
+      "file": "crates/oa-adsb/tests/fields.rs",
+      "test_name": "payload_size_limits_are_exact_for_both_layouts"
+    },
+    {
+      "requirement_id": "OA-ADSB-157",
+      "file": "crates/oa-adsb/tests/fields.rs",
+      "test_name": "every_anomaly_in_one_record_shows_in_its_own_count"
+    },
+    {
+      "requirement_id": "OA-ADSB-158",
+      "file": "crates/oa-adsb/tests/fields.rs",
+      "test_name": "unknown_values_accumulate_per_field_and_text"
+    },
+    {
+      "requirement_id": "OA-ADSB-160",
+      "file": "crates/oa-adsb/tests/cli.rs",
+      "test_name": "iso_time_is_exact_and_each_field_is_range_checked"
+    },
+    {
+      "requirement_id": "OA-ADSB-170",
+      "file": "crates/oa-adsb/tests/speed.rs",
+      "test_name": "the_speed_envelope_is_the_highest_category_cap"
+    },
+    {
+      "requirement_id": "OA-ADSB-171",
+      "file": "crates/oa-adsb/tests/payload.rs",
+      "test_name": "a_report_time_outside_2000_to_2100_is_refused_and_counted"
+    },
+    {
+      "requirement_id": "OA-ADSB-172",
+      "file": "crates/oa-adsb/tests/decode.rs",
+      "test_name": "a_trace_row_the_payload_reader_would_drop_is_refused_at_both_date_boundaries"
+    },
+    {
+      "requirement_id": "OA-ADSB-173",
+      "file": "crates/oa-adsb/tests/fields.rs",
+      "test_name": "a_new_clip_is_ads3_an_old_clip_ads2_reads_without_nic_baro_and_an_old_magic_with_byte_79_set_is_reserved"
+    },
+    {
+      "requirement_id": "OA-REG-021",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "below_bar_rows_confirm_flagged_with_their_own_noise_and_recover_on_a_passing_row"
+    },
+    {
+      "requirement_id": "OA-REG-021",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "nacp_10_covariance_comes_from_nacp_not_the_fixed_ten_metres"
+    },
+    {
+      "requirement_id": "OA-REG-021",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "live_profile_confirms_reports_eight_seconds_apart_not_twenty_five"
+    },
+    {
+      "requirement_id": "OA-REG-021",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "only_the_live_profile_has_its_own_confirmation_window"
+    },
+    {
+      "requirement_id": "OA-ADSB-176",
+      "file": "crates/oa-adsb/tests/squawk.rs",
+      "test_name": "a_row_squawk_is_read_as_four_octal_digits"
+    },
+    {
+      "requirement_id": "OA-ADSB-176",
+      "file": "crates/oa-scope-replay/tests/replay.rs",
+      "test_name": "the_adsb_line_reports_the_invalid_squawk_count"
+    },
+    {
+      "requirement_id": "OA-ADSB-176",
+      "file": "crates/oa-track/tests/adsb.rs",
+      "test_name": "an_emergency_squawk_reaches_the_tracker_as_its_octal_code_and_the_track_exists"
+    },
+    {
+      "requirement_id": "OA-ADSB-176",
+      "file": "crates/oa-track/tests/adsb.rs",
+      "test_name": "an_invalid_squawk_is_no_code_and_counted_and_the_measurement_is_kept"
+    },
+    {
+      "requirement_id": "OA-ADSB-176",
+      "file": "tools/oa-regional-input/src/recordings.rs",
+      "test_name": "an_adsb_row_squawk_reaches_the_position_event_and_an_invalid_one_is_counted"
+    },
+    {
+      "requirement_id": "OA-REG-025",
+      "file": "tools/oa-regional-input/src/recordings.rs",
+      "test_name": "an_adsb_row_squawk_reaches_the_position_event_and_an_invalid_one_is_counted"
+    },
+    {
+      "requirement_id": "OA-REG-025",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "an_emergency_squawk_reaches_the_scope_at_every_block_detail"
+    },
+    {
+      "requirement_id": "OA-REG-025",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "an_ordinary_squawk_shows_only_on_the_full_block_and_no_squawk_shows_nothing"
+    },
+    {
+      "requirement_id": "OA-REG-025",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_held_squawk_survives_reports_without_one_and_a_newer_code_replaces_it"
+    },
+    {
+      "requirement_id": "OA-REG-025",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_squawk_above_the_largest_octal_code_is_refused_by_the_session"
+    },
+    {
+      "requirement_id": "OA-REG-026",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "a_squawk_group_is_four_octal_digits_and_absent_is_none"
+    },
+    {
+      "requirement_id": "OA-REG-026",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "a_squawk_round_trips_exactly_through_the_row_text"
+    },
+    {
+      "requirement_id": "OA-REG-026",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "the_octal_text_of_a_code_is_four_digits_up_to_the_limit"
+    },
+    {
+      "requirement_id": "OA-REG-037",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+      "test_name": "the_composed_scope_draws_one_tracks_not_shown_row_on_the_track_loss_row_and_it_leaves"
+    },
+    {
+      "requirement_id": "OA-REG-037",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+      "test_name": "every_strip_notice_at_once_is_disjoint_at_the_minimum_width"
+    },
+    {
+      "requirement_id": "OA-REG-037",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+      "test_name": "every_strip_notice_at_once_is_disjoint_on_the_review_canvas"
+    },
+    {
+      "requirement_id": "OA-REG-037",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "aircraft_the_tracker_refused_are_counted_distinct_on_the_strip_and_degrade_both_nets"
+    },
+    {
+      "requirement_id": "OA-REG-037",
+      "file": "tools/oa-regional-session/src/track_counts.rs",
+      "test_name": "the_count_is_distinct_aircraft_until_an_event_names_none_and_then_events"
+    },
+    {
+      "requirement_id": "OA-REG-037",
+      "file": "tools/oa-regional-session/src/track_counts.rs",
+      "test_name": "past_the_address_bound_the_count_is_events"
+    },
+    {
+      "requirement_id": "OA-REG-038",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_live_track_without_a_row_is_counted_and_degrades_the_nets_for_that_frame_only"
+    },
+    {
+      "requirement_id": "OA-REG-039",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+      "test_name": "every_strip_notice_at_once_is_disjoint_at_the_minimum_width"
+    },
+    {
+      "requirement_id": "OA-REG-039",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/track_loss_tests.rs",
+      "test_name": "every_strip_notice_at_once_is_disjoint_on_the_review_canvas"
+    },
+    {
+      "requirement_id": "OA-REG-039",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_dropped_track_in_an_open_alert_shows_on_the_strip_for_ten_seconds"
+    },
+    {
+      "requirement_id": "OA-REG-039",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_dropped_track_in_a_suppressed_alert_still_counts_and_shows"
+    },
+    {
+      "requirement_id": "OA-REG-039",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_dropped_track_in_no_alert_is_counted_and_shows_nothing"
+    },
+    {
+      "requirement_id": "OA-REG-039",
+      "file": "tools/oa-regional-session/src/track_counts.rs",
+      "test_name": "a_drop_in_the_log_is_alerting_only_for_an_aircraft_that_was_in_an_alert"
+    },
+    {
+      "requirement_id": "OA-REG-039",
+      "file": "tools/oa-regional-session/src/track_counts.rs",
+      "test_name": "a_lost_alert_track_is_shown_to_exactly_ten_seconds_of_age"
+    },
+    {
+      "requirement_id": "OA-TRK-415",
+      "file": "crates/oa-track/tests/cat048_plots.rs",
+      "test_name": "realistic_mssr_round_trips_every_label_and_the_garbled_codes_are_counted_exactly"
+    },
+    {
+      "requirement_id": "OA-REG-065",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "a_radar_row_round_trips_and_is_canonical"
+    },
+    {
+      "requirement_id": "OA-REG-065",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "each_malformed_radar_row_is_refused_with_its_line_number"
+    },
+    {
+      "requirement_id": "OA-REG-065",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "a_version_two_recording_splits_into_the_exact_v1_text_and_its_radar_rows"
+    },
+    {
+      "requirement_id": "OA-REG-066",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "each_decoder_outcome_is_counted_once_per_sensor_and_the_identity_holds"
+    },
+    {
+      "requirement_id": "OA-REG-067",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "a_sensor_is_lost_only_past_three_periods_and_the_boundary_is_exact"
+    },
+    {
+      "requirement_id": "OA-REG-067",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "a_site_with_no_plots_and_regular_markers_stays_up_for_an_hour"
+    },
+    {
+      "requirement_id": "OA-REG-067",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "a_sensor_is_lost_when_its_markers_stop_and_up_again_when_they_resume"
+    },
+    {
+      "requirement_id": "OA-TRK-425",
+      "file": "crates/oa-adsb-check/tests/residual.rs",
+      "test_name": "the_bound_is_gate_times_the_root_sum_square_plus_the_bias"
+    },
+    {
+      "requirement_id": "OA-TRK-425",
+      "file": "crates/oa-adsb-check/tests/residual.rs",
+      "test_name": "a_site_away_from_the_origin_with_height"
+    },
+    {
+      "requirement_id": "OA-TRK-426",
+      "file": "crates/oa-adsb-check/tests/refusals.rs",
+      "test_name": "each_change_alone_gives_its_refusal"
+    },
+    {
+      "requirement_id": "OA-TRK-426",
+      "file": "crates/oa-adsb-check/tests/refusals.rs",
+      "test_name": "a_missing_radius_is_never_zero"
+    },
+    {
+      "requirement_id": "OA-TRK-427",
+      "file": "crates/oa-adsb-check/tests/table.rs",
+      "test_name": "a_stale_suspect_keeps_its_verdict_and_only_results_clear_it"
+    },
+    {
+      "requirement_id": "OA-TRK-427",
+      "file": "crates/oa-adsb-check/tests/table.rs",
+      "test_name": "m_of_n_at_one_below_m_at_m_and_above"
+    },
+    {
+      "requirement_id": "OA-TRK-428",
+      "file": "crates/oa-adsb-check/tests/table.rs",
+      "test_name": "a_live_suspect_is_kept_under_pressure"
+    },
+    {
+      "requirement_id": "OA-TRK-428",
+      "file": "crates/oa-adsb-check/tests/table.rs",
+      "test_name": "a_full_table_gives_way_to_a_clean_stale_entry_then_to_the_oldest_stale_suspect"
+    }
+  ],
+  "proof_refs": [
+    {
+      "requirement_id": "OA-ADSB-100",
+      "file": "crates/oa-adsb/src/frames.rs",
+      "proof_name": "decode_row_total_ads2"
+    },
+    {
+      "requirement_id": "OA-ADSB-101",
+      "file": "crates/oa-adsb/src/frames.rs",
+      "proof_name": "parse_header_any_bytes_up_to_2_records"
+    }
+  ]
+}

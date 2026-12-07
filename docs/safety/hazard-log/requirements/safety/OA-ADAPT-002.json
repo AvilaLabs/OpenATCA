@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADAPT-002",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Before packaged route conversion admits a model, the loader reads the manifest and required component through guarded descriptors, checks the opened file's bounded inventory identity and declared byte length before allocation/read, hashes and decodes the same snapshot bytes, and matches the decoded facility. Package creation returns its pin only after writes, syncs, and read-back succeed; on error the retained directory is not automatically provisioned. A complete valid byte set after a publisher error could still verify against a separately supplied pin: verification establishes byte consistency, not publication durability. The package is rechecked on every verified route command. Root/file identities and bounded inventory are checked before and after reads, but this is a point-in-time consistency check, not an atomic multi-file filesystem snapshot or lock against hostile replacement/restoration. SHA-256 checks agreement with an independently supplied pin; it does not authenticate an issuer or software."
+}

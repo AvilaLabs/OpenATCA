@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-005",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The plan lifecycle (proposed, active, departed, completed, cancelled, dropped) allows exactly the stated steps: proposed goes to active, cancelled or dropped; active departs, completes, is cancelled or dropped; departed completes or is dropped; dropped is reinstated by an active plan or completed or cancelled; completed and cancelled are final and a repeat of the same end is a restatement. A step back, a step that skips one, or an operation on a flight or plan that is not there (an operation other than setting a plan, which makes the flight) is refused and leaves the state; so is an amendment to a flight whose plans have all ended. A refused operation never makes a flight. The one way past an ended plan is the refile of OA-FLT-008."
+}

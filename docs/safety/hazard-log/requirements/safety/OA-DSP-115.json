@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-115",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "A halo or trail drawn at the wrong scale or on the wrong target misleads the controller about spacing and history."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-007",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Engineering safety candidate: two readers of the same console words could diverge, so the demo would accept an entry the console refuses or the reverse; one function in the display core reads them for both, with the console's refusal texts, and the console's own tests run unchanged."
+}

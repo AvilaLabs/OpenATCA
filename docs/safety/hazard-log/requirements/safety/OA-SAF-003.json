@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-003",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: Each net's state (running, degraded with reason, area and count, unavailable with reason) is reported with the age of the state, for every net, in a fixed order."
+}

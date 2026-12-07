@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-005",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The distance from the centre drawn on screen is within 0.15 % of the WGS-84 geodesic (oa-geo) out to 400 NM at centres from the equator to 65 N, and bearings are true to 0.3 degree."
+}

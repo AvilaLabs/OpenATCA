@@ -1,0 +1,6 @@
+{
+  "id": "OA-STD-001",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Classifies a message by its root element and namespace into a product kind: TAIS `TATrackAndFlightPlan`, SMES/ASDE-X `asdexMsg` by its first report child (Cat11 `positionReport`, Cat10 `adsbReport`, Cat10 `mlatReport`), the other STDDS terminal-entities namespaces (APDS, ISMC, RVR, TDES, any other), and the FIXM-mediated `MessageCollection` by `metadata@messageType`. Element names and structure follow the FAA's public FIXM-Mediated STDDS Data Overview v2 (mapping tables, sections 2.3.1 to 2.3.4) and the STDDS R6P2 release notes (sections 4.2 to 4.5); no real STDDS message was available, so every unit and name marked ASSUMED in the crate docs awaits confirmation on real data."
+}

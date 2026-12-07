@@ -1,0 +1,6 @@
+{
+  "id": "OA-AWC-003",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: The altimeter group is read from `rawOb` (`A3014` as inHg times 100, `Q1021` as hPa, nothing after `RMK`) and compared with `altim`; compared, disagreeing (over 0.4 hPa), missing and no-group records are counted, and a disagreeing row keeps its fields but has its altimeter withheld."
+}

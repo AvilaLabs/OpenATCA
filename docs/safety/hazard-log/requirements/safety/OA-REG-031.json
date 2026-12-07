@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-031",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "An import that dropped events at a cap reported success, so a partial recording was replayed as complete."
+}

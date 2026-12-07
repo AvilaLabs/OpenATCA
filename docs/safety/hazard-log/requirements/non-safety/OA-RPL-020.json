@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-020",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A `.oaf.gz` recording replays identically to its raw `.oaf` (chosen by the file's first bytes); a gzip file cut short is counted and its frames up to the cut replay."
+}

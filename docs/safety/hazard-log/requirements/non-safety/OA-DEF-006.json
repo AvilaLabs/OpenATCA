@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-006",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "Huffman codes are complete prefix codes of at most 15 bits (7 for the code-length code) for any frequencies, including those whose unlimited tree is deeper, and for zero or one used symbol."
+}

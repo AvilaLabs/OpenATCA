@@ -1,0 +1,6 @@
+{
+  "id": "OA-TAR-004",
+  "function": "offline_tar_archive_reader",
+  "rationale": "This bounds a generic archive reader for offline datasets; it has no direct controller or alert effect.",
+  "register_clause": "GNU long names (type `L`), PAX `path` overrides and ignored keys, skipped PAX global headers, and GNU base-256 sizes are read."
+}

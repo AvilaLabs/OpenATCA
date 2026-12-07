@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-066",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: An output row without an altitude has NaN in the altitude, altitude variance and vertical rate columns (not 0 ft) and the flag clear; the scorer takes the altitude through `scored_altitude_ft`, which gives the absent value for a clear flag or a non-finite column; the output digest hashes absent columns as zero, so it equals the earlier digest of the same run."
+}

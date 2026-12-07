@@ -1,0 +1,6 @@
+{
+  "id": "OA-STD-040",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Only elements with no namespace or in the root's namespace are fields (the real feed's children are unqualified); an element in another namespace is unknown, counted, and nothing below it is read."
+}

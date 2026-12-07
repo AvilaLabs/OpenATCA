@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-032",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A low-quality row that is also a jump does not remove later usable reports; a low-quality row on the track still does."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-074",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The three state ages are settings that must be positive and have command-line flags (`--active-age-secs`, `--proposed-age-secs`, `--terminal-age-secs`)."
+}

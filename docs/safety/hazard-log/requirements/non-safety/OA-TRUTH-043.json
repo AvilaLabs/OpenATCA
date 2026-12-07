@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-043",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A difference of two report times that does not fit an `i64` never panics: the builder splits the leg there, queries refuse it as no nearby report, and interpolation and the leave-one-out bracket treat it as no interval."
+}

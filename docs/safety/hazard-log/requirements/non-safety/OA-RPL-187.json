@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-187",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Two interleaved feeds that are both sparse (gaps over the tolerance) do not freeze the clock: the feed that speaks first runs alone while the other has no accepted frame, then the clock moves by forward steps (11 over 30 frames of each feed, 2.5 minutes apart, trailing the newest frame by under 15 minutes) with no step back."
+}

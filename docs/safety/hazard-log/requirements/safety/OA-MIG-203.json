@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-203",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains migration_selector_and_rollback; failure can contribute to the stated hazard. Register clause: Reconciliation compares sorted full 32-byte business keys and each declared consumer projection for tracks, flight data, handoffs and alerts, including active, acknowledged and suppressed alert state. Each row's field-presence mask must match the schema-bound policy mask and its canonical projection digest must be present. Side-local source identities are retained as provenance and are not cross-side matching keys. This compares only the declared operational projection; it does not claim identical internal filters or algorithms."
+}

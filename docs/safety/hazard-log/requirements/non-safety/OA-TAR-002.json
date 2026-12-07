@@ -1,0 +1,6 @@
+{
+  "id": "OA-TAR-002",
+  "function": "offline_tar_archive_reader",
+  "rationale": "This bounds a generic archive reader for offline datasets; it has no direct controller or alert effect.",
+  "register_clause": "A sequence of readers is one stream: splitting the archive at every byte offset into two parts, and into parts of one byte and zero bytes, gives the same entries."
+}

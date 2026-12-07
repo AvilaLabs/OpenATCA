@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-022",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Rows of one aircraft at one instant do not make the truth depend on input order. Two eligible reports (see OA-TRUTH-024) conflict when their squared horizontal distance exceeds 13.82 (the 2-degree-of-freedom chi-square value at 99.9 %) times the sum of their squared per-axis sigmas, each the NACp 95 % radius over 2.4477; errors are assumed independent. A conflicting group is removed whole (counted as duplicate times); the rest are tried in the order of their content, so the same reports in any input order give the same truth and statistics. The 50 m limit gates the reference's output uncertainty only (OA-TRUTH-010), not this pair rule."
+}

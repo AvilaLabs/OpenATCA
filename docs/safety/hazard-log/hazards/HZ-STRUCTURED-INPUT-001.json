@@ -1,0 +1,74 @@
+{
+  "id": "HZ-STRUCTURED-INPUT-001",
+  "function": "structured_weather_and_trajectory_input",
+  "cause": "A structured JSON value, bound, duplicate key, or scalar conversion is misinterpreted or silently lost.",
+  "effect": "Weather or trajectory input consumed by downstream adapters may be incorrect, missing, or treated as known when it is not.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A malformed or misread source can degrade weather or flight context. Integration limits and independent checks are not assessed.",
+  "mitigation_requirement_ids": [
+    "OA-JSON-001",
+    "OA-JSON-002",
+    "OA-JSON-003",
+    "OA-JSON-004",
+    "OA-JSON-005",
+    "OA-JSON-006",
+    "OA-JSON-007",
+    "OA-JSON-009",
+    "OA-JSON-010"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-JSON-001 through OA-JSON-010 in the owning functional sections"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-JSON-001",
+      "file": "crates/oa-json/tests/parse.rs",
+      "test_name": "strict_grammar_cases"
+    },
+    {
+      "requirement_id": "OA-JSON-002",
+      "file": "crates/oa-json/tests/parse.rs",
+      "test_name": "every_bound_is_enforced_and_named"
+    },
+    {
+      "requirement_id": "OA-JSON-003",
+      "file": "crates/oa-json/tests/parse.rs",
+      "test_name": "numbers_are_text_with_checked_conversions"
+    },
+    {
+      "requirement_id": "OA-JSON-004",
+      "file": "crates/oa-json/tests/parse.rs",
+      "test_name": "strings_decode_escapes_and_surrogate_pairs"
+    },
+    {
+      "requirement_id": "OA-JSON-005",
+      "file": "crates/oa-json/tests/parse.rs",
+      "test_name": "utf8_bom_and_trailing_garbage_are_refused"
+    },
+    {
+      "requirement_id": "OA-JSON-006",
+      "file": "crates/oa-json/tests/parse.rs",
+      "test_name": "duplicate_keys_are_kept_and_get_returns_the_last"
+    },
+    {
+      "requirement_id": "OA-JSON-007",
+      "file": "crates/oa-json/tests/parse.rs",
+      "test_name": "deep_nesting_cannot_overflow_the_stack"
+    },
+    {
+      "requirement_id": "OA-JSON-009",
+      "file": "crates/oa-json/tests/parse.rs",
+      "test_name": "flat_arena_navigation"
+    },
+    {
+      "requirement_id": "OA-JSON-010",
+      "file": "crates/oa-json/tests/parse.rs",
+      "test_name": "damaged_input_never_panics"
+    }
+  ],
+  "proof_refs": []
+}

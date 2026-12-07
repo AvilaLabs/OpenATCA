@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-180",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Frames reach the clock in merged receive order, so a stream whose times run ahead cannot move the clock ahead of another stream that still has frames: a stream walking 119 s per frame beside a stream talking every second for 30 minutes leaves the clock never more than the tolerance past the second stream's latest frame and never evicts its flight."
+}

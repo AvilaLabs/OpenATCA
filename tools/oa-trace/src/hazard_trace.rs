@@ -1,15 +1,41 @@
 //! Bounded H3 hazard-to-requirement-to-verification trace checker.
 //!
-//! This checker validates only the declared safety scope in `docs/safety/hazard-log.json`. It
-//! does not assert that the scope is a complete system hazard assessment or that tests or proofs passed.
+//! This checker validates only the declared safety scope in the hazard log, which is kept as one
+//! file per entry under `docs/safety/hazard-log/` (layout and rules in `tools/hazard_log.py`, which
+//! reads it the same way). It does not assert that the scope is a complete system hazard assessment
+//! or that tests or proofs passed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-const HAZARD_LOG_PATH: &str = "docs/safety/hazard-log.json";
-const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
+const HAZARD_LOG_PATH: &str = "docs/safety/hazard-log";
+const LOG_FILE: &str = "log.json";
+// The total is the 2 MiB the single file had; the per-file cap leaves a hazard room for its 160
+// verification refs (the largest file was 33,700 bytes on 7 Dec 2026, 1,841 files in all).
+const MAX_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+const MAX_FILE_BYTES: usize = 128 * 1024;
+const MAX_FILES: usize = 4_096;
+// (folder, key in the assembled log). safety_requirement_ids comes from requirements/safety.
+const LISTS: [(&str, &str); 6] = [
+    ("hazards", "hazards"),
+    ("open-items", "open_items"),
+    ("requirements/safety", "safety_requirement_assessments"),
+    (
+        "requirements/non-safety",
+        "non_safety_requirement_assessments",
+    ),
+    (
+        "requirements/withdrawn",
+        "withdrawn_requirement_assessments",
+    ),
+    (
+        "requirements/unresolved",
+        "unresolved_requirement_assessments",
+    ),
+];
+const DERIVED_KEY: &str = "safety_requirement_ids";
 // The per-ID engineering disposition rows add bounded schema nodes; this remains a hard cap
 // well below what a 2 MiB document could encode as tiny scalar values.
 const MAX_NODES: usize = 50_000;
@@ -334,27 +360,205 @@ pub fn check_with_notes(root: &Path) -> (Vec<String>, Vec<String>) {
     (errors, notes)
 }
 
-fn check_inner(root: &Path, notes: &mut Vec<String>) -> Vec<String> {
-    let path = root.join(HAZARD_LOG_PATH);
-    let mut errors = Vec::new();
-    let file = match fs::File::open(&path) {
-        Ok(file) => file,
-        Err(error) => return vec![format!("{}: {error}", path.display())],
-    };
+/// Bytes and files still allowed across the whole log.
+struct Budget {
+    bytes: usize,
+    files: usize,
+}
+
+fn is_entry_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Kind of a path without following symlinks; `None` when it does not exist.
+fn kind(path: &Path) -> Result<Option<fs::FileType>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta.file_type())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn read_json(path: &Path, budget: &mut Budget) -> Result<JsonValue, String> {
+    if !kind(path)?.is_some_and(|kind| kind.is_file()) {
+        return Err(format!("{}: must be a regular file", path.display()));
+    }
+    let file = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut raw = Vec::new();
-    if let Err(error) = file.take((MAX_LOG_BYTES + 1) as u64).read_to_end(&mut raw) {
-        return vec![format!("{}: {error}", path.display())];
+    file.take((MAX_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if raw.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "{}: exceeds the {MAX_FILE_BYTES}-byte file limit",
+            path.display()
+        ));
     }
-    if raw.len() > MAX_LOG_BYTES {
-        return vec![format!("{}: byte cap exceeded", path.display())];
+    budget.bytes = budget.bytes.checked_sub(raw.len()).ok_or_else(|| {
+        format!(
+            "{}: hazard log exceeds the {MAX_TOTAL_BYTES}-byte total limit",
+            path.display()
+        )
+    })?;
+    budget.files = budget.files.checked_sub(1).ok_or_else(|| {
+        format!(
+            "{}: hazard log exceeds the {MAX_FILES}-file limit",
+            path.display()
+        )
+    })?;
+    parse_document(&raw).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Names in a folder in name order, each as `(file name, path)`.
+fn sorted_names(folder: &Path) -> Result<Vec<(String, std::path::PathBuf)>, String> {
+    let mut names = Vec::new();
+    for item in fs::read_dir(folder).map_err(|error| format!("{}: {error}", folder.display()))? {
+        let item = item.map_err(|error| format!("{}: {error}", folder.display()))?;
+        let path = item.path();
+        let name = item
+            .file_name()
+            .into_string()
+            .map_err(|_| format!("{}: not part of the hazard log layout", path.display()))?;
+        names.push((name, path));
     }
-    let parsed = match JsonParser::new(&raw).parse() {
+    names.sort();
+    Ok(names)
+}
+
+fn check_layout(root: &Path) -> Result<(), String> {
+    for (name, path) in sorted_names(root)? {
+        if !matches!(
+            name.as_str(),
+            LOG_FILE | "hazards" | "open-items" | "requirements"
+        ) {
+            return Err(format!(
+                "{}: not part of the hazard log layout",
+                path.display()
+            ));
+        }
+    }
+    let requirements = root.join("requirements");
+    if let Some(requirements_kind) = kind(&requirements)? {
+        if !requirements_kind.is_dir() {
+            return Err(format!("{}: must be a folder", requirements.display()));
+        }
+        for (name, path) in sorted_names(&requirements)? {
+            if !LISTS
+                .iter()
+                .any(|(folder, _)| *folder == format!("requirements/{name}"))
+            {
+                return Err(format!(
+                    "{}: not part of the hazard log layout",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn entries(folder: &Path, budget: &mut Budget) -> Result<Vec<JsonValue>, String> {
+    match kind(folder)? {
+        None => return Ok(Vec::new()),
+        Some(folder_kind) if folder_kind.is_dir() => {}
+        Some(_) => return Err(format!("{}: must be a folder", folder.display())),
+    }
+    let mut found = Vec::new();
+    for (name, path) in sorted_names(folder)? {
+        let id = name
+            .strip_suffix(".json")
+            .filter(|id| is_entry_id(id))
+            .ok_or_else(|| format!("{}: only <id>.json files belong here", path.display()))?;
+        let entry = read_json(&path, budget)?;
+        let Some(fields) = object(&entry) else {
+            return Err(format!("{}: must be a JSON object", path.display()));
+        };
+        if text_field(fields, "id") != Some(id) {
+            return Err(format!(
+                "{}: its id must match the file name",
+                path.display()
+            ));
+        }
+        found.push((id.to_string(), entry));
+    }
+    found.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(found.into_iter().map(|(_, entry)| entry).collect())
+}
+
+/// Reads the hazard log folder into the single object the checks read, by the rules of
+/// `tools/hazard_log.py`. Every list is in id order; `safety_requirement_ids` is derived from
+/// `requirements/safety`. Errors name the offending path.
+fn load_log(root: &Path) -> Result<JsonValue, Vec<String>> {
+    load_log_inner(&root.join(HAZARD_LOG_PATH)).map_err(|error| vec![error])
+}
+
+fn load_log_inner(dir: &Path) -> Result<JsonValue, String> {
+    if !kind(dir)?.is_some_and(|kind| kind.is_dir()) {
+        return Err(format!("{}: hazard log folder not found", dir.display()));
+    }
+    check_layout(dir)?;
+    let mut budget = Budget {
+        bytes: MAX_TOTAL_BYTES,
+        files: MAX_FILES,
+    };
+    let log_path = dir.join(LOG_FILE);
+    let JsonValue::Object(mut log) = read_json(&log_path, &mut budget)? else {
+        return Err(format!("{}: must be a JSON object", log_path.display()));
+    };
+    for (_, key) in LISTS {
+        if log.contains_key(key) {
+            return Err(format!(
+                "{}: {key} belongs in its own files, not log.json",
+                log_path.display()
+            ));
+        }
+    }
+    if log.contains_key(DERIVED_KEY) {
+        return Err(format!(
+            "{}: {DERIVED_KEY} comes from requirements/safety, not log.json",
+            log_path.display()
+        ));
+    }
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    let mut safety_ids = Vec::new();
+    for (folder, key) in LISTS {
+        let list = entries(&dir.join(folder), &mut budget)?;
+        if folder.starts_with("requirements/") {
+            for entry in &list {
+                let id = object(entry)
+                    .and_then(|fields| text_field(fields, "id"))
+                    .unwrap_or_default();
+                if let Some(other) = seen.insert(id.to_string(), folder) {
+                    return Err(format!(
+                        "{}: {id} is also in {other}",
+                        dir.join(folder).join(format!("{id}.json")).display()
+                    ));
+                }
+                if folder == "requirements/safety" {
+                    safety_ids.push(JsonValue::String(id.to_string()));
+                }
+            }
+        }
+        log.insert(key.to_string(), JsonValue::Array(list));
+    }
+    log.insert(DERIVED_KEY.to_string(), JsonValue::Array(safety_ids));
+    Ok(JsonValue::Object(log))
+}
+
+fn check_inner(root: &Path, notes: &mut Vec<String>) -> Vec<String> {
+    let mut errors = Vec::new();
+    let parsed = match load_log(root) {
         Ok(value) => value,
-        Err(error) => return vec![format!("{}: {error}", path.display())],
+        Err(errors) => return errors,
     };
     let Some(log) = object(&parsed) else {
-        return vec![format!("{}: root must be an object", path.display())];
+        return vec![format!("{HAZARD_LOG_PATH}: root must be an object")];
     };
+
     reject_unknown_keys(
         log,
         &[
@@ -1063,9 +1267,110 @@ mod tests {
             Self(path)
         }
 
-        fn write_log(&self, content: &str) {
-            fs::write(self.0.join(HAZARD_LOG_PATH), content).unwrap();
+        fn log_dir(&self) -> std::path::PathBuf {
+            self.0.join(HAZARD_LOG_PATH)
         }
+
+        fn put(&self, relative: &str, content: &[u8]) {
+            let path = self.log_dir().join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+
+        /// Writes a single-document fixture in the folder layout: each entry of the moved lists to
+        /// its own file, the rest to log.json. `safety_requirement_ids` is derived on load.
+        fn write_log(&self, content: &str) {
+            let _ = fs::remove_dir_all(self.log_dir());
+            let JsonValue::Object(mut log) = parse_document(content.as_bytes()).unwrap() else {
+                panic!("fixture must be an object");
+            };
+            log.remove(DERIVED_KEY);
+            for (folder, key) in LISTS {
+                let Some(JsonValue::Array(items)) = log.remove(key) else {
+                    continue;
+                };
+                for item in items {
+                    let id = text_field(object(&item).unwrap(), "id")
+                        .unwrap()
+                        .to_string();
+                    self.put(&format!("{folder}/{id}.json"), dump(&item).as_bytes());
+                }
+            }
+            self.put(LOG_FILE, dump(&JsonValue::Object(log)).as_bytes());
+        }
+
+        fn load(&self) -> Result<JsonValue, Vec<String>> {
+            load_log(&self.0)
+        }
+
+        fn error(&self) -> String {
+            self.load().unwrap_err().join("\n")
+        }
+
+        /// Bytes in every file of the log folder, and the number of files.
+        fn size(&self) -> (usize, usize) {
+            fn walk(path: &Path, total: &mut (usize, usize)) {
+                for item in fs::read_dir(path).unwrap() {
+                    let item = item.unwrap().path();
+                    if item.is_dir() {
+                        walk(&item, total);
+                    } else {
+                        total.0 += fs::metadata(&item).unwrap().len() as usize;
+                        total.1 += 1;
+                    }
+                }
+            }
+            let mut total = (0, 0);
+            walk(&self.log_dir(), &mut total);
+            total
+        }
+
+        /// Adds open-item files of `{"id":"pad-N"}` plus spaces until the log is `bytes` in all.
+        fn pad_total_to(&self, bytes: usize) {
+            let extra = bytes - self.size().0;
+            let files = extra.div_ceil(MAX_FILE_BYTES);
+            for index in 0..files {
+                let size = extra / files + usize::from(index < extra % files);
+                let mut content = format!("{{\"id\":\"pad-{index}\"}}").into_bytes();
+                content.resize(size, b' ');
+                self.put(&format!("open-items/pad-{index}.json"), &content);
+            }
+            assert_eq!(self.size().0, bytes);
+        }
+    }
+
+    fn dump(value: &JsonValue) -> String {
+        match value {
+            JsonValue::Null => "null".to_string(),
+            JsonValue::Bool(value) => value.to_string(),
+            JsonValue::Number(value) => value.clone(),
+            JsonValue::String(value) => {
+                format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+            }
+            JsonValue::Array(values) => {
+                let items: Vec<String> = values.iter().map(dump).collect();
+                format!("[{}]", items.join(","))
+            }
+            JsonValue::Object(values) => {
+                let items: Vec<String> = values
+                    .iter()
+                    .map(|(key, value)| {
+                        format!("{}:{}", dump(&JsonValue::String(key.clone())), dump(value))
+                    })
+                    .collect();
+                format!("{{{}}}", items.join(","))
+            }
+        }
+    }
+
+    fn ids(log: &JsonValue, key: &str) -> Vec<String> {
+        let Some(JsonValue::Array(items)) = object(log).unwrap().get(key) else {
+            panic!("{key} missing");
+        };
+        items
+            .iter()
+            .map(|item| text_field(object(item).unwrap(), "id").unwrap().to_string())
+            .collect()
     }
 
     impl Drop for TempRoot {
@@ -1168,10 +1473,16 @@ mod tests {
         root.write_log(&log);
         assert!(check(&root.0).is_empty());
 
-        let current_credit = log.replace(
-            "\"safety_requirement_ids\":[\"OA-BBB-001\"]",
-            "\"safety_requirement_ids\":[\"OA-BBB-001\",\"OA-AAA-001\"]",
-        );
+        // Crediting the historical ID as safety means moving its row to the safety folder.
+        let current_credit = log
+            .replace(
+                "\"non_safety_requirement_assessments\":[{\"id\":\"OA-AAA-001\",\"function\":\"historical\",\"rationale\":\"offline source only\",\"register_clause\":\"historical\"}]",
+                "\"non_safety_requirement_assessments\":[]",
+            )
+            .replace(
+                "\"safety_requirement_assessments\":[{",
+                "\"safety_requirement_assessments\":[{\"id\":\"OA-AAA-001\",\"function\":\"historical\",\"hazard_id\":\"HZ-SYN-1\",\"rationale\":\"credited\"},{",
+            );
         root.write_log(&current_credit);
         assert!(check(&root.0).iter().any(|error| {
             error == "safety requirement OA-AAA-001 is not an active register ID"
@@ -1308,23 +1619,14 @@ mod tests {
             error.contains("safety assessment OA-AAA-001 is not an active requirement")
         }));
 
-        // Exercise the separate declared-ID check without relying on the assessment-active
-        // diagnostic: the safety list names an inactive ID, while its assessment row names the
-        // current active ID and the unresolved disposition covers that active register entry.
+        // The declared safety IDs are the files of requirements/safety, so the declared-ID check
+        // fires with the assessment check when that ID is not in the register.
         fs::write(
             root.0.join("docs/requirements/area.md"),
             "- **OA-BBB-001** unrelated active requirement\n",
         )
         .unwrap();
-        let declared_id_inactive = fixture()
-            .replace(
-                "\"safety_requirement_assessments\":[{\"id\":\"OA-AAA-001\"",
-                "\"safety_requirement_assessments\":[{\"id\":\"OA-BBB-001\"",
-            )
-            .replace(
-                "\"unresolved_requirement_assessments\":[]",
-                "\"unresolved_requirement_assessments\":[{\"id\":\"OA-BBB-001\",\"function\":\"synthetic\",\"rationale\":\"active but outside the declared safety ID list\"}]",
-            );
+        let declared_id_inactive = fixture();
         root.write_log(&declared_id_inactive);
         let errors = check(&root.0);
         assert!(errors
@@ -1334,14 +1636,220 @@ mod tests {
 
     // REQ: OA-MIG-602
     #[test]
-    fn parser_rejects_duplicate_fields_and_resource_caps() {
+    fn parser_rejects_duplicate_fields() {
         let duplicate = JsonParser::new(br#"{"a":1,"a":2}"#).parse();
         assert!(duplicate.is_err());
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
+    fn a_file_of_exactly_the_per_file_cap_is_accepted_and_one_byte_more_refused() {
         let root = TempRoot::new();
-        root.write_log(&" ".repeat(MAX_LOG_BYTES + 1));
-        assert!(check(&root.0)
+        root.write_log(&fixture());
+        let mut hazard = fs::read(root.log_dir().join("hazards/HZ-SYN-1.json")).unwrap();
+        hazard.resize(MAX_FILE_BYTES, b' ');
+        root.put("hazards/HZ-SYN-1.json", &hazard);
+        assert!(root.load().is_ok());
+        assert!(check(&root.0).is_empty());
+        hazard.push(b' ');
+        root.put("hazards/HZ-SYN-1.json", &hazard);
+        let error = root.error();
+        assert!(error.contains("HZ-SYN-1.json") && error.contains("file limit"));
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
+    fn a_log_of_exactly_the_total_cap_is_accepted_and_one_byte_more_refused() {
+        let root = TempRoot::new();
+        root.write_log(&fixture());
+        root.pad_total_to(MAX_TOTAL_BYTES);
+        assert!(root.load().is_ok());
+        let root = TempRoot::new();
+        root.write_log(&fixture());
+        root.pad_total_to(MAX_TOTAL_BYTES + 1);
+        assert!(root.error().contains("total limit"));
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
+    fn exactly_the_file_count_cap_is_accepted_and_one_file_more_refused() {
+        let root = TempRoot::new();
+        root.write_log(&fixture());
+        for index in 0..MAX_FILES - root.size().1 {
+            root.put(
+                &format!("open-items/n{index}.json"),
+                format!("{{\"id\":\"n{index}\"}}").as_bytes(),
+            );
+        }
+        assert_eq!(root.size().1, MAX_FILES);
+        assert!(root.load().is_ok());
+        root.put("open-items/one-more.json", br#"{"id":"one-more"}"#);
+        assert!(root.error().contains("file limit"));
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
+    fn only_id_json_files_and_the_fixed_folders_belong_in_the_log() {
+        let root = TempRoot::new();
+        root.write_log(&fixture());
+        for name in [
+            "hazards/notes.txt",
+            "hazards/.json",
+            "hazards/bad id.json",
+            "hazards/-x.json",
+        ] {
+            root.put(name, b"{}");
+            let error = root.error();
+            assert!(
+                error.contains(name) && error.contains("only <id>.json files belong here"),
+                "{name}: {error}"
+            );
+            fs::remove_file(root.log_dir().join(name)).unwrap();
+        }
+        assert!(root.load().is_ok());
+        for name in ["extras/x.json", "requirements/other/x.json", "stray.json"] {
+            root.put(name, b"{}");
+            let error = root.error();
+            assert!(
+                error.contains("not part of the hazard log layout"),
+                "{name}: {error}"
+            );
+            let path = root.log_dir().join(name);
+            if name == "stray.json" {
+                fs::remove_file(path).unwrap();
+            } else {
+                fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            }
+        }
+        assert!(root.load().is_ok());
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
+    fn an_id_that_does_not_match_its_file_name_is_refused() {
+        let root = TempRoot::new();
+        root.write_log(&fixture());
+        root.put("hazards/HZ-OTHER.json", br#"{"id":"HZ-SYN-2"}"#);
+        let error = root.error();
+        assert!(error.contains("HZ-OTHER.json") && error.contains("id must match the file name"));
+        root.put("hazards/HZ-OTHER.json", br#"{"function":"no id"}"#);
+        assert!(root.error().contains("id must match the file name"));
+        root.put("hazards/HZ-OTHER.json", b"[]");
+        assert!(root.error().contains("must be a JSON object"));
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
+    fn the_same_id_under_two_requirement_classes_is_refused() {
+        let root = TempRoot::new();
+        root.write_log(&fixture());
+        root.put(
+            "requirements/non-safety/OA-AAA-001.json",
+            br#"{"id":"OA-AAA-001"}"#,
+        );
+        let error = root.error();
+        assert!(error.contains("non-safety/OA-AAA-001.json"));
+        assert!(error.contains("OA-AAA-001 is also in requirements/safety"));
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
+    fn list_keys_and_the_derived_id_list_are_refused_inside_log_json() {
+        let root = TempRoot::new();
+        root.write_log(&fixture());
+        for (_, key) in LISTS {
+            root.put(LOG_FILE, format!("{{\"{key}\":[]}}").as_bytes());
+            let error = root.error();
+            assert!(
+                error.contains("log.json")
+                    && error.contains(&format!("{key} belongs in its own files")),
+                "{key}: {error}"
+            );
+        }
+        root.put(LOG_FILE, br#"{"safety_requirement_ids":["OA-AAA-001"]}"#);
+        let error = root.error();
+        assert!(error.contains("log.json") && error.contains("safety_requirement_ids comes from"));
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
+    fn entries_come_back_in_id_order_not_file_name_order() {
+        let root = TempRoot::new();
+        root.write_log(&fixture());
+        // By file name "a-b.json" sorts before "a.json" ('-' is below '.'); by id "a" comes first.
+        for id in ["b", "a-b", "a"] {
+            root.put(
+                &format!("open-items/{id}.json"),
+                format!("{{\"id\":\"{id}\"}}").as_bytes(),
+            );
+        }
+        let log = root.load().unwrap();
+        assert_eq!(ids(&log, "open_items"), ["a", "a-b", "b"]);
+    }
+
+    // REQ: OA-MIG-602
+    #[test]
+    fn a_missing_unresolved_folder_gives_an_empty_list_and_safety_ids_are_derived() {
+        let root = TempRoot::new();
+        root.write_log(&fixture());
+        assert!(!root.log_dir().join("requirements/unresolved").exists());
+        let log = root.load().unwrap();
+        assert!(ids(&log, "unresolved_requirement_assessments").is_empty());
+        assert_eq!(
+            object(&log)
+                .unwrap()
+                .get("safety_requirement_ids")
+                .and_then(array)
+                .map(<[_]>::len),
+            Some(1)
+        );
+        root.put(
+            "requirements/safety/OA-ZZZ-001.json",
+            br#"{"id":"OA-ZZZ-001"}"#,
+        );
+        root.put(
+            "requirements/safety/OA-AAA-000.json",
+            br#"{"id":"OA-AAA-000"}"#,
+        );
+        let log = root.load().unwrap();
+        assert_eq!(
+            ids(&log, "safety_requirement_assessments"),
+            ["OA-AAA-000", "OA-AAA-001", "OA-ZZZ-001"]
+        );
+        let Some(JsonValue::Array(derived)) = object(&log).unwrap().get("safety_requirement_ids")
+        else {
+            panic!("derived ids missing");
+        };
+        let derived: Vec<&str> = derived
             .iter()
-            .any(|error| error.contains("byte cap exceeded")));
+            .map(|id| match id {
+                JsonValue::String(id) => id.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(derived, ["OA-AAA-000", "OA-AAA-001", "OA-ZZZ-001"]);
+    }
+
+    // REQ: OA-MIG-602
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_or_folder_is_refused() {
+        let root = TempRoot::new();
+        root.write_log(&fixture());
+        let elsewhere = root.0.join("elsewhere.json");
+        fs::copy(root.log_dir().join("hazards/HZ-SYN-1.json"), &elsewhere).unwrap();
+        let link = root.log_dir().join("hazards/HZ-SYN-1.json");
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        let error = root.error();
+        assert!(error.contains("HZ-SYN-1.json") && error.contains("must be a regular file"));
+        fs::remove_file(&link).unwrap();
+        fs::copy(&elsewhere, &link).unwrap();
+        assert!(root.load().is_ok());
+        let folder = root.log_dir().join("open-items");
+        fs::create_dir_all(root.0.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(root.0.join("elsewhere"), &folder).unwrap();
+        assert!(root.error().contains("must be a folder"));
     }
 
     // REQ: OA-MIG-602

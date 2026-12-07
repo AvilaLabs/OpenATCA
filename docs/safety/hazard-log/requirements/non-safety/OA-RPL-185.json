@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-185",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "In a single-feed recording a frame later than the feed's last by at most 30 minutes is accepted and the clock follows it, so frames 5 minutes apart move the clock each time with no step, and rows age out as time passes."
+}

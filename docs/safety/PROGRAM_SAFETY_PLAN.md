@@ -84,7 +84,7 @@ through the steps again for what they change.
 
 ## 5. The hazard log
 
-- The hazard log is `docs/safety/hazard-log.json`, under version control with the code.
+- The hazard log is the folder `docs/safety/hazard-log/`, one file per entry, under version control with the code.
 - Each hazard records: ID, function, cause, effect, severity class and its status, the rationale
   for the severity, the safety requirements that mitigate it, and references to source,
   verification and proofs.

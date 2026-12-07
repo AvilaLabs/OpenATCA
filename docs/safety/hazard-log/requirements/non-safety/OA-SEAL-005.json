@@ -1,0 +1,6 @@
+{
+  "id": "OA-SEAL-005",
+  "function": "sealed_data_access_control",
+  "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
+  "register_clause": "The retained `oa-replay` CLI rejects an input path or listed link into sealed data with a nonzero status and an error naming OA-SEAL-001 (`crates/oa-replay/tests/sealed.rs::the_program_exits_2_for_a_link_into_sealed_data`). The retained `oa-flight` CLI in `oa-flight-sfdps` refuses a sealed recording directory with exit 2 and a `sealed` error (`crates/oa-flight-sfdps/tests/cli.rs::a_sealed_recording_directory_is_refused_with_exit_2`)."
+}

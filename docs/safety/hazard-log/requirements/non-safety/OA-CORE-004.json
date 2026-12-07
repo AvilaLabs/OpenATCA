@@ -1,0 +1,6 @@
+{
+  "id": "OA-CORE-004",
+  "function": "guarded_archive_path_policy",
+  "rationale": "This is a caller path-access policy for private archives, not a rule for decoding or applying aviation data.",
+  "register_clause": "Offline replay takes its tracker cadence settings from the measured report intervals when available, using the same configuration logic as scope replay."
+}

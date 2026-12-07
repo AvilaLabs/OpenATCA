@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-086",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "In a stream of blocks, a refusal in the second block reports the offset from the start of the whole stream."
+}

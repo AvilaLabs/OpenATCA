@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-111",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Ed 2.4 refuses, on encode and on decode, what only Ed 2.7 defines (MOPS version 3, a third extension of I021/040, a fourth of I021/090); Ed 2.7 accepts it."
+}

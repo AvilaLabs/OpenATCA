@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-071",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A point-out left open after the flight changed under it (another owner, a handoff, a replaced plan or address, or the flight gone) would show a controller a coordination that is no longer so, or let a position answer for a flight that is not the one asked about."
+}

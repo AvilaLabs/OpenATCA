@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-051",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "The scope-replay run report names every exclusion and loss with its denominator, and exits with code 3 on lost work. So nothing the replay was asked to show disappears silently."
+}

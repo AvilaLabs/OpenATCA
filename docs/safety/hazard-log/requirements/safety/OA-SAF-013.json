@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-013",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: If the event log is full an expired inhibition stays in the table (counted, not in force) until the log is drained, then is reported once: no expiry is lost."
+}

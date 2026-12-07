@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-031",
+  "function": "offline_msaw_cli_and_report_handling",
+  "rationale": "This is command-line, file, diagnostics, or report behavior for an offline tool; it does not alter the warning calculation or connect to a live display.",
+  "register_clause": "The shared guard refuses sealed folders, links into them and a link swapped after the check."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-084",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: The terrain and obstacle scan refuses, with an error, a sector that is not in the model, obstacle columns of different lengths, a terrain grid without a valid lattice or shorter than its dimensions, and work over `MAX_CLEARANCE_WORK` (rows, edge rows, cells, pair tests, counted before they are built); a NaN percentile is NaN."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-L23-003",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: treating a plain role enum or event-intent value as authenticated authority could overstate control evidence. Threshold validation is bounded, but role and action remain caller claims; the L13 registry, credential authentication, and durable audit integration are absent."
+}

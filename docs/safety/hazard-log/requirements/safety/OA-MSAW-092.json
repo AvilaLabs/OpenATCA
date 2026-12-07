@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-092",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "A wrong, swapped or damaged CIFP would put airport areas and approach corridors in the wrong place and change terrain-warning floors; the session refuses it by digest and parse checks, and every default or omission is counted and published."
+}

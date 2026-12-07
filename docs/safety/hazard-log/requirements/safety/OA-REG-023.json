@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-023",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "An ADS-B row stamped more than 2 s after its receipt is refused and counted, so a future-stamped row cannot hold a state past its time."
+}

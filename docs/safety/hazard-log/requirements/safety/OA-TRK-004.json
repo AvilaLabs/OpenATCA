@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-004",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Constant-rate turns at 1.5, 3 (standard rate) and 6 degrees per second at 1 s input, and 3 degrees per second at 5 s input, are followed (position under 15 m RMS, heading under 3 degrees, scored on the one-second output); the interacting pair beats a single straight-model filter with the same process noise by 34 to 99 % in position and by 4 to 50 % in speed, and beats the best of three single filters (process noise 0.05 to 5 m^2/s^3) by 0 to 99 % in position (the test prints the table)."
+}

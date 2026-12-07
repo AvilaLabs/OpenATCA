@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-351",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: `check_config` requires `confirm_move_m` finite and positive, `confirm_agree_m` positive, finite and below `confirm_move_m`, `confirm_window_ns` over 0.5 s (and at most one day) and not over `drop_after_ns`, and `confirm_pool` at most 2^20. The counters are in the statistics and the report. The tracker's tables hold 39 bytes of columns per track and the pool: the tables go from 8.66 MiB to 8.94 MiB at 4096 tracks and from 80.5 MiB to 82.1 MiB at 38,000 (141 kB of pool and its free list, and 39 bytes a track; the per-track figure is the sum of the columns' element sizes, checked by a test). The pool's size is analysed beside `CONFIRM_POOL`: the most moves unconfirmed at once on the two development days was 7 on each (the 2026-11-14 day, and the 2026-11-15 day as the check), and a forger who fills it costs rollback, never the mark. A report the filter holds back as a large move when the rule is off cannot happen; it is refused and counted (`moves_internal_refused`), never applied."
+}

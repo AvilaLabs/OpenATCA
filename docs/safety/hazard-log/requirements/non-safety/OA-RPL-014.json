@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-014",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The open-addressing index (linear probing, backward-shift deletion) agrees with a model under random inserts and removes, including with a degenerate hash that forces long probe runs; it refuses past load 1/2; its hash functions are fixed, unkeyed, deterministic functions of the key (not adversarial-robust, and bounded by the index length per operation)."
+}

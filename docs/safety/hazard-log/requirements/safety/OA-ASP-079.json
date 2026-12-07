@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-079",
+  "function": "adaptation_sector_tiling_check",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "A gap or an overlap between sector volumes leaves airspace that no sector, or two sectors, are adapted to control."
+}

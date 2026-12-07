@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-008",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: The minima of a pair are those of the first configured volume whose area holds the midpoint of the pair and whose altitude band holds the mean altitude; a pair outside every volume uses the required default volume; with an unknown altitude the larger horizontal and the larger vertical minimum among the volumes whose area holds the midpoint AND the default volume apply, so an unknown altitude never gets a smaller minimum than any known altitude at that place. An area is a latitude and longitude box or an `oa-safety` polygon. The volume is chosen once per evaluation, from the midpoint and mean altitude now, and holds for the whole look-ahead: a pair that climbs or descends out of the band during the look-ahead keeps the minima it started with."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-294",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: The model probabilities after an update equal the softmax of the log weights `ln(prior) - q/2 - ln(det)/2` to 1e-12 in every regime (large and small innovations, overflowing determinants, a singular model, an infinite form), the larger being exactly 1 before the floor; the stay probabilities of the Markov transition are `exp(-dt/tau)` for each dwell time."
+}

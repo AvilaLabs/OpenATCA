@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-027",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "More than 16 distinct eligible same-time rows of one aircraft are refused and counted under `oversized_same_time_group`; 16 are tested pairwise."
+}

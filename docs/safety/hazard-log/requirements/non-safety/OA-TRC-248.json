@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-248",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "`to_bits` and `to_le_bytes`/`to_be_bytes`/`to_ne_bytes` on a float are found also as a path used as a value (`.map(f64::to_bits)`), as `<f64>::to_bits(..)` and `<f32>::..`, on a tuple-struct float field (`struct P(f64)`, `self.0`), on a name bound by a tuple pattern with float types (`let (a, b): (f64, f64)`) or a tuple type, on a name bound by an untyped `let` whose initializer mentions a float literal, a float-typed name, a float field, a float method or function or an `as f64` cast (an integer cast at the end of the initializer, or a later `let` of the same name, makes it not a float), and on a field, tuple field, function return type or constant that any other core crate declares as a float. Whatever is left is stated in the RULESET's known lexical limits."
+}

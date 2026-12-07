@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-206",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Programmes whose title or element differ after byte 24 are different programmes: a longer identity is kept whole in a fixed pool of cells made at init and compared whole on lookup. A new programme whose title or element is over 512 bytes, or for which no cell is free, is refused and counted (`refused_long`, reported as a full table); two different identities are never merged."
+}

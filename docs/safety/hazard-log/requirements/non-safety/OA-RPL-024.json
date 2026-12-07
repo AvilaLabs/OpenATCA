@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-024",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "In normal mode the `oa-replay` binary prints the checkpoints and a final summary (frames and rows per feed, TBFM linking, table totals, errors by kind, flights live and the final state hash); checkpoints are printed as they are recorded; a progress line (replay time, frames per second, replay-time to wall-time ratio, resident memory) goes to stderr every N minutes of replay time (default 10); every stdout line except the `timing` line is identical from run to run, whatever the flag order or read size; exit status is 2 for usage errors and 1 for an unreadable file."
+}

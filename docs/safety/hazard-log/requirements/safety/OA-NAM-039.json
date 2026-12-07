@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-039",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: an invalid or out-of-order NAM application could bind a route or departure update to the wrong flight. The runtime requires opaque session-admitted deliveries, a supplied full positive key, and exact source context; route conversion and plan updates stage before commit and explicit refusals return catalogued LRMs. Tests are synthetic; this does not establish live transport, authoritative adaptation/restrictions, facility qualification, or operational approval."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-170",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: The supported speed envelope `SPEED_ENVELOPE_KT` is the highest hard cap of any category (4,088 kt) and `SPEED_ENVELOPE_MPS` is the same in metres per second."
+}

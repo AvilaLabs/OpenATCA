@@ -1,0 +1,6 @@
+{
+  "id": "OA-VEC-001",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "Every checked-in vector is a synthetic, spec-derived case with explicit CC0-1.0 provenance; the corpus is separate from product crates and contains no FAA/SWIM or operational data. The current 18-case corpus includes two SHA-256 known answers; WGS-84 geodesic inverse, direct and rhumb inverse positives and typed refusals; and selected ASTERIX CAT021 Ed 2.4/2.7, CAT048 Ed 1.32 and CAT062 Ed 1.21 decode projections with typed refusal cases. This is a partial, synthetic corpus, not complete module coverage."
+}

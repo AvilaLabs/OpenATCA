@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-109",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The Ed 2.4 and Ed 2.7 UAP tables are one table apart from the spare bits of I021/090 (the codec is parameterised by the edition, not copied)."
+}

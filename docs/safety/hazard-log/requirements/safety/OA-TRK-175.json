@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-175",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: The run of plots held for ambiguity is kept per track and radar, so each of several overlapping radars holds its own plots before one is applied on the assignment's evidence; a full table drops the entry touched longest ago (the lowest key among those) and counts it."
+}

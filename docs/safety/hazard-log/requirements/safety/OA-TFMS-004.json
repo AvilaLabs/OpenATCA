@@ -1,0 +1,6 @@
+{
+  "id": "OA-TFMS-004",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Every flight message becomes one row whose identity (message kind, trigger, aircraft identification, flight reference, GUFI, departure and arrival, source facility and time, computer id, categories) comes from the message attributes and the qualified aircraft identifier, which must agree; an unknown message type is a row of kind `other`."
+}

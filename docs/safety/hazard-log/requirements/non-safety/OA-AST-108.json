@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-108",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "`uap_021(Cat021Edition::Ed24)` is Table 2 of CAT021 Ed 2.4 (section 5.3): 49 slots, the FRNs, items and lengths of the table, FRN 43 to 47 unused, 48 RE, 49 SP."
+}

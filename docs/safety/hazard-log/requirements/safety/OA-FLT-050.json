@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-050",
+  "function": "sector_combine_and_split",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A flight whose owner no longer holds its sector, and is not named, has nobody working it."
+}

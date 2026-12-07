@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-214",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "No file is exempt by name; a test-only `mod x;` resolves the way rustc resolves it, together with the files below it; only the top-level `src/bin` and `src/main.rs` are skipped."
+}

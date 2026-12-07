@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-077",
+  "function": "session_input_log",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A session that does not rebuild from its log cannot be reviewed after an event."
+}

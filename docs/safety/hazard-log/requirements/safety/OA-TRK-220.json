@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-220",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: The polar coarse index works in the radar's slant-range and wrapped-azimuth terms, so geographic poles and the antimeridian do not create coordinate cells or discontinuities. A track with singular or unsupported polar terms is in the always-included posting."
+}

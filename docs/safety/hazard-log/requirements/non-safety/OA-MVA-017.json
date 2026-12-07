@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-017",
+  "function": "offline_mva_dataset_validation",
+  "rationale": "This validates labels or empirical source files; it does not make the minimum-altitude decision.",
+  "register_clause": "On the real files no gap between the sectors of a chart is 10 raster cells (about 0.1 nm2) or larger, and no overlap is 2 nm2 or larger."
+}

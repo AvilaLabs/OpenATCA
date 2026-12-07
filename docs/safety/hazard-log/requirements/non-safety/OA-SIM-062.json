@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-062",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The generated radar grid is a hex lattice at a stated spacing over an approximate CONUS outline, using no external data. Each site has a unique SAC/SIC (never 0/0), a bias drawn from its seed within stated bounds, and a stated period and range; the same seed gives the same grid. At the default spacing every sampled point of the outline at FL100 and above is seen by at least two sites, allowing for earth curvature and the cone of silence. A grid run builds truth once and writes, per site, its CAT048 and labelled plots, plus one site table."
+}

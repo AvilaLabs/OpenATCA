@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-027",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: The conflict decision (both intervals together) agrees with a brute-force scan of sampled times within 1 m (1 ft vertically) over tens of thousands of pseudo-random pairs: every pair with a sampled time more than the tolerance inside both limits is a conflict, and a conflict that no sampled time shows is an overlap shorter than one scan step; the pairs include stationary and level ones, pairs inside both limits now by a hair, and pairs at the limit and at the end of the look-ahead. Not proved: the bounded proofs of this decision did not finish in an hour."
+}

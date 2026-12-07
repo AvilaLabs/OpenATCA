@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-CONTROL-TIME-NOT-APPLIED",
+  "revisit": true,
+  "detail": "The time in Field 13 of a TOC or AOC is not read by OA-A7-009: NAM carries no absolute time, and the supplied capture times are the only clock. Revisit after 0.1.0: record the stated time of transfer beside the take. Mitigates HZ-COORDINATION-001 when closed."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-245",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "In an item the shell can reach (plain `pub`; a method of a `pub trait`; a `pub` field), every generic bound (angle brackets, `where`, the `impl` block around a method) and every `impl Trait` argument is `Sized`, `?Sized`, a lifetime or a sealed trait of a core crate (`Copy` is not, it implies `Clone`); `Clone`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Default`, `Debug`, `Hash`, `Iterator`, `Into` and every other trait fail unless the allowlist names the item. Private and `pub(crate)` items may carry any bound, a type parameter with no bound is not checked; the header of an `impl` is OA-TRC-252. A bound is read through parentheses, `?` and `for<..>`; one that still has no name (anything but `?Sized` or a lifetime) fails."
+}

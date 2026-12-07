@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-028",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Rotated recordings of one feed chain in name order (`--sfdps-dir`, `--tbfm-dir`, `--tfms-dir`, `--fns-dir`, or several files in one stream, raw or gzip, any mix) and replay identically to the unsplit recording, with the same checkpoints and final state hash."
+}

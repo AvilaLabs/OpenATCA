@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEO-028",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: The closest-point fallback scan agrees within one micrometre with analytic spherical distances for an on-segment point, an interior perpendicular foot and a nearest endpoint."
+}

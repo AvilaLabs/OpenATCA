@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-155",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: The summary prints `state=disconnected` after a disconnect STATUS, and `lat_p50_ms`, `lat_p95_ms` and `lat_max_ms` all as `-` while there are no latency samples (none yet, no JMS stamp, or only clock skew)."
+}

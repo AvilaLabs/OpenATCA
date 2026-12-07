@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-053",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "An FNS payload that is not well-formed XML or is refused by the decoder, and a row with no usable identity, are counted under typed errors and applied to nothing; a malformed field is counted and treated as absent."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-002",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "An SFDPS row, applied with the replay time as an argument, fills the flight's identity (callsign, computer id, departure, arrival, aircraft type, flight-plan id), last position (latitude, longitude, altitude, ground speed, track velocity), position time, last-update time, last source and controlling unit, and counts the update."
+}

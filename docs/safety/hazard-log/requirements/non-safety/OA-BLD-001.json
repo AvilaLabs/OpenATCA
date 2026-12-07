@@ -1,0 +1,6 @@
+{
+  "id": "OA-BLD-001",
+  "function": "release_build_reproducibility",
+  "rationale": "This governs how the released binaries are built and checked, an engineering build-integrity requirement, not an aviation decision function.",
+  "register_clause": "The released binaries are the static musl build, and two builds of one commit are identical byte for byte."
+}

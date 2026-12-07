@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-044",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "TFMS programme rows (restrictions, advisories, FCA/FEA, airport configurations) keep one row per programme key with the latest row, count rows by program type, refuse an older row, and leave the table at the first sweep after the programme's end time."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-011",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: Each cycle publishes the net's state to the `oa-safety` table: running when everything was evaluated; degraded, with the count of every shortfall of the cycle (`BudgetExceeded` when work was left undone or lost, `InputMissing` for rows left out, lost before the cycle or altered; the cycle result gives the work and input counts apart), otherwise; unavailable (`SurveillanceLost`) for a cycle whose time is not after the last, and unavailable (`InputMissing`) when the configuration was refused (the batch tool exits rather than publishing it); reports the table refuses are counted. A caller that lost rows before a cycle says so, and that cycle is not running."
+}

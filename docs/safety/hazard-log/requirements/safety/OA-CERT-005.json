@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-005",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: emitting success before durable audit append, or accepting altered findings, could leave an incomplete certification record. Append revalidation derives findings from the retained roster, observed IDs and evidence, and failure prevents success; the hash chain does not authenticate the caller."
+}

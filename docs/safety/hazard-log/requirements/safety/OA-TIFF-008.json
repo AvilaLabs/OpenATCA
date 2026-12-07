@@ -1,0 +1,6 @@
+{
+  "id": "OA-TIFF-008",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Accepts only geographic rasters in NAD83 (4269) or WGS 84 (4326) with axis-aligned pixels, one tiepoint and a positive finite pixel scale inside the valid latitude and longitude range; missing or inconsistent georeferencing and `ModelTransformation` are refused."
+}

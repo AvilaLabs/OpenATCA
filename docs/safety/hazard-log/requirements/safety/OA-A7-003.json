@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-003",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: duplicate or gapped RTI sequence information hidden from the application can make coordination message state ambiguous. The fixture exposes First/InOrder/Duplicate/Gap classifications and preserves messages for application handling; it does not decide operational ownership or response."
+}

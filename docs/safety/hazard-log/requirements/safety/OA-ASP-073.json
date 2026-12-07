@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-073",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: An airport is its identifier plus its ICAO region everywhere in the build: the airport registry, CIFP runway, localizer, terminal waypoint, terminal NDB and procedure joins, airport references in procedure legs, the order of procedures and `find_proc`. Two airports with one identifier in two regions keep their own runways and procedures."
+}

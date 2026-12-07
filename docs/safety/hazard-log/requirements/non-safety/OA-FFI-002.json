@@ -1,0 +1,6 @@
+{
+  "id": "OA-FFI-002",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "Rust, C and pure-Python `ctypes` source tests consume the same committed synthetic geodesic, rhumb, polygon, scalar-math, and SHA-256 vectors. Importing Python loads no library; native loading requires an explicit absolute path. The ABI remains Preview and unvalidated until independent review and cross-platform gates pass."
+}

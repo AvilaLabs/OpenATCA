@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-026",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: A span that does not lie inside the input is `SpanOutOfRange` in every public function that takes a span, never an empty value."
+}

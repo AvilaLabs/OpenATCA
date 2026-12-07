@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-032",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: Proved (Kani, `cut_split_halves_are_exact_and_short`): the split of `two_prod_cut` gives a high half of at most 26 bits and a low half of at most 27 bits of the mantissa, each exact, whose sum is the input, for every normal double whose low half is normal."
+}

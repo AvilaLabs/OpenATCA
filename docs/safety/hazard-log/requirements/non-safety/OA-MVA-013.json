@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-013",
+  "function": "offline_mva_dataset_validation",
+  "rationale": "This validates labels or empirical source files; it does not make the minimum-altitude decision.",
+  "register_clause": "Sector labels are read from `pdftotext -raw` text and compared with the XML: matched, mismatched, missing from the PDF and extra on the PDF are reported separately."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-024",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Lines and polylines are 1 or 2 pixels wide (another width is refused). A 2 pixel line is the Bresenham line plus a copy one pixel along its minor axis, deterministic, the same whichever end is first, clipped like any line, and pinned by a golden hash."
+}

@@ -1,0 +1,958 @@
+{
+  "id": "HZ-FLIGHTDATA-001",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "cause": "A flight or coordination message is keyed, timed, or mapped incorrectly, or an unsupported field is presented as known.",
+  "effect": "Flight identity, route, altitude, or coordination state may be incorrect or incomplete.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Incorrect flight/coordination state can contribute to a misleading picture; likelihood and independent barriers are not assessed.",
+  "mitigation_requirement_ids": [
+    "OA-FIXM-001",
+    "OA-FIXM-002",
+    "OA-FIXM-003",
+    "OA-FIXM-004",
+    "OA-FIXM-005",
+    "OA-FIXM-006",
+    "OA-FIXM-007",
+    "OA-FIXM-008",
+    "OA-FIXM-009",
+    "OA-FIXM-010",
+    "OA-FIXM-011",
+    "OA-FIXM-012",
+    "OA-FIXM-013",
+    "OA-FIXM-014",
+    "OA-FIXM-015",
+    "OA-FIXM-016",
+    "OA-FIXM-017",
+    "OA-FIXM-018",
+    "OA-FIXM-019",
+    "OA-FIXM-020",
+    "OA-FIXM-021",
+    "OA-FIXM-022",
+    "OA-FIXM-023",
+    "OA-FIXM-024",
+    "OA-FIXM-025",
+    "OA-FIXM-026",
+    "OA-FIXM-027",
+    "OA-NAM-036",
+    "OA-NAM-037",
+    "OA-NAM-038",
+    "OA-STD-001",
+    "OA-STD-002",
+    "OA-STD-003",
+    "OA-STD-004",
+    "OA-STD-005",
+    "OA-STD-006",
+    "OA-STD-007",
+    "OA-STD-008",
+    "OA-STD-044",
+    "OA-STD-045",
+    "OA-STD-046",
+    "OA-STD-047",
+    "OA-STD-009",
+    "OA-STD-010",
+    "OA-STD-011",
+    "OA-STD-012",
+    "OA-STD-013",
+    "OA-STD-014",
+    "OA-STD-015",
+    "OA-STD-016",
+    "OA-STD-017",
+    "OA-STD-018",
+    "OA-STD-019",
+    "OA-STD-020",
+    "OA-STD-021",
+    "OA-STD-022",
+    "OA-STD-023",
+    "OA-STD-025",
+    "OA-STD-026",
+    "OA-STD-027",
+    "OA-STD-028",
+    "OA-STD-029",
+    "OA-STD-030",
+    "OA-STD-031",
+    "OA-STD-032",
+    "OA-STD-033",
+    "OA-STD-034",
+    "OA-STD-035",
+    "OA-STD-036",
+    "OA-STD-037",
+    "OA-STD-038",
+    "OA-STD-039",
+    "OA-STD-040",
+    "OA-STD-041",
+    "OA-STD-043",
+    "OA-TBFM-001",
+    "OA-TBFM-002",
+    "OA-TBFM-003",
+    "OA-TBFM-004",
+    "OA-TBFM-005",
+    "OA-TBFM-006",
+    "OA-TBFM-007",
+    "OA-TBFM-008",
+    "OA-TBFM-009",
+    "OA-TBFM-010",
+    "OA-TBFM-011",
+    "OA-TBFM-012",
+    "OA-TBFM-013",
+    "OA-TBFM-014",
+    "OA-TBFM-015",
+    "OA-TBFM-019",
+    "OA-TBFM-026",
+    "OA-TBFM-027",
+    "OA-TBFM-028",
+    "OA-TBFM-023",
+    "OA-TBFM-024",
+    "OA-TBFM-025",
+    "OA-TFMS-001",
+    "OA-TFMS-002",
+    "OA-TFMS-003",
+    "OA-TFMS-004",
+    "OA-TFMS-005",
+    "OA-TFMS-006",
+    "OA-TFMS-007",
+    "OA-TFMS-008",
+    "OA-TFMS-009",
+    "OA-TFMS-010",
+    "OA-TFMS-011",
+    "OA-TFMS-012",
+    "OA-TFMS-013",
+    "OA-TFMS-014",
+    "OA-TFMS-031",
+    "OA-TFMS-032",
+    "OA-TFMS-033",
+    "OA-TFMS-034",
+    "OA-TFMS-015",
+    "OA-TFMS-016",
+    "OA-TFMS-022",
+    "OA-TFMS-023",
+    "OA-TFMS-024",
+    "OA-TFMS-025",
+    "OA-TFMS-026",
+    "OA-TFMS-027",
+    "OA-TFMS-029",
+    "OA-TFMS-030",
+    "OA-NAM-039",
+    "OA-NAM-040",
+    "OA-NAM-041",
+    "OA-FLT-048"
+  ],
+  "source_refs": [
+    {
+      "document": "REQUIREMENTS.md",
+      "locator": "OA-FIXM-001 through OA-TFMS-030 in the owning functional sections"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-NAM-036"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-NAM-037"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-NAM-038"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-NAM-039"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-NAM-040"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-NAM-041"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-FIXM-001",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "track_message_th_decodes_every_column"
+    },
+    {
+      "requirement_id": "OA-FIXM-002",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "iso_timestamps_are_strict_utc"
+    },
+    {
+      "requirement_id": "OA-FIXM-003",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "every_attribute_field_error_is_counted_and_marks_the_row"
+    },
+    {
+      "requirement_id": "OA-FIXM-004",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "altitude_range_and_units"
+    },
+    {
+      "requirement_id": "OA-FIXM-005",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "position_range_and_reference_system"
+    },
+    {
+      "requirement_id": "OA-FIXM-006",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "speed_units_range_and_track"
+    },
+    {
+      "requirement_id": "OA-FIXM-007",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "whole_message_rejection_is_counted_by_reason"
+    },
+    {
+      "requirement_id": "OA-FIXM-008",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "row_capacity_is_all_or_nothing_per_document"
+    },
+    {
+      "requirement_id": "OA-FIXM-009",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "unknown_elements_and_attributes_are_counted_per_path"
+    },
+    {
+      "requirement_id": "OA-FIXM-010",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "documents_that_are_not_sfdps_message_collections_are_refused"
+    },
+    {
+      "requirement_id": "OA-FIXM-011",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "duplicated_single_valued_fields_are_errors"
+    },
+    {
+      "requirement_id": "OA-FIXM-012",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "mutated_fixtures_never_panic"
+    },
+    {
+      "requirement_id": "OA-FIXM-013",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "decoder_is_reusable_and_does_not_grow"
+    },
+    {
+      "requirement_id": "OA-FIXM-014",
+      "file": "crates/oa-replay/tests/fixm_real_data.rs",
+      "test_name": "every_real_sfdps_message_decodes"
+    },
+    {
+      "requirement_id": "OA-FIXM-015",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "route_text_is_bounded_and_entities_are_decoded"
+    },
+    {
+      "requirement_id": "OA-FIXM-016",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "field_tables_agree"
+    },
+    {
+      "requirement_id": "OA-FIXM-017",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "several_messages_make_one_row_each_in_order"
+    },
+    {
+      "requirement_id": "OA-FIXM-018",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "decimal_overflow_is_a_field_error_and_the_next_message_decodes"
+    },
+    {
+      "requirement_id": "OA-FIXM-019",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "xsi_type_is_resolved_to_the_fixm_namespace"
+    },
+    {
+      "requirement_id": "OA-FIXM-020",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "foreign_siblings_do_not_count_as_messages"
+    },
+    {
+      "requirement_id": "OA-FIXM-021",
+      "file": "crates/oa-fixm/src/scalar.rs",
+      "test_name": "impossible_dates_and_years_out_of_range_are_refused"
+    },
+    {
+      "requirement_id": "OA-FIXM-022",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "assigned_altitude_forms_are_states_not_numbers"
+    },
+    {
+      "requirement_id": "OA-FIXM-023",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "a_bad_or_doubled_altitude_form_is_a_field_error"
+    },
+    {
+      "requirement_id": "OA-FIXM-024",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "interim_altitude_is_a_value_or_an_explicit_nil"
+    },
+    {
+      "requirement_id": "OA-FIXM-025",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "requested_altitude_forms"
+    },
+    {
+      "requirement_id": "OA-FIXM-026",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "handoff_event_and_accepting_unit"
+    },
+    {
+      "requirement_id": "OA-FIXM-027",
+      "file": "crates/oa-fixm/tests/decode.rs",
+      "test_name": "aircraft_address_is_six_hex_digits"
+    },
+    {
+      "requirement_id": "OA-NAM-036",
+      "file": "crates/oa-nam/tests/icao_item15.rs",
+      "test_name": "fpl_chg_and_cnl_item15_handling_is_confined_to_defined_messages"
+    },
+    {
+      "requirement_id": "OA-NAM-037",
+      "file": "crates/oa-nam/tests/icao_item15.rs",
+      "test_name": "dla_uses_public_appendix3_fields_and_carries_no_route_update"
+    },
+    {
+      "requirement_id": "OA-NAM-038",
+      "file": "crates/oa-airspace/tests/icao_item15_resolution.rs",
+      "test_name": "item15_airway_enumeration_expands_source_legs_and_refuses_unknown_endpoints"
+    },
+    {
+      "requirement_id": "OA-NAM-038",
+      "file": "crates/oa-airspace/tests/icao_item15_resolution.rs",
+      "test_name": "item15_preserves_full_identity_and_refuses_direct_ambiguity"
+    },
+    {
+      "requirement_id": "OA-NAM-038",
+      "file": "crates/oa-airspace/tests/icao_item15_resolution.rs",
+      "test_name": "item15_selects_cifp_sid_by_departure_airport_and_expands_its_route"
+    },
+    {
+      "requirement_id": "OA-NAM-038",
+      "file": "crates/oa-airspace/tests/icao_item15_resolution.rs",
+      "test_name": "bearing_distance_needs_explicit_variation_and_retains_source_provenance"
+    },
+    {
+      "requirement_id": "OA-NAM-038",
+      "file": "crates/oa-airspace/tests/icao_item15_resolution.rs",
+      "test_name": "item15_parses_high_levels_metric_and_cruise_climb_without_saturation"
+    },
+    {
+      "requirement_id": "OA-NAM-038",
+      "file": "crates/oa-nam/tests/icao_item15.rs",
+      "test_name": "item15_refusal_catalogue_uses_route_field_codes"
+    },
+    {
+      "requirement_id": "OA-NAM-038",
+      "file": "crates/oa-nam/tests/icao_item15.rs",
+      "test_name": "item15_semantic_refusal_builds_correlated_lrm"
+    },
+    {
+      "requirement_id": "OA-STD-001",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "every_fixture_kind_is_classified_by_root_and_namespace"
+    },
+    {
+      "requirement_id": "OA-STD-002",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "unknown_kinds_are_counted_with_their_root_and_are_not_errors"
+    },
+    {
+      "requirement_id": "OA-STD-003",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_full_tais_message_parses_every_field_in_its_unit"
+    },
+    {
+      "requirement_id": "OA-STD-004",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "each_optional_field_absent_clears_only_its_bit"
+    },
+    {
+      "requirement_id": "OA-STD-005",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_malformed_field_is_a_named_error_with_its_offset_and_the_record_is_kept"
+    },
+    {
+      "requirement_id": "OA-STD-006",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_field_given_twice_is_an_error_and_keeps_neither_value"
+    },
+    {
+      "requirement_id": "OA-STD-007",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "half_a_position_pair_is_refused_in_both_products"
+    },
+    {
+      "requirement_id": "OA-STD-008",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "values_are_range_and_syntax_checked_exactly"
+    },
+    {
+      "requirement_id": "OA-STD-009",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "timestamps_are_utc_real_dates_and_nothing_else"
+    },
+    {
+      "requirement_id": "OA-STD-010",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_field_the_sender_marks_invalid_is_absent_and_counted_not_an_error"
+    },
+    {
+      "requirement_id": "OA-STD-011",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "record_and_error_limits_are_stated_and_reached_visibly"
+    },
+    {
+      "requirement_id": "OA-STD-012",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "malformed_xml_is_refused_with_an_offset_and_no_input_panics"
+    },
+    {
+      "requirement_id": "OA-STD-013",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "unknown_elements_are_counted_per_path_topmost_only_and_the_table_is_bounded"
+    },
+    {
+      "requirement_id": "OA-STD-014",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "an_asdex_position_report_parses_every_field_in_its_unit"
+    },
+    {
+      "requirement_id": "OA-STD-015",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "products_that_are_classified_only_return_their_kind_and_count"
+    },
+    {
+      "requirement_id": "OA-STD-016",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "stats_count_kinds_errors_and_per_field_presence_and_nothing_else"
+    },
+    {
+      "requirement_id": "OA-STD-017",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_typed_parser_refuses_a_message_of_another_kind"
+    },
+    {
+      "requirement_id": "OA-STD-018",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "parsing_is_deterministic_and_a_parser_and_stats_are_reusable"
+    },
+    {
+      "requirement_id": "OA-STD-019",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_record_with_no_known_field_is_kept_and_counted_empty"
+    },
+    {
+      "requirement_id": "OA-STD-020",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "text_is_trimmed_and_references_and_cdata_are_decoded_before_parsing"
+    },
+    {
+      "requirement_id": "OA-STD-021",
+      "file": "crates/oa-stdds/src/scalar.rs",
+      "test_name": "impossible_dates_and_years_out_of_range_are_refused"
+    },
+    {
+      "requirement_id": "OA-STD-022",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "the_namespace_version_is_never_compared_but_its_shape_is"
+    },
+    {
+      "requirement_id": "OA-STD-023",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "messages_framed_in_a_feed_parse_to_the_same_counts_as_direct_parsing"
+    },
+    {
+      "requirement_id": "OA-STD-025",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "forms_the_real_feed_uses_are_accepted_and_damaged_text_is_still_refused"
+    },
+    {
+      "requirement_id": "OA-STD-026",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "an_empty_raw_flight_rules_element_is_present_empty_and_other_empty_fields_stay_errors"
+    },
+    {
+      "requirement_id": "OA-STD-027",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "track_flags_decode_and_the_stats_keep_a_histogram_of_them"
+    },
+    {
+      "requirement_id": "OA-STD-028",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "the_record_header_decodes_and_latency_and_distinct_sources_are_counted"
+    },
+    {
+      "requirement_id": "OA-STD-029",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "the_status_roots_become_stdds_status_with_service_and_state"
+    },
+    {
+      "requirement_id": "OA-STD-030",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "an_mmixm_asset_message_is_counted_by_kind_and_not_decoded"
+    },
+    {
+      "requirement_id": "OA-STD-031",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "asdex_status_sub_elements_stay_unknown_and_counted"
+    },
+    {
+      "requirement_id": "OA-STD-032",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_refused_field_is_diagnosed_by_shape_and_never_by_value"
+    },
+    {
+      "requirement_id": "OA-STD-033",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_message_is_counted_once_on_every_path_and_a_direct_parse_counts_none"
+    },
+    {
+      "requirement_id": "OA-STD-034",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "the_message_level_src_and_airport_follow_the_field_rules"
+    },
+    {
+      "requirement_id": "OA-STD-035",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "latency_is_signed_around_a_day_wrap_and_a_small_skew_counts_below_zero"
+    },
+    {
+      "requirement_id": "OA-STD-036",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "integer_fields_take_whole_numbers_only"
+    },
+    {
+      "requirement_id": "OA-STD-037",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "bounds_are_checked_on_the_exact_value_and_a_heading_stays_below_360"
+    },
+    {
+      "requirement_id": "OA-STD-038",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_fraction_past_a_millisecond_is_rounded_half_up_with_a_carry"
+    },
+    {
+      "requirement_id": "OA-STD-039",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_status_key_or_value_over_the_limit_is_counted_and_never_silent"
+    },
+    {
+      "requirement_id": "OA-STD-040",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "only_fields_in_the_root_namespace_or_none_are_read_and_others_are_unknown"
+    },
+    {
+      "requirement_id": "OA-STD-041",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "an_r_attribute_other_than_one_or_zero_is_a_field_error_and_unknown_paths_are_capped"
+    },
+    {
+      "requirement_id": "OA-STD-043",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "track_coast_decodes_true_false_absent_and_unreadable"
+    },
+    {
+      "requirement_id": "OA-TBFM-001",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "iso_times_parse_to_unix_ms"
+    },
+    {
+      "requirement_id": "OA-TBFM-002",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "iso_times_refuse_anything_else"
+    },
+    {
+      "requirement_id": "OA-TBFM-003",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "rows_round_trip_through_the_columns"
+    },
+    {
+      "requirement_id": "OA-TBFM-004",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "a_flight_section_becomes_one_row"
+    },
+    {
+      "requirement_id": "OA-TBFM-005",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "a_meter_route_section_becomes_one_row"
+    },
+    {
+      "requirement_id": "OA-TBFM-006",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "estimated_and_scheduled_times_are_filed_by_place"
+    },
+    {
+      "requirement_id": "OA-TBFM-007",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "schedule_flags_are_tri_state"
+    },
+    {
+      "requirement_id": "OA-TBFM-008",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "messages_are_classified_and_non_flight_kinds_make_no_rows"
+    },
+    {
+      "requirement_id": "OA-TBFM-009",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "a_refused_flight_yields_no_rows_at_all"
+    },
+    {
+      "requirement_id": "OA-TBFM-010",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "every_field_has_a_refusal_with_its_own_error"
+    },
+    {
+      "requirement_id": "OA-TBFM-011",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "capacity_is_a_reported_state"
+    },
+    {
+      "requirement_id": "OA-TBFM-012",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "unknown_paths_are_counted_not_refused"
+    },
+    {
+      "requirement_id": "OA-TBFM-013",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "mutated_messages_never_panic_and_never_leave_partial_rows"
+    },
+    {
+      "requirement_id": "OA-TBFM-014",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "references_and_normalisation_are_decoded_before_validation"
+    },
+    {
+      "requirement_id": "OA-TBFM-015",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "decoding_reuses_its_memory"
+    },
+    {
+      "requirement_id": "OA-TBFM-019",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "a_refused_flight_leaves_its_sibling_flights"
+    },
+    {
+      "requirement_id": "OA-TBFM-023",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "text_split_by_a_comment_or_cdata_is_joined"
+    },
+    {
+      "requirement_id": "OA-TBFM-024",
+      "file": "crates/oa-tbfm/tests/tbfm.rs",
+      "test_name": "a_namespace_written_with_a_character_reference_is_the_same_namespace"
+    },
+    {
+      "requirement_id": "OA-TBFM-025",
+      "file": "crates/oa-tbfm/src/time.rs",
+      "test_name": "impossible_dates_and_years_out_of_range_are_refused"
+    },
+    {
+      "requirement_id": "OA-TFMS-001",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "times_are_strict_iso_utc_to_unix_ms"
+    },
+    {
+      "requirement_id": "OA-TFMS-002",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "scalar_parsers_are_strict"
+    },
+    {
+      "requirement_id": "OA-TFMS-003",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "rows_are_plain_struct_of_arrays_with_absent_values"
+    },
+    {
+      "requirement_id": "OA-TFMS-004",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "track_information_carries_identity_position_altitude_and_speed"
+    },
+    {
+      "requirement_id": "OA-TFMS-005",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "track_information_carries_identity_position_altitude_and_speed"
+    },
+    {
+      "requirement_id": "OA-TFMS-006",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "track_with_route_data_has_route_text_remarks_and_the_departure_actual"
+    },
+    {
+      "requirement_id": "OA-TFMS-007",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "track_with_route_data_has_route_text_remarks_and_the_departure_actual"
+    },
+    {
+      "requirement_id": "OA-TFMS-008",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "tmi_flight_list_gives_a_flight_row_per_entry"
+    },
+    {
+      "requirement_id": "OA-TFMS-009",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "restriction_rows_carry_program_scope_rate_times_and_text"
+    },
+    {
+      "requirement_id": "OA-TFMS-010",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "identity_comes_from_the_attributes_and_the_body_must_agree"
+    },
+    {
+      "requirement_id": "OA-TFMS-011",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "every_field_error_names_the_field_and_the_kind"
+    },
+    {
+      "requirement_id": "OA-TFMS-012",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "one_bad_message_is_rolled_back_and_its_siblings_are_kept"
+    },
+    {
+      "requirement_id": "OA-TFMS-013",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "documents_that_are_not_tfms_or_not_xml_are_refused_by_reason"
+    },
+    {
+      "requirement_id": "OA-TFMS-014",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "capacity_is_stated_and_never_exceeded"
+    },
+    {
+      "requirement_id": "OA-TFMS-015",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "unknown_paths_are_counted_and_do_not_refuse_the_document"
+    },
+    {
+      "requirement_id": "OA-TFMS-016",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "mutating_documents_never_panics"
+    },
+    {
+      "requirement_id": "OA-TFMS-022",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "the_default_capacities_and_the_vocabularies_are_consistent"
+    },
+    {
+      "requirement_id": "OA-TFMS-023",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "a_tmi_flight_list_keeps_its_valid_entries_when_one_is_refused"
+    },
+    {
+      "requirement_id": "OA-TFMS-024",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "a_word_outside_a_vocabulary_is_kept_as_unknown_and_counted"
+    },
+    {
+      "requirement_id": "OA-TFMS-025",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "ten_digit_identifiers_do_not_overflow"
+    },
+    {
+      "requirement_id": "OA-TFMS-026",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "text_split_by_a_comment_or_cdata_is_joined"
+    },
+    {
+      "requirement_id": "OA-TFMS-027",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "a_mach_or_decimal_speed_keeps_the_message_with_its_unit"
+    },
+    {
+      "requirement_id": "OA-TFMS-029",
+      "file": "crates/oa-tfms/tests/tfms.rs",
+      "test_name": "a_namespace_written_with_a_character_reference_is_the_same_namespace"
+    },
+    {
+      "requirement_id": "OA-TFMS-030",
+      "file": "crates/oa-tfms/src/time.rs",
+      "test_name": "impossible_dates_and_years_out_of_range_are_refused"
+    },
+    {
+      "requirement_id": "OA-NAM-039",
+      "file": "tools/oa-regional-session/src/nam_flight.rs",
+      "test_name": "admitted_fpl_chg_dla_cnl_apply_to_the_full_key_and_preserve_route_on_delay"
+    },
+    {
+      "requirement_id": "OA-NAM-039",
+      "file": "tools/oa-regional-session/src/nam_flight.rs",
+      "test_name": "duplicate_gap_unknown_route_and_catalogue_refusals_do_not_apply"
+    },
+    {
+      "requirement_id": "OA-NAM-039",
+      "file": "tools/oa-regional-session/src/nam_flight.rs",
+      "test_name": "positive_key_context_is_required_without_identity_synthesis"
+    },
+    {
+      "requirement_id": "OA-NAM-039",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "test_name": "composed_runtime_receives_session_admitted_nam_fpl"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "an_est_is_kept_with_its_exact_data_and_changes_no_flight_route_or_plan"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "a_later_est_or_abi_replaces_the_estimate_of_the_plan"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "an_estimate_for_an_unknown_or_cancelled_plan_is_refused_and_a_cancel_ends_it"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "an_estimate_without_a_field_14_or_with_a_point_too_long_is_refused_and_one_that_fits_is_kept"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "the_same_messages_give_the_same_estimate_replies_and_checkpoint"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "an_est_out_of_order_is_refused_and_leaves_the_estimate_as_it_was"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "a_chg_with_other_amendments_beside_a_route_or_estimate_change_still_drops_the_estimate"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "a_refused_chg_leaves_the_estimate_in_place"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "two_plans_keep_their_own_estimates_through_replace_and_cancel_of_one"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "a_block_level_and_a_crossing_are_kept_exactly_for_est_and_abi"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "a_point_the_codec_refuses_never_reaches_the_estimate_and_an_invalid_context_is_refused"
+    },
+    {
+      "requirement_id": "OA-NAM-040",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "a_chg_of_the_route_or_the_estimate_drops_the_estimate_and_any_other_chg_keeps_it"
+    },
+    {
+      "requirement_id": "OA-NAM-041",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+      "test_name": "a_cpl_files_a_plan_as_an_fpl_does"
+    },
+    {
+      "requirement_id": "OA-NAM-041",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+      "test_name": "a_cpl_for_a_held_plan_replaces_its_route_and_keeps_one_plan"
+    },
+    {
+      "requirement_id": "OA-NAM-041",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+      "test_name": "a_cpl_naming_other_airports_than_the_held_plan_is_refused_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-NAM-041",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+      "test_name": "a_mod_amends_the_route_of_the_held_plan"
+    },
+    {
+      "requirement_id": "OA-NAM-041",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+      "test_name": "a_route_that_does_not_resolve_is_refused_with_the_item_15_lrm_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-NAM-041",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+      "test_name": "a_cpl_or_mod_that_replaces_the_route_drops_the_held_estimate_and_another_mod_keeps_it"
+    },
+    {
+      "requirement_id": "OA-STD-044",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_field_absent_from_a_record_is_none_never_zero_or_false"
+    },
+    {
+      "requirement_id": "OA-STD-045",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_position_or_velocity_with_one_half_not_ok_keeps_neither_half"
+    },
+    {
+      "requirement_id": "OA-STD-046",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "quality_fields_are_parsed_in_range_and_skipped_paths_are_counted"
+    },
+    {
+      "requirement_id": "OA-STD-047",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "a_mode_s_address_is_exactly_six_hex_digits"
+    },
+    {
+      "requirement_id": "OA-TBFM-026",
+      "file": "crates/oa-replay/tests/metering.rs",
+      "test_name": "metering_state_is_kept_per_meter_fix_and_a_delete_clears_only_its_fix"
+    },
+    {
+      "requirement_id": "OA-TBFM-026",
+      "file": "crates/oa-replay/tests/metering.rs",
+      "test_name": "a_section_with_no_fix_applies_to_none_and_a_fifth_fix_overwrites_nothing"
+    },
+    {
+      "requirement_id": "OA-TBFM-026",
+      "file": "crates/oa-replay/tests/metering.rs",
+      "test_name": "the_per_fix_state_is_hashed_in_fix_order_and_not_arrival_order"
+    },
+    {
+      "requirement_id": "OA-TBFM-027",
+      "file": "crates/oa-replay/tests/metering.rs",
+      "test_name": "a_metering_row_that_contradicts_the_callsign_is_refused_and_identity_alone_is_not"
+    },
+    {
+      "requirement_id": "OA-TBFM-028",
+      "file": "crates/oa-replay/tests/metering.rs",
+      "test_name": "an_unknown_freeze_word_is_unknown_not_unfrozen_and_an_empty_eta_clears_the_value"
+    },
+    {
+      "requirement_id": "OA-TFMS-031",
+      "file": "crates/oa-replay/tests/tfms_rules.rs",
+      "test_name": "a_link_made_by_text_is_checked_again_when_the_flight_gets_an_identifier"
+    },
+    {
+      "requirement_id": "OA-TFMS-032",
+      "file": "crates/oa-replay/tests/tfms_rules.rs",
+      "test_name": "a_time_a_row_replaces_takes_its_type_and_flag_or_none"
+    },
+    {
+      "requirement_id": "OA-TFMS-033",
+      "file": "crates/oa-replay/tests/metering.rs",
+      "test_name": "a_tbfm_time_over_300_seconds_ahead_of_the_frame_is_refused_and_raises_nothing"
+    },
+    {
+      "requirement_id": "OA-TFMS-033",
+      "file": "crates/oa-replay/tests/tfms_rules.rs",
+      "test_name": "a_tfms_time_over_300_seconds_ahead_of_the_frame_is_refused_and_raises_nothing"
+    },
+    {
+      "requirement_id": "OA-TFMS-034",
+      "file": "crates/oa-replay/tests/tfms_rules.rs",
+      "test_name": "what_the_decoders_were_unsure_of_is_counted_and_published"
+    },
+    {
+      "requirement_id": "OA-FLT-048",
+      "file": "crates/oa-flight/tests/beacon.rs",
+      "test_name": "no_two_flights_hold_one_code_and_special_and_block_codes_are_never_issued"
+    }
+  ],
+  "proof_refs": []
+}

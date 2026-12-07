@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-088",
+  "function": "offline_encounter_and_migration_evaluation",
+  "register_clause": "The 95th percentile of the screen time of each kind of command (delivery to the changed pixels, the copy toward the screen, and one 60 Hz refresh period) has a limit of 250 ms, held by the `response-limit` CI job at 5,000 and 10,000 synthetic aircraft, and fails the job when a command's effect never appears in the pixels.",
+  "rationale": "Measurement tooling and a regression guard on synthetic data: a non-safety assessment. It runs outside any session, changes no product behaviour, and the limit is Avila Labs' own, not an FAA or EUROCONTROL figure."
+}

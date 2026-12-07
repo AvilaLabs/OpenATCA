@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-350",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: A report whose distance from the predicted position is at most `confirm_move_m` is applied exactly as before: its outputs are bit for bit those of a tracker with the rule off. A move over it is applied exactly as without the rule too: a confirmed move leaves every row's position, time and flags, and the covariance of every unmarked row, and every counter that is not the rule's own, those of a tracker with the rule off, except `rows_uncertain`, which is higher because a marked row's widened radius can make it uncertain by definition."
+}

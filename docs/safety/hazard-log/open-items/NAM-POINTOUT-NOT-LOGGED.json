@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-POINTOUT-NOT-LOGGED",
+  "revisit": true,
+  "detail": "A point-out applied by the adapter of OA-A7-010 is not on the audit chain and not in the input log, because the regional runtime does not call it, so it would not replay and has no entry record. Revisit after 0.1.0: carry the NAM message as a logged input and give it an audit record as an operator entry has. Mitigates HZ-COORDINATION-001 when closed."
+}

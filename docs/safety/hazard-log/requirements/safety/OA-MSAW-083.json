@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-083",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Refused or disagreeing altimeter reports are replaced by older ones; counting and publishing them keeps the degradation visible (RULESET S2, S8)."
+}

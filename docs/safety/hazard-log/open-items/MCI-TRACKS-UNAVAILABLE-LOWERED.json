@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-TRACKS-UNAVAILABLE-LOWERED",
+  "revisit": true,
+  "detail": "In a lowered automation mode with the tracker's product unavailable the alert has no rows to read, so every such frame is counted tracks_unavailable and no track is judged, and nothing says so to the controller. Revisit after 0.1.0: read the tracker's rows whatever the product's state, or show the alert as not running."
+}

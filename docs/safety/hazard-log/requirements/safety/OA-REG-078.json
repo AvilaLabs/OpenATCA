@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-078",
+  "function": "session_input_log",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A log that stops the session or hides its own stop would take the picture from the controller or lose the record unseen."
+}

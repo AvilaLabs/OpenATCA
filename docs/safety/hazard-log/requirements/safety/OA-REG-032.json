@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-032",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "A counter that can never move printed as zero asserts a loss was checked when it was not."
+}

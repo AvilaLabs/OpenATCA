@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-075",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: An approach corridor's surface is its procedure's own path: the threshold crossing height over the threshold elevation rising at the lowest published vertical angle of the runway end, less `approach_allowance_ft`, at the circle's centre; where the CIFP gives neither, 3 degrees and 50 ft, and the runways so are counted. The angle is that of the final approach legs only (from the final approach fix, 2 to 6 degrees)."
+}

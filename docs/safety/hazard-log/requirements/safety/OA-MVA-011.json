@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-011",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Ring integrity is counted and never repaired: open rings, proper crossings, touching edge pairs, zero-width spikes, repeated vertices, zero-area rings, clockwise exteriors, and holes outside their exterior."
+}

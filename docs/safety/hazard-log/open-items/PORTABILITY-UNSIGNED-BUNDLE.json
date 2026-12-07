@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "PORTABILITY-UNSIGNED-BUNDLE",
+  "revisit": true,
+  "detail": "The facility bundle is not signed (OA-REG-094). The export receipt's manifest hash proves the files are the ones exported, not who exported them, and a forger who rewrites the files, the manifest and the receipt together is not detected. Revisit after 0.1.0: sign the manifest with the signing practice of docs/NODE_NETWORK.md. Mitigates HZ-EVIDENCE-001 when closed."
+}

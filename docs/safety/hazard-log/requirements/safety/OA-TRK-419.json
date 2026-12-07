@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-419",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Splitting a large network into work units must not give one aircraft two tracks, or swap two close aircraft, when their plots move between units or a radar or unit is lost; either would put a false or misidentified target in front of the safety nets."
+}

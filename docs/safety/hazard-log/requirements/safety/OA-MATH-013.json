@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-013",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `sin_cos(x)` equals `(sin(x), cos(x))` bit for bit for every input tested, including NaN and infinity bit patterns."
+}

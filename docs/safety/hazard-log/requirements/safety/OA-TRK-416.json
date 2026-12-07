@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-416",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A speed the tracker publishes beyond what any subsonic aircraft can report would send the conflict alert a wrong prediction or leave the aircraft out of it; the bound and its repair keep every published velocity physically possible."
+}

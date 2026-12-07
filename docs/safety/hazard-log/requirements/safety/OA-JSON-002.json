@@ -1,0 +1,6 @@
+{
+  "id": "OA-JSON-002",
+  "function": "structured_weather_and_trajectory_input",
+  "hazard_id": "HZ-STRUCTURED-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains structured_weather_and_trajectory_input; failure can contribute to the stated hazard. Register clause: Every bound is a constant in `Limits` and exceeding it is a typed error with the byte offset: input bytes, nesting depth, string bytes (counted on the raw text between the quotes, escapes as written, the same on the plain and the escaped path), and node count (values plus object keys); a text exactly at a bound is accepted."
+}

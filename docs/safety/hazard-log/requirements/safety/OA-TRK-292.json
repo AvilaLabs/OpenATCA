@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-292",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: The fusion layer's per-key tables are fixed-capacity open-addressing hash tables made at start (linear probing, backward-shift deletion, a fixed hash with no seed): lookup, overwrite and removal agree with an ordered map; a new key into a full table is refused and counted and the table never grows; removal under collisions leaves every other entry findable; retention of a subset leaves exactly that subset. The order in which entries are evicted is the order the ordered maps gave."
+}

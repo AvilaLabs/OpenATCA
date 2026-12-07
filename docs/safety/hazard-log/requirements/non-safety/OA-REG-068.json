@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-068",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "register_clause": "The recording importer merges radar into a version-2 recording from a site table and its CAT048 files, builds the recording and its evidence before writing anything, and refuses the import when the table is bad, a radar option is repeated or incomplete, or a file is past its size limit (268,435,456 bytes, at most 4,096 files). Leaving out ADS-B removes the surveillance rows, so a radar-only recording can be made.",
+  "rationale": "Offline tooling: it builds recordings for test and replay, and the session checks every recording it reads (OA-REG-065)."
+}

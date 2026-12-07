@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-226",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "In split core code `self::super::` and any `super` after `self::` counts as `super`."
+}

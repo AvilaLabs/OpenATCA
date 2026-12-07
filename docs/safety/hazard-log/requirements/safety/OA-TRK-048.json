@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-048",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Radar-only initiation needs 3 plots in 4 scans of one radar, consistent in position, speed, acceleration and altitude; one or two plots never make a track."
+}

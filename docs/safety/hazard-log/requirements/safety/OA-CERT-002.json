@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-002",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: omitted tracker loss, tolerance rounding, or a partial target run could overstate the evidence supporting a software decision. The PVER records emitted target results and fails on loss, refusal, missing rows, overflow or tolerance failure; its trajectories and thresholds are synthetic development evidence."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-009",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Rejects mismatched end tags, unclosed elements, input that ends inside markup, and malformed tags, names and attributes. Every truncation of a valid message is reported at the end offset: `UnexpectedEof` when the input stops inside markup (a tag, attribute, end tag, comment, CDATA section, reference, the XML declaration or the opening of one), `Unclosed` when it stops between complete markup with elements open, `NoRoot` before any root, `Utf8` inside a multi-byte character."
+}

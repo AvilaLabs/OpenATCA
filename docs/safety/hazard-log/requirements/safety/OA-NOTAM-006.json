@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-006",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The start and end of the effective period come from both the `validTime` and the compact `effectiveStart` and `effectiveEnd`; either alone stands, and two that disagree are a field error on that field. An end written `PERM` or ending in `EST` sets an explicit permanent or estimated flag."
+}

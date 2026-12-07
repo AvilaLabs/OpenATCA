@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-230",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The pipeline's checkpoints are held in a ring allocated at construction (`checkpoint_ring`, default 8,640, 24 hours at the default 10 s); when it is full the oldest undrained checkpoint is dropped and counted (`checkpoints_dropped` in the summary) and the ring never grows, however many checkpoints are recorded."
+}

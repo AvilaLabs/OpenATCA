@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-013",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Aircraft are keyed by the full address word, so non-ICAO addresses stay separate from ICAO ones with the same 24 bits."
+}

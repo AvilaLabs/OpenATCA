@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-003",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: Every field records when it last changed (the source's time), when it became available and the message it came from; stating the value the record already holds changes nothing, not even the stamp."
+}

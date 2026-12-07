@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFACE-001",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The machine-readable `validation/interface-conformance-v1.json` records public source versions for NAM/ERAM non-U.S. ACC session requirements, TFMDI XML 1.7, and ASTERIX CAT021/048/062. Its ASDI XML 1.8 entry is historical source information only; its former package and test suite are absent and it makes no current implementation or test claim. Synthetic ASTERIX and NAM vectors accept selected declared examples and refuse listed edition, framing, repetition, coordinate and profile defects. Generic XML tests establish only well-formed XML parsing and explicit security refusals; ASDI XML payload/XSD semantics and TFMDI file profiles are not implemented, and the SWIM TFMData decoder is not treated as a TFMDI decoder. Explicit CAT021, CAT048 and CAT062 edition tables mark the tested profiles and partial typed-field coverage. For every current interface, the registry distinguishes implemented session or parser scope from unsupported wire fields/extensions; it does not claim whole-ICD conformance, operational interoperability, or parity with unavailable legacy traffic."
+}

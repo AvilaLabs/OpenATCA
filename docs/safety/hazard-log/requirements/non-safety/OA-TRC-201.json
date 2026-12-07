@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-201",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "A member with no `[package.metadata.openatca] class`, or one other than `core`, `shell`, `split` or `unsplit`, fails the check and the failure names the crate."
+}

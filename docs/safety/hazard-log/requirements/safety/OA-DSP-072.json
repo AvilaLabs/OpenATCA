@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-072",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "The raw replay draws each address's newest current observation, including a fix that follows a gap. It refuses and counts conflicting observations, and labels the frame RAW SURVEILLANCE ONLY. So an aircraft is not hidden and an unfused picture is not mistaken for tracked output."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-022",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Corrupted recordings (every single-byte flip, truncations, random garbage and damage) and corrupted XML payloads never panic; a damaged frame leaves a count, and a cut inside a frame is a counted truncation."
+}

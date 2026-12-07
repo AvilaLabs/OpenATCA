@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-068",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "An SFDPS document with more messages than the event table has rows applies the first messages that fit; the others are counted, one each, as row-capacity errors."
+}

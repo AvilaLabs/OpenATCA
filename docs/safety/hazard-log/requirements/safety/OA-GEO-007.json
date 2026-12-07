@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEO-007",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: Computes the maximum separation between a geodesic and a rhumb line joining the same two points."
+}

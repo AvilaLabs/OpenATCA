@@ -1,0 +1,6 @@
+{
+  "id": "OA-DOF-011",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Rejected obstacle lines are obstacles missing from the floor; MSAW must not read as complete."
+}

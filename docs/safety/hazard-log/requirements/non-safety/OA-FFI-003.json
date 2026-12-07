@@ -1,0 +1,6 @@
+{
+  "id": "OA-FFI-003",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "The C and Python L0 source runners cover every exported L0 operation family against the shared committed vectors, including polygon handle lifetime operations and bounded one-shot hashing. Source runner presence does not establish that a native build or run succeeded; the coordinator records those gates."
+}

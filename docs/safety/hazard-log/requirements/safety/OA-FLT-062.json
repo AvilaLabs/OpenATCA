@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-062",
+  "function": "route_conformance",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "A route check that judges the wrong aircraft, is silently starved of work or counts a put-off update as consecutive would miss a deviation or raise a false one."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-264",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "No order or selection in the tracker reads the sign or payload of a NaN: the greedy order of a component larger than `MAX_COMPONENT` uses `oa_math::cmp_canon_f64`, so positive, negative and payload NaN costs have one canonical order. When a plot has more coarse candidates than its visit allowance, `coarse_distance` maps NaN geometry to zero; the bounded ranking packs the nonnegative distance bits in the high portion and the track index in the low portion, then orders the integer keys. Thus all NaN geometries produce the same selection and ties use track number. Real-data digests are unchanged where no NaN reaches a migrated sort; a sort that does see NaN uses the canonical ordering rather than the NaN sign (OA-TRC-260 keeps raw float-order and sign methods out of non-test workspace sources)."
+}

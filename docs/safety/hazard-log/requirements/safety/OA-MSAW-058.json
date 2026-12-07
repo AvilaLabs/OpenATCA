@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-058",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: The clearance above terrain outside the corridors is `gtm_clearance_ft` (a development value), or that of a `gtm_clearance` box or polygon file holding the point (the highest wins); corridors keep their own."
+}

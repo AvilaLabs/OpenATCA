@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-010",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: An alert is a warning when the predicted violation is within the warning time, else a caution; a track already below its floor is a warning."
+}

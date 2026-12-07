@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-001",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The display list is a flat struct-of-arrays list of line, polyline (a span of a shared vertex array), filled rectangle, circle outline and text primitives. Every primitive carries a palette index and a layer, coordinates are `i32` in 1/16 pixel, and a colour index, layer, text size or circle radius out of range is refused."
+}

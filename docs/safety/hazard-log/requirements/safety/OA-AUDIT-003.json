@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-003",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: allowing a migration mutation after an audit append, lock, or sync failure could leave the output changed without a durable intent record. Shell tests exercise fail-closed pre-commit behavior and bounded durable append; the core receipt is a plain value and not an unforgeable proof."
+}

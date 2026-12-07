@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-017",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "`oa-adsb-clip` starts a new frame when the next report is at least `--frame-ms` (default 1000) after the frame's first report, stamps each frame with its first report's time, and writes every report exactly once and in time order whatever the span."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-112",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Bit 4 of the third I021/090 extension is a spare bit in Ed 2.4 (refused when set) and SRC in Ed 2.7; bits 3/2 are spare in both."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-425",
+  "function": "adsb_position_radar_comparison",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "A wrong prediction or bound would accept a false ADS-B position or mark a true one."
+}

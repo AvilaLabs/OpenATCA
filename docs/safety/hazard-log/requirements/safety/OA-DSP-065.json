@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-065",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The worst state (64 inhibitions of 32 vertices, every net degraded with extreme numbers, eight lost feeds, a frozen picture) fits `safety_caps` and `MAX_SAFETY_WORK`, loses no text and rasterizes."
+}

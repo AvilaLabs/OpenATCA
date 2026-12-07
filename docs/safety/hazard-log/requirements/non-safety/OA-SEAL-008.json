@@ -1,0 +1,6 @@
+{
+  "id": "OA-SEAL-008",
+  "function": "sealed_data_access_control",
+  "rationale": "This protects source-data and holdout boundaries; it is an engineering data-control requirement, not an aviation decision function.",
+  "register_clause": "The list file is printable ASCII and newline only, each line `word`, one space, `value`; both parsers refuse anything else, and the same inputs are refused by both."
+}

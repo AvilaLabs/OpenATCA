@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-063",
+  "function": "sector_combine_and_split",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A sector move taken without a record, applied to a flight table it did not count, or that drops a flight or a handoff needing action without a word would leave a flight with no controller."
+}

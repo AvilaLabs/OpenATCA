@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-093",
+  "function": "session_input_log",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A replay that is taken for the live session while it differs from it would give a misleading basis for a decision. The replay rebuilds the session from the bundle's adaptation and log alone, compares every record's evidence and the final state and pixel digests, and names the first record that differs; a different result on another CPU is found here and is not hidden."
+}

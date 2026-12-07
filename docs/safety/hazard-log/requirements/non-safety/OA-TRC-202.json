@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-202",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "Core code (all of `src/` for a core crate, `src/core/` and `src/core.rs` for a split crate) may name from `std`, `core` and `alloc` only the modules RULESET B8 allows; any other (`fs`, `io`, `net`, `env`, `process`, `thread`, `sync`, `cell`, `os`, `path`, `std::time`, the hash-map family, `alloc::sync`) fails, each hit is reported as `file:line: token` with the allowed alternative, and `static mut`, `thread_local!`, the print and `dbg!` macros, `HashMap`, `HashSet` and `RandomState` fail. A path split over lines or inside a `use std::{..}` group is still found."
+}

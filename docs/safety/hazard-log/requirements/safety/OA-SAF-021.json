@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-021",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: a malformed, stale, or overly broad pair suppression could remove a conflict warning from presentation. Exact alert-instance identity, canonical addresses, finite exclusive expiry, and refusal/counting constrain that effect. Reason, author and facility authorization remain caller claims, not authenticated evidence. Register clause: A pair suppression names two distinct nonzero aircraft addresses, one existing alert\u2019s exact start time, a finite start/end window, reason and author. Addresses are canonicalized; only that alert instance is suppressed. Invalid or overlong requests and a full bounded table are refused and counted; expiry is exclusive at the end instant."
+}

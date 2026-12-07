@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-323",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Anonymous radar candidates retain their own source-local track hypotheses at confirmation. Proximity to another radar's track and equal, absent or conflicting Mode A codes never cancel a candidate, suppress its free plots or establish duplicate aircraft identity."
+}

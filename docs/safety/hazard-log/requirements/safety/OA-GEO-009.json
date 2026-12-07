@@ -1,0 +1,6 @@
+{
+  "id": "OA-GEO-009",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: The local differential of the projection at a plane point (plane step to true east and north metres) equals a fine central difference of the inverse projection at 45, 89, 89.99 and 89.9999 degrees and in the south, and the velocity conversions apply that matrix and its inverse."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-080",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Every unordered pair of sectors that share a cell is reported as an overlap, however many sectors cover the cell (three identical polygons give three pairs of equal area in any order); a cell with more than 16 owners, or more than 8 million overlap records, refuses the chart."
+}

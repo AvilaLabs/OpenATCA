@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-030",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Whether a whitespace-only run is layout or data is decided in linear time: the walk over the comments and whitespace that follow it stops at the next markup or text, and every later run that ends inside that walk takes its answer, so each input byte is walked over at most once and a message of `max_input_bytes` of ` <!---->` repeated costs the same per byte as any other. The work is counted in tests, not timed."
+}

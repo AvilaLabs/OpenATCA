@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-084",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A refusal inside an item of a record that is not the first (fixed, extended, repetitive, explicit-length and compound items, spare bits) names the record, the item, the subitem of a compound item, and the offset where the item or the offending octet starts."
+}

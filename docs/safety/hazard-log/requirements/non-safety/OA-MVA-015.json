@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-015",
+  "function": "offline_mva_dataset_validation",
+  "rationale": "This validates labels or empirical source files; it does not make the minimum-altitude decision.",
+  "register_clause": "On the real FAA files (`OPENATCA_DATA/raw/mva`; the test prints the counts and skips when the data is absent) all 35 messages load with no refusal: 423 sectors, 604 rings, altitudes 2,000 to 4,300 ft, and queries at known places answer."
+}

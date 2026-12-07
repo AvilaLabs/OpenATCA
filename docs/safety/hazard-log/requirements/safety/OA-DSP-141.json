@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-141",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A point-out mark drawn on a position that is not a party, left after the point-out ended, or missing on the receiving position would show a controller that a flight is coordinated when it is not, or hide that it is."
+}

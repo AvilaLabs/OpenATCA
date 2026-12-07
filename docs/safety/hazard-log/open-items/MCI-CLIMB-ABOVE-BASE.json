@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-CLIMB-ABOVE-BASE",
+  "revisit": true,
+  "detail": "A target below the base altitude is not judged, even if its climb takes it above the base within the look-ahead. Revisit after 0.1.0: judge the part of the look-ahead after the target is predicted above the base."
+}

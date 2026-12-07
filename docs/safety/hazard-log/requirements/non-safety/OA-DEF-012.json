@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-012",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "An error returned by the output closure is returned unchanged by `write`, `flush` and `finish`; the compressor works again after `reset`."
+}

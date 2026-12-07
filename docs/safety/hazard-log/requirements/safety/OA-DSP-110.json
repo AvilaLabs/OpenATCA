@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-110",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Colour meanings must be learnable on the screen itself, and the alert colour must keep its meaning."
+}

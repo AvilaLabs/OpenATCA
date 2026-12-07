@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-068",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: A measurement more than the step limit (10 s, the out-of-order window, a configured value) ahead of the tracker clock does not move the clock or touch any track until a run of three in a row, none earlier than the one before by more than the window, confirms it (the others are counted as held and applied after the step; see OA-TRK-191, OA-TRK-192, OA-TRK-199); a confirmed step, and `tracker_advance` over a long gap, emit ticks only while a track could still be live and jump the tick grid over the rest in one sweep, counting the skipped ticks. `tracker_advance` is not subject to the limit (its caller, the replay clock, has its own confirmed rules)."
+}

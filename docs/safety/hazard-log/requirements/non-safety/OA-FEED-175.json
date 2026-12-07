@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-175",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "An `OAF2` frame (magic `OAF2`, a u64 `mono_ns` between `jms_timestamp_ms` and `payload_len`) round-trips every field exactly, `Frame::mono_ns` gives the monotonic time, and an `OAF1` frame in the same stream gives `None`."
+}

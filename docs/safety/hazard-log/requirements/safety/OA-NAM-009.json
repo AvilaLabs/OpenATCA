@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-009",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: The Field 18 of an LRM is `RMK/` followed by an error code, a field number and text separated by oblique strokes; the LRM code tables of Table A-1 and Attachments 2 and 3 are data."
+}

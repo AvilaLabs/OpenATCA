@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "POINT-OUT-OURS",
+  "revisit": true,
+  "detail": "The point-out of OA-FLT-068 to OA-FLT-070 rests on JO 7110.65BB (effective 7/9/2026, Change 3) paragraph 5-4-7 and the RADAR POINT OUT glossary entry only for the request, the approval and the radio staying with the owner. The 60 s limit, the refusal and cancel, the one-open-per-position rule, the book capacity and all wording are our own, and the duties after approval (restrictions, separation, later changes) and the letter-of-agreement limits on automated point-outs are not modelled. Revisit after 0.1.0: set the limit and the refusal and cancel rules from a facility letter of agreement or a controller review. Mitigates HZ-ENTRY-001 when closed."
+}

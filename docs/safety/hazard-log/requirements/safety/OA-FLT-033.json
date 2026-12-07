@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-033",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The core lists every flight that claims an aircraft address, newest first, by walking the chain of the address index, bounded by the table, and counts them all."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-051",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "A complex-packed field's scratch memory (group tables, packed integers and the decoded values) is computed exactly and checked against a cap before anything is allocated: one length-one group per point with zero-bit tables and no data is refused when it exceeds the cap, and the limits are small enough to test with modelled values. The real RAP, HRRR and GEFS fields pass."
+}

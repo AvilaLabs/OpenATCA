@@ -1,0 +1,6 @@
+{
+  "id": "OA-STD-011",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: The records per message are limited (`Limits::max_records`); a message over it is refused whole with the offset of the first record over, and nothing from it is kept. Field errors past `Limits::max_errors` are counted as dropped, while each record's error word keeps every bit."
+}

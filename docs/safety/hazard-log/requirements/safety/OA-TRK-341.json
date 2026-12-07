@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-341",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: The position gate can take a manoeuvre allowance (`gate_manoeuvre_mps2`, m/s^2, default 0 = none): the gate decision, and only it, adds an isotropic variance of `(0.5 a dt^2)^2` to the innovation covariance, `dt` the time since the track's last applied update; an accepted update is the same as without the allowance. A single forged report 2 km off a steady track is refused with any allowance in use at ordinary report intervals."
+}

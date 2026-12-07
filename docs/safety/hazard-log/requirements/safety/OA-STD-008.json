@@ -1,0 +1,6 @@
+{
+  "id": "OA-STD-008",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: Values are checked exactly: beacon codes are four octal digits, Mode S addresses 1 to 6 hex digits, decimals take no sign, exponent or spaces and round half away from zero, and each range (latitude +-90, longitude +-180, altitude -2,000 to 100,000 ft, velocity +-3,000 m/s, vertical rate +-30,000 ft/min) accepts its edge and refuses one past it."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-008",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: loading an unpinned, changed, oversized or protected role table could undermine the role gate before a migration action. Tests cover external digest pinning, opened-descriptor length stability, bounded parsing and sealed-path refusal; the pin's trusted origin and principal authentication remain external."
+}

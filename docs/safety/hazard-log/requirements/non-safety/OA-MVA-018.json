@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-018",
+  "function": "offline_mva_dataset_validation",
+  "rationale": "This validates labels or empirical source files; it does not make the minimum-altitude decision.",
+  "register_clause": "On the real files every sector altitude that appears on its PDF plot equals the XML value, except the two charts recorded as findings (CVG FUS3 and TOL FUS5); the test skips when `pdftotext` is absent."
+}

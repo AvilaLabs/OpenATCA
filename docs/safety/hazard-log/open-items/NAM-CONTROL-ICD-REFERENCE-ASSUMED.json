@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-CONTROL-ICD-REFERENCE-ASSUMED",
+  "revisit": true,
+  "detail": "The repository holds no text of the NAM TOC and AOC procedure beyond their field tables, so OA-A7-009 assumes that each references the handoff's RTI and that the AOC follows the TOC. Revisit after 0.1.0: check the reference and the order against Part II 3.8 and change the adapter if they differ. Mitigates HZ-COORDINATION-001 when closed."
+}

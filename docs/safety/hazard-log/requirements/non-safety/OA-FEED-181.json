@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-181",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "A CRC-work refusal leaves a complete frame buffered at the same offset with no CRC bytes charged; retry with sufficient allowance returns that frame and charges exactly the CRC input bytes."
+}

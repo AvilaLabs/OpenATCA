@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-072",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "ADS-B evictions and refusals for time are counted, appear in the replay hash from the first of either (under a new tag; a replay with neither hashes as before), and the same history gives the same hash."
+}

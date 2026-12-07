@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-340",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: The tracker gates a measurement's velocity against the filter's predicted velocity: if the smallest normalised squared velocity innovation over the two models exceeds `vel_gate_chi2` (default 13.8155, chi-square with 2 degrees of freedom at 99.9 %), or is not a number, the velocity is dropped for both models and the position of the same measurement is applied alone, counted in `velocity_gated`. A velocity the gate passes is applied unchanged, a late replay takes the same decision, and the counter is designed behaviour, not lost work, in capacity checks."
+}

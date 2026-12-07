@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-015",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: The alerts are a deterministic function of the rows: below the track capacity any row order gives the same alerts and counts; rows sharing an address are all left out, and rows with a bad position, a speed over the bound, a non-finite value or an altitude or rate out of range are refused, all counted."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-013",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "An unbounded tolerance would let any tracker output pass PVER."
+}

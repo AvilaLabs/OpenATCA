@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-061",
+  "function": "holds_table",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "A hold entered on the wrong flight, taken without a record, or dropped because its flight left the table would lose an aircraft told to hold."
+}

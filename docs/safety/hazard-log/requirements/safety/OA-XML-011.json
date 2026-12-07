@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-011",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Rejects text, elements and other markup before or after the root element; whitespace and comments are allowed there."
+}

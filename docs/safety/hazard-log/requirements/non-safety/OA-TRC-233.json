@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-233",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "Core code may not silence the type-name lint (`non_camel_case_types`, `nonstandard_style`, `bad_style`) or define a type alias that is not CamelCase; `X::<float method>` with a qualifier `X` that is not `oa_math`, `oa_ieee`, a core crate, `self`/`super`/`crate`, a module the crate declares or (for the Euclidean pair) an integer type fails."
+}

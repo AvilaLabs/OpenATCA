@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-031",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: `Profile::RevE` validates Part II of Rev E (15 April 2016): the ASM carries 03(c), the POI does not, the POA carries 07 a, b, c, the POJ is a Field 18 reason, metric altitude is allowed in Field 32(e), none of the Attachment 2 additions apply, and a POA or POJ expects no response. All other messages and fields are as under `Core`."
+}

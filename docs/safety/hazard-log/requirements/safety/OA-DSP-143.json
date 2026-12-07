@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-143",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "A demonstration frame drawn for a position that is not the R side, without the banner that says it is not an ERAM screen, with an entry outcome in the wrong words or colour, or cut short by a list without room for it would show a controller a picture of the demonstration that disagrees with the entry and the traffic."
+}

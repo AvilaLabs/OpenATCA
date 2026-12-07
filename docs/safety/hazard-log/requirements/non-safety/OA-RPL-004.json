@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-004",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Identity fields fill when empty and confirm when equal; a different non-empty callsign, departure, arrival or aircraft type is a counted field conflict and the held value is kept. The computer id is not identity (each centre assigns its own) and takes the latest."
+}

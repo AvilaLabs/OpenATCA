@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-103",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "No source file under `crates/*/src` builds a float from text or bytes (`parse::<f64>`, `from_bits`, `from_le_bytes`, an untyped `parse` into a float and the `f32` forms) except where a per-line allowlist gives the reason the value cannot reach the program as NaN, infinity or an out-of-range number; an allowlist entry that matches no line is itself a failure."
+}

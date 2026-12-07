@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-065",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "A radar recording that changed what the session computes, or a row read wrongly, would alter tracks and alerts without anyone seeing why; the split keeps the session text identical and every refusal names its line."
+}

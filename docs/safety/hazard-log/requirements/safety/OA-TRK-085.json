@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-085",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Every live track up to the configured capacity takes part in association: the association's limit is not below the tracker's capacity, and a tracker configured for more than the limit is refused when the fusion layer is made."
+}

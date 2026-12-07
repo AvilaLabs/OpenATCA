@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-426",
+  "function": "adsb_position_radar_comparison",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "An unknown quality read as a perfect one, or a refused input recorded as agreement, would hide a false position."
+}

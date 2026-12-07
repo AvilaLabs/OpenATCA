@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-016",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Engineering safety candidate: a controller entry that binds to the wrong aircraft or flight, or is lost or retargeted silently, can put a wrong clearance, handoff or flight data change into effect. Register clause: Completion names the exact pending head sequence; a mismatch cannot remove it."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-015",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "`oa-adsb-clip` writes OAF1 MESSAGE frames sorted by time whose receive time is the first report's time, honours `--box`, `--from` and `--to` (Unix seconds or ISO UTC), reports truncation and exits 3 unless `--allow-truncated`, writes only frames to standard output with `--out -`, and exits 2 on bad arguments and 1 on an unreadable part."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-049",
+  "function": "sector_combine_and_split",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A change half applied, or refused for the wrong reason, could leave a sector with two positions or none."
+}

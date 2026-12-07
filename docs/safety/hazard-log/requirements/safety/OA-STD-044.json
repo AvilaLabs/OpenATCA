@@ -1,0 +1,6 @@
+{
+  "id": "OA-STD-044",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "An absent coast or ADS-B flag read as false, or an absent position read as 0, would make unknown quality look good (RULESET S1, S4)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-040",
+  "function": "offline_tracker_metrics_and_bench_adapter",
+  "rationale": "This clause specifies measurement, scoring, benchmark, or CLI behavior for saved tracker runs; it does not select live operational tracks or alerts.",
+  "register_clause": "Re-filtering keeps one anchor filter state and a ring of the last 12 measurements per track and rebuilds the state at a late measurement by applying the ring's measurements to the anchor; on three aircraft whose reports arrive scrambled by up to 14 positions, with wild positions and exact and different-sensor repeats, every output bit and every counter equals a reference that stores a full filter state in each ring slot and uses the same filter equations. Historical pins were recorded again at OA-TRK-077 and OA-TRK-078, which changed five duplicate counts; changes to prediction equations require a fresh comparison with that full-state reference."
+}

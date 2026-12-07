@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-247",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "`total_cmp`, `is_sign_negative`, `is_sign_positive` and `copysign` are banned in core code (`oa-math` excepted), method or path, and so is `signum` on a float (an integer's `signum` is not seen); the failure names `oa_math::cmp_canon_f64`/`_f32`, `is_sign_negative_canon_f64`/`_f32` and `copysign_canon_f64`/`_f32`, which take the sign and order after `canon_nan`. Every use in the real core crates is migrated."
+}

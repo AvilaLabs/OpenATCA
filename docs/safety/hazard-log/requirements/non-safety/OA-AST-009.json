@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-009",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The same for a CAT048 record (time of day, descriptor, polar position, Mode 3/A, flight level, plot characteristics, aircraft address and identification, track number, Cartesian position, track status)."
+}

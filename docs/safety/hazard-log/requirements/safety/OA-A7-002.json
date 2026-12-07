@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-002",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: failing to surface an LRM rejection or confusing a later sequence with an automatic retry could misstate flight coordination. The fixture surfaces rejection and uses a new sequence for a later attempt; this is not an automatic retry or a protocol-defined recoordination algorithm."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-197",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: treating a failed recording as continuous evidence could overstate capture completeness. In opt-in stop mode, recording failure halts further draining, counts the triggering cap frame as lost, and latches a nonzero failure through finalization and the observer wrapper. The source pipe may acknowledge before local durability; this does not claim exactly-once delivery, no data loss, or continuous coverage."
+}

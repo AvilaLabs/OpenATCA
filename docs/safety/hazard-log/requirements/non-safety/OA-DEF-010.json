@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-010",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "Never panics and always round-trips for chunk sizes from 1 byte upward (1, 7, 258, 4097, ...), irregular chunking and interspersed flushes, empty writes, and finish or flush with nothing written."
+}

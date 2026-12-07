@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-028",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Ghost and drift legs are WGS-84 geodesics from the leg start (initial azimuth, distance = speed or rate times elapsed), also near a pole. The flat offset helper `offset_deg` is for sub-millisecond advances only: it returns `None` for an offset above 500 m, a start within 0.1 degrees of a pole or a non-finite input."
+}

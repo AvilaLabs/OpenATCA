@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-005",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: Only the rules the position's meaning needs (position range, flags, row shape, time) refuse a row, alone, counted under their own reason; the other rows of the trace are kept."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-019",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: Suppressions lost to a full log mark the net degraded (`SuppressionLogFull`, with the count) until the log is cleared; the total lost stays counted."
+}

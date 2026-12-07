@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-004",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: a certification outcome that ignored failed PVER, missing evidence, or a processor mismatch could mislead a staged decision. The decision recomputes the outcome from PVER and the complete expected inventory; caller principal and time remain claims and the result is not operational certification."
+}

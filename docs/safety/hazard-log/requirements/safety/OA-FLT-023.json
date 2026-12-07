@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-023",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: The SFDPS replay tool refuses a recording directory the shared sealed-data guard names, before it lists or opens anything, and exits 2; every recording it reads is opened through the same guard."
+}

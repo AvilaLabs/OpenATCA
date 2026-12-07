@@ -1,0 +1,6 @@
+{
+  "id": "OA-MVA-008",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Point containment is exact (128-bit integer arithmetic): a point on a sector's edge or vertex is inside it, a point strictly inside a hole is outside it, a point on a hole's edge is inside it, and a point one unit (1e-7 degree) off an edge is outside."
+}

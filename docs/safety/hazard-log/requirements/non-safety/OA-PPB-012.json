@@ -1,0 +1,6 @@
+{
+  "id": "OA-PPB-012",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The incident replay gives the fused tracks of a recording to the session's conflict alert, with the terminal minima of 3 NM and 1,000 ft in place of the session's development volume, once a second on the rows stamped at that second and flagged as ticks, with the ADS-B reports withheld from the fusion and then included. It reports, for the event pair or aircraft, whether tracks held it, each alert episode against the event with the separation of its tracks at its start and whether the vertical test was used, the first without a coasting or uncertain track, and the alerts of other pairs in the minutes around the event and within 10 NM of it. It quotes no row of the file."
+}

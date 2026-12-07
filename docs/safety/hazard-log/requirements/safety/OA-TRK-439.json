@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-439",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "A coasting track whose window grows without bound takes the first plot of any aircraft that passes; the cap and the tight gate keep a lost aircraft's track from becoming another's, and the code only allows, never proves."
+}

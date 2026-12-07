@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-096",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A point-out entry that a replay does not reach, or an open point-out that moves a digest of a scope not party to it, would make the record disagree with the session that made it."
+}

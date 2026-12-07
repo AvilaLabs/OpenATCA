@@ -1,0 +1,6 @@
+{
+  "id": "OA-QUAR-003",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: The core never mutates accepted flight, surveillance, or adaptation state. A caller may apply an item's state change only after an `Accepted` disposition; a refusal yields queued or direct manual handling. Synthetic LA-2014-shaped altitude-block/route and NATS-2023- shaped duplicate-waypoint cases exercise the boundary, but are not exact reproductions of either historical input or outage."
+}

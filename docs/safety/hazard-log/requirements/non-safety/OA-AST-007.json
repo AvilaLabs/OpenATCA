@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-007",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A bit that the specification fixes to zero (a spare bit) is refused in every fixed and extended item and compound subitem whose table entry lists it, at the extension the specification puts it in (bits that are assigned in another extension of the same item are accepted); reserved enumeration codes are accepted."
+}

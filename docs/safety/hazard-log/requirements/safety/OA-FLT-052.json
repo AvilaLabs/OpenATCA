@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-052",
+  "function": "sector_combine_and_split",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Without the version and the record, a wrong sector change could not be found or put right."
+}

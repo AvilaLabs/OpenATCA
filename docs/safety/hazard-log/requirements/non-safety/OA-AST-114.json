@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-114",
+  "function": "synthetic_truth_and_offline_scoring",
+  "register_clause": "CAT034 (monoradar service messages, Ed 1.29) decodes and encodes the data source, message type (1 north marker, 2 sector crossing, others kept as sent), time of day, sector number and antenna rotation period; its other items come back as the bytes put in. A record with the compound system status items I034/050 or I034/060 is refused, never half read.",
+  "rationale": "Decoding only: radar liveness decisions use it under OA-REG-067, which carries the safety assessment."
+}

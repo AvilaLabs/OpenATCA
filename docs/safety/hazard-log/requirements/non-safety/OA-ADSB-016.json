@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-016",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "On the real first part of an adsb.lol day archive (`OPENATCA_DATA/raw/adsblol`; the first 8 MiB, or all of it with `OPENATCA_ADSB_FULL`) no trace is refused and no row is rejected, reports are kept in the ZAU box, and under 0.1 % of consecutive pairs are position jumps; the test prints the counts and skips when the data is absent."
+}

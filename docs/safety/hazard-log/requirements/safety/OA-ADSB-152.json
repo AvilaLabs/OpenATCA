@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-152",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: With a ground speed on either or both reports, a displacement is plausible up to 1.2 times the larger speed plus 40 kt plus 2 kt per second of the gap and not beyond it, whatever the class ceiling; the hard cap still applies first, and with no ground speed the class ceiling applies."
+}

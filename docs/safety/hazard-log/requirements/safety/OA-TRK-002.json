@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-002",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: On straight flight with noise taken from NACp 9, the tracker's position error is below 7 m RMS at 1 Hz (raw reports: 17 m) and its speed and heading errors are below 1 m/s and 0.2 degree; at 17 s input the one-second output stays under 25 m. The horizontal state lives in a local east-north plane (`oa_geo::aeqd`, moved from `oa-truth` so both share it) re-centred on every update."
+}

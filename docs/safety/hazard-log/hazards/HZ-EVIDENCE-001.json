@@ -1,0 +1,632 @@
+{
+  "id": "HZ-EVIDENCE-001",
+  "function": "migration_comparison_and_safety_evidence",
+  "cause": "A shadow comparison, software or artifact identity, processor qualification result, missing coverage, quarantine, loss, or drill evidence is omitted or misclassified in an evidence package.",
+  "effect": "A reviewer may receive an incomplete or misleading basis for a staged migration or software certification decision.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Incomplete evidence can weaken a staged decision gate; the generator does not grant authority or external approval.",
+  "mitigation_requirement_ids": [
+    "OA-E1-002",
+    "OA-MIG-401",
+    "OA-MIG-402",
+    "OA-MIG-415",
+    "OA-MIG-602",
+    "OA-REG-019",
+    "OA-REG-020",
+    "OA-L23-003",
+    "OA-L23-004",
+    "OA-L23-005",
+    "OA-CERT-001",
+    "OA-CERT-002",
+    "OA-CERT-003",
+    "OA-CERT-004",
+    "OA-CERT-005",
+    "OA-CERT-006",
+    "OA-CERT-007",
+    "OA-CERT-008",
+    "OA-CERT-009",
+    "OA-CERT-010",
+    "OA-CERT-011",
+    "OA-CERT-012",
+    "OA-CERT-013",
+    "OA-CERT-014",
+    "OA-CERT-015",
+    "OA-AUDIT-011",
+    "OA-AUDIT-012",
+    "OA-FEED-197",
+    "OA-REG-076",
+    "OA-REG-077",
+    "OA-REG-078",
+    "OA-REG-082",
+    "OA-REG-091",
+    "OA-REG-092",
+    "OA-REG-093",
+    "OA-AUDIT-013",
+    "OA-SHA-005"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/migration.md",
+      "locator": "OA-E1-002"
+    },
+    {
+      "document": "REQUIREMENTS.md",
+      "locator": "OA-MIG-401 through OA-MIG-602 in the owning functional sections"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-MIG-408 through OA-MIG-413 and OA-MIG-415 through OA-MIG-416; OA-REG-019 through OA-REG-020"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-091 through OA-REG-093"
+    },
+    {
+      "document": "docs/requirements/operations.md",
+      "locator": "OA-L23-003"
+    },
+    {
+      "document": "docs/requirements/operations.md",
+      "locator": "OA-L23-004"
+    },
+    {
+      "document": "docs/requirements/operations.md",
+      "locator": "OA-L23-005"
+    },
+    {
+      "document": "docs/requirements/general-and-airspace.md",
+      "locator": "OA-CERT-007 through OA-CERT-010"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-FEED-197"
+    },
+    {
+      "document": "docs/requirements/operations.md",
+      "locator": "OA-AUDIT-011"
+    },
+    {
+      "document": "docs/requirements/operations.md",
+      "locator": "OA-AUDIT-012"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-E1-002",
+      "file": "tools/oa-trace/src/accreditation.rs",
+      "test_name": "ci_evidence_requires_the_named_job_and_step"
+    },
+    {
+      "requirement_id": "OA-E1-002",
+      "file": "tools/oa-trace/src/accreditation.rs",
+      "test_name": "implemented_control_requires_an_exact_reference"
+    },
+    {
+      "requirement_id": "OA-E1-002",
+      "file": "tools/oa-trace/src/accreditation.rs",
+      "test_name": "implemented_control_test_references_must_resolve"
+    },
+    {
+      "requirement_id": "OA-MIG-401",
+      "file": "crates/oa-migration-shadow/tests/compare.rs",
+      "test_name": "exact_handoff_pair_keeps_event_and_observed_clocks_separate"
+    },
+    {
+      "requirement_id": "OA-MIG-402",
+      "file": "crates/oa-migration-shadow/tests/compare.rs",
+      "test_name": "disagreement_is_unresolved_until_scoped_review_and_evidence"
+    },
+    {
+      "requirement_id": "OA-MIG-415",
+      "file": "tools/oa-regional-input/src/recordings_stream.rs",
+      "test_name": "bounded_segment_merge_streams_messages_in_receipt_order"
+    },
+    {
+      "requirement_id": "OA-MIG-415",
+      "file": "tools/oa-regional-input/src/recordings_stream.rs",
+      "test_name": "declared_window_counts_and_skips_physical_prefix_and_suffix"
+    },
+    {
+      "requirement_id": "OA-MIG-415",
+      "file": "tools/oa-regional-input/src/recordings_stream.rs",
+      "test_name": "nonmonotone_segment_refuses_before_claiming_full_stream"
+    },
+    {
+      "requirement_id": "OA-MIG-415",
+      "file": "tools/oa-regional-input/src/recordings_stream.rs",
+      "test_name": "normalized_stream_carries_sequences_and_exact_receive_provenance"
+    },
+    {
+      "requirement_id": "OA-MIG-415",
+      "file": "tools/oa-regional-input/src/recordings_stream.rs",
+      "test_name": "source_coverage_reports_unobserved_prefix_without_erasing_available_rows"
+    },
+    {
+      "requirement_id": "OA-MIG-602",
+      "file": "tools/oa-trace/src/hazard_trace.rs",
+      "test_name": "declared_hazard_requirement_and_test_links_resolve"
+    },
+    {
+      "requirement_id": "OA-REG-019",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "test_name": "explicit_rendered_recording_profile_processes_more_than_default_track_capacity"
+    },
+    {
+      "requirement_id": "OA-REG-019",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "test_name": "recorded_render_profile_refuses_candidate_capacity_below_its_track_pair_bound"
+    },
+    {
+      "requirement_id": "OA-REG-019",
+      "file": "tools/oa-regional-session/tests/cli.rs",
+      "test_name": "explicit_recorded_peak_profile_is_persisted_and_publishes_bound_frames"
+    },
+    {
+      "requirement_id": "OA-REG-020",
+      "file": "tools/oa-regional-session/tests/cli.rs",
+      "test_name": "explicit_recorded_peak_profile_is_persisted_and_publishes_bound_frames"
+    },
+    {
+      "requirement_id": "OA-L23-003",
+      "file": "crates/oa-techops/src/monitor.rs",
+      "test_name": "wrong_role_and_out_of_range_thresholds_refuse"
+    },
+    {
+      "requirement_id": "OA-L23-004",
+      "file": "crates/oa-techops/src/monitor.rs",
+      "test_name": "latency_claim_is_fresh_ordered_and_limited"
+    },
+    {
+      "requirement_id": "OA-L23-005",
+      "file": "crates/oa-techops/src/monitor.rs",
+      "test_name": "resource_and_alarm_capacity_limits_are_enforced"
+    },
+    {
+      "requirement_id": "OA-CERT-001",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "fixed_catalog_is_content_pinned_and_abbreviated_is_exact_three_target_subset"
+    },
+    {
+      "requirement_id": "OA-CERT-002",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "pver_thresholds_use_rounded_micro_units_at_the_boundary"
+    },
+    {
+      "requirement_id": "OA-CERT-002",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "full_and_abbreviated_pver_measure_real_tracker_position_and_velocity_outputs"
+    },
+    {
+      "requirement_id": "OA-CERT-002",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "actual_tracker_output_outside_tolerance_fails_pver"
+    },
+    {
+      "requirement_id": "OA-CERT-003",
+      "file": "tools/oa-certification/src/main.rs",
+      "test_name": "expected_roster_is_independent_from_observations_and_both_are_bounded"
+    },
+    {
+      "requirement_id": "OA-CERT-004",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "all_three_outcomes_are_defined_and_any_processor_digest_mismatch_denies_certification"
+    },
+    {
+      "requirement_id": "OA-CERT-005",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "certification_records_are_audited_and_report_is_generated_from_verified_log"
+    },
+    {
+      "requirement_id": "OA-CERT-005",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "audit_append_failure_returns_no_success_checkpoint"
+    },
+    {
+      "requirement_id": "OA-CERT-006",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "certification_records_are_audited_and_report_is_generated_from_verified_log"
+    },
+    {
+      "requirement_id": "OA-CERT-007",
+      "file": "tools/oa-build-info/src/lib.rs",
+      "test_name": "artifact_digest_is_exact_and_oversize_is_refused"
+    },
+    {
+      "requirement_id": "OA-CERT-008",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "request_caps_are_refused_before_any_processor_path_is_opened"
+    },
+    {
+      "requirement_id": "OA-CERT-008",
+      "file": "tools/oa-certification/src/main.rs",
+      "test_name": "expected_roster_is_independent_from_observations_and_both_are_bounded"
+    },
+    {
+      "requirement_id": "OA-CERT-009",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "full_and_abbreviated_pver_measure_real_tracker_position_and_velocity_outputs"
+    },
+    {
+      "requirement_id": "OA-CERT-010",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "certification_records_are_audited_and_report_is_generated_from_verified_log"
+    },
+    {
+      "requirement_id": "OA-CERT-010",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "audit_append_failure_returns_no_success_checkpoint"
+    },
+    {
+      "requirement_id": "OA-CERT-008",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "omitted_expected_processor_is_retained_as_missing_and_forces_not_certified"
+    },
+    {
+      "requirement_id": "OA-CERT-008",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "duplicate_observation_is_named_and_forces_not_certified"
+    },
+    {
+      "requirement_id": "OA-CERT-001",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs"
+    },
+    {
+      "requirement_id": "OA-CERT-002",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs"
+    },
+    {
+      "requirement_id": "OA-CERT-003",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs"
+    },
+    {
+      "requirement_id": "OA-CERT-004",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs"
+    },
+    {
+      "requirement_id": "OA-CERT-005",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs"
+    },
+    {
+      "requirement_id": "OA-CERT-006",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs"
+    },
+    {
+      "requirement_id": "OA-CERT-007",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs"
+    },
+    {
+      "requirement_id": "OA-CERT-008",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs"
+    },
+    {
+      "requirement_id": "OA-CERT-009",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs"
+    },
+    {
+      "requirement_id": "OA-CERT-010",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inputs"
+    },
+    {
+      "requirement_id": "OA-FEED-197",
+      "file": "crates/oa-feed/src/main.rs",
+      "test_name": "stop_on_recording_failure_stops_draining_and_counts_the_cap_frame"
+    },
+    {
+      "requirement_id": "OA-FEED-197",
+      "file": "crates/oa-feed/src/main.rs",
+      "test_name": "stop_mode_latches_recording_errors_discovered_only_during_finalization"
+    },
+    {
+      "requirement_id": "OA-AUDIT-011",
+      "file": "crates/oa-audit-log/src/bin/oa-audit-verify.rs",
+      "test_name": "watch_inspection_accepts_valid_log_and_classifies_checkpoint_lag_and_lead"
+    },
+    {
+      "requirement_id": "OA-AUDIT-011",
+      "file": "crates/oa-audit-log/src/bin/oa-audit-verify.rs",
+      "test_name": "watch_inspection_separates_tamper_and_truncation_from_checkpoint_race"
+    },
+    {
+      "requirement_id": "OA-AUDIT-011",
+      "file": "crates/oa-audit-log/src/bin/oa-audit-verify.rs",
+      "test_name": "watch_inspection_reports_missing_and_reordered_records"
+    },
+    {
+      "requirement_id": "OA-AUDIT-011",
+      "file": "crates/oa-audit-log/src/shell/mod.rs",
+      "test_name": "verifier_returns_role_denied_for_a_hash_consistent_wrong_role_action"
+    },
+    {
+      "requirement_id": "OA-AUDIT-011",
+      "file": "crates/oa-audit-log/src/bin/oa-audit-verify.rs",
+      "test_name": "watch_classifies_a_role_action_refusal_as_a_distinct_status"
+    },
+    {
+      "requirement_id": "OA-AUDIT-011",
+      "file": "crates/oa-audit-log/src/bin/oa-audit-verify.rs",
+      "test_name": "watch_staleness_requires_an_explicit_generation_refresh_contract"
+    },
+    {
+      "requirement_id": "OA-AUDIT-011",
+      "file": "crates/oa-audit-log/src/bin/oa-audit-verify.rs",
+      "test_name": "techops_alarm_instances_raise_idempotently_and_clear_on_recovery"
+    },
+    {
+      "requirement_id": "OA-AUDIT-011",
+      "file": "crates/oa-audit-log/src/bin/oa-audit-verify.rs",
+      "test_name": "watch_output_limit_refuses_before_emitting_an_oversized_line"
+    },
+    {
+      "requirement_id": "OA-AUDIT-012",
+      "file": "crates/oa-audit-log/src/shell/watch.rs",
+      "test_name": "audit_watch_poll_api_debounces_divergence_and_latches_then_clears_alarm"
+    },
+    {
+      "requirement_id": "OA-AUDIT-012",
+      "file": "crates/oa-audit-log/src/shell/watch.rs",
+      "test_name": "audit_watch_path_replacement_uses_new_pin_without_claiming_verification"
+    },
+    {
+      "requirement_id": "OA-AUDIT-012",
+      "file": "crates/oa-audit-log/src/shell/watch.rs",
+      "test_name": "audit_watch_accepts_symlink_to_valid_unsealed_regular_checkpoint"
+    },
+    {
+      "requirement_id": "OA-AUDIT-012",
+      "file": "tools/oa-certification/src/audit_status.rs",
+      "test_name": "techops_status_query_reports_exact_pinned_audit_state_and_alarm_rows"
+    },
+    {
+      "requirement_id": "OA-AUDIT-012",
+      "file": "tools/oa-certification/src/audit_status.rs",
+      "test_name": "techops_status_query_refuses_unbounded_poll_and_record_limits"
+    },
+    {
+      "requirement_id": "OA-CERT-011",
+      "file": "tools/oa-certification/src/audit_status.rs",
+      "test_name": "status_verdict_is_none_only_for_an_exact_verified_checkpoint"
+    },
+    {
+      "requirement_id": "OA-CERT-011",
+      "file": "tools/oa-certification/src/audit_status.rs",
+      "test_name": "status_verdict_names_each_non_valid_status_the_fixtures_produce"
+    },
+    {
+      "requirement_id": "OA-CERT-011",
+      "file": "tools/oa-certification/src/audit_status.rs",
+      "test_name": "every_status_other_than_valid_and_every_stale_or_diverged_flag_is_non_valid"
+    },
+    {
+      "requirement_id": "OA-CERT-011",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_exits_zero_only_when_certified"
+    },
+    {
+      "requirement_id": "OA-CERT-011",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_exits_two_when_certified_with_exceptions_and_still_appends"
+    },
+    {
+      "requirement_id": "OA-CERT-011",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_exits_three_when_not_certified_and_still_appends"
+    },
+    {
+      "requirement_id": "OA-CERT-011",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "certify_exits_one_without_a_record_when_the_request_is_refused"
+    },
+    {
+      "requirement_id": "OA-CERT-011",
+      "file": "tools/oa-certification/tests/certify_cli.rs",
+      "test_name": "techops_status_cli_reports_verified_empty_log_and_unverified_bad_config"
+    },
+    {
+      "requirement_id": "OA-CERT-012",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "pver_requires_the_final_row_and_the_confirmed_update_count"
+    },
+    {
+      "requirement_id": "OA-CERT-013",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "tolerances_are_capped_at_the_embedded_catalog_values"
+    },
+    {
+      "requirement_id": "OA-CERT-014",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "refused_pver_package_is_recorded_as_not_certified_with_pver_not_run"
+    },
+    {
+      "requirement_id": "OA-CERT-014",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "zero_catalog_digest_is_a_sentinel_only_for_a_not_run_record"
+    },
+    {
+      "requirement_id": "OA-CERT-014",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "request_with_no_adaptation_package_is_refused_and_leaves_no_record"
+    },
+    {
+      "requirement_id": "OA-CERT-015",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "report_decoder_rederives_the_outcome_and_refuses_a_forged_one"
+    },
+    {
+      "requirement_id": "OA-CERT-015",
+      "file": "tools/oa-certification/src/lib.rs",
+      "test_name": "legacy_schema_records_decode_marked_as_not_rederived"
+    },
+    {
+      "requirement_id": "OA-REG-091",
+      "file": "tools/oa-regional-session/src/bundle_tests.rs",
+      "test_name": "a_good_bundle_exports_verifies_and_replays_to_its_manifest"
+    },
+    {
+      "requirement_id": "OA-REG-091",
+      "file": "tools/oa-regional-session/src/bundle_tests.rs",
+      "test_name": "a_run_that_is_not_whole_is_not_exported_and_leaves_nothing"
+    },
+    {
+      "requirement_id": "OA-REG-092",
+      "file": "tools/oa-regional-session/src/bundle_tests.rs",
+      "test_name": "a_tampered_byte_in_each_kind_of_file_is_refused_naming_that_file"
+    },
+    {
+      "requirement_id": "OA-REG-092",
+      "file": "tools/oa-regional-session/src/bundle_tests.rs",
+      "test_name": "a_log_cut_at_a_record_boundary_is_refused_by_hash_and_by_count"
+    },
+    {
+      "requirement_id": "OA-REG-092",
+      "file": "tools/oa-regional-session/src/bundle_tests.rs",
+      "test_name": "a_log_cut_inside_a_record_is_refused_at_that_record"
+    },
+    {
+      "requirement_id": "OA-REG-092",
+      "file": "tools/oa-regional-session/src/bundle_tests.rs",
+      "test_name": "the_wrong_adaptation_is_refused_by_the_header_of_the_log"
+    },
+    {
+      "requirement_id": "OA-REG-092",
+      "file": "tools/oa-regional-session/src/bundle_tests.rs",
+      "test_name": "a_missing_file_and_an_extra_file_are_each_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-REG-092",
+      "file": "tools/oa-regional-session/src/bundle_tests.rs",
+      "test_name": "an_edited_manifest_is_refused_whichever_line_was_edited"
+    },
+    {
+      "requirement_id": "OA-REG-092",
+      "file": "tools/oa-regional-session/src/bundle_tests.rs",
+      "test_name": "an_unknown_build_id_is_refused_unless_allowed"
+    },
+    {
+      "requirement_id": "OA-REG-093",
+      "file": "tools/oa-regional-session/src/bundle_tests.rs",
+      "test_name": "a_replay_that_differs_names_the_first_differing_record"
+    },
+    {
+      "requirement_id": "OA-REG-076",
+      "file": "tools/oa-regional-session/src/input_log_stream_tests.rs",
+      "test_name": "a_log_cut_at_any_byte_of_a_record_is_a_fault_at_that_record_or_a_clean_end"
+    },
+    {
+      "requirement_id": "OA-REG-076",
+      "file": "tools/oa-regional-session/src/input_log_stream_tests.rs",
+      "test_name": "a_record_over_the_bound_is_refused_before_its_body_is_read"
+    },
+    {
+      "requirement_id": "OA-REG-076",
+      "file": "tools/oa-regional-session/src/input_log_stream_tests.rs",
+      "test_name": "a_log_larger_than_the_old_file_bound_replays_through_one_records_buffer"
+    },
+    {
+      "requirement_id": "OA-REG-077",
+      "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
+      "test_name": "the_streamed_debug_digest_equals_the_digest_of_the_string_on_real_frames"
+    },
+    {
+      "requirement_id": "OA-REG-077",
+      "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
+      "test_name": "the_reused_pixel_digest_equals_the_digest_of_the_pixels_on_real_frames"
+    },
+    {
+      "requirement_id": "OA-REG-077",
+      "file": "tools/oa-regional-session/src/input_log_state_tests.rs",
+      "test_name": "every_field_of_an_observed_track_is_in_the_state_digest"
+    },
+    {
+      "requirement_id": "OA-REG-078",
+      "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
+      "test_name": "input_log_cost_is_measured_at_a_small_size"
+    },
+    {
+      "requirement_id": "OA-REG-078",
+      "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
+      "test_name": "input_log_stages_are_measured_at_a_small_size"
+    },
+    {
+      "requirement_id": "OA-REG-082",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "the_4097th_action_is_refused_and_the_session_goes_on"
+    },
+    {
+      "requirement_id": "OA-REG-082",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "the_presentation_budget_edge_refuses_the_entry_and_the_session_goes_on"
+    },
+    {
+      "requirement_id": "OA-REG-082",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "a_journal_one_byte_short_of_full_exactly_full_and_over_refuses_without_logging"
+    },
+    {
+      "requirement_id": "OA-REG-082",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "a_refused_quit_does_not_use_the_close_room_of_a_full_journal"
+    },
+    {
+      "requirement_id": "OA-REG-082",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "no_kind_of_entry_uses_more_than_the_room_the_gate_leaves"
+    },
+    {
+      "requirement_id": "OA-REG-082",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "a_selection_clear_with_every_redraw_used_does_not_end_the_session"
+    },
+    {
+      "requirement_id": "OA-AUDIT-013",
+      "file": "crates/oa-audit-log/src/shell/watch.rs",
+      "test_name": "a_partial_trailing_record_that_lasts_three_polls_raises_the_chain_alarm"
+    },
+    {
+      "requirement_id": "OA-AUDIT-013",
+      "file": "crates/oa-audit-log/src/shell/watch.rs",
+      "test_name": "a_truncated_log_with_one_added_byte_raises_the_alarm_too"
+    },
+    {
+      "requirement_id": "OA-AUDIT-013",
+      "file": "crates/oa-audit-log/src/shell/watch.rs",
+      "test_name": "the_polls_of_a_partial_record_must_be_consecutive"
+    },
+    {
+      "requirement_id": "OA-SHA-005",
+      "file": "crates/oa-sha256-ni/tests/accelerated.rs",
+      "test_name": "nist_vectors_match_on_both_paths"
+    },
+    {
+      "requirement_id": "OA-SHA-005",
+      "file": "crates/oa-sha256-ni/tests/accelerated.rs",
+      "test_name": "every_length_from_0_to_1100_matches"
+    },
+    {
+      "requirement_id": "OA-SHA-005",
+      "file": "crates/oa-sha256-ni/tests/accelerated.rs",
+      "test_name": "a_message_split_anywhere_matches"
+    },
+    {
+      "requirement_id": "OA-SHA-005",
+      "file": "crates/oa-sha256-ni/tests/accelerated.rs",
+      "test_name": "random_buffers_up_to_40_mb_match"
+    },
+    {
+      "requirement_id": "OA-SHA-005",
+      "file": "crates/oa-sha256-ni/tests/forced.rs",
+      "test_name": "forcing_the_scalar_path_changes_the_path_and_not_the_digest"
+    }
+  ],
+  "proof_refs": []
+}

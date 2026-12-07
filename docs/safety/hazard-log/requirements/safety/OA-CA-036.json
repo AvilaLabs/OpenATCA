@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-036",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: malformed, corrupt, unsupported, or wrong-facility preset components can change the configuration supplied to conflict alert. Current component tests cover v3 package issue/readback, the independent manifest pin, preset facility/schema checks, parsed policy values, and volume-only application to `CaConfig`. Suppression duration and military-group policy are not applied by the helper; tests do not establish package-to-detector runtime wiring, a detector-cycle outcome, or run-output digest/version. Synthetic component checks do not establish issuer authentication or operational approval."
+}

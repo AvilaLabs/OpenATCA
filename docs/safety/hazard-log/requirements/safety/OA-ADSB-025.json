@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-025",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: A row keeps its position when a field other than time, position, shape or flags is unknown, malformed, out of range or null: an altitude, speed, track, vertical rate, an object field (callsign, squawk, category, NIC, NACp, NACv, SIL, GVA, SDA, version, a non-object or oversized object) is left absent, an unknown source type becomes `unknown` and an unknown `sil_type` name becomes `unknown`, flag bits above the four readsb defines are cleared. Each occurrence is counted per field and per value (`Stats::unknown_fields`, `Stats::unknown_values` for the first 32 distinct pairs, the rest in `unknown_overflow`); counts add across traces. Flags that are null, not an integer or above 255 still refuse the row, because they say whether the position is current and continuous."
+}

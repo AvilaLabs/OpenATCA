@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-028",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A point-out entry that is accepted without the identity checks, applied before its record is on the chain, or undone as if it were an ordinary edit would let a coordination be made by or attributed to someone who did not make it."
+}

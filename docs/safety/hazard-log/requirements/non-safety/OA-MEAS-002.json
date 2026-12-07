@@ -1,0 +1,6 @@
+{
+  "id": "OA-MEAS-002",
+  "function": "offline_benchmark_scorecard_generation",
+  "rationale": "This generates a report that compares offline measurements with published bars; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The scorecard check fails unless the bars file parses, every BENCHMARKS.md metric row has a scorecard metric, every bar number has a source and basis, the evidence entries resolve, and SCORECARD.md is the generated text."
+}

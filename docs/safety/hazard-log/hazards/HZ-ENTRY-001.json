@@ -1,0 +1,417 @@
+{
+  "id": "HZ-ENTRY-001",
+  "function": "controller_entry_binding",
+  "cause": "A controller entry is bound to the wrong aircraft or flight, is retargeted when an address is reused or a track disappears, or is lost or refused without the controller being told.",
+  "effect": "A wrong clearance, handoff or flight data change takes effect, or a needed one does not, while the controller believes the entry succeeded.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "An entry applied to the wrong flight misleads coordination and separation decisions in the same way as a wrong-flight update (HZ-FLIGHTOPS-001); severity is judged by the aircraft effect, not by controller workload.",
+  "mitigation_requirement_ids": [
+    "OA-UI-005",
+    "OA-UI-006",
+    "OA-UI-007",
+    "OA-UI-008",
+    "OA-UI-009",
+    "OA-UI-012",
+    "OA-UI-015",
+    "OA-UI-016",
+    "OA-UI-017",
+    "OA-UI-018",
+    "OA-UI-021",
+    "OA-UI-022",
+    "OA-UI-023",
+    "OA-UI-024",
+    "OA-UI-025",
+    "OA-UI-026",
+    "OA-DSP-112",
+    "OA-FLT-066",
+    "OA-FLT-068",
+    "OA-FLT-069",
+    "OA-FLT-070",
+    "OA-FLT-071",
+    "OA-UI-028",
+    "OA-DSP-141",
+    "OA-REG-096",
+    "OA-DEMO-004",
+    "OA-DEMO-007"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-UI-005 through OA-UI-018, OA-UI-021 through OA-UI-026"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-UI-005",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "separate_flights_bind_only_by_full_identity"
+    },
+    {
+      "requirement_id": "OA-UI-006",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "raw_track_selection_never_queues_control_and_clear_is_explicit"
+    },
+    {
+      "requirement_id": "OA-UI-007",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "separate_flights_bind_only_by_full_identity"
+    },
+    {
+      "requirement_id": "OA-UI-007",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "duplicate_address_and_identity_claims_are_visible_refusals"
+    },
+    {
+      "requirement_id": "OA-UI-008",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "duplicate_address_and_identity_claims_are_visible_refusals"
+    },
+    {
+      "requirement_id": "OA-UI-008",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "stale_generation_and_backwards_input_sequence_are_refused"
+    },
+    {
+      "requirement_id": "OA-UI-009",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "raw_track_selection_never_queues_control_and_clear_is_explicit"
+    },
+    {
+      "requirement_id": "OA-UI-012",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "fixed_queue_overflow_is_counted_and_repeated_sequences_do_not_duplicate"
+    },
+    {
+      "requirement_id": "OA-UI-015",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "stale_generation_and_backwards_input_sequence_are_refused"
+    },
+    {
+      "requirement_id": "OA-UI-015",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "address_reuse_cannot_retarget_a_queued_intent"
+    },
+    {
+      "requirement_id": "OA-UI-016",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "completion_must_match_the_head_sequence"
+    },
+    {
+      "requirement_id": "OA-UI-017",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "address_reuse_cannot_retarget_a_queued_intent"
+    },
+    {
+      "requirement_id": "OA-UI-018",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "duplicate_address_and_identity_claims_are_visible_refusals"
+    },
+    {
+      "requirement_id": "OA-UI-018",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "interaction_text_uses_pixel_coordinates_and_follows_the_legend"
+    },
+    {
+      "requirement_id": "OA-UI-021",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "preview_text_names_what_each_entry_will_do"
+    },
+    {
+      "requirement_id": "OA-UI-021",
+      "file": "tools/oa-regional-session/tests/commands.rs",
+      "test_name": "the_preview_names_the_change_from_the_current_flight_view"
+    },
+    {
+      "requirement_id": "OA-UI-021",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "console_previews_sends_and_undoes_an_entry"
+    },
+    {
+      "requirement_id": "OA-UI-022",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "a_take_needs_its_second_entry_and_expires_at_five_seconds_exactly"
+    },
+    {
+      "requirement_id": "OA-UI-022",
+      "file": "crates/oa-display/tests/interaction.rs",
+      "test_name": "other_intents_never_wait_for_a_second_entry"
+    },
+    {
+      "requirement_id": "OA-UI-022",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "console_take_needs_a_second_entry_and_expires_after_five_seconds"
+    },
+    {
+      "requirement_id": "OA-UI-023",
+      "file": "tools/oa-regional-session/tests/commands.rs",
+      "test_name": "undo_restores_the_prior_altitude_clears_an_empty_one_and_cancels_an_offer"
+    },
+    {
+      "requirement_id": "OA-UI-023",
+      "file": "tools/oa-regional-session/tests/commands.rs",
+      "test_name": "replaying_a_script_with_undo_gives_identical_state"
+    },
+    {
+      "requirement_id": "OA-UI-023",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "console_previews_sends_and_undoes_an_entry"
+    },
+    {
+      "requirement_id": "OA-UI-024",
+      "file": "tools/oa-regional-session/tests/commands.rs",
+      "test_name": "undo_is_refused_late_twice_by_another_actor_and_after_an_intervening_change"
+    },
+    {
+      "requirement_id": "OA-UI-024",
+      "file": "tools/oa-regional-session/tests/commands.rs",
+      "test_name": "a_take_or_an_accept_cannot_be_undone"
+    },
+    {
+      "requirement_id": "OA-UI-025",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "a_result_stays_on_the_console_row_for_five_recorded_seconds"
+    },
+    {
+      "requirement_id": "OA-UI-025",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "console_previews_sends_and_undoes_an_entry"
+    },
+    {
+      "requirement_id": "OA-UI-026",
+      "file": "tools/oa-regional-session/tests/commands.rs",
+      "test_name": "every_entry_outcome_is_on_the_chain_and_an_append_failure_refuses_the_entry"
+    },
+    {
+      "requirement_id": "OA-UI-026",
+      "file": "tools/oa-regional-session/tests/commands.rs",
+      "test_name": "a_chain_that_cannot_be_appended_to_leaves_the_flight_unchanged"
+    },
+    {
+      "requirement_id": "OA-UI-026",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "console_take_needs_a_second_entry_and_expires_after_five_seconds"
+    },
+    {
+      "requirement_id": "OA-DSP-112",
+      "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+      "test_name": "ownership_line_is_the_records_owner_and_handoff_phase"
+    },
+    {
+      "requirement_id": "OA-DSP-112",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_ownership_line_is_overlay_only_and_leaves_the_frame_digest_alone_without_it"
+    },
+    {
+      "requirement_id": "OA-DSP-112",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "an_ownership_line_that_does_not_fit_is_left_out_and_reported_not_an_error"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "without_a_registry_sign_in_is_refused_and_nothing_else_moves"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "a_controller_signs_in_and_out_and_the_actor_follows_the_position"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "a_relief_hands_the_position_over_in_one_record_and_loses_nothing_owned"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "preferences_are_restored_on_sign_in_and_saved_on_sign_out"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "an_unreadable_preference_file_is_named_by_line_and_never_rewritten"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "a_bad_registry_or_a_preference_file_without_one_stops_the_start"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "a_replay_given_another_registry_or_none_is_refused"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/src/signin_tests.rs",
+      "test_name": "a_registry_is_strict_text_refused_by_line"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/src/signin_tests.rs",
+      "test_name": "a_preference_file_reads_back_and_refuses_anything_else_by_line"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/src/signin_tests.rs",
+      "test_name": "the_sign_in_words_are_read_or_left_to_the_other_commands"
+    },
+    {
+      "requirement_id": "OA-FLT-066",
+      "file": "tools/oa-regional-session/src/signin_tests.rs",
+      "test_name": "the_log_record_round_trips_and_refuses_what_it_did_not_write"
+    },
+    {
+      "requirement_id": "OA-FLT-068",
+      "file": "crates/oa-flight/tests/pointout.rs",
+      "test_name": "a_request_opens_one_point_out_and_says_what_it_did"
+    },
+    {
+      "requirement_id": "OA-FLT-068",
+      "file": "crates/oa-flight/tests/pointout.rs",
+      "test_name": "one_open_point_out_per_flight_per_receiving_position"
+    },
+    {
+      "requirement_id": "OA-FLT-068",
+      "file": "crates/oa-flight/tests/pointout.rs",
+      "test_name": "refused_requests_say_why_in_exact_words_and_change_nothing"
+    },
+    {
+      "requirement_id": "OA-FLT-069",
+      "file": "crates/oa-flight/tests/pointout.rs",
+      "test_name": "the_timeout_edge_is_exact"
+    },
+    {
+      "requirement_id": "OA-FLT-069",
+      "file": "tools/oa-regional-session/tests/point_out.rs",
+      "test_name": "an_unanswered_point_out_expires_on_the_chain_at_the_limit_and_not_before"
+    },
+    {
+      "requirement_id": "OA-FLT-070",
+      "file": "crates/oa-flight/tests/pointout.rs",
+      "test_name": "the_book_is_full_at_its_capacity_and_refuses_without_dropping"
+    },
+    {
+      "requirement_id": "OA-FLT-070",
+      "file": "crates/oa-flight/tests/pointout.rs",
+      "test_name": "a_point_out_never_touches_the_flight_table"
+    },
+    {
+      "requirement_id": "OA-UI-028",
+      "file": "tools/oa-regional-session/tests/point_out.rs",
+      "test_name": "every_refusal_says_why_in_exact_words_and_leaves_the_book_alone"
+    },
+    {
+      "requirement_id": "OA-UI-028",
+      "file": "tools/oa-regional-session/tests/operator_point_out.rs",
+      "test_name": "the_four_commands_take_one_unit_and_nothing_else"
+    },
+    {
+      "requirement_id": "OA-DSP-141",
+      "file": "crates/oa-display/tests/pointout_tag.rs",
+      "test_name": "a_pending_point_out_adds_one_po_row_after_the_altitude_and_nothing_else"
+    },
+    {
+      "requirement_id": "OA-DSP-141",
+      "file": "tools/oa-regional-session/src/surveillance/tests/pointout_tests.rs",
+      "test_name": "the_sending_and_the_receiving_scope_carry_the_tag_and_no_other"
+    },
+    {
+      "requirement_id": "OA-REG-096",
+      "file": "tools/oa-regional-session/tests/point_out.rs",
+      "test_name": "the_same_entries_give_the_same_book_results_and_frame_digests"
+    },
+    {
+      "requirement_id": "OA-REG-096",
+      "file": "tools/oa-regional-session/tests/operator_point_out.rs",
+      "test_name": "a_session_with_point_outs_replays_from_its_log_with_identical_evidence"
+    },
+    {
+      "requirement_id": "OA-FLT-071",
+      "file": "crates/oa-flight/tests/pointout.rs",
+      "test_name": "each_change_of_the_flight_ends_its_point_out_with_its_own_reason"
+    },
+    {
+      "requirement_id": "OA-FLT-071",
+      "file": "tools/oa-regional-session/tests/point_out.rs",
+      "test_name": "a_new_owner_ends_the_point_out_on_the_chain"
+    },
+    {
+      "requirement_id": "OA-FLT-071",
+      "file": "tools/oa-regional-session/tests/point_out.rs",
+      "test_name": "a_replaced_plan_on_the_same_address_ends_the_point_out_on_the_chain"
+    },
+    {
+      "requirement_id": "OA-FLT-071",
+      "file": "tools/oa-regional-session/tests/point_out.rs",
+      "test_name": "a_handoff_ends_the_point_out_and_a_point_out_during_one_ends_when_it_moves"
+    },
+    {
+      "requirement_id": "OA-FLT-071",
+      "file": "tools/oa-regional-session/tests/point_out.rs",
+      "test_name": "an_answer_is_refused_while_the_owner_is_in_doubt_and_the_point_out_stays_open"
+    },
+    {
+      "requirement_id": "OA-FLT-071",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs",
+      "test_name": "a_flight_retired_from_the_table_ends_its_point_out"
+    },
+    {
+      "requirement_id": "OA-DSP-141",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs",
+      "test_name": "the_tag_is_not_drawn_while_a_second_flight_claims_the_address"
+    },
+    {
+      "requirement_id": "OA-DSP-141",
+      "file": "tools/oa-regional-session/src/surveillance/tests/pointout_tests.rs",
+      "test_name": "the_placer_keeps_the_po_row_of_a_shortened_block"
+    },
+    {
+      "requirement_id": "OA-DEMO-004",
+      "file": "crates/oa-display/src/core/console.rs",
+      "test_name": "heading_takes_one_to_three_hundred_sixty_and_stores_north_as_zero"
+    },
+    {
+      "requirement_id": "OA-DEMO-004",
+      "file": "crates/oa-display/src/core/console.rs",
+      "test_name": "speed_takes_one_hundred_to_five_hundred_knots"
+    },
+    {
+      "requirement_id": "OA-DEMO-004",
+      "file": "crates/oa-display/src/core/console.rs",
+      "test_name": "resume_takes_no_argument"
+    },
+    {
+      "requirement_id": "OA-DEMO-007",
+      "file": "crates/oa-display/src/core/console.rs",
+      "test_name": "the_console_words_read_as_the_console_read_them"
+    },
+    {
+      "requirement_id": "OA-DEMO-007",
+      "file": "crates/oa-display/src/core/console.rs",
+      "test_name": "the_flight_data_intents_read_as_the_console_read_them"
+    },
+    {
+      "requirement_id": "OA-DEMO-007",
+      "file": "crates/oa-display/src/core/console.rs",
+      "test_name": "the_controller_tools_read_as_the_console_read_them"
+    },
+    {
+      "requirement_id": "OA-DEMO-007",
+      "file": "crates/oa-display/src/core/console.rs",
+      "test_name": "an_unknown_word_or_a_wrong_field_count_is_refused_with_the_console_text"
+    },
+    {
+      "requirement_id": "OA-DEMO-007",
+      "file": "crates/oa-display/src/core/console.rs",
+      "test_name": "a_demo_line_over_the_limit_or_with_a_control_byte_is_refused"
+    },
+    {
+      "requirement_id": "OA-DEMO-007",
+      "file": "crates/oa-display/src/core/console.rs",
+      "test_name": "a_demo_line_that_is_not_a_pilot_word_reads_as_a_console_entry"
+    }
+  ],
+  "proof_refs": []
+}

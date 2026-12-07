@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-003",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "Per OA-ASP-067, an end with a displacement and no NASR displaced coordinate takes its landing threshold from the CIFP record and is marked as such; with no CIFP threshold the runway is refused. Where NASR has no end coordinate, the CIFP threshold is taken as the physical end only when the published displacement is exactly zero; with an unknown displacement the runway is refused. An end with both a NASR displaced coordinate and a CIFP threshold is refused when they lie more than 30 m apart, because one of them is wrong and nothing here can tell which."
+}

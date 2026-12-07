@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-047",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Of several accepted rows of one aircraft at one instant the builder keeps the one that carries the most fields, in the preference order barometric altitude, geometric altitude, vertical rate, ground speed, track (`preference` in `build.rs`; a row with a valid value earlier in the list wins), then by content. A row whose altitude is absent never wins over one whose altitude is valid, whatever the input order."
+}

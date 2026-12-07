@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-207",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains migration_selector_and_rollback; failure can contribute to the stated hazard. Register clause: Caller-built M2 promotion receipts are removed. Synthetic regressions exercise wrong-window/policy/source M1 results, refused M1 results, wrong or mismatched M2 intents, stale readiness epochs, replay after rollback, and the compile-time opacity of M1 `TransitionResult`. Numeric principal IDs and external record handles are declared inputs, not cryptographic authentication; neither layer proves live approval, evidence contents, or operational authority."
+}

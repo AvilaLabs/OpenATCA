@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-UNKNOWN-VELOCITY-STILL",
+  "revisit": true,
+  "detail": "A track whose velocity is not known is judged as stationary and counted; an aircraft that is moving is predicted wrongly. Revisit after 0.1.0: judge it horizontally at the largest speed it could have, or leave it unjudged."
+}

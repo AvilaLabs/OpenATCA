@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-018",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: The ADS-B adapter derives the position covariance from NACp (bound over 2.448, per axis; NACp 8 to 11 checked against the DO-260B bounds) and the velocity covariance from NACv, with velocity from ground speed and track and 25 ft altitude quantisation."
+}

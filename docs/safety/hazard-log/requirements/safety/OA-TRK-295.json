@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-295",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: A filter's carried sine and cosine of its frame origin's latitude stay within 1e-13 of those of the origin it labels through thousands of updates, and the frame rebuilt from them projects as `frame_new`'s does."
+}

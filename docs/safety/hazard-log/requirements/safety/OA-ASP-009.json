@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-009",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: A source record that is incomplete or out of range in a way that would change its meaning is a build error naming the record, never a stored default: an airspace circle or arc without a usable radius, a procedure leg course outside 0 to 360 degrees."
+}

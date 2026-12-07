@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-270",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The classification at its tolerance: elapsed times differing by exactly `CLOCK_TOLERANCE_NS` (2 minutes) are time that passed, one nanosecond more is a step; a monotonic time that went back, a frame with none, and a frame behind the clock are not classified as a real gap."
+}

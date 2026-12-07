@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-251",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Ages are measured against the clock minus the offset and the pending step, so a sweep while a step is pending evicts nobody the step did not age, however long no ADS-B frame comes."
+}

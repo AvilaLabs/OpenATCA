@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-014",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A refused certification attempt that left no audit record would be invisible to review."
+}

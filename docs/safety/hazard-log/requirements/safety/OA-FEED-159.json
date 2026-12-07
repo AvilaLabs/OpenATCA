@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-159",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: The recording defaults are a 2 GiB total cap and 256 MiB rotation size, kept when only the other option is given."
+}

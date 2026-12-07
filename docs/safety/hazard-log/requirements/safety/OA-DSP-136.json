@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-136",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "An area drawn as active that is not, an area not drawn that is, a status that is not the record a replay reaches, or an outline in a colour read as an alert or hiding a target would show a controller a picture of restricted airspace that disagrees with what they set."
+}

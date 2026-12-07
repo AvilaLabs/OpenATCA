@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-002",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: Whatever `parse` accepts, `encode` reproduces byte for byte, and whatever `encode` produces parses back to the same value; where the ICD allows more than one spelling the model keeps which one was used. Arbitrary bytes never panic any parser."
+}

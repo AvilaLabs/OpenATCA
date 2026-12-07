@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-074",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: a prefilter or a skipped segment that wrongly leaves out a pair the full probe would report in loss would hide a conflict. Each prefilter reach is derived from the probe's separation with a stated margin, a flight that defeats a prefilter is probed in full, and skipping never changes a reported value. Generated pairs (100,000 for the prefilter, 140,000 for skipping) found no difference; this is evidence for the bounded policy, not a proof."
+}

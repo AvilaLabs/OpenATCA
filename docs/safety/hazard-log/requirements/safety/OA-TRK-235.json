@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-235",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: When only the measurement's own track and sensor are live, the first far-ahead report steps the clock at once and its exact repeats add nothing (counted as duplicates, none applied or held)."
+}

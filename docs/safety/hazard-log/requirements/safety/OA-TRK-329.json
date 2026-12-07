@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-329",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: The coordinated-turn predictor computes the state mean from ten equally weighted spherical-radial points of the stored five-dimensional covariance. A second ten-point set applies the existing turn-discovery variance floor only to the predicted uncertainty: its second moment is centered on the first set's predicted mean, then existing process noise is added. The discovery regularization cannot shift that mean. The deterministic motion map and initial turn-rate prior are preserved. Fixed-size square-root factorization accepts positive semidefinite covariance, including exact zero directions, and refuses non-finite, asymmetric or indefinite inputs without jitter or a fallback model."
+}

@@ -34,7 +34,7 @@ the end. New and changed text meets every rule.
   happens when the input is missing, stale, out of range or contradictory. The answer never makes
   an unknown look safe (RULESET S1).
 - **RQ7 MUST. Safety requirements name their hazard.** A requirement that mitigates a hazard is
-  listed against it in the [hazard log](../safety/hazard-log.json).
+  listed against it in the hazard log (`docs/safety/hazard-log/`).
 - **RQ8 MUST. Measured claims name their data.**
   - A requirement whose pass condition is measured on recorded data names the dataset and its
     hash.

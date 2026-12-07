@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-007",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: an incorrect or unstable local artifact digest can misstate processor evidence used in a certification decision. The API bounds hashing and detects descriptor changes during reads, but this observes file bytes only; it does not prove a loaded image, processor identity, or deployment state."
+}

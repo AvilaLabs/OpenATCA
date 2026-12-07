@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-216",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The check passes on the real workspace, and the unsplit crates are exactly those still listed in the allowlist file."
+}

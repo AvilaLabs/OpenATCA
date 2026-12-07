@@ -1,0 +1,6 @@
+{
+  "id": "OA-STD-033",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_plan_and_coordination_message_ingestion; failure can contribute to the stated hazard. Register clause: A message is counted once: `messages == sum(kinds) + errors[xml]` after every refusal path; a refusal after classification adds to `errors` only; a direct `parse_tais`, `parse_smes` or `parse_status` call counts its records and refusals but never a message. The records read before a too-many-records or too-deep refusal are counted."
+}

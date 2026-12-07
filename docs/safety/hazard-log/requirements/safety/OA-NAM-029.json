@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-029",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: The amendments of an ABI Field 22 may come in any order, each of 8, 9, 10, 15, 18 at most once. Supersedes the ascending-order rule of the first version."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-428",
+  "function": "adsb_position_radar_comparison",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Dropping a live suspect to make room would remove the warning while the aircraft is still reporting."
+}

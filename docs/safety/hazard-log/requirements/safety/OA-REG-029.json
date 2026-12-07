@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-029",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "SFDPS counts kept by the adapter but never aggregated hid lost flight data from the import report (RULESET S2)."
+}

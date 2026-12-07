@@ -1,0 +1,6 @@
+{
+  "id": "OA-NASR-003",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Parses fixes, navaids, airports, runways and runway ends with positions computed from DMS and checked against the published decimal value."
+}

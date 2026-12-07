@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-012",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "The summary counts distinct aircraft, reports with `nac_p`, and those with `nac_p` of 8 or more, and finds position jumps (a pair the speed rule of OA-ADSB-028 calls impossible and at least 0.5 NM apart) between consecutive reports of one aircraft in time order, exempting a report that starts a new leg and counting closer pairs separately as noise; input order does not matter."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-021",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Engineering safety candidate: a controller entry that binds to the wrong aircraft or flight, or is lost or retargeted silently, can put a wrong clearance, handoff or flight data change into effect. Register clause: Before an entry is sent, the console row shows what it will do, built from the current flight view and stated as the change it makes: `AAL123 ALT 240 -> 310` for an assigned altitude, `AAL123 INT NONE -> 100` for an interim altitude, `AAL123 HO -> SECTOR2` for an offer, `AAL123 ACCEPT FROM SECTOR1` for an accept and `AAL123 TAKE FROM SECTOR1` for a take. When the preview cannot be built (no actor, no selection, a stale selected view, or no fresh flight view) the row says why and the entry is not queued. The preview is display only; the preflight and the bridge still decide the entry."
+}

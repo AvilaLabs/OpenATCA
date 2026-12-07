@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "PORTABILITY-DRILL-SCOPE",
+  "revisit": true,
+  "detail": "The portability drill (OA-REG-095) replays one synthetic load of 70 cutoffs on two architectures. It does not run the real recorded hour, whose data cannot go to CI, so float determinism across CPUs is checked for the paths that load reaches and for no others. Revisit after 0.1.0: run the drill on a locally held real-hour bundle on the arm board and record the digests. Mitigates HZ-EVIDENCE-001 when closed."
+}

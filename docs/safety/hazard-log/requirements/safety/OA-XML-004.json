@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-004",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Rejects any DOCTYPE, wherever it appears, with a dedicated error, so that entity-expansion (billion laughs) and external-entity (XXE) documents are refused."
+}

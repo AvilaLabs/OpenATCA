@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-084",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Using a setting before it was received would make replay results better than live operation could be (RULESET G6)."
+}

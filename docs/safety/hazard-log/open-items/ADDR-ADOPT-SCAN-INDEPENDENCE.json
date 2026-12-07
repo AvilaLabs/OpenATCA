@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "ADDR-ADOPT-SCAN-INDEPENDENCE",
+  "revisit": true,
+  "detail": "The second rule of OA-TRK-443 follows a radar track and an address track through three agreeing plots at three distinct times spanning at least 4.5 s. The span guards against one scan seen by several radars at once but does not prove independent scans: three radars with offset scan phases can span 4.5 s inside one 12 s period. Revisit after 0.1.0: count distinct scans of one radar, or require a span of at least 12 s. Mitigates HZ-SURV-ASSOC-001 when closed."
+}

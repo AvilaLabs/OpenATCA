@@ -1,0 +1,6 @@
+{
+  "id": "OA-TAR-059",
+  "function": "offline_tar_archive_reader",
+  "rationale": "This bounds a generic archive reader for offline datasets; it has no direct controller or alert effect.",
+  "register_clause": "A pending PAX `size` override applies only to the next header that is not an extension record: a long-name, long-link or PAX record that follows keeps the size in its own header."
+}

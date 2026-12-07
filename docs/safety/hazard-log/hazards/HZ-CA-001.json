@@ -1,0 +1,709 @@
+{
+  "id": "HZ-CA-001",
+  "function": "conflict_alert",
+  "cause": "A conflict alert is omitted, delayed, silently unavailable, or suppressed by incorrect inputs or capacity loss. Alerts that open on brief or borderline geometry, flicker, or arrive in numbers that bury a real one have the same effect: the real alert is discounted or missed. An aircraft of unknown vertical rate that closes faster than the bound of OA-CA-064 (10,000 ft/min) is not alerted where the horizontal test alone alerted it; the bound is above the 99.99th percentile of the rate of altitude change on two recorded days, and the residual risk is the rate beyond it. The bound of 10,000 ft/min is Avila Labs' own development value, not an FAA value. An aircraft whose newest report within 10 s gave a vertical rate above 8,333 ft/min is given 1.2 times the newest rate as its own bound, so on a real descent of 19,000 ft/min the first 5 s of the alert that the horizontal test gave are still lost (measured on the 17 November 2026 public hour: 11 s before onset without the bound, 6 s with it; a variant requiring a second fast report was measured and declined, 1 s), and an aircraft that finds the table of fast rates full is given the default bound (counted in fast_rates_table_full, apart from baro_table_full) and loses the alert the bound alone loses, 11 s on that descent. An aircraft whose own rate (the rate of its newest report, else the rate of its altitudes, one evidence shared with the terrain warning) is at most 25 s old, and which the altitudes do not disagree with, is given that rate plus or minus the larger of 1,000 ft/min and a quarter of it, plus 500 ft/min for each second of the age of the report, the interval always holding zero, instead of the default bound (OA-CA-065, Avila Labs' own values), so one whose rate changes by more than that since the report is not alerted where the default bound alerted it; measured on the 17 November 2026 public hour no loss alert open at its first second of loss on a04b88e was lost, but only with the growth of the margin with age (the version without it lost five of 27,406 by 1 to 11 s). An aircraft of known rate whose altitude is old has its altitude aged by the drift of its rate (the larger of three standard deviations and 500 ft/min, OA-CA-064); before, a known rate aged its altitude by nothing, and the default bound on the other aircraft had covered for it (ad0f1e/12b290e). The lead on the real 19,000 ft/min descent stays at 6 s against 11 s on main; the interval cannot recover it, because the loss comes before the first fast report.",
+  "effect": "The controller may not receive a timely warning of a developing loss of separation.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A missed conflict warning can contribute to collision; likelihood and independent barriers are not assessed.",
+  "mitigation_requirement_ids": [
+    "OA-CA-001",
+    "OA-CA-002",
+    "OA-CA-003",
+    "OA-CA-004",
+    "OA-CA-005",
+    "OA-CA-006",
+    "OA-CA-007",
+    "OA-CA-008",
+    "OA-CA-009",
+    "OA-CA-010",
+    "OA-CA-011",
+    "OA-CA-012",
+    "OA-CA-013",
+    "OA-CA-014",
+    "OA-CA-015",
+    "OA-CA-016",
+    "OA-CA-017",
+    "OA-CA-018",
+    "OA-CA-019",
+    "OA-CA-021",
+    "OA-CA-027",
+    "OA-CA-028",
+    "OA-CA-029",
+    "OA-CA-033",
+    "OA-CA-034",
+    "OA-CA-035",
+    "OA-CA-036",
+    "OA-RWY-015",
+    "OA-RWY-016",
+    "OA-RWY-018",
+    "OA-RWY-019",
+    "OA-SAF-021",
+    "OA-SAF-022",
+    "OA-SAF-023",
+    "OA-L23-002",
+    "OA-RWY-020",
+    "OA-RWY-021",
+    "OA-ENC-023",
+    "OA-CA-060",
+    "OA-RWY-030",
+    "OA-REG-073",
+    "OA-REG-074",
+    "OA-CA-061",
+    "OA-DSP-121",
+    "OA-CA-062",
+    "OA-CA-063",
+    "OA-CA-064",
+    "OA-CA-065"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-CA-001 through OA-CA-034 in the owning functional sections"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-CA-001 through OA-CA-035 and OA-SAF-021 through OA-SAF-023"
+    },
+    {
+      "document": "docs/M5_DESIGN.md",
+      "locator": "Section 1, item 2: inhibition is a bounded, visible, logged object rather than a silent setting"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-CA-036"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-RWY-015"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-RWY-016"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-RWY-018"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-RWY-019"
+    },
+    {
+      "document": "docs/requirements/operations.md",
+      "locator": "OA-L23-002"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-RWY-020 and OA-RWY-021"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-ENC-023"
+    },
+    {
+      "document": "crates/oa-ca/src/probe.rs",
+      "locator": "probe_pair shared-predictor knot comparison and strict loss bounds"
+    },
+    {
+      "document": "crates/oa-airspace/src/core/conflict_probe.rs",
+      "locator": "probe_sua bounded sampled entry and conservative clear certification"
+    },
+    {
+      "document": "crates/oa-flight/src/trajectory.rs",
+      "locator": "shared route walk, bounded profile offsets and sampled trajectory outputs"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-RWY-030"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-073 and OA-REG-074"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-CA-001",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_horizontal_interval_is_the_solved_quadratic_with_strict_edges"
+    },
+    {
+      "requirement_id": "OA-CA-002",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_vertical_interval_is_linear_with_strict_edges_and_a_level_case"
+    },
+    {
+      "requirement_id": "OA-CA-003",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_prediction_reports_time_to_loss_the_misses_and_whether_the_loss_is_current"
+    },
+    {
+      "requirement_id": "OA-CA-004",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_poor_track_widens_the_horizontal_minimum_by_its_95_percent_radius"
+    },
+    {
+      "requirement_id": "OA-CA-005",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_coasting_or_uncertain_track_widens_the_vertical_minimum_and_is_flagged"
+    },
+    {
+      "requirement_id": "OA-CA-006",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_unknown_altitude_never_hides_a_horizontal_conflict_and_carries_alt_unknown"
+    },
+    {
+      "requirement_id": "OA-CA-007",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_track_that_loses_its_altitude_raises_one_event_per_loss_and_is_still_tested"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_volume_of_a_pair_is_the_one_holding_its_midpoint_and_altitude"
+    },
+    {
+      "requirement_id": "OA-CA-009",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_grid_finds_every_pair_a_brute_force_test_finds_and_skips_vertical_pairs_counted"
+    },
+    {
+      "requirement_id": "OA-CA-010",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "under_a_tight_budget_a_distant_pair_closing_fast_is_evaluated_before_a_near_pair_moving_apart"
+    },
+    {
+      "requirement_id": "OA-CA-011",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "every_cycle_publishes_the_net_state_and_a_refused_cycle_is_unavailable"
+    },
+    {
+      "requirement_id": "OA-CA-012",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "one_conflict_is_one_alert_with_a_start_a_peak_and_an_end_after_the_hysteresis"
+    },
+    {
+      "requirement_id": "OA-CA-013",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_configuration_out_of_range_is_refused_naming_the_value"
+    },
+    {
+      "requirement_id": "OA-CA-014",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_full_alert_log_counts_what_it_loses_and_degrades_the_net"
+    },
+    {
+      "requirement_id": "OA-CA-015",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "paired_conflict_and_control_timeline_reports_surveillance_loss_and_recovery"
+    },
+    {
+      "requirement_id": "OA-CA-015",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "bad_row_reasons_are_counted_independently_and_may_overlap"
+    },
+    {
+      "requirement_id": "OA-CA-016",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "one_ground_endpoint_closes_and_logs_the_open_instance_with_reason_once"
+    },
+    {
+      "requirement_id": "OA-CA-017",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_unknown_vertical_rate_is_flagged_and_the_pair_still_tested_vertically_within_the_bound"
+    },
+    {
+      "requirement_id": "OA-CA-018",
+      "file": "crates/oa-ca/tests/split.rs",
+      "test_name": "the_split_solver_miss_and_prediction_agree_with_the_unsplit_code"
+    },
+    {
+      "requirement_id": "OA-CA-021",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_unknown_altitude_never_hides_a_horizontal_conflict_and_carries_alt_unknown"
+    },
+    {
+      "requirement_id": "OA-CA-027",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_conflict_decision_agrees_with_a_brute_force_scan_of_sampled_times_within_a_metre"
+    },
+    {
+      "requirement_id": "OA-CA-028",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_inside_a_limit_now_always_has_a_span_even_by_a_hair"
+    },
+    {
+      "requirement_id": "OA-CA-029",
+      "file": "crates/oa-ca/tests/miss.rs",
+      "test_name": "the_new_horizontal_miss_agrees_with_hypot_within_two_ulp"
+    },
+    {
+      "requirement_id": "OA-CA-033",
+      "file": "crates/oa-ca/src/grid.rs",
+      "test_name": "the_chord_is_never_longer_than_the_arc_at_any_latitude"
+    },
+    {
+      "requirement_id": "OA-CA-034",
+      "file": "crates/oa-ca/src/grid.rs",
+      "test_name": "the_chord_is_finite_symmetric_and_not_negative_and_flat_validity_only_narrows"
+    },
+    {
+      "requirement_id": "OA-CA-035",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "pair_suppression_keeps_the_detected_conflict_and_reveals_the_same_alert_after_expiry"
+    },
+    {
+      "requirement_id": "OA-RWY-016",
+      "file": "crates/oa-runway/src/final_monitor.rs",
+      "test_name": "thirty_degree_blunder_caution_within_prediction"
+    },
+    {
+      "requirement_id": "OA-RWY-018",
+      "file": "crates/oa-runway/src/final_monitor.rs",
+      "test_name": "close_parallel_finals_are_refused"
+    },
+    {
+      "requirement_id": "OA-RWY-019",
+      "file": "crates/oa-runway/src/final_monitor.rs",
+      "test_name": "predicted_zone_entry_beyond_final_endpoint_is_clear"
+    },
+    {
+      "requirement_id": "OA-SAF-021",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "pair_suppression_acknowledges_only_the_named_alert_instance"
+    },
+    {
+      "requirement_id": "OA-SAF-022",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "group_suppression_refuses_disabled_facility_policy_and_nonmilitary_purpose"
+    },
+    {
+      "requirement_id": "OA-SAF-023",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "group_suppression_requires_both_aircraft_to_belong_to_the_selected_set"
+    },
+    {
+      "requirement_id": "OA-L23-002",
+      "file": "crates/oa-techops/src/monitor.rs",
+      "test_name": "alarm_raise_ack_clear_is_idempotent_for_one_instance"
+    },
+    {
+      "requirement_id": "OA-SAF-022",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "group_suppression_requires_both_aircraft_to_belong_to_the_selected_set"
+    },
+    {
+      "requirement_id": "OA-SAF-023",
+      "file": "crates/oa-safety/tests/safety.rs",
+      "test_name": "pair_suppression_acknowledges_only_the_named_alert_instance"
+    },
+    {
+      "requirement_id": "OA-CA-035",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_area_inhibit_uses_its_altitude_and_half_open_time_window_for_conflict_alert"
+    },
+    {
+      "requirement_id": "OA-CA-036",
+      "file": "tools/oa-adapt/src/manifest.rs",
+      "test_name": "v3_issued_facility_preset_roundtrips_exact_body_and_refuses_identity_damage"
+    },
+    {
+      "requirement_id": "OA-CA-036",
+      "file": "crates/oa-ca/src/preset.rs",
+      "test_name": "runtime_applies_exact_issued_facility_preset_values_before_configuration_check"
+    },
+    {
+      "requirement_id": "OA-RWY-020",
+      "file": "crates/oa-runway/src/arv.rs",
+      "test_name": "assigned_runway_match_is_clear_and_keeps_full_identity"
+    },
+    {
+      "requirement_id": "OA-RWY-020",
+      "file": "crates/oa-runway/src/arv.rs",
+      "test_name": "parallel_runway_and_taxiway_mismatches_alert"
+    },
+    {
+      "requirement_id": "OA-RWY-020",
+      "file": "crates/oa-runway/src/arv.rs",
+      "test_name": "only_authenticated_go_around_clears_latched_alert"
+    },
+    {
+      "requirement_id": "OA-RWY-020",
+      "file": "crates/oa-runway/src/arv.rs",
+      "test_name": "threshold_range_and_heading_tolerances_bound_candidate_matches"
+    },
+    {
+      "requirement_id": "OA-RWY-021",
+      "file": "crates/oa-runway/src/arv.rs",
+      "test_name": "assigned_runway_match_is_clear_and_keeps_full_identity"
+    },
+    {
+      "requirement_id": "OA-RWY-021",
+      "file": "crates/oa-runway/src/arv.rs",
+      "test_name": "invalid_late_row_and_duplicate_identity_leave_output_unchanged"
+    },
+    {
+      "requirement_id": "OA-RWY-021",
+      "file": "crates/oa-runway/src/arv.rs",
+      "test_name": "malformed_and_over_capacity_inputs_refuse_before_mutation"
+    },
+    {
+      "requirement_id": "OA-RWY-021",
+      "file": "crates/oa-runway/src/arv.rs",
+      "test_name": "maximum_capacities_fit_checked_work_budget"
+    },
+    {
+      "requirement_id": "OA-RWY-021",
+      "file": "crates/oa-runway/src/arv.rs",
+      "test_name": "candidate_path_ids_must_be_strictly_increasing"
+    },
+    {
+      "requirement_id": "OA-ENC-023",
+      "file": "tools/oa-regional-session/src/conflict_probe.rs",
+      "test_name": "pair_timeline_contains_both_flights_route_vertices"
+    },
+    {
+      "requirement_id": "OA-ENC-023",
+      "file": "tools/oa-regional-session/src/conflict_probe.rs",
+      "test_name": "shared_predictor_adapter_detects_converging_and_diverging_pairs"
+    },
+    {
+      "requirement_id": "OA-ENC-023",
+      "file": "tools/oa-regional-session/src/conflict_probe.rs",
+      "test_name": "detached_trial_can_resolve_or_create_without_mutating_active_inputs"
+    },
+    {
+      "requirement_id": "OA-ENC-023",
+      "file": "tools/oa-regional-session/src/conflict_probe.rs",
+      "test_name": "sua_requires_known_schedule_detects_entry_and_refuses_subgrid_crossing"
+    },
+    {
+      "requirement_id": "OA-ENC-023",
+      "file": "crates/oa-ca/src/probe.rs",
+      "test_name": "pair_requires_full_horizon_and_matching_sample_epochs"
+    },
+    {
+      "requirement_id": "OA-ENC-023",
+      "file": "tools/oa-regional-session/src/conflict_probe.rs",
+      "test_name": "pair_refuses_different_track_epochs_without_relative_offset_alignment"
+    },
+    {
+      "requirement_id": "OA-ENC-023",
+      "file": "tools/oa-regional-session/src/conflict_probe.rs",
+      "test_name": "vertical_only_conflict_is_reported_by_shared_predictor_adapter"
+    },
+    {
+      "requirement_id": "OA-RWY-015",
+      "file": "crates/oa-display/tests/alert_markers.rs",
+      "test_name": "overflow_notice_width_accepts_exact_edge_and_refuses_one_pixel_short"
+    },
+    {
+      "requirement_id": "OA-RWY-015",
+      "file": "crates/oa-display/tests/alert_markers.rs",
+      "test_name": "family_overflow_draws_allocated_rows_and_reports_omissions_in_reserved_strip"
+    },
+    {
+      "requirement_id": "OA-RWY-015",
+      "file": "crates/oa-display/tests/alert_markers.rs",
+      "test_name": "budget_prioritizes_warning_and_protection_lost_at_the_tail"
+    },
+    {
+      "requirement_id": "OA-CA-060",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_pair_suppression_is_audited_first_stays_detected_and_is_counted_then_expires"
+    },
+    {
+      "requirement_id": "OA-CA-060",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_command_whose_audit_record_cannot_be_written_does_not_take_effect"
+    },
+    {
+      "requirement_id": "OA-CA-060",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_command_the_facility_policy_refuses_is_refused_with_its_reason_and_audited_as_refused"
+    },
+    {
+      "requirement_id": "OA-CA-060",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "an_expired_control_is_shown_as_ended_for_sixty_seconds"
+    },
+    {
+      "requirement_id": "OA-RWY-030",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/final_monitor_tests.rs",
+      "test_name": "a_blunder_goes_from_caution_to_warning_at_1_2_second_cadence"
+    },
+    {
+      "requirement_id": "OA-RWY-030",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/final_monitor_tests.rs",
+      "test_name": "a_gap_longer_than_4_8_seconds_is_degraded_per_aircraft_and_on_the_strip"
+    },
+    {
+      "requirement_id": "OA-RWY-030",
+      "file": "tools/oa-regional-session/src/final_monitor.rs",
+      "test_name": "one_target_of_unusable_uncertainty_does_not_blind_the_monitor_for_the_others"
+    },
+    {
+      "requirement_id": "OA-RWY-030",
+      "file": "tools/oa-regional-session/src/final_monitor.rs",
+      "test_name": "rows_above_the_core_capacity_are_left_out_farthest_first_and_never_blind_the_pair"
+    },
+    {
+      "requirement_id": "OA-REG-073",
+      "file": "tools/oa-regional-session/tests/conflict_probe.rs",
+      "test_name": "a_degraded_probe_cycle_reaches_the_safety_banner_text"
+    },
+    {
+      "requirement_id": "OA-REG-073",
+      "file": "tools/oa-regional-session/tests/conflict_probe.rs",
+      "test_name": "an_unloaded_special_use_volume_reaches_the_safety_banner_text"
+    },
+    {
+      "requirement_id": "OA-REG-074",
+      "file": "tools/oa-regional-session/src/probe_cycle.rs",
+      "test_name": "the_segment_prefilter_never_clears_a_pair_the_probe_does_not_find_clear"
+    },
+    {
+      "requirement_id": "OA-CA-061",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "both_data_blocks_of_a_suppressed_pair_carry_the_ci_mark_until_it_expires"
+    },
+    {
+      "requirement_id": "OA-CA-061",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_suppression_whose_track_was_lost_is_audited_as_track_lost"
+    },
+    {
+      "requirement_id": "OA-DSP-121",
+      "file": "crates/oa-terminal-aids/tests/in_trail.rs",
+      "test_name": "sweep_of_20000_cases_matches_the_reference"
+    },
+    {
+      "requirement_id": "OA-DSP-121",
+      "file": "crates/oa-terminal-aids/tests/in_trail.rs",
+      "test_name": "full_capacity_is_accepted_and_one_more_is_refused"
+    },
+    {
+      "requirement_id": "OA-CA-062",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_terrain_inhibit_needs_a_facility_limit_shows_on_the_scope_and_ends"
+    },
+    {
+      "requirement_id": "OA-CA-062",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_claimed_role_must_be_the_role_the_registry_holds"
+    },
+    {
+      "requirement_id": "OA-CA-062",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_removal_names_the_kind_of_the_control_it_ends"
+    },
+    {
+      "requirement_id": "OA-CA-063",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "every_profile_and_preset_runs_conflict_alert_with_3_s_hysteresis_and_120_s_look_ahead"
+    },
+    {
+      "requirement_id": "OA-CA-063",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_3_s_hysteresis_closes_in_the_cycle_3_s_after_the_last_conflict_and_a_return_in_it_continues"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "one_unknown_rate_is_bounded_and_the_bound_is_met_at_its_edge"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "both_unknown_rates_are_bounded_at_twice_the_rate"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_known_rate_counts_in_the_bound_of_the_pair"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_transport_emergency_descent_with_no_rate_is_alerted_and_so_is_its_known_twin"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_unknown_altitude_keeps_the_horizontal_only_test"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_bounded_span_holds_the_span_of_every_rate_in_the_range"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_bounded_prediction_misses_vertically_by_the_rate_that_closes_most"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_altitude_known_only_to_its_age_widens_the_span_from_the_nearest_separation"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_stale_altitude_of_an_unknown_rate_track_brings_a_distant_pair_into_the_alert"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_production_bound_is_10000_feet_a_minute_and_is_met_at_its_edge_through_the_cycle"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_known_nonzero_rate_on_either_aircraft_shifts_the_edge_by_its_own_amount"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_age_of_one_tenth_and_of_the_greatest_count_move_the_edge_by_their_own_distance"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_level_with_zero_or_negative_zero_separation_is_alerted_alike"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "every_sampled_rate_and_separation_that_conflicts_is_alerted_no_later_than_the_sample"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_bounded_functions_give_finite_ordered_results_for_extreme_inputs"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "each_aircraft_of_unknown_rate_has_its_own_bound"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_track_bound_of_its_own_moves_the_edge_by_its_own_rate_and_zero_is_the_default"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_age_of_the_altitude_is_that_of_the_altitude_not_of_the_newest_report"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_reported_rate_widens_the_bound_on_its_aircraft_to_one_and_a_fifth_of_itself"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_fast_reported_rate_is_kept_though_the_tracker_rejects_its_altitude"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_resync_report_records_its_altitude_and_rate_again"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_configuration_out_of_range_is_refused_naming_the_value"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_range_of_an_unknown_rate_is_the_reported_rate_plus_or_minus_its_margin"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_range_form_of_the_bound_is_the_bound_for_ranges_either_way_and_ages_the_larger_end"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_vertical_span_of_a_range_of_rates_is_loss_exactly_when_a_rate_and_a_time_lose"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_reported_rate_moves_the_edge_to_its_own_interval_through_the_cycle"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_age_of_the_altitude_still_widens_a_reported_rate_interval_by_its_larger_end"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_reported_rate_is_kept_in_steps_of_four_and_rounds_to_the_nearest"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_own_rate_reaches_the_alert_for_twenty_five_seconds_inclusive_and_never_a_fast_one"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_track_of_unknown_rate_carries_the_rate_its_aircraft_reported_and_no_other"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_altitude_of_a_known_rate_ages_by_the_drift_of_the_track_and_the_alert_is_not_rate_unknown"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_altitude_of_a_known_rate_ages_by_the_drift_of_the_track_and_the_alert_is_not_rate_unknown"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_reported_rate_the_altitudes_disagree_with_is_not_given_and_is_counted"
+    },
+    {
+      "requirement_id": "OA-CA-065",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_drift_of_a_known_rate_is_three_sigma_with_a_floor_of_500_feet_a_minute"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_drift_of_a_known_rate_is_three_sigma_with_a_floor_of_500_feet_a_minute"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_with_one_unknown_rate_is_counted_even_when_no_rate_can_bring_it_inside_the_limit"
+    },
+    {
+      "requirement_id": "OA-CA-064",
+      "file": "crates/oa-ca/src/cycle.rs",
+      "test_name": "the_altitude_of_a_known_rate_moves_its_drift_times_its_age_and_no_other_does"
+    }
+  ],
+  "proof_refs": [
+    {
+      "requirement_id": "OA-CA-019",
+      "file": "crates/oa-ca/src/solve.rs",
+      "proof_name": "vertical_span_is_finite_and_ordered_for_bounded_inputs"
+    }
+  ]
+}

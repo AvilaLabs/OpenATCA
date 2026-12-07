@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-021",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: Validation runs under a profile, `Core` (Part II) or `EramAttachment2` (the default); block altitudes in 14(c), unknown speed and heading in Field 32, and the RTA contact data in 31(c) (28 characters, `frequency/name/function`) are accepted only under `EramAttachment2`, and Field 31(c) of every other message is 20 alphanumeric characters. Supersedes the single 28-character text rule of OA-NAM-003 for those messages."
+}

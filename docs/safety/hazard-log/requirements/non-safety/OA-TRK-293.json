@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-293",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "The tracker, fusion layer and their helpers call no platform maths function in production code (`sin`, `atan2`, `exp`, `ln`, `hypot`, `powi`, `mul_add` and the rest of a fixed list); the elementary functions are `oa-math`'s, so a run is the same bits on every IEEE-754 machine (RULESET B6). The check is itself tested against a planted call."
+}

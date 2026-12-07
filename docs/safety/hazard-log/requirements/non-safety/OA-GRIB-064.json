@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-064",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "A bitmap reused by indicator 254 is used only on a grid with the same number of points as the grid it was built for (`nx * ny`, so 12 x 1 may reuse the bitmap of 4 x 3); a field on a grid with one point more or fewer is refused with `BadBitmap`, so a field never has more values than its grid has points."
+}

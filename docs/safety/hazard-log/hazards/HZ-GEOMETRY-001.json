@@ -1,0 +1,460 @@
+{
+  "id": "HZ-GEOMETRY-001",
+  "function": "geodetic_and_navigation_geometry",
+  "cause": "A coordinate, distance, projection, or deterministic numeric conversion is accepted with an incorrect result.",
+  "effect": "An incorrect position, separation, or geometric boundary can mislead association, routing, or alert calculations.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A materially wrong position or separation can contribute to loss of separation; probability, operational use, and barriers are not assessed.",
+  "mitigation_requirement_ids": [
+    "OA-GEO-001",
+    "OA-GEO-002",
+    "OA-GEO-003",
+    "OA-GEO-004",
+    "OA-GEO-005",
+    "OA-GEO-006",
+    "OA-GEO-007",
+    "OA-GEO-008",
+    "OA-GEO-009",
+    "OA-GEO-010",
+    "OA-GEO-011",
+    "OA-GEO-012",
+    "OA-GEO-013",
+    "OA-GEO-014",
+    "OA-GEO-015",
+    "OA-GEO-016",
+    "OA-GEO-017",
+    "OA-GEO-018",
+    "OA-GEO-019",
+    "OA-GEO-020",
+    "OA-GEO-021",
+    "OA-GEO-022",
+    "OA-GEO-023",
+    "OA-GEO-024",
+    "OA-GEO-025",
+    "OA-GEO-026",
+    "OA-GEO-027",
+    "OA-GEO-028",
+    "OA-MATH-001",
+    "OA-MATH-002",
+    "OA-MATH-003",
+    "OA-MATH-004",
+    "OA-MATH-005",
+    "OA-MATH-006",
+    "OA-MATH-007",
+    "OA-MATH-008",
+    "OA-MATH-009",
+    "OA-MATH-010",
+    "OA-MATH-011",
+    "OA-MATH-012",
+    "OA-MATH-013",
+    "OA-MATH-014",
+    "OA-MATH-015",
+    "OA-MATH-016",
+    "OA-MATH-017",
+    "OA-MATH-018",
+    "OA-MATH-019",
+    "OA-MATH-020",
+    "OA-MATH-021",
+    "OA-MATH-022",
+    "OA-MATH-023",
+    "OA-MATH-024",
+    "OA-MATH-025",
+    "OA-MATH-026",
+    "OA-MATH-027",
+    "OA-MATH-028",
+    "OA-MATH-029",
+    "OA-MATH-030",
+    "OA-MATH-031",
+    "OA-MATH-032",
+    "OA-MATH-033",
+    "OA-MATH-034",
+    "OA-MATH-035",
+    "OA-MATH-036",
+    "OA-MATH-037",
+    "OA-MATH-038",
+    "OA-MATH-039",
+    "OA-RWY-014",
+    "OA-DSP-120",
+    "OA-FLT-060"
+  ],
+  "source_refs": [
+    {
+      "document": "REQUIREMENTS.md",
+      "locator": "OA-GEO-001 through OA-MATH-039 in the owning functional sections"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-RWY-014"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-GEO-001",
+      "file": "crates/oa-geo/src/latlon.rs",
+      "test_name": "latlon_accepts_the_closed_ranges"
+    },
+    {
+      "requirement_id": "OA-GEO-002",
+      "file": "crates/oa-geo/src/latlon.rs",
+      "test_name": "dms_converts_with_hemisphere_sign"
+    },
+    {
+      "requirement_id": "OA-GEO-003",
+      "file": "crates/oa-geo/tests/geodesic.rs",
+      "test_name": "inverse_matches_geodtest_sample"
+    },
+    {
+      "requirement_id": "OA-GEO-004",
+      "file": "crates/oa-geo/tests/geodesic.rs",
+      "test_name": "direct_matches_geodtest_sample"
+    },
+    {
+      "requirement_id": "OA-GEO-005",
+      "file": "crates/oa-geo/tests/geodesic.rs",
+      "test_name": "full_geodtest_short"
+    },
+    {
+      "requirement_id": "OA-GEO-006",
+      "file": "crates/oa-geo/tests/polygon.rs",
+      "test_name": "zau_low_contains_airports_inside_and_excludes_those_outside"
+    },
+    {
+      "requirement_id": "OA-GEO-007",
+      "file": "crates/oa-geo/tests/rhumb.rs",
+      "test_name": "rhumb_along_a_meridian_equals_the_geodesic"
+    },
+    {
+      "requirement_id": "OA-GEO-008",
+      "file": "crates/oa-geo/src/aeqd.rs",
+      "test_name": "velocity_at_the_origin_is_the_analytic_differential_up_to_the_poles"
+    },
+    {
+      "requirement_id": "OA-GEO-009",
+      "file": "crates/oa-geo/src/aeqd.rs",
+      "test_name": "the_differential_matches_a_fine_difference_of_the_inverse_at_every_latitude"
+    },
+    {
+      "requirement_id": "OA-GEO-010",
+      "file": "crates/oa-geo/src/aeqd.rs",
+      "test_name": "at_the_pole_east_and_north_are_those_of_the_frame_origins_meridian"
+    },
+    {
+      "requirement_id": "OA-GEO-011",
+      "file": "crates/oa-geo/src/aeqd.rs",
+      "test_name": "the_inverse_differential_undoes_it_and_the_change_of_frame_is_consistent"
+    },
+    {
+      "requirement_id": "OA-GEO-012",
+      "file": "crates/oa-geo/src/aeqd.rs",
+      "test_name": "a_covariance_carried_by_a_rotation_keeps_its_trace_and_turns_its_axes"
+    },
+    {
+      "requirement_id": "OA-GEO-013",
+      "file": "crates/oa-geo/src/aeqd.rs",
+      "test_name": "unproject_refuses_distances_that_overflow_or_pass_half_the_circumference"
+    },
+    {
+      "requirement_id": "OA-GEO-014",
+      "file": "crates/oa-geo/tests/purity.rs",
+      "test_name": "production_sources_call_no_platform_maths"
+    },
+    {
+      "requirement_id": "OA-GEO-015",
+      "file": "crates/oa-geo/src/small.rs",
+      "test_name": "the_small_angle_series_agree_with_oa_math_to_a_couple_of_ulp"
+    },
+    {
+      "requirement_id": "OA-GEO-016",
+      "file": "crates/oa-geo/src/aeqd.rs",
+      "test_name": "projection_matches_the_closed_form_at_cardinal_bearings_and_known_radii"
+    },
+    {
+      "requirement_id": "OA-GEO-017",
+      "file": "crates/oa-geo/src/aeqd.rs",
+      "test_name": "near_the_antipode_the_chart_refuses_and_never_returns_a_floored_value"
+    },
+    {
+      "requirement_id": "OA-GEO-018",
+      "file": "crates/oa-geo/tests/geodesic.rs",
+      "test_name": "ellipsoid_flattening_limits_are_inclusive"
+    },
+    {
+      "requirement_id": "OA-GEO-019",
+      "file": "crates/oa-geo/tests/geodesic.rs",
+      "test_name": "direct_rejects_non_finite_distance_and_azimuth"
+    },
+    {
+      "requirement_id": "OA-GEO-020",
+      "file": "crates/oa-geo/src/geodesic.rs",
+      "test_name": "degree_trig_is_exact_at_quadrant_angles"
+    },
+    {
+      "requirement_id": "OA-GEO-021",
+      "file": "crates/oa-geo/src/geodesic.rs",
+      "test_name": "atan2_degrees_has_exact_axis_and_diagonal_values"
+    },
+    {
+      "requirement_id": "OA-GEO-022",
+      "file": "crates/oa-geo/src/geodesic.rs",
+      "test_name": "angle_reductions_have_explicit_half_turn_endpoints"
+    },
+    {
+      "requirement_id": "OA-GEO-023",
+      "file": "crates/oa-geo/src/geodesic.rs",
+      "test_name": "angle_difference_preserves_direction_at_half_turns"
+    },
+    {
+      "requirement_id": "OA-GEO-024",
+      "file": "crates/oa-geo/src/geodesic.rs",
+      "test_name": "compensated_sum_returns_the_lost_unit"
+    },
+    {
+      "requirement_id": "OA-GEO-025",
+      "file": "crates/oa-geo/src/geodesic.rs",
+      "test_name": "angle_rounding_cleans_sub_grid_noise_and_preserves_its_sign"
+    },
+    {
+      "requirement_id": "OA-GEO-026",
+      "file": "crates/oa-geo/tests/polygon.rs",
+      "test_name": "geo_error_display_preserves_the_specific_failure_message"
+    },
+    {
+      "requirement_id": "OA-GEO-027",
+      "file": "crates/oa-geo/tests/rhumb.rs",
+      "test_name": "oblique_ellipsoidal_rhumbs_match_independent_integrals"
+    },
+    {
+      "requirement_id": "OA-GEO-028",
+      "file": "crates/oa-geo/src/rhumb.rs",
+      "test_name": "fallback_distance_scan_matches_spherical_interior_and_endpoint_minima"
+    },
+    {
+      "requirement_id": "OA-MATH-001",
+      "file": "crates/oa-math/tests/reference.rs",
+      "test_name": "sin_cos_tan_against_reference"
+    },
+    {
+      "requirement_id": "OA-MATH-002",
+      "file": "crates/oa-math/tests/math_boundaries.rs",
+      "test_name": "inverse_trig_small_and_large_transition_values"
+    },
+    {
+      "requirement_id": "OA-MATH-003",
+      "file": "crates/oa-math/tests/math_boundaries.rs",
+      "test_name": "exp_double_double_and_subnormal_boundaries_match_independent_references"
+    },
+    {
+      "requirement_id": "OA-MATH-004",
+      "file": "crates/oa-math/tests/math_boundaries.rs",
+      "test_name": "power_of_two_fractional_exponents_exercise_exp_core_paths"
+    },
+    {
+      "requirement_id": "OA-MATH-005",
+      "file": "crates/oa-math/src/root_split_tests.rs",
+      "test_name": "the_split_hypot_agrees_bit_for_bit_with_the_unsplit_code"
+    },
+    {
+      "requirement_id": "OA-MATH-006",
+      "file": "crates/oa-math/tests/special.rs",
+      "test_name": "trig_special_values"
+    },
+    {
+      "requirement_id": "OA-MATH-007",
+      "file": "crates/oa-math/tests/special.rs",
+      "test_name": "inverse_trig_special_values"
+    },
+    {
+      "requirement_id": "OA-MATH-008",
+      "file": "crates/oa-math/tests/math_boundaries.rs",
+      "test_name": "atan2_ratio_cutoffs_match_independent_references"
+    },
+    {
+      "requirement_id": "OA-MATH-009",
+      "file": "crates/oa-math/tests/special.rs",
+      "test_name": "exp_ln_special_values"
+    },
+    {
+      "requirement_id": "OA-MATH-010",
+      "file": "crates/oa-math/tests/powers_boundaries.rs",
+      "test_name": "pow_negative_unit_tracks_integer_parity_at_binary64_integer_cutoff"
+    },
+    {
+      "requirement_id": "OA-MATH-011",
+      "file": "crates/oa-math/tests/special.rs",
+      "test_name": "hypot_cbrt_powi_special_values"
+    },
+    {
+      "requirement_id": "OA-MATH-012",
+      "file": "crates/oa-math/tests/identities.rs",
+      "test_name": "sin_squared_plus_cos_squared_is_one"
+    },
+    {
+      "requirement_id": "OA-MATH-013",
+      "file": "crates/oa-math/tests/identities.rs",
+      "test_name": "sin_cos_pair_equals_separate_calls_bit_for_bit"
+    },
+    {
+      "requirement_id": "OA-MATH-014",
+      "file": "crates/oa-math/tests/identities.rs",
+      "test_name": "atan2_quadrants_and_symmetries"
+    },
+    {
+      "requirement_id": "OA-MATH-015",
+      "file": "crates/oa-math/tests/identities.rs",
+      "test_name": "exp_ln_round_trip_and_inverse_functions"
+    },
+    {
+      "requirement_id": "OA-MATH-016",
+      "file": "crates/oa-math/tests/identities.rs",
+      "test_name": "powi_is_exact_where_the_exact_result_is_representable"
+    },
+    {
+      "requirement_id": "OA-MATH-017",
+      "file": "crates/oa-math/tests/identities.rs",
+      "test_name": "tan_is_sin_over_cos_and_pow_matches_simple_roots"
+    },
+    {
+      "requirement_id": "OA-MATH-018",
+      "file": "crates/oa-math/tests/fingerprint.rs",
+      "test_name": "output_bits_match_the_pinned_fingerprint"
+    },
+    {
+      "requirement_id": "OA-MATH-019",
+      "file": "crates/oa-math/tests/purity.rs",
+      "test_name": "sources_call_no_platform_maths_function"
+    },
+    {
+      "requirement_id": "OA-MATH-020",
+      "file": "crates/oa-math/tests/special.rs",
+      "test_name": "every_nan_result_has_the_one_fixed_bit_pattern"
+    },
+    {
+      "requirement_id": "OA-MATH-021",
+      "file": "crates/oa-math/src/fast_tests.rs",
+      "test_name": "sin_fast_equals_slow"
+    },
+    {
+      "requirement_id": "OA-MATH-022",
+      "file": "crates/oa-math/src/fast_tests.rs",
+      "test_name": "sin_fast_rate"
+    },
+    {
+      "requirement_id": "OA-MATH-023",
+      "file": "crates/oa-math/tests/math_boundaries.rs",
+      "test_name": "power_rounding_remains_certified_when_error_terms_nearly_cancel"
+    },
+    {
+      "requirement_id": "OA-MATH-024",
+      "file": "crates/oa-math/tests/special.rs",
+      "test_name": "powi_negative_powers_are_not_lost_to_the_opposite_overflow"
+    },
+    {
+      "requirement_id": "OA-MATH-025",
+      "file": "crates/oa-math/tests/special.rs",
+      "test_name": "powi_of_a_nan_is_one_for_zero_and_the_canonical_nan_otherwise"
+    },
+    {
+      "requirement_id": "OA-MATH-026",
+      "file": "crates/oa-math/src/fast_tests.rs",
+      "test_name": "scale_round_decides_a_subnormal_tie_with_the_low_term"
+    },
+    {
+      "requirement_id": "OA-MATH-027",
+      "file": "crates/oa-math/tests/special.rs",
+      "test_name": "hypot_just_below_a_subnormal_tie_rounds_down"
+    },
+    {
+      "requirement_id": "OA-MATH-028",
+      "file": "crates/oa-math/tests/identities.rs",
+      "test_name": "powi_agrees_with_pow_to_within_two_ulps"
+    },
+    {
+      "requirement_id": "OA-MATH-029",
+      "file": "crates/oa-math/src/helper_tests.rs",
+      "test_name": "ln_table_multipliers_are_short"
+    },
+    {
+      "requirement_id": "OA-MATH-033",
+      "file": "crates/oa-math/tests/rem_euclid.rs",
+      "test_name": "equals_the_standard_library_on_two_million_inputs"
+    },
+    {
+      "requirement_id": "OA-MATH-034",
+      "file": "crates/oa-math/tests/canon_nan.rs",
+      "test_name": "every_nan_becomes_the_one_fixed_nan_and_nothing_else_changes"
+    },
+    {
+      "requirement_id": "OA-MATH-035",
+      "file": "crates/oa-math/tests/order.rs",
+      "test_name": "the_canonical_total_order_puts_one_nan_above_everything_and_the_zeros_apart"
+    },
+    {
+      "requirement_id": "OA-MATH-036",
+      "file": "crates/oa-math/tests/order.rs",
+      "test_name": "min_and_max_ignore_a_nan_and_order_the_zeros"
+    },
+    {
+      "requirement_id": "OA-MATH-037",
+      "file": "crates/oa-math/tests/purity.rs",
+      "test_name": "the_check_finds_a_raw_total_cmp_and_a_raw_sign_read"
+    },
+    {
+      "requirement_id": "OA-MATH-038",
+      "file": "crates/oa-math/src/root_split_tests.rs",
+      "test_name": "the_split_hypot_agrees_bit_for_bit_with_the_unsplit_code"
+    },
+    {
+      "requirement_id": "OA-RWY-014",
+      "file": "crates/oa-runway/src/final_monitor.rs",
+      "test_name": "kord_parallel_pair_uses_public_runway_geometry"
+    },
+    {
+      "requirement_id": "OA-DSP-120",
+      "file": "crates/oa-terminal-aids/tests/crda.rs",
+      "test_name": "sweep_of_20000_cases_matches_the_reference"
+    },
+    {
+      "requirement_id": "OA-DSP-120",
+      "file": "crates/oa-terminal-aids/tests/crda.rs",
+      "test_name": "each_condition_alone_gives_no_ghost"
+    },
+    {
+      "requirement_id": "OA-FLT-060",
+      "file": "crates/oa-route-conform/src/nearest/tests.rs",
+      "test_name": "pruned_search_equals_the_full_search_bit_for_bit"
+    },
+    {
+      "requirement_id": "OA-FLT-060",
+      "file": "crates/oa-route-conform/src/nearest/tests.rs",
+      "test_name": "the_leg_bound_never_exceeds_the_true_distance"
+    },
+    {
+      "requirement_id": "OA-FLT-060",
+      "file": "crates/oa-route-conform/tests/geometry.rs",
+      "test_name": "seeded_sweep_of_2500_cases_against_the_sampling_reference"
+    }
+  ],
+  "proof_refs": [
+    {
+      "requirement_id": "OA-MATH-030",
+      "file": "crates/oa-math/src/trig.rs",
+      "proof_name": "quadrant_signs_follow_the_quadrant_table"
+    },
+    {
+      "requirement_id": "OA-MATH-031",
+      "file": "crates/oa-math/src/trig.rs",
+      "proof_name": "magic_number_rounds_half_even"
+    },
+    {
+      "requirement_id": "OA-MATH-032",
+      "file": "crates/oa-math/src/trig.rs",
+      "proof_name": "cut_split_halves_are_exact_and_short"
+    },
+    {
+      "requirement_id": "OA-MATH-039",
+      "file": "crates/oa-math/src/root.rs",
+      "proof_name": "operands_are_ordered_and_bounded"
+    }
+  ]
+}

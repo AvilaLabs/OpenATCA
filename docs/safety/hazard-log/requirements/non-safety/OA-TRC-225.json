@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-225",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "Every core-crate dependency, in any table, must resolve to a core workspace crate: `workspace = true` entries are resolved through the root `[workspace.dependencies]`, a `[lib] name` is the name source uses, and a dependency that cannot be resolved (an outside crate, a missing root entry) fails; a split crate may depend on shell crates but not on outside code."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-004",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: The horizontal minimum of a pair is the volume's plus both tracks' 95 % radii (a poor track widens the alert and never hides it); a row whose radius is not finite, is negative or is over the configured cap takes the cap and is counted."
+}

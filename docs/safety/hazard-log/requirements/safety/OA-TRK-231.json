@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-231",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: The rejections, rejection streak and resync that the replay of a late report produces are kept (a streak of 3 and a resync at the fifth rejection equal those of in-order arrival); the live streak is put back only when the replay had no rejection, restart or resync (OA-TRK-078)."
+}

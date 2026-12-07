@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-072",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: A plot with a Mode S address is applied to the track of that address only inside a wide gate (chi-square, 3 degrees of freedom, tail about 8e-11); a gross mismatch is counted and not applied. A track takes at most one plot per radar and bucket: of several Mode S plots the nearest, and no anonymous plot once a Mode S plot has taken the track."
+}

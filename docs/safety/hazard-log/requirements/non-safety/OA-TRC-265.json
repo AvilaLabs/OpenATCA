@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-265",
+  "function": "workspace_static_boundary_verification",
+  "rationale": "This pins the shape checked for a build script; it does not alter the generated runtime logic. Register clause: `oa-demo-wasm/build.rs` matches the reviewed guarded-input and two-output source shape. No additional file or process effects are accepted; a changed build script requires a deliberate update to the checker\u2019s pinned source and negative regressions.",
+  "register_clause": "`oa-demo-wasm/build.rs` matches the reviewed guarded-input and two-output source shape. No additional file or process effects are accepted; a changed build script requires a deliberate update to the checker\u2019s pinned source and negative regressions."
+}

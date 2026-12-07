@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-016",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Every foreground palette colour has at least 4.5:1 contrast on the background, and no two data colours come within 55 (of 255) of each other in plain RGB or as seen with protanopia, deuteranopia or tritanopia."
+}

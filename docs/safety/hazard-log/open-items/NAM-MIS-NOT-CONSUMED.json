@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-MIS-NOT-CONSUMED",
+  "revisit": true,
+  "detail": "A NAM MIS (miscellaneous text for the controller) is refused with the manual-coordination LRM like every kind the adapter does not take, so its text is not shown to anyone. Revisit after 0.1.0: carry it to a controller-visible notice row. Mitigates HZ-FLIGHTDATA-001 when closed."
+}

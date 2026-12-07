@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-020",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Reading a clip drops only a record that cannot be read (position or flags out of range) and counts it; the other records of its frame are kept."
+}

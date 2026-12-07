@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-092",
+  "function": "session_input_log",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A bundle crosses a trust boundary when it is carried to another machine and read there, and an altered, cut, incomplete or padded bundle would be replayed as the session it names. Verify refuses each of these by name before a record is applied: a missing or extra file, an edited manifest, a changed byte in any file, a log cut at a record boundary or inside a record, another adaptation, and an unknown build. A file is read once, so the file hashed is the file replayed, and a link is refused. The bundle is not signed and has no authenticity, so an exporter who rewrites every file, the manifest and the receipt is not detected (PORTABILITY-UNSIGNED-BUNDLE), and the build id does not bind it to source (PORTABILITY-BUILD-ID)."
+}

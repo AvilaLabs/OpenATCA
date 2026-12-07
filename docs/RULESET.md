@@ -41,7 +41,7 @@ A rule enforced only by review is a candidate for a mechanical check.
   gates, the mutation gate) is a DO-330 Criterion 3 tool. It has its own requirements and tests.
   A tool that can pass a defective input is a defect in the tool. [T]
 - **V6 MUST.** Hazards, their analyses and their mitigations are kept in
-  [the program safety plan](safety/PROGRAM_SAFETY_PLAN.md) and `docs/safety/hazard-log.json`. Each
+  [the program safety plan](safety/PROGRAM_SAFETY_PLAN.md) and `docs/safety/hazard-log/`. Each
   mitigation names the requirement and test that carries it. [M] `oa-trace` hazard trace
 
 ## S. Safety behaviour

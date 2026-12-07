@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-040",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "An `oa-replay` merge of a one-second-frame ADS-B clip and a SWIM feed gives the frames in receive-time order, interleaved at about one-second granularity."
+}

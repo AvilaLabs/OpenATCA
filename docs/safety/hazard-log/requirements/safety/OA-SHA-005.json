@@ -1,0 +1,6 @@
+{
+  "id": "OA-SHA-005",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: the frame digests in the evidence are the SHA-256 of the pixels, and a hardware path that gave a different digest from the portable code would make a replay check pass or fail wrongly. The path gives the same digest by test on every length 0 to 1,100, random buffers to 40 MB, the NIST vectors and a fuzz target; it runs only on a CPU that reports the SHA extensions, and CI sets OA_REQUIRE_SHA_NI=1 so a runner that lists them must be on that path (each job's summary says whether the runner has them). It is the one place in the crate family with unsafe code (oa-sha256-ni, src/shani.rs, each block with a SAFETY comment naming the CPU feature, unsafe_op_in_unsafe_fn denied, and an allocator-gate check that no other file has unsafe). The console records the path in settings.tsv and takes --scalar-sha256 to compare."
+}

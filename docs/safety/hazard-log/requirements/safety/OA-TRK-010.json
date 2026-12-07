@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-010",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: A measurement older than the clock by more than the window, one inside the window but older than every stored state of its track, and an exact repeat (same time and sensor) are each counted and dropped under their own counter; one inside the stored states is applied."
+}

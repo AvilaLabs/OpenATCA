@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-004",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: An operation is available no earlier than its stamped time plus the measured lag floor and no earlier than any operation before it (the clock never goes back); one stamped later than its receipt by more than the allowed clock difference is refused as a bad time."
+}

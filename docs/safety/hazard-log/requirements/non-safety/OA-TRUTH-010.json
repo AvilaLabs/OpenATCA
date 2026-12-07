@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-010",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Truth whose 95 % horizontal radius exceeds the gate (50 m) is refused as too uncertain; the same track with precise reports, or a looser gate, is answered."
+}

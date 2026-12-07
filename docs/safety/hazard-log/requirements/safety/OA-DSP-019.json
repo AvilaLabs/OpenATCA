@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-019",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The same model and view give the same list and the same bytes however many frames come between, and a frame never changes the list's capacity."
+}

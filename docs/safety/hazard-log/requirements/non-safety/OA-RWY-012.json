@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-012",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "For every runway of the kind `build_runway` makes (finite geometry within 1e9 m, axis components within [-1, 1]) and every position and radius, any `f64` bit pattern included, `occupies` returns without panic, and for a known position the coordinates in the runway axes are finite and under 1e10 m. Proved with Kani (`occupies_never_panics`). The proof checks panics and those assertions; it does not run a separate float-overflow check."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-J2K-014",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: The codeword segments a stream could create (code blocks times layers, known from the headers) are capped at `MAX_SEGMENTS` (65,536) and the working tables at `MAX_SCRATCH_BYTES` (72 MiB), refused before any table is built. Largest real input over 6,068 template 5.40 messages: 58 blocks, 1 layer, 58 segments, 151,987 samples, 57,485 body bytes. A 32768 x 512 claim with 8 x 8 blocks and 64 layers is refused as `TooManySegments`."
+}

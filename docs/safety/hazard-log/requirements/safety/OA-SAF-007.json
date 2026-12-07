@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-007",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: An inhibition is in force at `t` iff `start <= t < end`: the start instant is in, the end instant out, and an empty or reversed span is never in force. Tested at both boundaries and on an empty and a reversed span (`an_inhibition_is_in_force_from_its_start_to_just_before_its_end`)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-076",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: A coordinate whose round-trip error could not be measured is counted (`pos_unverified`) and reported, not taken as an error of zero."
+}

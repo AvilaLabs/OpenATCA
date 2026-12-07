@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-033",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The ADS-B table is part of the replay state hash (`replay_hash`, used by every checkpoint and the final hash) in address order, so the hash does not depend on the order aircraft were first seen, and changes with any column or count."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-043",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A TFMS flight links to the SFDPS flight whose flight-plan identifier equals its identifier, or, with no identifier, to the single SFDPS flight with its acid, departure and arrival; an ambiguous key and an identifier that matches nothing leave it unlinked; the link is the SFDPS GUFI, retried while unlinked (the identifier every row, the acid key on the 1st, 2nd, 4th, 8th ... row) and counted by method."
+}

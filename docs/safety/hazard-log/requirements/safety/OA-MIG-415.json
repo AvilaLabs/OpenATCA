@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-415",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: ordering, truncation, or coverage loss in bounded OAF segment reading can undermine full-window evidence. Per-source hashes/counts, deterministic receive-time merge, explicit frame-activity versus message coverage, and refusal of malformed/non-monotone/capped inputs constrain that risk. The adapter is synthetic infrastructure and does not authenticate source completeness."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-014",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: Over random sequences, a flight has at most one plan view per centre, flights created equals flights held plus flights removed, and every removal is in the removal log."
+}

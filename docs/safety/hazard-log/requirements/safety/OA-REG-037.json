@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-037",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Aircraft the tracker refused were absent from the scope and the nets with the count printed only by a tool."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-007",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: An inhibition of the net in force at the track's position and altitude hides the alert, is recorded against its id, shows the net as inhibited with the inhibition and its end time, and stops hiding at its end time; an inhibition of another net or band hides nothing."
+}

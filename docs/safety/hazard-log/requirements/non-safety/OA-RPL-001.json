@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-001",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The flight table is a struct-of-arrays of fixed capacity (default 32,768 flights) allocated once at construction; bad settings (capacity 0 or above 2^24, a non-positive age limit or sweep spacing) are errors. Its key indexes are sized to at least twice the capacity, so the load never exceeds 1/2."
+}

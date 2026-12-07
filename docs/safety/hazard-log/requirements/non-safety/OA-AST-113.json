@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-113",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The functions without an edition are Ed 2.7; records at the limits of I021/131 and I021/073 round-trip in Ed 2.4."
+}

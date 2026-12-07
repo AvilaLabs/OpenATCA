@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-254",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "A type alias that holds an `Fn*`, `dyn` or `fn(..)` is resolved through other aliases of the crate (`type B = Vec<A>;`, in any order, generic or not), so a reachable signature or field that names any of them fails. An `as` rename in any `use` of core code fails."
+}

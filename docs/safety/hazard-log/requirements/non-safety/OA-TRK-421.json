@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-421",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "register_clause": "The network profile's per-source buffers are sized from the busiest real hour (13 Nov 2026 over the 543-site grid), at twice the measured peak rounded up to a power of two: 512 plots per source per scan, 1,024 live aircraft per source, 8,192 pending inputs and 256 gated pairs per source per bucket. Registration history keeps 10,080 samples, a full day plus a margin. An input over any of these caps is refused and counted per source, and the pending and pair peaks are published, so a busier hour shows before it overflows.",
+  "rationale": "Buffer sizes bound memory and work. An input over a cap is refused and counted, not dropped silently, and the association that safety depends on is covered by OA-TRK-299 and OA-TRK-419."
+}

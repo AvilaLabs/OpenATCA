@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-013",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The frame hash is the SHA-256 of the visible pixels in row order, independent of stride, and changes with any pixel; an unusable frame geometry or short buffer is refused."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-046",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The TFMS flight table has a fixed capacity: a new flight with no free slot is refused and counted, a held flight still updates, a flight silent for six hours of replay time is evicted at a sweep and its slot is reused."
+}

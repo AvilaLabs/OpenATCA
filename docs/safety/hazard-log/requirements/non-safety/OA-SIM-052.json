@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-052",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A reflector (a flat surface facing the radar, with an azimuth, range and half width) gives a real plot between the radar and the surface a ghost at its mirror image, with its own beam time and its own detection chance. The ghost carries the real aircraft's codes and address."
+}

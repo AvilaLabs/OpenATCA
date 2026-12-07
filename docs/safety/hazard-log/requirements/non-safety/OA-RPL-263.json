@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-263",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A tombstone's deadline records its basis: the notice's own end or cancelled time (feed time) is never moved by a clock step; the seven-day span of replay time is moved by it, forward or back, so a step never shortens a tombstone's protection (a redelivered old NEW is still refused after a forward correction past the seven days)."
+}

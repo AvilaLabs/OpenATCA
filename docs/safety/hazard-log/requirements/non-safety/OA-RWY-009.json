@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-009",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "For finite radii 0 <= r1 <= r2, a target that occupies a region at r1 occupies it at r2, and the runway-axis coordinates do not depend on the radius. Tested, not proved: on 30,000 random runways at any heading, positions within 1e9 m and radii up to 1e9 m, through `occupies` itself (`a_larger_radius_never_clears_a_region_for_random_runways_positions_and_radii`)."
+}

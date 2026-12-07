@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-055",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Queries: a radius exactly at the gate is truth, a velocity well past the speed envelope is not; the vertical rate is the interpolated reported rates when both are present, else the altitude difference over a bracket of at least 2 s, else absent; a leg's first whole millisecond rounds up and its last rounds down (before 1970 too); a leg with no reports has no start, end or count."
+}

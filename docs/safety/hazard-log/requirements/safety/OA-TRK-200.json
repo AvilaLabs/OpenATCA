@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-200",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Sensors live only because of data ahead of the real time (a forged clock's) do not lock a real sensor out of the step back: two colluding sensors that put the clock ahead, then one real sensor with many aircraft, step it back after the run."
+}

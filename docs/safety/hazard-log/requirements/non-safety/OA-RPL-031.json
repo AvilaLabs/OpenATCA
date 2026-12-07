@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-031",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The ADS-B table is a struct-of-arrays of fixed capacity (65,536 aircraft) allocated once; a new address when it is full is refused and counted (per table and per feed), known aircraft keep updating, and no column moves or grows. Aircraft not heard for a while are freed (OA-RPL-065)."
+}

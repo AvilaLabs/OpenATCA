@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-057",
+  "function": "holds_table",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "A due list that left out a hold, or put a passed time below a later one, would leave a holding aircraft forgotten."
+}

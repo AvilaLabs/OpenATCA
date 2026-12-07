@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-125",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "A hold whose EFC has passed or whose flight has gone that is shown only when the controller asks, a list that failed without a word, or a notice cut off the row without a mark, would hide a holding aircraft."
+}

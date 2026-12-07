@@ -1,0 +1,6 @@
+{
+  "id": "OA-IWXXM-002",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: An unsupported observation construct is refused visibly; non-CAVOK weather, visibility, cloud, runway range, unsupported wind variability extremes, supplementary hazards, trends and extensions are never silently omitted."
+}

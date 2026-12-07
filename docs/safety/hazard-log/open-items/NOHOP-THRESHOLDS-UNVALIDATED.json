@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NOHOP-THRESHOLDS-UNVALIDATED",
+  "revisit": true,
+  "detail": "The figures of OA-TRK-437 to OA-TRK-440 (15 s of ADS-B silence, three scans of coast, 500 m, 15 m/s, 1 km, a standard-rate turn) are ours and were set on the same four recordings the card is run on. Revisit after 0.1.0: validate them on recordings not used to set them. Mitigates HZ-SURV-ASSOC-001 when closed."
+}

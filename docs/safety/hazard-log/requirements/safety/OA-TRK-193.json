@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-193",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Proved (Kani, `gate_decide_is_total`): the clock gate is total and free of overflow and out-of-bounds access for every time (the clock `i64::MIN` included), address, sensor and track count."
+}

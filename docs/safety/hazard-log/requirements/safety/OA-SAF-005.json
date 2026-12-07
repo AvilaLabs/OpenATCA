@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-005",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: An inhibition request is refused, counted and changes nothing when: the configuration has no positive maximum duration for the net (there is no default), the end is not after the start, the end is already past, the start is further ahead than the configured horizon (no horizon configured is refused too), the area is larger than the configured extent (likewise), the duration is over the maximum by one nanosecond (or overflows), the polygon is not valid, the altitude band is reversed, or the reason or author is empty, longer than its field or not printable ASCII. A duration exactly the maximum is accepted."
+}

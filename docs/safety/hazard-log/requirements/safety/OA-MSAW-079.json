@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-079",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: The approach capture box rules (the terminal look-ahead, the approach surface as a floor, the obstacle-under-surface filter) apply only to a track whose ground track is within `capture_heading_deg` of the box's inbound course; a runway strip holds a track within it of either direction of the runway. Any other track, a reciprocal or crossing one or one too slow to have a ground track, gets the general rules (the full look-ahead, terrain and obstacle floors). Where boxes overlap a track takes those it is aligned with. The alert records the ground track and the corridors that held its worst point."
+}

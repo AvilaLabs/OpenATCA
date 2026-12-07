@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-R95-CAP",
+  "revisit": true,
+  "detail": "A track's 95 % position radius widens the horizontal limit by at most 5,000 m (our own cap), which under-covers a long coast. Revisit after 0.1.0: set the cap from coast data."
+}

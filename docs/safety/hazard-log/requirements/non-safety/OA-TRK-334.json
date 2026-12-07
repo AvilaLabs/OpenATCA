@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-334",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "For a per-track report decision whose resulting track is confirmed, an applied, begun or resynced report makes exactly one non-tick row attempt at that report's time and full track address. Each attempt is accounted as a stored row, an explicitly unrepresentable row, or output-capacity overflow. A rejected or unconfirmed report makes no report-row attempt. During late replay only the newly inserted report may produce a report-time row; later replayed history entries do not create backfilled report rows. Tick output is accounted separately. Public lookup, clock admission and held-release behavior retain their own checks."
+}

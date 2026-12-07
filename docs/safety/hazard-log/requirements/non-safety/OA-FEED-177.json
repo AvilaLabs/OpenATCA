@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-177",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "`oa-feed --record` and `--record-raw` store each frame as an `OAF2` frame with the recorder's monotonic time since start (not going back), taken when the chunk of input that completed the frame was read, before it is queued; a frame that already has one keeps it; the other fields and the payload are the input's; a gzip recording of such frames replays."
+}

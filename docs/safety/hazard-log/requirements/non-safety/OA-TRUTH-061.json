@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-061",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The truth digest hashes a float's IEEE bits through `oa_math::canon_nan`: two truths that differ only in the sign or payload of a NaN in any float column or setting have the same digest, and a truth that differs in a finite value does not."
+}

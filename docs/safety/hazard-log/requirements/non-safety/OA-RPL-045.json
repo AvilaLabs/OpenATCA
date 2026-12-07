@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-045",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A TMI flight list entry sets the flight's TMI update type, flight-list entry count, first FCA identifier, TMI update time and status."
+}

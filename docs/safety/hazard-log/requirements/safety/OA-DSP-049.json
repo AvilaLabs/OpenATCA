@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-049",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: `--start` is parsed with integer arithmetic only: Unix seconds (digits, and a point with up to nine more) or `YYYY-MM-DDTHH:MM:SS[.fffffffff]Z` with fields of fixed width, a year from 1970 to 2261 (the last whole year an `i64` of nanoseconds holds), a day the month has (leap years included), no leap second. A time that does not fit is refused with a usage error and never saturated; fractional nanoseconds are kept exactly. Durations and steps use the same integer parser."
+}

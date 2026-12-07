@@ -1,0 +1,175 @@
+{
+  "id": "HZ-WEATHER-001",
+  "function": "weather_and_pressure_altitude_inputs",
+  "cause": "Weather, pressure, wind, or related observations are stale, misinterpreted, or treated as valid despite absent coverage.",
+  "effect": "Pressure correction or hazard context used by warning/display logic may be wrong or unavailable.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Incorrect weather context can degrade altitude or hazard interpretation; consumer behavior is not qualified.",
+  "mitigation_requirement_ids": [
+    "OA-AWC-001",
+    "OA-AWC-002",
+    "OA-AWC-003",
+    "OA-AWC-004",
+    "OA-AWC-006",
+    "OA-AWC-007",
+    "OA-AWC-008",
+    "OA-AWC-015",
+    "OA-AWC-024",
+    "OA-FFI-005",
+    "OA-IWXXM-001",
+    "OA-IWXXM-002",
+    "OA-IWXXM-003",
+    "OA-IWXXM-004",
+    "OA-IWXXM-007",
+    "OA-IWXXM-005",
+    "OA-IWXXM-006"
+  ],
+  "source_refs": [
+    {
+      "document": "REQUIREMENTS.md",
+      "locator": "OA-AWC-001 through OA-IWXXM-004 in the owning functional sections"
+    },
+    {
+      "document": "REQUIREMENTS.md",
+      "locator": "OA-AWC-001 through OA-IWXXM-005 in the owning functional sections"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-IWXXM-006"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-AWC-001",
+      "file": "crates/oa-awc/src/tests.rs",
+      "test_name": "iso_time_is_strict"
+    },
+    {
+      "requirement_id": "OA-AWC-002",
+      "file": "crates/oa-awc/src/tests.rs",
+      "test_name": "metar_fields_and_units"
+    },
+    {
+      "requirement_id": "OA-AWC-003",
+      "file": "crates/oa-awc/src/tests.rs",
+      "test_name": "rawob_altimeter_and_cross_check"
+    },
+    {
+      "requirement_id": "OA-AWC-004",
+      "file": "crates/oa-awc/src/tests.rs",
+      "test_name": "metar_duplicates_are_removed_deterministically"
+    },
+    {
+      "requirement_id": "OA-AWC-006",
+      "file": "crates/oa-awc/src/tests.rs",
+      "test_name": "indicated_altitude_follows_the_isa_relation"
+    },
+    {
+      "requirement_id": "OA-AWC-007",
+      "file": "crates/oa-awc/src/tests.rs",
+      "test_name": "bad_metar_records_are_refused_and_counted_by_reason"
+    },
+    {
+      "requirement_id": "OA-AWC-008",
+      "file": "crates/oa-awc/src/tests.rs",
+      "test_name": "a_bad_file_is_refused_whole_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-AWC-015",
+      "file": "crates/oa-awc/src/tests.rs",
+      "test_name": "no_input_panics"
+    },
+    {
+      "requirement_id": "OA-AWC-024",
+      "file": "crates/oa-awc/src/units.rs",
+      "test_name": "impossible_dates_and_years_out_of_range_are_refused"
+    },
+    {
+      "requirement_id": "OA-IWXXM-001",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "decodes_supported_metar_subset_with_units_status_and_times"
+    },
+    {
+      "requirement_id": "OA-IWXXM-002",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "refuses_hazard_fields_instead_of_silently_dropping_them"
+    },
+    {
+      "requirement_id": "OA-IWXXM-003",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "rejects_wrong_units_malformed_time_and_oversized_document"
+    },
+    {
+      "requirement_id": "OA-IWXXM-004",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "accepts_supported_utc_z_timestamps_and_refuses_offsets"
+    },
+    {
+      "requirement_id": "OA-IWXXM-005",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "official_wmo_full_report_set_decodes_or_refuses_by_named_construct"
+    },
+    {
+      "requirement_id": "OA-IWXXM-006",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "metar_and_speci_round_trip_through_the_bounded_encoder"
+    },
+    {
+      "requirement_id": "OA-IWXXM-006",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "encoder_escapes_nil_reasons_and_preserves_nil_measurements"
+    },
+    {
+      "requirement_id": "OA-IWXXM-006",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "encoder_uses_unique_gml_ids_and_refuses_unrepresentable_measures"
+    },
+    {
+      "requirement_id": "OA-IWXXM-006",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "encoder_refuses_station_designators_outside_pinned_aixm_type"
+    },
+    {
+      "requirement_id": "OA-IWXXM-006",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "encoder_names_and_supported_sequences_are_pinned_to_wmo_xsd"
+    },
+    {
+      "requirement_id": "OA-IWXXM-006",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "encoded_iwxxm_elements_have_schema_namespace_and_schema_order"
+    },
+    {
+      "requirement_id": "OA-IWXXM-006",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "encoded_schema_profile_covers_optional_emission_branches"
+    },
+    {
+      "requirement_id": "OA-FFI-005",
+      "file": "crates/openatca-core-ffi/tests/grib2_vectors.rs",
+      "test_name": "bitmap_valid_truncated_unsupported_and_capacity_are_transactional"
+    },
+    {
+      "requirement_id": "OA-IWXXM-007",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "qnh_outside_850_to_1100_hpa_is_refused_with_the_limits_accepted"
+    },
+    {
+      "requirement_id": "OA-IWXXM-007",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "temperature_outside_minus_90_to_plus_60_celsius_is_refused_with_the_limits_accepted"
+    },
+    {
+      "requirement_id": "OA-IWXXM-007",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "a_dewpoint_above_the_air_temperature_is_refused_and_a_nil_is_not_compared"
+    },
+    {
+      "requirement_id": "OA-IWXXM-007",
+      "file": "crates/oa-iwxxm/src/tests.rs",
+      "test_name": "the_encoder_applies_the_same_plausibility_bounds"
+    }
+  ],
+  "proof_refs": []
+}

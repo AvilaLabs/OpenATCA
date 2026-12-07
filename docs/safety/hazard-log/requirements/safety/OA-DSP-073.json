@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-073",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The offline scope replay can show `FEED RADAR COVERAGE LIMITED` when same-instance interval counters report omitted work in radar association or initiation. The indication is independent of source freshness and does not total unlike or overlapping work counters. A decrease in a relevant counter is displayed as inconsistent health."
+}

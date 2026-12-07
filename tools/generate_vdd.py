@@ -16,6 +16,8 @@ import time
 import subprocess
 import sys
 
+import hazard_log
+
 
 # The VDD reads only small metadata registers; oversized sources fail before decoding.
 MAX_COMMAND_BYTES = 8 * 1024 * 1024  # Bounds git history/status bytes before parsing.
@@ -31,7 +33,6 @@ MAX_TOTAL_BUILD_BYTES = 4 * 1024 * 1024 * 1024
 MAX_OUTPUT_BYTES = 4 * 1024 * 1024  # Includes the whole rendered VDD and each generated section.
 MAX_PATH_BYTES = 4_096  # Linux path-length ceiling, applied to accepted CLI paths/names.
 MAX_TRACE_BYTES = 2 * 1024 * 1024  # Trace report is a compact summary, not copied wholesale.
-MAX_HAZARD_BYTES = 2 * 1024 * 1024  # Matches the safety-table generator's hazard input ceiling.
 MAX_PROVENANCE_BYTES = 32 * 1024 * 1024  # Room for the bounded toolchain component inventory.
 MAX_SBOM_BYTES = 16 * 1024 * 1024  # Matches the supply-chain generator's bounded Cargo.lock input.
 MAX_TEXT_SOURCE_BYTES = 2 * 1024 * 1024  # Public status registers only; each is independently capped.
@@ -477,8 +478,11 @@ def _public_limits(root: Path) -> str:
 
 
 def _hazard_digest(root: Path) -> tuple[str, str]:
-    raw = _read(root / "docs/safety/hazard-log.json", MAX_HAZARD_BYTES)
-    commit = _git_text(root, "log", "-1", "--format=%H", "--", "docs/safety/hazard-log.json", cap=256)
+    try:
+        raw = hazard_log.canonical_bytes(hazard_log.load(root / "docs/safety/hazard-log"))
+    except hazard_log.HazardLogError as exc:
+        raise VddError(str(exc)) from exc
+    commit = _git_text(root, "log", "-1", "--format=%H", "--", "docs/safety/hazard-log", cap=256)
     return commit, _sha(raw)
 
 

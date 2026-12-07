@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-003",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "The gzip writer emits an RFC 1952 member (no timestamp, no name) whose CRC-32 and ISIZE are correct, writes the header even for empty input, and is reusable for further members with identical output."
+}

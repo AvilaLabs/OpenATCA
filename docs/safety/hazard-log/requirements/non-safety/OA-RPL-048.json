@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-048",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A TFMS flight row with no flight reference is not applied and is counted."
+}

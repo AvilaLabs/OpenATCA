@@ -1,0 +1,6 @@
+{
+  "id": "OA-CERT-003",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "Engineering safety candidate: conflating the expected processor roster with observed reports could hide missing or unexpected equipment evidence. The roster and observations are separately bounded and hashed, while local artifact and adaptation checks remain unauthenticated observations rather than loaded-image or deployment proof."
+}

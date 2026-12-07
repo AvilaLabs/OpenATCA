@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-028",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: The pieces of an element's text that a comment or CDATA section splits are several text nodes of one owner, and `decode_text_run` joins them as XML 1.0 defines the element's character data (`12<!--x-->34` and `<![CDATA[12]]>34` are `1234`), decoding each as text and bounded by the output buffer (`OutputTooSmall` past it). Whitespace-only text is still layout and not stored, except next to text or a CDATA section of the same element (`a<!--c--> <!--d-->b`), where it is data."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-068",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Selection uses an arc as stored: the coded radius around the stored centre. The report lists, per selected volume, every arc whose coded radius differs from the distance between its centre and either end point by more than 93.6 m (0.05 NM, half the 0.1 NM coding unit, plus 1 m for whole-metre storage and 1e-7 degree positions)."
+}

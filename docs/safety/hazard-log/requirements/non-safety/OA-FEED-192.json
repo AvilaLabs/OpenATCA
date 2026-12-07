@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-192",
+  "function": "offline_feed_recording_retention_and_inventory",
+  "rationale": "This sizes an opt-in recording store from operator-supplied measurement and never changes live feed, track, flight, or alert state; the measurement itself is explicitly not validated by this command.",
+  "register_clause": "Opt-in measured retention requires at least 45 days, a nonzero operator-supplied measured peak byte rate per hour and a nonempty measurement source path/provenance string supplied with `--peak-rate-source`. Its checked storage cap is derived from the supplied rate and rounded-up retention hours; the CLI records the supplied value but does not itself verify that a measurement file exists or validate its measurement. No default measurement or guessed storage capacity is supplied. Legacy mode retains its existing fixed cap and never deletes recordings."
+}

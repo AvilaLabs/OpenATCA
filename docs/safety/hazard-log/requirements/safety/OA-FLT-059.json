@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-059",
+  "function": "route_conformance",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "An aircraft leaving its cleared route without the controller noticing can enter airspace assigned to another aircraft."
+}

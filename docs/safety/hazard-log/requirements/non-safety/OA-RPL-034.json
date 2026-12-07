@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-034",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Until an ADS-B frame has been fed the replay hash equals the flight-table hash, so the checkpoints and final hash of every replay without ADS-B are unchanged (pinned to the value the code gave before ADS-B existed)."
+}

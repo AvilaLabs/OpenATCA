@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-013",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: After every step of every sequence of up to four operations over a fixed alphabet covering every operation kind, and of random sequences of sixty operations, the audit of the table holds: keys, indexes and chains, views, altitude forms, handoff units, stamps against the clock and the logs."
+}

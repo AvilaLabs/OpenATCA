@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-004",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: A path point without terrain or obstacle coverage is counted and listed. The net reports degraded input (`InputMissing`) and evaluates the points with coverage."
+}

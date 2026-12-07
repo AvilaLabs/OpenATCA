@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-003",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Grid template 3.30 (Lambert conformal) is read on a spherical earth. The projection maps latitude and longitude to fractional grid indexes and back (round trip under 1e-6 of a cell, both hemispheres, tangent and secant cones), the first grid point maps to index (0, 0), and grid length at LaD is carried to the map plane."
+}

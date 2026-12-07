@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-186",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "In a single-feed recording a gap over 30 minutes is a confirmed step (the ages carry over the pause), as for any run of three candidates."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-008",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The easily confused characters 0 and O, 1 and I, 5 and S, 8 and B, and 2 and Z differ in at least 4 cells of the glyph grid, other close neighbours in at least 3, and no two glyphs are identical."
+}

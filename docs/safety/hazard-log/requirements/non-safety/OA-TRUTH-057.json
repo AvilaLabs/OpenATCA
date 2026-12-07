@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-057",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Leave-one-out: positions 2, 7, 12 and so on of a leg are hidden; a leg with fewer than three reports left, a hidden report with no remaining report on a side, one more than 10 s away on either side, or a prediction with a non-finite state or variance is counted as not predicted and adds no residual; horizontal, along-track and cross-track residuals, the coverage test (residual against 2.4477 times the root of the predicted plus the report variance), the gate share and the altitude residual (time-weighted neighbours, all three present) equal values worked out from the filter equations; distributions are the signed mean, the RMS and the nearest-rank median, p95, p99 and maximum."
+}

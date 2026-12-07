@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-050",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A NOTAM re-issued under a held identity replaces it whole, unless it was issued earlier than the held one, which is refused whole and counted."
+}

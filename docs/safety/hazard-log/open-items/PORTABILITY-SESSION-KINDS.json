@@ -1,0 +1,5 @@
+{
+  "id": "PORTABILITY-SESSION-KINDS",
+  "revisit": true,
+  "detail": "The facility bundle (OA-REG-091) replays only the settings of the synthetic scale load. A real session also has holds, sectors, a code bank, a special use area file, a sign-in file and the console's profile, which the bundle does not carry, so a real session cannot yet be exported and replayed on another machine. Revisit after 0.1.0: carry each of those files in the bundle under its own hash and take the runtime from them. Mitigates HZ-EVIDENCE-001 when closed."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-291",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "The fusion layer's processing path (queues, ready inputs, per-radar association lists, events, initiation lists, candidates, track records, registration history, assignment log) runs in buffers made at start with named capacities and cleared and reused; a buffer at its capacity refuses and counts. Under three radars, registration, Mode S and radar-only plots over 384 s no such buffer changes address or capacity (a check on the buffers: it does not see a temporary allocated and freed within a call). The two per-key tables (hold runs, registration keys) are among the buffers checked."
+}

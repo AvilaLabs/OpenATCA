@@ -1,0 +1,6 @@
+{
+  "id": "OA-QUAR-002",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Each source partition holds at most 128 metadata events. Every reason bit is counted, a queued event remains until explicit acknowledgement, and a full partition returns a visible `ManualHandlingRequired` event while incrementing its queue-full counter. This queue holds no raw source payload; the shell must retain and retrieve the original item by its stable identity. It does not itself guarantee durable operator handling or end-to-end fault isolation."
+}

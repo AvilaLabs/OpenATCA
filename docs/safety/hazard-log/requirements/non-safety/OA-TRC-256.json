@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-256",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "A name bound to an expression whose outermost shape is an integer (`.count()`, `.len()`, `usize::try_from(..)` with `?`/`.unwrap()`, or a final `as <integer>`) is not float evidence, whatever the expression mentions inside."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-018",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "On a real ZAU clip (skipped when `OPENATCA_SENSORSIM_CLIP` is absent) a terminal and an en-route radar produce plots whose CAT048 output decodes, with a detection rate within one percentage point of the profile's."
+}

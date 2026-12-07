@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-014",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Elements and attributes outside the structure seen in real data, including a known name in another namespace and feature kinds not in the survey, are counted per path in a bounded table (overflow counted too) and never errors; only the topmost unknown element of a subtree is counted and nothing inside it is read."
+}

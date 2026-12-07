@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-017",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "An aircraft flying 900 kt in a straight line and reporting 900 kt gives one continuous leg with no report removed as a jump, at 1 s and at 3 s between reports."
+}

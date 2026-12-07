@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-266",
+  "function": "workspace_static_boundary_verification",
+  "rationale": "This verifies repository dependency boundaries at build time and does not change runtime safety decisions.",
+  "register_clause": "The F1a dependency check reads offline Cargo metadata for every workspace package and dependency kind, refuses cycles, refuses outside-repository dependencies without an adjacent `F1-APPROVAL: <id>` whose id names an entry for that package and dependency in `docs/assurance/external-dependencies.json`, and refuses every core-to-shell or core-to-tool edge. Internal path dependencies must resolve to a classified workspace package. A missing or malformed register fails the check."
+}

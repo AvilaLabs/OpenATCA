@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-061",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "On one fixed clip and seed, the plot counts by kind, the miss-run histogram and the garbled count of the independent-miss profile and of `realistic_mssr` are pinned: the realistic profile has misses in runs of three or more scans, ghosts, defruiter residue and garbled plots, and the independent-miss profile has none of the last three."
+}

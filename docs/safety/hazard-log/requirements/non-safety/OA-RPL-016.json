@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-016",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The pipeline takes replay time from each frame's `recv_unix_ns` and records a checkpoint (replay time, frames, rows applied, flights live, state hash) at the first frame at or after each multiple of the checkpoint spacing (default 10 s)."
+}

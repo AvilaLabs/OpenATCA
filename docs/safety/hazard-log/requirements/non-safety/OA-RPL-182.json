@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-182",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A feed whose times jump ten minutes back while three others agree is outvoted: no backward step, the refusals are counted, and the clock ends with the three."
+}

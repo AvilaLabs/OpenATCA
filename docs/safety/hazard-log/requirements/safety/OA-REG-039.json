@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-039",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "A track lost while in an alert disappears with its alert; the controller must be told."
+}

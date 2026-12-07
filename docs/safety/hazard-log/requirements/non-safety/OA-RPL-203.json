@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-203",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A cancelled or replaced NOTAM leaves a tombstone (identity, and the `issued` time of the cancelling or replacing notice). A new or replacing notice whose identity has a tombstone and whose `issued` time is not later than the tombstone's is refused and counted (`tomb_refused`, an out-of-order row), so a redelivery cannot bring it back; a cancellation or replacement of a NOTAM not held still leaves a tombstone, so a cancellation that arrives first holds."
+}

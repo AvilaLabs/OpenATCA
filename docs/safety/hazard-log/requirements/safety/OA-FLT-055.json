@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-055",
+  "function": "holds_table",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "A late change meant for a cancelled hold would change a new hold for the same flight."
+}

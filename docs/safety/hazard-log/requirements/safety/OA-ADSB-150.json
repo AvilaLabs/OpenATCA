@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-150",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_wire_measurement_decoding; failure can contribute to the stated hazard. Register clause: The hard cap of an emitter category is 2,000 kt for `A0`, `A6`, `B0`, `B6` and no category (never below a configured ordinary cap), 4,088 kt for `B7`, and the ordinary cap for every other code, reserved codes included; the no-speed ceiling is 600 kt for `A1` and `A7`, 450 kt for `B1` to `B4`, 800 kt for `A2` to `A5` and `B6`, 200 kt for `C1` to `C3`, 4,088 kt for `B7` and 2,000 kt for every other code."
+}

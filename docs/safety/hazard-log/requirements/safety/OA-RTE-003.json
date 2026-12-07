@@ -1,0 +1,6 @@
+{
+  "id": "OA-RTE-003",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Airway expansion follows only a contiguous supported forward sequence from the exact entry to exit, retains MEA data, and refuses a gap or unsupported reverse constraints."
+}

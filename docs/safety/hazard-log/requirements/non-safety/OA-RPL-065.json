@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-065",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The ADS-B table frees an aircraft whose held report is more than 30 minutes older than the replay clock, at a sweep each minute of replay time, and reuses the slot; a long run or a flood of addresses therefore fills the table only while it lasts, and the hash does not depend on slot assignment."
+}

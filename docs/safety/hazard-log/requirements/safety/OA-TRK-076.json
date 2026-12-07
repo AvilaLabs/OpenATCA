@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-076",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Two aircraft flying together 90 m apart, every plot of which is ambiguous, are not starved: a track whose last two plots were held takes the next on the assignment's evidence (counted), where the plain hold applied none of the 74; both tracks are confirmed and no third track is made."
+}

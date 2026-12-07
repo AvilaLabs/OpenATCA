@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-058",
+  "function": "holds_table",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Two aircraft holding at one fix and altitude, shown as one or not marked, would hide a loss of separation."
+}

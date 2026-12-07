@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-267",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A frame whose wall time is far from the clock while the monotonic time elapsed is short (a step of +3 hours in 1 second, or a step back) is a step of the recorder's clock: handled by rules 4 to 6 as before, and counted in `Clock::mono_steps`."
+}

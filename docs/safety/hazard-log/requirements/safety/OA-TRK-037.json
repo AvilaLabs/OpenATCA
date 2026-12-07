@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-037",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: The per-radar range and azimuth bias estimate converges to the true bias with an uncertainty that is honest (the error is within 3 sigma over repeated runs)."
+}

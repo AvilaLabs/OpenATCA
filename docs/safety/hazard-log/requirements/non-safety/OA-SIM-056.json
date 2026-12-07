@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-056",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Two sites with different registration biases place the same aircraft apart by exactly the difference of their biases; a drift adds range and azimuth error growing linearly from the site's epoch."
+}

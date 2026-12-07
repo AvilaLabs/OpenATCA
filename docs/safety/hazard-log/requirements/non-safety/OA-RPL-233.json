@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-233",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "`replay_hash` is the hash of the table contents; `replay_state_digest` adds the replay time, every field of the clock and the sweep and checkpoint cadence state: two pipelines with equal content hashes but different clocks (one holding a candidate step) have different digests, and the same further frames then step one and not the other. `replay_hash` is unchanged."
+}

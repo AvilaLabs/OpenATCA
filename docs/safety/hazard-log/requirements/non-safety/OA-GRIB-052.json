@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-052",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "The cap is `Limits::scratch_bytes`, default 128 MiB, and does not depend on the size of the data section. A 16 Mi-point grid of length-one groups needs 448 MiB and is refused; a test builds the same construction at 300,000 points under a 1 MiB cap and sees `ScratchBudget` with the exact byte counts."
+}

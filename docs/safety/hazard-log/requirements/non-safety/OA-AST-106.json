@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-106",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "(proof) For every `i32`, the longitude check at 25 bits accepts exactly +-2^25 counts, and `raw_to_e7` at that width gives a position within 180 degrees or nothing, nothing only for a count the check refuses; neither panics."
+}

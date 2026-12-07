@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-244",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "Every `pub trait` (unrestricted `pub`, `unsafe` included) in core code is sealed, meaning one of its supertraits is reached through a module the crate declares non-public (`mod sealed { pub trait Sealed {} }` and `pub trait T: sealed::Sealed`, or `Sealed` imported through that module), or is listed in `tools/oa-trace/core-callbacks-allowlist.txt` as `crate file.rs::TraitName reason`. A `pub use` of the sealing trait and a blanket `impl<X> sealed::Sealed for X` un-seal it and fail. The sealing trait itself, `pub(crate)` and private traits and test-only ones are not listed."
+}

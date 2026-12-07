@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-025",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Encoding a Mode A code above 0o7777 (other than the absent marker) is refused with a typed error; the code is never masked to its low 12 bits."
+}

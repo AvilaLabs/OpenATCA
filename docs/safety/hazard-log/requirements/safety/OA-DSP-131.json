@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-131",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Two radars reporting different codes on one track can mean two aircraft drawn as one; the tag says so on the data block, in the block's ink, without changing the track or hiding any alert."
+}

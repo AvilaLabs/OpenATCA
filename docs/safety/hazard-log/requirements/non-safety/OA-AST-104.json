@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-104",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "(proof) Every six octets that decode as an identification encode back to the same six octets; a 24-bit time of day survives 1/128 s to milliseconds and back exactly, and neither conversion overflows for any `u32`."
+}

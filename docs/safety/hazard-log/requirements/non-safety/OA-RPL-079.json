@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-079",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "Each feed's frames are compared with that feed's own last frame: feeds whose receive times differ by a constant under the tolerance count no regressions against each other, a frame before its own feed's last is still a regression, and a feed steadily more than the tolerance behind the others is held and never steps the clock."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-054",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The measurement sigma of a report is its NACp 95 % radius over 2.4477 times `sigma_scale` (checked on the forward covariance of the first report against the Kalman update); the shares of report times and interval midpoints under the gate count intervals up to and including twice the bracket (20 s), compare the radius at the midpoint (not at the earlier report), and are exact against the Kalman/RTS covariance."
+}

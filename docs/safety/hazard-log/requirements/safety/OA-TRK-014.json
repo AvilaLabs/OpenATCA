@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-014",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: The same measurements give the same output bytes (the output digest and every column are equal across runs and across a different table capacity)."
+}

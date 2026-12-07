@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-004",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "An aircraft splits into legs at readsb's new-leg flag (also when the flagged row is itself removed) and at a gap of more than 120 s between kept reports, not at exactly 120 s; leg start, end, report count and address are readable."
+}

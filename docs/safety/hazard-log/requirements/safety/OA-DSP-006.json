@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-006",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: The projection refuses a centre off the globe, a range outside 0.05 to 20000 NM, a zero-size screen, the absent-position sentinel and positions off the globe, and saturates a far projected point instead of overflowing; ring radii are true ground distances."
+}

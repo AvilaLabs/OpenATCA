@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-037",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: misparsed DLA fields could associate a revised departure time with the wrong flight or alter route state. The codec validates the public Appendix 3 fields and deliberately exposes no Item 15 route update from DLA. This clause claims message syntax and round-trip only."
+}

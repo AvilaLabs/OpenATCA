@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-012",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: A silent track is flagged coasting from the first tick more than 3 expected intervals after its last update (104 s for a last update at 100 s) and dropped, logged and its slot freed at the first tick more than 60 s after it (no tick after 160 s)."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-019",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: NACp, NIC, SIL, version and NACv are carried forward at most 60 s; a row with none in that age is removed like truth's `no_quality_in_age`; a velocity without NACv is used as NACv 1 and counted; a row with only a geometric altitude passes it flagged geometric."
+}

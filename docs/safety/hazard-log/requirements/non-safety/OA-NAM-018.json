@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-018",
+  "function": "offline_coordination_workload_estimate",
+  "rationale": "This clause records ICD workload estimates and calculations; it does not implement or decide the coordination message/session state.",
+  "register_clause": "The ICD workload figures (Table 29 per-flight counts, Table 3-IV peak rates, the 13.2 RTUs per handoff arithmetic, the latency and size bounds) are carried as data and agree with each other and with the codec's size limits."
+}

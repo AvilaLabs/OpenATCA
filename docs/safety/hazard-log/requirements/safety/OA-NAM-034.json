@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-034",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: The session counts every discard and every refused send under its reason (saturating, `discard_count` and `refusal_count`), in addition to returning it as an action."
+}

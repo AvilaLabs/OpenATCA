@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-005",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "An FSPEC that is empty, ends with an all-zero octet that is not the only one, runs past the block or past the longest FSPEC the UAP can address, sets the bit of a slot the UAP leaves unused (CAT062 FRN 2 and 29 to 33, CAT021 FRN 43 to 47), or omits the data source identifier is refused."
+}

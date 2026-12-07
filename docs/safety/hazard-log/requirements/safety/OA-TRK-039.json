@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-039",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: A reference with a larger position uncertainty moves the estimate less."
+}

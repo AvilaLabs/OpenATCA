@@ -1,0 +1,6 @@
+{
+  "id": "OA-J2K-010",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: No input makes the decoder panic: every truncation of a codestream, four thousand randomly mutated ones and garbage after valid headers produce an image or a typed error (release builds check overflow as well, RULESET E3)."
+}

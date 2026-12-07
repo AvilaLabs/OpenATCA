@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-057",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Product templates 4.8 and 4.11 are decoded and their interval is kept: the end of the interval, the number of time ranges and the statistical process (`Field::interval`, `None` for templates 4.0 and 4.1). The interval starts at the reference time plus the forecast time."
+}

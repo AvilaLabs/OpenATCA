@@ -1,0 +1,6 @@
+{
+  "id": "OA-FEED-173",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Reading a whole stream (`read_frames`, the loop the ADS-B clip loaders share) ends with `FrameReader::finish`: the frames before a partial frame at the end are all delivered, and the partial frame, whether it stops inside the header or inside the body, is counted once with the damaged frames."
+}

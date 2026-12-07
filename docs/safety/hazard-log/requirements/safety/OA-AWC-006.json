@@ -1,0 +1,6 @@
+{
+  "id": "OA-AWC-006",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: this register clause constrains weather_and_pressure_altitude_inputs; failure can contribute to the stated hazard. Register clause: `indicated_altitude_ft` converts pressure altitude and a setting in hPa to indicated altitude with the ISA relation (identity at 1013.25 hPa; about 270 ft at 1023.1 hPa), and returns nothing for a setting or altitude outside its bounds."
+}

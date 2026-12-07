@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEF-007",
+  "function": "offline_compression_decoder",
+  "rationale": "This bounds generic compressed-input decoding and replay framing; it does not decide track, flight, or alert state.",
+  "register_clause": "Incompressible input falls back to stored blocks, so output exceeds input by framing only (about 5 bytes per 64 KiB)."
+}

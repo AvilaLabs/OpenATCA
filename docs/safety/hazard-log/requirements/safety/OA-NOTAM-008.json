@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOTAM-008",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: The altitude floor and ceiling are in feet with a reference (MSL, AGL, flight level): `lowerLimit` and `upperLimit` (`SFC`, `GND`, `UNL`, `FLnnn`, feet and metres above ground or mean sea level) win over the `minimumFL` and `maximumFL` pair; an unknown form, a value outside -2,000 to 100,000 ft, or a floor above the ceiling in the same reference is a field error."
+}

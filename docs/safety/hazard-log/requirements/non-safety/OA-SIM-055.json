@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-055",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "False targets come from their physical sources, not uniformly. For a secondary radar: replies to other interrogators left after the defruiter (a real aircraft's Mode A code at a random range and azimuth), and side-lobe ring-around (a close aircraft's plot copied at its range over adjacent azimuths, falling to none at a stated range). For a primary radar only: ground clusters near the site, weather cells drifting with a wind, and anomalous-propagation patches."
+}

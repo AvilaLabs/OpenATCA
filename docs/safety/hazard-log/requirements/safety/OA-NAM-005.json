@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-005",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: An input that breaks a field rule is refused, never repaired, with an error that names the reason, the field, the offset and the Table A-1 LRM code a receiver would send."
+}

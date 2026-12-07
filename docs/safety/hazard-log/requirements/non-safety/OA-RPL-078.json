@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-078",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A frame more than 2 minutes ahead of the clock and of its own feed's last frame is held, not accepted: 9.9 minutes ahead, repeated among honest frames, never moves the clock and the honest frames are never counted as regressions."
+}

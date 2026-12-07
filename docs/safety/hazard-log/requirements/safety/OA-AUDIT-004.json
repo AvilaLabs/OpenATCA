@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-004",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: accepting a shortened, reordered, altered, or truncated audit history could obscure whether a migration change was recorded. Verification tests compare against the supplied trusted count and tail; they do not prevent full history and checkpoint replacement."
+}

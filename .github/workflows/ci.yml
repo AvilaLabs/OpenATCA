@@ -344,6 +344,8 @@ jobs:
           python3 tools/test_gen_capacity.py
           python3 tools/gen_capacity.py --check
           cargo +1.89.0 run --locked -p oa-trace -- --root "$GITHUB_WORKSPACE" | tee "$RUNNER_TEMP/oa-trace-vdd.txt"
+          python3 tools/test_hazard_log.py
+          python3 tools/hazard_log.py check
           python3 tools/test_generate_safety_tables.py
           python3 tools/generate_safety_tables.py
       - name: Attach generated safety tables

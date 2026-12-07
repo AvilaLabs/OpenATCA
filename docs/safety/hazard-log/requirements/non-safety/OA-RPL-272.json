@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-272",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The wall time elapsed since a feed's last frame is split exactly into the monotonic time elapsed (time that passed) and a step (the rest). A step within the clock tolerance is noise; a larger one goes through the candidate run, the vote and the confirmation of rules 4 to 6, and when it confirms the ages shift by the step alone (never more than the clock's move), so a gap that is partly a step ages every row by the time that passed and translates only the step. `MONO_AGREE_TOL_NS` (10 seconds) agree, one nanosecond more is a step; a monotonic time that went back, a frame with none, and a frame behind the clock are not classified as a real gap."
+}

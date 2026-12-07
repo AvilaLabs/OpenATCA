@@ -1,0 +1,5 @@
+{
+  "type": "TODO-PROSE",
+  "id": "VERIFICATION-CREDIT",
+  "detail": "Trace references identify existing source tests or proofs; this log does not establish that they passed in a qualification run or provide independent verification."
+}

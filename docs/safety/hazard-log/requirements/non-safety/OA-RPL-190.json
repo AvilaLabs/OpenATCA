@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-190",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A feed that resumes alone after a pause, with another feed's last frame just before the pause (merged order), takes a forward step after three frames: the ages of both feeds' rows are shifted and the rows marked stale, not refused."
+}

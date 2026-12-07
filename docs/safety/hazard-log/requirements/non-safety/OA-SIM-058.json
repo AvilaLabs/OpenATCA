@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-058",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Every plot that is not a detection of an aircraft (false, clutter, reflection ghost, defruiter residue, ring-around) is labelled as no aircraft for scoring, with no true range or azimuth."
+}

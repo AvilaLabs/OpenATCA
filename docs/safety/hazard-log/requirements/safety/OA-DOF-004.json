@@ -1,0 +1,6 @@
+{
+  "id": "OA-DOF-004",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Each field that fails validation, including separator columns, rejects the line with a typed error naming the field and the 1-based line; short and over-long lines are rejected with their length; Julian dates are checked against the calendar including leap years."
+}

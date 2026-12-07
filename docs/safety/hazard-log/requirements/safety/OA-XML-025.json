@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-025",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Normalises on decode, not in the spans: `decode_into` and `span_eq_str` take a `SpanKind`. Text: `\\r\\n` and a lone `\\r` become `\\n` (XML 1.0 section 2.11). Attribute value: a literal tab, `\\n`, `\\r` or `\\r\\n` each become one space (section 3.3.3, CDATA type); character references are never normalised. A value that needs decoding for either reason is flagged; the fast path allocates nothing. CDATA sections are not flagged and keep their line ends raw (a recorded deviation)."
+}

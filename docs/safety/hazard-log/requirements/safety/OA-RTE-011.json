@@ -1,0 +1,6 @@
+{
+  "id": "OA-RTE-011",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Parser refusals account for admitted, refused and unexamined instruction suffixes; an overlong input whose instruction count is unknown is reported as such, and step limits are explicit."
+}

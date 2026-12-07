@@ -1,0 +1,6 @@
+{
+  "id": "OA-TIFF-089",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: The GeoTIFF vertical units key (4099) is read: metre or absent leaves samples as they are, international foot (9002) and US survey foot (9003) are converted to metres with the exact factors 0.3048 and 1200/3937, nodata is matched before conversion, and any other unit is refused with `GeoRef`."
+}

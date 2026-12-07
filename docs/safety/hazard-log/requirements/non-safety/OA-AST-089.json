@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-089",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A compound primary subfield is refused as not the shortest only when an all-zero octet ends it after the first octet, naming that octet; a single zero octet at the start is left to the empty compound refusal, and an item that is not compound is never refused."
+}

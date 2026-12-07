@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-012",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "The state hash is SHA-256 over a canonical serialisation iterating live flights in GUFI order, so it does not depend on insertion history: shuffled application of commuting updates gives the same hash."
+}

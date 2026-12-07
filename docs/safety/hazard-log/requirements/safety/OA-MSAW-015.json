@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-015",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: this register clause constrains minimum_safe_altitude_warning; failure can contribute to the stated hazard. Register clause: Each track's path is sampled in a straight line from its velocity; a point's radius is the 95 % radius plus half the distance to the next point."
+}

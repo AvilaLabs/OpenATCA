@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-REACH-CLAMP",
+  "revisit": true,
+  "detail": "The search holds its reach to the coordinate range of the library, so a pair that closes faster than about 667 m/s over the longest look-ahead is found later than the prediction allows. Revisit after 0.1.0: widen the range or test the pair directly."
+}

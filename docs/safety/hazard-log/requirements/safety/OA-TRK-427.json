@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-427",
+  "function": "adsb_position_radar_comparison",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "A suspect aircraft that cleared with time, or an unchecked one shown as in agreement, would hide a false position."
+}

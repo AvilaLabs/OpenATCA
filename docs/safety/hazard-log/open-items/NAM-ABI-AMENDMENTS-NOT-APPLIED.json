@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-ABI-AMENDMENTS-NOT-APPLIED",
+  "revisit": true,
+  "detail": "An ABI carries Field 22 amendments (aircraft type, equipment, and the like) that OA-NAM-040 does not apply: only its Field 14 is kept, and the amended fields are neither stored nor reported, because the flight core models no such fields. Revisit after 0.1.0: store them or refuse an ABI that carries any. Mitigates HZ-FLIGHTDATA-001 when closed."
+}

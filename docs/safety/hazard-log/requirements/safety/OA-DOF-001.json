@@ -1,0 +1,6 @@
+{
+  "id": "OA-DOF-001",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: Parses every field of the FAA DOF line format (OAS code and number, verification, country, state, city, latitude and longitude with hemisphere, type, quantity, AGL and AMSL feet including negative AMSL, lighting, horizontal and vertical accuracy, marking, FAA study number, action, Julian date) into struct-of-arrays with the currency date of the file."
+}

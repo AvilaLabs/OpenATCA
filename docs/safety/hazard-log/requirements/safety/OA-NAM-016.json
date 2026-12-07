@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-016",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: The session step is a pure function of configuration, state, event and time; it returns at most 8 actions, never reads a clock, and reports the next timer deadline."
+}

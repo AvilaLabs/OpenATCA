@@ -1,0 +1,6 @@
+{
+  "id": "OA-IWXXM-006",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Engineering safety candidate: an encoder that changes or misorders represented observations could produce misleading downstream weather context. The bounded encoder refuses model states it cannot represent, checks a finite emitted structure against pinned WMO/AIXM/GML schema bytes, and round-trips represented values. Product-level measurement domain checks are distinct from XSD facets. This is not full imported-type or Schematron validation, operational weather truth, or evidence of an operational consumer."
+}

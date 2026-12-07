@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-001",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "Engineering safety candidate: malformed, reordered, or altered action evidence can obscure whether a migration output change was properly recorded. The test verifies canonical chain integrity relative to the supplied trusted checkpoint; it does not authenticate the principal or prevent replacement of both history and checkpoint."
+}

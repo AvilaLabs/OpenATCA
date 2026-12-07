@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-003",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Every item kind (fixed, extended, repetitive, explicit-length SP and RE, compound with extended and repetitive subitems) is walked from its constant table entry, and the untyped items of a record come back as exactly the bytes that were put in."
+}

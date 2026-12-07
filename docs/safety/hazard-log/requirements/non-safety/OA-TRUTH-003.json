@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-003",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "A report that `oa_adsb::jump_verdict` calls impossible from the last kept one (hard cap of the emitter category, reported ground speed, time gap, plus a 200 m allowance) is removed and counted as a jump and does not affect the track; five jumps in a row start a new leg instead of rejecting the rest of the flight."
+}

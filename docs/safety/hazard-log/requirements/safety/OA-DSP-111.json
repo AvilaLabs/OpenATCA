@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-111",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "A position from one source alone is weaker evidence; colour is kept for ownership and alerts."
+}

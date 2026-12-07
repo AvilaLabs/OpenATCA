@@ -1,0 +1,6 @@
+{
+  "id": "OA-STD-045",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Half a position or velocity would place or move a target wrongly; refusing both halves keeps an unknown from looking measured (RULESET S1)."
+}

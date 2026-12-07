@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "MCI-CA-RATE-BOUND",
+  "revisit": true,
+  "detail": "The Mode C intruder alert (OA-DSP-134) predicts with the conflict-alert solver but does not apply OA-CA-064's bound on the climb rate that conflict alert trusts. Revisit after 0.1.0: adopt the bound or state why a pair alert differs."
+}

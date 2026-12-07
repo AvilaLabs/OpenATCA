@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-046",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Proved (Kani, `clip_row_count_refuses_exactly_when_the_total_crosses_the_cap`, `clip_claim_rows_is_total`): the row count the clip reader accumulates from frame headers cannot wrap, and it refuses at the first frame whose exact running total is over the cap, and at no other."
+}

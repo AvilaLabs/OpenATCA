@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-008",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: this register clause constrains acc_to_acc_flight_coordination_interface; failure can contribute to the stated hazard. Register clause: Field 22 amendments are accepted with or without a leading zero in the indicator, keep the spelling used, and obey the per-message rules (CHG and MOD change 07(a) alone; ABI carries fields 9 and 15)."
+}

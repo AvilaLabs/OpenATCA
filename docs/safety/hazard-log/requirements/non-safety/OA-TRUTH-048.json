@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRUTH-048",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "Eligible rows of one instant with two valid barometric (or two valid geometric) altitudes more than `ALT_QUANTUM_FT` (25 ft) apart make the instant ambiguous: all its eligible rows are dropped, counted as `ambiguous_same_time_altitude`, and the instant is not truth; the pick is never arbitrary and does not depend on input order. Rows whose positions differ beyond their stated NACp are dropped and counted as `duplicate_time`."
+}

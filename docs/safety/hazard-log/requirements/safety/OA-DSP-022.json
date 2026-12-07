@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-022",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: `oa-scope render` draws a snapshot to a PPM and reports the frame's SHA-256, and a malformed command line is a usage error naming the problem."
+}

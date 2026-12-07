@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-001",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: a wrong MAP cutoff in a CIFP-derived approach final can misplace procedure geometry that the scenario renderer presents. Scoped to the synthetic demo scenario; it does not claim operational route conversion."
+}

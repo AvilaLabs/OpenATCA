@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-083",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: The antipode of a frame's origin is not projected onto the origin: it is placed half the sphere's circumference away, so a report of a position on the far side of the earth is a jump the tracker refuses, not a coherent update."
+}

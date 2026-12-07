@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-001",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "An airport's local east-north plane is a tangent plane about its reference point with the WGS-84 local scales and a curvature term. It is defined on the disc within 20 km of the origin, for an origin up to 80 degrees of latitude; a point outside the disc, a non-finite point or an origin outside those limits gives no position. On the disc a point's distance from the origin differs from the geodesic distance by at most 1.5 m, the plane error bound: test `plane_error_against_geodesic_is_within_the_stated_bound`, 11 latitudes to 80 degrees, 72 bearings, out to the edge (worst 1.05 m, at 80 degrees and 20 km). The distance between two points on the disc differs from the geodesic by at most twice the bound: test `plane_distance_between_two_points_against_geodesic_is_within_twice_the_bound`, 2,800 random pairs (worst 1.90 m). These are measured bounds on the cases tested, not proved ones."
+}

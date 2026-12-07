@@ -1,0 +1,6 @@
+{
+  "id": "OA-SIM-030",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
+  "register_clause": "The truth position at a crossing time is kept at any latitude when the time is a whole number of milliseconds (no offset is applied); a sub-millisecond remainder is applied flat, or, where the flat step refuses (within 0.1 degrees of a pole), by the geodesic direct problem. An aircraft above 89.9 degrees is detected by a site at 89.5 degrees."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-WS-004",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: Incorrectly shared position preferences or misleading shared annotations/voice status can produce an incomplete or misunderstood display. This is a prototype display-state contract, not a deployed workstation presentation claim. Register clause: Display range and per-position data-block preferences remain local to each position, while the prototype annotation and voice status use their shared coordination state. Position preference storage is fixed at 32 records. Source test: `position_preferences_are_separate_while_annotations_are_shared`. ## M5 \u2014 Minimum safe altitude warning (oa-msaw, tools/oa-msaw) Build order step 7 of docs/M5_DESIGN.md. `oa-msaw` is a core crate; the shell lookups of terrain, obstacles and charts cross as plain values. Every configured value is a development value, not an FAA value."
+}

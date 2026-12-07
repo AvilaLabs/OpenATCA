@@ -1,0 +1,6 @@
+{
+  "id": "OA-RWY-005",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This evaluates saved or synthetic evidence and has no direct runtime control effect.",
+  "register_clause": "A runway is refused when the published length and the distance between the physical ends differ by more than 60 m, the published alignment and the azimuth between the ends by more than 2 degrees, a published displacement and the measured one by more than 30 m, or a threshold lies more than 15 m off the line between the ends or outside the runway (tests include a threshold past the far end, and one 25 m behind the near end)."
+}

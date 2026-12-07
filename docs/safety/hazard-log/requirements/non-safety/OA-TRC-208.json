@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-208",
+  "function": "requirements_and_test_traceability",
+  "rationale": "This checks requirement/test/proof links and trace reporting; it has no runtime aircraft-state or operator-output path.",
+  "register_clause": "`oa-trace` reads the package name, class, every dependency table (including `[target.*]`, with `package` renames and `path`), `[lib]`/`[[bin]]` paths, a `build` key and the root `members` and `exclude` lists with its own small reader, without a dependency."
+}

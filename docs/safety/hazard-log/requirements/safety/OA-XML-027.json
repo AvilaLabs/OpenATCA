@@ -1,0 +1,6 @@
+{
+  "id": "OA-XML-027",
+  "function": "surveillance_and_structured_feed_ingestion",
+  "hazard_id": "HZ-FEED-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: `Parser::new` returns a `Result`. Every limit has a hard ceiling (`Limits::CEILING`: input bytes `i32::MAX`; elements, attributes and text nodes 16,777,216; depth and name length 65,536; attributes per element and namespace bindings 1,024), and input bytes, depth, elements and name length must be at least 1; a violation is `LimitsInvalid` naming the limit. Tables are reserved with `try_reserve_exact`, so a limit too large to allocate is `LimitsInvalid` too, never an abort."
+}

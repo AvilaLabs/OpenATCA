@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-040",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: Each target has a velocity leader along its ground track as long as it flies in the configured minutes (default 1; none without a velocity), a history trail of the last N positions (default 5) as small dots in the dim colour, and a data block at a fixed offset: callsign (the hex address without one), altitude in hundreds of feet and ground speed in knots over ten, each rounded to the nearest, `---` or `--` when absent, then the state tags. Data blocks do not yet avoid one another (LS-401, M8)."
+}

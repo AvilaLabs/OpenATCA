@@ -1,0 +1,6 @@
+{
+  "id": "OA-RPL-003",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This applies to recorded/offline replay and evaluation; the current replay path is not a live control or alert path.",
+  "register_clause": "A position older than the flight's last position time never overwrites it: the row's position fields are dropped and the row is counted as out of order (per flight and in total), while its other fields still apply, with the exceptions of OA-RPL-201. An equal or newer position applies. A row without a usable position (absent or malformed) is never out of order, and leaves the position time as it was (OA-RPL-200)."
+}

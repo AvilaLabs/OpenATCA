@@ -1,0 +1,6 @@
+{
+  "id": "OA-GRIB-001",
+  "function": "unused_grib2_subset",
+  "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+  "register_clause": "Reads sections 0 to 8 of GRIB Edition 2: several messages back to back in one file, several fields in one message (sections 4 to 7 repeated, section 3 optionally omitted so the previous grid holds), and the local-use section is skipped."
+}

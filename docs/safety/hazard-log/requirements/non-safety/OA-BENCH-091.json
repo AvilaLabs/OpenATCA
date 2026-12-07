@@ -1,0 +1,6 @@
+{
+  "id": "OA-BENCH-091",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "The retained test is FIXM decoder root classification, while the removed SFDPS/TBFM/TFMS rejection counters and assigned-altitude rescan are extraction/report accounting. These data-quality counts do not select operational tracks or alerts; only the decoder classification remains currently verified. Historical source only: the removed oa-bench extraction counts for SFDPS, TBFM and TFMS refusals and field errors, plus assigned-altitude rescan counts; the retained decoder test does not verify those counters or their propagation into scoring.",
+  "register_clause": "The retained FIXM decoder classifies no root, other local root names, a MessageCollection with a non-NAS namespace, and the supported NAS MessageCollection with bounded categories and without retaining raw names or namespaces."
+}

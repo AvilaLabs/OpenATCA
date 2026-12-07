@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-418",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "A longer confirmation window could turn a garbled address into a false target; the guard and the scored ghost case keep the window from adding false tracks while sparse reporters are shown."
+}

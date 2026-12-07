@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-006",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: An aircraft accelerating at 1 m/s^2 is tracked to under 10 m RMS position and 2 m/s RMS speed."
+}

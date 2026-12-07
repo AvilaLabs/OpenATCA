@@ -1,0 +1,6 @@
+{
+  "id": "OA-MATH-025",
+  "function": "geodetic_and_navigation_geometry",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains geodetic_and_navigation_geometry; failure can contribute to the stated hazard. Register clause: `powi(NaN, 0) = 1`; every other NaN result of `powi` is the canonical NaN, whatever the payload or sign of the input."
+}

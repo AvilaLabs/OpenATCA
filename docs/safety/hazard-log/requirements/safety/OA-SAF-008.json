@@ -1,0 +1,6 @@
+{
+  "id": "OA-SAF-008",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains safety_net_state_and_display; failure can contribute to the stated hazard. Register clause: The altitude band is inclusive at both ends and empty when reversed. Tested at both boundaries and on a reversed band (`the_altitude_band_is_inclusive_at_both_ends`)."
+}

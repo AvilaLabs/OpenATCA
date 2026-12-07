@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-020",
+  "function": "offline_adsb_archive_tooling",
+  "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+  "register_clause": "A clip frames reports with any grouping, including the earlier one of up to 60 000 reports per frame, and `decode_payload` gives the same reports in the same order."
+}

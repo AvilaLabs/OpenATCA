@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-034",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-001",
+  "rationale": "Engineering safety candidate: this register clause constrains traffic_and_safety_status_display; failure can contribute to the stated hazard. Register clause: A legend text that runs past the right edge of a narrow screen (down to the 64-pixel minimum) is marked there with a two-pixel bar in the text colour and counted (`legend_cut`), and the command line prints the whole legend, so the cycles, range and HIDDEN list are never cut without notice. A wide enough screen prints nothing extra (the default HIDDEN line already runs past 800 pixels). The legend stays in its fixed strip (it is marked, not wrapped)."
+}

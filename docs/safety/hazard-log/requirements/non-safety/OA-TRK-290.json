@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-290",
+  "function": "tracker_diagnostics_and_bounded_work_evidence",
+  "rationale": "This measures or accounts for storage, work, timing, or diagnostics, rather than which aircraft state is selected or whether an alert is issued.",
+  "register_clause": "Once the output table is full, an advance computes no further row: the rows it could not emit (the remaining ticks of each confirmed track, to the tick at which the track is dropped) are counted in the table's overflow count in one pass over the tracks, with no work per tick. One confirmed track, a one-row table, 100 ms ticks and an advance of one hour compute at most two rows (36,001 before) and count exactly the rows left out."
+}

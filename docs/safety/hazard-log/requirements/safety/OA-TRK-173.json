@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-173",
+  "function": "surveillance_time_gates_and_track_lifecycle",
+  "hazard_id": "HZ-SURV-TIME-001",
+  "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: The tracker keeps the newest update time any track has had and uses it, not a scan of every slot, to jump over the ticks that no track could still use: the rows of a run with drops and gaps of hours are those the full scan gave, bit for bit, and the kept time is never older than any live track's."
+}

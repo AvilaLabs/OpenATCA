@@ -1,0 +1,6 @@
+{
+  "id": "OA-TIFF-016",
+  "function": "terrain_obstacle_and_minimum_altitude_data",
+  "hazard_id": "HZ-TERRAIN-001",
+  "rationale": "Engineering safety candidate: this register clause constrains terrain_obstacle_and_minimum_altitude_data; failure can contribute to the stated hazard. Register clause: On the real USGS 3DEP 1 arc-second tiles (`OPENATCA_DATA`) every tile is 3612 by 3612, pixel-is-area, its nominal degree begins on an integer degree at a pixel corner, shared borders with the east and north neighbours coincide in position, agree in value to within a metre for all but a fraction of a percent of samples, and match far better than the same overlap shifted by one pixel; skipped when the variable is unset."
+}

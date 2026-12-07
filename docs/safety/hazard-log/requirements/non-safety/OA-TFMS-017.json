@@ -1,0 +1,6 @@
+{
+  "id": "OA-TFMS-017",
+  "function": "offline_sample_and_coverage_diagnostics",
+  "rationale": "This is empirical sample or coverage diagnostics rather than the message-to-state mapping used by an operational function.",
+  "register_clause": "Every message of the real TFMS sample (`OPENATCA_SCDS`, directories named `tfms*`) decodes with no reject and no unknown path; the test reports messages, rows by type, rejects by reason, field errors by field, distinct flights and throughput, which must be at least 20,000 messages per second (parse and decode, one thread, release builds); it skips when the variable is unset."
+}
