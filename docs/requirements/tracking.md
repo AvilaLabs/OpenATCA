@@ -297,15 +297,17 @@
   -0.0057 and -86.5 / -0.0043, RIC -4.8 / 0.2187 and 9.9 / 0.2216. Twenty radars are few and the table holds the recordings'
   radars only.
   - **Widening.** With the 75 m prior the gate on a reference (four sigma, about 300 m and 0.65 degree) refuses a radar
-    biased beyond it for good. While a radar has taken no reference, `REG_WIDEN_AFTER_GATED` (20) consecutive refused
-    residuals of references on one axis, all on one side (a consistent bias, not noise; a residual on the other side
-    restarts the run, one inside the gate on that axis leaves it), widen the prior of that axis one step: sigma times 2,
+    biased beyond it for good. While a radar has taken no reference and is not suspect, `REG_WIDEN_AFTER_GATED` (20) refused
+    residuals of references on one axis, all on one side with no limit of time and none on the other side between
+    them (a consistent bias, not noise; a residual on the other side restarts the run, one inside the gate on that axis
+    leaves it as it was; a take-back of a suspect estimate clears the runs), widen the prior of that axis one step: sigma times 2,
     at most 250 m and 0.25 degree, the earlier prior, whose gate is about 1 km and 1 degree. The refused residuals are those of the
     estimator's own gate and those of Mode S plots the wide gate of the association refused (`HARD_GATE_CHI2`; the reference
     must be eligible); a radar that is refused 20 more at the largest raises `RegState::not_converging` (counted in
     `not_converging_events`, cleared when a reference is taken), shown on the scope as `REG NOT CONVERGING <radar> <count>`
     (`FeedState::RegistrationNotConverging`, `registration_notice` of the replay adapter, `REGISTRATION_NOT_CONVERGING_<n>` in
-    the session's logs). The 20 is a guess: no radar of the four recordings was widened. The widening takes no reference by
+    the session's logs). A radar whose suspect estimate is taken back is not converging again only after a new run
+    at the largest prior, since the take-back restores the estimate and clears the runs. The 20 is a guess: no radar of the four recordings was widened. The widening takes no reference by
     itself: a reference is still taken only when the references agree, are stable and pass the gate. A single reference
     that tells a consistent lie can widen the prior (its refused plots are all on one side); that costs the updates the
     earlier prior cost and nothing more. In the registration scenario of `fusion.rs` a true bias of 400 m with 0.8
@@ -330,6 +332,9 @@
     only through the association gate, which a bias of about 550 m or more keeps from applying a plot to its reference, so
     such a radar takes no reference and says nothing. The scenarios of OA-TRK-074 that tell the lie after two minutes of
     honest reports keep the honest estimate.
+  - **Hole: the banners have no session caller.** `registration_notice` builds the banners of suspect and not converging
+    for a fusion's radars, but no production session runs the fusion yet (the regional session runs one tracker), so neither
+    banner is raised in production; `REG-NOTICE-NO-SESSION-CALLER` in the hazard log (`revisit: true`).
   - **Hole: registration on, the live cards.** Registration is off by default in the `oa-ppb` card and the byte-identical
     off path is unchanged by this prior. With registration on (ADS-B sigma 10 m), the four recordings against the
     same tree with the earlier 250 m prior: position median and p95 are better on all four, longer swaps are lower on three,

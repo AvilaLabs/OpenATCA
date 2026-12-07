@@ -2249,6 +2249,12 @@ fn reg_eligible(f: &Fusion, key: u32, row: &OutRow, plot: &RadarPlot) -> bool {
         && plot.range_m >= REG_MIN_RANGE_M
 }
 
+/// Whether a plot the wide gate refused is read for the widening of its radar's prior: registration
+/// is on and its reference is eligible. (With registration off nothing reads the residual.)
+fn refusal_counts(f: &Fusion, key: u32, row: &OutRow, plot: &RadarPlot) -> bool {
+    f.cfg.registration && reg_eligible(f, key, row, plot)
+}
+
 /// The height of a track row above the ellipsoid, metres, as the registration residual uses it.
 fn row_height_m(row: &OutRow) -> f64 {
     f64::from(row.alt_ft) * FT_M
@@ -2632,10 +2638,9 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
             if tracker_note_radar_disagreement(&mut f.tracker, p.addr, until) {
                 f.stats.radar_disagree += 1;
             }
-            // A refused plot of an eligible reference still tells a radar that has taken none how
-            // far from its references it is (the widening of OA-TRK-445).
-            // (Nothing is eligible with registration off: no reference is remembered.)
-            let refused = reg_eligible(f, p.addr, &row, p)
+            // With registration on, a refused plot of an eligible reference still tells a radar
+            // that has taken none how far from its references it is (the widening of OA-TRK-445).
+            let refused = refusal_counts(f, p.addr, &row, p)
                 .then(|| residual_for(f, radar, &row, p))
                 .flatten();
             if let Some(d) = dec.get_mut(j) {

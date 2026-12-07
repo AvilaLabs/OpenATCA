@@ -494,7 +494,8 @@ fn side(d: f64) -> i8 {
 /// ([`REG_WIDEN_FACTOR`], at most [`REG_PRIOR_SIGMA_RANGE_MAX_M`] and
 /// [`REG_PRIOR_SIGMA_AZ_MAX_DEG`]); a run at the largest raises [`RegState::not_converging`].
 fn note_gated(r: &mut RegState, d: (f64, f64), gate: (f64, f64)) {
-    if r.used != 0 {
+    // A suspect radar's references are in doubt: it widens nothing until the doubt is cleared.
+    if r.used != 0 || r.suspect {
         return;
     }
     let (nr, sr) = gated_run(r.gate_n_r, r.gate_side_r, d.0, gate.0);
@@ -842,6 +843,8 @@ impl Estimate {
         r.cs_r = self.cs_r;
         r.cs_a = self.cs_a;
         (r.cs_n, r.cs_sum_r, r.cs_sum_a, r.cs_var_r, r.cs_var_a) = self.cs;
+        // The runs of refused residuals counted since the estimate was taken do not carry over.
+        (r.gate_n_r, r.gate_side_r, r.gate_n_a, r.gate_side_a) = (0, 0, 0, 0);
     }
 }
 
@@ -1786,6 +1789,32 @@ mod tests {
         assert_eq!(gated_run(4, 1, -300.001, 300.0), (1, -1));
         assert_eq!(gated_run(4, 1, f64::NAN, 300.0), (4, 1));
         assert_eq!(gated_run(u32::MAX, 1, 301.0, 300.0), (u32::MAX, 1));
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn a_suspect_radar_widens_nothing_and_a_take_back_clears_the_runs() {
+        let mut r = reg_new();
+        r.suspect = true;
+        refuse(&mut r, 3 * REG_WIDEN_AFTER_GATED, 2_000.0, 0.0);
+        assert_eq!((r.widened, r.gate_n_r, r.var_range_m2), (0, 0, 5_625.0));
+        reg_note_refused(&mut r, &resid_of(2_000.0, 100.0, 0.0, 0.01));
+        assert_eq!((r.widened, r.gate_n_r, r.gate_n_a), (0, 0, 0));
+        // A run counted before the estimate is restored does not carry over.
+        let mut r = reg_new();
+        let kept = Estimate::of(&r);
+        refuse(&mut r, REG_WIDEN_AFTER_GATED - 1, 2_000.0, 0.7);
+        assert_eq!(
+            (r.gate_n_r, r.gate_n_a),
+            (REG_WIDEN_AFTER_GATED - 1, REG_WIDEN_AFTER_GATED - 1)
+        );
+        kept.restore(&mut r);
+        assert_eq!(
+            (r.gate_n_r, r.gate_side_r, r.gate_n_a, r.gate_side_a),
+            (0, 0, 0, 0)
+        );
+        refuse(&mut r, 1, 2_000.0, 0.7);
+        assert_eq!((r.widened, r.gate_n_r), (0, 1));
     }
 
     // REQ: OA-TRK-445

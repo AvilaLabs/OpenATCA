@@ -4899,6 +4899,12 @@
     },
     {
       "type": "UNMET",
+      "id": "REG-NOTICE-NO-SESSION-CALLER",
+      "revisit": true,
+      "detail": "The scope banners REG SUSPECT (OA-TRK-074) and REG NOT CONVERGING (OA-TRK-445) are built by registration_notice of oa-scope-replay from each radar's RegState, and the digest and log of the regional session carry them, but no production code calls registration_notice: the regional session runs one tracker, not the fusion (its own code says fusion is R4), so no RegState reaches its feed statuses (radar_work_notice has the same gap). Both statuses are therefore silent in production until a session runs the fusion. Revisit when a session runs the fusion: call registration_notice for every radar of fusion_registration each frame, with a test through the session that a suspect radar and a not-converging radar each appear on the scope. Mitigates HZ-SURV-ASSOC-001 when closed (OA-TRK-445, OA-TRK-074)."
+    },
+    {
+      "type": "UNMET",
       "id": "REG-UNADDRESSED-NO-WIDENING",
       "revisit": true,
       "detail": "The widening of the prior and the registration not converging status are fed by references whose plots carry a Mode S address and whose plots the wide gate or the estimator's gate refuses. A radar whose plots carry no address reaches them only through the association gate, which a bias of about 550 m or more (in the scenario, 2 km, or 0.8 degree with 400 m) keeps from ever applying a plot to its reference: such a radar keeps the 75 m prior, takes no reference and says nothing. Revisit after 0.1.0. Mitigates HZ-SURV-ASSOC-001 when closed (OA-TRK-445)."
@@ -13507,13 +13513,13 @@
         },
         {
           "requirement_id": "OA-TRK-445",
-          "file": "validation/oa-cov-check/tests/calibration/alert.rs",
-          "test_name": "alert_outcome_table"
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_radar_that_has_taken_a_reference_does_not_widen"
         },
         {
           "requirement_id": "OA-TRK-445",
-          "file": "validation/oa-cov-check/tests/calibration/alert.rs",
-          "test_name": "alert_outcome_at_twice_the_prior_and_with_a_300_m_radar_is_reported"
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_gate_of_a_refused_residual_is_four_sigma_of_the_two_variances_on_each_axis"
         },
         {
           "requirement_id": "OA-TRK-445",
