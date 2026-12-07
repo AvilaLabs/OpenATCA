@@ -3231,6 +3231,79 @@ mod tests {
             .collect()
     }
 
+    /// Every column `set_state` must leave alone, as text.
+    fn columns_but_state(t: &Tracker) -> String {
+        format!(
+            "{:?}",
+            (
+                (&t.key, &t.ident, &t.ident_ns, &t.ident_conflict),
+                (
+                    &t.first_ns,
+                    &t.confirmed_ns,
+                    &t.last_ns,
+                    &t.disagree_until_ns
+                ),
+                (&t.code_conflict, &t.expected_ns, &t.updates, &t.hits),
+                (&t.ring_len, &t.ring_head, &t.mv_on, &t.mv_start_ns),
+                (
+                    &t.mv_first_ns,
+                    &t.mv_first_sens,
+                    &t.mv_old_vote_ns,
+                    &t.mv_snap
+                ),
+                (&t.stats, t.high, t.active, t.clock_ns),
+            )
+        )
+    }
+
+    // `set_state` writes the state column and the sorted list of confirmed slots and nothing
+    // else: every other column, the counters and the clock are as they were after each kind of
+    // transition (confirm in any order, confirm again, unconfirm, drop a confirmed slot, a state
+    // change between two states that are not confirmed, a slot past the table), and the list
+    // after each is exactly the confirmed slots, ascending, of the length their number. The
+    // refused-report proof stubs `set_state` to the state column alone and relies on this.
+    // REQ: OA-TRK-354
+    #[test]
+    fn set_state_changes_only_the_state_column_and_the_sorted_confirmed_list() {
+        let mut t = tracker_new(&cfg(1, 0)).unwrap();
+        for s in 0..8 {
+            t.key[s] = 0x100 + s as u32;
+            t.first_ns[s] = 10 + s as i64;
+            t.last_ns[s] = 20 + s as i64;
+            t.updates[s] = 30 + s as u32;
+            t.hits[s] = 1 + s as u8;
+            t.mv_on[s] = (s % 2) as u8;
+        }
+        t.high = 8;
+        let steps: [(usize, u8, &[u32]); 12] = [
+            (5, CONFIRMED, &[5]),
+            (2, CONFIRMED, &[2, 5]),
+            (7, CONFIRMED, &[2, 5, 7]),
+            (0, CONFIRMED, &[0, 2, 5, 7]),
+            (2, CONFIRMED, &[0, 2, 5, 7]),
+            (5, TENTATIVE, &[0, 2, 7]),
+            (5, TENTATIVE, &[0, 2, 7]),
+            (3, TENTATIVE, &[0, 2, 7]),
+            (3, FREE, &[0, 2, 7]),
+            (0, FREE, &[2, 7]),
+            (7, FREE, &[2]),
+            (8, CONFIRMED, &[2]),
+        ];
+        for (slot, state, want) in steps {
+            let before = columns_but_state(&t);
+            let mut expected_state = t.state.clone();
+            if slot < expected_state.len() {
+                expected_state[slot] = state;
+            }
+            set_state(&mut t, slot, state);
+            assert_eq!(columns_but_state(&t), before, "slot {slot} state {state}");
+            assert_eq!(t.state, expected_state, "slot {slot} state {state}");
+            assert_eq!(confirmed_slots(&t), want, "slot {slot} state {state}");
+            assert_eq!(t.confirmed_n, want.len(), "slot {slot} state {state}");
+            assert_eq!(confirmed_by_scan(&t), want, "slot {slot} state {state}");
+        }
+    }
+
     // The list of confirmed slots equals a scan of every slot's state after every step of a long
     // pseudo-random run of reports (late, far apart, from many addresses on a table smaller than
     // their number), time advances, snapshots and a checkpoint, and the rows of a tick are those

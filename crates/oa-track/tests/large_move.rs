@@ -14,9 +14,9 @@ mod common;
 
 use common::*;
 use oa_track::{
-    output_new, r95_m_of, tracker_flush, tracker_log, tracker_moves_active, tracker_new,
-    tracker_note_radar_disagreement, tracker_predict, tracker_set_expected_interval, tracker_stats,
-    tracker_update, Measurement, TrackOutput, Tracker, TrackerConfig, TrackerStats,
+    output_new, r95_m_of, tracker_flush, tracker_live_iter, tracker_log, tracker_moves_active,
+    tracker_new, tracker_note_radar_disagreement, tracker_predict, tracker_set_expected_interval,
+    tracker_stats, tracker_update, Measurement, TrackOutput, Tracker, TrackerConfig, TrackerStats,
     O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_TICK, O_UNCERTAIN,
 };
 
@@ -1219,7 +1219,13 @@ fn refused_reports_leave_the_moves_snapshot_unchanged_over_seeded_cases() {
             "case {case} gap {gap} off {offset} {:?}",
             with.s()
         );
+        let confirmed_before: Vec<u32> = tracker_live_iter(&with.t).map(|(a, _)| a).collect();
         with.feed(&junk);
+        // The sorted list of confirmed slots, which the refused-report proof leaves out, is
+        // the same slots in the same order and of the same length.
+        let confirmed_after: Vec<u32> = tracker_live_iter(&with.t).map(|(a, _)| a).collect();
+        assert_eq!(confirmed_after, confirmed_before, "case {case}");
+        assert_eq!(confirmed_before.len(), 1, "case {case}");
         // Each refused report is the refusal it is, and the move stands.
         let (s, c) = (with.s(), without.s());
         assert_eq!(tracker_moves_active(&with.t), 1, "case {case}");

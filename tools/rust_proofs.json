@@ -388,7 +388,7 @@
         "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
         "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics).",
-        "set_state sets the state column only, without the sorted list of confirmed slots (the list is not in the capture; its upkeep is tested)."
+        "set_state sets the state column only, without the sorted list of confirmed slots (the list is not in the capture; checked elsewhere: the unit test set_state_changes_only_the_state_column_and_the_sorted_confirmed_list in tracker.rs for the transitions, and refused_reports_leave_the_moves_snapshot_unchanged_over_seeded_cases in crates/oa-track/tests/large_move.rs for the list unchanged by refused reports)."
       ],
       "cfgs": [],
       "harness_timeout_seconds": 2000,
