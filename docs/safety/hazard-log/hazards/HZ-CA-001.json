@@ -874,11 +874,6 @@
     {
       "requirement_id": "OA-CA-072",
       "file": "crates/oa-safety/tests/rename.rs",
-      "test_name": "equal_or_zero_keys_change_nothing"
-    },
-    {
-      "requirement_id": "OA-CA-072",
-      "file": "crates/oa-safety/tests/rename.rs",
       "test_name": "a_group_control_follows_the_renamed_key_and_stays_sorted"
     },
     {
