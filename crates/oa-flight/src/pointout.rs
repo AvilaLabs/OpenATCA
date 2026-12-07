@@ -377,10 +377,10 @@ pub fn po_next_expired_except(
     now_ms: i64,
     kept: &[PointOut],
 ) -> Option<PoTransition> {
-    let slot = book
-        .slots
-        .iter_mut()
-        .find(|s| s.state == PoState::Open && po_due(s, now_ms) && !kept.contains(&*s))?;
+    let slot = book.slots.iter_mut().find(|s| {
+        let entry: &PointOut = s;
+        entry.state == PoState::Open && po_due(entry, now_ms) && !kept.contains(entry)
+    })?;
     let done = transition(slot, PoEvent::Expire, PoState::Expired, now_ms);
     *slot = FREE;
     Some(done)
