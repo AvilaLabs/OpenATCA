@@ -102,6 +102,12 @@ pub struct FileLog {
     /// The records whose evidence line waits for the digest of a held control frame, oldest first.
     pending: [u64; HELD_MAX],
     pending_len: usize,
+    /// Whether the last `apply` left its digest waiting.
+    last_deferred: bool,
+    /// When kept, the digest of each settled line, oldest first, until the caller takes them; a
+    /// digest that failed is `None`.
+    keep_settled: bool,
+    settled: Vec<Option<[u8; 32]>>,
 }
 
 impl FileLog {
@@ -120,6 +126,9 @@ impl FileLog {
             deferring: false,
             pending: [0; HELD_MAX],
             pending_len: 0,
+            last_deferred: false,
+            keep_settled: false,
+            settled: Vec::new(),
         })
     }
 
@@ -149,9 +158,41 @@ impl FileLog {
     /// Logs, applies and records the evidence line. A log or evidence failure stops the logging,
     /// states where in the evidence file, and never the session: the input is applied either way.
     pub fn apply(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+        self.apply_inner(runtime, input, true)
+    }
+
+    /// As [`FileLog::apply`], but the digest of a control redraw is taken now, whatever the log
+    /// is doing for the others. Lines that wait are written first.
+    pub fn apply_at_once(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+        self.apply_inner(runtime, input, false)
+    }
+
+    /// Whether the last `apply` left its digest to be taken at the next `settle`.
+    pub fn last_deferred(&self) -> bool {
+        self.last_deferred
+    }
+
+    /// From now on `settle` keeps the digests it takes for [`FileLog::take_settled`].
+    pub fn keep_settled(&mut self) {
+        self.keep_settled = true;
+    }
+
+    /// The digests settled since the last call, oldest first; `None` where the digest failed.
+    pub fn take_settled(&mut self) -> Vec<Option<[u8; 32]>> {
+        std::mem::take(&mut self.settled)
+    }
+
+    fn apply_inner(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        input: &LogInput,
+        allow_deferral: bool,
+    ) -> Applied {
+        self.last_deferred = false;
         // A control redraw may leave its digest for after the frame is shown; any other input
         // first writes the lines that wait, so the evidence stays in the order of the records.
-        let deferrable = self.deferring && defers_digest(input) && self.pending_len < HELD_MAX;
+        let deferrable =
+            allow_deferral && self.deferring && defers_digest(input) && self.pending_len < HELD_MAX;
         if !deferrable {
             self.settle(runtime);
         }
@@ -170,6 +211,7 @@ impl FileLog {
                 if let Some(slot) = self.pending.get_mut(self.pending_len) {
                     *slot = record;
                     self.pending_len += 1;
+                    self.last_deferred = true;
                 }
             } else {
                 // Earlier records come first.
@@ -225,6 +267,12 @@ impl FileLog {
                 None => Evidence::Refused("the frame held for its digest is gone".into()),
             };
             failed += usize::from(matches!(evidence, Evidence::Refused(_)));
+            if self.keep_settled {
+                self.settled.push(match evidence {
+                    Evidence::Control(digest) => Some(digest),
+                    _ => None,
+                });
+            }
             self.write_evidence(record, &evidence);
         }
         self.pending_len = 0;

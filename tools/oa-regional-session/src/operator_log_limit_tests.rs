@@ -34,7 +34,11 @@ fn accepting_runtime() -> crate::runtime::RegionalRuntime {
 
 /// As [`logged_runner`]; with `accepting` the runtime takes the preset and a logged entry audit registry
 /// with principals 1 and 51 (operate) and 53 (configure), so a control command can be accepted.
-fn logged_runner_with(name: &str, log: &Path, accepting: bool) -> (SessionRunner, PathBuf) {
+pub(super) fn logged_runner_with(
+    name: &str,
+    log: &Path,
+    accepting: bool,
+) -> (SessionRunner, PathBuf) {
     let source = String::from_utf8(
         oa_sealed::read(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
@@ -83,7 +87,7 @@ fn logged_runner_with(name: &str, log: &Path, accepting: bool) -> (SessionRunner
     (runner, output)
 }
 
-fn run_line(runner: &mut SessionRunner, line: &str) {
+pub(super) fn run_line(runner: &mut SessionRunner, line: &str) {
     let action = parse_action(line).unwrap();
     assert!(!runner.action(action, stamp_at(0)).unwrap());
 }
@@ -96,13 +100,13 @@ fn stamp_at(monotonic_us: u64) -> ClockStamp {
 }
 
 /// `head` (the verb) then white space, then `tail`, exactly `size` bytes long.
-fn padded(head: &str, tail: &str, size: usize) -> String {
+pub(super) fn padded(head: &str, tail: &str, size: usize) -> String {
     let line = format!("{head}{}{tail}", " ".repeat(size - head.len() - tail.len()));
     assert_eq!(line.len(), size);
     line
 }
 
-const SQUARE: &str = "40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0";
+pub(super) const SQUARE: &str = "40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0";
 
 fn control_lines() -> Vec<(&'static str, String, String)> {
     vec![
@@ -233,7 +237,7 @@ fn an_accepted_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_t
     let _ = fs::remove_dir_all(output);
 }
 
-fn journal_rows(runner: &SessionRunner, kind: &str) -> Vec<String> {
+pub(super) fn journal_rows(runner: &SessionRunner, kind: &str) -> Vec<String> {
     String::from_utf8(operator_journal_bytes(&runner.journal).to_vec())
         .unwrap()
         .lines()

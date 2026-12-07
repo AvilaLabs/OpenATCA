@@ -1143,7 +1143,22 @@ struct SessionRunner {
     fill: crate::fill_monitor::FillMonitor,
     /// Terrain alert markers left out of the scope, summed over the frames so far.
     markers_omitted: u64,
+    /// The journal digests that wait for the frame to be shown, oldest first, as the byte offset
+    /// of each in the journal (`None` where its row was not kept).
+    later: Vec<Option<usize>>,
 }
+
+/// The digest of a control redraw: taken, or left until the frame is shown.
+#[derive(Clone, Copy)]
+enum Digest {
+    Now([u8; 32]),
+    Later,
+}
+
+/// The 64 bytes a digest that is still to come holds in a journal row, and what they become if
+/// the digest cannot be taken.
+const LATER_FILL: u8 = b'g';
+const FAILED_FILL: u8 = b'-';
 
 impl SessionRunner {
     /// Reads every monitored table once and prints each change of fill state to stderr, the
@@ -1181,10 +1196,107 @@ impl SessionRunner {
     /// Logs `input` when there is a log, then applies it; the replay applies the same record
     /// with the same function, so the two cannot differ. A failing log never stops the session.
     fn input(&mut self, input: &LogInput) -> Result<Applied, String> {
-        Ok(match self.log.as_mut() {
+        let applied = match self.log.as_mut() {
+            Some(log) => log.apply_at_once(&mut self.runtime, input),
+            None => apply_with(&mut self.runtime, &mut self.side, input),
+        };
+        self.patch_settled()?;
+        Ok(applied)
+    }
+
+    /// From now on the digest of a control redraw that the console can leave (see
+    /// [`Self::control_later`]) is taken by [`Self::settle_digests`], after the frame is shown.
+    /// Without an input log there is no evidence line to wait, and nothing is left.
+    fn defer_digests(&mut self) -> Result<(), String> {
+        if let Some(log) = self.log.as_mut() {
+            log.keep_settled();
+            log.defer_digests(&mut self.runtime, true)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the digests that wait, writes their evidence lines, and puts them in the journal rows
+    /// that held their place.
+    fn settle_digests(&mut self) -> Result<(), String> {
+        if let Some(log) = self.log.as_mut() {
+            log.settle(&mut self.runtime);
+        }
+        self.patch_settled()
+    }
+
+    /// Puts each digest the log settled into the journal row that held its place. A digest that
+    /// failed leaves dashes there; the evidence line says why.
+    fn patch_settled(&mut self) -> Result<(), String> {
+        let Some(log) = self.log.as_mut() else {
+            return Ok(());
+        };
+        for digest in log.take_settled() {
+            if self.later.is_empty() {
+                return Err("a digest settled that no journal row waited for".into());
+            }
+            let at = self.later.remove(0);
+            let Some(at) = at else { continue };
+            let text = match digest {
+                Some(digest) => oa_sha256::to_hex(&digest),
+                None => String::from_utf8_lossy(&[FAILED_FILL; 64]).into_owned(),
+            };
+            self.journal
+                .bytes
+                .get_mut(at..at + 64)
+                .ok_or("a journal digest lies outside the journal")?
+                .copy_from_slice(text.as_bytes());
+        }
+        Ok(())
+    }
+
+    /// As [`Self::control`], and the digest may be left: then it is [`Digest::Later`], and the row
+    /// that holds it is made with [`Self::journal_row_with`], once.
+    fn control_later(&mut self, input: &LogInput) -> Result<Result<Digest, String>, String> {
+        let applied = match self.log.as_mut() {
             Some(log) => log.apply(&mut self.runtime, input),
             None => apply_with(&mut self.runtime, &mut self.side, input),
+        };
+        let deferred = self.log.as_ref().is_some_and(FileLog::last_deferred);
+        self.patch_settled()?;
+        Ok(match applied.evidence {
+            Evidence::Control(_) if deferred => {
+                self.later.push(None);
+                Ok(Digest::Later)
+            }
+            Evidence::Control(digest) => Ok(Digest::Now(digest)),
+            Evidence::Refused(reason) => Err(reason),
+            other => Err(format!("unexpected evidence {}", other.line())),
         })
+    }
+
+    /// The journal row `row` makes from the digest's text, kept with `keep`. A digest left for
+    /// later holds its place, and the offset of the place is remembered to put the digest there.
+    fn journal_row_with(
+        &mut self,
+        digest: Digest,
+        row: impl Fn(&str) -> String,
+        keep: fn(&mut Self, String) -> Result<(), String>,
+    ) -> Result<(), String> {
+        match digest {
+            Digest::Now(digest) => keep(self, row(&oa_sha256::to_hex(&digest))),
+            Digest::Later => {
+                let held = row(&String::from_utf8_lossy(&[LATER_FILL; 64]));
+                let other = row(&String::from_utf8_lossy(&[b'h'; 64]));
+                let at = held
+                    .bytes()
+                    .zip(other.bytes())
+                    .position(|(a, b)| a != b)
+                    .ok_or("a journal row has no place for its digest")?;
+                let before = self.journal.bytes.len();
+                keep(self, held)?;
+                if self.journal.bytes.len() > before {
+                    if let Some(slot) = self.later.last_mut() {
+                        *slot = Some(before + at);
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     /// As [`Self::input`]; an input the runtime refused is an error.
@@ -1209,6 +1321,7 @@ impl SessionRunner {
         if let Some(line) = self.fill.closing_line() {
             eprintln!("{line}");
         }
+        self.settle_digests()?;
         if let Some(log) = self.log.take() {
             eprintln!("{}", log.finish().line());
         }
@@ -1271,6 +1384,10 @@ impl SessionRunner {
 
     /// A journal row that is not an entry's own: dropped, and counted, when the journal has no
     /// room left before the QUIT's. Never an error.
+    fn journal_push(&mut self, row: String) -> Result<(), String> {
+        operator_journal_push(&mut self.journal, row)
+    }
+
     fn journal_event(&mut self, row: String) -> Result<(), String> {
         let room = MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM;
         if operator_journal_bytes(&self.journal).len() + row.len() > room {
@@ -1292,14 +1409,17 @@ impl SessionRunner {
                 128,
             );
             self.console_redraws += 1;
-            if let Ok(digest) = self.control(&LogInput::Console(safe.clone()))? {
-                self.journal_event(format!(
-                    "CONSOLE\t{ordinal}\t{}\t{}\t{}\t{}\n",
-                    stamp.wall_ms,
-                    stamp.monotonic_ns,
-                    safe,
-                    oa_sha256::to_hex(&digest)
-                ))?;
+            if let Ok(digest) = self.control_later(&LogInput::Console(safe.clone()))? {
+                self.journal_row_with(
+                    digest,
+                    |hex| {
+                        format!(
+                            "CONSOLE\t{ordinal}\t{}\t{}\t{}\t{hex}\n",
+                            stamp.wall_ms, stamp.monotonic_ns, safe
+                        )
+                    },
+                    Self::journal_event,
+                )?;
                 return Ok(());
             }
         }
@@ -1564,14 +1684,12 @@ impl SessionRunner {
     /// is journaled and shown with its reason.
     fn ctl(&mut self, command: CtlCommand, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
         self.reserve_presentation_update()?;
-        match self.control(&LogInput::CtlApply(command))? {
+        match self.control_later(&LogInput::CtlApply(command))? {
             Ok(digest) => {
-                operator_journal_push(
-                    &mut self.journal,
-                    format!(
-                        "CTL\t{ordinal}\t{command:?}\t{}\n",
-                        oa_sha256::to_hex(&digest)
-                    ),
+                self.journal_row_with(
+                    digest,
+                    |hex| format!("CTL\t{ordinal}\t{command:?}\t{hex}\n"),
+                    Self::journal_push,
                 )?;
                 let off_scope = crate::runtime::regional_ctl_off_scope(&self.runtime, command);
                 self.update_overlay(&ctl_row_text(command, off_scope), ordinal, stamp)
@@ -2295,20 +2413,22 @@ impl SessionRunner {
             generation: selected.view.generation,
             identity: Some(selected.identity),
         };
-        match self.control(&select)? {
+        match self.control_later(&select)? {
             Ok(digest) => {
                 self.selected = Some(selected);
-                operator_journal_push(
-                    &mut self.journal,
-                    format!(
-                        "SELECT\t{ordinal}\t{address:08x}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                        selected.view.generation,
-                        selected.view_sequence,
-                        oa_sha256::to_hex(&selected.identity.gufi),
-                        oa_sha256::to_hex(&selected.identity.centre),
-                        oa_sha256::to_hex(&selected.identity.plan_id),
-                        oa_sha256::to_hex(&digest)
-                    ),
+                self.journal_row_with(
+                    digest,
+                    |hex| {
+                        format!(
+                            "SELECT\t{ordinal}\t{address:08x}\t{}\t{}\t{}\t{}\t{}\t{hex}\n",
+                            selected.view.generation,
+                            selected.view_sequence,
+                            oa_sha256::to_hex(&selected.identity.gufi),
+                            oa_sha256::to_hex(&selected.identity.centre),
+                            oa_sha256::to_hex(&selected.identity.plan_id),
+                        )
+                    },
+                    Self::journal_push,
                 )?;
                 self.update_overlay(
                     &self.select_readout(address),
@@ -2693,15 +2813,18 @@ impl SessionRunner {
             })
             .collect::<String>();
         let safe = crate::code_bank_session::with_notice(&sanitized, notice.as_deref(), 128);
-        let digest = self.control(&LogInput::Console(safe.clone()))??;
+        let digest = self.control_later(&LogInput::Console(safe.clone()))??;
         // A typed line is echoed with the journal full too; the row is then dropped and counted.
-        self.journal_event(format!(
-            "CONSOLE\t{ordinal}\t{}\t{}\t{}\t{}\n",
-            stamp.wall_ms,
-            stamp.monotonic_ns,
-            safe,
-            oa_sha256::to_hex(&digest)
-        ))?;
+        self.journal_row_with(
+            digest,
+            |hex| {
+                format!(
+                    "CONSOLE\t{ordinal}\t{}\t{}\t{}\t{hex}\n",
+                    stamp.wall_ms, stamp.monotonic_ns, safe
+                )
+            },
+            Self::journal_event,
+        )?;
         Ok(())
     }
 
@@ -3081,6 +3204,7 @@ fn init_runner_with_holds(
         side,
         fill: crate::fill_monitor::FillMonitor::default(),
         markers_omitted: 0,
+        later: Vec::new(),
     };
     runner.log_sector_config()?;
     runner.log_code_bank()?;
@@ -3735,6 +3859,9 @@ pub fn run_device_session_with_files(
         let mut inactive_discarded = 0u32;
         let mut native_polls = NativePolls::default();
         let mut records_since_present = 0u32;
+        // The digest of a control redraw is taken after the frame is shown, as the response run
+        // measures; the evidence and the journal are the same bytes either way.
+        runner.defer_digests()?;
         let result = (|| {
             while !quit {
                 if native_polls.exhausted()
@@ -3989,6 +4116,7 @@ pub fn run_device_session_with_files(
                     records_since_present = 0;
                     if runner.current_frame.is_some() {
                         present_native(&mut display, &runner.runtime, &mut pixels, width, height)?;
+                        runner.settle_digests()?;
                     }
                 }
             }
@@ -4355,6 +4483,10 @@ mod native_state_tests {
 #[cfg(test)]
 #[path = "operator_log_limit_tests.rs"]
 mod log_limit_tests;
+
+#[cfg(test)]
+#[path = "operator_defer_tests.rs"]
+mod defer_tests;
 
 #[cfg(test)]
 mod entry_console_tests {
