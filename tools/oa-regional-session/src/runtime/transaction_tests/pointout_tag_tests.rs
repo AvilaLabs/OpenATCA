@@ -258,3 +258,53 @@ fn a_flight_with_no_view_at_the_centre_is_listed_and_has_no_ground() {
     gone.gufi = 99;
     assert!(!flight::flight_pointout_listed(&runtime.flights, &gone));
 }
+
+// The flight is in the table and holds a view for another centre only, so the point-out made
+// at this centre ends through the session sweep with its own reason on the audit chain, and the
+// scope draws no mark for it.
+// REQ: OA-FLT-071, OA-DSP-141
+#[test]
+fn the_sweep_ends_a_point_out_on_a_flight_with_no_view_here_and_draws_no_tag() {
+    let mut runtime = runtime_for(Some(ONE), 8192);
+    let rows: Vec<NormalizedEvent> = flight_rows(1, 1, TRACK_ADDRESS, "SECTOR1")
+        .into_iter()
+        .map(|mut row| {
+            row.centre = *b"ZBW\0";
+            row
+        })
+        .collect();
+    regional_step(&mut runtime, &with_flights(1, rows)).expect("scan");
+    regional_step(&mut runtime, &scan(2)).expect("scan");
+    let subject = subject();
+    assert!(flight::flight_pointout_listed(&runtime.flights, &subject));
+    assert!(flight::flight_pointout_ground(&runtime.flights, &subject).is_none());
+    let dir = std::env::temp_dir().join(format!("oa-po-no-view-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).expect("create synthetic output directory");
+    runtime.entry_audit = Some(crate::alert_control::AlertControlAudit {
+        audit_log: dir.join("entry-audit.log"),
+        checkpoint: oa_audit_core::genesis(),
+        registry: crate::entry_audit::local_unit_registry().expect("registry"),
+    });
+    open_one(&mut runtime, 2_000);
+    assert_eq!(open(&runtime), 1);
+    regional_step(&mut runtime, &scan(3)).expect("scan");
+    assert_eq!(open(&runtime), 0, "ended");
+    assert_eq!(tags(&runtime), 0, "and not drawn");
+    let audit = runtime.entry_audit.as_ref().expect("audit");
+    let mut texts = Vec::new();
+    oa_audit_log::shell::read_records(&audit.audit_log, audit.checkpoint, &mut |record| {
+        texts.push(
+            String::from_utf8_lossy(&record.event.details[..usize::from(record.event.details_len)])
+                .into_owned(),
+        );
+    })
+    .expect("the chain verifies");
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(
+        texts[0].contains("result\tENDED: NO VIEW AT THIS CENTRE\n"),
+        "{}",
+        texts[0]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

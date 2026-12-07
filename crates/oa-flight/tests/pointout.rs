@@ -490,3 +490,29 @@ fn a_ground_is_matched_by_flight_and_centre() {
     po_request(&mut book, flight(1), A, B, 1_000).unwrap();
     assert!(po_next_stale(&mut book, 2_000, &[other_flight, ground(1, basis_of(1))]).is_none());
 }
+
+// Derivation: the first flight has no view here and also a changed plan, owner and handoff; the
+// reason is NoView, not PlanReplaced, so no_view is judged before every other ground. The second
+// flight has the same changes with a view and is judged by the usual order, PlanReplaced.
+// REQ: OA-FLT-071
+#[test]
+fn no_view_is_judged_before_every_other_ground() {
+    let mut book = po_new();
+    po_request(&mut book, flight(1), A, B, 1_000).unwrap();
+    po_request(&mut book, flight(2), A, B, 1_000).unwrap();
+    let changed = |n: u128, no_view: bool| {
+        let mut b = basis_of(n);
+        b.plan_id = [b'X'; 12];
+        b.owner = C;
+        b.handoff = b.handoff.wrapping_add(1);
+        let mut g = ground(n, b);
+        g.no_view = no_view;
+        g
+    };
+    let grounds = [changed(1, true), changed(2, false)];
+    let (done, why) = po_next_stale(&mut book, 2_000, &grounds).unwrap();
+    assert_eq!((done.subject, why), (flight(1), PoEnd::NoView));
+    let (done, why) = po_next_stale(&mut book, 2_000, &grounds).unwrap();
+    assert_eq!((done.subject, why), (flight(2), PoEnd::PlanReplaced));
+    assert_eq!(po_len(&book), 0);
+}
