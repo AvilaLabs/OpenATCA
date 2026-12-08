@@ -2,5 +2,5 @@
   "id": "OA-DEMO-011",
   "function": "workspace_static_boundary_verification",
   "rationale": "The check refuses any file, address, storage or network call that the static page is not meant to have; it reads the shipped files and changes no runtime decision.",
-  "register_clause": "The web demo is static files that name nothing outside themselves: one script, one style sheet, a default-src none policy, no outside address, no cookie or storage and one network call, the fetch of the wasm module at load."
+  "register_clause": "The web demo is static files that name nothing outside themselves: one script, one style sheet, a default-src none policy that allows only the page's own fonts, no outside address, no cookie, no storage but the flag that the opening slides were shown, and one network call, the fetch of the wasm module at load."
 }

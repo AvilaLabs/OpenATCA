@@ -101,7 +101,7 @@ def main():
     site = args.site or args.out / 'site'
     if not args.site:
         build.assemble(site, build.build_wasm())
-    site_files = {path.name: path.read_bytes() for path in sorted(site.iterdir())}
+    site_files = {path.relative_to(site).as_posix(): path.read_bytes() for path in sorted(site.rglob('*')) if path.is_file()}
     failures = [f'static: {problem}' for problem in checks.static_problems(site_files)]
     browser_result = measure(site)
     for choice, run in sorted(browser_result['runs'].items()):

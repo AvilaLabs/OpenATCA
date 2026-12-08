@@ -1,43 +1,117 @@
-body { margin: 0 auto; max-width: 1560px; padding: 0 16px; background: #101418; color: #d8dee4; font: 16px/1.45 system-ui, sans-serif; }
-h1 { display: inline; margin: 0 0 0 12px; font-size: 1.1em; }
-header p, header details { margin: 2px 0; }
-.banner { display: inline; margin: 0; padding: 0; color: #e8c15a; font-family: ui-monospace, monospace; letter-spacing: 0.04em; }
-.short { font-size: 0.9em; }
-summary { cursor: pointer; font-size: 0.9em; color: #9aa6b1; }
-.stage { display: flex; align-items: flex-start; gap: 12px; margin: 6px 0; }
-.scope { position: relative; flex: none; width: min(calc(100vw - 280px), 1280px, calc((100vh - 96px) * 16 / 9)); aspect-ratio: 16 / 9; }
-canvas { display: block; width: 100%; height: 100%; background: #000; box-shadow: 0 0 0 1px #39424c; }
+@font-face { font-family: 'B612'; src: url(fonts/B612-Regular.woff2) format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'B612'; src: url(fonts/B612-Bold.woff2) format('woff2'); font-weight: 700; font-display: swap; }
+@font-face { font-family: 'B612 Mono'; src: url(fonts/B612Mono-Regular.woff2) format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'B612 Mono'; src: url(fonts/B612Mono-Bold.woff2) format('woff2'); font-weight: 700; font-display: swap; }
+
+:root {
+  --room: #14161a;
+  --panel: #1f2227;
+  --bevel: #30343b;
+  --placard: #b8b09f;
+  --strip: #e6d9b0;
+  --strip-ink: #2b2519;
+  --lamp: #f0b03c;
+  --cap: #272b31;
+  --text: #e3dfd2;
+  --head: 44px;
+  --rail: 300px;
+  --ratio: 1.7778;
+  --sans: 'B612', system-ui, sans-serif;
+  --mono: 'B612 Mono', ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--room); color: var(--text); font: 15px/22px var(--sans); }
+:focus-visible { outline: 2px solid var(--lamp); outline-offset: 2px; }
+button { font: inherit; color: inherit; border-radius: 0; }
+code { padding: 0 3px; background: var(--room); border: 1px solid var(--bevel); font: 13px var(--mono); }
+
+/* Header */
+.top { display: flex; align-items: center; gap: 16px; height: var(--head); padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--bevel); }
+.top p { margin: 0; }
+.brand { font-weight: 700; letter-spacing: 0.04em; }
+.sub { min-width: 0; overflow: hidden; color: var(--placard); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.nav { display: flex; gap: 8px; margin-left: auto; }
+
+/* Keys: flat caps with a 1 px bevel. The lamp edge marks the one that is on. */
+.key { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--bevel); border-top-color: #484d56; background: var(--cap); cursor: pointer; text-align: center; }
+.key:hover { background: #2e3239; }
+.key:active { background: var(--room); }
+.key[aria-pressed="true"], .key.lit { border-color: var(--lamp); box-shadow: inset 0 -3px 0 var(--lamp); }
+.key:disabled { color: var(--placard); opacity: 0.5; cursor: default; }
+.key:disabled:hover { background: var(--cap); }
+kbd { padding: 0 4px; border: 1px solid var(--bevel); background: var(--room); color: var(--placard); font: 11px/16px var(--mono); }
+.link { padding: 0; border: 0; background: none; color: var(--placard); text-decoration: underline; cursor: pointer; }
+.link:hover { color: var(--text); }
+
+/* Console: the scope fills the height under the header; the rail takes the rest of the width. */
+.console { display: flex; align-items: flex-start; height: calc(100dvh - var(--head)); }
+.scope { position: relative; flex: none; height: min(100%, calc((100vw - var(--rail)) / var(--ratio))); aspect-ratio: var(--ratio); background: #000; }
+canvas { display: block; width: 100%; height: 100%; background: #000; }
+canvas:focus-visible { outline-offset: -2px; }
+canvas.crisp { image-rendering: pixelated; }
 #guide { position: absolute; inset: 0; pointer-events: none; }
 #guide[hidden] { display: none; }
 #guide-lines { position: absolute; inset: 0; width: 100%; height: 100%; }
-#guide-lines line { stroke: #6f9cc2; stroke-width: 1; vector-effect: non-scaling-stroke; opacity: 0.55; }
-#guide-note { position: absolute; right: 6px; bottom: 4px; margin: 0; font-size: 11px; color: #7f95a8; }
-.tag { position: absolute; max-width: 230px; padding: 1px 5px; border: 1px solid #3a5670; border-radius: 3px; background: rgba(12, 18, 24, 0.88); color: #cfe3f5; font-size: 12px; line-height: 1.3; }
-.tools { display: grid; gap: 6px; }
-kbd { padding: 0 4px; border: 1px solid #5b6772; border-radius: 3px; font: 0.8em ui-monospace, monospace; color: #9aa6b1; }
-#drills summary { padding: 6px 10px; border: 1px solid #5b6772; border-radius: 4px; background: #1b2229; color: inherit; font-size: 1em; }
-#drills[open] summary { border-color: #8fb4d6; }
-#drill-list { margin-top: 6px; }
-dialog { max-width: 520px; padding: 14px 16px; border: 1px solid #5b6772; border-radius: 6px; background: #151b21; color: inherit; }
-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
-dialog h2 { margin: 0 0 6px; font-size: 1.1em; }
-dialog textarea { box-sizing: border-box; width: 100%; padding: 6px; border: 1px solid #5b6772; border-radius: 4px; background: #0c1015; color: inherit; font: inherit; }
-dialog .row { display: flex; gap: 8px; margin-top: 10px; }
-.small { font-size: 0.85em; color: #9aa6b1; }
-.bar { display: flex; flex: 1; flex-direction: column; gap: 8px; min-width: 200px; max-width: 260px; }
-.col, .grid { display: grid; gap: 6px; }
-.grid { grid-template-columns: 1fr 1fr; }
-button { padding: 6px 10px; border: 1px solid #5b6772; border-radius: 4px; background: #1b2229; color: inherit; font: inherit; cursor: pointer; }
-button[aria-pressed="true"] { background: #2d4a63; border-color: #8fb4d6; }
-#speeds { display: flex; gap: 6px; }
-#speeds button { flex: 1; padding: 6px 2px; }
-#clock { font-family: ui-monospace, monospace; font-size: 0.8em; }
-#error { color: #ff8f8f; }
-#brief { margin: 6px 0; }
-code { padding: 1px 4px; background: #1b2229; border-radius: 3px; }
-footer { margin: 20px 0; color: #9aa6b1; font-size: 0.9em; }
+#guide-lines line { stroke: var(--lamp); stroke-width: 1; vector-effect: non-scaling-stroke; opacity: 0.55; }
+#guide-note { position: absolute; right: 6px; bottom: 4px; margin: 0; color: var(--placard); font-size: 11px; line-height: 16px; }
+.tag { position: absolute; max-width: 230px; padding: 1px 5px; border: 1px solid var(--bevel); background: rgba(20, 22, 26, 0.92); color: var(--text); font-size: 12px; line-height: 16px; }
+#error { margin: 0; padding: 0 12px; color: #ff9a8a; }
+#error:empty { display: none; }
+.notice { margin: 8px 12px; }
+
+/* Rail */
+.rail { display: flex; flex: 1; flex-direction: column; gap: 14px; align-self: stretch; min-width: 0; padding: 12px; overflow-x: hidden; overflow-y: auto; background: var(--panel); border-left: 1px solid var(--bevel); }
+.group { margin: 0; }
+.placard { margin: 0 0 6px; color: var(--placard); font: 700 11px/16px var(--sans); letter-spacing: 0.08em; text-transform: uppercase; }
+.keys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+#speeds { display: flex; gap: 4px; }
+#speeds .key { flex: 1; padding: 4px 2px; }
+.clockrow { display: flex; flex-direction: column; gap: 8px; }
+#clock { font: 700 20px/24px var(--mono); }
+.tools #drills, #save-log { grid-column: 1 / -1; }
+#drills summary { display: flex; list-style: none; }
+#drills summary::-webkit-details-marker { display: none; }
+#drills[open] summary { border-color: var(--lamp); }
+.drills { display: grid; gap: 6px; margin-top: 6px; }
+.small { color: var(--placard); font-size: 12px; line-height: 18px; }
+.drills .small { margin: 0 0 4px; }
+#brief { margin: 8px 0 0; color: var(--placard); font-size: 12px; line-height: 18px; }
+.credit { margin: auto 0 0; color: var(--placard); font-size: 12px; line-height: 18px; }
+
+/* The strip bay: buff paper strips ruled into fields. The active strip is cocked out of line. */
+.bay { display: grid; gap: 4px; padding-left: 14px; }
+.strip { display: grid; grid-template-columns: 8px 1fr auto; min-height: 44px; padding: 0; border: 1px solid #9c8f66; border-radius: 0; background: var(--strip); color: var(--strip-ink); cursor: pointer; text-align: left; transition: transform 120ms; }
+.strip:hover { background: #efe3bd; }
+.strip .stub { border-right: 1px solid rgba(43, 37, 25, 0.45); background: #d2c493; }
+.strip .name { padding: 4px 8px; font: 700 12px/16px var(--sans); letter-spacing: 0.04em; text-transform: uppercase; align-self: center; }
+.strip .ids { white-space: pre-line; display: flex; flex-direction: column; justify-content: center; min-width: 6.5em; padding: 4px 8px; border-left: 1px solid rgba(43, 37, 25, 0.45); font: 12px/16px var(--mono); }
+.strip[aria-pressed="true"] { transform: translateX(-14px); box-shadow: inset 3px 0 0 var(--lamp); }
+
+/* Dialogs and the opening slides */
+dialog { width: min(560px, calc(100vw - 24px)); padding: 20px 22px; border: 1px solid var(--bevel); border-top-color: #484d56; border-radius: 0; background: var(--panel); color: var(--text); }
+dialog::backdrop { background: rgba(20, 22, 26, 0.86); }
+dialog h2 { margin: 0 0 8px; font: 700 20px/26px var(--sans); }
+dialog p { margin: 0 0 12px; }
+dialog textarea { width: 100%; padding: 6px; border: 1px solid var(--bevel); border-radius: 0; background: var(--room); color: inherit; font: inherit; }
+dialog .row { display: flex; gap: 8px; margin-top: 12px; }
+dialog.long { max-height: calc(100dvh - 24px); overflow-y: auto; }
+.slides { display: grid; }
+.slide { grid-area: 1 / 1; opacity: 0; visibility: hidden; transition: opacity 150ms, visibility 0s 150ms; }
+.slide.current { opacity: 1; visibility: visible; transition: opacity 150ms; }
+.slide h2 { margin-bottom: 10px; }
+.slidebar { display: flex; align-items: center; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--bevel); }
+.slidebar .count { margin: 0 auto; color: var(--placard); font: 12px/16px var(--mono); }
+
+/* Under 900 px the rail goes below the scope. */
 @media (max-width: 900px) {
-  .stage { flex-direction: column; }
-  .scope { width: 100%; }
-  .bar { max-width: none; width: 100%; }
+  .top { flex-wrap: wrap; height: auto; padding: 8px 12px; gap: 4px 16px; }
+  .sub { order: 3; flex: 1 0 100%; white-space: normal; }
+  .console { display: block; height: auto; }
+  .scope { width: 100%; height: auto; }
+  .rail { border-left: 0; border-top: 1px solid var(--bevel); }
+  .credit { margin-top: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .strip, .slide, .slide.current { transition: none; }
 }

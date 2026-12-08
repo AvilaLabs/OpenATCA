@@ -8,9 +8,10 @@ the engine refuses any bytes but the pinned ones. The exported names are the `ws
 the only file allowed to carry them (`OA-TRC-270`). `ws_drill`, `ws_drills`, `ws_entry_len` and `ws_guide` serve
 the failure drills, the problem report and the guide layer (`OA-DEMO-015` to `OA-DEMO-017`).
 
-Static files, in `web/`: `index.html`, `demo.js` (the page), `api.js` (the wasm calls), `demo.css`. The page
-fetches `demo.wasm` once and then makes no network call, uses no storage and loads nothing from outside
-(`OA-DEMO-011`).
+Static files, in `web/`: `index.html`, `demo.js` (the page), `api.js` (the wasm calls), `slides.js` (the opening
+slides), `demo.css` and `fonts/` (B612 and B612 Mono as woff2, SIL OFL; sources and hashes in `fonts/FONTS.md`). The
+page fetches `demo.wasm` once and then makes no network call and loads nothing from outside. Its one stored value is
+the flag that the opening slides were shown (`OA-DEMO-011`). `ci/test_slides.mjs` tests the slides' state.
 
 Build the site: `python3 tools/build_web_demo.py --out DIR` (release wasm with a 4 MiB stack, custom sections
 stripped, page files copied). CI runs `tools/check_web_demo_parity.py` (the native session of `crates/oa-demo-engine/tests/web_replay.rs` and the wasm module give the

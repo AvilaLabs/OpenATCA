@@ -609,11 +609,12 @@ This check is a library. No product binary runs it yet, and it has been run only
   - **Tests.** `tools/test_web_demo_checks.py` (the limits, their boundaries and the percentile),
     `tools/oa-web-demo/ci/measure.js` and `tools/check_web_demo_budgets.py` (CI).
 - **OA-DEMO-011** The web demo is static files that name nothing outside themselves: `index.html`, `demo.js`,
-  `api.js`, `demo.css` and `demo.wasm`; one script, one style sheet, a content policy of `default-src 'none'`, no
-  outside address, no font, image, frame or form, no cookie or storage, and one network call, the fetch of the wasm
-  module at load. CI refuses any other file and any other call. The page shows the banner `OPENATCA R-SIDE PROTOTYPE -
+  `api.js`, `slides.js`, `demo.css`, the four B612 fonts as woff2 with their licence text (`fonts/`) and `demo.wasm`;
+  one script, one style sheet, a content policy of `default-src 'none'` that allows only the page's own fonts, no
+  outside address, no image, frame or form, no cookie, no storage but the one flag `openatca-demo-intro-v1` (that the
+  opening slides were shown, set by `demo.js` alone), and one network call, the fetch of the wasm module at load. CI refuses any other file and any other call. The page shows the banner `OPENATCA R-SIDE PROTOTYPE -
   NOT ERAM`, the line "Airline traffic at 9,000 ft and above, from public ADS-B" and the cut's ODbL line.
-  - **Tests.** `tools/test_web_demo_checks.py` and `tools/check_web_demo_budgets.py` (CI).
+  - **Tests.** `tools/test_web_demo_checks.py`, `tools/oa-web-demo/ci/test_slides.mjs` and `tools/check_web_demo_budgets.py` (CI).
 - **OA-DEMO-012** The web demo's sector and flight plans are a second pinned asset, `validation/demo-cut/denver-sector-1.oads`,
   made by `.github/scripts/demo_sector.py` (standard library only, the same bytes every run) from the FAA NASR cycle of
   29 Oct 2026, the pinned adsb.lol hour and the traffic cut. The sector is our own: twelve real NASR waypoints, one per

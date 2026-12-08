@@ -21,8 +21,11 @@ LIMITS = {
     'input_to_frame_ms': 100.0,
 }
 
-SHIPPED = {'index.html', 'demo.js', 'api.js', 'demo.css', 'demo.wasm'}
-PAGE = SHIPPED - {'demo.wasm'}
+# The fonts (B612, SIL OFL) are the page's own files, beside their licence text. They are not part of the
+# page's 50 kB; the total limit counts them.
+FONTS = {f'fonts/{name}' for name in ('B612-Regular.woff2', 'B612-Bold.woff2', 'B612Mono-Regular.woff2', 'B612Mono-Bold.woff2', 'OFL.txt')}
+PAGE = {'index.html', 'demo.js', 'api.js', 'slides.js', 'demo.css'}
+SHIPPED = PAGE | FONTS | {'demo.wasm'}
 
 
 def gzip_size(data):
@@ -64,7 +67,7 @@ def evaluate(measured, limits=LIMITS):
 
 
 FORBIDDEN_JS = (
-    'XMLHttpRequest', 'WebSocket', 'EventSource', 'sendBeacon', 'document.cookie', 'localStorage',
+    'XMLHttpRequest', 'WebSocket', 'EventSource', 'sendBeacon', 'document.cookie',
     'sessionStorage', 'indexedDB', 'importScripts', 'import(', 'http://', 'https://', 'Worker(',
     'serviceWorker', 'caches.',
 )
@@ -91,15 +94,24 @@ def static_problems(files):
         problems.append('index.html embeds or submits something')
     if "default-src 'none'" not in html:
         problems.append("index.html has no default-src 'none' policy")
+    if "font-src 'self'" not in html:
+        problems.append("index.html does not allow the page's own fonts (font-src 'self')")
     css = files.get('demo.css', b'').decode('utf-8', 'replace')
-    if 'url(' in css or '@import' in css or '@font-face' in css:
-        problems.append('demo.css loads something')
+    # The only thing the stylesheet loads is one of the page's own fonts, from fonts/.
+    loads = [re.fullmatch(r"""['"]?(fonts/[\w-]+\.woff2)['"]?""", target.strip()) for target in re.findall(r'url\(([^)]*)\)', css)]
+    if '@import' in css or any(m is None or m.group(1) not in FONTS for m in loads):
+        problems.append('demo.css loads something but its own fonts')
     fetches = 0
-    for name in sorted(PAGE & {'demo.js', 'api.js'} & names):
+    for name in sorted(PAGE & {'demo.js', 'api.js', 'slides.js'} & names):
         text = files[name].decode('utf-8', 'replace')
         for token in FORBIDDEN_JS:
             if token in text:
                 problems.append(f'{name} uses {token}')
+        if 'localStorage' in text:
+            # Only demo.js, only to read and write the intro flag under its one key.
+            uses = re.findall(r'localStorage\.(\w+)\(([^),]*)', text)
+            if name != 'demo.js' or len(uses) != text.count('localStorage') or any(m not in ('getItem', 'setItem') or k.strip() != 'INTRO_KEY' for m, k in uses):
+                problems.append(f'{name} uses localStorage other than for the intro flag')
         for target in re.findall(r"""\bfrom\s+['"]([^'"]+)['"]""", text):
             if not target.startswith('./'):
                 problems.append(f'{name} imports {target}')

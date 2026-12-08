@@ -2,25 +2,23 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenATCA controller demo</title>
 <link rel="stylesheet" href="demo.css">
 </head>
 <body>
-<header>
-<p class="banner">OPENATCA R-SIDE PROTOTYPE - NOT ERAM</p>
-<h1>OpenATCA controller demo</h1>
-<p class="short">One sector over recorded real traffic, in this browser. Select an aircraft, type an entry, and watch the pilot and the safety nets answer.</p>
-<details>
-<summary>About this demo</summary>
-<p>One sector over recorded real traffic, in this browser. Choose a position of our own sector, LOW (9,000 ft to below FL240) or HIGH (FL240 to FL450), north-west or south-east of a dividing line, select an aircraft, type an entry, and watch the simulated pilot and the safety nets answer. Airline traffic at 9,000 ft and above, from public ADS-B.</p>
-</details>
+<header class="top">
+<p class="brand">OpenATCA</p>
+<p class="sub">Controller demo · prototype, not an FAA system</p>
+<div class="nav">
+<button id="about-open" class="key" type="button" aria-haspopup="dialog">About</button>
+<button id="feedback-open" class="key" type="button" aria-haspopup="dialog">Feedback</button>
+</div>
 </header>
-<main>
 <p id="error" role="alert"></p>
-<noscript><p>This demo needs JavaScript and WebAssembly.</p></noscript>
-<div class="stage">
+<noscript><p class="notice">This demo needs JavaScript and WebAssembly.</p></noscript>
+<main class="console">
 <div class="scope">
 <canvas id="scope" width="1280" height="720" tabindex="0" aria-label="Controller scope"></canvas>
 <div id="guide" hidden>
@@ -28,37 +26,62 @@
 <p id="guide-note">Plain-language guide by OpenATCA. It is not FAA material or training.</p>
 </div>
 </div>
-<div class="bar">
-<div id="choices" class="col" role="group" aria-label="Scenario"></div>
-<div id="positions" class="grid" role="group" aria-label="Position of our own sector"></div>
-<div id="speeds" role="group" aria-label="Speed"></div>
-<span id="clock"></span>
-<div class="tools" role="group" aria-label="Tools">
-<button id="guide-toggle" type="button" aria-pressed="false" title="Label each part of the screen in plain words (G, when the entry line is empty)">Guide <kbd>G</kbd></button>
-<details id="drills">
-<summary title="Switch a failure on and see what the scope shows. Press it again to end it.">Drills</summary>
-<div id="drill-list" class="col" role="group" aria-label="Failure drills"></div>
-</details>
-<button id="report-open" type="button" title="Save a file for us to replay what you saw (? key)">Report a problem <kbd>?</kbd></button>
-<button id="save-log" type="button">Save input log</button>
-</div>
-</div>
-</div>
+<aside class="rail" aria-label="Console">
+<section class="group" aria-labelledby="g-position">
+<h2 id="g-position" class="placard">Position</h2>
+<div id="positions" class="keys" role="group" aria-label="Position of our own sector"></div>
+</section>
+<section class="group" aria-labelledby="g-scenario">
+<h2 id="g-scenario" class="placard">Scenario</h2>
+<div id="choices" class="bay" role="group" aria-label="Scenario"></div>
 <p id="brief"></p>
+</section>
+<section class="group" aria-labelledby="g-clock">
+<h2 id="g-clock" class="placard">Clock</h2>
+<div class="clockrow">
+<span id="clock" title="Recorded time, 17 November 2026"></span>
+<div id="speeds" class="keys" role="group" aria-label="Speed"></div>
+</div>
+</section>
+<section class="group" aria-labelledby="g-tools">
+<h2 id="g-tools" class="placard">Tools</h2>
+<div class="keys tools" role="group" aria-label="Tools">
+<details id="drills">
+<summary class="key" title="Switch a failure on and see what the scope shows. Press it again to end it.">Drills</summary>
+<div id="drill-list" class="drills" role="group" aria-label="Failure drills"></div>
+</details>
+<button id="report-open" class="key" type="button" title="Save a file for us to replay what you saw (? key)">Report <kbd>?</kbd></button>
+<button id="guide-toggle" class="key" type="button" aria-pressed="false" title="Label each part of the screen in plain words (G, when the entry line is empty)">Guide <kbd>G</kbd></button>
+<button id="save-log" class="key" type="button">Save input log</button>
+</div>
+</section>
+<p class="credit"><span id="licence"></span> <button id="data-open" class="link" type="button" aria-haspopup="dialog">About this data</button></p>
+</aside>
 <dialog id="report" aria-labelledby="report-title">
 <h2 id="report-title">Report a problem</h2>
 <p>Tell us what you saw and what you expected. The demo is paused while this is open.</p>
 <textarea id="report-note" rows="6" maxlength="2000" aria-label="What went wrong"></textarea>
 <p class="small">Nothing is sent anywhere: this page sends nothing over the network. Saving makes one file on your computer with your note, the scenario and position, the recorded time, the build, and everything you entered and every drill you ran, so that we can replay exactly what you saw. Send that file to us yourself, if you wish.</p>
-<div class="row"><button id="report-save" type="button">Save report</button><button id="report-cancel" type="button">Cancel</button></div>
+<div class="row"><button id="report-save" class="key" type="button">Save report</button><button id="report-cancel" class="key" type="button">Cancel</button></div>
 </dialog>
-<p class="help">Click an aircraft to select it. Type an entry such as <code>ASSIGNED 11000</code> and press Enter. The minus and equals keys, the arrow keys and Home change the range and the view; the mouse wheel never moves the scope. The four positions are units 1 to 4 (LOW NW, LOW SE, HIGH NW, HIGH SE) and ALPHA holds the one you work: try <code>RELIEF 1 BRAVO</code>, then <code>BRIEF 1 1</code> for the first page of the briefing and <code>ACCEPT RELIEF 1 BRAVO</code>. <code>SIGNIN</code>, <code>SIGNOUT</code> and <code>CANCEL RELIEF</code> are the operated console's own entries. G turns the guide on and off when nothing is typed; ? opens the problem report.</p>
-</main>
-<footer>
+<dialog id="data" class="long" aria-labelledby="data-title">
+<h2 id="data-title">About this data</h2>
+<p>One sector over recorded real traffic, in this browser. Choose a position of our own sector, LOW (9,000 ft to below FL240) or HIGH (FL240 to FL450), north-west or south-east of a dividing line, select an aircraft, type an entry, and watch the simulated pilot and the safety nets answer. Airline traffic at 9,000 ft and above, from public ADS-B.</p>
 <p>Airline traffic at 9,000 ft and above, from public ADS-B: one recorded hour, 17 November 2026, 21:00 to 22:00 UTC, over the Colorado Front Range. The sector drawn is our own and is split by altitude and by a line between two of its corners into four positions; the aircraft of the other position have a limited block (callsign and altitude). It is inside the Denver Center boundary, and is not an FAA sector. Its corners, fixes and airways are FAA NASR data of 29 October 2026, which is public. The flight plans are synthetic, made by us from the recorded tracks and the FAA's published preferred and coded departure routes where one fits; none was filed by anyone. The aircraft type is the one the ADS-B archive carries, and the airports of a callsign are from the Virtual Radar Server standing data (CC0) where it has them.</p>
-<p id="licence"></p>
+<p>Click an aircraft to select it. Type an entry such as <code>ASSIGNED 11000</code> and press Enter. The minus and equals keys, the arrow keys and Home change the range and the view; the mouse wheel never moves the scope. The four positions are units 1 to 4 (LOW NW, LOW SE, HIGH NW, HIGH SE) and ALPHA holds the one you work: try <code>RELIEF 1 BRAVO</code>, then <code>BRIEF 1 1</code> for the first page of the briefing and <code>ACCEPT RELIEF 1 BRAVO</code>. <code>SIGNIN</code>, <code>SIGNOUT</code> and <code>CANCEL RELIEF</code> are the operated console's own entries. G turns the guide on and off when nothing is typed; ? opens the problem report.</p>
 <p>This demo is a prototype and makes no ERAM or STARS claim. It runs entirely in your browser and sends nothing anywhere.</p>
-</footer>
+<div class="row"><button id="data-close" class="key" type="button">Close</button></div>
+</dialog>
+<dialog id="intro" aria-labelledby="intro-title">
+<div class="slides"></div>
+<div class="slidebar">
+<button id="intro-skip" class="key" type="button">Skip</button>
+<span id="intro-count" class="count" aria-live="polite"></span>
+<button id="intro-back" class="key" type="button">Back</button>
+<button id="intro-next" class="key" type="button">Next</button>
+</div>
+</dialog>
+</main>
 <script type="module" src="demo.js"></script>
 </body>
 </html>

@@ -38,10 +38,11 @@ def assemble(out, wasm_path):
     """Writes the shipped files into `out` (a new directory) and returns their bytes by name."""
     out.mkdir(parents=True, exist_ok=False)
     files = {}
-    for name in sorted(checks.PAGE):
+    for name in sorted(checks.PAGE | checks.FONTS):
         files[name] = (WEB / name).read_bytes()
     files['demo.wasm'] = checks.strip_custom_sections(Path(wasm_path).read_bytes())
     for name, data in files.items():
+        (out / name).parent.mkdir(exist_ok=True)
         (out / name).write_bytes(data)
     return files
 

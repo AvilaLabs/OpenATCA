@@ -1,6 +1,7 @@
 // The controller web demo page. It runs in this browser from static files: one module, no server, no
-// network after the module has loaded, no storage.
+// network after the module has loaded. The one thing it stores is that the opening slides were shown.
 import {DRILLS, buildReport, hidOf, load, recordedTime} from './api.js';
+import {Intro, SLIDES, trapFocus} from './slides.js';
 
 const SPEEDS = [0, 1, 2, 4];
 const MAX_DRAW_HZ = 30;
@@ -22,13 +23,37 @@ const drillsMenu = document.getElementById('drills');
 const reportBox = document.getElementById('report');
 const reportNote = document.getElementById('report-note');
 const FRAME_WIDTH = 1280;
+const INTRO_KEY = 'openatca-demo-intro-v1';
+const introBox = document.getElementById('intro');
+const dataBox = document.getElementById('data');
 
-const state = {demo: null, choice: 0, position: 0, code: 0, guide: false, resumeSpeed: 1, speed: 1, accumulatedMs: 0, lastTime: null, lastDraw: 0, dirty: true, ended: false};
+const state = {demo: null, choice: 0, position: 0, code: 0, guide: false, resumeSpeed: 1, speed: 1, accumulatedMs: 0, lastTime: null, lastDraw: 0, dirty: true, ended: false, holds: new Set()};
+
+// The demo is paused while any dialog holds it, and goes on at the speed it had when the last one lets go.
+function hold(name, on) {
+  if (on) {
+    if (state.holds.size === 0) {
+      state.resumeSpeed = state.speed;
+      setSpeed(0);
+    }
+    state.holds.add(name);
+  } else if (state.holds.delete(name) && state.holds.size === 0) {
+    setSpeed(state.resumeSpeed);
+  }
+}
+
+// The scope is as big as the window leaves it; the page takes its shape from the frame the engine makes.
+// Where the frame is drawn at a whole number of device pixels the browser keeps its pixels square.
+function fitScope() {
+  document.documentElement.style.setProperty('--ratio', String(canvas.width / canvas.height));
+  const scale = (canvas.clientWidth * window.devicePixelRatio) / canvas.width;
+  canvas.classList.toggle('crisp', scale >= 1 && Math.abs(scale - Math.round(scale)) < 0.02);
+}
 
 function show(seconds) {
   const m = String(Math.floor(seconds / 60)).padStart(2, '0');
   const s = String(seconds % 60).padStart(2, '0');
-  clock.textContent = `Recorded time 17 Nov 2026 21:${m}:${s}Z`;
+  clock.textContent = `21:${m}:${s}Z`;
 }
 
 // A choice and a position make the code the module takes: the choice in the low two bits, then 1 to 4 for LOW NW, LOW SE, HIGH NW, HIGH SE.
@@ -185,9 +210,8 @@ function saveFile(name, text, type) {
 }
 
 function openReport() {
-  if (reportBox.open) return;
-  state.resumeSpeed = state.speed;
-  setSpeed(0);
+  if (reportBox.open || introBox.open || dataBox.open) return;
+  hold('report', true);
   reportBox.showModal();
   reportNote.focus();
 }
@@ -234,22 +258,38 @@ function setSpeed(speed) {
   for (const button of speeds.children) button.setAttribute('aria-pressed', String(Number(button.dataset.speed) === speed));
 }
 
+function strip(name, text) {
+  const field = document.createElement('span');
+  field.className = name;
+  field.textContent = text;
+  return field;
+}
+
+// The aircraft a scenario names, one to a line, from its brief; free play names none and starts at the top of the hour.
+function stripIds(choice) {
+  const ids = [...new Set(state.demo.brief(choice).match(/\b[A-Z]{3}\d{1,4}\b/g) ?? [])];
+  return ids.length === 0 ? '21:00' : ids.join('\n');
+}
+
 function wire() {
   for (let choice = 0; choice <= 3; choice += 1) {
     const button = document.createElement('button');
+    button.className = 'strip';
     button.dataset.choice = String(choice);
-    button.textContent = state.demo.title(choice);
+    button.append(strip('stub', ''), strip('name', state.demo.title(choice)), strip('ids', stripIds(choice)));
     button.addEventListener('click', () => { begin(choice); canvas.focus(); });
     choices.append(button);
   }
   POSITIONS.forEach((name, n) => {
     const button = document.createElement('button');
+    button.className = 'key';
     button.textContent = name;
     button.addEventListener('click', () => { begin(state.choice, n + 1); canvas.focus(); });
     positions.append(button);
   });
   for (const speed of SPEEDS) {
     const button = document.createElement('button');
+    button.className = 'key';
     button.dataset.speed = String(speed);
     button.textContent = speed === 0 ? 'Pause' : `${speed}x`;
     button.addEventListener('click', () => { setSpeed(speed); canvas.focus(); });
@@ -257,6 +297,7 @@ function wire() {
   }
   for (const [code, label, title] of DRILLS) {
     const button = document.createElement('button');
+    button.className = 'key';
     button.dataset.drill = String(code);
     button.textContent = label;
     button.title = title;
@@ -275,8 +316,8 @@ function wire() {
   document.getElementById('report-open').addEventListener('click', openReport);
   document.getElementById('report-save').addEventListener('click', saveReport);
   document.getElementById('report-cancel').addEventListener('click', () => reportBox.close());
-  reportBox.addEventListener('close', () => { setSpeed(state.resumeSpeed); canvas.focus(); });
-  window.addEventListener('resize', () => { state.dirty = true; });
+  reportBox.addEventListener('close', () => { hold('report', false); canvas.focus(); });
+  window.addEventListener('resize', () => { fitScope(); state.dirty = true; });
   canvas.addEventListener('pointerdown', (event) => {
     const box = canvas.getBoundingClientRect();
     const x = Math.min(Math.max(Math.floor(((event.clientX - box.left) * canvas.width) / box.width), 0), canvas.width - 1);
@@ -287,7 +328,9 @@ function wire() {
   });
   // The wheel and the trackpad never move the scope: no wheel handler is bound to it.
   document.addEventListener('keydown', (event) => {
-    if (reportBox.open || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (reportBox.open || introBox.open || dataBox.open || event.ctrlKey || event.metaKey || event.altKey) return;
+    // A focused key or summary takes Enter and Space itself.
+    if (event.target.closest('button, summary') && (event.code === 'Enter' || event.code === 'Space')) return;
     // G is for the guide only when nothing is typed: no entry word starts with it. ? is not an entry character.
     if (event.code === 'KeyG' && !event.shiftKey && state.demo.entryLength === 0) {
       setGuide(!state.guide);
@@ -314,13 +357,107 @@ function wire() {
   });
 }
 
+// The opening slides: the first visit, About, and Feedback (which opens the last). The flag is the only thing stored.
+function slidesSeen() {
+  try {
+    return localStorage.getItem(INTRO_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function slidesRemember() {
+  try {
+    localStorage.setItem(INTRO_KEY, '1');
+  } catch {
+    // Storage is off: the slides show once for each page load.
+  }
+}
+
+function wireIntro() {
+  const deck = introBox.querySelector('.slides');
+  const next = document.getElementById('intro-next');
+  const back = document.getElementById('intro-back');
+  const count = document.getElementById('intro-count');
+  const slides = SLIDES.map(({title, text}, n) => {
+    const slide = document.createElement('section');
+    slide.className = 'slide';
+    slide.id = `slide-${n + 1}`;
+    const heading = document.createElement('h2');
+    heading.id = `slide-title-${n + 1}`;
+    heading.textContent = title;
+    const body = document.createElement('p');
+    body.textContent = text;
+    slide.append(heading, body);
+    deck.append(slide);
+    return slide;
+  });
+  const controls = () => [document.getElementById('intro-skip'), back, next].filter((control) => !control.disabled);
+  const intro = new Intro({
+    seen: slidesSeen(),
+    remember: slidesRemember,
+    onChange: (open, index) => {
+      slides.forEach((slide, n) => {
+        slide.classList.toggle('current', n === index);
+        slide.toggleAttribute('inert', n !== index);
+        slide.setAttribute('aria-hidden', String(n !== index));
+      });
+      introBox.setAttribute('aria-labelledby', `slide-title-${index + 1}`);
+      count.textContent = `${index + 1} of ${SLIDES.length}`;
+      back.disabled = index === 0;
+      next.textContent = intro.last ? 'Done' : 'Next';
+      if (open) {
+        hold('intro', true);
+        const was = introBox.open;
+        if (!was) introBox.showModal();
+        // Next takes the focus on opening, and again if the key that had it has just gone dark.
+        if (!was || !controls().includes(document.activeElement)) next.focus();
+      } else {
+        if (introBox.open) introBox.close();
+        hold('intro', false);
+        canvas.focus();
+      }
+    },
+  });
+  next.addEventListener('click', () => intro.next());
+  back.addEventListener('click', () => intro.back());
+  document.getElementById('intro-skip').addEventListener('click', () => intro.close());
+  document.getElementById('about-open').addEventListener('click', () => intro.about());
+  document.getElementById('feedback-open').addEventListener('click', () => intro.feedback());
+  // Escape closes a modal dialog by itself; the close event brings the state into line.
+  introBox.addEventListener('close', () => intro.close());
+  introBox.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab') return;
+    const list = controls();
+    const to = trapFocus(list.length, list.indexOf(document.activeElement), event.shiftKey);
+    if (to >= 0) {
+      list[to].focus();
+      event.preventDefault();
+    }
+  });
+  return intro;
+}
+
+function wireData() {
+  document.getElementById('data-open').addEventListener('click', () => {
+    hold('data', true);
+    dataBox.showModal();
+  });
+  document.getElementById('data-close').addEventListener('click', () => dataBox.close());
+  dataBox.addEventListener('close', () => { hold('data', false); canvas.focus(); });
+}
+
 try {
   state.demo = await load('demo.wasm');
   wire();
+  wireData();
+  const intro = wireIntro();
   begin(0);
   document.getElementById('licence').textContent = state.demo.licence();
   setSpeed(1);
+  fitScope();
   canvas.focus({preventScroll: true});
+  intro.start();
   requestAnimationFrame(frame);
 } catch (error) {
   document.getElementById('error').textContent = `The demo did not start: ${error.message}`;

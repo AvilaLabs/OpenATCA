@@ -7,12 +7,14 @@ import web_demo_checks as w
 
 GOOD = {
     'index.html': (
-        b'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'
+        b'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; font-src \'self\'">'
         b'<link rel="stylesheet" href="demo.css"><script type="module" src="demo.js"></script>'
     ),
-    'demo.js': b"import {load} from './api.js';\nawait load('demo.wasm');\n",
+    'demo.js': b"import {load} from './api.js';\nimport {Intro} from './slides.js';\nawait load('demo.wasm');\n",
+    'slides.js': b'export class Intro {}\n',
     'api.js': b"export async function load(url) { return fetch(url); }\n",
-    'demo.css': b'body { margin: 0; }\n',
+    'demo.css': b'@font-face { font-family: B612; src: url(fonts/B612-Regular.woff2) format("woff2"); }\nbody { margin: 0; }\n',
+    **{name: b'font' for name in w.FONTS},
     'demo.wasm': b'\x00asm\x01\x00\x00\x00',
 }
 
@@ -81,7 +83,7 @@ class Checks(unittest.TestCase):
         self.assertEqual(got['wasm_gzip_bytes'], got['files']['demo.wasm'])
         self.assertEqual(
             got['page_gzip_bytes'],
-            sum(got['files'][n] for n in ('index.html', 'demo.js', 'api.js', 'demo.css')),
+            sum(got['files'][n] for n in ('index.html', 'demo.js', 'api.js', 'slides.js', 'demo.css')),
         )
         self.assertEqual(w.gzip_size(b'a' * 1000), w.gzip_size(b'a' * 1000))
         self.assertLess(w.gzip_size(b'a' * 1000), 100)
@@ -109,12 +111,39 @@ class Checks(unittest.TestCase):
         self.assertTrue(with_('index.html', lambda b: b + b'<img src="x.png">'))
         self.assertTrue(with_('index.html', lambda b: b.replace(b"default-src 'none'", b'')))
         self.assertTrue(with_('demo.css', lambda b: b + b'a { background: url(x.png) }'))
+        self.assertTrue(with_('demo.css', lambda b: b + b'a { src: url(fonts/Other.woff2) }'))
+        self.assertTrue(with_('demo.css', lambda b: b + b'a { src: url(https://x.example/B612-Bold.woff2) }'))
+        self.assertTrue(with_('demo.css', lambda b: b + b'@import "x.css";'))
+        self.assertTrue(with_('index.html', lambda b: b.replace(b"font-src 'self'", b'')))
         for token in w.FORBIDDEN_JS:
             self.assertTrue(with_('demo.js', lambda b, t=token: b + t.encode()), token)
         self.assertTrue(with_('api.js', lambda b: b + b'fetch("/x");'))
         self.assertTrue(with_('demo.js', lambda b: b + b"import x from 'https-free';"))
         self.assertTrue(with_('demo.js', lambda b: b.replace(b'demo.wasm', b'other.wasm')))
         self.assertEqual(with_('api.js', lambda b: b.replace(b'fetch(url)', b'url')), ['the page has 0 fetch calls, not one'])
+
+    # REQ: OA-DEMO-011
+    def test_storage_is_only_the_intro_flag_in_demo_js(self):
+        def with_(name, extra):
+            files = copy.deepcopy(GOOD)
+            files[name] += extra
+            return w.static_problems(files)
+
+        flag = b"const a = localStorage.getItem(INTRO_KEY);\nlocalStorage.setItem(INTRO_KEY, '1');\n"
+        self.assertEqual(with_('demo.js', flag), [])
+        self.assertTrue(with_('demo.js', b"localStorage.getItem('other');"))
+        self.assertTrue(with_('demo.js', b"localStorage.removeItem(INTRO_KEY);"))
+        self.assertTrue(with_('demo.js', b"const s = localStorage;"))
+        self.assertTrue(with_('api.js', flag))
+        self.assertTrue(with_('slides.js', flag))
+        self.assertTrue(with_('demo.js', b'sessionStorage.getItem(INTRO_KEY);'))
+
+    # REQ: OA-DEMO-010
+    def test_the_fonts_count_in_the_total_but_not_in_the_page(self):
+        got = w.sizes(GOOD)
+        self.assertEqual(sorted(w.FONTS), sorted(n for n in GOOD if n.startswith('fonts/')))
+        self.assertEqual(got['total_gzip_bytes'], sum(got['files'].values()))
+        self.assertEqual(got['page_gzip_bytes'], sum(got['files'][n] for n in w.PAGE))
 
     # REQ: OA-DEMO-010
     def test_the_strip_keeps_every_section_but_the_custom_ones(self):
