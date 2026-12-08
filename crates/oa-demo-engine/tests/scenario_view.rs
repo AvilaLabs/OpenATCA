@@ -127,3 +127,67 @@ fn the_scenarios_pair_is_listed_first_in_the_banner() {
         );
     });
 }
+
+/// Block-over-block and block-over-symbol overlaps in the frame as drawn: pairs of data block boxes that cross, and
+/// blocks that cover another aircraft's symbol (12 px box about it).
+fn overlaps(demo: &WebDemo) -> (usize, usize) {
+    let marks = demo.aircraft_marks();
+    let (mut blocks, mut symbols) = (0, 0);
+    for (n, &(_, s, b)) in marks.iter().enumerate() {
+        let Some(b) = b else { continue };
+        for (m, &(_, s2, b2)) in marks.iter().enumerate() {
+            if n == m {
+                continue;
+            }
+            if let Some(b2) = b2.filter(|_| m > n) {
+                if b[0] < b2[2] && b2[0] < b[2] && b[1] < b2[3] && b2[1] < b[3] {
+                    blocks += 1;
+                }
+            }
+            if b[0] < s2.0 + 6 && s2.0 - 6 < b[2] && b[1] < s2.1 + 6 && s2.1 - 6 < b[3] {
+                symbols += 1;
+            }
+        }
+        let _ = s;
+    }
+    (blocks, symbols)
+}
+
+// Label crowding at each position over frames of the busiest minutes: the count printed for the record and bounded.
+// REQ: OA-DEMO-022
+#[test]
+fn the_blocks_of_each_position_overlap_no_more_than_the_ceiling() {
+    with_room(|| {
+        let owned = Owned::new();
+        // Block pairs and covered symbols, summed over 60 frames a position, with the room measured and a little over.
+        // Before the alert tag and the destination row were placed with their blocks the sums were (113, 68), (95, 76),
+        // (69, 25) and (71, 23). What is left is the traffic around the airport, where the ring places run out.
+        let ceilings = [(66, 58), (68, 58), (12, 6), (16, 6)];
+        for (position, ceiling) in (1..=4_u32).zip(ceilings) {
+            let mut demo = WebDemo::new(&owned.assets(), position << 2).unwrap();
+            let (mut total, mut frames) = ((0, 0), 0);
+            let (mut engine_own, mut placed_all) = (0, 0);
+            for second in 1..=1_200_usize {
+                step(&mut demo, 1);
+                if second % 20 != 0 {
+                    continue;
+                }
+                demo.render().unwrap();
+                let (b, s) = overlaps(&demo);
+                let (own, placed) = demo.placement_overlaps();
+                engine_own += own;
+                placed_all += placed;
+                total = (total.0 + b, total.1 + s);
+                frames += 1;
+            }
+            // The placement's own count is of the same boxes, so the two agree on block pairs.
+            assert_eq!(engine_own, total.0 as u64, "position {position}");
+            assert!(placed_all > 1_900, "{placed_all}");
+            assert_eq!(frames, 60);
+            assert!(
+                total.0 <= ceiling.0 && total.1 <= ceiling.1,
+                "position {position}: {total:?} over the ceiling {ceiling:?}"
+            );
+        }
+    });
+}

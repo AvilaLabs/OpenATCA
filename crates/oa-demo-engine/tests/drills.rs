@@ -528,6 +528,9 @@ fn the_guide_marks_of_a_frame_are_what_the_engine_drew_and_do_not_change_it() {
         step(&mut demo, steps);
         demo.render().unwrap();
         let first = demo.guide();
+        if std::env::var_os("OA_REGEN").is_some() {
+            std::fs::write(golden, &first).unwrap();
+        }
         assert_eq!(first, std::fs::read_to_string(golden).unwrap(), "{golden}");
         // Asking is not drawing: the frame, and so the replay digests, are the same with or without it.
         assert_eq!(demo.guide(), first);

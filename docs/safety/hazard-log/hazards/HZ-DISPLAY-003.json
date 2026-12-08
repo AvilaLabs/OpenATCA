@@ -15,7 +15,8 @@
     "OA-DSP-160",
     "OA-DEMO-019",
     "OA-DEMO-020",
-    "OA-DEMO-021"
+    "OA-DEMO-021",
+    "OA-DEMO-022"
   ],
   "source_refs": [
     {
@@ -112,6 +113,11 @@
       "requirement_id": "OA-DEMO-021",
       "file": "crates/oa-demo-engine/tests/scenario_view.rs",
       "test_name": "the_scenarios_pair_is_listed_first_in_the_banner"
+    },
+    {
+      "requirement_id": "OA-DEMO-022",
+      "file": "crates/oa-demo-engine/tests/scenario_view.rs",
+      "test_name": "the_blocks_of_each_position_overlap_no_more_than_the_ceiling"
     }
   ],
   "proof_refs": []

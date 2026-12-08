@@ -741,6 +741,15 @@ This check is a library. No product binary runs it yet, and it has been run only
     the controller reads first. Next: confirm with controller play-tests.
   - **Tests.** `crates/oa-demo-engine/tests/scenario_view.rs` (`the_scenarios_pair_is_listed_first_in_the_banner`),
     `tools/oa-web-demo/ci/test_entry.mjs`.
+- **OA-DEMO-022** The recorded demo places the alert tag above a data block and the block's fourth row, the destination, with the
+  block in the product's placement (`oa-display::block_places` rings), so neither is drawn over another block. Over 60
+  frames at 20 s steps of the free-play replay at each of the four positions, pairs of overlapping blocks (rows and tag)
+  and blocks covering another aircraft's symbol do not exceed the ceilings of the test: (66, 58), (68, 58), (12, 6) and
+  (16, 6). They were (113, 68), (95, 76), (69, 25) and (71, 23) before the tag and the row took room. What remains is
+  the traffic around the airport, where the ring places run out.
+  - **Sources.** Ours, unsourced: the product states no overlap figure for the demo; the audit that blocks stay on their aircraft is
+    OA-REG-085 (`tools/oa-regional-session`, w2-54). Next: confirm with controller play-tests.
+  - **Tests.** `crates/oa-demo-engine/tests/scenario_view.rs` (`the_blocks_of_each_position_overlap_no_more_than_the_ceiling`).
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
   other attributes.
   - **Fails** when a requirement has no test, proof or data run, or a tag names an unknown

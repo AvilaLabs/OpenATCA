@@ -188,6 +188,12 @@ impl WebDemo {
         self.session.engine().drawn_aircraft()
     }
 
+    /// Pairs of data blocks the placement left overlapping in the last frame, and how many blocks it placed.
+    pub fn placement_overlaps(&self) -> (u64, u64) {
+        let c = self.session.engine().counters();
+        (c.label_overlap_pairs, c.labels_placed)
+    }
+
     /// Every aircraft under a pixel of the last frame, nearest first.
     pub fn aircraft_under(&self, x: i32, y: i32) -> Vec<u32> {
         self.session.engine().aircraft_under(x, y)

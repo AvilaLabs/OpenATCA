@@ -3879,7 +3879,19 @@ fn declutter_labels(
         };
         let start = starts.get(source).copied().unwrap_or(0);
         let end = ends.get(source).copied().unwrap_or(0);
-        let old = text_bounds(list, start, end);
+        // The alert tag above the rows is part of what the controller reads, so it is placed with them: a tag that
+        // took no room was drawn over the next block.
+        let tag = tag_rows.get(source).copied().flatten();
+        let mut old = text_bounds(list, start, end);
+        if let Some(t) = tag {
+            let tag_box = text_bounds(list, t, t + 1);
+            old = LabelBounds {
+                x0: old.x0.min(tag_box.x0),
+                y0: old.y0.min(tag_box.y0),
+                x1: old.x1.max(tag_box.x1),
+                y1: old.y1.max(tag_box.y1),
+            };
+        }
         let size = (old.x1 - old.x0, old.y1 - old.y0);
         let (mut bounds, _) = choose_label_bounds(
             center,
@@ -3932,7 +3944,6 @@ fn declutter_labels(
                 projection,
             );
         }
-        let tag = tag_rows.get(source).copied().flatten();
         for n in tag.into_iter().chain(start..end) {
             if let Some(x) = list.texts.x.get_mut(n) {
                 *x += (bounds.x0 - old.x0) * 16;
@@ -3941,7 +3952,7 @@ fn declutter_labels(
                 *y += (bounds.y0 - old.y0) * 16;
             }
         }
-        // Where a click on the block lands: its rows and the alert tag above them.
+        // Where a click on the block lands, and the room it takes: its rows and the alert tag above them.
         let mut hit = text_bounds(list, start, end);
         if let Some(t) = tag {
             let tag_box = text_bounds(list, t, t + 1);
@@ -3957,7 +3968,7 @@ fn declutter_labels(
             placed.get_mut(placed_count),
             placed_near.get_mut(placed_count),
         ) {
-            *slot = text_bounds(list, start, end);
+            *slot = hit;
             *near = near_airport.get(source).copied().unwrap_or(false);
             placed_count += 1;
         }
