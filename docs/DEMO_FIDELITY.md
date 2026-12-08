@@ -244,3 +244,27 @@ These rows record what the demo does where no ERAM or STARS behaviour is claimed
 | F2-MAP-01 | ORD public procedure map | CIFP_261029.zip, exact archive SHA in generated ord_map.rs; four selected STAR/approach fix sequences, dashed synthetic DCTs, KORD reference point and reciprocal runway threshold centerlines. | PRIMARY-FAA coordinates; OpenATCA rendering | Each fix/name/line and runway has an in-app trace ID; fix names inside12NM are hidden except the selected finals’ CIFP F fixes, symbols retained; no SWIM or inferred sector data |
 | F2-LABEL-01 | Label placement and leader | Eight compass directions × two leader lengths (60/160 canvas pixels), lexical callsign order. Shared renderer glyph metrics, 2 px padding, block/fix/target obstacles; fix names yield in airport/IAF-FAF/other priority. Actual geometry tested at 0/5/15/30/60 min. No runway number labels at 60 NM or wider. | OpenATCA behavior, project demo requirement 2026-11-26 | Active; shared native/WASM renderer, no current ERAM placement claim |
 | F2-SAFETY-01 | Configured safety nets | Real oa-ca on tracked pairs every scan; explicit development adaptation 3NM/1000ft,60s lookahead,5s hysteresis. MSAW terrain/obstacle/altimeter adaptation, approach-path and area proximity unconfigured. | OpenATCA implementation; task-level FAA alert evidence only | Real CA state/count; grey preview limits; public C90 MVA pin alone is not a terrain warning floor |
+
+## Web demo sector and flight plans (row w6-11, OA-DEMO-012)
+
+What the controller web demo shows, and where each part comes from. The demo is a prototype and makes no ERAM or STARS claim.
+
+| Part | Status | Source |
+|---|---|---|
+| Traffic | Real | adsb.lol, 17 Nov 2026, 21:00 to 22:00 UTC, airline callsigns at 9,000 ft and above inside 80 NM of 39.40 N 104.90 W; ODbL 1.0 |
+| Fixes, navaids, airports, airways, the Denver Center boundary | Real, FAA, public | NASR cycle of 29 Oct 2026 (a US government work, 17 USC 105) |
+| The sector boundary | Ours | Twelve real NASR waypoints chosen by a stated rule (one per 30 degrees of bearing, 40 to 74 NM from the circle centre, nearest 67 NM) and joined by straight lines; the script refuses a ring that leaves ZDV. No FAA sector boundary is public; this is not one |
+| The sector's altitude limits (9,000 ft to FL450) and its four positions | Ours | The floor of the traffic cut and the top of the demo's flight levels. The sector is split at FL240 into LOW and HIGH, and each of those by the line between two of the ring's corner fixes (HEDDD and SMMUR) into NW and SE, so each of the four positions works 21 aircraft or fewer at once (measured every second of the hour: LOW NW peak 18 median 12, LOW SE 21 and 13, HIGH NW 19 and 10, HIGH SE 15 and 7). The page's choice of position decides which blocks are full (aircraft in the position's own ring and band) and which are limited (callsign and altitude) |
+| The neighbours WEST and EAST | Ours | Names of the demo's handoff units, marked as handoff boundary points where the ring crosses the parallel of its centre, west and east. They are not FAA sectors or facilities |
+| Airways drawn | Real, filtered | J and Q routes only, the segments inside our ring (41); the fixes drawn are the points of those airways and the fixes most plans use inside it, the VORs and the towered airports |
+| Flight plans | Synthetic, never filed | Made by `.github/scripts/demo_sector.py` for each aircraft (257): 34 from a CDR route and 2 from a PFR route the recorded track fits, 221 direct |
+| A plan's origin or destination | Seen, from the standing data or from the route | From the standing data means the callsign's leg in the Virtual Radar Server routes that the recorded track fits (`ROUTE FROM VRS STANDING DATA`). Seen means the first or last report of the hour is on or within 2,000 ft of an airport and within 5 NM of it. The end that was not seen is the route's only when every route that fits equally well names the same airport; otherwise it is unknown and the plan is direct |
+| Altitude shown for a plan | Recorded, or not known | `RECORDED LEVEL FLnnn` for the 104 aircraft that stay within 1,000 ft of one altitude while in the circle; `REQUESTED ALT NOT KNOWN` for the other 153, which climb or descend in it (a flight that is descending into KDEN at 13,000 ft has no recorded request, and the highest level of the hour would mislead the controller) |
+| Aircraft type | Real, where known | The `t` field of the adsb.lol archive the hour was clipped from names a type for 237 of 257 aircraft (`validation/demo-cut/denver-types-1.csv`, made by `demo_types.py`), the Virtual Radar Server standing data (CC0, commit `dac8943`) is the fallback and adds none; the other 20 show `----`; `docs/UNKNOWNS.md` UK-011 |
+
+Each plan carries a mark, shown in the flight data readout of a selected aircraft: `SYNTHETIC PLAN, NOT FILED` followed by `FAA PREFERRED ROUTE`,
+`FAA CODED DEPARTURE ROUTE` and its code, or `DIRECT FROM TRACK`, and for each end whether it was seen, comes from the route or is unknown. The readout
+reads the product's own flight table (identity, filed altitude, address) and the plan beside it (the table has no route field). The data block
+is the product's data block and carries no origin, destination or type, as in the product. The screen says `OUR OWN SECTOR, NOT AN FAA SECTOR` in one
+line under the banner. Excluded sources: VATSIM, SimAware, vNAS, adsbdb and OpenSky data.
+

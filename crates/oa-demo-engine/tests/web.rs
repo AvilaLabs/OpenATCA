@@ -9,20 +9,49 @@
 )]
 
 use oa_demo_engine::web::{
-    brief, reference_log, replay_digests, scenario_of, title, FREE_BRIEF, FREE_LOG_END_MS,
+    brief, reference_log, replay_digests, scenario_of, title, Assets, FREE_BRIEF, FREE_LOG_END_MS,
     FREE_TITLE,
 };
 use oa_demo_engine::{InputLog, Session, WebDemo, SCENARIOS};
 
 const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
+const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
+const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
 const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
 
-fn cut() -> (Vec<u8>, [u8; 32]) {
+fn unhex(text: &str) -> [u8; 32] {
     let mut want = [0u8; 32];
     for (n, b) in want.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&CUT_SHA256[n * 2..n * 2 + 2], 16).unwrap();
+        *b = u8::from_str_radix(&text[n * 2..n * 2 + 2], 16).unwrap();
     }
-    (std::fs::read(CUT_PATH).unwrap(), want)
+    want
+}
+
+/// The page's assets, owned: the cut and the sector with their hashes.
+struct Owned {
+    cut: Vec<u8>,
+    sector: Vec<u8>,
+}
+
+impl Owned {
+    fn assets(&self) -> Assets<'_> {
+        Assets {
+            cut: &self.cut,
+            cut_sha256: unhex(CUT_SHA256),
+            sector: &self.sector,
+            sector_sha256: unhex(SECTOR_SHA256),
+        }
+    }
+}
+
+fn cut() -> (Owned, ()) {
+    (
+        Owned {
+            cut: std::fs::read(CUT_PATH).unwrap(),
+            sector: std::fs::read(SECTOR_PATH).unwrap(),
+        },
+        (),
+    )
 }
 
 fn key(demo: &mut WebDemo, text: &str) {
@@ -48,7 +77,7 @@ fn the_page_choices_are_free_play_and_the_three_scenarios_in_order() {
         assert_eq!(title(choice), sc.title);
         assert_eq!(brief(choice), sc.brief);
     }
-    assert!(scenario_of(4).is_err());
+    assert!(scenario_of(32).is_err());
     assert!(scenario_of(u32::MAX).is_err());
     assert_eq!((title(0), brief(0)), (FREE_TITLE, FREE_BRIEF));
     assert_eq!((title(4), brief(4)), (FREE_TITLE, FREE_BRIEF));
@@ -57,8 +86,8 @@ fn the_page_choices_are_free_play_and_the_three_scenarios_in_order() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_typed_line_is_entered_and_logged_and_a_click_on_nothing_is_not() {
-    let (bytes, sha) = cut();
-    let mut demo = WebDemo::new(&bytes, sha, 1).unwrap();
+    let (bytes, ()) = cut();
+    let mut demo = WebDemo::new(&bytes.assets(), 1).unwrap();
     assert_eq!(demo.now_ms(), SCENARIOS[0].start_ms());
     assert_eq!(demo.end_ms(), SCENARIOS[0].end_ms());
     assert!(demo.licence().contains("adsb.lol"));
@@ -90,8 +119,13 @@ fn a_typed_line_is_entered_and_logged_and_a_click_on_nothing_is_not() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_click_on_an_aircraft_selects_it_through_a_logged_entry_and_keeps_typed_text() {
-    let (bytes, sha) = cut();
-    let engine = oa_demo_engine::from_demo_cut(&bytes, sha).unwrap().0;
+    let (bytes, ()) = cut();
+    let engine = {
+        let a = bytes.assets();
+        oa_demo_engine::from_demo_assets(a.cut, a.cut_sha256, a.sector, a.sector_sha256)
+            .unwrap()
+            .0
+    };
     let mut session = Session::new(engine, scenario_of(1).unwrap()).unwrap();
     session.run_to(1_181_000).unwrap();
     let mut hit = None;
@@ -120,8 +154,8 @@ fn a_click_on_an_aircraft_selects_it_through_a_logged_entry_and_keeps_typed_text
 /// The scope after 30 s of free play, drawn by the page's own path.
 #[inline(never)]
 fn page_pixels() -> Vec<u8> {
-    let (bytes, sha) = cut();
-    let mut demo = WebDemo::new(&bytes, sha, 0).unwrap();
+    let (bytes, ()) = cut();
+    let mut demo = WebDemo::new(&bytes.assets(), 0).unwrap();
     for _ in 0..30 {
         demo.step().unwrap();
     }
@@ -131,8 +165,13 @@ fn page_pixels() -> Vec<u8> {
 /// The same scope drawn by a session with its frame hash on, as pixels and as its digest.
 #[inline(never)]
 fn hashed_session_scope() -> (Vec<u8>, [u8; 32]) {
-    let (bytes, sha) = cut();
-    let engine = oa_demo_engine::from_demo_cut(&bytes, sha).unwrap().0;
+    let (bytes, ()) = cut();
+    let engine = {
+        let a = bytes.assets();
+        oa_demo_engine::from_demo_assets(a.cut, a.cut_sha256, a.sector, a.sector_sha256)
+            .unwrap()
+            .0
+    };
     let mut session = Session::new(engine, None).unwrap();
     session.run_to(30_000).unwrap();
     let digest = session.frame_digest().unwrap();
@@ -160,8 +199,13 @@ fn the_scope_comes_out_as_opaque_rgba_of_the_frame_the_engine_drew() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_session_with_its_frame_hash_off_draws_the_same_pixels_and_a_zero_digest() {
-    let (bytes, sha) = cut();
-    let engine = oa_demo_engine::from_demo_cut(&bytes, sha).unwrap().0;
+    let (bytes, ()) = cut();
+    let engine = {
+        let a = bytes.assets();
+        oa_demo_engine::from_demo_assets(a.cut, a.cut_sha256, a.sector, a.sector_sha256)
+            .unwrap()
+            .0
+    };
     let mut session = Session::new(engine, None).unwrap();
     session.run_to(5_000).unwrap();
     let on = session.frame_digest().unwrap();
@@ -175,8 +219,13 @@ fn a_session_with_its_frame_hash_off_draws_the_same_pixels_and_a_zero_digest() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_frame_buffer_of_the_wrong_length_is_refused() {
-    let (bytes, sha) = cut();
-    let engine = oa_demo_engine::from_demo_cut(&bytes, sha).unwrap().0;
+    let (bytes, ()) = cut();
+    let engine = {
+        let a = bytes.assets();
+        oa_demo_engine::from_demo_assets(a.cut, a.cut_sha256, a.sector, a.sector_sha256)
+            .unwrap()
+            .0
+    };
     let mut session = Session::new(engine, None).unwrap();
     assert!(session
         .render_rgba(&mut vec![0u8; 1280 * 4 * 720 - 4])
@@ -190,8 +239,8 @@ fn a_frame_buffer_of_the_wrong_length_is_refused() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_session_stops_at_its_end_and_free_play_at_the_end_of_the_hour() {
-    let (bytes, sha) = cut();
-    let mut demo = WebDemo::new(&bytes, sha, 3).unwrap();
+    let (bytes, ()) = cut();
+    let mut demo = WebDemo::new(&bytes.assets(), 3).unwrap();
     let steps = (SCENARIOS[2].end_ms() - SCENARIOS[2].start_ms()) / 1_000;
     for _ in 0..steps {
         assert!(!demo.step().unwrap());
@@ -199,16 +248,26 @@ fn a_session_stops_at_its_end_and_free_play_at_the_end_of_the_hour() {
     assert_eq!(demo.now_ms(), SCENARIOS[2].end_ms());
     assert!(demo.step().unwrap());
     assert_eq!(demo.now_ms(), SCENARIOS[2].end_ms());
-    assert_eq!(WebDemo::new(&bytes, sha, 0).unwrap().end_ms(), 3_600_000);
-    assert!(WebDemo::new(&bytes, sha, 4).is_err());
-    assert!(WebDemo::new(&bytes, [0; 32], 0).is_err());
+    assert_eq!(
+        WebDemo::new(&bytes.assets(), 0).unwrap().end_ms(),
+        3_600_000
+    );
+    assert!(WebDemo::new(&bytes.assets(), 20).is_err());
+    assert!(WebDemo::new(
+        &Assets {
+            sector_sha256: [0; 32],
+            ..bytes.assets()
+        },
+        0
+    )
+    .is_err());
 }
 
 // REQ: OA-DEMO-009
 #[test]
 fn the_reference_log_of_each_choice_holds_its_entries_to_its_end_and_replays_to_the_same_digests() {
-    let (bytes, sha) = cut();
-    let free = reference_log(&bytes, sha, 0).unwrap();
+    let (bytes, ()) = cut();
+    let free = reference_log(&bytes.assets(), 0).unwrap();
     assert_eq!(free.end_ms, FREE_LOG_END_MS);
     let first: Vec<_> = SCENARIOS[0]
         .solution
@@ -216,24 +275,24 @@ fn the_reference_log_of_each_choice_holds_its_entries_to_its_end_and_replays_to_
         .map(|i| (i.at_ms, i.line.to_owned()))
         .collect();
     assert_eq!(free.entries, first);
-    let log = reference_log(&bytes, sha, 1).unwrap();
+    let log = reference_log(&bytes.assets(), 1).unwrap();
     assert_eq!(log.end_ms, SCENARIOS[0].end_ms());
     assert_eq!(log.entries, first);
     assert_eq!(InputLog::decode(&log.encode().unwrap()).unwrap(), log);
     // The digests: the start, every 60 s, every entry, and the end; the same twice.
-    let digests = replay_digests(&bytes, sha, 1, &log, 60_000).unwrap();
+    let digests = replay_digests(&bytes.assets(), 1, &log, 60_000).unwrap();
     // The start at 998 s; the points 1058, 1118 and 1178 before the entries; the two entries at 1181
     // and 1184; the points 1238 and 1298 before the end at 1313; the end: 1 + 3 + 2 + 2 + 1.
     assert_eq!(digests.len(), 9);
     assert_eq!(
         digests,
-        replay_digests(&bytes, sha, 1, &log, 60_000).unwrap()
+        replay_digests(&bytes.assets(), 1, &log, 60_000).unwrap()
     );
     assert_ne!(digests[0], digests[digests.len() - 1]);
     // A different log gives a different final frame.
     let mut other = log.clone();
     other.entries.pop();
-    let changed = replay_digests(&bytes, sha, 1, &other, 60_000).unwrap();
+    let changed = replay_digests(&bytes.assets(), 1, &other, 60_000).unwrap();
     assert_eq!(changed.len(), 8);
     assert_ne!(changed.last(), digests.last());
 }
@@ -241,19 +300,21 @@ fn the_reference_log_of_each_choice_holds_its_entries_to_its_end_and_replays_to_
 // REQ: OA-DEMO-009
 #[test]
 fn a_replay_refuses_an_interval_that_is_not_whole_seconds() {
-    let (bytes, sha) = cut();
+    let (bytes, ()) = cut();
     let log = InputLog {
         entries: vec![],
         end_ms: 0,
     };
-    assert!(replay_digests(&bytes, sha, 0, &log, 0).is_err());
-    assert!(replay_digests(&bytes, sha, 0, &log, 1_500).is_err());
+    assert!(replay_digests(&bytes.assets(), 0, &log, 0).is_err());
+    assert!(replay_digests(&bytes.assets(), 0, &log, 1_500).is_err());
     assert_eq!(
-        replay_digests(&bytes, sha, 0, &log, 1_000).unwrap().len(),
+        replay_digests(&bytes.assets(), 0, &log, 1_000)
+            .unwrap()
+            .len(),
         2
     );
     assert_eq!(
-        replay_digests(&bytes, sha, 0, &log, u64::MAX / 2 / 1000 * 1000)
+        replay_digests(&bytes.assets(), 0, &log, u64::MAX / 2 / 1000 * 1000)
             .unwrap()
             .len(),
         2

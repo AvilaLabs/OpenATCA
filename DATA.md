@@ -18,6 +18,23 @@ committed. Each entry records where it came from and its SHA-256.
 
 The NASR server returns 503 to clients without a browser-like User-Agent.
 
+## Web demo sector and flight plans (derived)
+
+`validation/demo-cut/denver-sector-1.oads` (20,051 bytes, SHA-256 `ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf`) is derived from the NASR cycle of 29 Oct 2026
+(`NASR_CSV_29_Oct_2026.zip`, SHA-256 in the table above: fixes `FIX_BASE`, navaids `NAV_BASE`, airports `APT_BASE`, airways
+`AWY_SEG_ALT`, the Denver Center boundary `ARB_SEG`, preferred routes `PFR_BASE` and coded departure routes `CDR`), the pinned adsb.lol hour
+(`validation/real-hour/PIN`, unpacked SHA-256 `2d79f793c2cfd4e9e2c32c897b0e4e2659668eaf5ad7cb79157fb93c6fce5354`) and the traffic cut
+(`validation/demo-cut/denver-evaluation-sector-1.oadc`, SHA-256 `5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209`). It is built
+by `python3 -I .github/scripts/demo_sector.py build NASR_ZIP OAF CUT VRS TYPES OUT` (standard library only, same bytes every run; `check` rebuilds
+and compares). The FAA data in it is a US government work (17 USC 105); the aircraft addresses and tracks behind the plans are adsb.lol data
+under ODbL 1.0, so the asset follows the cut's licence. Nothing in it comes from VATSIM, SimAware, vNAS, adsbdb or OpenSky.
+
+The aircraft type (237 of the 257 aircraft have one: the `t` field of the adsb.lol archive's own trace of each, in `validation/demo-cut/denver-types-1.csv`, ODbL 1.0, made by `.github/scripts/demo_types.py` from the two archive parts; the standing data is the fallback and adds none) and the airports of a callsign (205 callsigns have a route, 86 plans take an end from it)
+come from the Virtual Radar Server standing data, `github.com/vradarserver/standing-data`, commit `dac8943ecfd7ebe57b188f222339841e260ede1f` (2 Dec 2026),
+licence CC0 1.0 (its `LICENSE`). The checkout is in `openatca-data/raw/vrs-standing-data`; `demo_sector.py` refuses any other commit. Its `aircraft/`
+files give the type designator by ICAO address and its `routes/` files the airports of a callsign. Where a callsign has several legs, the leg
+is the one the recorded track fits; a leg that disagrees with an end seen in the hour is thrown away (`docs/UNKNOWNS.md`, UK-011). The altitude of a plan is the recorded level for the 104 aircraft that stay within 1,000 ft of one altitude in the circle, and is not known for the other 153.
+
 ## Terms
 
 FAA aeronautical data is public. The CIFP customer agreement obliges recipients to notify their

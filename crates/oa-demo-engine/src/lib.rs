@@ -20,14 +20,17 @@ pub use crate::core::handoff::{Handoff, HandoffTable};
 pub use crate::core::script::{Action, Event, Input, InputLog, Scenario, Session, SCENARIOS};
 pub use crate::core::{
     encode_frame_packet, normalize_host_key_modifiers, DemoEngine, DemoEngineConfig,
-    EngineCounters, EngineError, FrameView, MapData, SlotIdentity, DEMO_FRAME_HEIGHT,
-    DEMO_FRAME_STRIDE, DEMO_FRAME_WIDTH, ENGINE_CAPACITY, FRAME_PACKET_FORMAT_BGRX8_LE,
-    FRAME_PACKET_HEADER_LEN, MAX_AIRCRAFT, MAX_SCENARIO_REPORTS, NORMAL_SAMPLE_INTERVAL_MS,
-    POINTER_CANCEL, POINTER_DOWN, POINTER_MOVE, POINTER_UP, RECORDED_TICK_MS,
-    SYNTHETIC_ADDRESS_BASE,
+    EngineCounters, EngineError, FlightPlan, FrameView, MapData, SectorPosition, SlotIdentity,
+    DEMO_FRAME_HEIGHT, DEMO_FRAME_STRIDE, DEMO_FRAME_WIDTH, ENDS_ARR_ROUTE, ENDS_ARR_SEEN,
+    ENDS_ARR_VRS, ENDS_DEP_ROUTE, ENDS_DEP_SEEN, ENDS_DEP_VRS, ENGINE_CAPACITY,
+    FRAME_PACKET_FORMAT_BGRX8_LE, FRAME_PACKET_HEADER_LEN, MAX_AIRCRAFT, MAX_SCENARIO_REPORTS,
+    NORMAL_SAMPLE_INTERVAL_MS, PLAN_CDR, PLAN_DIRECT, PLAN_PFR, POINTER_CANCEL, POINTER_DOWN,
+    POINTER_MOVE, POINTER_UP, RECORDED_TICK_MS, SYNTHETIC_ADDRESS_BASE,
 };
 pub use crate::shell::cut::{
-    demo_cut_traffic, denver_map, from_demo_cut, from_demo_cut_with_look_ahead, CutInfo,
+    demo_cut_traffic, denver_map, from_demo_assets, from_demo_assets_at,
+    from_demo_assets_with_look_ahead, from_demo_cut, from_demo_cut_with_look_ahead, CutInfo,
 };
 pub use crate::shell::from_oasd;
+pub use crate::shell::sector::{parse_demo_sector, DemoSector};
 pub use crate::shell::web::{self, WebDemo};

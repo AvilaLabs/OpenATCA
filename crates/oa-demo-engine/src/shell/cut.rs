@@ -3,7 +3,8 @@
 //! engine from it. The cut holds public adsb.lol reports and nothing FAA-derived (OA-DEMO-005).
 
 use crate::core::{
-    DemoEngine, DemoEngineConfig, EngineError, MapData, SlotIdentity, ENGINE_CAPACITY,
+    DemoEngine, DemoEngineConfig, EngineError, MapData, SectorPosition, SlotIdentity,
+    ENGINE_CAPACITY,
 };
 use oa_demo_scenario::core::SyntheticReport;
 use std::string::String;
@@ -32,13 +33,13 @@ pub struct CutInfo {
     pub licence: String,
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
+pub(crate) struct Reader<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) at: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], EngineError> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], EngineError> {
         let end = self
             .at
             .checked_add(n)
@@ -51,29 +52,33 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], EngineError> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], EngineError> {
         let mut out = [0u8; N];
         out.copy_from_slice(self.take(N)?);
         Ok(out)
     }
 
-    fn u16(&mut self) -> Result<u16, EngineError> {
+    pub(crate) fn u8(&mut self) -> Result<u8, EngineError> {
+        Ok(u8::from_le_bytes(self.array()?))
+    }
+
+    pub(crate) fn u16(&mut self) -> Result<u16, EngineError> {
         Ok(u16::from_le_bytes(self.array()?))
     }
 
-    fn u32(&mut self) -> Result<u32, EngineError> {
+    pub(crate) fn u32(&mut self) -> Result<u32, EngineError> {
         Ok(u32::from_le_bytes(self.array()?))
     }
 
-    fn i16(&mut self) -> Result<i16, EngineError> {
+    pub(crate) fn i16(&mut self) -> Result<i16, EngineError> {
         Ok(i16::from_le_bytes(self.array()?))
     }
 
-    fn i32(&mut self) -> Result<i32, EngineError> {
+    pub(crate) fn i32(&mut self) -> Result<i32, EngineError> {
         Ok(i32::from_le_bytes(self.array()?))
     }
 
-    fn i64(&mut self) -> Result<i64, EngineError> {
+    pub(crate) fn i64(&mut self) -> Result<i64, EngineError> {
         Ok(i64::from_le_bytes(self.array()?))
     }
 }
@@ -117,6 +122,70 @@ pub fn from_demo_cut_with_look_ahead(
     expected_sha256: [u8; 32],
     look_ahead_ns: Option<i64>,
 ) -> Result<(DemoEngine, CutInfo), EngineError> {
+    engine_of(
+        bytes,
+        expected_sha256,
+        None,
+        look_ahead_ns,
+        SectorPosition::LowNw,
+    )
+}
+
+/// The demo as the page runs it: the traffic cut with the sector and the flight plans of the sector asset
+/// (OADS1, `.github/scripts/demo_sector.py`). Both hashes are checked, and the sector asset must be the one made
+/// for this cut.
+pub fn from_demo_assets(
+    cut: &[u8],
+    cut_sha256: [u8; 32],
+    sector: &[u8],
+    sector_sha256: [u8; 32],
+) -> Result<(DemoEngine, CutInfo), EngineError> {
+    from_demo_assets_at(
+        cut,
+        cut_sha256,
+        sector,
+        sector_sha256,
+        SectorPosition::LowNw,
+    )
+}
+
+/// As [`from_demo_assets`], worked from the given position of the sector.
+pub fn from_demo_assets_at(
+    cut: &[u8],
+    cut_sha256: [u8; 32],
+    sector: &[u8],
+    sector_sha256: [u8; 32],
+    position: SectorPosition,
+) -> Result<(DemoEngine, CutInfo), EngineError> {
+    let parsed = crate::shell::sector::parse_demo_sector(sector, sector_sha256, cut_sha256)?;
+    engine_of(cut, cut_sha256, Some(parsed), None, position)
+}
+
+/// As [`from_demo_assets`], with the conflict alert's look-ahead replaced when given.
+pub fn from_demo_assets_with_look_ahead(
+    cut: &[u8],
+    cut_sha256: [u8; 32],
+    sector: &[u8],
+    sector_sha256: [u8; 32],
+    look_ahead_ns: Option<i64>,
+) -> Result<(DemoEngine, CutInfo), EngineError> {
+    let parsed = crate::shell::sector::parse_demo_sector(sector, sector_sha256, cut_sha256)?;
+    engine_of(
+        cut,
+        cut_sha256,
+        Some(parsed),
+        look_ahead_ns,
+        SectorPosition::LowNw,
+    )
+}
+
+fn engine_of(
+    bytes: &[u8],
+    expected_sha256: [u8; 32],
+    sector: Option<crate::shell::sector::DemoSector>,
+    look_ahead_ns: Option<i64>,
+    position: SectorPosition,
+) -> Result<(DemoEngine, CutInfo), EngineError> {
     let parsed = parse_cut(bytes, expected_sha256)?;
     let mut config = DemoEngineConfig::recorded(
         CUT_SEED,
@@ -133,8 +202,12 @@ pub fn from_demo_cut_with_look_ahead(
     if let Some(ns) = look_ahead_ns {
         config.ca_look_ahead_ns = ns;
     }
-    let engine =
-        DemoEngine::from_recorded(config, parsed.reports, parsed.identities, denver_map())?;
+    let map = sector.as_ref().map_or_else(denver_map, |s| s.map(position));
+    let mut engine = DemoEngine::from_recorded(config, parsed.reports, parsed.identities, map)?;
+    if let Some(sector) = sector {
+        engine.set_plans(sector.plans);
+        engine.set_position(position);
+    }
     Ok((engine, parsed.info))
 }
 

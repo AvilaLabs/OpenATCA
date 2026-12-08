@@ -15,8 +15,8 @@ use oa_demo_scenario::core::{SyntheticReport, MAX_DURATION_MS, NORMAL_ORD_AIRCRA
 use oa_display::core::{
     interaction::{self, FlightIdentity, InteractionResult, InteractionState, TargetView},
     list::{
-        list_clear, list_new, push_circle, push_line, push_text, DisplayError, DisplayList,
-        ListCaps, ALIGN_LEFT,
+        list_clear, list_new, push_circle, push_line, push_rect, push_text, DisplayError,
+        DisplayList, ListCaps, ALIGN_LEFT, ALIGN_RIGHT,
     },
     project::{project, projection_new, Projection},
     raster::{frame_len, rasterize, render, FrameSpec, RenderError},
@@ -32,8 +32,8 @@ use oa_display::core::{
 use handoff::{Handoff, HandoffTable};
 use oa_display::core::console::{DemoUnit, HandoffEntry};
 use oa_flight::{
-    flights_apply, flights_new, key_gufi, op_new, FlightConfig, FlightKey, FlightTable, Outcome,
-    OP_SET_PLAN, ST_ACTIVE,
+    flight_get, flights_apply, flights_new, key_gufi, op_new, Alt, FlightConfig, FlightKey,
+    FlightTable, Outcome, ALT_SIMPLE, OP_ADDRESS, OP_IDENTITY, OP_REQUEST, OP_SET_PLAN, ST_ACTIVE,
 };
 use oa_geo::Ellipsoid;
 use oa_pilot_sim::{Clearance, Pilot, Sector, Start};
@@ -233,14 +233,42 @@ pub struct SlotIdentity {
     pub callsign: [u8; 8],
 }
 
-/// The base map of a recorded demo: public lines and named points, in 1e-7 degree. It holds no
-/// FAA-derived data; the caller states its source (OA-DEMO-006).
+/// The base map of a recorded demo: lines and named points, in 1e-7 degree. The caller states its
+/// source (OA-DEMO-006); the web demo's own sector draws NASR fixes and airways, which are public
+/// (OA-DEMO-012).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MapData {
     pub polylines: Vec<Vec<(i32, i32)>>,
     /// A point with a name of at most 8 ASCII characters (an airport, for instance).
     pub points: Vec<(i32, i32, String)>,
+    /// A closed ring (the first point is repeated at the end): the demo's own sector.
+    pub sector: Vec<(i32, i32)>,
+    /// A fix or navaid: a small mark and its name.
+    pub fixes: Vec<(i32, i32, String)>,
+    /// A name with no mark of its own (an airway or a neighbour).
+    pub notes: Vec<(i32, i32, String)>,
+    /// The name of the other half of the ring, once, at a point inside it. It is on a layer the map-name placement does
+    /// not clear, so a crowded scope does not drop it; it is drawn quietly under the blocks.
+    pub neighbour: Option<(i32, i32, String)>,
+    /// The rest of the whole ring, the other half of it: drawn dim, so a controller sees where the next position is.
+    pub other: Vec<(i32, i32)>,
+    /// Airway segments, drawn dashed and dimmer than a leader.
+    pub airways: Vec<Vec<(i32, i32)>>,
+    /// A handoff boundary point of our own sector: a marked point and the neighbour's name beside it, and whether it
+    /// lies on the boundary of the position worked (bright) or of the other half (dim). Names on the west side of the
+    /// centre are drawn to the left of the mark.
+    pub boundary: Vec<(i32, i32, String, bool)>,
+    /// One line fixed on the screen, saying whose the sector is.
+    pub label: Option<String>,
 }
+
+/// Dashes drawn in each airway segment.
+const AIRWAY_DASHES: usize = 8;
+/// Rows at the top of the recorded demo's screen kept for its status lines and the workstation's read-out.
+const DEMO_HEADER_PX: u32 = 156;
+/// Where the recorded demo's console band starts: the flight data, the response lines and the entry line, rows kept
+/// clear of the map and of every data block.
+const DEMO_CONSOLE_TOP_PX: u32 = 604;
 
 impl MapData {
     fn caps(&self) -> ListCaps {
@@ -248,12 +276,34 @@ impl MapData {
             .polylines
             .iter()
             .map(|p| p.len().saturating_sub(1))
-            .sum();
-        let name_bytes: usize = self.points.iter().map(|p| p.2.len() + 1).sum();
+            .sum::<usize>()
+            + self.sector.len().saturating_sub(1)
+            + self.other.len().saturating_sub(1)
+            + AIRWAY_DASHES
+                * self
+                    .airways
+                    .iter()
+                    .map(|p| p.len().saturating_sub(1))
+                    .sum::<usize>();
+        let named = self.points.len()
+            + self.fixes.len()
+            + self.notes.len()
+            + self.boundary.len()
+            + usize::from(self.neighbour.is_some());
+        let name_bytes: usize = self
+            .points
+            .iter()
+            .map(|p| p.2.len() + 1)
+            .chain(self.fixes.iter().map(|p| p.2.len() + 1))
+            .chain(self.notes.iter().map(|p| p.2.len() + 1))
+            .chain(self.boundary.iter().map(|p| p.2.len() + 1))
+            .chain(self.neighbour.iter().map(|p| p.2.len() + 1))
+            .sum::<usize>()
+            + self.label.as_ref().map_or(0, |l| l.len() + 1);
         ListCaps {
             lines: segments,
-            circles: self.points.len(),
-            texts: self.points.len(),
+            circles: self.points.len() + self.fixes.len() + self.boundary.len(),
+            texts: named + usize::from(self.label.is_some()),
             text_bytes: name_bytes,
             rects: 0,
             polylines: 0,
@@ -262,9 +312,111 @@ impl MapData {
     }
 }
 
+/// A synthetic flight plan of the demo (OA-DEMO-012). It is made from the recorded track, never
+/// filed by anyone, and `mark` says how: [`PLAN_DIRECT`], [`PLAN_PFR`] or [`PLAN_CDR`]. The flight
+/// table holds the identity, the filed altitude and the address; the route text, the mark and
+/// where each end came from are held beside it, since the table has no route field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlightPlan {
+    pub address: u32,
+    pub mark: u8,
+    /// [`ENDS_DEP_SEEN`] and the other `ENDS_*` bits.
+    pub ends: u8,
+    /// How many routes fitted the recorded track equally well; for a direct plan, how many fitted and
+    /// disagreed on the end that was not seen (0 when none fitted).
+    pub fits: u8,
+    /// Departure and arrival, at most 4 ASCII characters each; empty when not known.
+    pub dep: String,
+    pub arr: String,
+    /// The aircraft type, empty when the standing data is not available.
+    pub aircraft_type: String,
+    /// The filed altitude, in flight levels.
+    pub filed_fl: u16,
+    /// The published code of the route (a CDR code, or the PFR pair), or `DIRECT`.
+    pub code: String,
+    pub route: String,
+}
+
+/// The position of our own sector the controller works. The sector is split in two by altitude, and each of those
+/// in two by a line between two of the ring's own corner fixes (see `DemoSector::map`), so that no position works
+/// more than 25 aircraft at once (`crates/oa-demo-engine/tests/sector.rs` measures it over the recorded hour).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectorPosition {
+    /// 9,000 ft up to below FL240, north-west of the dividing line.
+    LowNw,
+    /// 9,000 ft up to below FL240, south-east of the dividing line.
+    LowSe,
+    /// FL240 to FL450, north-west of the dividing line.
+    HighNw,
+    /// FL240 to FL450, south-east of the dividing line.
+    HighSe,
+}
+
+impl SectorPosition {
+    /// The altitude band, feet, both ends inclusive.
+    pub const fn band_ft(self) -> (i32, i32) {
+        match self {
+            Self::LowNw | Self::LowSe => (9_000, 23_999),
+            Self::HighNw | Self::HighSe => (24_000, 45_000),
+        }
+    }
+
+    /// Whether the position is the north-west half of the ring.
+    pub const fn north_west(self) -> bool {
+        matches!(self, Self::LowNw | Self::HighNw)
+    }
+
+    /// The position of the same band on the other half of the ring.
+    pub const fn other_half(self) -> Self {
+        match self {
+            Self::LowNw => Self::LowSe,
+            Self::LowSe => Self::LowNw,
+            Self::HighNw => Self::HighSe,
+            Self::HighSe => Self::HighNw,
+        }
+    }
+
+    /// The name on the page and the screen.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::LowNw => "LOW NW",
+            Self::LowSe => "LOW SE",
+            Self::HighNw => "HIGH NW",
+            Self::HighSe => "HIGH SE",
+        }
+    }
+
+    /// The band as the screen says it.
+    pub const fn band_text(self) -> &'static str {
+        match self {
+            Self::LowNw | Self::LowSe => "9000 FT TO BELOW FL240",
+            Self::HighNw | Self::HighSe => "FL240 TO FL450",
+        }
+    }
+}
+
+/// The plan was made from a recorded track alone.
+pub const PLAN_DIRECT: u8 = 0;
+/// The plan is a published preferred route of the FAA that the recorded track fits.
+pub const PLAN_PFR: u8 = 1;
+/// The plan is a published coded departure route of the FAA that the recorded track fits.
+pub const PLAN_CDR: u8 = 2;
+/// The departure airport was seen: the flight's first report is on or near it.
+pub const ENDS_DEP_SEEN: u8 = 1;
+/// The arrival airport was seen: the flight's last report is on or near it.
+pub const ENDS_ARR_SEEN: u8 = 2;
+/// The departure airport is the route's, not seen.
+pub const ENDS_DEP_ROUTE: u8 = 4;
+/// The arrival airport is the route's, not seen.
+pub const ENDS_ARR_ROUTE: u8 = 8;
+/// The departure airport is the callsign's, from the Virtual Radar Server standing data.
+pub const ENDS_DEP_VRS: u8 = 16;
+/// The arrival airport is the callsign's, from the Virtual Radar Server standing data.
+pub const ENDS_ARR_VRS: u8 = 32;
+
 enum MapKind {
     Ord,
-    Custom(MapData),
+    Custom(Box<MapData>),
 }
 
 /// Cumulative, named loss/refusal counts; fields saturate rather than wrap.
@@ -405,6 +557,8 @@ pub struct DemoEngine {
     tracker: Tracker,
     tracker_output: TrackOutput,
     flights: FlightTable,
+    /// The synthetic plans, in address order (OA-DEMO-012); empty for the ORD push.
+    plans: Vec<FlightPlan>,
     position: Position,
     coordination: Coordination,
     interaction: InteractionState,
@@ -412,6 +566,12 @@ pub struct DemoEngine {
     target_set: TargetSet,
     target_views: Vec<TargetView>,
     target_positions: Vec<(i32, i32)>,
+    /// The altitude of each target of the frame, feet, or `NO_ALT`.
+    target_alts: Vec<i32>,
+    /// The ring of our own sector, 1e-7 degree, closed; empty when the demo has none.
+    sector_ring: Vec<(i32, i32)>,
+    /// The position whose aircraft are owned: those inside the ring and its band.
+    sector_position: SectorPosition,
     display_list: DisplayList,
     projection: Projection,
     view_centre_lat_e7: i32,
@@ -487,7 +647,7 @@ impl DemoEngine {
             ));
         }
         identities.sort_by_key(|row| (row.from_ms, row.index));
-        Self::build(config, reports, identities, MapKind::Custom(map))
+        Self::build(config, reports, identities, MapKind::Custom(Box::new(map)))
     }
 
     fn build(
@@ -680,13 +840,11 @@ impl DemoEngine {
             DEMO_RANGE_NM,
         )
         .map_err(|_| EngineError::Workstation("position configuration refused"))?;
-        let projection = projection_new(
+        let projection = demo_projection(
+            config.recorded,
             config.centre_lat_e7,
             config.centre_lon_e7,
             f64::from(position.range_nm),
-            DEMO_FRAME_WIDTH,
-            DEMO_FRAME_HEIGHT,
-            104,
         )?;
         let style = DEMO_STYLE;
         let t_caps = traffic_caps(cap, &style)?;
@@ -696,10 +854,10 @@ impl DemoEngine {
             &safety,
             &ListCaps {
                 // The conflict-alert list: a heading and its rows.
-                texts: (if config.recorded { 15 } else { 5 }) + CA_LIST_TEXTS,
-                text_bytes: (if config.recorded { 1536 } else { 512 }) + CA_LIST_TEXT_BYTES,
+                texts: (if config.recorded { 19 } else { 5 }) + CA_LIST_TEXTS,
+                text_bytes: (if config.recorded { 2048 } else { 512 }) + CA_LIST_TEXT_BYTES,
                 lines: cap,
-                rects: 0,
+                rects: usize::from(config.recorded),
                 circles: 0,
                 polylines: 0,
                 poly_vertices: 0,
@@ -724,6 +882,11 @@ impl DemoEngine {
         let target_set = targets_new(cap)?;
         let target_views = Vec::with_capacity(cap);
         let target_positions = Vec::with_capacity(cap);
+        let target_alts = Vec::with_capacity(cap);
+        let sector_ring = match &map {
+            MapKind::Custom(data) => data.sector.clone(),
+            MapKind::Ord => Vec::new(),
+        };
         let frame_spec = FrameSpec {
             width: DEMO_FRAME_WIDTH,
             height: DEMO_FRAME_HEIGHT,
@@ -759,6 +922,7 @@ impl DemoEngine {
             tracker,
             tracker_output,
             flights,
+            plans: Vec::new(),
             position,
             coordination: oa_workstation::EMPTY_COORDINATION,
             interaction: interaction::interaction_new(),
@@ -766,6 +930,9 @@ impl DemoEngine {
             target_set,
             target_views,
             target_positions,
+            target_alts,
+            sector_ring,
+            sector_position: SectorPosition::LowNw,
             display_list,
             projection,
             view_centre_lat_e7: config.centre_lat_e7,
@@ -1046,14 +1213,13 @@ impl DemoEngine {
     pub fn render_frame(&mut self) -> Result<FrameView<'_>, EngineError> {
         self.rebuild_targets()?;
         self.handoffs.ownership(&mut self.ownership);
+        self.own_sector_blocks();
         list_clear(&mut self.display_list);
-        self.projection = projection_new(
+        self.projection = demo_projection(
+            self.config.recorded,
             self.view_centre_lat_e7,
             self.view_centre_lon_e7,
             f64::from(self.position.range_nm),
-            DEMO_FRAME_WIDTH,
-            DEMO_FRAME_HEIGHT,
-            104,
         )?;
         draw_map(&mut self.display_list, &self.projection, &self.map)?;
         let alert_marks = self.ca_block_marks();
@@ -1073,6 +1239,9 @@ impl DemoEngine {
             },
         )?;
         self.last_traffic = drawn.traffic;
+        if self.config.recorded {
+            lift_interaction_text(&mut self.display_list);
+        }
         let (labels, overlaps, outside_overlaps, inside_overlaps) = declutter_labels(
             &mut self.display_list,
             &self.projection,
@@ -1291,6 +1460,32 @@ impl DemoEngine {
             15,
             &self.response,
         )?;
+        // The console band is opaque and below the map: no data block or map line runs through it.
+        push_rect(
+            &mut self.display_list,
+            (0, DEMO_CONSOLE_TOP_PX as i32 * 16),
+            (DEMO_FRAME_WIDTH as i32 * 16, DEMO_FRAME_HEIGHT as i32 * 16),
+            palette::BACKGROUND,
+            14,
+        )?;
+        let flight_data = interaction::selected_address(&self.interaction)
+            .and_then(|address| self.flight_data(address));
+        if let Some(lines) = flight_data {
+            for (n, line) in lines.iter().enumerate() {
+                push_text(
+                    &mut self.display_list,
+                    (
+                        8 * 16,
+                        (DEMO_CONSOLE_TOP_PX as i32 + 8 + n as i32 * 14) * 16,
+                    ),
+                    12,
+                    ALIGN_LEFT,
+                    palette::DIM_TEXT,
+                    15,
+                    &line.chars().take(150).collect::<String>(),
+                )?;
+            }
+        }
         if !self.earlier_response.is_empty() {
             push_text(
                 &mut self.display_list,
@@ -1336,6 +1531,151 @@ impl DemoEngine {
         } else {
             DEMO_CENTRE
         }
+    }
+
+    /// The position worked from now on. The sector's own aircraft are those of its band, so this changes which
+    /// blocks are full and which are limited, and nothing about the traffic or the alerts.
+    pub fn set_position(&mut self, position: SectorPosition) {
+        self.sector_position = position;
+    }
+
+    /// The position worked.
+    pub const fn sector_position(&self) -> SectorPosition {
+        self.sector_position
+    }
+
+    /// How many aircraft of the last frame are inside the ring and the band of the position worked.
+    pub fn sector_aircraft(&self) -> usize {
+        if self.sector_ring.is_empty() {
+            return 0;
+        }
+        let (floor, ceiling) = self.sector_position.band_ft();
+        self.target_positions
+            .iter()
+            .zip(&self.target_alts)
+            .filter(|&(&(lat, lon), &alt)| {
+                alt != NO_ALT
+                    && (floor..=ceiling).contains(&alt)
+                    && point_in_ring(&self.sector_ring, lat, lon)
+            })
+            .count()
+    }
+
+    /// Aircraft that no handoff has touched are owned when they are inside our own sector, its ring and its altitude
+    /// band, and not owned outside it, so the product draws the full block for ours and the limited, other-position
+    /// block for the rest. The selected aircraft keeps a full block: with no entry it is of unknown ownership, drawn
+    /// green with a full block, which claims nothing.
+    fn own_sector_blocks(&mut self) {
+        if self.sector_ring.is_empty() {
+            return;
+        }
+        let selected = interaction::selected_address(&self.interaction);
+        for ((view, &(lat, lon)), &alt) in self
+            .target_views
+            .iter()
+            .zip(&self.target_positions)
+            .zip(&self.target_alts)
+        {
+            if Some(view.address) == selected
+                || self
+                    .ownership
+                    .iter()
+                    .any(|entry| entry.address == view.address)
+            {
+                continue;
+            }
+            let (floor, ceiling) = self.sector_position.band_ft();
+            let inside = alt != NO_ALT
+                && (floor..=ceiling).contains(&alt)
+                && point_in_ring(&self.sector_ring, lat, lon);
+            self.ownership.push(BlockOwnership {
+                address: view.address,
+                owner: if inside {
+                    oa_display::core::traffic::Ownership::Owned
+                } else {
+                    oa_display::core::traffic::Ownership::NotOwned
+                },
+            });
+        }
+        self.ownership.sort_unstable_by_key(|entry| entry.address);
+    }
+
+    /// Gives the demo its synthetic flight plans (OA-DEMO-012). They are applied to the flight table as each
+    /// recorded flight registers, so call this before the first report is due.
+    pub fn set_plans(&mut self, mut plans: Vec<FlightPlan>) {
+        plans.sort_by_key(|plan| plan.address);
+        self.plans = plans;
+    }
+
+    /// The flight data of an aircraft on the scope, as three lines of text: the flight table's own identity,
+    /// address and filed altitude, then the route, then how the plan was made. None when the aircraft has no
+    /// plan or the table has no such flight.
+    pub fn flight_data(&self, address: u32) -> Option<[String; 4]> {
+        let ix = self.index_of_address(address)?;
+        let plan = self
+            .plans
+            .binary_search_by_key(&address, |p| p.address)
+            .ok()
+            .and_then(|n| self.plans.get(n))?;
+        let flight = flight_get(&self.flights, &self.flight_key_of(ix))?;
+        let text = |bytes: &[u8]| {
+            let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+            String::from_utf8_lossy(bytes.get(..end).unwrap_or_default()).into_owned()
+        };
+        let or_dashes = |t: String| if t.is_empty() { "----".to_owned() } else { t };
+        let mut first = text(&flight.callsign);
+        first.push_str("  FROM ");
+        first.push_str(&or_dashes(text(&flight.dep)));
+        first.push_str(" TO ");
+        first.push_str(&or_dashes(text(&flight.arr)));
+        first.push_str("  TYPE ");
+        first.push_str(&or_dashes(plan.aircraft_type.clone()));
+        if flight.requested.form == ALT_SIMPLE {
+            first.push_str("  RECORDED LEVEL FL");
+            first.push_str(&alloc::format!("{}", flight.requested.a_ft / 100));
+        } else {
+            first.push_str("  REQUESTED ALT NOT KNOWN");
+        }
+        first.push_str(&alloc::format!("  ADDR {:06X}", flight.address));
+        let mut route = String::from("ROUTE ");
+        route.push_str(&plan.route);
+        let mut kind = String::from("SYNTHETIC PLAN, NOT FILED: ");
+        kind.push_str(match plan.mark {
+            PLAN_PFR => "FAA PREFERRED ROUTE ",
+            PLAN_CDR => "FAA CODED DEPARTURE ROUTE ",
+            _ => "DIRECT, NASR FIXES ALONG THE TRACK",
+        });
+        if plan.mark != PLAN_DIRECT {
+            kind.push_str(&plan.code);
+        }
+        let end = |seen: u8, vrs: u8, route: u8, name: &str| {
+            if plan.ends & seen != 0 {
+                alloc::format!("{name} SEEN")
+            } else if plan.ends & vrs != 0 {
+                alloc::format!("{name} FROM VRS")
+            } else if plan.ends & route != 0 {
+                alloc::format!("{name} FROM ROUTE")
+            } else {
+                alloc::format!("{name} UNKNOWN")
+            }
+        };
+        let mut ends = alloc::format!(
+            "{}  {}",
+            end(ENDS_DEP_SEEN, ENDS_DEP_VRS, ENDS_DEP_ROUTE, "DEP"),
+            end(ENDS_ARR_SEEN, ENDS_ARR_VRS, ENDS_ARR_ROUTE, "ARR")
+        );
+        if plan.ends & (ENDS_DEP_VRS | ENDS_ARR_VRS) != 0 {
+            ends.push_str("  ROUTE FROM VRS STANDING DATA");
+        }
+        if plan.mark == PLAN_DIRECT && plan.fits > 0 {
+            ends.push_str(&alloc::format!(
+                "  {} ROUTES FIT, OTHER END UNKNOWN",
+                plan.fits
+            ));
+        } else if plan.fits > 1 {
+            ends.push_str(&alloc::format!("  {} ROUTES FIT", plan.fits));
+        }
+        Some([first, route, kind, ends])
     }
 
     /// The slot that shows this address now: a live one before an exited one, and among those the latest
@@ -1926,6 +2266,25 @@ impl DemoEngine {
                     return Err(EngineError::Flight("synthetic plan initialization refused"));
                 }
                 history.flight_registered = true;
+                let plan = self
+                    .plans
+                    .binary_search_by_key(&history.address, |p| p.address)
+                    .ok()
+                    .and_then(|n| self.plans.get(n));
+                if let Some(plan) = plan {
+                    for op in plan_ops(
+                        plan,
+                        key,
+                        centre,
+                        report_ms,
+                        report.aircraft_index,
+                        history.callsign,
+                    ) {
+                        if matches!(flights_apply(&mut self.flights, &op), Outcome::Refused(_)) {
+                            return Err(EngineError::Flight("synthetic plan data refused"));
+                        }
+                    }
+                }
             }
             history.gs_dkt = report.ground_speed_dkt;
             history.track_ddeg = report.track_ddeg;
@@ -1948,6 +2307,7 @@ impl DemoEngine {
         targets_clear(&mut self.target_set);
         self.target_views.clear();
         self.target_positions.clear();
+        self.target_alts.clear();
         let at_ns = self.current_ns;
         for (key, _) in tracker_live_iter(&self.tracker) {
             if key
@@ -2050,6 +2410,7 @@ impl DemoEngine {
                 identity,
             });
             self.target_positions.push((row.lat_e7, row.lon_e7));
+            self.target_alts.push(alt_ft);
         }
         Ok(())
     }
@@ -2860,6 +3221,198 @@ fn show_fix_name(lat: i32, lon: i32, name: &str) -> bool {
 /// Draws the demo's base map: the ORD table, or the caller's public lines and named points. A
 /// line is drawn between two consecutive vertices that both project; a point is a small ring with
 /// its name beside it, on the map-name layer so the label placement treats it as a map name.
+/// The scope's projection. A recorded demo keeps the top rows for its status lines and the workstation read-out and
+/// the bottom rows for the console band, so the map, the targets and every data block stay between them.
+fn demo_projection(
+    recorded: bool,
+    lat_e7: i32,
+    lon_e7: i32,
+    range_nm: f64,
+) -> Result<Projection, DisplayError> {
+    if recorded {
+        projection_new(
+            lat_e7,
+            lon_e7,
+            range_nm,
+            DEMO_FRAME_WIDTH,
+            DEMO_CONSOLE_TOP_PX,
+            DEMO_HEADER_PX,
+        )
+    } else {
+        projection_new(
+            lat_e7,
+            lon_e7,
+            range_nm,
+            DEMO_FRAME_WIDTH,
+            DEMO_FRAME_HEIGHT,
+            104,
+        )
+    }
+}
+
+/// Where the selection and command status text of a recorded demo sits: the first row's top, in pixels, in the
+/// header band under the range line, where no map line or data block is drawn.
+const INTERACTION_TOP_PX: i32 = 62;
+
+/// Where the same text starts across, pixels: right of the status lines at the left and left of the conflict-alert
+/// list and the range text at the right.
+const INTERACTION_LEFT_PX: i32 = 600;
+
+/// Moves the product's selection and command status text up into the header band. The product puts it at the top
+/// right of the map, where the data blocks of a busy sector are; the header band is reserved and empty there, between
+/// the status lines and the conflict-alert list.
+#[inline(never)]
+fn lift_interaction_text(list: &mut DisplayList) {
+    let rows: Vec<usize> = (0..list.texts.y.len())
+        .filter(|&n| {
+            list.texts.layer.get(n) == Some(&oa_display::core::interaction::LAYER_INTERACTION)
+                && ["SELECT ", "CMD ", "REFUSED"]
+                    .iter()
+                    .any(|prefix| text_at(list, n).starts_with(prefix))
+        })
+        .collect();
+    let top = rows
+        .iter()
+        .filter_map(|&n| list.texts.y.get(n).copied())
+        .min();
+    let Some(top) = top else {
+        return;
+    };
+    let shift = top - INTERACTION_TOP_PX * 16;
+    if shift <= 0 {
+        return;
+    }
+    for n in rows {
+        if let Some(y) = list.texts.y.get_mut(n) {
+            *y -= shift;
+        }
+        if let Some(x) = list.texts.x.get_mut(n) {
+            *x = INTERACTION_LEFT_PX * 16;
+        }
+    }
+}
+
+/// Whether a point is inside a closed ring, by the crossing count; positions in 1e-7 degree.
+fn point_in_ring(ring: &[(i32, i32)], lat: i32, lon: i32) -> bool {
+    let mut inside = false;
+    for pair in ring.windows(2) {
+        if let [(la1, lo1), (la2, lo2)] = *pair {
+            if (lo1 > lon) != (lo2 > lon) {
+                let at = i64::from(la1)
+                    + (i64::from(lon) - i64::from(lo1)) * (i64::from(la2) - i64::from(la1))
+                        / (i64::from(lo2) - i64::from(lo1));
+                if at > i64::from(lat) {
+                    inside = !inside;
+                }
+            }
+        }
+    }
+    inside
+}
+
+/// The rows, in 1/16 pixel, between which dashes are drawn: the map area less a margin at each edge, so that a dash
+/// the header band or the console band would cut is not drawn and no piece of one stands alone at the edge.
+fn edges(projection: &Projection) -> (i32, i32) {
+    let row = |n: u32| i32::try_from(n).unwrap_or(0) * 16;
+    (
+        row(projection.top_inset) + DASH_EDGE_PX * 16,
+        row(projection.height) - DASH_EDGE_PX * 16,
+    )
+}
+
+/// How far from the edge of the map area a dash stops, pixels.
+const DASH_EDGE_PX: i32 = 10;
+
+/// A dashed line: [`AIRWAY_DASHES`] dashes along it, each as long as the gap after it, those inside `rows` only.
+fn push_dashes(
+    list: &mut DisplayList,
+    from: (i32, i32),
+    to: (i32, i32),
+    colour: u8,
+    layer: u8,
+    rows: (i32, i32),
+) -> Result<(), DisplayError> {
+    let steps = (AIRWAY_DASHES * 2) as i64;
+    let at = |n: i64| {
+        (
+            from.0 + ((i64::from(to.0 - from.0) * n) / steps) as i32,
+            from.1 + ((i64::from(to.1 - from.1) * n) / steps) as i32,
+        )
+    };
+    for dash in 0..AIRWAY_DASHES as i64 {
+        let (a, b) = (at(dash * 2), at(dash * 2 + 1));
+        if [a, b].iter().all(|p| p.1 >= rows.0 && p.1 <= rows.1) {
+            push_line(list, a, b, colour, layer)?;
+        }
+    }
+    Ok(())
+}
+
+/// Our own sector's airways, handoff boundary points and the dim other half of its ring. Apart from [`draw_map`] so
+/// that the stack of a frame stays within what a 2 MiB test thread has.
+#[inline(never)]
+fn draw_sector_overlay(
+    list: &mut DisplayList,
+    projection: &Projection,
+    data: &MapData,
+) -> Result<(), DisplayError> {
+    use oa_display::core::palette;
+    for line in &data.airways {
+        let mut previous = None;
+        for &(lat, lon) in line {
+            let at = project(projection, lat, lon);
+            if let (Some(from), Some(to)) = (previous, at) {
+                push_dashes(list, from, to, palette::DIM_TEXT, 2, edges(projection))?;
+            }
+            previous = at;
+        }
+    }
+    for (lat, lon, name, ours) in &data.boundary {
+        if let Some(at) = project(projection, *lat, *lon) {
+            let colour = if *ours {
+                palette::HANDOFF_OFFERED
+            } else {
+                palette::DIM_TEXT
+            };
+            push_circle(list, at, 5 * 16, colour, 5)?;
+            let west = *lon < projection.centre_lon_e7;
+            push_text(
+                list,
+                (at.0 + if west { -9 * 16 } else { 9 * 16 }, at.1 - 4 * 16),
+                9,
+                if west { ALIGN_RIGHT } else { ALIGN_LEFT },
+                colour,
+                6,
+                name,
+            )?;
+        }
+    }
+    if let Some((lat, lon, name)) = &data.neighbour {
+        if let Some(at) = project(projection, *lat, *lon) {
+            // The name runs outward from its point, away from the middle of the scope where the traffic is.
+            let west = *lon < projection.centre_lon_e7;
+            push_text(
+                list,
+                at,
+                9,
+                if west { ALIGN_RIGHT } else { ALIGN_LEFT },
+                palette::NEIGHBOUR_HIGH,
+                7,
+                name,
+            )?;
+        }
+    }
+    let mut dim = None;
+    for &(lat, lon) in &data.other {
+        let at = project(projection, lat, lon);
+        if let (Some(from), Some(to)) = (dim, at) {
+            push_line(list, from, to, palette::NEIGHBOUR_HIGH, 3)?;
+        }
+        dim = at;
+    }
+    Ok(())
+}
+
 fn draw_map(
     list: &mut DisplayList,
     projection: &Projection,
@@ -2878,6 +3431,45 @@ fn draw_map(
                     }
                     previous = at;
                 }
+            }
+            draw_sector_overlay(list, projection, data)?;
+            let mut ring = None;
+            for &(lat, lon) in &data.sector {
+                let at = project(projection, lat, lon);
+                if let (Some(from), Some(to)) = (ring, at) {
+                    push_line(list, from, to, palette::ARTCC_HIGH, 2)?;
+                }
+                ring = at;
+            }
+            for (lat, lon, name) in &data.fixes {
+                if let Some(at) = project(projection, *lat, *lon) {
+                    push_circle(list, at, 2 * 16, palette::FIX, 3)?;
+                    push_text(
+                        list,
+                        (at.0 + 5 * 16, at.1 + 5 * 16),
+                        9,
+                        ALIGN_LEFT,
+                        palette::DIM_TEXT,
+                        6,
+                        name,
+                    )?;
+                }
+            }
+            for (lat, lon, name) in &data.notes {
+                if let Some(at) = project(projection, *lat, *lon) {
+                    push_text(list, at, 9, ALIGN_LEFT, palette::DIM_TEXT, 6, name)?;
+                }
+            }
+            if let Some(label) = &data.label {
+                push_text(
+                    list,
+                    (8 * 16, 30 * 16),
+                    9,
+                    ALIGN_LEFT,
+                    palette::DIM_TEXT,
+                    15,
+                    label,
+                )?;
             }
             for (lat, lon, name) in &data.points {
                 if let Some(at) = project(projection, *lat, *lon) {
@@ -2980,6 +3572,45 @@ fn draw_public_map(list: &mut DisplayList, projection: &Projection) -> Result<()
     Ok(())
 }
 
+/// The flight operations that give a flight its plan data: the aircraft address, the identity (callsign,
+/// departure, arrival) and the filed altitude. They are the product's own operations, applied as a
+/// feed's would be.
+fn plan_ops(
+    plan: &FlightPlan,
+    key: FlightKey,
+    centre: [u8; 4],
+    at_ms: i64,
+    index: u16,
+    callsign: [u8; 8],
+) -> Vec<oa_flight::Op> {
+    let msg = u64::from(index) + 1;
+    let mut ops = Vec::new();
+    let mut address = op_new(OP_ADDRESS, key, centre, at_ms, at_ms, msg);
+    address.address = plan.address;
+    ops.push(address);
+    let mut identity = op_new(OP_IDENTITY, key, centre, at_ms, at_ms, msg);
+    identity.callsign = callsign;
+    for (field, text) in [
+        (&mut identity.dep, &plan.dep),
+        (&mut identity.arr, &plan.arr),
+    ] {
+        for (dst, byte) in field.iter_mut().zip(text.bytes()) {
+            *dst = byte;
+        }
+    }
+    ops.push(identity);
+    if plan.filed_fl > 0 {
+        let mut requested = op_new(OP_REQUEST, key, centre, at_ms, at_ms, msg);
+        requested.alt = Alt {
+            form: ALT_SIMPLE,
+            a_ft: i32::from(plan.filed_fl) * 100,
+            b_ft: 0,
+        };
+        ops.push(requested);
+    }
+    ops
+}
+
 fn flight_key(seed: u64, index: u16) -> FlightKey {
     let gufi = (u128::from(seed) << 64) | u128::from(index.saturating_add(1));
     key_gufi(gufi)
@@ -3035,7 +3666,10 @@ fn hid_ascii(usage: u32, modifiers: u32) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hid_ascii, normalize_host_key_modifiers, target_flags};
+    use super::{
+        hid_ascii, lift_interaction_text, normalize_host_key_modifiers, point_in_ring,
+        target_flags, SectorPosition,
+    };
     use oa_display::core::traffic::{
         T_COAST, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MOVE_UNCONFIRMED, T_TWO_AIRCRAFT,
         T_UNCERTAIN,
@@ -4779,5 +5413,56 @@ mod tests {
         assert_eq!(engine.earlier_response(), "DAL530 HANDOFF ACCEPTED BY EAST");
         assert_eq!(engine.response(), "ACCEPTED");
         Ok(())
+    }
+
+    // The selection and command text of the product moves into the header band; other text on its layer stays.
+    // REQ: OA-DEMO-012
+    #[test]
+    fn the_selection_text_moves_up_into_the_header_band_and_other_text_stays(
+    ) -> Result<(), super::DisplayError> {
+        use oa_display::core::interaction::LAYER_INTERACTION;
+        use oa_display::core::list::{list_new, push_text, ListCaps, ALIGN_LEFT};
+        let caps = ListCaps {
+            lines: 0,
+            circles: 0,
+            texts: 4,
+            text_bytes: 128,
+            rects: 0,
+            polylines: 0,
+            poly_vertices: 0,
+        };
+        let mut list = list_new(caps)?;
+        for (y, text) in [
+            (60, "CA ACTIVE"),
+            (200, "SELECT FLT A43B91"),
+            (214, "CMD NONE"),
+        ] {
+            push_text(
+                &mut list,
+                (1100 * 16, y * 16),
+                9,
+                ALIGN_LEFT,
+                1,
+                LAYER_INTERACTION,
+                text,
+            )?;
+        }
+        lift_interaction_text(&mut list);
+        assert_eq!(list.texts.y, [60 * 16, 62 * 16, 76 * 16]);
+        assert_eq!(list.texts.x, [1100 * 16, 600 * 16, 600 * 16]);
+        Ok(())
+    }
+
+    // A position owns the aircraft of its band inside its ring, and the two halves of the ring cover it between them.
+    // REQ: OA-DEMO-012
+    #[test]
+    fn a_position_has_its_band_and_a_ring_decides_what_is_inside() {
+        assert_eq!(SectorPosition::LowNw.band_ft(), (9_000, 23_999));
+        assert_eq!(SectorPosition::HighSe.band_ft(), (24_000, 45_000));
+        assert!(SectorPosition::LowNw.north_west() && !SectorPosition::HighSe.north_west());
+        let square = [(0, 0), (0, 100), (100, 100), (100, 0), (0, 0)];
+        assert!(point_in_ring(&square, 50, 50));
+        assert!(!point_in_ring(&square, 150, 50));
+        assert!(!point_in_ring(&square, 50, 150));
     }
 }

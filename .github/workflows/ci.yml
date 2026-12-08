@@ -242,6 +242,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/test_web_demo_checks.py
+          python3 .github/scripts/test_demo_sector.py
+          python3 .github/scripts/test_demo_cut.py
+          python3 .github/scripts/test_demo_types.py
           python3 tools/check_web_demo_parity.py --out "$RUNNER_TEMP/web-demo-parity"
       - name: Native C and Python FFI vectors (x86_64)
         run: |

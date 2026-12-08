@@ -1,6 +1,6 @@
 # Controller web demo
 
-Row w6-11. Requirements OA-DEMO-004 to OA-DEMO-010, proposed here and not yet in `docs/requirements/`
+Row w6-11. Requirements OA-DEMO-004 to OA-DEMO-012, proposed here and not yet in `docs/requirements/`
 (each needs its test before it is added, so that `oa-trace` stays green).
 
 Status: Phase A, a design and a feasibility measurement. No product code is written. It is an engineering
@@ -138,11 +138,11 @@ colour, on their data blocks; the tag moves with its block and changes no other 
 altitudes the controller or script assigns. Off, and drawn as OFF with the reason: terrain warning (`oa-msaw`; no
 USGS terrain is shipped in version 1, a 15 arc-second grid of the circle is about 2 MB and is the next step),
 route conformance (no public flight plans), approach and area nets (no CIFP, no airspace). Never shown as
-running when not run (OA-DEMO-008). No CIFP, MVA or NASR file is read.
+running when not run (OA-DEMO-008). No CIFP, MVA or NASR file is read by the traffic cut. The sector and the flight plans (section (i)) are a second asset made from NASR.
 
 Base map. Version 1 draws the Colorado state line only. Its boundary is defined by law as the parallels 37 N and 41 N and the
 meridians 102 deg 03 min W and 109 deg 03 min W, so five corners draw it; nothing on the display comes from memory, and no outside
-map file was fetched. Airport points wait for a public-domain source (not yet chosen); Natural Earth state lines are a later step. No fixes or airways (those are NASR).
+map file was fetched. Airport points wait for a public-domain source (not yet chosen); Natural Earth state lines are a later step. Fixes and airways are drawn from NASR since section (i).
 
 ## (d) Command list, first version
 
@@ -268,11 +268,61 @@ reported when this step was first parked was not reproduced on this laptop with 
 
 ## (h) Out of scope
 
-Voice, real pilots or multi-player, any FAA-derived data (CIFP, MVA, NASR, sector or airspace files, flight plans,
-terminal procedures), terrain warning and route conformance in version 1, wind and type performance, handoff to a
+Voice, real pilots or multi-player, any FAA data beyond the NASR fixes, airways, airports, boundary and published routes of section (i) (CIFP, MVA,
+an FAA sector file, filed flight plans, terminal procedures), terrain warning and route conformance in version 1, wind and type performance, handoff to a
 real neighbour, radar sources other than ADS-B, a claim of ERAM or STARS syntax or layout, saving sessions on a
 server, accounts, mobile layout, accessibility beyond keyboard entry (revisit after 0.1.0), and compiling
 `oa-regional-session` to wasm.
+
+## (i) Our own sector and synthetic flight plans (OA-DEMO-012)
+
+Decided 7 Dec 2026. FAA airspace data may be published where its licence allows, and NASR is a US government work. No FAA sector
+boundary is public, so the sector is ours, drawn inside the real Denver Center (ZDV) boundary, and the screen and the docs say so.
+
+Asset. `validation/demo-cut/denver-sector-1.oads` (OADS1, layout in `.github/scripts/demo_sector.py`, 17,926 bytes), pinned in
+`validation/demo-cut/PIN`, built from the NASR cycle of 29 Oct 2026, the pinned hour and the traffic cut by one standard-library script that
+reproduces the same bytes (`DATA.md`). It is embedded in the wasm module beside the cut, and the engine refuses other bytes or a sector made
+for another cut. The download stays far under 4 MB: the module was 1.98 MB raw before this row and the asset adds 18 KB.
+
+What is real, what is ours, what is synthetic.
+
+| | |
+|---|---|
+| Real (FAA, public) | fixes, navaids, airports, J and Q airway geometry, the ZDV boundary, the PFR and CDR routes |
+| Ours | the ring (twelve real waypoints, one per 30 degrees of bearing, joined by straight lines, checked inside ZDV), 9,000 ft to FL450, the neighbour names WEST and EAST, the choice of what is drawn |
+| Synthetic | every flight plan, its filed altitude, and any origin or destination that was not seen |
+
+Plans. One per aircraft of the cut (257). A published route is used when one end of the flight was seen (first or last report of the hour on or
+within 2,000 ft of an airport, within 5 NM) and a PFR or CDR from or to that airport fits the recorded track inside the circle (at least 90 percent
+of the reports within 7 NM of the route and 45 degrees of its direction, leaving out reports within 30 NM of a seen end, where controllers vector),
+and every route that fits equally well names the same far airport. Otherwise the plan is direct from the recorded track. The route is
+resolved from NASR (airways expanded between fixes; a SID or STAR name stands for its fix when that is a NASR fix). Where the Virtual Radar Server standing data (CC0, commit `dac8943`) gives the callsign's airports, the leg the track fits supplies the ends
+(`ROUTE FROM VRS STANDING DATA`), and the fit above is tried with both ends known. A direct route is written with the NASR fixes along the
+recorded track (`DCT BKF DCT EEONS`), never with a position. Result: 34 CDR plans, 2 PFR plans, 221 direct plans. The recorded hour has no origin or destination, which is why
+most plans stay direct: an aircraft cruising through the circle has neither end inside the hour. The aircraft type is the `t` field of the adsb.lol archive for 237 aircraft (the standing data is the fallback and adds none) and blank for the other 20 (`docs/UNKNOWNS.md` UK-011).
+
+Scope. The map keeps the top 156 rows for the status lines and the readout and stops above the console band, so no data block runs
+through either. An aircraft inside the sector ring and altitude band has the full block; any other has the product's limited block (callsign and
+altitude, green) through the ownership entry the demo gives it, and the selected aircraft is never limited. Airways are dashed and dimmer than a
+leader. WEST and EAST are marked as handoff boundary points on the ring. The Colorado state line is not drawn over the sector.
+
+Positions. Our own sector is split at FL240 and, over the same ring, by the line between two of the ring's own corner fixes (HEDDD and SMMUR,
+of the twelve), so each position's ring is made of real corner fixes only. LOW NW, LOW SE, HIGH NW and HIGH SE work at most 21 aircraft at once in the
+recorded hour (peak, median: 18, 12; 21, 13; 19, 10; 15, 7), measured every second by `crates/oa-demo-engine/tests/sector.rs`. The whole ring
+had a peak of 35 aircraft in LOW and 31 in HIGH, which is more than one controller works; narrowing the ring and splitting it were compared on the
+recorded hour, and the split along corner fixes was chosen because it keeps every boundary on a real fix. The page carries a position choice; the
+conflict and level-off scenarios are LOW SE and the handoff is HIGH NW, where their aircraft are. The other half of the ring is drawn dim.
+
+Altitude. The hour has altitudes, not the altitude asked for. A plan shows `RECORDED LEVEL` for a flight that stays within 1,000 ft of one
+altitude in the circle (104 of 257) and `REQUESTED ALT NOT KNOWN` for the rest. The selection and command status text of the scope is moved into the header band.
+
+Product path. Each plan is applied to the flight table with the product's own operations (`OP_ADDRESS`, `OP_IDENTITY`, `OP_REQUEST`) when the
+flight registers. The table has no route field, so the route text, the mark and how each end was found are held beside it. Selecting an
+aircraft draws its flight data from the table in an opaque readout at the bottom left; the entry line's answer to `SELECT` is still `ACCEPTED`.
+
+Scope. The ring, J and Q segments inside it with their names, the fixes on them and the fixes most plans use, the VORs, the towered airports,
+and the neighbour names. Map text is on the map-name layer, so label placement keeps data blocks clear of it, and the line `OUR OWN SECTOR, NOT
+AN FAA SECTOR` is drawn once under the banner.
 
 ## Requirements
 
@@ -283,7 +333,7 @@ alert volume of its own, refuses what the screen would misstate, and keeps the O
 entry grammar is read by one function for the console and the demo; OA-DEMO-008 the pilot model follows the
 table in (e) and is deterministic. Done: OA-DEMO-009 each of the three scenarios reaches its stated outcome and a session
 replays from its input log to the same frame digests natively and in wasm; OA-DEMO-010 the download, memory and time
-budgets of (g) hold in CI; OA-DEMO-011 the page is static files with one network call, the fetch of the wasm module.
+budgets of (g) hold in CI; OA-DEMO-011 the page is static files with one network call, the fetch of the wasm module; OA-DEMO-012 the sector and the synthetic plans of (i).
 
 ## Decisions taken (7 Dec 2026)
 

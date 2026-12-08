@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-012",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "The sector, the airways and the synthetic flight plans of the demo page are display content of an evaluation prototype, made offline from public NASR data and a recorded hour and pinned by hash. They are marked as ours and synthetic on the screen, decide no alert, track or clearance, and the conflict alert times of the scenarios are unchanged by them.",
+  "register_clause": "The web demo's sector and flight plans are a second pinned asset made by a script from FAA NASR, the pinned adsb.lol hour and the traffic cut: our own sector inside the Denver Center boundary, labelled as not an FAA sector, and one synthetic plan per aircraft that says how it was made and is never presented as filed."
+}

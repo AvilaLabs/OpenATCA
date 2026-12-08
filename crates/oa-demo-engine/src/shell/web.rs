@@ -6,8 +6,8 @@
 //! clock.
 
 use crate::core::script::{Input, InputLog, Scenario, Session, SCENARIOS};
-use crate::core::{DemoEngine, EngineError, DEMO_FRAME_HEIGHT, DEMO_FRAME_STRIDE};
-use crate::shell::cut::from_demo_cut;
+use crate::core::{EngineError, SectorPosition, DEMO_FRAME_HEIGHT, DEMO_FRAME_STRIDE};
+use crate::shell::cut::from_demo_assets_at;
 use std::string::String;
 use std::vec::Vec;
 
@@ -23,15 +23,46 @@ pub const FREE_TITLE: &str = "Free play";
 pub const FREE_BRIEF: &str =
     "The recorded hour from its start. Click an aircraft to select it, type an entry and press Enter.";
 
+/// A page choice is a code: the low two bits are the choice (0 is free play, 1 to 3 the scenarios in order) and the
+/// next three the position of our own sector (0 the choice's own, 1 to 4 as [`SectorPosition`] in the order LOW NW,
+/// LOW SE, HIGH NW, HIGH SE). Free play is LOW NW by default. The conflict and level-off
+/// scenarios, whose aircraft are at 9,000 to 12,000 ft over the south-east half, are LOW SE; the handoff scenario's
+/// aircraft is at FL350 and enters over the north-west half, where WEST offers it, so it is HIGH NW.
+pub const POSITION_SHIFT: u32 = 2;
+
 /// The scenario of a page choice: 0 is free play, 1 to 3 are the scenarios in order.
-pub fn scenario_of(choice: u32) -> Result<Option<&'static Scenario>, EngineError> {
-    match choice {
+pub fn scenario_of(code: u32) -> Result<Option<&'static Scenario>, EngineError> {
+    if code >> (POSITION_SHIFT + 3) != 0 {
+        return Err(EngineError::Scenario("no such choice"));
+    }
+    match code & 3 {
         0 => Ok(None),
         n => SCENARIOS
             .get(usize::try_from(n - 1).map_err(|_| EngineError::Scenario("no such choice"))?)
             .map(Some)
             .ok_or(EngineError::Scenario("no such choice")),
     }
+}
+
+/// The position of our own sector that a page choice is worked from.
+pub fn position_of(code: u32) -> Result<SectorPosition, EngineError> {
+    match (code >> POSITION_SHIFT) & 7 {
+        0 => Ok(match code & 3 {
+            0 => SectorPosition::LowNw,
+            2 => SectorPosition::HighNw,
+            _ => SectorPosition::LowSe,
+        }),
+        1 => Ok(SectorPosition::LowNw),
+        2 => Ok(SectorPosition::LowSe),
+        3 => Ok(SectorPosition::HighNw),
+        4 => Ok(SectorPosition::HighSe),
+        _ => Err(EngineError::Scenario("no such position")),
+    }
+}
+
+/// The name of the position of a page choice.
+pub fn position_name(code: u32) -> &'static str {
+    position_of(code).map_or("", SectorPosition::name)
 }
 
 /// The title of a page choice.
@@ -50,9 +81,28 @@ pub fn brief(choice: u32) -> &'static str {
         .map_or(FREE_BRIEF, |scenario| scenario.brief)
 }
 
-fn load(cut: &[u8], sha256: [u8; 32]) -> Result<(DemoEngine, String), EngineError> {
-    let (engine, info) = from_demo_cut(cut, sha256)?;
-    Ok((engine, info.licence))
+/// The two pinned assets of the page: the traffic cut and the sector with its flight plans, each with its
+/// SHA-256.
+#[derive(Clone, Copy, Debug)]
+pub struct Assets<'a> {
+    pub cut: &'a [u8],
+    pub cut_sha256: [u8; 32],
+    pub sector: &'a [u8],
+    pub sector_sha256: [u8; 32],
+}
+
+/// A session on the cut for a page choice, and the cut's licence line. The engine is large (a debug build keeps a
+/// few copies of it on the stack), so it is built and moved into its session here, apart from the callers.
+#[inline(never)]
+fn load(assets: &Assets<'_>, code: u32) -> Result<(Session, String), EngineError> {
+    let (engine, info) = from_demo_assets_at(
+        assets.cut,
+        assets.cut_sha256,
+        assets.sector,
+        assets.sector_sha256,
+        position_of(code)?,
+    )?;
+    Ok((Session::new(engine, scenario_of(code)?)?, info.licence))
 }
 
 /// One page session: the engine behind a [`Session`], and the pixels the page paints.
@@ -65,15 +115,14 @@ pub struct WebDemo {
 
 impl WebDemo {
     /// Starts a choice on the cut: free play at the start of the hour, or a scenario at its start.
-    pub fn new(cut: &[u8], sha256: [u8; 32], choice: u32) -> Result<Self, EngineError> {
+    pub fn new(assets: &Assets<'_>, choice: u32) -> Result<Self, EngineError> {
         let scenario = scenario_of(choice)?;
-        let (engine, licence) = load(cut, sha256)?;
+        let (mut session, licence) = load(assets, choice)?;
         let mut pixels = Vec::new();
         pixels
             .try_reserve_exact(FRAME_BYTES)
             .map_err(|_| EngineError::Scenario("no room for the frame"))?;
         pixels.resize(FRAME_BYTES, 0);
-        let mut session = Session::new(engine, scenario)?;
         // The page paints pixels and has no use for their hash.
         session.set_frame_digests(false);
         Ok(Self {
@@ -138,10 +187,9 @@ impl WebDemo {
 
 /// The log of the reference controller for a choice: its entries at their times, to the end of the
 /// scenario, or for free play the first scenario's entries to [`FREE_LOG_END_MS`].
-pub fn reference_log(cut: &[u8], sha256: [u8; 32], choice: u32) -> Result<InputLog, EngineError> {
+pub fn reference_log(assets: &Assets<'_>, choice: u32) -> Result<InputLog, EngineError> {
     let scenario = scenario_of(choice)?;
-    let (engine, _) = load(cut, sha256)?;
-    let mut session = Session::new(engine, scenario)?;
+    let (mut session, _) = load(assets, choice)?;
     let free: &[Input] = SCENARIOS.first().map_or(&[], |s| s.solution);
     let inputs = scenario.map_or(free, |s| s.solution);
     for input in inputs {
@@ -155,8 +203,7 @@ pub fn reference_log(cut: &[u8], sha256: [u8; 32], choice: u32) -> Result<InputL
 /// Replays a log on a fresh engine and returns the digest of the scope's pixels at the start, after
 /// every `interval_ms` of session time, after every entry and at the log's end.
 pub fn replay_digests(
-    cut: &[u8],
-    sha256: [u8; 32],
+    assets: &Assets<'_>,
     choice: u32,
     log: &InputLog,
     interval_ms: u64,
@@ -166,8 +213,7 @@ pub fn replay_digests(
             "the interval is a whole number of seconds",
         ));
     }
-    let (engine, _) = load(cut, sha256)?;
-    let mut session = Session::new(engine, scenario_of(choice)?)?;
+    let (mut session, _) = load(assets, choice)?;
     let mut digests = Vec::new();
     digests.push(session.frame_digest()?);
     let mut next = session.now_ms().saturating_add(interval_ms);

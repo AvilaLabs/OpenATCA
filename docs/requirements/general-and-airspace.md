@@ -526,7 +526,8 @@ This check is a library. No product binary runs it yet, and it has been run only
   whose most common callsign is an airline callsign, 128 slots with a slot rested 120 s between aircraft, and a count of
   the aircraft the callsign rule hides. The asset carries the ODbL line, its pinned SHA-256 and the hash of its source
   hour; the loader refuses any other bytes, a header that does not match its counts, rows out of time order, a slot past
-  128 or a row under the stated floor.
+  128 or a row under the stated floor. The cut holds no FAA data; the sector and the flight plans are a separate asset
+  (OA-DEMO-012).
   - **Tests.** `crates/oa-demo-engine/src/shell/cut.rs` and `.github/scripts/test_demo_cut.py`.
 - **OA-DEMO-006** The demo engine takes up to 128 aircraft at once, reports of any cadence, a caller's base map and a
   conflict alert volume of its own. A recorded demo scans every second, shows each aircraft's real address and callsign,
@@ -613,6 +614,27 @@ This check is a library. No product binary runs it yet, and it has been run only
   module at load. CI refuses any other file and any other call. The page shows the banner `OPENATCA R-SIDE PROTOTYPE -
   NOT ERAM`, the line "Airline traffic at 9,000 ft and above, from public ADS-B" and the cut's ODbL line.
   - **Tests.** `tools/test_web_demo_checks.py` and `tools/check_web_demo_budgets.py` (CI).
+- **OA-DEMO-012** The web demo's sector and flight plans are a second pinned asset, `validation/demo-cut/denver-sector-1.oads`,
+  made by `.github/scripts/demo_sector.py` (standard library only, the same bytes every run) from the FAA NASR cycle of
+  29 Oct 2026, the pinned adsb.lol hour and the traffic cut. The sector is our own: twelve real NASR waypoints, one per
+  30 degrees of bearing from the circle centre, joined by straight lines, each inside the cut's circle and the whole ring
+  inside the Denver Center (ZDV) boundary of `ARB_SEG`, from 9,000 ft to FL450. The sector has four positions, LOW and HIGH (split at FL240) each north-west or south-east of a line between two of its corner fixes, and the
+  page chooses one; aircraft of the position's ring and band have the full block and the others the limited one. The screen carries the line `OUR OWN SECTOR,
+  NOT AN FAA SECTOR` once, and the neighbours of the handoff words are named WEST and EAST. The scope draws only the sector
+  ring, the high (J and Q) airway segments inside it with their names, the fixes those airways and the plans use inside it,
+  the VORs, the towered airports and the two neighbour names. Every aircraft of the cut has one plan, synthetic and marked:
+  a published preferred route (PFR) or coded departure route (CDR) when one end of the flight was seen inside the hour (the
+  first or last report on or within 2,000 ft of an airport and 5 NM from it) and the route fits the recorded track inside the
+  circle (at least 90 percent of the reports within 7 NM of the route and 45 degrees of its direction, reports within 30 NM of a
+  seen end left out) and the routes that fit equally well agree on the end that was not seen; otherwise a direct route made
+  from the recorded track, with the seen end if any. The plan reaches the product's flight table through its own operations
+  (address, identity, filed altitude) as each flight registers, the route text and mark are held beside it, and a selected
+  aircraft's flight data (callsign, departure, arrival, type, filed level, address, route, how the plan was made) is read from
+  the table and drawn in an opaque readout; the response to `SELECT` is unchanged. The aircraft type is the standing data's where it has one, else blank (UK-011); the route ends come from the seen airports, the standing data's callsign leg, or the route. The
+  loader refuses other bytes, a sector made for another cut, plans out of address order and bytes left over, and no text
+  on the screen calls a plan filed. The three scenarios and free play keep their alert times.
+  - **Tests.** `crates/oa-demo-engine/tests/sector.rs`, `crates/oa-demo-engine/tests/scenarios.rs`,
+    `crates/oa-demo-engine/tests/web.rs` and `.github/scripts/test_demo_sector.py`.
 
 ### Traceability (oa-trace)
 

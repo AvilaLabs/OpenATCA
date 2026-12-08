@@ -9,3 +9,22 @@ rows=26765
 visits=270
 aircraft=257
 hidden_aircraft=50
+# The sector and flight plans beside the cut (OA-DEMO-012): our own sector inside Denver Center from NASR, and synthetic plans.
+# Built by .github/scripts/demo_sector.py from the NASR cycle of 29 Oct 2026 (DATA.md), the pinned hour and the cut above;
+# checked by .github/scripts/test_demo_sector.py and by crates/oa-demo-engine (the loader refuses any other bytes).
+sector_asset=denver-sector-1.oads
+sector_sha256_asset=ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf
+sector_bytes_asset=20051
+sha256_nasr=60b072454319f166797c5f4667520e4cf9c54d2e4e5faffbcdbae846aea276da
+plans=257
+plans_pfr=2
+plans_cdr=34
+plans_direct=221
+vrs_commit=dac8943ecfd7ebe57b188f222339841e260ede1f
+vrs_licence=CC0-1.0
+plans_type_known=237
+plans_vrs_ends=86
+plans_level_known=104
+types_asset=denver-types-1.csv
+sha256_types=107f63bd63850a39787ef6d272e3b4cbec3404978bc18701189a33364cfcd001
+plans_type_from_archive=237

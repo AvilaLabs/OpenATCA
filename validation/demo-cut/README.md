@@ -21,8 +21,18 @@ that the screen states. No FAA-derived data is in the asset. `denver-evaluation-
 
 ## Base map
 
-The map is the Colorado state line and nothing else. Colorado's boundary is defined by law as the parallels 37 degrees N and
+The map of the cut alone is the Colorado state line and nothing else (the demo with its sector does not draw it). Colorado's boundary is defined by law as the parallels 37 degrees N and
 41 degrees N and the meridians 102 degrees 03 minutes W and 109 degrees 03 minutes W, so its five corners (the ring closes on
 the first) are 37 N 109.05 W, 41 N 109.05 W, 41 N 102.05 W, 37 N 102.05 W, 37 N 109.05 W (`denver_map` in
 `crates/oa-demo-engine/src/shell/cut.rs`, pinned by a test to those values). No airport or other point is drawn: none comes from
 memory, and a public-domain airport source has not been chosen.
+
+## Sector and flight plans
+
+`denver-sector-1.oads` (OADS1) is a second asset made for this cut: our own sector inside the Denver Center boundary, the fixes and airways drawn on
+the scope, the neighbour names, and one synthetic flight plan for each of the 257 aircraft. It is built by `python3 -I .github/scripts/demo_sector.py build
+NASR_ZIP OAF CUT VRS TYPES OUT` from the NASR cycle of 29 Oct 2026 (a US government work), the unpacked hour and `denver-evaluation-sector-1.oadc`; `check` rebuilds and
+compares. `denver-sector-1.oads.json` records the counts and every input hash, and `PIN` carries the asset's. The sector is ours and not an FAA sector;
+the plans are synthetic and were never filed; the aircraft type comes from the adsb.lol archive's own `t` field (`denver-types-1.csv`) and the airports of a callsign from the Virtual Radar Server standing data (CC0, commit `dac8943ecfd7ebe57b188f222339841e260ede1f`) where it has them (`docs/UNKNOWNS.md` UK-011). It follows this cut's licence, since the plans
+are keyed by aircraft addresses and tracks from adsb.lol.
+

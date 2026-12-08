@@ -12,8 +12,10 @@ const clock = document.getElementById('clock');
 const brief = document.getElementById('brief');
 const choices = document.getElementById('choices');
 const speeds = document.getElementById('speeds');
+const positions = document.getElementById('positions');
+const POSITIONS = ['LOW NW', 'LOW SE', 'HIGH NW', 'HIGH SE'];
 
-const state = {demo: null, choice: 0, speed: 1, accumulatedMs: 0, lastTime: null, lastDraw: 0, dirty: true, ended: false};
+const state = {demo: null, choice: 0, position: 0, speed: 1, accumulatedMs: 0, lastTime: null, lastDraw: 0, dirty: true, ended: false};
 
 function show(seconds) {
   const m = String(Math.floor(seconds / 60)).padStart(2, '0');
@@ -21,13 +23,18 @@ function show(seconds) {
   clock.textContent = `Recorded time 17 Nov 2026 21:${m}:${s}Z`;
 }
 
-function begin(choice) {
-  state.demo.start(choice);
+// A choice and a position make the code the module takes: the choice in the low two bits, then 1 to 4 for LOW NW, LOW SE, HIGH NW, HIGH SE.
+// Position 0 is the choice's own: LOW NW for free play, LOW SE for the conflict and level-off, HIGH NW for the handoff.
+function begin(choice, position = 0) {
+  const code = choice + position * 4;
+  state.demo.start(code);
   state.choice = choice;
+  state.position = position;
+  for (const button of positions.children) button.setAttribute('aria-pressed', String(button.textContent === state.demo.position(code)));
   state.accumulatedMs = 0;
   state.ended = false;
   state.dirty = true;
-  brief.textContent = `${state.demo.title(choice)}. ${state.demo.brief(choice)}`;
+  brief.textContent = `${state.demo.title(choice)}. ${state.demo.brief(choice)} You are working the ${state.demo.position(code)} position.`;
   for (const button of choices.children) button.setAttribute('aria-pressed', String(Number(button.dataset.choice) === choice));
 }
 
@@ -64,6 +71,12 @@ function wire() {
     button.addEventListener('click', () => begin(choice));
     choices.append(button);
   }
+  POSITIONS.forEach((name, n) => {
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.addEventListener('click', () => begin(state.choice, n + 1));
+    positions.append(button);
+  });
   for (const speed of SPEEDS) {
     const button = document.createElement('button');
     button.dataset.speed = String(speed);

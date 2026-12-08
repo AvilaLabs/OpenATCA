@@ -5,7 +5,7 @@
 #![allow(unsafe_code)] // RULESET A0: only the fixed ws_* extern names below use ABI export attributes.
 
 use core::cell::RefCell;
-use oa_demo_engine::web::{self, WebDemo};
+use oa_demo_engine::web::{self, Assets, WebDemo};
 use oa_demo_engine::{EngineError, InputLog};
 
 const ABI_INPUT_ERROR: i32 = -10;
@@ -20,6 +20,24 @@ const CUT_SHA256: [u8; 32] = [
     0x5b, 0x30, 0x0d, 0x10, 0xea, 0xae, 0x2a, 0xbf, 0xd7, 0x2f, 0x51, 0x70, 0x64, 0x2c, 0x8e, 0x13,
     0x06, 0xe6, 0xa1, 0xa9, 0x9b, 0xc4, 0x4d, 0x31, 0xc9, 0xfd, 0x1a, 0x7d, 0xf8, 0xf7, 0x62, 0x09,
 ];
+
+// The pinned sector asset: our own sector inside Denver Center, drawn from NASR, and the synthetic flight plans of
+// the cut's aircraft (validation/demo-cut/PIN). The engine refuses any other bytes, and a sector made for another cut.
+static SECTOR: &[u8] = include_bytes!("../../../validation/demo-cut/denver-sector-1.oads");
+const SECTOR_SHA256: [u8; 32] = [
+    0xea, 0x0f, 0x05, 0xf2, 0x9b, 0x7a, 0xd6, 0x59, 0xdd, 0x2f, 0xbe, 0xd9, 0x68, 0xe4, 0xb5, 0x59,
+    0x21, 0xfe, 0xcf, 0xb9, 0x83, 0x78, 0x94, 0x17, 0x9b, 0xad, 0x65, 0xf1, 0x01, 0x50, 0x5b, 0xcf,
+];
+
+/// The two assets as the engine takes them. A function and not a constant, so that the bytes are not copied into the module a second time.
+fn assets() -> Assets<'static> {
+    Assets {
+        cut: CUT,
+        cut_sha256: CUT_SHA256,
+        sector: SECTOR,
+        sector_sha256: SECTOR_SHA256,
+    }
+}
 
 struct State {
     demo: Option<Box<WebDemo>>,
@@ -73,12 +91,12 @@ fn seconds(ms: u64) -> u32 {
     u32::try_from(ms / 1000).unwrap_or(u32::MAX)
 }
 
-/// Starts a choice (0 free play, 1 to 3 the scenarios), replacing the one running.
+/// Starts a choice (0 free play, 1 to 3 the scenarios, plus 4 for LOW or 8 for HIGH), replacing the one running.
 #[no_mangle]
 pub extern "C" fn ws_start(choice: u32) -> i32 {
     with_state(|state| {
         state.demo = None;
-        match WebDemo::new(CUT, CUT_SHA256, choice) {
+        match WebDemo::new(&assets(), choice) {
             Ok(demo) => {
                 state.demo = Some(Box::new(demo));
                 0
@@ -160,12 +178,14 @@ pub extern "C" fn ws_licence() -> u64 {
     .unwrap_or(0)
 }
 
-/// The title (kind 0) or the brief (kind 1) of a choice, as text at a packed offset and length.
+/// The title (kind 0), the brief (kind 1) or the position name (kind 2) of a choice, as text at a packed offset
+/// and length.
 #[no_mangle]
 pub extern "C" fn ws_text(kind: u32, choice: u32) -> u64 {
     match kind {
         0 => packed_str(web::title(choice)),
         1 => packed_str(web::brief(choice)),
+        2 => packed_str(web::position_name(choice)),
         _ => 0,
     }
 }
@@ -188,7 +208,7 @@ pub extern "C" fn ws_log() -> u64 {
 /// The reference controller's log for a choice, encoded, at a packed offset and length.
 #[no_mangle]
 pub extern "C" fn ws_reference_log(choice: u32) -> u64 {
-    let Ok(log) = web::reference_log(CUT, CUT_SHA256, choice) else {
+    let Ok(log) = web::reference_log(&assets(), choice) else {
         return 0;
     };
     let Ok(bytes) = log.encode() else {
@@ -233,7 +253,7 @@ pub extern "C" fn ws_replay_run(choice: u32, interval_ms: u32) -> i32 {
         let Ok(log) = InputLog::decode(&state.replay_bytes) else {
             return ABI_INPUT_ERROR;
         };
-        match web::replay_digests(CUT, CUT_SHA256, choice, &log, u64::from(interval_ms)) {
+        match web::replay_digests(&assets(), choice, &log, u64::from(interval_ms)) {
             Ok(digests) => {
                 state.digests = digests;
                 i32::try_from(state.digests.len()).unwrap_or(ABI_STATE_ERROR)

@@ -17,6 +17,8 @@ const STEP_MS: u64 = 1_000;
 use std::collections::BTreeSet;
 
 const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
+const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
+const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
 const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
 /// Unix nanoseconds of 21:00:00Z on 17 November 2026, the start of the hour.
 const EPOCH_NS: i64 = 1_794_949_200_000_000_000;
@@ -34,7 +36,14 @@ fn load() -> DemoEngine {
     for (n, b) in want.iter_mut().enumerate() {
         *b = u8::from_str_radix(&CUT_SHA256[n * 2..n * 2 + 2], 16).unwrap();
     }
-    from_demo_cut(&bytes, want).unwrap().0
+    let sector = std::fs::read(SECTOR_PATH).unwrap();
+    let mut sector_sha = [0u8; 32];
+    for (n, b) in sector_sha.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&SECTOR_SHA256[n * 2..n * 2 + 2], 16).unwrap();
+    }
+    from_demo_assets(&bytes, want, &sector, sector_sha)
+        .unwrap()
+        .0
 }
 
 fn ms_of(start_ns: i64) -> u64 {
@@ -239,8 +248,13 @@ fn the_handoff_changes_the_ownership_drawn_and_says_so_on_the_response_line() {
         (1_840_000, Some(Handoff::Given(DemoUnit::East)), (0, 1)),
     ];
     assert_eq!(states.len(), want.len());
+    // The other tracks are owned or not by whether they are in our own sector, and move in and out of it, so only
+    // the state of UAL499 is exact; the owned count is at least its own track while it is ours.
     for (got, want) in states.iter().zip(want) {
-        assert_eq!((got.0, got.1, (got.2 .0, got.2 .1)), want);
+        assert_eq!((got.0, got.1), (want.0, want.1));
+        if want.2 .0 == 1 {
+            assert!(got.2 .0 >= 1);
+        }
     }
 }
 

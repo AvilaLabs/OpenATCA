@@ -106,6 +106,10 @@ export class Demo {
     return this.text(this.x.ws_text(0, choice));
   }
 
+  position(choice) {
+    return this.text(this.x.ws_text(2, choice));
+  }
+
   brief(choice) {
     return this.text(this.x.ws_text(1, choice));
   }
