@@ -614,7 +614,8 @@ fn not_provided_line(tb: &mut TextBuf, missing: u8) {
 /// `NOT PROVIDED - REPORT TO TECHNICIAN: AREA PROXIMITY, APPROACH PATH`, 66.
 pub(crate) fn not_provided_max_chars() -> usize {
     let mut tb = text_new();
-    let both = (1u8 << net_index(NetId::AreaProximity)) | (1u8 << net_index(NetId::ApproachPath));
+    // The two bits differ, so a sum sets both; unlike `|`, a changed operator here changes the line.
+    let both = (1u8 << net_index(NetId::AreaProximity)) + (1u8 << net_index(NetId::ApproachPath));
     not_provided_line(&mut tb, both);
     text_str(&tb).len()
 }
@@ -2218,5 +2219,25 @@ mod banner_tests {
         );
         assert!(!text_clipped(&text));
         assert!(reserved_text_right(row, &text).unwrap() < width);
+    }
+
+    #[test]
+    fn not_provided_line_at_its_longest_is_exact() {
+        let mut tb = text_new();
+        let ap = 1u8 << net_index(NetId::AreaProximity);
+        let path = 1u8 << net_index(NetId::ApproachPath);
+        assert_ne!(ap, path);
+        not_provided_line(&mut tb, ap + path);
+        assert_eq!(
+            text_str(&tb),
+            "NOT PROVIDED - REPORT TO TECHNICIAN: AREA PROXIMITY, APPROACH PATH"
+        );
+        assert_eq!(not_provided_max_chars(), 66);
+        assert_eq!(not_provided_max_chars(), text_str(&tb).len());
+        // Either alone is shorter, so the maximum names both.
+        for one in [ap, path] {
+            not_provided_line(&mut tb, one);
+            assert!(text_str(&tb).len() < 66);
+        }
     }
 }
