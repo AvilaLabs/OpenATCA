@@ -837,7 +837,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     written by the PPM writer of `oa-display`) and `frames.csv` (`frame,update,recording_time_utc,live_tracks,ca_alerts_open`,
     the time the recording's own, UTC to the second, the last the conflict alerts open at that update). The write comes
     after the update is measured and before the next feed's clock starts, so no update time holds it; the report adds one
-    line, `frame files:`, with the count and the seconds spent writing. Without the options nothing is written and the
+    line, `frame files:`, with the count and the seconds spent writing. `--frames-view post` (default `operational`; it
+    needs `--frames-dir`) saves instead a second picture for posting, drawn beside the run's own frame from the update's
+    own tracks: 1920 by 1080 centred on 39 N 97 W at 850 NM (the smallest whole range that keeps the lower 48's
+    extreme points 24 px inside every edge, derived in `whole_nas_frames.rs`), every track as its normal symbol, a ring
+    in the alert colour round each aircraft in an open conflict alert, and no text, map or range ring. It is not an
+    operational display; it comes from `build_symbols_not_operational_for_images` of `oa-display`, which the operator
+    path does not call, and the run's frames, digests and report are the same with it. Without the options nothing is written and the
     report has no such line. `whole_nas_frames.rs`.
   - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries WHOLE-NAS-NO-PLANS,
     WHOLE-NAS-TERRAIN-COVERAGE, WHOLE-NAS-RUNWAY-ADAPTATION, WHOLE-NAS-ONE-HOUR and

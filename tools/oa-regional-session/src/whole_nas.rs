@@ -41,6 +41,7 @@ use crate::scale_run::{centre_for, measure_step, peak_rss_kib, percentile, profi
 use crate::session::ReceiptBatch;
 use crate::stage_clock::{self, STAGE_COUNT, STAGE_NAMES};
 use crate::whole_nas_frames::{FrameRow, FrameWriter, FramesConfig, FramesReport};
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -597,8 +598,9 @@ impl Stepper<'_> {
             let row = FrameRow {
                 update: index,
                 receipt_ns,
+                time_ns: frame.surveillance.time_ns,
                 live_tracks: update.tracks,
-                ca_alerts_open: frame.surveillance.ca_open.len(),
+                ca_open: &frame.surveillance.ca_open,
             };
             writer.after_update(runtime, self.updates.len() as u64, &row)?;
         }
@@ -1174,6 +1176,7 @@ pub struct OptionsGiven {
     pub out: bool,
     pub frames_dir: bool,
     pub frames_every: bool,
+    pub frames_view: bool,
 }
 
 /// The reason an option is refused, or `Ok`: the whole-NAS options mean nothing without
@@ -1186,6 +1189,7 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
             ("--keep-background-cache", given.keep_background_cache),
             ("--frames-dir", given.frames_dir),
             ("--frames-every", given.frames_every),
+            ("--frames-view", given.frames_view),
         ] {
             if set {
                 return Err(format!("regional-scale-load: {name} needs --whole-nas"));
@@ -1193,6 +1197,8 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
         }
     } else if given.frames_every && !given.frames_dir {
         return Err("regional-scale-load: --frames-every needs --frames-dir DIR".to_string());
+    } else if given.frames_view && !given.frames_dir {
+        return Err("regional-scale-load: --frames-view needs --frames-dir DIR".to_string());
     } else if given.memory && !given.out {
         return Err(
             "regional-scale-load: --whole-nas --memory needs --out DIR, which receives memory.tsv"
@@ -1279,6 +1285,7 @@ pub fn write_memory_tsv(dir: &Path, table: &str) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use crate::scale_load::{LoadSpec, ScaleLoad};
+    use crate::whole_nas_frames::FramesView;
 
     fn events_at(second: u32) -> Vec<NormalizedEvent> {
         let spec = LoadSpec {
@@ -1519,7 +1526,7 @@ mod tests {
         let plain =
             run_whole_nas_events(&WholeNasConfig::default(), feed_seconds(&SECONDS)).unwrap();
         let config = WholeNasConfig {
-            frames: Some(FramesConfig::new(&dir, None).unwrap()),
+            frames: Some(FramesConfig::new(&dir, None, FramesView::Operational).unwrap()),
             ..WholeNasConfig::default()
         };
         let run = run_whole_nas_events(&config, feed_seconds(&SECONDS)).unwrap();
@@ -1557,6 +1564,78 @@ mod tests {
         // A second run into the same directory is refused, not written over.
         assert!(run_whole_nas_events(&config, feed_seconds(&SECONDS)).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The report lines that are not times: from the nets table to the adaptation line.
+    fn untimed_report(run: &WholeNasRun) -> String {
+        let text = report(run, &Limits::default());
+        let from = text.find("# nets").unwrap();
+        let to = text.find("adaptation:").unwrap();
+        text[from..to]
+            .lines()
+            .filter(|line| !line.starts_with("frame files"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    // REQ: OA-REG-097
+    #[test]
+    fn the_post_view_saves_a_text_free_picture_and_changes_nothing_the_run_reports() {
+        use oa_display::core::palette::{ALERT, BACKGROUND, PALETTE, TARGET};
+        static SECONDS: [u32; 4] = [1, 2, 3, 4];
+        let root = std::env::temp_dir().join(format!("oa-whole-nas-post-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (plain_dir, post_dir) = (root.join("operational"), root.join("post"));
+        fs::create_dir_all(&plain_dir).unwrap();
+        fs::create_dir_all(&post_dir).unwrap();
+        let run_in = |dir: &Path, view| {
+            let config = WholeNasConfig {
+                frames: Some(FramesConfig::new(dir, None, view).unwrap()),
+                ..WholeNasConfig::default()
+            };
+            run_whole_nas_events(&config, feed_seconds(&SECONDS)).unwrap()
+        };
+        let operational = run_in(&plain_dir, FramesView::Operational);
+        let post = run_in(&post_dir, FramesView::Post);
+        // The run's own frames, the nets and every untimed line of the report are the same.
+        assert_eq!(post.frames_sha256, operational.frames_sha256);
+        assert_eq!(post.nets, operational.nets);
+        assert_eq!(untimed_report(&post), untimed_report(&operational));
+        assert_eq!(post.frames.as_ref().unwrap().written, 2);
+        let header = b"P6\n1920 1080\n255\n";
+        let allowed: Vec<[u8; 3]> = [BACKGROUND, TARGET, ALERT]
+            .iter()
+            .map(|&i| {
+                let c = PALETTE[usize::from(i)];
+                [(c >> 16) as u8, (c >> 8) as u8, c as u8]
+            })
+            .collect();
+        let mut target_pixels = 0;
+        for name in ["frame-000000.ppm", "frame-000001.ppm"] {
+            let bytes = fs::read(post_dir.join(name)).unwrap();
+            assert!(bytes.starts_with(header));
+            assert_eq!(bytes.len(), header.len() + 1920 * 1080 * 3);
+            let pixels = &bytes[header.len()..];
+            // Nothing but the background, the target colour and the alert colour is on it, so
+            // there is no text, in the header band or below.
+            let band = &pixels[..100 * 1920 * 3];
+            for pixel in band.chunks_exact(3) {
+                assert!(allowed.iter().any(|c| c[..] == *pixel));
+            }
+            for pixel in pixels.chunks_exact(3) {
+                assert!(allowed.iter().any(|c| c[..] == *pixel));
+                target_pixels += usize::from(pixel == allowed[1]);
+            }
+            // It is not the operational frame.
+            assert_ne!(bytes, fs::read(plain_dir.join(name)).unwrap());
+        }
+        assert!(target_pixels > 0, "the tracks are drawn");
+        let csv = fs::read_to_string(post_dir.join("frames.csv")).unwrap();
+        assert_eq!(
+            csv,
+            fs::read_to_string(plain_dir.join("frames.csv")).unwrap()
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     // REQ: OA-REG-097

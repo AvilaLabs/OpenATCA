@@ -4914,6 +4914,14 @@ pub fn regional_check_redraws(runtime: &mut RegionalRuntime, on: bool) -> Result
     surveillance::surveillance_check_redraws(&mut runtime.surveillance, on)
 }
 
+/// The rows the last scope frame was built from. For a picture drawn beside the frame for images
+/// only (`whole_nas_frames`); the operator path does not read it.
+pub fn regional_scope_rows_for_images(
+    runtime: &RegionalRuntime,
+) -> &oa_scope_replay::rows::RowStore {
+    surveillance::surveillance_scope_rows(&runtime.surveillance)
+}
+
 pub fn regional_frame_spec(
     runtime: &RegionalRuntime,
 ) -> Result<oa_display::raster::FrameSpec, String> {

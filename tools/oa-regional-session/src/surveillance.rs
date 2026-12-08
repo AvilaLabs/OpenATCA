@@ -8996,6 +8996,11 @@ pub fn surveillance_pixels(s: &Surveillance) -> Result<&[u8], String> {
     Ok(&s.scope.buf)
 }
 
+/// The rows the last scope frame was built from, for a picture drawn beside it for images only.
+pub(crate) fn surveillance_scope_rows(s: &Surveillance) -> &RowStore {
+    &s.scope_rows
+}
+
 pub fn surveillance_frame_spec(s: &Surveillance) -> Result<oa_display::raster::FrameSpec, String> {
     if !s.profile.render_scope {
         return Err("frame geometry is unavailable when raster rendering is disabled".into());

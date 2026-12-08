@@ -2913,6 +2913,64 @@ fn draw_trail(
     Ok(())
 }
 
+/// The symbols of `set`, each as the traffic build draws it, with a ring of `ring_radius_px` in
+/// the alert colour round every target whose address is in `ringed` (strictly increasing), and
+/// nothing else: no data block, tag, notice, leader, vector or trail. Returns the targets drawn.
+///
+/// Not an operational display; for images only. It draws no text, so it carries no alert text, no
+/// banner and no notice a controller would need. Nothing on the operator path calls it.
+pub fn build_symbols_not_operational_for_images(
+    l: &mut DisplayList,
+    proj: &Projection,
+    ell: &Ellipsoid,
+    set: &TargetSet,
+    st: &TrafficStyle,
+    ringed: &[u32],
+    ring_radius_px: i32,
+) -> Result<TrafficStats, DisplayError> {
+    style_check(st)?;
+    let mut stats = TrafficStats::default();
+    let screen = targets_screen(set, proj);
+    for i in 0..set.lat_e7.len() {
+        let Some(t) = scalars_at(set, i) else {
+            stats.inconsistent += 1;
+            continue;
+        };
+        let c = match target_map_position(screen, proj, i, t.lat, t.lon) {
+            MapPos::On(c) => c,
+            MapPos::Off => {
+                stats.off_screen += 1;
+                continue;
+            }
+            MapPos::Invalid => {
+                stats.invalid_position += 1;
+                continue;
+            }
+            MapPos::Unprojectable => {
+                stats.unprojectable += 1;
+                continue;
+            }
+        };
+        let extras = BlockExtras {
+            alert: None,
+            flash: Flash::default(),
+            assigned: None,
+            owner: None,
+            source: None,
+            pointout: false,
+            place: block_place(c, st.leader_dir, st.leader_len, st.block_px),
+            block_px: st.block_px,
+            mark: false,
+        };
+        draw_target_markers(l, (proj, ell), c, t, st, &extras, &mut stats)?;
+        if ringed.binary_search(&t.addr).is_ok() {
+            push_circle(l, c, px(ring_radius_px), palette::ALERT, LAYER_SYMBOL)?;
+        }
+        stats.drawn += 1;
+    }
+    Ok(stats)
+}
+
 fn build_traffic_inner(
     l: &mut DisplayList,
     proj: &Projection,

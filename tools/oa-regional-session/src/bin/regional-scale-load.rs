@@ -19,11 +19,11 @@ use oa_regional_session::scale_run::{
 };
 use oa_regional_session::scale_stages::stage_table;
 use oa_regional_session::stage_clock;
-use oa_regional_session::whole_nas_frames::FramesConfig;
+use oa_regional_session::whole_nas_frames::{FramesConfig, FramesView};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N]] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -73,6 +73,8 @@ struct Args {
     /// Save the scope's frames into this existing directory, one every `frames_every` updates.
     frames_dir: Option<PathBuf>,
     frames_every: Option<u32>,
+    /// Which picture the saved frames are; `post` is a text-free picture for images only.
+    frames_view: Option<FramesView>,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -115,6 +117,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         keep_background_cache: false,
         frames_dir: None,
         frames_every: None,
+        frames_view: None,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -162,6 +165,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                 out.frames_dir = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
             }
             "--frames-every" => out.frames_every = Some(number(args.next())?),
+            "--frames-view" => {
+                out.frames_view = Some(FramesView::parse(
+                    &args.next().ok_or_else(|| USAGE.to_string())?,
+                )?)
+            }
             "--phases" => out.phases = true,
             "--scalar-sha256" => out.scalar_sha256 = true,
             "--check-redraws" => out.check_redraws = true,
@@ -187,10 +195,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             out: out.clip.out.is_some(),
             frames_dir: out.frames_dir.is_some(),
             frames_every: out.frames_every.is_some(),
+            frames_view: out.frames_view.is_some(),
         },
     )?;
     if let Some(dir) = &out.frames_dir {
-        FramesConfig::new(dir, out.frames_every)?;
+        FramesConfig::new(dir, out.frames_every, out.frames_view.unwrap_or_default())?;
     }
     Ok(out)
 }
@@ -391,7 +400,11 @@ fn whole_nas(args: &Args) -> ExitCode {
         memory: args.memory,
         keep_background_cache: args.keep_background_cache,
         frames: match &args.frames_dir {
-            Some(dir) => match FramesConfig::new(dir, args.frames_every) {
+            Some(dir) => match FramesConfig::new(
+                dir,
+                args.frames_every,
+                args.frames_view.unwrap_or_default(),
+            ) {
                 Ok(frames) => Some(frames),
                 Err(message) => {
                     eprintln!("{message}");
@@ -673,5 +686,14 @@ mod tests {
             .unwrap();
         assert!(without.contains("--frames-dir needs --whole-nas"));
         assert!(parse(&["--whole-nas", "--frames-every"]).is_err());
+        let post = with(&["--frames-dir", dir, "--frames-view", "post"]).unwrap();
+        assert_eq!(post.frames_view, Some(FramesView::Post));
+        assert_eq!(args.frames_view, None);
+        let unknown = with(&["--frames-dir", dir, "--frames-view", "wide"])
+            .err()
+            .unwrap();
+        assert!(unknown.contains("--frames-view wide is not a view"));
+        let alone = with(&["--frames-view", "post"]).err().unwrap();
+        assert!(alone.contains("--frames-view needs --frames-dir"));
     }
 }
