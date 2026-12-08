@@ -253,7 +253,9 @@ pub const MAX_RADAR_NETWORK_UNITS: usize = 68;
 /// 13 Nov 2026 hour clip (`hour.clip`) over the generated 543-site, 70 NM grid with the first ten
 /// minutes simulated (about 1.17 million plots): the most plots any one site produced in one
 /// 12 s scan was 224 (and 52 in one 1 s bucket), so 2 x 224 = 448, rounded up to the power of two
-/// 512. Plots beyond it are refused and counted per source (`bucket_plot_overflow_radar`).
+/// 512. Plots beyond it are refused and counted per source (`bucket_plot_overflow_radar`). The room
+/// is the eight sources of a work unit's lists plus one pool of the bucket's plots shared by all the
+/// sources, not 512 reserved for each source.
 pub const NETWORK_RADAR_PLOTS_MAX: usize = 512;
 /// Slots of one source's `(track, source)` freshness map in the network profile, 2,048. The same
 /// run: the most distinct aircraft one site saw in the six scans (`RADAR_INIT_N + 2`) an entry
@@ -334,9 +336,10 @@ pub const MAX_SOLVE_TRACKS: usize = if MAX_ASSOC_TRACKS > MAX_CANDIDATES {
 // reaches its capacity refuses the item and counts it (`FusionStats::scratch_full`, or the
 // counter of the limit it is the size of); it is never grown.
 
-/// Capacity of the plots of one radar in one bucket, which is also each radar's decision,
-/// anonymous-plot, converted-plot, hard-plot and candidate-plot lists: a bucket takes at most
-/// [`MAX_BUCKET_PLOTS`] of a radar's plots, so none of them can need more.
+/// Capacity of the plots of one radar in one bucket, which is also the decision,
+/// anonymous-plot, converted-plot, hard-plot and candidate-plot lists of each source of a work
+/// unit: a bucket takes at most [`MAX_BUCKET_PLOTS`] of a radar's plots, so none of them can need
+/// more.
 pub const RADAR_PLOTS_MAX: usize = MAX_BUCKET_PLOTS;
 /// Capacity of the inputs ready to process at one call, ADS-B and plots each: at most what can be
 /// pending, [`MAX_PENDING`].
@@ -344,7 +347,9 @@ pub const READY_MAX: usize = MAX_PENDING;
 /// Legacy one-work-unit capacity of the time-ordered bucket events. The network profile derives
 /// exact capacity from configured source count and refuses beyond pending/source bounds.
 pub const BUCKET_EVENTS_MAX: usize = MAX_PENDING + MAX_RADARS * MAX_BUCKET_PLOTS;
-/// Absolute event capacity of the largest admitted 68-unit network profile.
+/// Absolute event capacity of the largest admitted 68-unit network profile, at every source's
+/// plot limit. What a profile reserves is the pending reports plus one event for each plot of its
+/// bucket pool, at most [`NETWORK_PENDING_MAX`], since a bucket's plots all come from the queue.
 pub const NETWORK_BUCKET_EVENTS_MAX: usize =
     NETWORK_PENDING_MAX + MAX_NETWORK_RADARS * NETWORK_RADAR_PLOTS_MAX;
 /// Capacity of the candidate indices of one radar's association: the candidates, at most

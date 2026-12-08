@@ -180,7 +180,13 @@ fn fusion_with_tracks(slants: &[f64], no_alt: bool) -> Fusion {
         }
     }
     fusion_advance(&mut f, 4 * NS_PER_S, &mut out);
-    f.rscratch[0].plots.push(RadarPlot {
+    f.bucket_plots.clear();
+    f.spans[0] = SourceSpan {
+        start: 0,
+        plots: 1,
+        decided: 0,
+    };
+    f.bucket_plots.push(RadarPlot {
         time_ns: 6 * NS_PER_S,
         range_m: 50_000.0,
         az_deg: 0.0,

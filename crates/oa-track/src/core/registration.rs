@@ -342,6 +342,11 @@ pub fn reg_new_with(slots: usize, scan_ns: i64) -> RegState {
     }
 }
 
+/// How many reference slots the estimator was made with.
+pub fn reg_ref_slot_count(r: &RegState) -> usize {
+    r.refs.len()
+}
+
 /// The correction to apply: the estimate and its variance.
 pub fn reg_bias(r: &RegState) -> Bias {
     Bias {

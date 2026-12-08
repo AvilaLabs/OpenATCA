@@ -440,8 +440,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     per-frame lists (the altitude evidence, the radar rows fed from the file, the registration notices) are reused
     between frames.
   - **Cost.** The fusion shell reserves `fusion_network_owned_bytes` at start, and the registration history of a
-    radar only when registration is on (35.5 MB for two sites with it off and 36.8 MB on; 204.8 MB for 543 sites off
-    and 555.1 MB on, in the row of `docs/design/FUSION_IN_SESSION.md`). A second tracker and the output table are
+    radar only when registration is on, and its reference slots likewise (35.7 MB for two sites with it off and 37.0 MB on;
+    67.3 MB for 543 sites off and 432.0 MB on, in the row of `docs/design/FUSION_IN_SESSION.md`). The plots and decisions of
+    a bucket lie in one pool shared by the sources, and the per-source lists of association are the eight of a work unit's
+    (OA-TRK-421). A second tracker and the output table are
     separate bounded tables.
   - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry FUSION-SESSION-HOLES). The first-report marks
     and the track-start counters of the session are not raised for fused tracks; the bundle (OA-REG-091) and the

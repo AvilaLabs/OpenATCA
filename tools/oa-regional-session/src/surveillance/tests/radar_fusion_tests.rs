@@ -825,8 +825,8 @@ fn the_543_site_fusion_reserves_a_bounded_amount_once() {
     let off = measure(543, false);
     let on = measure(543, true);
     // Exact, so that a change of the reservation is seen: the figures of the design row.
-    assert_eq!(off, 204_794_073);
-    assert_eq!(on, 555_094_233);
+    assert_eq!(off, 67_334_701);
+    assert_eq!(on, 432_035_221);
     assert!(measure(2, false) < measure(2, true));
     // 544 is the network profile's limit and attaches; one site more is refused by name.
     measure(544, false);

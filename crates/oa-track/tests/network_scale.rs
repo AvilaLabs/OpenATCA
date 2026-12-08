@@ -396,6 +396,33 @@ fn measure_real(n_sites: usize, seconds: i64) {
         })
         .map_or(f64::NAN, |kib| kib / 1024.0);
     let st = fusion_stats(&f);
+    {
+        // A hash of the rows written and of the counters: equal across two builds means the
+        // same run (the memory cuts of OA-REG-098 change neither).
+        use std::fmt::Write as _;
+        use std::hash::Hasher as _;
+        struct Sip(std::collections::hash_map::DefaultHasher);
+        impl std::fmt::Write for Sip {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                self.0.write(s.as_bytes());
+                Ok(())
+            }
+        }
+        let mut h = Sip(Default::default());
+        write!(h, "{out:?}").unwrap();
+        let rows = h.0.finish();
+        // Every counter but the byte total, which is what the cuts change.
+        let mut h = Sip(Default::default());
+        for line in format!("{st:#?}").lines() {
+            if !line.contains("network_fusion_owned_bytes") {
+                writeln!(h, "{line}").unwrap();
+            }
+        }
+        println!(
+            "R4A digest {n_sites} sites: rows {rows:016x} stats {:016x}",
+            h.0.finish()
+        );
+    }
     println!(
         "R4A {n_sites} sites {} units, {seconds} s of the hour, {} plots in: reserved {owned} B ({:.1} MiB), \
          peak RSS {rss_mib:.0} MiB, {:.3} s per 12 s rotation, worst 1 s call {:.1} ms, CPU {:.3} s per rotation, worst CPU call {:.1} ms, live tracks {}, \

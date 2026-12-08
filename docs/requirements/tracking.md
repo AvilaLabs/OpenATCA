@@ -365,6 +365,14 @@
   radars. Registration history keeps 10,080 samples, a full day plus a margin.
   An input over any of these caps is refused and counted per source, and the pending and pair peaks
   are published, so a busier hour shows before it overflows.
+  The 512-plot cap per source stays the limit, but its room is not reserved for every source: the
+  plots of one bucket, which all come from the 16,384 pending, lie in one pool of at most that many
+  (the sources' count times 512 when that is less) with the places of each source in it, and the
+  lists a source's association needs are held by the eight sources of a work unit in turn. A plot
+  over a source's 512, or over the pool, is refused and counted per source as before. The
+  reference slots of the registration estimator are reserved for a radar only when registration is
+  on (one slot with it off, where nothing reads them), and the bucket's events are reserved for
+  the pending reports and one event for each plot of the pool.
 - **OA-TRK-433** When the fusion layer's addressed-report queue or plot queue is full, its losses
   are spread instead of falling on the same aircraft or radar every second.
   - **Rule.** While a queue has room nothing changes. Once it is full, each new input is one loss,

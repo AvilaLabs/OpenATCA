@@ -146,13 +146,17 @@ The option is `--radar-fusion` on `run` (the site table argument became the reco
 OA-RS 2 recording already binds it by digest). The bundle and `replay-log` commands carry no table, so a radar
 log is replayed through the library; that is recorded as a hole in OA-REG-098.
 
-Measured at 543 sites (`the_543_site_fusion_reserves_a_bounded_amount_once`). The registration history is reserved
-only when registration is on. With registration off, the default, the fusion shell reserves 204,794,073 bytes at
-attach (read once, by hand, the resident set of a fresh process grew 75,192 KiB, since pages not yet touched are not
-resident); with
-registration on it reserves 555,094,233 bytes. Two sites reserve 35,547,465 bytes off and 36,837,705 on. The default
-reservation is 2.0 times the 100 MB the 0.1.0 memory target allows for a whole session, almost all of it the
-per-site plot-scan maps, which is the cut of the train after this one; with registration on it is 5.5 times.
+Measured at 543 sites (`the_543_site_fusion_reserves_a_bounded_amount_once`). The registration history and the
+registration reference slots are reserved only when registration is on. With registration off, the default, the
+fusion shell reserves 67,334,701 bytes at attach; with registration on it reserves 432,035,221 bytes. Two sites
+reserve 35,658,345 bytes off and 37,001,625 on. The default reservation is 0.67 times the 100 MB the 0.1.0 memory
+target allows for a whole session. It was 204,794,073 (2.0 times) before the cut of row w2-47 memory: the plots and
+decisions of a bucket lie in one pool of at most 16,384 (the pending plots) shared by all sources, the other lists of an
+association are the eight of a work unit's, the bucket events are reserved for the pending reports and one event per
+pooled plot, and one reference slot per radar is kept with registration off. The 512 plots per source per bucket stay the
+limit and a plot over it is refused and counted per source as before. With registration on the history of 10,080
+samples per source is 350 MB of the 432 MB, so it is 4.3 times the target; a smaller history is a change of what the
+estimator keeps and is left to its own row. The plot-scan maps (26.7 MB) remain.
 
 Review decisions applied in the same train. Conflict alert and the terrain warning each have a test pair, one
 geometry under an address key and under a radar key, with the same alert. A notice past the room of the strip
