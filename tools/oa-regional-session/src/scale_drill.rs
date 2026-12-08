@@ -1,45 +1,120 @@
-//! The drill of the raw picture (OA-DSP-146): makes the tracker take nothing for a stated run of
-//! seconds in a loaded session, and checks what the scope does. Shell.
+//! The drill of the raw picture (OA-DSP-146, OA-DSP-146): makes the tracker take nothing, silently
+//! drop a fraction of the reports, or fail to build its output, for a stated run of seconds in a
+//! loaded session, and checks what the scope does. Shell.
 //!
 //! The same drill runs on the synthetic load and on a recorded clip. It needs the scope drawn
 //! (`--render`): the banner is read from the frame's own text.
 
-use crate::raw_fallback::RECOVERY_FRAMES;
+use crate::raw_fallback::{PARTIAL_HOLD_FRAMES, RECOVERY_FRAMES};
 use crate::runtime::RegionalFrame;
 use crate::surveillance::RAW_FAILURE_BANNER;
 
-/// The seconds the tracker takes nothing: `from_s` up to, not including, `to_s`, counted as the
-/// tool counts its frames (the clip's seconds from its first receipt; the synthetic load's from 1).
+/// What the drill does to the tracker path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrillKind {
+    /// The tracker takes nothing (a full failure).
+    Nothing,
+    /// The tracker silently drops one report in `every`, before it counts anything (a partial
+    /// failure).
+    Drop { every: u32 },
+    /// The tracker's output for the frame cannot be built.
+    Output,
+}
+
+/// The seconds the fault is on: `from_s` up to, not including, `to_s`, counted as the tool counts
+/// its frames (the clip's seconds from its first receipt; the synthetic load's from 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Drill {
     pub from_s: i64,
     pub to_s: i64,
+    pub kind: DrillKind,
+}
+
+fn whole_seconds(part: &str, flag: &str) -> Result<i64, String> {
+    part.trim()
+        .parse::<i64>()
+        .map_err(|_| format!("{flag} needs whole numbers"))
 }
 
 impl Drill {
-    /// Reads `FROM,TO`.
+    /// Reads `FROM,TO` of `--inject-tracker-failure` (the tracker takes nothing).
     pub fn parse(text: &str) -> Result<Self, String> {
+        Self::window(text, "--inject-tracker-failure", DrillKind::Nothing)
+    }
+
+    /// Reads `FROM,TO` of `--inject-output-failure` (the output cannot be built).
+    pub fn parse_output(text: &str) -> Result<Self, String> {
+        Self::window(text, "--inject-output-failure", DrillKind::Output)
+    }
+
+    /// Reads `FROM,TO,EVERY` of `--inject-tracker-drop` (one report in EVERY is dropped, 2 to 1000).
+    pub fn parse_drop(text: &str) -> Result<Self, String> {
+        let flag = "--inject-tracker-drop";
+        let (window, every) = text
+            .rsplit_once(',')
+            .filter(|(window, _)| window.contains(','))
+            .ok_or_else(|| format!("{flag} needs FROM,TO,EVERY"))?;
+        let every = u32::try_from(whole_seconds(every, flag)?)
+            .ok()
+            .filter(|n| (2..=1000).contains(n))
+            .ok_or_else(|| format!("{flag} needs EVERY from 2 to 1000"))?;
+        Self::window(window, flag, DrillKind::Drop { every })
+    }
+
+    fn window(text: &str, flag: &str, kind: DrillKind) -> Result<Self, String> {
         let (from, to) = text
             .split_once(',')
-            .ok_or("--inject-tracker-failure needs FROM,TO in seconds")?;
-        let number = |part: &str| {
-            part.parse::<i64>()
-                .map_err(|_| "--inject-tracker-failure needs whole seconds".to_string())
-        };
+            .ok_or_else(|| format!("{flag} needs FROM,TO in seconds"))?;
         let drill = Self {
-            from_s: number(from)?,
-            to_s: number(to)?,
+            from_s: whole_seconds(from, flag)?,
+            to_s: whole_seconds(to, flag)?,
+            kind,
         };
         if drill.from_s < 0 || drill.to_s <= drill.from_s {
-            return Err("--inject-tracker-failure needs 0 <= FROM < TO".into());
+            return Err(format!("{flag} needs 0 <= FROM < TO"));
         }
         Ok(drill)
     }
 
-    /// Whether the tracker takes nothing in `second`.
+    /// Whether the fault is on in `second`.
     #[must_use]
     pub fn failing(&self, second: i64) -> bool {
         (self.from_s..self.to_s).contains(&second)
+    }
+
+    /// The second the picture must be raw from: at once, except that a partial failure is
+    /// detected once its shortfall has been held for [`PARTIAL_HOLD_FRAMES`] frames.
+    #[must_use]
+    pub fn raw_from_s(&self) -> i64 {
+        match self.kind {
+            DrillKind::Drop { .. } => self.from_s + i64::from(PARTIAL_HOLD_FRAMES) - 1,
+            DrillKind::Nothing | DrillKind::Output => self.from_s,
+        }
+    }
+
+    /// Sets the fault in the runtime for `second`.
+    pub fn apply(&self, runtime: &mut crate::runtime::RegionalRuntime, second: i64) {
+        let on = self.failing(second);
+        match self.kind {
+            DrillKind::Nothing => crate::runtime::regional_inject_tracker_failure(runtime, on),
+            DrillKind::Drop { every } => {
+                crate::runtime::regional_inject_partial_failure(
+                    runtime,
+                    if on { every } else { 0 },
+                );
+            }
+            DrillKind::Output => crate::runtime::regional_inject_output_failure(runtime, on),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self.kind {
+            DrillKind::Nothing => "tracker takes nothing".to_owned(),
+            DrillKind::Drop { every } => {
+                format!("tracker silently drops one report in {every}")
+            }
+            DrillKind::Output => "tracker output cannot be built".to_owned(),
+        }
     }
 }
 
@@ -55,6 +130,9 @@ pub struct DrillFrame {
     pub displayed: u32,
     /// The frame's own text carries the notice.
     pub banner: bool,
+    /// Conflict alerts shown on the frame, and alerts the frame withheld (counted, not lost).
+    pub alerts_shown: u32,
+    pub withheld_alerts: u32,
 }
 
 /// Reads the frame.
@@ -66,6 +144,8 @@ pub fn observe(second: i64, frame: &RegionalFrame, raw: bool, events: usize) -> 
         raw,
         events: u32::try_from(events).unwrap_or(u32::MAX),
         displayed: s.displayed,
+        alerts_shown: u32::try_from(s.ca_open.len()).unwrap_or(u32::MAX),
+        withheld_alerts: s.withheld_alerts,
         banner: s
             .warnings
             .iter()
@@ -81,8 +161,9 @@ pub fn verdict(frames: &[DrillFrame], drill: &Drill) -> Result<String, String> {
     // is the first drawn with tracks again.
     let mut healthy = 0;
     let mut started = false;
-    for f in frames {
-        let want_raw = if f.second < drill.from_s {
+    let raw_from = drill.raw_from_s();
+    for (at, f) in frames.iter().enumerate() {
+        let want_raw = if f.second < raw_from {
             false
         } else if f.second < drill.to_s {
             true
@@ -108,6 +189,16 @@ pub fn verdict(frames: &[DrillFrame], drill: &Drill) -> Result<String, String> {
                 f.second
             ));
         }
+        // An alert shown on the last frame of tracks is withheld, and counted, on the first raw one.
+        let before = at.checked_sub(1).and_then(|i| frames.get(i));
+        if let Some(p) = before.filter(|p| !p.raw && f.raw) {
+            if p.alerts_shown > 0 && f.withheld_alerts == 0 {
+                failures.push(format!(
+                    "second {}: {} alerts shown before, none counted as withheld",
+                    f.second, p.alerts_shown
+                ));
+            }
+        }
         started |= f.displayed > 0;
         // Before the first target is confirmed nothing is expected on the scope.
         if started && f.displayed == 0 {
@@ -127,17 +218,21 @@ pub fn verdict(frames: &[DrillFrame], drill: &Drill) -> Result<String, String> {
     let drawn = frames.get(first_drawn..).unwrap_or_default();
     let blank = drawn.iter().filter(|f| f.displayed == 0).count();
     let fewest = drawn.iter().map(|f| f.displayed).min().unwrap_or(0);
+    let withheld = frames.iter().map(|f| f.withheld_alerts).max().unwrap_or(0);
     let mut text = format!(
-        "DRILL tracker takes nothing in seconds {} to {} (exclusive); recovery after {} healthy frames\n\
-         DRILL first raw frame {}; tracks back at {}; raw frames {}; frames with no target drawn {}; fewest drawn in a frame {}\n",
+        "DRILL {} in seconds {} to {} (exclusive); recovery after {} healthy frames\n\
+         DRILL first raw frame {} ({} s after the fault began); tracks back at {}; raw frames {}; frames with no target drawn {}; fewest drawn in a frame {}; most alerts withheld and counted in a frame {}\n",
+        drill.describe(),
         drill.from_s,
         drill.to_s,
         RECOVERY_FRAMES,
         first_raw.map_or("none".to_owned(), |s| s.to_string()),
+        first_raw.map_or("none".to_owned(), |s| (s - drill.from_s).to_string()),
         back.map_or("none".to_owned(), |s| s.to_string()),
         raw_frames,
         blank,
         fewest,
+        withheld,
     );
     if failures.is_empty() {
         text.push_str("DRILL PASS\n");
@@ -164,10 +259,7 @@ pub fn run_synthetic(
     let (load, mut runtime) = crate::scale_run::start(config, profile)?;
     let mut frames = Vec::new();
     for second in 1..=config.warmup_s + config.seconds {
-        crate::runtime::regional_inject_tracker_failure(
-            &mut runtime,
-            drill.failing(i64::from(second)),
-        );
+        drill.apply(&mut runtime, i64::from(second));
         let batch = load.batch(second)?;
         let events = batch.events.len();
         let frame = crate::runtime::regional_step(&mut runtime, &batch)?;
@@ -186,6 +278,16 @@ pub fn run_synthetic(
     }
 }
 
+/// The run's shortfall of the tracker: reports offered, those neither taken nor counted for a
+/// reason, and the most in one frame; 0 of them in normal running (OA-DSP-146).
+#[must_use]
+pub fn shortfall_line(c: crate::raw_fallback::RawFallbackCounts) -> String {
+    format!(
+        "RAW FALLBACK shortfall: reports offered {}; neither taken nor counted for a reason {}; most in one frame {}; dropped silently by the drill {}; frames whose output could not be built {}\n",
+        c.offered, c.unexplained, c.max_frame_unexplained, c.dropped_silently, c.build_faults
+    )
+}
+
 /// The counts and the log of the run's raw picture, one line each.
 #[must_use]
 pub fn log_lines(
@@ -194,8 +296,14 @@ pub fn log_lines(
 ) -> String {
     let mut text = format!(
         "RAW FALLBACK changes: {} to raw, {} back; raw frames {}; reports refused for room {}; reports the drill made the tracker refuse {}; log entries lost {}\n",
-        c.enters, c.exits, c.frames_raw, c.refused_capacity, c.injected_refusals, c.log_overflow
+        c.enters,
+        c.exits,
+        c.frames_raw,
+        c.refused_capacity,
+        c.injected_refusals,
+        c.log_overflow
     );
+    text.push_str(&shortfall_line(c));
     for change in log {
         text.push_str(&format!(
             "RAW FALLBACK log: frame {} time {} ns: {} ({:?})\n",
@@ -232,6 +340,8 @@ mod tests {
                     events: 100,
                     displayed: 100,
                     banner: raw,
+                    alerts_shown: 0,
+                    withheld_alerts: 0,
                 }
             })
             .collect()
@@ -243,6 +353,7 @@ mod tests {
         let drill = Drill {
             from_s: 20,
             to_s: 30,
+            kind: DrillKind::Nothing,
         };
         let ok = frames(20, 30 + i64::from(RECOVERY_FRAMES) - 1, 60);
         assert!(verdict(&ok, &drill).is_ok());
@@ -257,7 +368,11 @@ mod tests {
     // REQ: OA-DSP-146
     #[test]
     fn a_second_with_no_report_does_not_count_toward_the_recovery() {
-        let drill = Drill { from_s: 5, to_s: 8 };
+        let drill = Drill {
+            from_s: 5,
+            to_s: 8,
+            kind: DrillKind::Nothing,
+        };
         let back = 8 + i64::from(RECOVERY_FRAMES);
         let mut run = frames(5, back, 30);
         // One empty second inside the run of healthy ones: tracks are back one frame later.
@@ -270,7 +385,11 @@ mod tests {
     // REQ: OA-DSP-146
     #[test]
     fn the_drill_fails_a_blank_frame_and_a_raw_frame_without_the_notice() {
-        let drill = Drill { from_s: 5, to_s: 8 };
+        let drill = Drill {
+            from_s: 5,
+            to_s: 8,
+            kind: DrillKind::Nothing,
+        };
         let mut run = frames(5, 8 + i64::from(RECOVERY_FRAMES) - 1, 30);
         run[9].displayed = 0;
         assert!(verdict(&run, &drill).is_err());
@@ -298,10 +417,158 @@ mod tests {
         let drill = Drill {
             from_s: 12,
             to_s: 18,
+            kind: DrillKind::Nothing,
         };
         let text = run_synthetic(&config, &drill).unwrap_or_else(|e| panic!("{e}"));
         assert!(text.contains("DRILL PASS"), "{text}");
         assert!(text.contains("1 to raw, 1 back"), "{text}");
+    }
+
+    fn small_config() -> crate::scale_run::RunConfig {
+        use crate::scale_load::{LoadSpec, LoadVariant};
+        crate::scale_run::RunConfig {
+            load: LoadSpec {
+                seed: 7,
+                aircraft: 300,
+                variant: LoadVariant::Conus,
+            },
+            seconds: 40,
+            warmup_s: 5,
+            render: true,
+            msaw: false,
+            ca_reference: false,
+        }
+    }
+
+    // A tracker that silently drops one report in four steps the scope down on the 3rd frame, draws
+    // a target in every frame, and returns on the stated frame; the report counts the shortfall.
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_synthetic_load_steps_down_on_a_partial_failure_in_the_stated_frames() {
+        let drill = Drill {
+            from_s: 12,
+            to_s: 18,
+            kind: DrillKind::Drop { every: 4 },
+        };
+        assert_eq!(drill.raw_from_s(), 12 + i64::from(PARTIAL_HOLD_FRAMES) - 1);
+        let text = run_synthetic(&small_config(), &drill).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("DRILL PASS"), "{text}");
+        assert!(text.contains("1 to raw, 1 back"), "{text}");
+        assert!(text.contains("first raw frame 14 (2 s after"), "{text}");
+        assert!(text.contains("ReportsDropped"), "{text}");
+    }
+
+    // A frame whose output cannot be built steps down in the first failed frame, and the run goes on.
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_synthetic_load_steps_down_when_the_output_cannot_be_built_and_the_run_goes_on() {
+        let drill = Drill {
+            from_s: 12,
+            to_s: 18,
+            kind: DrillKind::Output,
+        };
+        let text = run_synthetic(&small_config(), &drill).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("DRILL PASS"), "{text}");
+        assert!(text.contains("first raw frame 12 (0 s after"), "{text}");
+        assert!(text.contains("OutputUnbuildable"), "{text}");
+        assert!(
+            text.contains("frames whose output could not be built 6"),
+            "{text}"
+        );
+    }
+
+    // The drill is not passed by a partial failure that is seen a frame late or early.
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_partial_drill_wants_the_step_down_on_the_third_frame_and_not_on_the_second_or_fourth() {
+        let drill = Drill {
+            from_s: 20,
+            to_s: 30,
+            kind: DrillKind::Drop { every: 4 },
+        };
+        let back = 30 + i64::from(RECOVERY_FRAMES) - 1;
+        let mut ok = frames(22, back, 60);
+        assert!(verdict(&ok, &drill).is_ok());
+        for at in [21, 23] {
+            ok = frames(at, back, 60);
+            assert!(verdict(&ok, &drill).is_err(), "raw from {at}");
+        }
+    }
+
+    // An alert shown on the last frame of tracks must be counted as withheld on the first raw one.
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_drill_fails_an_alert_that_vanishes_without_being_counted_as_withheld() {
+        let drill = Drill {
+            from_s: 5,
+            to_s: 8,
+            kind: DrillKind::Nothing,
+        };
+        let mut run = frames(5, 8 + i64::from(RECOVERY_FRAMES) - 1, 30);
+        run[3].alerts_shown = 2;
+        assert!(verdict(&run, &drill).is_err());
+        run[4].withheld_alerts = 2;
+        assert!(verdict(&run, &drill).is_ok());
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_new_flags_read_their_windows_and_refuse_the_rest() {
+        assert_eq!(
+            Drill::parse_drop("20,30,10"),
+            Ok(Drill {
+                from_s: 20,
+                to_s: 30,
+                kind: DrillKind::Drop { every: 10 }
+            })
+        );
+        assert_eq!(
+            Drill::parse_output("20,30"),
+            Ok(Drill {
+                from_s: 20,
+                to_s: 30,
+                kind: DrillKind::Output
+            })
+        );
+        for bad in [
+            "20,30",
+            "20,30,1",
+            "20,30,1001",
+            "30,20,10",
+            "20,30,x",
+            "20",
+        ] {
+            assert!(Drill::parse_drop(bad).is_err(), "{bad}");
+        }
+        assert!(Drill::parse_output("30,20").is_err());
+    }
+
+    // In normal running no report is left unexplained: the tracker takes it or counts a reason, on
+    // both synthetic loads, so the shortfall rule has a measured 0 under its threshold.
+    // REQ: OA-DSP-146
+    #[test]
+    fn normal_running_of_the_synthetic_loads_leaves_no_report_unexplained() {
+        use crate::scale_load::{LoadSpec, LoadVariant};
+        for variant in [LoadVariant::Conus, LoadVariant::Dense] {
+            let mut config = small_config();
+            config.load = LoadSpec {
+                seed: 11,
+                aircraft: 400,
+                variant,
+            };
+            let profile = crate::scale_run::profile_for(true);
+            let (load, mut runtime) = crate::scale_run::start(&config, profile).unwrap();
+            for second in 1..=config.warmup_s + config.seconds {
+                let batch = load.batch(second).unwrap();
+                crate::runtime::regional_step(&mut runtime, &batch).unwrap();
+            }
+            let c = crate::runtime::regional_raw_fallback(&runtime).counts();
+            assert!(c.offered > 1000, "{variant:?}: {}", c.offered);
+            assert_eq!(
+                (c.unexplained, c.max_frame_unexplained, c.enters),
+                (0, 0, 0)
+            );
+        }
     }
 
     // REQ: OA-DSP-146
@@ -311,7 +578,8 @@ mod tests {
             Drill::parse("20,30"),
             Ok(Drill {
                 from_s: 20,
-                to_s: 30
+                to_s: 30,
+                kind: DrillKind::Nothing
             })
         );
         assert!(Drill::parse("30,20").is_err());
@@ -320,6 +588,7 @@ mod tests {
         let drill = Drill {
             from_s: 20,
             to_s: 30,
+            kind: DrillKind::Nothing,
         };
         assert!(!drill.failing(19) && drill.failing(20) && drill.failing(29) && !drill.failing(30));
     }

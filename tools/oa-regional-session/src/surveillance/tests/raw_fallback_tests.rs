@@ -406,3 +406,130 @@ fn a_raw_frame_withholds_the_products_as_tracking_failed_and_keeps_the_pending_p
     assert_eq!(frame.track_product, ProductAvailability::Available);
     assert_eq!(s.pointout_pending, pending);
 }
+
+/// One frame as the runtime runs it, with `n` reports of other aircraft besides `A`: the decision
+/// before the finish, the finish, and the picture the frame was drawn as. `(active, frame)`.
+fn drilled_frame(s: &mut Surveillance, t: i64, n: u32) -> (bool, SurveillanceFrame) {
+    let time = t * SECOND_NS;
+    surveillance_begin(s, time).expect("begin");
+    let mut seq = u64::try_from(t).unwrap() * 1000;
+    for address in std::iter::once(A).chain((0..n).map(|k| 0x300000 + k)) {
+        seq += 1;
+        let mut event = position(time, t * SECOND_NS, address, seq);
+        event.identity.flight_gufi = u128::from(address);
+        surveillance_event(s, &event).expect("event");
+    }
+    let raw = surveillance_evaluate_tracking(s, time, true);
+    let reason = raw.then_some(ProductUnavailableReason::TrackingFailed);
+    let frame = surveillance_finish_with_visibility(s, None, !raw, reason).expect("finish");
+    (surveillance_raw_fallback(s).is_active(), frame)
+}
+
+// A tracker that takes some reports and silently drops the rest steps the scope down to the raw
+// picture on the frame the shortfall has been held for the stated frames, with the full failure's
+// notice, and not before; the picture is never blank; it returns on the recovery frame.
+// REQ: OA-DSP-146
+#[test]
+fn a_tracker_that_silently_drops_some_reports_steps_down_like_a_full_failure() {
+    use crate::raw_fallback::{RawFallbackCause, PARTIAL_HOLD_FRAMES, RECOVERY_FRAMES};
+    let mut s = session();
+    for t in 1..=10 {
+        assert!(!drilled_frame(&mut s, t, 30).0, "frame {t}");
+    }
+    assert_eq!(s.raw.counts().unexplained, 0);
+    surveillance_inject_partial_failure(&mut s, 2);
+    let held = i64::from(PARTIAL_HOLD_FRAMES);
+    for t in 11..11 + held - 1 {
+        let (raw, frame) = drilled_frame(&mut s, t, 30);
+        assert!(!raw, "frame {t}");
+        assert_eq!(frame.track_product, ProductAvailability::Available);
+    }
+    let (raw, frame) = drilled_frame(&mut s, 10 + held, 30);
+    assert!(raw);
+    let withheld = ProductAvailability::Withheld(ProductUnavailableReason::TrackingFailed);
+    assert_eq!(
+        (frame.track_product, frame.ca_product),
+        (withheld, withheld)
+    );
+    assert!(frame.displayed > 0, "a blank scope");
+    assert!(frame
+        .warnings
+        .iter()
+        .any(|w| w.starts_with(RAW_FAILURE_BANNER)));
+    assert_eq!(
+        surveillance_raw_fallback(&s).log().last().map(|c| c.cause),
+        Some(RawFallbackCause::ReportsDropped)
+    );
+    surveillance_inject_partial_failure(&mut s, 0);
+    let from = 11 + held;
+    for t in from..from + i64::from(RECOVERY_FRAMES) - 1 {
+        assert!(drilled_frame(&mut s, t, 30).0, "frame {t}");
+    }
+    let (raw, frame) = drilled_frame(&mut s, from + i64::from(RECOVERY_FRAMES) - 1, 30);
+    assert!(!raw);
+    assert_eq!(frame.track_product, ProductAvailability::Available);
+    assert!(s.raw.counts().max_frame_unexplained > 0);
+}
+
+// The tracker's normal refusals are counted reasons and never a shortfall: reports of an address
+// repeated at the same time (duplicates) and behind its newest (late) for thirty frames.
+// REQ: OA-DSP-146
+#[test]
+fn duplicates_and_late_reports_are_counted_reasons_and_never_trip_the_shortfall() {
+    let mut s = session();
+    for t in 100..130 {
+        assert!(!frame(
+            &mut s,
+            t,
+            &[(A, t), (A, t), (A, t - 10), (A, t - 20), (A, t - 30)]
+        ));
+    }
+    let c = s.raw.counts();
+    assert_eq!((c.unexplained, c.enters), (0, 0));
+    assert!(c.duplicates + c.late > 0);
+}
+
+// A frame whose tracker output cannot be built is drawn as the raw picture, with the full failure's
+// notice, and the session goes on: it is counted, logged with its own cause, the live tracks have
+// no row and are counted, and the tracks return on the recovery frame.
+// REQ: OA-DSP-146
+#[test]
+fn an_unbuildable_tracker_output_steps_down_to_the_raw_picture_and_the_session_goes_on() {
+    use crate::raw_fallback::{RawFallbackCause, RECOVERY_FRAMES};
+    let mut s = session();
+    for t in 1..=10 {
+        assert!(!drilled_frame(&mut s, t, 30).0);
+    }
+    surveillance_inject_output_failure(&mut s, true);
+    let (raw, frame) = drilled_frame(&mut s, 11, 30);
+    assert!(raw);
+    let withheld = ProductAvailability::Withheld(ProductUnavailableReason::TrackingFailed);
+    assert_eq!(
+        (frame.track_product, frame.ca_product),
+        (withheld, withheld)
+    );
+    assert!(frame.tracks.is_empty() && frame.displayed > 0);
+    assert!(frame
+        .warnings
+        .iter()
+        .any(|w| w.starts_with(RAW_FAILURE_BANNER)));
+    assert!(frame.track_loss.live_without_row > 0);
+    let c = s.raw.counts();
+    assert_eq!((c.build_faults, c.enters, c.frames_raw), (1, 1, 1));
+    assert_eq!(
+        s.raw.log().last().map(|l| l.cause),
+        Some(RawFallbackCause::OutputUnbuildable)
+    );
+    let (raw, _) = drilled_frame(&mut s, 12, 30);
+    assert!(raw);
+    assert_eq!(s.raw.counts().build_faults, 2);
+    assert_eq!(s.raw.log().len(), 1);
+    surveillance_inject_output_failure(&mut s, false);
+    for t in 13..13 + i64::from(RECOVERY_FRAMES) - 1 {
+        assert!(drilled_frame(&mut s, t, 30).0, "frame {t}");
+    }
+    let (raw, frame) = drilled_frame(&mut s, 13 + i64::from(RECOVERY_FRAMES) - 1, 30);
+    assert!(!raw);
+    assert_eq!(frame.track_product, ProductAvailability::Available);
+    assert!(!frame.tracks.is_empty());
+}

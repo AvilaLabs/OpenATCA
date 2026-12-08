@@ -7,6 +7,16 @@
 
 use oa_scope_replay::raw::RAW_STALE_CUTOFF_NS;
 
+/// Reports offered in a frame that the tracker neither took nor counted a reason for (nothing it
+/// counts moved), at least which, make the frame short. OUR CHOICE: five, as [`FAIL_MIN_OFFERED`].
+/// Measured on the real hour and the synthetic loads, a frame has none (OA-DSP-146).
+pub(crate) const PARTIAL_MIN_UNEXPLAINED: u32 = 5;
+/// A short frame also has at least this many percent of its offers unexplained. OUR CHOICE: 1%,
+/// which is 12 of the real hour's 1,250 a frame, with 0 measured in normal running.
+pub(crate) const PARTIAL_MIN_PERCENT: u64 = 1;
+/// Short frames in a row that are a failure: the shortfall is held, not a single frame's. OUR
+/// CHOICE: 3 frames, 3 s at the 1 s frame.
+pub(crate) const PARTIAL_HOLD_FRAMES: u32 = 3;
 /// Position reports the tracker refused in one frame, at least which, with none taken, is a
 /// failure. OUR CHOICE: a single refused report is ordinary (a jump, a duplicate); five
 /// in one frame with none taken is not. At the 1 s frame the real hour offers about 1,250 a frame.
@@ -38,6 +48,14 @@ pub enum RawFallbackCause {
     OutputStale,
     /// The tracker failed in the frame (a panic while it applied a report), whatever it offered.
     TrackerFault,
+    /// The tracker took some reports and silently dropped others: [`PARTIAL_HOLD_FRAMES`] frames
+    /// in a row each had [`PARTIAL_MIN_UNEXPLAINED`] or more reports, and
+    /// [`PARTIAL_MIN_PERCENT`] percent or more of its offers, that it neither took nor counted a
+    /// reason for.
+    ReportsDropped,
+    /// The tracker's output for the frame could not be built (lost work, a full table, a column
+    /// it lacks); the frame is drawn as the raw picture instead of ending the session.
+    OutputUnbuildable,
     /// Tracking was healthy for [`RECOVERY_FRAMES`] frames in a row.
     Recovered,
     /// The console stopped showing surveillance while the raw picture was in force.
@@ -129,6 +147,25 @@ pub struct RawFallback {
     late: u64,
     held: u64,
     faults: u64,
+    /// Reports offered in this frame, and those of them the tracker neither took nor counted a
+    /// reason for.
+    frame_offered: u32,
+    frame_unexplained: u32,
+    /// Short frames in a row.
+    partial_streak: u32,
+    unexplained: u64,
+    offered: u64,
+    /// The most unexplained reports in any one frame, for the measurement.
+    max_frame_unexplained: u32,
+    /// Frames whose tracker output could not be built.
+    build_faults: u64,
+    /// A drill: drop one report in this many silently, inside the tracker path; 0 for none.
+    inject_drop_every: u32,
+    drop_seen: u64,
+    dropped_silently: u64,
+    silent_drop: bool,
+    /// A drill: the frame's output cannot be built.
+    inject_build: bool,
     /// The arrival time of the first report, in the first frame since the tracker last took one in
     /// which it took none; none while it takes them.
     unaccepted_since_ns: Option<i64>,
@@ -177,6 +214,8 @@ impl RawFallback {
         self.frame_refused = 0;
         self.frame_accepted = 0;
         self.frame_fault = false;
+        self.frame_offered = 0;
+        self.frame_unexplained = 0;
         self.frame_refused_capacity = 0;
         self.frame_first_unaccepted_ns = None;
         self.frame_no = self.frame_no.saturating_add(1);
@@ -186,10 +225,11 @@ impl RawFallback {
     /// arrives and before the tracker sees it. Every clock of the failure decision, and the age
     /// that keeps a report in the picture, is the arrival time, so a report stamped at its source
     /// long before it arrived moves none of them. A report stamped ahead of the frame, at its
-    /// source or on arrival, is counted and left out: it sets no time and is never drawn. True when the drill makes the tracker refuse it (counted).
+    /// source or on arrival, is counted and left out: it sets no time and is never drawn. True when the drill makes the tracker refuse it (counted) or drop it silently.
     pub(crate) fn note_report(&mut self, addr: u32, at: (i64, i64, i32, i32)) -> bool {
         let (source_ns, t_ns, lat_e7, lon_e7) = at;
         self.last_report_ns = t_ns;
+        self.silent_drop = false;
         if source_ns > self.frame_ns || t_ns > self.frame_ns {
             self.refused_future += 1;
         } else {
@@ -202,7 +242,24 @@ impl RawFallback {
         if self.inject {
             self.injected_refusals += 1;
         }
-        self.inject
+        self.inject || self.drops_this_report()
+    }
+
+    /// Whether the drill drops this report silently: every `inject_drop_every`th one offered.
+    fn drops_this_report(&mut self) -> bool {
+        if self.inject_drop_every == 0 {
+            return false;
+        }
+        self.drop_seen += 1;
+        let drop = self.drop_seen % u64::from(self.inject_drop_every) == 0;
+        self.dropped_silently += u64::from(drop);
+        self.silent_drop = drop;
+        drop
+    }
+
+    /// The report just noted was dropped silently by the drill.
+    pub(crate) fn last_was_silent_drop(&self) -> bool {
+        self.silent_drop && !self.inject
     }
 
     fn keep_report(&mut self, addr: u32, t_ns: i64, lat_e7: i32, lon_e7: i32) {
@@ -260,6 +317,7 @@ impl RawFallback {
     /// failing to take a report it should have taken counts toward a failure; duplicates, late
     /// reports and time-held reports are counted apart and count toward none.
     pub(crate) fn note_offered(&mut self, offer: Offer) {
+        self.frame_offered = self.frame_offered.saturating_add(1);
         match offer {
             Offer::Taken => self.frame_accepted = self.frame_accepted.saturating_add(1),
             Offer::Refused => {
@@ -272,6 +330,27 @@ impl RawFallback {
             Offer::Late => self.late += 1,
             Offer::Held => self.held += 1,
         }
+    }
+
+    /// Notes that the tracker neither took the report just offered nor counted any reason for
+    /// leaving it.
+    pub(crate) fn note_unexplained(&mut self) {
+        self.frame_unexplained = self.frame_unexplained.saturating_add(1);
+    }
+
+    /// Ends the frame's offers: the shortfall that no counted reason explains is held or it is not.
+    fn settle_shortfall(&mut self) {
+        self.offered += u64::from(self.frame_offered);
+        self.unexplained += u64::from(self.frame_unexplained);
+        self.max_frame_unexplained = self.max_frame_unexplained.max(self.frame_unexplained);
+        let short = self.frame_unexplained >= PARTIAL_MIN_UNEXPLAINED
+            && u64::from(self.frame_unexplained) * 100
+                >= u64::from(self.frame_offered) * PARTIAL_MIN_PERCENT;
+        self.partial_streak = if short {
+            self.partial_streak.saturating_add(1)
+        } else {
+            0
+        };
     }
 
     /// Notes that the tracker failed in this frame (a panic while it applied a report). The frame
@@ -298,6 +377,34 @@ impl RawFallback {
         self.inject = on;
     }
 
+    /// Makes the tracker silently drop one report in `every` from now on (a drill of a partial
+    /// failure: dropped before the tracker counts anything; 0 stops it). The reports are still
+    /// kept for the raw picture.
+    pub(crate) fn set_injected_drop(&mut self, every: u32) {
+        self.inject_drop_every = every;
+    }
+
+    /// Makes the frame's tracker output unbuildable while `on` (a drill).
+    pub(crate) fn set_injected_build_failure(&mut self, on: bool) {
+        self.inject_build = on;
+    }
+
+    pub(crate) fn injects_build_failure(&self) -> bool {
+        self.inject_build
+    }
+
+    /// The frame's tracker output could not be built: the frame is the raw picture, whatever the
+    /// decision before it was. Counted and logged. Called at most once per frame, after
+    /// [`Self::evaluate`].
+    pub(crate) fn note_build_failure(&mut self, time_ns: i64) {
+        self.build_faults += 1;
+        self.streak = 0;
+        if !self.active {
+            self.change(time_ns, true, RawFallbackCause::OutputUnbuildable);
+            self.frames_raw += 1;
+        }
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.active
     }
@@ -309,6 +416,7 @@ impl RawFallback {
         }
         self.evaluated_at = Some(time_ns);
         self.settle_unaccepted_since();
+        self.settle_shortfall();
         if !enabled {
             if self.active {
                 self.change(time_ns, false, RawFallbackCause::ModeChanged);
@@ -344,10 +452,18 @@ impl RawFallback {
         if self.frame_refused >= FAIL_MIN_OFFERED && self.frame_accepted == 0 {
             return Some(RawFallbackCause::AllReportsRefused);
         }
-        let newest = self.newest_raw_ns?;
+        if self.output_is_stale(time_ns) {
+            return Some(RawFallbackCause::OutputStale);
+        }
+        (self.partial_streak >= PARTIAL_HOLD_FRAMES).then_some(RawFallbackCause::ReportsDropped)
+    }
+
+    fn output_is_stale(&self, time_ns: i64) -> bool {
+        let (Some(newest), Some(since)) = (self.newest_raw_ns, self.unaccepted_since_ns) else {
+            return false;
+        };
         let arriving = time_ns.saturating_sub(newest) <= STALE_LIMIT_NS;
-        let behind = newest.saturating_sub(self.unaccepted_since_ns?);
-        (arriving && behind >= STALE_LIMIT_NS).then_some(RawFallbackCause::OutputStale)
+        arriving && newest.saturating_sub(since) >= STALE_LIMIT_NS
     }
 
     fn change(&mut self, time_ns: i64, to_raw: bool, cause: RawFallbackCause) {
@@ -470,6 +586,11 @@ impl RawFallback {
             held: self.held,
             faults: self.faults,
             injected_refusals: self.injected_refusals,
+            offered: self.offered,
+            unexplained: self.unexplained,
+            max_frame_unexplained: self.max_frame_unexplained,
+            dropped_silently: self.dropped_silently,
+            build_faults: self.build_faults,
             log_overflow: self.log_overflow,
         }
     }
@@ -506,6 +627,15 @@ pub struct RawFallbackCounts {
     pub faults: u64,
     /// Reports the drill made the tracker refuse.
     pub injected_refusals: u64,
+    /// Reports offered to the tracker, those of them it neither took nor counted a reason for, and
+    /// the most of those in one frame (0 in normal running, OA-DSP-146).
+    pub offered: u64,
+    pub unexplained: u64,
+    pub max_frame_unexplained: u32,
+    /// Reports the drill dropped silently inside the tracker path.
+    pub dropped_silently: u64,
+    /// Frames whose tracker output could not be built, drawn as the raw picture.
+    pub build_faults: u64,
     /// Changes not in the log because it was full.
     pub log_overflow: u64,
 }
@@ -535,6 +665,154 @@ mod tests {
             });
         }
         f.evaluate(t * S, true)
+    }
+
+    /// One frame at second `t` with `offered` reports of which `unexplained` moved no counter of
+    /// the tracker and the rest were taken.
+    fn short_frame(f: &mut RawFallback, t: i64, offered: u32, unexplained: u32) -> bool {
+        f.begin_frame(t * S);
+        for k in 0..offered {
+            f.note_report(k + 1, (t * S, t * S, 0, 0));
+            if k < unexplained {
+                f.note_unexplained();
+                f.note_offered(Offer::Refused);
+            } else {
+                f.note_offered(Offer::Taken);
+            }
+        }
+        f.evaluate(t * S, true)
+    }
+
+    // The shortfall must be held for exactly PARTIAL_HOLD_FRAMES frames in a row: one fewer does not
+    // trip it, the last does, with its own cause; a frame that is not short starts the count again.
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_shortfall_held_for_the_stated_frames_trips_it_on_the_last_and_one_fewer_does_not() {
+        let mut f = RawFallback::new(100);
+        for t in 1..i64::from(PARTIAL_HOLD_FRAMES) {
+            assert!(!short_frame(&mut f, t, 100, 10), "frame {t}");
+        }
+        // A frame that is not short in between: the count starts again.
+        assert!(!short_frame(&mut f, 10, 100, 0));
+        for t in 11..10 + i64::from(PARTIAL_HOLD_FRAMES) {
+            assert!(!short_frame(&mut f, t, 100, 10), "frame {t}");
+        }
+        assert!(f.log().is_empty());
+        assert!(short_frame(
+            &mut f,
+            10 + i64::from(PARTIAL_HOLD_FRAMES),
+            100,
+            10
+        ));
+        assert_eq!(f.log().len(), 1);
+        assert_eq!(f.log()[0].cause, RawFallbackCause::ReportsDropped);
+        assert!(f.log()[0].to_raw);
+    }
+
+    // A frame is short at exactly PARTIAL_MIN_UNEXPLAINED unexplained reports and not at one fewer,
+    // and at exactly PARTIAL_MIN_PERCENT percent of its offers and not under.
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_frame_is_short_at_the_stated_count_and_percent_and_not_one_under_either() {
+        let held = i64::from(PARTIAL_HOLD_FRAMES);
+        let run = |offered: u32, unexplained: u32| {
+            let mut f = RawFallback::new(1000);
+            (1..=held).fold(false, |_, t| short_frame(&mut f, t, offered, unexplained))
+        };
+        assert!(run(100, PARTIAL_MIN_UNEXPLAINED));
+        assert!(!run(100, PARTIAL_MIN_UNEXPLAINED - 1));
+        // 5 reports in 500 are exactly 1%; in 501 they are under it.
+        assert_eq!(PARTIAL_MIN_PERCENT, 1);
+        assert!(run(500, 5));
+        assert!(!run(501, 5));
+        assert!(run(600, 6));
+        assert!(!run(601, 6));
+    }
+
+    // The tracker's counted reasons are not a shortfall: frames of duplicates, late and held reports
+    // and refusals that are counted never trip it however many there are, and the counts show none.
+    // REQ: OA-DSP-146
+    #[test]
+    fn reports_with_a_counted_reason_are_never_a_shortfall() {
+        let mut f = RawFallback::new(100);
+        for t in 1..=30 {
+            f.begin_frame(t * S);
+            for k in 0..60 {
+                f.note_report(k + 1, (t * S, t * S, 0, 0));
+                f.note_offered(match k % 4 {
+                    0 => Offer::Duplicate,
+                    1 => Offer::Late,
+                    2 => Offer::Held,
+                    _ => Offer::Taken,
+                });
+            }
+            assert!(!f.evaluate(t * S, true));
+        }
+        let c = f.counts();
+        assert_eq!(
+            (c.unexplained, c.max_frame_unexplained, c.offered),
+            (0, 0, 1800)
+        );
+    }
+
+    // Tracks come back on the tenth healthy frame after a partial failure, as after a full one, and
+    // a frame still short does not count.
+    // REQ: OA-DSP-146
+    #[test]
+    fn it_returns_from_a_partial_failure_on_the_recovery_frame() {
+        let mut f = RawFallback::new(100);
+        for t in 1..=i64::from(PARTIAL_HOLD_FRAMES) {
+            short_frame(&mut f, t, 100, 10);
+        }
+        assert!(f.is_active());
+        let mut t = 10;
+        assert!(short_frame(&mut f, t, 100, 10));
+        for _ in 1..RECOVERY_FRAMES {
+            t += 1;
+            assert!(short_frame(&mut f, t, 100, 0), "frame {t}");
+        }
+        t += 1;
+        assert!(!short_frame(&mut f, t, 100, 0));
+        assert_eq!(
+            f.log().last().map(|c| c.cause),
+            Some(RawFallbackCause::Recovered)
+        );
+    }
+
+    // A frame whose output cannot be built is the raw picture: counted, logged once with its cause,
+    // held until the recovery frames pass, and a second failed frame in force logs nothing new.
+    // REQ: OA-DSP-146
+    #[test]
+    fn an_unbuildable_output_steps_down_is_counted_and_returns_on_the_recovery_frame() {
+        let mut f = RawFallback::new(100);
+        assert!(!frame(&mut f, 1, 10, 10));
+        f.note_build_failure(S);
+        assert!(f.is_active());
+        assert_eq!(f.log().len(), 1);
+        assert_eq!(f.log()[0].cause, RawFallbackCause::OutputUnbuildable);
+        assert_eq!(f.counts().frames_raw, 1);
+        assert!(frame(&mut f, 2, 10, 10));
+        f.note_build_failure(2 * S);
+        assert_eq!(
+            (
+                f.log().len(),
+                f.counts().build_faults,
+                f.counts().frames_raw
+            ),
+            (1, 2, 2)
+        );
+        let mut raw = true;
+        for t in 3..=2 + i64::from(RECOVERY_FRAMES) {
+            raw = frame(&mut f, t, 10, 10);
+            if raw {
+                assert!(t < 2 + i64::from(RECOVERY_FRAMES), "frame {t}");
+            }
+        }
+        assert!(!raw);
+        assert_eq!(
+            f.log().last().map(|c| c.cause),
+            Some(RawFallbackCause::Recovered)
+        );
     }
 
     // REQ: OA-DSP-146

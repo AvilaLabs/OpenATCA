@@ -60,7 +60,8 @@ pub struct ClipArgs {
     /// Recorded SFDPS files (`--sfdps`, repeatable) streamed with the clip, so tracks have flight
     /// plans associated.
     pub sfdps: Vec<PathBuf>,
-    /// `--inject-tracker-failure FROM,TO`: the drill of the raw picture.
+    /// `--inject-tracker-failure FROM,TO`, `--inject-tracker-drop FROM,TO,EVERY` or
+    /// `--inject-output-failure FROM,TO`: the drill of the raw picture.
     pub drill: Option<crate::scale_drill::Drill>,
 }
 
@@ -115,6 +116,16 @@ impl ClipArgs {
                     .next()
                     .ok_or("--inject-tracker-failure needs FROM,TO")?;
                 self.drill = Some(crate::scale_drill::Drill::parse(&text)?);
+            }
+            "--inject-tracker-drop" => {
+                let text = rest
+                    .next()
+                    .ok_or("--inject-tracker-drop needs FROM,TO,EVERY")?;
+                self.drill = Some(crate::scale_drill::Drill::parse_drop(&text)?);
+            }
+            "--inject-output-failure" => {
+                let text = rest.next().ok_or("--inject-output-failure needs FROM,TO")?;
+                self.drill = Some(crate::scale_drill::Drill::parse_output(&text)?);
             }
             "--tag-audit" => self.tag_audit = TagAuditMode::Report,
             "--tag-audit-strict" => self.tag_audit = TagAuditMode::Strict,
@@ -263,6 +274,9 @@ pub struct ClipTotals {
     pub drill_frames: Vec<crate::scale_drill::DrillFrame>,
     /// The drill's counts and changes, and its verdict, once the run is over.
     pub drill_report: Option<Result<String, String>>,
+    /// The raw picture's shortfall line, once the run is over: reports the tracker neither took
+    /// nor counted a reason for (0 in normal running, OA-DSP-146).
+    pub shortfall: String,
 }
 
 /// What a frame says that the totals keep.
@@ -432,10 +446,7 @@ impl Stepper<'_> {
         };
         let index = u32::try_from(second - self.config.from_s).unwrap_or(u32::MAX);
         if let Some(drill) = &self.config.drill {
-            crate::runtime::regional_inject_tracker_failure(
-                &mut self.runtime,
-                drill.failing(second),
-            );
+            drill.apply(&mut self.runtime, second);
         }
         let (sample, frame) = measure_step(
             &mut self.runtime,
@@ -601,6 +612,9 @@ pub fn run_clip_events(
     };
     let mci = crate::runtime::regional_mci_totals(&stepper.runtime).cloned();
     let mut totals = stepper.totals;
+    totals.shortfall = crate::scale_drill::shortfall_line(
+        crate::runtime::regional_raw_fallback(&stepper.runtime).counts(),
+    );
     if let Some(drill) = &config.drill {
         let state = crate::runtime::regional_raw_fallback(&stepper.runtime);
         let lines = crate::scale_drill::log_lines(state.counts(), state.log());
@@ -871,6 +885,9 @@ pub fn run_clip_report(
         fs::write(&path, frames_csv(&run.totals.frames)).map_err(|e| e.to_string())?;
     }
     let mut text = clip_report(&run, config);
+    if config.drill.is_none() {
+        text.push_str(&run.totals.shortfall);
+    }
     match &run.totals.drill_report {
         Some(Ok(drill)) => text.push_str(drill),
         Some(Err(drill)) => return Err(format!("{text}\n{drill}")),

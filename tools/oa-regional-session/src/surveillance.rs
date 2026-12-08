@@ -3669,11 +3669,26 @@ fn note_raw_answer(
     if !applied {
         raw.note_fault();
     }
+    // A report the tracker was offered (or the drill dropped before it counted anything) that moved
+    // none of its counters is a loss no reason explains. The fusion queues a report without a
+    // count, so it has none to read; a refusal the drill counts is explained.
+    let silent = fusion_queued.is_none() && applied && !injected && counters_unmoved(before, after);
+    if silent || raw.last_was_silent_drop() {
+        raw.note_unexplained();
+    }
     raw.note_offered(match (injected, fusion_queued) {
         (true, _) | (false, Some(false)) => Offer::Refused,
         (false, Some(true)) => Offer::Taken,
         (false, None) => raw_outcome(before, after),
     });
+}
+
+/// Whether the tracker moved no counter at all but the count of reports offered: it neither took
+/// the report nor counted a reason for leaving it.
+fn counters_unmoved(before: &TrackerStats, after: &TrackerStats) -> bool {
+    let mut now = *after;
+    now.offered = before.offered;
+    now == *before
 }
 
 /// What the tracker did with the report it was just offered, as the raw picture's decision reads
@@ -3730,6 +3745,18 @@ pub fn surveillance_raw_fallback(s: &Surveillance) -> &crate::raw_fallback::RawF
 /// reports still reach the raw picture).
 pub fn surveillance_inject_tracker_failure(s: &mut Surveillance, on: bool) {
     s.raw.set_injected_failure(on);
+}
+
+/// Makes the tracker silently drop one position report in `every` while `every` is above 0 (a drill
+/// of a partial failure; the reports still reach the raw picture).
+pub fn surveillance_inject_partial_failure(s: &mut Surveillance, every: u32) {
+    s.raw.set_injected_drop(every);
+}
+
+/// Makes the tracker's output for each frame unbuildable while `on` (a drill of the step-down
+/// when the frame's rows cannot be built).
+pub fn surveillance_inject_output_failure(s: &mut Surveillance, on: bool) {
+    s.raw.set_injected_build_failure(on);
 }
 
 /// Adds the shadow-scan checks the tracker made since `before` to the step's stage counts.
@@ -4717,6 +4744,9 @@ fn prepare_current_frame_rows(
             .saturating_add(u64::try_from(dropped).map_err(|_| "dropped track count overflow")?);
     }
     let frame_output = &s.drain;
+    if s.raw.injects_build_failure() {
+        return Err("tracker output cannot be built (drill)".into());
+    }
     if s.drain.overflow != 0
         || s.drain.t_ns.len() > s.profile.max_drain_rows
         || frame_output.overflow != 0
@@ -4799,6 +4829,42 @@ fn prepare_current_frame_rows(
     settle_first_reports(s, time_ns, &prepared.live_now);
     stage_clock::leave(rows_mark);
     Ok(prepared)
+}
+
+/// The frame's rows when the tracker's output could not be built: none, with the live tracks
+/// counted as having no row. Built from the live tracks alone, so it fails to account for none of
+/// them and builds nothing the failed step could fail on again.
+fn unbuilt_rows(s: &mut Surveillance) -> PreparedFrameRows {
+    let mut scratch = FrameScratch::new(s.profile.max_tracks);
+    scratch.clear();
+    s.frame_index = None;
+    let mut live_now: Vec<u32> = tracker_live_iter(s.trk())
+        .map(|(address, _)| address)
+        .collect();
+    live_now.sort_unstable();
+    live_now.dedup();
+    let FrameScratch {
+        snapshot,
+        ca_rows,
+        msaw_rows,
+        live_without_row,
+        ..
+    } = scratch;
+    let mut live_without_row = live_without_row;
+    live_without_row.extend_from_slice(&live_now);
+    PreparedFrameRows {
+        snapshot,
+        ca_rows,
+        tracks: Vec::new(),
+        flags: Vec::new(),
+        msaw_rows,
+        msaw_altitude_source_unknown: 0,
+        ca_rate_unknown_rows: 0,
+        msaw_rate_unknown_rows: 0,
+        duplicate_rows_replaced: 0,
+        live_without_row,
+        live_now,
+    }
 }
 
 fn append_current_track_row(
@@ -7159,7 +7225,21 @@ fn surveillance_finish_with_policy(
     // From this point the tracker, CA and scope are mutated. Any later error makes this object
     // terminal so callers cannot append events to or retry the partially completed frame.
     s.failed = true;
-    let prepared = prepare_current_frame_rows(s, time_ns)?;
+    let (prepared, include_surveillance, unavailable_reason) =
+        match prepare_current_frame_rows(s, time_ns) {
+            Ok(prepared) => (prepared, include_surveillance, unavailable_reason),
+            // The tracker's output cannot be built (OA-DSP-146): the frame is the raw picture, the
+            // same as when tracking fails, and the session goes on. Counted and logged; the live
+            // tracks have no row this frame and are counted as such.
+            Err(_) => {
+                s.raw.note_build_failure(time_ns);
+                (
+                    unbuilt_rows(s),
+                    false,
+                    Some(ProductUnavailableReason::TrackingFailed),
+                )
+            }
+        };
     let PreparedFrameRows {
         snapshot,
         mut ca_rows,

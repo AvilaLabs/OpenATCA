@@ -4769,6 +4769,18 @@ fn execute(
     })
 }
 
+/// Makes the session's tracker silently drop one report in `every` (0 for none), a drill of a
+/// partial failure (OA-DSP-146).
+pub fn regional_inject_partial_failure(runtime: &mut RegionalRuntime, every: u32) {
+    surveillance::surveillance_inject_partial_failure(&mut runtime.surveillance, every);
+}
+
+/// Drill of the step-down when the frame's tracker output cannot be built (OA-DSP-146): while
+/// `on`, every frame's output is unbuildable.
+pub fn regional_inject_output_failure(runtime: &mut RegionalRuntime, on: bool) {
+    surveillance::surveillance_inject_output_failure(&mut runtime.surveillance, on);
+}
+
 /// Makes the session's tracker take nothing while `on`, as a failed one would (the drill of the
 /// raw picture, OA-DSP-146).
 pub fn regional_inject_tracker_failure(runtime: &mut RegionalRuntime, on: bool) {

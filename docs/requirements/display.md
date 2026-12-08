@@ -1601,13 +1601,33 @@ frame of their feed has been fed (as the ADS-B table is).
     stamp, so a report stamped long before it arrived moves neither. A frame in which the tracker took any report
     clears the clock, and a report it refuses after one it took in the same frame (a late or duplicate one) starts
     nothing and does not break the count of healthy frames. A frame with no report at all is a feed outage, which the
-    feed status already reports, and is not a tracking failure. A drill can make the tracker take nothing
-    (`--inject-tracker-failure FROM,TO` on the scale tool); the reports still reach the raw picture. A tracker output
-    that cannot be built stays a refused frame, as before. HOLES, listed in the hazard log as `RAW-FALLBACK-HOLES` for
-    revisit after 0.1.0: upstream, a report rejected at staging never reaches the tracker, so a failure that rejects
-    every report there is not seen as a tracking failure; downstream, tracks the tracker took but could not emit make
-    the frame a refused frame after the decision, so that frame cannot be drawn raw. A drill is a measurement on the
-    scale tool and is not replayable from the input log.
+    feed status already reports, and is not a tracking failure.
+  - **Partial failure.** (4) The tracker takes some reports and silently drops the rest (`REPORTS DROPPED`). A report
+    offered to the tracker that moves none of its counters at all (not taken, and no duplicate, late, held,
+    refused, jump, numerical or capacity count) is unexplained. A frame is short when at least 5 of its reports are
+    unexplained and they are at least 1% of the reports offered in it (5 of 500 is short, 5 of 501 is not, 4 of any
+    number is not). The failure is decided on the 3rd short frame in a row; a frame that is not short starts the count
+    again. The normal refusals (jumps, speed, stale, duplicates, late, held, capacity) each move a counter, so they
+    are counted reasons and never make a frame short. The radar fusion queues a report without a count, so it reads
+    the fusion's own answer and has no unexplained report. Measured with this rule on the real recorded hour and on
+    the synthetic loads, the unexplained reports in normal running are 0 in every frame (the most in any one frame is
+    0), so the thresholds sit above a measured 0 and not on a tuned edge. The decision is made on
+    counts the session already keeps and is replayable from the input log.
+  - **Unbuildable output.** When the tracker's output for the frame cannot be built (the output lost work, a full
+    table, a column it lacks), the frame is drawn as the raw picture with the same notice and products, instead of
+    ending the session (`OUTPUT UNBUILDABLE`). It is counted (`build_faults`), logged with the step down, and the live
+    tracks that have no row that frame are counted as such; every open alert is counted as withheld as in any raw
+    frame. The picture returns on the recovery rule below. The failure is a function of the input, so a replay of
+    the input log builds the same frames.
+  - **Drills.** The scale tool can make the tracker take nothing (`--inject-tracker-failure FROM,TO`), silently drop
+    one report in EVERY (`--inject-tracker-drop FROM,TO,EVERY`) or fail to build its output
+    (`--inject-output-failure FROM,TO`), on the synthetic load and on a recorded clip; the reports still reach the
+    raw picture. Each is checked for the step down by the stated frame (the 1st failed frame, or the 3rd for the
+    dropped reports), the notice on every raw frame, no frame with no target drawn, the alerts withheld and counted,
+    and the return on the stated frame. A drill is a measurement on the scale tool and is not replayable from the
+    input log. HOLE, listed in the hazard log as `RAW-FALLBACK-HOLES` for revisit after 0.1.0: upstream, a report
+    rejected at staging never reaches the tracker, so a failure that rejects every report there is not seen as a
+    tracking failure.
   - **The picture.** The newest report of each address, kept as it arrives and dropped after 4 s, drawn through the
     offline raw reducer's own rules applied to the time each report arrived, so a report is drawn when it arrived at
     most 3 s before the frame (exactly 3 s is drawn) and a feed whose stamps lag its arrivals is not blanked: a plain

@@ -44,6 +44,14 @@ on:
         description: Row w2-18, the raw picture drill. FROM,TO in seconds (for example 200,230); runs the synthetic load, and the real hour too when real_hour is set, with the tracker taking nothing from FROM up to TO
         required: false
         default: ''
+      inject_drop:
+        description: Row w2-64, the partial failure drill. FROM,TO,EVERY (for example 200,230,10); like inject_failure, with the tracker silently dropping one report in EVERY from FROM up to TO
+        required: false
+        default: ''
+      inject_output:
+        description: Row w2-64, the unbuildable output drill. FROM,TO in seconds; like inject_failure, with the tracker's output for each frame unbuildable from FROM up to TO
+        required: false
+        default: ''
       real_hour:
         description: Also run the real recorded hour (validation/real-hour) and give its stage table, wall time and peak memory
         type: boolean
@@ -439,7 +447,7 @@ jobs:
   # tool exits non-zero if the scope was ever blank, the banner was late, or tracks came back off the
   # stated frame.
   raw-drill:
-    if: ${{ inputs.inject_failure != '' }}
+    if: ${{ inputs.inject_failure != '' || inputs.inject_drop != '' || inputs.inject_output != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -464,13 +472,23 @@ jobs:
       - name: Drill the synthetic load
         env:
           DRILL: ${{ inputs.inject_failure }}
+          DROP: ${{ inputs.inject_drop }}
+          OUTPUT: ${{ inputs.inject_output }}
         run: |
           set -euo pipefail
-          to="${DRILL#*,}"
           status=0
-          target/release/regional-scale-load --variant conus --aircraft 2000 --warmup 20 --seconds $((to + 40)) \
-            --render --inject-tracker-failure "$DRILL" > "$RUNNER_TEMP/drill.out" 2>&1 || status=$?
-          { echo '### Raw picture drill, synthetic load'; echo '```'; cat "$RUNNER_TEMP/drill.out"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          for spec in "--inject-tracker-failure=$DRILL" "--inject-tracker-drop=$DROP" "--inject-output-failure=$OUTPUT"; do
+            flag="${spec%%=*}"
+            window="${spec#*=}"
+            [ -n "$window" ] || continue
+            window_to="${window#*,}"
+            to="${window_to%%,*}"
+            code=0
+            target/release/regional-scale-load --variant conus --aircraft 2000 --warmup 20 --seconds $((to + 40)) \
+              --render "$flag" "$window" > "$RUNNER_TEMP/drill.out" 2>&1 || code=$?
+            { echo "### Raw picture drill, synthetic load, $flag $window"; echo '```'; cat "$RUNNER_TEMP/drill.out"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$code" -eq 0 ] || status=$code
+          done
           exit "$status"
 
   # Row w2-43: the real recorded adsb.lol hour next to the synthetic worst case, on the head commit only.
@@ -521,17 +539,27 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Drill the real recorded hour
-        if: ${{ inputs.inject_failure != '' }}
+        if: ${{ inputs.inject_failure != '' || inputs.inject_drop != '' || inputs.inject_output != '' }}
         env:
           CLIP: ${{ steps.real-hour.outputs.clip }}
           DRILL: ${{ inputs.inject_failure }}
+          DROP: ${{ inputs.inject_drop }}
+          OUTPUT: ${{ inputs.inject_output }}
         run: |
           set -euo pipefail
-          to="${DRILL#*,}"
           status=0
-          target/release/regional-scale-load --clip "$CLIP" --render --to $((to + 40)) \
-            --inject-tracker-failure "$DRILL" > "$RUNNER_TEMP/drill.out" 2>&1 || status=$?
-          { echo '### Raw picture drill, real hour'; echo '```'; cat "$RUNNER_TEMP/drill.out"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          for spec in "--inject-tracker-failure=$DRILL" "--inject-tracker-drop=$DROP" "--inject-output-failure=$OUTPUT"; do
+            flag="${spec%%=*}"
+            window="${spec#*=}"
+            [ -n "$window" ] || continue
+            window_to="${window#*,}"
+            to="${window_to%%,*}"
+            code=0
+            target/release/regional-scale-load --clip "$CLIP" --render --to $((to + 40)) \
+              "$flag" "$window" > "$RUNNER_TEMP/drill.out" 2>&1 || code=$?
+            { echo "### Raw picture drill, real hour, $flag $window"; echo '```'; cat "$RUNNER_TEMP/drill.out"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$code" -eq 0 ] || status=$code
+          done
           exit "$status"
       - name: Peak of two more runs
         env:
