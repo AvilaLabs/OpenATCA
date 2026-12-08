@@ -1000,3 +1000,55 @@ fn the_ghost_identity_is_the_data_blocks_and_a_callsign_in_doubt_is_the_hex_addr
         "no displayed target: the hex address"
     );
 }
+
+// A ghost off the picture, with every pair checked, is said on the row with the ghosts it has: the
+// row once read "0 GHOSTS" whatever the count.
+// REQ: OA-DSP-130
+#[test]
+fn a_ghost_off_the_picture_is_said_with_the_real_count_of_ghosts() {
+    use crate::runtime::{
+        regional_crda_frame, regional_crda_notice, regional_enable_crda, regional_step,
+    };
+    let o = oracle(0);
+    let aircraft = o.track(0xABC101, 0, 5_000.0, 0.0);
+    let model = crate::cli::synthetic_model().unwrap();
+    let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
+    // The picture is 1 NM across and centred on the aircraft, so its ghost on the other approach,
+    // 5 km from that approach's reference point, is outside it.
+    let cfg = crate::surveillance::SurveillanceConfig {
+        centre_lat_e7: aircraft.lat_e7,
+        centre_lon_e7: aircraft.lon_e7,
+        range_nm: 1.0,
+    };
+    let mut runtime = crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
+        model,
+        oa_sha256::sha256(&snapshot),
+        *b"ZAU1",
+        cfg,
+        crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE,
+        b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=120000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n",
+    )
+    .unwrap();
+    regional_enable_crda(&mut runtime, &config()).unwrap();
+    for second in 1..=6_i64 {
+        let t = second * 1_000_000_000;
+        let line = format!(
+            "v1\t{t}\t{t}\t{second}\tSURVEILLANCE\t{:032X}\t{:06X}\tZAU1\tPOS\t{}\t{}\t3000\t0\t0\t0\tCALLSIGN\tABC101\tACCURACY\t3000\t-\t0\tOK",
+            1, 0xABC101, aircraft.lat_e7, aircraft.lon_e7
+        );
+        regional_step(
+            &mut runtime,
+            &crate::ReceiptBatch {
+                receipt_ns: t,
+                source_clock_regressions: 0,
+                events: vec![crate::parse_event_line(&line).unwrap()],
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(regional_crda_frame(&runtime).unwrap().ghosts.len(), 1);
+    assert_eq!(
+        regional_crda_notice(&runtime).as_deref(),
+        Some("CRDA 1 GHOSTS, 0 NOT DRAWN OFF PICTURE 1")
+    );
+}

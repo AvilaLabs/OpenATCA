@@ -6587,6 +6587,12 @@ pub(crate) fn surveillance_set_wake(s: &mut Surveillance, frame: &crate::wake_se
     wake.status = frame.strip_text(0);
 }
 
+/// The CRDA row's text of the last frame drawn, for the tests.
+#[cfg(test)]
+pub(crate) fn surveillance_crda_notice(s: &Surveillance) -> Option<&str> {
+    s.crda.as_deref().and_then(|crda| crda.notice.as_deref())
+}
+
 /// The row's text of the last frame drawn, for the tests.
 #[cfg(test)]
 pub(crate) fn surveillance_wake_notice(s: &Surveillance) -> Option<&str> {
@@ -6767,7 +6773,10 @@ fn append_crda_ghosts(s: &mut Surveillance) -> Result<(), String> {
         (Some(text), 0) => Some(text.clone()),
         (Some(text), n) => Some(format!("{text} OFF PICTURE {n}")),
         (None, 0) => None,
-        (None, n) => Some(format!("CRDA 0 GHOSTS, 0 NOT DRAWN OFF PICTURE {n}")),
+        (None, n) => Some(format!(
+            "CRDA {} GHOSTS, 0 NOT DRAWN OFF PICTURE {n}",
+            crda.marks.len()
+        )),
     };
     Ok(())
 }

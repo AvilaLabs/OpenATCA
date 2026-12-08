@@ -2972,6 +2972,12 @@ pub(crate) fn regional_wake_types_room(runtime: &RegionalRuntime) -> Option<(usi
     })
 }
 
+/// The CRDA notice the last frame drew on the track-loss row, `None` when it showed none.
+#[cfg(test)]
+pub(crate) fn regional_crda_notice(runtime: &RegionalRuntime) -> Option<String> {
+    surveillance::surveillance_crda_notice(&runtime.surveillance).map(str::to_owned)
+}
+
 /// The wake notice the last frame drew on the track-loss row, `None` when it showed none.
 #[cfg(test)]
 pub(crate) fn regional_wake_notice(runtime: &RegionalRuntime) -> Option<String> {
