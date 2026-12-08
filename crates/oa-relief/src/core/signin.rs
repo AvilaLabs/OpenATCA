@@ -321,11 +321,14 @@ pub fn unit_slot(unit: u64, positions: usize) -> Result<usize, String> {
 }
 
 /// `the position must be unit 1 or 2`, or `unit 1 to N` for more positions.
+#[rustfmt::skip]
 fn units_text(positions: usize) -> String {
     if positions == POSITIONS {
         "the position must be unit 1 or 2".to_owned()
     } else {
-        format!("the position must be unit 1 to {positions}")
+        format!(
+            "the position must be unit 1 to {positions}"
+        )
     }
 }
 
@@ -583,7 +586,7 @@ pub fn plan(
 }
 
 /// The word the console puts before the sequence number of the audit record of a taken command.
-pub const AUDIT_WORD: &str = "AUDIT";
+pub static AUDIT_WORD: &str = "AUDIT";
 
 /// What the console says of a taken command.
 pub fn receipt_line(unit: u32, kind: &str, receipt: &SignInReceipt) -> String {
@@ -627,8 +630,11 @@ pub fn cancel_row(unit: u32, receipt: &SignInReceipt, word: &str) -> String {
 }
 
 /// The refusal of `BRIEF` when no relief is offered at the unit.
+#[rustfmt::skip]
 pub fn brief_none_offered(unit: u32) -> String {
-    format!("BRIEF REFUSED: no relief is offered at unit {unit}; enter RELIEF {unit} NAME first")
+    format!(
+        "BRIEF REFUSED: no relief is offered at unit {unit}; enter RELIEF {unit} NAME first"
+    )
 }
 
 /// The refusal of `BRIEF` for a page the briefing does not have.
@@ -737,8 +743,8 @@ pub fn parse_signin_for(fields: &[&str], positions: usize) -> Option<Result<Sign
     })
 }
 
-#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#[cfg(test)]
 mod tests {
     use super::*;
 

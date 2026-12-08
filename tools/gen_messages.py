@@ -46,6 +46,7 @@ KINDS = {
 
 D = "crates/oa-display/src/core/"
 S = "tools/oa-regional-session/src/"
+R = "crates/oa-relief/src/core/"
 SOURCES = {
     D + "interaction.rs": ("field", "arm"),
     D + "workstation.rs": ("arm",),
@@ -62,6 +63,10 @@ SOURCES = {
     S + "holds.rs": ("refusal", "err", "arm", "const"),
     S + "sectors.rs": ("refusal", "err", "arm", "const", "bare"),
     S + "signin.rs": ("refusal", "err", "const", "bare"),
+    # The sign-in and relief plans and texts moved to oa-relief, which the console and the web demo share.
+    R + "signin.rs": ("refusal", "err", "const", "bare"),
+    R + "text.rs": ("err",),
+    "crates/oa-relief/src/shell/registry.rs": ("refusal", "err"),
     S + "sua.rs": ("refusal", "err", "bare"),
     S + "liveview.rs": ("refusal", "err", "bare"),
     S + "alert_control.rs": ("refusal", "err", "arm", "bare"),

@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-514 texts, 475 of them failures or refusals: 115 already named a next action, 350 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+518 texts, 479 of them failures or refusals: 118 already named a next action, 351 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -361,7 +361,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-348 | `there is no earlier assignment to return to` | SECTORS UNDO is entered with nothing to undo | none: no earlier assignment exists | `tools/oa-regional-session/src/sectors.rs` |
 | MSG-349 | `two flights carry the same number; REPORT TO TECHNICIAN` | the flight table holds a repeated flight number | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/sectors.rs` |
 | MSG-350 | `{} is not a position in the sector config; use a position the config names` | a MOVE names a position the config lacks | use a position the config names | `tools/oa-regional-session/src/sectors.rs` |
-| MSG-351 | `{} is not one to eight capital letters or digits` | a sector or position name has the wrong form | the text gives the form | `tools/oa-regional-session/src/sectors.rs` |
+| MSG-351 | `{} is not one to eight capital letters or digits` | a sector or position name has the wrong form | the text gives the form | `crates/oa-relief/src/core/text.rs` |
 | MSG-352 | `{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN` | a sector refusal could not be recorded on the audit chain | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/sectors.rs` |
 | MSG-353 | `more than {MAX_POSITIONS} positions; remove positions` | the sector config has more positions than the limit | remove positions | `tools/oa-regional-session/src/sectors.rs` |
 | MSG-354 | `more than {MAX_SECTORS} sectors; remove sectors` | the sector config has more sectors than the limit | remove sectors | `tools/oa-regional-session/src/sectors.rs` |
@@ -374,39 +374,39 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-361 | `FLIGHTS {} GIVEN {} OUTSIDE {} NO OWNER {} DOUBTFUL {}` | the summary of a sector plan | none: not a failure | `tools/oa-regional-session/src/sectors.rs` |
 | MSG-362 | `HANDOFFS KEPT {} NEED ACTION {}` | the handoff line of a sector plan | none: not a failure | `tools/oa-regional-session/src/sectors.rs` |
 | MSG-363 | `sector config line {}: not UTF-8; correct the file and start again` | a sector config line is not UTF-8 text | correct the file and start again | `tools/oa-regional-session/src/sectors.rs` |
-| MSG-364 | `SIGNIN unit NAME, SIGNOUT unit, RELIEF unit NAME, ACCEPT RELIEF unit NAME, CANCEL RELIEF unit, BRIEF unit page` | a sign-in line is not one of the six forms | the text gives the forms | `tools/oa-regional-session/src/signin.rs` |
+| MSG-364 | `SIGNIN unit NAME, SIGNOUT unit, RELIEF unit NAME, ACCEPT RELIEF unit NAME, CANCEL RELIEF unit, BRIEF unit page` | a sign-in line is not one of the six forms | the text gives the forms | `crates/oa-relief/src/core/signin.rs` |
 | MSG-365 | `a registry digest is not a sign-in; REPORT TO TECHNICIAN` | a registry digest is entered as a sign-in (an internal mix-up) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
 | MSG-366 | `audit principal and timestamp must be positive; REPORT TO TECHNICIAN` | a sign-in entry carries no principal or time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
 | MSG-367 | `centre is outside the globe; give a latitude and longitude on the globe` | a preference centre is not a point on the globe | give a latitude and longitude on the globe | `tools/oa-regional-session/src/signin.rs` |
 | MSG-368 | `command time is in a sealed window; REPORT TO TECHNICIAN` | a sign-in entry is dated in a sealed hold-out window | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
 | MSG-369 | `command time overflows; REPORT TO TECHNICIAN` | a sign-in entry's time is out of range | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
-| MSG-370 | `controller registry is {} bytes, over the {MAX_REGISTRY_BYTES} allowed; shorten the file and start again` | the registry file is over its size limit | shorten the file and start again | `tools/oa-regional-session/src/signin.rs` |
-| MSG-371 | `controller registry names no controller; add one and start again` | the registry has no controller line | add one and start again | `tools/oa-regional-session/src/signin.rs` |
-| MSG-372 | `no controller is signed in at unit {}` | SIGNOUT names a unit nobody is signed in at | none: the unit is already free | `tools/oa-regional-session/src/signin.rs` |
-| MSG-373 | `no controller is signed in at unit {} to relieve; use SIGNIN` | RELIEF names a unit nobody is signed in at | use SIGNIN | `tools/oa-regional-session/src/signin.rs` |
+| MSG-370 | `controller registry is {} bytes, over the {MAX_REGISTRY_BYTES} allowed; shorten the file and start again` | the registry file is over its size limit | shorten the file and start again | `crates/oa-relief/src/shell/registry.rs` |
+| MSG-371 | `controller registry names no controller; add one and start again` | the registry has no controller line | add one and start again | `crates/oa-relief/src/shell/registry.rs` |
+| MSG-372 | `no controller is signed in at unit {}` | SIGNOUT names a unit nobody is signed in at | none: the unit is already free | `crates/oa-relief/src/core/signin.rs` |
+| MSG-373 | `no controller is signed in at unit {} to relieve; use SIGNIN` | RELIEF names a unit nobody is signed in at | use SIGNIN | `crates/oa-relief/src/core/signin.rs` |
 | MSG-374 | `not a setting the scope keeps (brightness, profile, range, centre): {}` | a preference line names another setting | the text lists the settings | `tools/oa-regional-session/src/signin.rs` |
-| MSG-375 | `not a sign-in; REPORT TO TECHNICIAN` | a config request is handled as a sign-in (an internal mix-up) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
+| MSG-375 | `not a sign-in; REPORT TO TECHNICIAN` | a config request is handled as a sign-in (an internal mix-up) | REPORT TO TECHNICIAN | `crates/oa-relief/src/core/signin.rs` |
 | MSG-376 | `preference file is {} bytes, over the {MAX_PREFERENCE_BYTES} allowed; shorten the file and start again` | a preference file is over its size limit | shorten the file and start again | `tools/oa-regional-session/src/signin.rs` |
 | MSG-377 | `range must be 1 to {MAX_RANGE_NM} nautical miles` | a preference range is outside the limits | the text gives the range | `tools/oa-regional-session/src/signin.rs` |
 | MSG-378 | `sign-in audit append: {error:?}; REPORT TO TECHNICIAN` | the audit chain cannot take the sign-in record | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
-| MSG-379 | `sign-in not configured; start with a controller registry` | a sign-in entry is made in a session started without a controller registry | start with a controller registry | `tools/oa-regional-session/src/signin.rs` |
+| MSG-379 | `sign-in not configured; start with a controller registry` | a sign-in entry is made in a session started without a controller registry | start with a controller registry | `crates/oa-relief/src/core/signin.rs` |
 | MSG-380 | `sign-in principal refused: {error:?}; REPORT TO TECHNICIAN` | the principal of a sign-in entry is refused | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
 | MSG-381 | `the command is dated before the session clock; REPORT TO TECHNICIAN` | a sign-in entry is dated before the session clock | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
-| MSG-382 | `the log was written under controller registry {} and this session has {}; start with the registry the log was written under` | a replay is started with another registry than the log's | start with the registry the log was written under | `tools/oa-regional-session/src/signin.rs` |
-| MSG-383 | `unit {} is held by {}: use RELIEF` | SIGNIN names a unit another controller holds | the text says to use RELIEF | `tools/oa-regional-session/src/signin.rs` |
+| MSG-382 | `the log was written under controller registry {} and this session has {}; start with the registry the log was written under` | a replay is started with another registry than the log's | start with the registry the log was written under | `crates/oa-relief/src/core/signin.rs` |
+| MSG-383 | `unit {} is held by {}: use RELIEF` | SIGNIN names a unit another controller holds | the text says to use RELIEF | `crates/oa-relief/src/core/signin.rs` |
 | MSG-384 | `{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN` | a sign-in refusal could not be recorded on the audit chain | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/signin.rs` |
-| MSG-385 | `{verb} takes unit 1 or 2` | the unit of a sign-in entry is not 1 or 2 | the text gives the units | `tools/oa-regional-session/src/signin.rs` |
+| MSG-385 | `{verb} takes unit 1 or 2` | the unit of a sign-in entry is not 1 or 2 | the text gives the units | `crates/oa-relief/src/core/signin.rs` |
 | MSG-386 | `{what} is repeated; give each once` | a registry or preference line repeats a name or setting | give each once | `tools/oa-regional-session/src/signin.rs` |
-| MSG-387 | `{} already holds unit {}` | RELIEF names the controller who holds the unit | none: the unit is already held by that controller | `tools/oa-regional-session/src/signin.rs` |
-| MSG-388 | `{} is already signed in at unit {}` | SIGNIN names a controller already at that unit | none: the controller is signed in | `tools/oa-regional-session/src/signin.rs` |
-| MSG-389 | `{} is not in the controller registry; use a name from the registry` | SIGNIN or RELIEF names a controller the registry lacks | use a name from the registry | `tools/oa-regional-session/src/signin.rs` |
+| MSG-387 | `{} already holds unit {}` | RELIEF names the controller who holds the unit | none: the unit is already held by that controller | `crates/oa-relief/src/core/signin.rs` |
+| MSG-388 | `{} is already signed in at unit {}` | SIGNIN names a controller already at that unit | none: the controller is signed in | `crates/oa-relief/src/core/signin.rs` |
+| MSG-389 | `{} is not in the controller registry; use a name from the registry` | SIGNIN or RELIEF names a controller the registry lacks | use a name from the registry | `crates/oa-relief/src/core/signin.rs` |
 | MSG-390 | `a setting before any controller; put the setting after its controller line` | a registry line gives a setting before a controller line | put the setting after its controller line | `tools/oa-regional-session/src/signin.rs` |
 | MSG-391 | `controller {} is not in the registry; use a name from the registry` | a preference line names a controller the registry lacks | use a name from the registry | `tools/oa-regional-session/src/signin.rs` |
 | MSG-392 | `controller {} is repeated; name each controller once` | the registry names a controller twice | name each controller once | `tools/oa-regional-session/src/signin.rs` |
-| MSG-393 | `more than {MAX_CONTROLLERS} controllers; remove controllers` | the registry has more controllers than the limit | remove controllers | `tools/oa-regional-session/src/signin.rs` |
-| MSG-394 | `not `controller NAME`: {}` | a registry line has another form | the text gives the form | `tools/oa-regional-session/src/signin.rs` |
-| MSG-395 | `RELIEF takes a controller of one to eight capital letters or digits` | RELIEF names a controller of another form | the text gives the form | `tools/oa-regional-session/src/signin.rs` |
-| MSG-396 | `SIGNIN takes a controller of one to eight capital letters or digits` | SIGNIN names a controller of another form | the text gives the form | `tools/oa-regional-session/src/signin.rs` |
+| MSG-393 | `more than {MAX_CONTROLLERS} controllers; remove controllers` | the registry has more controllers than the limit | remove controllers | `crates/oa-relief/src/shell/registry.rs` |
+| MSG-394 | `not `controller NAME`: {}` | a registry line has another form | the text gives the form | `crates/oa-relief/src/shell/registry.rs` |
+| MSG-395 | `RELIEF takes a controller of one to eight capital letters or digits` | RELIEF names a controller of another form | the text gives the form | `crates/oa-relief/src/core/signin.rs` |
+| MSG-396 | `SIGNIN takes a controller of one to eight capital letters or digits` | SIGNIN names a controller of another form | the text gives the form | `crates/oa-relief/src/core/signin.rs` |
 | MSG-397 | `SUA file is {} bytes, over the {MAX_FILE_BYTES} allowed; shorten the file and start again` | the special-use file is over its size limit | shorten the file and start again | `tools/oa-regional-session/src/sua.rs` |
 | MSG-398 | `SUA file line {n} is not blank, a # comment, ALL or AREA [STATUS]` | a line of the special-use file has another form | the text gives the forms | `tools/oa-regional-session/src/sua.rs` |
 | MSG-399 | `SUA file names no area and does not say ALL; name an area or say ALL` | the special-use file names nothing | name an area or say ALL | `tools/oa-regional-session/src/sua.rs` |
@@ -509,17 +509,21 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-496 | `{key} {number} is outside {lo} to {hi}` | an MCI value is outside its range | the text gives the range | `tools/oa-regional-session/src/mci_session.rs` |
 | MSG-497 | `HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH` | a demo handoff entry names a unit that is neither a number nor a neighbour | the text gives the units | `crates/oa-display/src/core/console.rs` |
 | MSG-498 | `BRIEF requires a completed current frame; enter NEXT` | BRIEF is entered before the first frame | enter NEXT | `tools/oa-regional-session/src/operator.rs` |
-| MSG-499 | `BRIEF REFUSED: no relief is offered at unit {unit}; enter RELIEF {unit} NAME first` | BRIEF names a unit with no relief offer open | enter RELIEF {unit} NAME first | `tools/oa-regional-session/src/operator.rs` |
-| MSG-500 | `BRIEF REFUSED: the briefing at unit {unit} has pages 1 to {}; enter BRIEF {unit} and one of them` | BRIEF names a page the briefing does not have | enter BRIEF {unit} and one of the pages | `tools/oa-regional-session/src/operator.rs` |
-| MSG-501 | `CANCEL RELIEF UNIT {unit} OFFER WITHDRAWN AUDIT {}` | a relief offer was withdrawn | none: not a failure | `tools/oa-regional-session/src/operator.rs` |
-| MSG-502 | `RELIEF {unit} {} TO {} OFFERED AUDIT {} \| READ: BRIEF {unit} 1 TO {} \| ACCEPT RELIEF {unit} {} IN {} S` | a relief was offered and its briefing is ready | none: not a failure (the row gives the next entries) | `tools/oa-regional-session/src/operator.rs` |
-| MSG-503 | `ACCEPT RELIEF takes a controller of one to eight capital letters or digits` | ACCEPT RELIEF names a controller of another form | the text gives the form | `tools/oa-regional-session/src/signin.rs` |
-| MSG-504 | `a relief to {} is already offered at unit {}: CANCEL RELIEF first` | RELIEF is entered while an open offer stands at the unit | CANCEL RELIEF first | `tools/oa-regional-session/src/signin.rs` |
-| MSG-505 | `no relief is offered at unit {}` | CANCEL RELIEF names a unit with no relief offer | none: there is no offer to cancel | `tools/oa-regional-session/src/signin.rs` |
-| MSG-506 | `no relief is offered at unit {}: RELIEF {} {} first` | ACCEPT RELIEF names a unit with no relief offer | RELIEF first, as the text says | `tools/oa-regional-session/src/signin.rs` |
-| MSG-507 | `the relief briefing could not be built; correct the cause on the row and enter RELIEF again` | a relief offer is made and its briefing cannot be built from the session | correct the cause on the row and enter RELIEF again | `tools/oa-regional-session/src/signin.rs` |
-| MSG-508 | `the relief offered at unit {} is to {}, not {}; enter ACCEPT RELIEF {} {}` | ACCEPT RELIEF names a controller other than the one offered the relief | enter ACCEPT RELIEF with the offered controller | `tools/oa-regional-session/src/signin.rs` |
-| MSG-509 | `the relief offered at unit {} timed out; enter RELIEF {} {} again` | ACCEPT RELIEF is entered after the offer's five minutes | enter RELIEF again | `tools/oa-regional-session/src/signin.rs` |
+| MSG-499 | `BRIEF REFUSED: no relief is offered at unit {unit}; enter RELIEF {unit} NAME first` | BRIEF names a unit with no relief offer open | enter RELIEF {unit} NAME first | `crates/oa-relief/src/core/signin.rs` |
+| MSG-500 | `BRIEF REFUSED: the briefing at unit {unit} has pages 1 to {pages}; enter BRIEF {unit} and one of them` | BRIEF names a page the briefing does not have | enter BRIEF {unit} and one of the pages | `crates/oa-relief/src/core/signin.rs` |
+| MSG-501 | `CANCEL RELIEF UNIT {unit} OFFER WITHDRAWN {word} {}` | a relief offer was withdrawn | none: not a failure | `crates/oa-relief/src/core/signin.rs` |
+| MSG-502 | `RELIEF {unit} {} TO {} OFFERED {word} {} \| READ: BRIEF {unit} 1 TO {pages} \| ACCEPT RELIEF {unit} {} IN {} S` | a relief was offered and its briefing is ready | none: not a failure (the row gives the next entries) | `crates/oa-relief/src/core/signin.rs` |
+| MSG-503 | `ACCEPT RELIEF takes a controller of one to eight capital letters or digits` | ACCEPT RELIEF names a controller of another form | the text gives the form | `crates/oa-relief/src/core/signin.rs` |
+| MSG-504 | `a relief to {} is already offered at unit {}: CANCEL RELIEF first` | RELIEF is entered while an open offer stands at the unit | CANCEL RELIEF first | `crates/oa-relief/src/core/signin.rs` |
+| MSG-505 | `no relief is offered at unit {}` | CANCEL RELIEF names a unit with no relief offer | none: there is no offer to cancel | `crates/oa-relief/src/core/signin.rs` |
+| MSG-506 | `no relief is offered at unit {}: RELIEF {} {} first` | ACCEPT RELIEF names a unit with no relief offer | RELIEF first, as the text says | `crates/oa-relief/src/core/signin.rs` |
+| MSG-507 | `the relief briefing could not be built; correct the cause on the row and enter RELIEF again` | a relief offer is made and its briefing cannot be built from the session | correct the cause on the row and enter RELIEF again | `crates/oa-relief/src/core/signin.rs` |
+| MSG-508 | `the relief offered at unit {} is to {}, not {}; enter ACCEPT RELIEF {} {}` | ACCEPT RELIEF names a controller other than the one offered the relief | enter ACCEPT RELIEF with the offered controller | `crates/oa-relief/src/core/signin.rs` |
+| MSG-509 | `the relief offered at unit {} timed out; enter RELIEF {} {} again` | ACCEPT RELIEF is entered after the offer's five minutes | enter RELIEF again | `crates/oa-relief/src/core/signin.rs` |
 | MSG-510 | `TERRAIN NOT LOADED - REPORT TO TECHNICIAN` | terrain tiles were not loaded: refused at setup or needed by an aircraft and missing (the standing notice carries the number of tiles) | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
 | MSG-511 | `REG NOTICES +` | more radars have registration notices than the scope has room for | the ending of the line carries the step | `crates/oa-display/src/core/safety.rs` |
 | MSG-512 | ` MORE RADARS - REPORT TO TECHNICIAN` | more radars have registration notices than the scope has room for | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-515 | `{verb} takes unit 1 to {positions}` | the unit of a sign-in entry is not one of the positions of a demo of more than two | the text gives the units | `crates/oa-relief/src/core/signin.rs` |
+| MSG-516 | `the position must be unit 1 or 2` | the unit of a sign-in entry is not 1 or 2 | the text gives the units | `crates/oa-relief/src/core/signin.rs` |
+| MSG-517 | `the position must be unit 1 to {positions}` | the unit of a sign-in entry is not one of the positions of a demo of more than two | the text gives the units | `crates/oa-relief/src/core/signin.rs` |
+| MSG-518 | `controller {} is repeated; name each controller once` | the registry names a controller twice | name each controller once | `crates/oa-relief/src/shell/registry.rs` |
