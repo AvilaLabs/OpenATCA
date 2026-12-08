@@ -10,8 +10,8 @@ use oa_demo_engine::{EngineError, InputLog};
 
 const ABI_INPUT_ERROR: i32 = -10;
 const ABI_STATE_ERROR: i32 = -127;
-const FRAME_WIDTH: i32 = 1280;
-const FRAME_HEIGHT: i32 = 720;
+const FRAME_WIDTH: i32 = 960;
+const FRAME_HEIGHT: i32 = 960;
 
 // The pinned public traffic cut of the Denver evaluation sector (validation/demo-cut/PIN); the engine
 // refuses any other bytes, so a changed file fails the first start.
@@ -145,7 +145,7 @@ pub extern "C" fn ws_submit() -> i32 {
     with_demo(WebDemo::submit)
 }
 
-/// A click at a pixel of the 1280 by 720 frame.
+/// A click at a pixel of the 960 by 960 frame.
 #[no_mangle]
 pub extern "C" fn ws_click(x: i32, y: i32) -> i32 {
     if !(0..FRAME_WIDTH).contains(&x) || !(0..FRAME_HEIGHT).contains(&y) {

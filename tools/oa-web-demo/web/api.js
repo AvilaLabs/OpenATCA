@@ -1,8 +1,8 @@
 // The page's view of the wasm module: scalar calls in, pixels and text read back out of its memory.
 // Nothing here touches the network except one fetch of the module itself, at load.
 
-const FRAME_WIDTH = 1280;
-const FRAME_HEIGHT = 720;
+const FRAME_WIDTH = 960;
+const FRAME_HEIGHT = 960;
 
 const decoder = new TextDecoder();
 
@@ -101,7 +101,7 @@ export class Demo {
     return this.x.ws_entry_len();
   }
 
-  // Where each part of the last frame drawn is, in pixels of the 1280 by 720 frame.
+  // Where each part of the last frame drawn is, in pixels of the 960 by 960 frame.
   guide() {
     return parseGuide(this.text(this.x.ws_guide()));
   }

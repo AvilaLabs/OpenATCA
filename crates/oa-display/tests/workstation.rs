@@ -79,6 +79,8 @@ fn build(
             entry_receipt: receipt,
             ownership: &[],
             alerts: &[],
+            look: oa_display::eram::Look::Product,
+            destinations: &[],
         },
     )
 }
@@ -329,6 +331,8 @@ fn the_frame_takes_the_owner_of_each_track_and_an_empty_list_changes_nothing() {
                 entry_receipt: None,
                 ownership,
                 alerts: &[],
+                look: oa_display::eram::Look::Product,
+                destinations: &[],
             },
         )
         .unwrap();
@@ -396,4 +400,41 @@ fn the_frame_takes_the_owner_of_each_track_and_an_empty_list_changes_nothing() {
         plain.text.len() + texts_of(&none)[n].0.len()
     );
     assert!(!none.faulted && !plain.faulted);
+}
+
+// In the ERAM look the prototype mark is one small dim line in the corner, with no band over the map (OA-DSP-154).
+// REQ: OA-DSP-154
+#[test]
+fn the_eram_look_draws_the_prototype_mark_small_at_the_corner_with_no_band() {
+    let mut l = list();
+    let set: TargetSet = targets_new(1).unwrap();
+    let interaction = interaction_new();
+    let p = projection(600);
+    let pos = position(R_SIDE);
+    build_r_side(
+        &mut l,
+        &RSideFrame {
+            projection: &p,
+            ellipsoid: &oa_geo::wgs84(),
+            position: &pos,
+            targets: &set,
+            traffic_style: &DEFAULT_STYLE,
+            interaction: &interaction,
+            entry_receipt: None,
+            ownership: &[],
+            alerts: &[],
+            look: oa_display::eram::Look::Eram,
+            destinations: &[],
+        },
+    )
+    .unwrap();
+    assert!(l.rects.x0.is_empty());
+    let mark: Vec<_> = texts_of(&l)
+        .into_iter()
+        .filter(|t| t.0.starts_with("OPENATCA R-SIDE"))
+        .collect();
+    assert_eq!(mark.len(), 1);
+    assert_eq!(mark[0].1, (128, 64));
+    assert_eq!(mark[0].2, pal::DIM_TEXT);
+    assert_eq!(l.texts.size[0], 10);
 }

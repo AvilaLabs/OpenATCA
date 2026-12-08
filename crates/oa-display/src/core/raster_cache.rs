@@ -513,7 +513,7 @@ pub fn rasterize_cached(
     } else {
         cache.misses = cache.misses.wrapping_add(1);
         cache.key = None;
-        clear_frame(spec, &mut cache.bg);
+        clear_frame(spec, &mut cache.bg, &crate::core::palette::PALETTE);
         let mut c = Canvas {
             buf: &mut cache.bg,
             w: i64::from(spec.width),

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-153",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: an altitude filter that hides an aircraft the position owns, is handed or is alerted on would hide a flight it is responsible for. Owned, handed, selected, alerted and no-altitude aircraft are always drawn, the limits are stated on the screen, and the hidden ones are counted."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-154",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: a status row drawn over the map, or a frame the page stretches, hides traffic or misplaces a click. The frame is square, the status and console rows lie on opaque bands clear of the map, and the tests check both."
+}

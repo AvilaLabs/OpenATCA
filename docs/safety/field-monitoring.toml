@@ -183,6 +183,18 @@ id = "HZ-DISPLAY-002"
   hole = "FIELD-MON-DISPLAY-LEGIBILITY"
 
 [[hazard]]
+id = "HZ-DISPLAY-003"
+  [[hazard.indicator]]
+  means = "Aircraft the altitude filter left off the scope, counted each frame."
+  names = ["altitude_filtered"]
+  kind = "field"
+  file = "crates/oa-demo-engine/src/core/mod.rs"
+  target = "No figure yet; a count that stays high at a position that owns traffic is read with the controller's report."
+  basis = "ours"
+  why = "No requirement states a count; the filter's limits are the rule of JO 7110.65BB 5-13-5 and the hidden aircraft are the hazard's own cause."
+  next = "Read the count against the traffic of the first facility display and set the figure."
+
+[[hazard]]
 id = "HZ-ENTRY-001"
   [[hazard.indicator]]
   means = "Every controller entry accepted, refused, expired or undone, in the durable audit chain."

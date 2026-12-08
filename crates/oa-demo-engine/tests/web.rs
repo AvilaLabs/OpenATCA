@@ -138,9 +138,9 @@ fn a_click_on_an_aircraft_selects_it_through_a_logged_entry_and_keeps_typed_text
     let mut session = Session::new(engine, scenario_of(1).unwrap()).unwrap();
     session.run_to(1_181_000).unwrap();
     let mut hit = None;
-    session.render_rgba(&mut vec![0u8; 1280 * 4 * 720]).unwrap();
-    'scan: for y in (0..720).step_by(5) {
-        for x in (0..1280).step_by(5) {
+    session.render_rgba(&mut vec![0u8; 960 * 4 * 960]).unwrap();
+    'scan: for y in (0..960).step_by(5) {
+        for x in (0..960).step_by(5) {
             if let Some(address) = session.engine().pick_address(x, y) {
                 hit = Some((x, y, address));
                 break 'scan;
@@ -187,7 +187,7 @@ fn hashed_session_scope() -> (Vec<u8>, [u8; 32]) {
     let mut session = Session::new(engine, None).unwrap();
     session.run_to(30_000).unwrap();
     let digest = session.frame_digest().unwrap();
-    let mut rgba = vec![0u8; 1280 * 4 * 720];
+    let mut rgba = vec![0u8; 960 * 4 * 960];
     session.render_rgba(&mut rgba).unwrap();
     (rgba, digest)
 }
@@ -196,7 +196,7 @@ fn hashed_session_scope() -> (Vec<u8>, [u8; 32]) {
 #[test]
 fn the_scope_comes_out_as_opaque_rgba_of_the_frame_the_engine_drew() {
     let rgba = page_pixels();
-    assert_eq!(rgba.len(), 1280 * 720 * 4);
+    assert_eq!(rgba.len(), 960 * 960 * 4);
     assert!(rgba.chunks_exact(4).all(|p| p[3] == 255));
     // The page's frame, with no hash, is the pixels of a session that hashes its frames.
     let (hashed_rgba, digest) = hashed_session_scope();
@@ -240,12 +240,12 @@ fn a_frame_buffer_of_the_wrong_length_is_refused() {
     };
     let mut session = Session::new(engine, None).unwrap();
     assert!(session
-        .render_rgba(&mut vec![0u8; 1280 * 4 * 720 - 4])
+        .render_rgba(&mut vec![0u8; 960 * 4 * 960 - 4])
         .is_err());
     assert!(session
-        .render_rgba(&mut vec![0u8; 1280 * 4 * 720 + 4])
+        .render_rgba(&mut vec![0u8; 960 * 4 * 960 + 4])
         .is_err());
-    assert!(session.render_rgba(&mut vec![0u8; 1280 * 4 * 720]).is_ok());
+    assert!(session.render_rgba(&mut vec![0u8; 960 * 4 * 960]).is_ok());
 }
 
 // REQ: OA-DEMO-009

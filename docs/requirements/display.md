@@ -1770,6 +1770,64 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   `oa-workstation` verbs and the fixed texts finds no character without a glyph.
   - **Tests.** `crates/oa-display/src/core/font.rs`.
 
+- **OA-DSP-150** A position draws in one of two looks, chosen when the frame is rasterised (`oa_display::eram::Look`). The
+  product look is the default and every frame it draws is byte-identical to what it drew before the second look was
+  added (`rasterize` is `rasterize_in` with the product palette, and the pinned digests of the display tests hold). The
+  ERAM look is a second table of the same sixteen colours: a near-black ground, one pale yellow-green data colour,
+  bright for a track the position owns or is handed and dimmer for a limited block, and grey map lines.
+  - **Sources.**
+    - The near-black ground, the one data hue and the dimmer limited block: NTSB CEN15FA316 Figure 2 and ERA20LA315
+      Figures 3, 4 and 7 (photographs of ERAM R-side displays), read by eye; no document gives a value.
+    - Grey map lines: the same photographs.
+    - The hex values, the amber-red alert colour and the orange of special use airspace are ours, chosen to match the
+      photographs; none is an FAA value.
+    - A look that is picked per position, beside the product look: ours.
+  - **Tests.**
+    - `crates/oa-display/src/core/eram.rs` (`the_eram_palette_has_one_data_hue_bright_for_full_blocks_and_dimmer_for_limited`, `a_look_names_its_own_palette_and_the_product_default_is_the_product_table`).
+    - `crates/oa-display/tests/eram_look.rs` (`the_product_table_draws_the_same_pixels_as_the_plain_raster`, `the_eram_frame_is_drawn_in_the_eram_colours`).
+- **OA-DSP-151** In the ERAM look a data block is one of two kinds. A full block, for a track the position owns or is
+  handed, is four lines: the callsign; the altitude field; the computer ID and the ground speed, or `CST` while the track
+  coasts; the destination. A limited block, for a track another position owns, is two lines: the callsign and the
+  three-digit Mode C altitude, with no trend arrow. Zero is drawn with a slash.
+  - **Sources.**
+    - The four lines and their order: FEWS II (TC-08/14) 1.2.2.2, TC-12/62 p.13 and NTSB ERA20LA315 Figure 4.
+    - The two-line limited block: TC-12/62 p.13 and ERA20LA315 Figure 4.
+    - `CST` in place of the speed for a coasting track: ERA20LA315 Figure 7.
+    - An assigned altitude written without its leading zero (`90C`, `160C`) and the up arrow between an assigned and a
+      reported altitude: ERA20LA315 Figure 4. The arrow form (`160` arrow `120`) is community emulation (vNAS).
+    - Slashed zeros: the photographs.
+    - Ours: the doubt-tag row that follows the altitude, the `PO` tag, the Mode A conflict line, a destination that is
+      not known leaving no fourth line, and the computer ID itself, which is the product's own hash of the address.
+  - **Tests.** `crates/oa-display/tests/eram_look.rs`: the full block field by field, the altitude field forms, the
+    limited block, `CST`, a block with no destination, a Mode A conflict and the slashed zero.
+- **OA-DSP-152** In the ERAM look the conflict alerts are one framed banner, `CONFLICT ALERT`, that names both aircraft
+  of each alert on a row of its own, and replaces the corner list. It lists as many rows as it has room for and counts the
+  rest (`+n MORE`).
+  - **Sources.** The framed `CONFLICT ALERT` banner with both callsigns: NTSB ERA20LA315 Figure 3 and TC-12/62. The
+    number of rows, the `+n MORE` line, the pixel geometry and the position on the scope are ours.
+  - **Tests.** `crates/oa-display/src/core/eram.rs` (`the_banner_with_one_alert_is_a_framed_title_and_one_row_naming_both_aircraft`, `the_banner_with_several_alerts_lists_a_row_each_and_counts_the_rest`, `the_banner_fits_the_capacity_it_asks_for`).
+- **OA-DSP-153** A position draws the traffic between the limits of an altitude filter, the stratum of the position plus
+  1,200 ft each way (2,200 ft where 2,000 ft separation applies, above FL410): `078-252` for a low position and
+  `228-472` for a high one. An aircraft the position owns or is handed, has selected or is alerted on is drawn
+  at any altitude, and so is one with no altitude. The status block states the limits (`ALT FILTER 078-252`), the hidden
+  aircraft are counted (`altitude_filtered`) and a `FILTER lo hi` entry, in hundreds of feet, changes the limits; an entry
+  with the floor above the ceiling is refused.
+  - **Sources.** The margin of the stratum: JO 7110.65BB 5-13-5. The altitude filter as a per-position setting: FEWS II
+    (TC-08/14) and TC-12/62. The `FILTER` entry's form is community emulation (vNAS). The status words are ours.
+  - **Tests.**
+    - `crates/oa-display/src/core/eram.rs` (`the_default_limits_are_the_stratum_plus_the_margin_of_the_rule`, `the_filter_includes_both_limits_and_hides_a_foot_beyond_them`, `the_status_text_gives_the_limits_in_hundreds_of_feet`).
+    - `crates/oa-demo-engine/src/core/mod.rs` (`the_altitude_filter_draws_one_foot_inside_its_limits_and_not_one_foot_outside`, `an_owned_aircraft_is_drawn_whatever_the_filter_says`, `hidden_aircraft_are_counted_and_the_filter_entry_changes_the_limits`, `each_position_starts_with_the_filter_of_its_stratum`).
+- **OA-DSP-154** The recorded demo is drawn in a square frame of 960 by 960 pixels, centred and ranged to fit the half of the
+  ring of the position worked (Home restores it). Its status block is small: the time, the altimeter setting and the range
+  readouts and the filter limits at the top right, then the conflict alert status, the terrain status, the desk line, one
+  dim `NOT IN DEMO` line, and the prototype and sector marks. No row says it is a development build. The status rows lie
+  on an opaque band above the map, and the console rows on one below it.
+  - **Sources.** The readouts and the square scope: NTSB CEN15FA316 Figure 2 and ERA20LA315 Figure 3. The rows, the
+    wording of the demo's marks, the fit and the pixel positions are ours.
+  - **Tests.** `crates/oa-demo-engine/src/core/mod.rs` (`the_recorded_frame_is_square`,
+    `the_status_rows_of_the_recorded_demo_are_the_eram_ones_and_none_says_dev`),
+    `crates/oa-demo-engine/src/shell/desk_tests.rs` (`the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_at_every_position`).
+
 ## Raw scope replay restart witness (oa-scope-replay)
 
 - **OA-SCP-200** Raw-only scope replay writes and verifies a restart witness.

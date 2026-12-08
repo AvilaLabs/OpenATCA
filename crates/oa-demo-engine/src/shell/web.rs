@@ -7,7 +7,7 @@
 
 use crate::core::drill::Drill;
 use crate::core::script::{Input, InputLog, Scenario, Session, SCENARIOS};
-use crate::core::{DemoEngine, EngineError, SectorPosition, DEMO_FRAME_HEIGHT, DEMO_FRAME_STRIDE};
+use crate::core::{DemoEngine, EngineError, SectorPosition, SCOPE_FRAME_PX, SCOPE_FRAME_STRIDE};
 use crate::shell::cut::from_demo_assets_at;
 use crate::shell::sector::parse_demo_sector;
 use std::string::String;
@@ -17,7 +17,7 @@ use std::vec::Vec;
 pub const FREE_END_MS: u64 = 3_600_000;
 /// Where the reference log of free play stops: past the reference entries of the first scenario.
 pub const FREE_LOG_END_MS: u64 = 1_300_000;
-const FRAME_BYTES: usize = DEMO_FRAME_STRIDE as usize * DEMO_FRAME_HEIGHT as usize;
+const FRAME_BYTES: usize = SCOPE_FRAME_STRIDE as usize * SCOPE_FRAME_PX as usize;
 
 /// The page's name for free play.
 pub const FREE_TITLE: &str = "Free play";
@@ -196,6 +196,11 @@ impl WebDemo {
         self.session.engine().frame_target_count()
     }
 
+    /// How many aircraft the altitude filter left off the last frame.
+    pub fn aircraft_filtered(&self) -> u64 {
+        self.session.engine().counters().altitude_filtered
+    }
+
     /// The text of the last frame drawn, one string a row.
     pub fn scope_texts(&self) -> Vec<String> {
         self.session.engine().frame_texts()
@@ -211,7 +216,7 @@ impl WebDemo {
         self.session.engine().guide_marks()
     }
 
-    /// Draws the scope and returns its pixels as RGBA, 1280 by 720, every alpha opaque.
+    /// Draws the scope and returns its pixels as RGBA, 960 by 960, every alpha opaque.
     pub fn render(&mut self) -> Result<&[u8], EngineError> {
         self.session.render_rgba(&mut self.pixels)?;
         Ok(&self.pixels)

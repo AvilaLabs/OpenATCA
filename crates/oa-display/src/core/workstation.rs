@@ -267,6 +267,10 @@ pub struct RSideFrame<'a> {
     pub ownership: &'a [BlockOwnership],
     /// Aircraft in a conflict alert, strictly increasing by address; each block carries its tag.
     pub alerts: &'a [crate::core::traffic::BlockAlertMark],
+    /// How the blocks and the banner are drawn; the product look is the default.
+    pub look: crate::core::eram::Look,
+    /// The destination of each aircraft, strictly increasing by address, for the ERAM look's last block line.
+    pub destinations: &'a [crate::core::traffic::BlockDestination],
 }
 
 /// Summary of what this demonstration frame appended.
@@ -293,35 +297,52 @@ pub fn build_r_side(
             "R-side prototype banner needs at least 40 pixels of height",
         ));
     }
-    let traffic = crate::core::traffic::build_traffic_alerted(
+    let traffic = crate::core::traffic::build_traffic_looked(
         list,
         frame.projection,
         frame.ellipsoid,
         frame.targets,
         frame.traffic_style,
-        frame.ownership,
-        frame.alerts,
+        crate::core::traffic::LookedBlocks {
+            ownership: frame.ownership,
+            alerts: frame.alerts,
+            look: frame.look,
+            destinations: frame.destinations,
+        },
     )?;
     let width = i32::try_from(frame.projection.width)
         .ok()
         .and_then(|w| w.checked_mul(16))
         .ok_or(DisplayError::BadView("R-side banner width overflows"))?;
-    push_rect(
-        list,
-        (0, 0),
-        (width, BANNER_HEIGHT_PX * 16),
-        palette::BACKGROUND,
-        12,
-    )?;
-    push_text(
-        list,
-        (8 * 16, 5 * 16),
-        12,
-        ALIGN_LEFT,
-        palette::DIM_TEXT,
-        BANNER_LAYER,
-        BANNER_TEXT,
-    )?;
+    if frame.look == crate::core::eram::Look::Eram {
+        // The ERAM look draws the mark small, in the corner view the caller lays under it, with no band of its own.
+        push_text(
+            list,
+            (8 * 16, 4 * 16),
+            10,
+            ALIGN_LEFT,
+            palette::DIM_TEXT,
+            BANNER_LAYER,
+            BANNER_TEXT,
+        )?;
+    } else {
+        push_rect(
+            list,
+            (0, 0),
+            (width, BANNER_HEIGHT_PX * 16),
+            palette::BACKGROUND,
+            12,
+        )?;
+        push_text(
+            list,
+            (8 * 16, 5 * 16),
+            12,
+            ALIGN_LEFT,
+            palette::DIM_TEXT,
+            BANNER_LAYER,
+            BANNER_TEXT,
+        )?;
+    }
     if let Some(receipt) = frame.entry_receipt {
         let (text, colour) = match receipt.outcome {
             EntryOutcome::Applied => ("OPENATCA ENTRY APPLIED", palette::TEXT),

@@ -435,7 +435,7 @@ impl DemoEngine {
             push_text(
                 &mut self.display_list,
                 (
-                    i32::try_from(super::DEMO_FRAME_WIDTH / 2).unwrap_or(0) * 16,
+                    i32::try_from(self.frame_spec.width / 2).unwrap_or(0) * 16,
                     y * 16,
                 ),
                 size,

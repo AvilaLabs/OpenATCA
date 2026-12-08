@@ -406,11 +406,12 @@ fn boxes_meet(
     a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
-// Derivation: the seven rows of the status block, drawn on a layer above the map, must not meet any line, polyline,
+// Derivation: the rows of the status block, drawn on a layer above the map, must not meet any line, polyline,
 // circle, rectangle or text of the map, the labels and the traffic (layers 0 to 10), and the rows of the console
-// band must be clear of each other and of the map, at the demo's 1280x720 frame, for each of the four positions
+// band must be clear of each other and of the map, at the demo's 960x960 frame, for each of the four positions
 // with a relief pending, an aircraft selected and a briefing page shown.
 // REQ: OA-DEMO-014
+// REQ: OA-DSP-154
 #[test]
 fn the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_at_every_position()
 {
@@ -424,6 +425,9 @@ fn the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_
         let unit = position.unit();
         let mut session = Session::new(load(position), None).unwrap();
         session.run_to(600_000).unwrap();
+        // The aircraft is not at every position's altitudes: the whole altitude range is shown for it.
+        session.enter("FILTER 000 600").unwrap();
+        session.run_to(601_000).unwrap();
         session.enter("SELECT A5DCDE").unwrap();
         session.enter(&format!("RELIEF {unit} BRAVO")).unwrap();
         session.enter(&format!("BRIEF {unit} 1")).unwrap();
@@ -439,13 +443,14 @@ fn the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_
             .filter(|&n| {
                 let t = text_of(n);
                 t.starts_with("CA DEMO SETTING")
+                    || t.starts_with("CA ACTIVE")
                     || t.starts_with("TERRAIN WARNING ON")
-                    || t.contains(" OFF - ")
                     || t.starts_with("SIGN-IN AND RELIEF ON")
-                    || t.starts_with("AIRLINE TRAFFIC AT")
+                    || t.starts_with("NOT IN DEMO")
+                    || t.contains("ALT FILTER")
             })
             .collect();
-        assert_eq!(status.len(), 7, "{position:?}");
+        assert_eq!(status.len(), 6, "{position:?}");
         // The terrain row says what it is, and ends before the alert list at the right of the scope.
         assert_eq!(text_of(status[1]), oa_demo_engine_terrain_on());
         assert!(
@@ -454,11 +459,11 @@ fn the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_
             ctl_text_bounds(list, status[1]).unwrap()
         );
         assert!(
-            text_of(status[5]).ends_with(" OFFERED"),
+            text_of(status[2]).ends_with(" OFFERED"),
             "{}",
-            text_of(status[5])
+            text_of(status[2])
         );
-        let band_top = 584;
+        let band_top = 842;
         let console: Vec<usize> = (0..list.texts.x.len())
             .filter(|&n| list.texts.y[n] >= band_top * 16 && list.texts.layer[n] == 15)
             .collect();
@@ -496,10 +501,12 @@ fn the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_
         // Rows of the console band, and of the status block, do not meet one another.
         // Everything of the map, the labels and the traffic is drawn on a layer below the two bands (14), so that the
         // opaque bands hide whatever of it runs under a row.
+        // The conflict alert banner's frame (layer 13) is the one thing above the map that is not a band.
         assert!(
-            list.lines.layer.iter().all(|&l| l <= 10),
+            list.lines.layer.iter().all(|&l| l <= 10 || l == 13),
             "{position:?} lines"
         );
+        assert!(list.lines.layer.iter().filter(|&&l| l == 13).count() <= 5);
         assert!(
             list.polylines.layer.iter().all(|&l| l <= 10),
             "{position:?} polylines"
@@ -523,7 +530,7 @@ fn the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_
         // counted with them.
         let header: Vec<usize> = (0..list.texts.x.len())
             .filter(|&n| {
-                list.texts.y[n] < 182 * 16 && list.texts.layer[n] > 10 && !status.contains(&n)
+                list.texts.y[n] < 120 * 16 && list.texts.layer[n] > 10 && !status.contains(&n)
             })
             .collect();
         assert!(header.len() >= 3, "{position:?} {}", header.len());
@@ -547,10 +554,10 @@ fn the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_
             .map(|&n| ctl_text_bounds(list, n).unwrap().y1)
             .max()
             .unwrap();
-        assert!(lowest_status <= 182, "{position:?} {lowest_status}");
+        assert!(lowest_status <= 120, "{position:?} {lowest_status}");
         assert!(console
             .iter()
-            .all(|&n| ctl_text_bounds(list, n).unwrap().y1 <= 720));
+            .all(|&n| ctl_text_bounds(list, n).unwrap().y1 <= 960));
     }
 }
 

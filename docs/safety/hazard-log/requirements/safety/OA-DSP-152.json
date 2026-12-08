@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-152",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: a conflict alert that does not name both aircraft, or whose banner overruns its room, can be missed or read as another pair. The banner names both, counts the rest and the test fits it to its capacity."
+}

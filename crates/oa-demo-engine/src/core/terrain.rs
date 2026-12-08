@@ -431,7 +431,7 @@ pub(super) fn merge_marks(mut marks: Vec<(u32, bool, bool)>) -> Vec<(u32, bool, 
 
 /// What the terrain warning is, on the status row. Says where its numbers come from and what its altitudes are. Not more
 /// than 110 letters: the row ends before the alert list at the right of the scope (a frame test holds it).
-pub const TERRAIN_ON: &str = "TERRAIN WARNING ON - NO QNH, PRESS ALT - 500 FT CLR (DEV)";
+pub const TERRAIN_ON: &str = "TERRAIN WARNING ON - NO QNH, PRESS ALT - 500 FT CLR";
 
 impl DemoEngine {
     /// The status row of the terrain warning: what it is while it runs, why it is not when the build carries no

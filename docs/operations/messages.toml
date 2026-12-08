@@ -6942,6 +6942,19 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-519"
+text = "CST"
+condition = "a track the position owns is coasting, so the full block of the ERAM look says CST where its ground speed would be"
+next_action = "none: not a failure"
+source = "crates/oa-display/src/core/traffic.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "crates/oa-display/src/core/interaction.rs"
 text = "NOT SENDABLE: "

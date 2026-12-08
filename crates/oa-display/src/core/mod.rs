@@ -10,6 +10,7 @@ pub mod coast_list;
 pub mod console;
 pub mod crda_ghosts;
 pub mod ctl_tools;
+pub mod eram;
 pub mod fit;
 pub mod font;
 pub mod interaction;

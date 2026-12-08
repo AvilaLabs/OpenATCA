@@ -1,0 +1,75 @@
+{
+  "id": "HZ-DISPLAY-003",
+  "function": "traffic_and_safety_status_display",
+  "cause": "The ERAM look or its altitude filter drops, reorders or misdraws a field of a data block, hides an aircraft the position is responsible for, or draws the conflict alert banner without both aircraft or over the traffic.",
+  "effect": "A controller may misread an aircraft's altitude or identity, or not see an aircraft or an alert that is present.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A hidden or misread aircraft, or a conflict alert that does not name both aircraft, can contribute to a loss of separation; probability and facility classification remain open.",
+  "mitigation_requirement_ids": [
+    "OA-DSP-150",
+    "OA-DSP-151",
+    "OA-DSP-152",
+    "OA-DSP-153",
+    "OA-DSP-154"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DSP-150 through OA-DSP-154"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-DSP-150",
+      "file": "crates/oa-display/src/core/eram.rs",
+      "test_name": "the_eram_palette_has_one_data_hue_bright_for_full_blocks_and_dimmer_for_limited"
+    },
+    {
+      "requirement_id": "OA-DSP-150",
+      "file": "crates/oa-display/tests/eram_look.rs",
+      "test_name": "the_product_table_draws_the_same_pixels_as_the_plain_raster"
+    },
+    {
+      "requirement_id": "OA-DSP-151",
+      "file": "crates/oa-display/tests/eram_look.rs",
+      "test_name": "the_full_block_is_four_lines_callsign_altitude_cid_with_speed_and_destination"
+    },
+    {
+      "requirement_id": "OA-DSP-151",
+      "file": "crates/oa-display/tests/eram_look.rs",
+      "test_name": "the_limited_block_is_two_lines_callsign_and_altitude"
+    },
+    {
+      "requirement_id": "OA-DSP-152",
+      "file": "crates/oa-display/src/core/eram.rs",
+      "test_name": "the_banner_with_one_alert_is_a_framed_title_and_one_row_naming_both_aircraft"
+    },
+    {
+      "requirement_id": "OA-DSP-152",
+      "file": "crates/oa-display/src/core/eram.rs",
+      "test_name": "the_banner_with_several_alerts_lists_a_row_each_and_counts_the_rest"
+    },
+    {
+      "requirement_id": "OA-DSP-153",
+      "file": "crates/oa-display/src/core/eram.rs",
+      "test_name": "the_filter_includes_both_limits_and_hides_a_foot_beyond_them"
+    },
+    {
+      "requirement_id": "OA-DSP-153",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "an_owned_aircraft_is_drawn_whatever_the_filter_says"
+    },
+    {
+      "requirement_id": "OA-DSP-154",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "the_recorded_frame_is_square"
+    },
+    {
+      "requirement_id": "OA-DSP-154",
+      "file": "crates/oa-demo-engine/src/shell/desk_tests.rs",
+      "test_name": "the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_at_every_position"
+    }
+  ],
+  "proof_refs": []
+}

@@ -73,6 +73,7 @@
 //! The set's columns are private, so every target in it went through [`targets_push`] and has
 //! the same number of entries in every column: no default stands in for a missing column.
 
+use crate::core::eram::Look;
 use crate::core::list::{
     check_limit, push_circle, push_line, push_rect, push_text, DisplayError, DisplayList, ListCaps,
     ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES,
@@ -80,8 +81,8 @@ use crate::core::list::{
 use crate::core::palette;
 use crate::core::project::{project, Projection};
 use crate::core::text::{
-    text_clear, text_clipped, text_is_empty, text_new, text_push_arrow, text_push_char,
-    text_push_dec, text_push_hex, text_push_str, text_str, TextBuf,
+    text_clear, text_clipped, text_drop_leading_zero, text_is_empty, text_new, text_push_arrow,
+    text_push_char, text_push_dec, text_push_hex, text_push_str, text_str, TextBuf,
 };
 use oa_geo::{Ellipsoid, LatLon};
 use std::fmt;
@@ -1775,6 +1776,19 @@ pub struct BlockMarks<'a> {
     pub pointouts: &'a [BlockPointOut],
     /// Text size of the notices at the bottom left, pixels; `None` is [`NOTICE_SIZE`].
     pub notice_px: Option<u8>,
+    /// How the blocks are laid out: the product's or the ERAM look's ([`Look`]).
+    pub look: Look,
+    /// The destination each block names on its last line in the ERAM look, by address.
+    pub destinations: &'a [BlockDestination],
+}
+
+/// The destination of one aircraft, for the last line of its full block in the ERAM look: up to four ASCII
+/// characters, zero padded (an airport identifier such as `KDEN`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, one per aircraft with a flight plan.
+pub struct BlockDestination {
+    pub address: u32,
+    pub text: [u8; 4],
 }
 
 /// What one block is given beyond its target: the extras of [`BlockMarks`] for its address.
@@ -1792,6 +1806,8 @@ struct BlockExtras<'a> {
     block_px: u8,
     /// Draw [`UNKNOWN_OWNER_MARK`] on this block.
     mark: bool,
+    look: Look,
+    destination: Option<[u8; 4]>,
 }
 
 impl BlockExtras<'_> {
@@ -2734,6 +2750,134 @@ fn draw_data_block(
     Ok(())
 }
 
+/// Drops one leading zero of a field read as a number of hundreds of feet: ERAM writes an assigned altitude of 9,000
+/// ft as `90C` (NTSB ERA20LA315 Figure 4) where the product writes `090C`.
+fn without_leading_zero(b: &mut TextBuf) {
+    text_drop_leading_zero(b);
+}
+
+/// The data block of the ERAM look. A full block, for a track this position owns or is handed, is four lines
+/// (FEWS II 1.2.2.2, TC-12/62 p.13, NTSB ERA20LA315 Figure 4): the callsign; the altitude field; the computer ID and
+/// the ground speed, or `CST` while the track coasts (ERA20LA315 Figure 7); the destination. A limited block, for a
+/// track another position owns, is two (TC-12/62 p.13, ERA20LA315 Figure 4): the callsign and the Mode C altitude
+/// in three digits, with no trend arrow. Ours, not read from a source: the doubt tags row that follows the altitude,
+/// the `PO` tag, the Mode A line when two codes conflict, a destination that is not known leaving no fourth line,
+/// and the computer ID, which is the product's own hash of the address. The alert tag row is the product's.
+fn draw_eram_block(
+    list: &mut DisplayList,
+    target: Scalars,
+    detail: TrafficBlockDetail,
+    reacquired: bool,
+    no_circle: bool,
+    extras: BlockExtras<'_>,
+    stats: &mut TrafficStats,
+) -> Result<(), DisplayError> {
+    let mut at = extras.place.anchor;
+    let align = extras.place.align;
+    let bpx = extras.block_px;
+    let mut text = text_new();
+    let ink = extras.ink();
+    let altitude_tag = alert_tags_text(&mut text, extras.alert, extras.flash);
+    if !text_is_empty(&text) {
+        push_text(
+            list,
+            add(at, 0, -px(block_pitch(bpx))),
+            bpx,
+            align,
+            palette::ALERT,
+            LAYER_BLOCK,
+            text_str(&text),
+        )?;
+        stats.alert_tags = stats.alert_tags.saturating_add(1);
+        if altitude_tag {
+            stats.altitude_deviation_tracks = stats.altitude_deviation_tracks.saturating_add(1);
+        }
+        text_clear(&mut text);
+    }
+    if detail == TrafficBlockDetail::SymbolOnly {
+        doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
+        return block_line(list, &mut at, &text, ink, align, bpx, stats);
+    }
+    let limited = extras.owner == Some(Ownership::NotOwned);
+    if detail == TrafficBlockDetail::Full {
+        ident_text(
+            &mut text,
+            &target.callsign,
+            target.addr,
+            target.flags & T_CS_CONFLICT != 0,
+        );
+        if extras.mark {
+            text_push_char(&mut text, UNKNOWN_OWNER_MARK);
+        }
+        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        text_clear(&mut text);
+    }
+    if limited {
+        let clamped = alt_text(&mut text, target.alt);
+        stats.alt_display_clamped = stats.alt_display_clamped.saturating_add(u32::from(clamped));
+    } else {
+        let clamps = altitude_line_text(&mut text, target.alt, target.vrate, extras.assigned);
+        stats.alt_display_clamped = stats.alt_display_clamped.saturating_add(clamps);
+        without_leading_zero(&mut text);
+    }
+    if extras.mark && detail != TrafficBlockDetail::Full {
+        text_push_char(&mut text, UNKNOWN_OWNER_MARK);
+    }
+    block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+    text_clear(&mut text);
+    // The coast word is on the third line, so the tags row leaves it out.
+    let coast = target.flags & T_COAST != 0;
+    if detail == TrafficBlockDetail::Full && !limited {
+        tags_text(
+            &mut text,
+            target.flags & !T_COAST,
+            target.meas_age_s,
+            reacquired,
+            no_circle,
+        );
+    } else {
+        doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
+    }
+    if extras.pointout {
+        if !text_is_empty(&text) {
+            text_push_char(&mut text, b' ');
+        }
+        text_push_str(&mut text, POINT_OUT_TAG);
+    }
+    block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+    text_clear(&mut text);
+    if detail == TrafficBlockDetail::Full && !limited {
+        for c in cid_of(target.addr) {
+            text_push_char(&mut text, c);
+        }
+        text_push_char(&mut text, b' ');
+        if coast {
+            text_push_str(&mut text, "CST");
+        } else if gs_text(&mut text, target.gs) {
+            stats.gs_display_clamped = stats.gs_display_clamped.saturating_add(1);
+        }
+        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        text_clear(&mut text);
+        if let Some(dest) = extras.destination {
+            for c in dest.iter().take_while(|&&c| c != 0) {
+                text_push_char(&mut text, *c);
+            }
+            block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+            text_clear(&mut text);
+        }
+        if target.ident_state == IDENT_CONFLICT {
+            mode_a_text(
+                &mut text,
+                target.ident,
+                target.ident_age_s,
+                target.ident_state,
+            );
+            block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        }
+    }
+    Ok(())
+}
+
 fn draw_target_markers(
     list: &mut DisplayList,
     geo: (&Projection, &Ellipsoid),
@@ -2921,6 +3065,42 @@ pub fn build_traffic_alerted(
     )
 }
 
+/// [`build_traffic_alerted`] in `look`, with the destinations the ERAM look's full blocks name on their last line.
+/// In the product look it draws what [`build_traffic_alerted`] draws.
+pub fn build_traffic_looked(
+    l: &mut DisplayList,
+    proj: &Projection,
+    ell: &Ellipsoid,
+    set: &TargetSet,
+    st: &TrafficStyle,
+    blocks: LookedBlocks<'_>,
+) -> Result<TrafficStats, DisplayError> {
+    build_traffic_inner(
+        l,
+        proj,
+        ell,
+        set,
+        st,
+        None,
+        BlockMarks {
+            ownership: blocks.ownership,
+            alerts: blocks.alerts,
+            look: blocks.look,
+            destinations: blocks.destinations,
+            ..BlockMarks::default()
+        },
+    )
+}
+
+/// What [`build_traffic_looked`] gives the blocks: who owns each track, the alert tags, the look and the destinations.
+#[derive(Clone, Copy)]
+pub struct LookedBlocks<'a> {
+    pub ownership: &'a [BlockOwnership],
+    pub alerts: &'a [BlockAlertMark],
+    pub look: Look,
+    pub destinations: &'a [BlockDestination],
+}
+
 /// [`build_traffic_with_policy`] that also records, in `spans`, the text rows of each target's
 /// data block. `spans` keeps the capacity it was made with.
 pub fn build_traffic_spans(
@@ -3000,6 +3180,9 @@ fn marks_check(marks: &BlockMarks<'_>) -> Result<(), DisplayError> {
     if !sorted_by(marks.assigned, |e| e.address) {
         return bad("assigned altitudes are not strictly address-sorted");
     }
+    if !sorted_by(marks.destinations, |e| e.address) {
+        return bad("destinations are not strictly address-sorted");
+    }
     if !sorted_by(marks.pointouts, |e| e.address) {
         return bad("point-out marks are not strictly address-sorted");
     }
@@ -3030,6 +3213,8 @@ fn extras_for<'a>(
         ),
         block_px: st.block_px,
         mark: st.unknown_mark && owner.is_none(),
+        look: marks.look,
+        destination: entry_of(marks.destinations, addr, |e| e.address).map(|e| e.text),
     }
 }
 
@@ -3113,6 +3298,8 @@ pub fn build_symbols_not_operational_for_images(
             place: block_place(c, st.leader_dir, st.leader_len, st.block_px),
             block_px: st.block_px,
             mark: false,
+            look: Look::Product,
+            destination: None,
         };
         draw_target_markers(l, (proj, ell), c, t, st, &extras, &mut stats)?;
         if ringed.binary_search(&t.addr).is_ok() {
@@ -3228,7 +3415,11 @@ fn build_traffic_inner(
             t.flags |= T_DUPLICATE_CODE;
         }
         let block_first = l.texts.x.len();
-        draw_data_block(l, t, detail, reacq, no_circle, extras, &mut stats)?;
+        if extras.look == Look::Eram {
+            draw_eram_block(l, t, detail, reacq, no_circle, extras, &mut stats)?;
+        } else {
+            draw_data_block(l, t, detail, reacq, no_circle, extras, &mut stats)?;
+        }
         // The leader joins the symbol to a block that has text.
         if let (Some((from, to)), true) = (extras.place.line, l.texts.x.len() > block_first) {
             if let Some(slot) = spans.as_deref_mut().and_then(|s| s.leader.get_mut(i)) {

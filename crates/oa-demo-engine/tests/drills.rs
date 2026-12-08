@@ -10,9 +10,7 @@
 )]
 
 use oa_demo_engine::web::{position_of, replay_digests, scenario_of, Assets};
-use oa_demo_engine::{
-    from_demo_assets_at, Drill, InputLog, Session, WebDemo, DEMO_FRAME_HEIGHT, DEMO_FRAME_WIDTH,
-};
+use oa_demo_engine::{from_demo_assets_at, Drill, InputLog, Session, WebDemo, SCOPE_FRAME_PX};
 
 const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
 const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
@@ -128,7 +126,7 @@ fn the_feed_drill_shows_the_products_slow_lost_and_frozen_notices_then_the_pictu
     step(&mut demo, TO_ALERT);
     assert_eq!(notices(&mut demo), ["CA ACTIVE, 4 ALERTS"]);
     let before = demo.aircraft_drawn();
-    assert_eq!(before, 63);
+    assert_eq!(before, 31);
     demo.drill(FEED, true).unwrap();
     assert_eq!(demo.drills(), 1);
     // Under 2 s without a report the feed is live and says nothing.
@@ -159,7 +157,7 @@ fn the_feed_drill_shows_the_products_slow_lost_and_frozen_notices_then_the_pictu
         );
     }
     // The tracker drops tracks it has not heard of, as it does for a real loss: the aircraft are not all kept.
-    assert!(demo.aircraft_drawn() <= before);
+    assert_eq!(demo.aircraft_drawn(), 32);
     // The notices stand at the top of the map, centred, in the alert colour of the status line.
     demo.drill(FEED, false).unwrap();
     assert_eq!(demo.drills(), 0);
@@ -200,7 +198,7 @@ fn the_tracker_drill_steps_down_to_raw_positions_at_once_and_the_tracks_return_a
         .lines()
         .filter(|l| l.starts_with("block "))
         .count();
-    assert_eq!(blocks, 63);
+    assert_eq!(blocks, 31);
     // At once, with no second run: the notice, the age of the newest report and the nets unavailable.
     demo.drill(TRACKER, true).unwrap();
     assert_eq!(demo.drills(), 2);
@@ -228,13 +226,13 @@ fn the_tracker_drill_steps_down_to_raw_positions_at_once_and_the_tracks_return_a
     }
     step(&mut demo, 1);
     assert_eq!(notices(&mut demo), ["CA ACTIVE, 3 ALERTS"]);
-    assert_eq!(demo.aircraft_drawn(), 62);
+    assert_eq!(demo.aircraft_drawn(), 33);
     assert_eq!(
         demo.guide()
             .lines()
             .filter(|l| l.starts_with("block "))
             .count(),
-        62
+        33
     );
 }
 
@@ -264,10 +262,21 @@ fn the_conflict_alert_drill_says_unavailable_at_once_lists_no_pair_and_the_net_r
     let owned = Owned::new();
     let mut demo = WebDemo::new(&owned.assets(), CODE).unwrap();
     step(&mut demo, TO_ALERT);
+    // A pair is one row of the banner: the first aircraft's text, in the column of the first row under the title.
     let pairs = |demo: &WebDemo| {
-        demo.scope_texts()
-            .iter()
-            .filter(|t| t.contains('/'))
+        let texts = demo.scope_texts();
+        let places = demo.scope_text_places();
+        let Some(title) = texts.iter().position(|t| t == "CONFLICT ALERT") else {
+            return 0;
+        };
+        let (column, top) = (places[title + 1].0, places[title].1);
+        (0..texts.len())
+            .filter(|&n| {
+                places[n].0 == column
+                    && places[n].1 > top
+                    && places[n].1 < top + 100
+                    && !texts[n].ends_with("MORE")
+            })
             .count()
     };
     demo.render().unwrap();
@@ -278,9 +287,9 @@ fn the_conflict_alert_drill_says_unavailable_at_once_lists_no_pair_and_the_net_r
     assert_eq!(demo.drills(), 4);
     assert_eq!(notices(&mut demo), [CA_DOWN]);
     assert_eq!((pairs(&demo), tags(&demo)), (0, 0));
-    assert!(demo.guide().contains("alerts 1122 48 150 28 1122 62 idle"));
+    assert!(demo.guide().contains("alerts 8 128 150 28 158 142 idle"));
     // Its aircraft are still tracked, with their blocks.
-    assert_eq!(demo.aircraft_drawn(), 63);
+    assert_eq!(demo.aircraft_drawn(), 31);
     step(&mut demo, 5);
     assert_eq!(notices(&mut demo), [CA_DOWN]);
     // Ending it changes nothing until the next scan, then conflict alert is running with its pairs.
@@ -536,7 +545,7 @@ fn every_part_the_guide_names_is_found_where_it_is_with_its_rows_in_order() {
     step(&mut demo, TO_ALERT);
     let found = marks(&mut demo);
     let of = |kind: &str| found.iter().filter(|m| m.kind == kind).collect::<Vec<_>>();
-    let (w, h) = (DEMO_FRAME_WIDTH as i32, DEMO_FRAME_HEIGHT as i32);
+    let (w, h) = (SCOPE_FRAME_PX as i32, SCOPE_FRAME_PX as i32);
     for m in &found {
         let [x, y, bw, bh] = m.rect;
         assert!(x >= 0 && y >= 0 && bw >= 0 && bh >= 0, "{m:?}");
@@ -549,16 +558,16 @@ fn every_part_the_guide_names_is_found_where_it_is_with_its_rows_in_order() {
     // The status block holds the status lines at the left of the header, the alert list is live at the right.
     assert_eq!(of("status").len(), 1);
     assert_eq!(of("status")[0].rect[0], 6);
-    assert!((40..60).contains(&of("status")[0].rect[1]));
+    assert!((14..30).contains(&of("status")[0].rect[1]));
     // Down to the last row, the line of the traffic's source, which is 16 pixels above the map.
-    assert!(of("status")[0].rect[1] + of("status")[0].rect[3] > 170);
+    assert!(of("status")[0].rect[1] + of("status")[0].rect[3] > 100);
     assert_eq!(of("alerts").len(), 1);
     assert_eq!(of("alerts")[0].text, "live");
     assert_eq!(of("entry").len(), 1);
     assert!(of("entry")[0].rect[1] >= 668);
     // Each block is followed by its rows, callsign first and altitude second, and each row lies inside it.
     let blocks = of("block");
-    assert_eq!(blocks.len(), 63);
+    assert_eq!(blocks.len(), 31);
     let mut full = 0;
     let mut limited = 0;
     let mut at = 0;
@@ -588,13 +597,13 @@ fn every_part_the_guide_names_is_found_where_it_is_with_its_rows_in_order() {
         }
         at += 1 + rows.len();
     }
-    assert_eq!((full, limited), (20, 43));
+    assert_eq!((full, limited), (20, 11));
     assert!(full > 0);
     // A full block has a third row, the speed line, and a limited one has two rows only.
     assert_eq!(of("row").iter().filter(|m| m.text == "speed").count(), 20);
-    assert_eq!(of("row").len(), 20 * 3 + 43 * 2);
-    assert_eq!(of("leader").len(), 63);
-    assert!(of("trail").len() > 40);
+    assert_eq!(of("row").len(), 20 * 3 + 11 * 2);
+    assert_eq!(of("leader").len(), 31);
+    assert!(of("trail").len() > 20);
     assert_eq!(of("ring").len(), 1);
     assert_eq!(of("neighbour").len(), 1);
     assert_eq!(of("neighbour")[0].text, "LOW NW - NEIGHBOUR");
@@ -614,8 +623,8 @@ fn the_alert_list_is_idle_with_no_alert_and_the_status_lines_stand_where_the_pag
     let alerts: Vec<&Mark> = found.iter().filter(|m| m.kind == "alerts").collect();
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].text, "idle");
-    assert_eq!(alerts[0].rect, [1122, 48, 150, 28]);
-    assert_eq!(alerts[0].at, (1122, 62));
+    assert_eq!(alerts[0].rect, [8, 128, 150, 28]);
+    assert_eq!(alerts[0].at, (158, 142));
 }
 
 // REQ: OA-DEMO-015
@@ -670,10 +679,10 @@ fn the_drill_notices_stand_centred_at_the_top_of_the_map_one_under_the_other() {
     };
     // The raw notice at 16 pixels, its age line at 12, the feed line and the frozen line at 12, each 6 under
     // the one before.
-    assert_eq!(at(RAW_BANNER), (640, 186));
-    assert_eq!(at("NEWEST REPORT"), (640, 208));
-    assert_eq!(at("FEED TRACK"), (640, 226));
-    assert_eq!(at("PICTURE FROZEN"), (640, 244));
+    assert_eq!(at(RAW_BANNER), (480, 186));
+    assert_eq!(at("NEWEST REPORT"), (480, 208));
+    assert_eq!(at("FEED TRACK"), (480, 226));
+    assert_eq!(at("PICTURE FROZEN"), (480, 244));
 }
 
 // REQ: OA-DEMO-016
@@ -687,14 +696,37 @@ fn the_raw_picture_draws_its_symbols_and_they_move_with_the_reports() {
     step(&mut demo, 3);
     let second = demo.render().unwrap().to_vec();
     // Below the notices, only the aircraft differ between the two frames.
-    let width = DEMO_FRAME_WIDTH as usize;
+    let width = SCOPE_FRAME_PX as usize;
     let below = 270 * width * 4;
     let moved = first[below..]
         .chunks(4)
         .zip(second[below..].chunks(4))
         .filter(|(a, b)| a != b)
         .count();
-    // Drawing the raw picture moves 1,467 pixels between the frames; without it fewer than 1,000 still
+    // Drawing the raw picture moves 1,571 pixels between the frames; without it fewer than 1,000 still
     // move.
-    assert_eq!(moved, 1_467);
+    assert_eq!(moved, 1_571);
+}
+
+// The altitude filter holds the aircraft drawn at the default range under 50 at each position through the first
+// fifteen minutes of free play, where the picture without it held 49 to 66 (OA-DSP-153).
+// REQ: OA-DSP-153
+#[test]
+fn the_filter_holds_the_aircraft_drawn_at_the_default_range_under_fifty_at_every_position() {
+    with_room(|| {
+        let owned = Owned::new();
+        for position in 1..=4_u32 {
+            let mut demo = WebDemo::new(&owned.assets(), position << 2).unwrap();
+            let mut at = 0;
+            for t in [30_usize, 180, 300, 600, 900] {
+                step(&mut demo, t - at);
+                at = t;
+                demo.render().unwrap();
+                let (drawn, hidden) = (demo.aircraft_drawn(), demo.aircraft_filtered() as usize);
+                assert!(drawn < 50, "position {position} at {t} s draws {drawn}");
+                assert!(hidden > 0, "position {position} at {t} s hides none");
+                assert!(drawn + hidden < 70, "position {position} at {t} s");
+            }
+        }
+    });
 }

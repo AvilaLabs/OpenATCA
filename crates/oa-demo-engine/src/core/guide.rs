@@ -4,14 +4,13 @@
 //! are read back from the frame's display list, where the label placement has put them; the fixed parts are read
 //! from the map and the screen's own constants.
 //!
-//! The answer is lines of text, one mark each: `kind x y w h ax ay text`, all pixels of the 1280 by 720 frame. The
+//! The answer is lines of text, one mark each: `kind x y w h ax ay text`, all pixels of the 960 by 960 frame. The
 //! box is `x y w h` and `ax ay` is the point a label points at; `text` is what is known of the mark, which is
 //! the rest of the line.
 
 extern crate alloc;
 use super::{
     block_places, text_at, text_bounds, DemoEngine, LabelBounds, MapKind, DEMO_CONSOLE_TOP_PX,
-    DEMO_FRAME_WIDTH,
 };
 use alloc::format;
 use alloc::string::String;
@@ -30,10 +29,10 @@ const ROW_PITCH_PX: i32 = 14;
 const MAX_ROWS: usize = 5;
 /// The status lines sit at this x, pixels, and from this row to this row.
 const STATUS_X_PX: i32 = 8;
-const STATUS_TOP_PX: i32 = 50;
-const STATUS_BOTTOM_PX: i32 = 166;
+const STATUS_TOP_PX: i32 = 18;
+const STATUS_BOTTOM_PX: i32 = 116;
 /// The entry line, the answer and the line before it sit at this row and below.
-const ENTRY_TOP_PX: i32 = 668;
+const ENTRY_TOP_PX: i32 = 842;
 /// Marks of one kind the guide offers, the farthest from the middle of the scope first, where the traffic is
 /// thinnest: the page labels one or two.
 const MAX_FIXES: usize = 6;
@@ -104,7 +103,7 @@ fn segment_inside(p: (i32, i32), q: (i32, i32), top: i32, bottom: i32, width: i3
 
 /// What a row of a data block says, by its place and its text. Row 1 is the callsign, row 2 the altitude; of the
 /// rest, the line of the computer ID and the ground speed is three characters, a space and three more, the code
-/// line is four digits, and any other is the state tags.
+/// line is four digits, the destination of the ERAM look's block is four letters, and any other is the state tags.
 fn row_kind(index: usize, text: &str) -> &'static str {
     let speed = text.len() == 7
         && text.as_bytes().get(3) == Some(&b' ')
@@ -116,6 +115,9 @@ fn row_kind(index: usize, text: &str) -> &'static str {
         1 => "altitude",
         _ if speed => "speed",
         _ if text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit()) => "code",
+        _ if index >= 3 && text.len() == 4 && text.bytes().all(|b| b.is_ascii_uppercase()) => {
+            "destination"
+        }
         _ => "tags",
     }
 }
@@ -173,7 +175,38 @@ impl DemoEngine {
         if let Some(b) = bounds_of(&rows_where(&left)) {
             out.push_str(&mark("status", b, (b.x1, (b.y0 + b.y1) / 2), ""));
         }
-        let right_x = i32::try_from(DEMO_FRAME_WIDTH).unwrap_or(0) - alert_list::MARGIN_PX;
+        if self.look == oa_display::core::eram::Look::Eram {
+            // The banner stands where the list stood: the box it was drawn in, or the place it comes to.
+            let b = self.banner_box.map_or(
+                (
+                    super::BANNER_LEFT_PX,
+                    super::DEMO_HEADER_PX as i32 + super::BANNER_GAP_PX,
+                ),
+                |b| (b[0], b[1]),
+            );
+            let live = self.banner_box.is_some();
+            let (w, h) = self
+                .banner_box
+                .map_or((150, 2 * ROW_PITCH_PX), |b| (b[2] - b[0], b[3] - b[1]));
+            let bounds = LabelBounds {
+                x0: b.0,
+                y0: b.1,
+                x1: b.0 + w,
+                y1: b.1 + h,
+            };
+            out.push_str(&mark(
+                "alerts",
+                bounds,
+                (bounds.x1, (bounds.y0 + bounds.y1) / 2),
+                if live { "live" } else { "idle" },
+            ));
+            let entry = |x: i32, y: i32, _| x == STATUS_X_PX && y >= ENTRY_TOP_PX;
+            if let Some(b) = bounds_of(&rows_where(&entry)) {
+                out.push_str(&mark("entry", b, (b.x1, (b.y0 + b.y1) / 2), ""));
+            }
+            return;
+        }
+        let right_x = i32::try_from(self.frame_spec.width).unwrap_or(0) - alert_list::MARGIN_PX;
         let right = |x: i32, y: i32, _| x == right_x && y >= super::CA_LIST_TOP_PX;
         match bounds_of(&rows_where(&right)) {
             Some(b) => out.push_str(&mark("alerts", b, (b.x0, (b.y0 + b.y1) / 2), "live")),
@@ -306,7 +339,7 @@ impl DemoEngine {
         };
         let top = i32::try_from(self.projection.top_inset).unwrap_or(0) + EDGE_PX;
         let bottom = i32::try_from(DEMO_CONSOLE_TOP_PX).unwrap_or(0) - EDGE_PX;
-        let width = i32::try_from(DEMO_FRAME_WIDTH).unwrap_or(0);
+        let width = i32::try_from(self.frame_spec.width).unwrap_or(0);
         let wholly = |p: (i32, i32), q: (i32, i32)| segment_inside(p, q, top, bottom, width);
         // The longest piece of a line that is wholly inside, as its middle.
         let longest = |lines: &[&[(i32, i32)]]| -> Vec<(i32, (i32, i32))> {

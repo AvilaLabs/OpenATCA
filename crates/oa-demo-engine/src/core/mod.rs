@@ -18,18 +18,19 @@ use core::fmt;
 use oa_demo_scenario::core::{SyntheticReport, MAX_DURATION_MS, NORMAL_ORD_AIRCRAFT};
 use oa_display::core::{
     block_places,
+    eram::{self, AltitudeFilter, Look},
     interaction::{self, FlightIdentity, InteractionResult, InteractionState, TargetView},
     list::{
         list_clear, list_new, push_circle, push_line, push_rect, push_text, DisplayError,
         DisplayList, ListCaps, ALIGN_LEFT, ALIGN_RIGHT,
     },
     project::{project, projection_new, Projection},
-    raster::{frame_len, rasterize, render, FrameSpec, RenderError},
+    raster::{frame_len, rasterize_in, render_in, FrameSpec, RenderError},
     traffic::{
-        caps_add, targets_clear, targets_new, targets_push, traffic_caps, BlockOwnership, Target,
-        TargetSet, TrafficError, TrafficStats, DEFAULT_STYLE, IDENT_UNKNOWN, MAX_TRAIL, NO_ALT,
-        NO_IDENT, NO_REACQ, NO_VRATE, T_COAST, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY,
-        T_MOVE_UNCONFIRMED, T_TWO_AIRCRAFT, T_UNCERTAIN,
+        caps_add, targets_clear, targets_new, targets_push, traffic_caps, BlockDestination,
+        BlockOwnership, Target, TargetSet, TrafficError, TrafficStats, DEFAULT_STYLE,
+        IDENT_UNKNOWN, MAX_TRAIL, NO_ALT, NO_IDENT, NO_REACQ, NO_VRATE, T_COAST,
+        T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MOVE_UNCONFIRMED, T_TWO_AIRCRAFT, T_UNCERTAIN,
     },
     workstation::{build_r_side, r_side_overlay_caps, RSideFrame},
 };
@@ -57,9 +58,15 @@ use oa_workstation::{
 };
 
 /// Browser/native presentation frame dimensions. The raster format is B,G,R,unused-byte.
+/// The frame of the ORD preview and its packet.
 pub const DEMO_FRAME_WIDTH: u32 = 1280;
 pub const DEMO_FRAME_HEIGHT: u32 = 720;
 pub const DEMO_FRAME_STRIDE: u32 = DEMO_FRAME_WIDTH * 4;
+/// The frame of the recorded demo is square, as the R-side display is (2,048 by 2,048, FEWS II 2.3.3.1; TC-10/06
+/// 2.4.2), and holds as many pixels as the 1280 by 720 frame it replaced (921,600), so the memory and the drawing
+/// time keep their budgets.
+pub const SCOPE_FRAME_PX: u32 = 960;
+pub const SCOPE_FRAME_STRIDE: u32 = SCOPE_FRAME_PX * 4;
 pub const FRAME_PACKET_HEADER_LEN: usize = 24;
 pub const FRAME_PACKET_FORMAT_BGRX8_LE: u16 = 1;
 pub const MAX_SCENARIO_REPORTS: usize = 360_000;
@@ -269,16 +276,15 @@ pub struct MapData {
 /// Dashes drawn in each airway segment.
 const AIRWAY_DASHES: usize = 8;
 /// Rows at the top of the recorded demo's screen kept for its status lines and the workstation's read-out.
-const DEMO_HEADER_PX: u32 = 182;
+const DEMO_HEADER_PX: u32 = 120;
 /// The status block's rows start here and are this far apart, pixels: a row of 10 px text takes 16 with the clearance
 /// the label placement keeps, so a row never meets the next.
-const STATUS_FIRST_ROW_PX: i32 = 70;
-const STATUS_ROW_PITCH_PX: i32 = 16;
+const STATUS_ROWS_PX: [i32; 6] = [18, 32, 50, 70, 86, 102];
 /// Where the recorded demo's console band starts: the flight data, the response lines and the entry line, rows kept
 /// clear of the map and of every data block.
-const DEMO_CONSOLE_TOP_PX: u32 = 584;
-/// The rows of the console band are this far apart, pixels: a row of 12 px text takes 19 with its clearance.
-const CONSOLE_ROW_PITCH_PX: i32 = 19;
+const DEMO_CONSOLE_TOP_PX: u32 = 842;
+/// The rows of the console band are this far apart, pixels: a row of 10 px text takes 16 with its clearance.
+const CONSOLE_ROW_PITCH_PX: i32 = 16;
 /// The top of the console band's first row, pixels.
 const CONSOLE_FIRST_ROW_PX: i32 = DEMO_CONSOLE_TOP_PX as i32 + 4;
 /// The four rows of flight data come first, then the earlier answer, the last answer and the entry being typed.
@@ -450,6 +456,8 @@ enum MapKind {
 // A7.2: cold diagnostic snapshot, one per engine rather than one per tracked aircraft.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EngineCounters {
+    /// Aircraft of the last frame that the altitude filter kept off the scope.
+    pub altitude_filtered: u64,
     pub labels_placed: u64,
     pub label_overlap_pairs: u64,
     pub label_overlap_pairs_outside_terminal: u64,
@@ -626,6 +634,15 @@ pub struct DemoEngine {
     safety_inhibits: InhibitTable,
     input: [u8; 96],
     input_len: usize,
+    /// How the position draws: the ERAM look for the recorded demo, whose sector is in an en route centre.
+    look: Look,
+    /// The destination each aircraft's full block names, in address order, from the flight plans.
+    destinations: Vec<BlockDestination>,
+    /// The view that fits the position worked: the centre of its ring and the range that holds it.
+    fit_centre: (i32, i32),
+    fit_range_nm: u16,
+    /// The box of the conflict alert banner in the last frame, when one was drawn.
+    banner_box: Option<[i32; 4]>,
     /// The simulated pilot of each slot the controller has cleared (recorded traffic only).
     pilots: Vec<Option<Pilot>>,
     /// The line under the scope that answers the last entry or carries a pilot's readback or what a
@@ -864,7 +881,7 @@ impl DemoEngine {
                 }
             }
         }
-        let position = position_new(
+        let mut position = position_new(
             if config.recorded {
                 *b"EVAL1   "
             } else {
@@ -874,10 +891,24 @@ impl DemoEngine {
             DEMO_RANGE_NM,
         )
         .map_err(|_| EngineError::Workstation("position configuration refused"))?;
-        let projection = demo_projection(
-            config.recorded,
+        // The engine starts at LOW NW: the altitude filter of its stratum (JO 7110.65BB 5-13-5) and the view that fits it.
+        let (floor, ceiling) = SectorPosition::LowNw.band_ft();
+        let filter = AltitudeFilter::for_stratum(floor, ceiling);
+        position.floor_ft = filter.lower_ft();
+        position.ceiling_ft = filter.upper_ft();
+        let (fit_centre, fit_range_nm) = fit_ring(
+            match &map {
+                MapKind::Custom(data) => &data.sector,
+                MapKind::Ord => &[],
+            },
             config.centre_lat_e7,
             config.centre_lon_e7,
+        );
+        position.range_nm = fit_range_nm;
+        let projection = demo_projection(
+            config.recorded,
+            fit_centre.0,
+            fit_centre.1,
             f64::from(position.range_nm),
         )?;
         let style = DEMO_STYLE;
@@ -888,11 +919,15 @@ impl DemoEngine {
             &safety,
             &ListCaps {
                 // The conflict-alert list: a heading and its rows.
-                texts: (if config.recorded { 19 } else { 5 }) + CA_LIST_TEXTS,
-                text_bytes: (if config.recorded { 2048 } else { 512 }) + CA_LIST_TEXT_BYTES,
-                lines: cap,
-                // The recorded demo draws the header band and the console band as rectangles.
-                rects: if config.recorded { 2 } else { 0 },
+                texts: (if config.recorded { 24 } else { 5 })
+                    + CA_LIST_TEXTS
+                    + eram::banner_caps(eram::BANNER_ROWS).texts,
+                text_bytes: (if config.recorded { 2048 } else { 512 })
+                    + CA_LIST_TEXT_BYTES
+                    + eram::banner_caps(eram::BANNER_ROWS).text_bytes,
+                lines: cap + eram::banner_caps(eram::BANNER_ROWS).lines,
+                // The recorded demo draws the header band, the console band and the banner as rectangles.
+                rects: if config.recorded { 3 } else { 0 },
                 circles: 0,
                 polylines: 0,
                 poly_vertices: 0,
@@ -925,10 +960,18 @@ impl DemoEngine {
             MapKind::Custom(data) => data.sector.clone(),
             MapKind::Ord => Vec::new(),
         };
-        let frame_spec = FrameSpec {
-            width: DEMO_FRAME_WIDTH,
-            height: DEMO_FRAME_HEIGHT,
-            stride: DEMO_FRAME_STRIDE,
+        let frame_spec = if config.recorded {
+            FrameSpec {
+                width: SCOPE_FRAME_PX,
+                height: SCOPE_FRAME_PX,
+                stride: SCOPE_FRAME_STRIDE,
+            }
+        } else {
+            FrameSpec {
+                width: DEMO_FRAME_WIDTH,
+                height: DEMO_FRAME_HEIGHT,
+                stride: DEMO_FRAME_STRIDE,
+            }
         };
         let pixels = vec![0; frame_len(&frame_spec)];
         let first_report_ms = reports
@@ -973,8 +1016,8 @@ impl DemoEngine {
             desk: desk::PositionDesk::new(SectorPosition::LowNw),
             display_list,
             projection,
-            view_centre_lat_e7: config.centre_lat_e7,
-            view_centre_lon_e7: config.centre_lon_e7,
+            view_centre_lat_e7: fit_centre.0,
+            view_centre_lon_e7: fit_centre.1,
             ellipsoid: oa_geo::wgs84(),
             frame_spec,
             pixels,
@@ -994,6 +1037,15 @@ impl DemoEngine {
             safety_inhibits: inhibits_new(),
             input: [0; 96],
             input_len: 0,
+            look: if config.recorded {
+                Look::Eram
+            } else {
+                Look::Product
+            },
+            destinations: Vec::new(),
+            fit_centre,
+            fit_range_nm,
+            banner_box: None,
             pilots: vec![None; cap],
             response: String::new(),
             earlier_response: String::new(),
@@ -1113,8 +1165,9 @@ impl DemoEngine {
                     .unwrap_or(20)
             }
             0x4a => {
-                self.view_centre_lat_e7 = self.config.centre_lat_e7;
-                self.view_centre_lon_e7 = self.config.centre_lon_e7;
+                self.view_centre_lat_e7 = self.fit_centre.0;
+                self.view_centre_lon_e7 = self.fit_centre.1;
+                self.position.range_nm = self.fit_range_nm;
             }
             0x4f..=0x52 => {
                 let bearing = match hid_usage {
@@ -1250,8 +1303,9 @@ impl DemoEngine {
 
     /// Builds the workstation frame with the actual CA state and explicit unconfigured nets.
     pub fn render_frame(&mut self) -> Result<FrameView<'_>, EngineError> {
-        self.rebuild_targets()?;
+        // Who is handed what comes first: the altitude filter always draws those aircraft.
         self.handoffs.ownership(&mut self.ownership);
+        self.rebuild_targets()?;
         self.own_sector_blocks();
         list_clear(&mut self.display_list);
         self.projection = demo_projection(
@@ -1275,6 +1329,8 @@ impl DemoEngine {
                 entry_receipt: self.receipt.as_ref(),
                 ownership: &self.ownership,
                 alerts: &alert_marks,
+                look: self.look,
+                destinations: &self.destinations,
             },
         )?;
         self.last_traffic = drawn.traffic;
@@ -1293,27 +1349,17 @@ impl DemoEngine {
         self.counters.label_overlap_pairs = overlaps as u64;
         self.counters.label_overlap_pairs_outside_terminal = outside_overlaps as u64;
         self.counters.label_overlap_pairs_inside_terminal = inside_overlaps as u64;
-        let terrain_line = self.terrain_status_line();
-        draw_demo_safety_status(
-            &mut self.display_list,
-            &self.safety_states,
-            &self.safety_inhibits,
-            self.current_ns,
-            (
-                self.counters.ca_open_alerts,
-                self.counters.ca_cycles,
-                &terrain_line,
-            ),
-            self.config.recorded.then_some((
-                self.config.ca_h_m,
-                self.config.ca_v_ft,
-                self.config.ca_look_ahead_ns,
-                self.config.floor_ft,
-            )),
-            &self
-                .desk
-                .status_text(self.sector_position, self.last_tick_ns),
-        )?;
+        if self.config.recorded {
+            self.draw_recorded_status()?;
+        } else {
+            draw_demo_safety_status(
+                &mut self.display_list,
+                &self.safety_states,
+                &self.safety_inhibits,
+                self.current_ns,
+                (self.counters.ca_open_alerts, self.counters.ca_cycles),
+            )?;
+        }
         self.draw_drill_notices()?;
         self.draw_ca_list()?;
         let mut range_text = oa_display::core::text::text_new();
@@ -1324,22 +1370,34 @@ impl DemoEngine {
             1,
         );
         oa_display::core::text::text_push_str(&mut range_text, " NM");
-        push_text(
-            &mut self.display_list,
-            (900 * 16, 28 * 16),
-            12,
-            ALIGN_LEFT,
-            oa_display::core::palette::DIM_TEXT,
-            15,
-            oa_display::core::text::text_str(&range_text),
-        )?;
+        if !self.config.recorded {
+            push_text(
+                &mut self.display_list,
+                (900 * 16, 28 * 16),
+                12,
+                ALIGN_LEFT,
+                oa_display::core::palette::DIM_TEXT,
+                15,
+                oa_display::core::text::text_str(&range_text),
+            )?;
+        }
         if self.config.recorded {
             self.draw_entry_lines()?;
         }
         self.digest = if self.frame_digests {
-            render(&self.display_list, &self.frame_spec, &mut self.pixels)?
+            render_in(
+                &self.display_list,
+                &self.frame_spec,
+                &mut self.pixels,
+                eram::palette_of(self.look),
+            )?
         } else {
-            rasterize(&self.display_list, &self.frame_spec, &mut self.pixels)?;
+            rasterize_in(
+                &self.display_list,
+                &self.frame_spec,
+                &mut self.pixels,
+                eram::palette_of(self.look),
+            )?;
             [0; 32]
         };
         self.counters.frames_rendered = self.counters.frames_rendered.saturating_add(1);
@@ -1431,10 +1489,14 @@ impl DemoEngine {
             let label = oa_display::core::alert_markers::identity_label(&callsign, address);
             String::from(oa_display::core::text::text_str(&label))
         };
-        let on_scope = |(x, y): (i32, i32)| {
-            (0..DEMO_FRAME_WIDTH as i32 * 16).contains(&x)
-                && (SCOPE_TOP_PX * 16..DEMO_FRAME_HEIGHT as i32 * 16).contains(&y)
+        let (w, h) = (self.frame_spec.width as i32, self.frame_spec.height as i32);
+        let top = if self.config.recorded {
+            DEMO_HEADER_PX as i32
+        } else {
+            SCOPE_TOP_PX
         };
+        let on_scope =
+            |(x, y): (i32, i32)| (0..w * 16).contains(&x) && (top * 16..h * 16).contains(&y);
         oa_ca::ca_open(&self.ca_state)
             .iter()
             .map(|alert| {
@@ -1456,8 +1518,12 @@ impl DemoEngine {
     fn draw_ca_list(&mut self) -> Result<(), DisplayError> {
         use oa_display::core::{alert_list, list::ALIGN_RIGHT, palette};
         let pairs = self.ca_pairs();
+        self.banner_box = None;
         if pairs.is_empty() {
             return Ok(());
+        }
+        if self.look == Look::Eram {
+            return self.draw_ca_banner(&pairs);
         }
         // Stable: pairs that cannot be seen first, each group in alert order.
         let mut order: Vec<&(String, CaPair)> = pairs.iter().collect();
@@ -1483,7 +1549,7 @@ impl DemoEngine {
         }
         let pitch =
             i32::try_from(alert_list::pitch_px(alert_list::SIZE).unwrap_or(16)).unwrap_or(16);
-        let x = (DEMO_FRAME_WIDTH as i32 - alert_list::MARGIN_PX) * 16;
+        let x = (self.frame_spec.width as i32 - alert_list::MARGIN_PX) * 16;
         for (n, line) in lines.iter().enumerate() {
             let y = (CA_LIST_TOP_PX + n as i32 * pitch) * 16;
             push_text(
@@ -1496,6 +1562,127 @@ impl DemoEngine {
                 line,
             )?;
         }
+        Ok(())
+    }
+
+    /// The conflict alert banner of the ERAM look in place of the corner list: a framed `CONFLICT ALERT` and a row for
+    /// each pair naming both aircraft, under the status block at the left of the scope. Every open pair is named,
+    /// the ones that cannot be seen on the scope first, as the list names them.
+    fn draw_ca_banner(&mut self, pairs: &[(String, CaPair)]) -> Result<(), DisplayError> {
+        let mut order: Vec<&(String, CaPair)> = pairs.iter().collect();
+        order.sort_by_key(|(_, state)| matches!(state, CaPair::Drawn));
+        let rows: Vec<(&str, &str)> = order
+            .iter()
+            .take(eram::BANNER_ROWS)
+            .map(|(row, _)| row.split_once('/').unwrap_or((row.as_str(), "")))
+            .collect();
+        let more = order.len().saturating_sub(rows.len());
+        let origin = (BANNER_LEFT_PX, DEMO_HEADER_PX as i32 + BANNER_GAP_PX);
+        self.banner_box = Some(eram::push_conflict_banner(
+            &mut self.display_list,
+            origin,
+            &rows,
+            more,
+            oa_display::core::safety::LAYER_BANNER_BG - 1,
+        )?);
+        Ok(())
+    }
+
+    /// The status block of the recorded demo, small and at the top left over the opaque header band: the position's
+    /// labels, the conflict alert and terrain warning status, the sign-in line, and one dim line of what is not in
+    /// the demo. The readout of the time, the altimeter, the range and the altitude filter is at the top right of
+    /// the band. Each row is its own text, 14 px apart.
+    fn draw_recorded_status(&mut self) -> Result<(), DisplayError> {
+        use oa_display::core::palette;
+        use oa_display::core::text::{text_new, text_push_dec, text_push_str, text_str};
+        let row_y = |n: usize| STATUS_ROWS_PX.get(n).copied().unwrap_or(0) * 16;
+        let starting = self.counters.ca_cycles == 0
+            && matches!(
+                oa_safety::net::net_status(
+                    &self.safety_states,
+                    &self.safety_inhibits,
+                    oa_safety::net::NetId::ConflictAlert,
+                    self.current_ns
+                )
+                .state,
+                oa_safety::net::NetState::Unavailable {
+                    reason: oa_safety::net::Reason::NeverReported
+                }
+            );
+        let at = (8 * 16, row_y(2));
+        if starting {
+            oa_display::core::safety::build_ca_starting(&mut self.display_list, at, ALIGN_LEFT)?;
+        } else {
+            oa_display::core::safety::build_ca_status(
+                &mut self.display_list,
+                &self.safety_states,
+                &self.safety_inhibits,
+                self.current_ns,
+                self.counters.ca_open_alerts,
+                at,
+                ALIGN_LEFT,
+            )?;
+        }
+        let terrain = self.terrain_status_line();
+        let desk = self
+            .desk
+            .status_text(self.sector_position, self.last_tick_ns);
+        for (n, text) in [(3, terrain.as_str()), (4, desk.as_str()), (5, NOT_IN_DEMO)] {
+            push_text(
+                &mut self.display_list,
+                (8 * 16, row_y(n)),
+                if n == 5 { 9 } else { 10 },
+                ALIGN_LEFT,
+                palette::DIM_TEXT,
+                15,
+                text,
+            )?;
+        }
+        // The setting of the conflict alert, as the demo's own, at the right of the dim line.
+        let mut setting = text_new();
+        text_push_str(&mut setting, "CA DEMO SETTING ");
+        text_push_dec(&mut setting, (self.config.ca_h_m / 1852.0) as u64, 1);
+        text_push_str(&mut setting, " NM ");
+        text_push_dec(&mut setting, self.config.ca_v_ft as u64, 1);
+        text_push_str(&mut setting, " FT ");
+        text_push_dec(
+            &mut setting,
+            (self.config.ca_look_ahead_ns / 1_000_000_000) as u64,
+            1,
+        );
+        text_push_str(&mut setting, " S");
+        push_text(
+            &mut self.display_list,
+            ((self.frame_spec.width as i32 - 8) * 16, row_y(5)),
+            9,
+            ALIGN_RIGHT,
+            palette::DIM_TEXT,
+            15,
+            text_str(&setting),
+        )?;
+        // The readout: the time, the altimeter setting, the range and the altitude filter.
+        let secs = i64::rem_euclid(i64::div_euclid(self.current_ns, 1_000_000_000), 86_400);
+        let mut readout = text_new();
+        text_push_dec(
+            &mut readout,
+            (secs / 3_600 * 100 + secs / 60 % 60) as u64,
+            4,
+        );
+        text_push_str(&mut readout, " ");
+        text_push_dec(&mut readout, (secs % 60) as u64, 2);
+        text_push_str(&mut readout, "Z  ALTIM --.--  RNG ");
+        text_push_dec(&mut readout, u64::from(self.position.range_nm), 1);
+        text_push_str(&mut readout, " NM  ");
+        self.altitude_filter().status_text(&mut readout);
+        push_text(
+            &mut self.display_list,
+            ((self.frame_spec.width as i32 - 8) * 16, 4 * 16),
+            10,
+            ALIGN_RIGHT,
+            palette::DIM_TEXT,
+            15,
+            text_str(&readout),
+        )?;
         Ok(())
     }
 
@@ -1514,11 +1701,11 @@ impl DemoEngine {
                 8 * 16,
                 (CONSOLE_FIRST_ROW_PX + (CONSOLE_FLIGHT_ROWS + 2) * CONSOLE_ROW_PITCH_PX) * 16,
             ),
-            12,
+            10,
             ALIGN_LEFT,
             palette::DIM_TEXT,
             15,
-            &entry,
+            &clipped(&entry),
         )?;
         push_text(
             &mut self.display_list,
@@ -1526,18 +1713,21 @@ impl DemoEngine {
                 8 * 16,
                 (CONSOLE_FIRST_ROW_PX + (CONSOLE_FLIGHT_ROWS + 1) * CONSOLE_ROW_PITCH_PX) * 16,
             ),
-            12,
+            10,
             ALIGN_LEFT,
             palette::DIM_TEXT,
             15,
-            &self.response,
+            &clipped(&self.response),
         )?;
         // The header band is opaque and above the map, as the console band is below it: the status rows and the
         // readout stand on it, and no map line that runs out of the map area is seen through them.
         push_rect(
             &mut self.display_list,
             (0, 0),
-            (DEMO_FRAME_WIDTH as i32 * 16, DEMO_HEADER_PX as i32 * 16),
+            (
+                self.frame_spec.width as i32 * 16,
+                DEMO_HEADER_PX as i32 * 16,
+            ),
             palette::BACKGROUND,
             14,
         )?;
@@ -1545,7 +1735,10 @@ impl DemoEngine {
         push_rect(
             &mut self.display_list,
             (0, DEMO_CONSOLE_TOP_PX as i32 * 16),
-            (DEMO_FRAME_WIDTH as i32 * 16, DEMO_FRAME_HEIGHT as i32 * 16),
+            (
+                self.frame_spec.width as i32 * 16,
+                self.frame_spec.height as i32 * 16,
+            ),
             palette::BACKGROUND,
             14,
         )?;
@@ -1559,11 +1752,11 @@ impl DemoEngine {
                         8 * 16,
                         (CONSOLE_FIRST_ROW_PX + n as i32 * CONSOLE_ROW_PITCH_PX) * 16,
                     ),
-                    12,
+                    10,
                     ALIGN_LEFT,
                     palette::DIM_TEXT,
                     15,
-                    &line.chars().take(150).collect::<String>(),
+                    &clipped(line),
                 )?;
             }
         }
@@ -1574,11 +1767,11 @@ impl DemoEngine {
                     8 * 16,
                     (CONSOLE_FIRST_ROW_PX + CONSOLE_FLIGHT_ROWS * CONSOLE_ROW_PITCH_PX) * 16,
                 ),
-                12,
+                10,
                 ALIGN_LEFT,
                 palette::DIM_TEXT,
                 15,
-                &self.earlier_response,
+                &clipped(&self.earlier_response),
             )?;
         }
         Ok(())
@@ -1627,8 +1820,46 @@ impl DemoEngine {
     /// blocks are full and which are limited, and nothing about the traffic or the alerts.
     pub fn set_position(&mut self, position: SectorPosition) {
         self.sector_position = position;
+        // The position starts with the altitude filter of its stratum (JO 7110.65BB 5-13-5), and a view that fits it.
+        let (floor, ceiling) = position.band_ft();
+        let filter = AltitudeFilter::for_stratum(floor, ceiling);
+        self.position.floor_ft = filter.lower_ft();
+        self.position.ceiling_ft = filter.upper_ft();
+        self.fit_view();
         // The desk starts again with the first controller of the roster at the position worked.
         self.desk = desk::PositionDesk::new(position);
+    }
+
+    /// The way the position draws: the ERAM look for the recorded demo, the product's for the ORD preview.
+    pub const fn look(&self) -> Look {
+        self.look
+    }
+
+    /// Chooses how the position draws. The pixels change and nothing else does.
+    pub fn set_look(&mut self, look: Look) {
+        self.look = look;
+    }
+
+    /// The altitude filter of the position, the limits traffic is drawn between.
+    pub fn altitude_filter(&self) -> AltitudeFilter {
+        AltitudeFilter::new(self.position.floor_ft, self.position.ceiling_ft)
+            .unwrap_or_else(|| AltitudeFilter::for_stratum(0, 60_000))
+    }
+
+    /// The view that fits the ring of the position worked: the centre of the ring's box and the whole nautical miles
+    /// of range that hold the ring with a margin of 6 percent in the map area of the frame. A frame with no ring keeps
+    /// the cut's centre and the default range. The view is taken as the position's own: its range and centre.
+    fn fit_view(&mut self) {
+        let (centre, range) = fit_ring(
+            &self.sector_ring,
+            self.config.centre_lat_e7,
+            self.config.centre_lon_e7,
+        );
+        self.fit_centre = centre;
+        self.fit_range_nm = range;
+        self.view_centre_lat_e7 = centre.0;
+        self.view_centre_lon_e7 = centre.1;
+        self.position.range_nm = range;
     }
 
     /// The position worked.
@@ -1696,6 +1927,21 @@ impl DemoEngine {
     /// recorded flight registers, so call this before the first report is due.
     pub fn set_plans(&mut self, mut plans: Vec<FlightPlan>) {
         plans.sort_by_key(|plan| plan.address);
+        self.destinations = plans
+            .iter()
+            .filter(|plan| plan.arr.is_ascii() && !plan.arr.is_empty() && plan.arr.len() <= 4)
+            .map(|plan| {
+                let mut text = [0u8; 4];
+                for (to, from) in text.iter_mut().zip(plan.arr.bytes()) {
+                    *to = from;
+                }
+                BlockDestination {
+                    address: plan.address,
+                    text,
+                }
+            })
+            .collect();
+        self.destinations.dedup_by_key(|d| d.address);
         self.plans = plans;
     }
 
@@ -1983,6 +2229,9 @@ impl DemoEngine {
         {
             return self.apply_desk_entry(parsed?);
         }
+        if words.first() == Some(&"FILTER") {
+            return self.apply_filter_entry(line.trim());
+        }
         let clearance = match parse_demo(line.trim())? {
             DemoAction::Handoff(entry) => return self.apply_handoff(entry),
             DemoAction::Pilot(PilotEntry::Heading(d)) => Clearance::Heading(d),
@@ -2026,6 +2275,23 @@ impl DemoEngine {
         }
         self.counters.pilot_clearances = self.counters.pilot_clearances.saturating_add(1);
         Ok("ACCEPTED".into())
+    }
+
+    /// `FILTER <low> <high>`, the product workstation's own entry for the altitude filter (`oa_workstation::parse`):
+    /// the limits in hundreds of feet, `FILTER 078 250`. The console of the display has no filter entry; this is the
+    /// workstation's prototype grammar, ours and not an ERAM entry (ERAM's is `QD`, community emulation).
+    fn apply_filter_entry(&mut self, line: &str) -> Result<String, String> {
+        let command = oa_workstation::parse(line).map_err(String::from)?;
+        if command.kind != oa_workstation::Kind::Filter {
+            return Err("NOT IN THIS DEMO BUILD YET".into());
+        }
+        let filter = AltitudeFilter::new(command.value, command.other)
+            .ok_or_else(|| String::from("FILTER FLOOR ABOVE CEILING"))?;
+        self.position.floor_ft = filter.lower_ft();
+        self.position.ceiling_ft = filter.upper_ft();
+        let mut text = oa_display::core::text::text_new();
+        filter.status_text(&mut text);
+        Ok(String::from(oa_display::core::text::text_str(&text)))
     }
 
     /// `SIGNIN`, `SIGNOUT`, `RELIEF`, `ACCEPT RELIEF`, `CANCEL RELIEF` and `BRIEF`, in the console's own words
@@ -2530,6 +2796,28 @@ impl DemoEngine {
         Ok(())
     }
 
+    /// Whether an aircraft is drawn under the position's altitude filter. Inside the limits it is. Outside them it
+    /// still is when the position owns it (inside its ring and its band), when a handoff to or from the position
+    /// holds it, when it is the selected aircraft, and when it is one of an open conflict alert: a position must
+    /// never lose an aircraft it is responsible for, is being handed, is working or is alerted on to a filter. An
+    /// aircraft with no altitude is never filtered.
+    fn drawn_by_altitude(&self, key: u32, address: u32, lat: i32, lon: i32, alt_ft: i32) -> bool {
+        // A demo with no sector of its own has no position to filter for.
+        if self.sector_ring.is_empty() || self.altitude_filter().admits(alt_ft, NO_ALT) {
+            return true;
+        }
+        let (floor, ceiling) = self.sector_position.band_ft();
+        (alt_ft != NO_ALT
+            && (floor..=ceiling).contains(&alt_ft)
+            && point_in_ring(&self.sector_ring, lat, lon))
+            || self.ownership.iter().any(|entry| entry.address == address)
+            || interaction::selected_address(&self.interaction) == Some(address)
+            || (self.ca_running()
+                && oa_ca::ca_open(&self.ca_state)
+                    .iter()
+                    .any(|alert| alert.addr_a == key || alert.addr_b == key))
+    }
+
     fn rebuild_targets(&mut self) -> Result<(), EngineError> {
         targets_clear(&mut self.target_set);
         self.target_views.clear();
@@ -2540,6 +2828,7 @@ impl DemoEngine {
             return Ok(());
         }
         let at_ns = self.current_ns;
+        self.counters.altitude_filtered = 0;
         for (key, _) in tracker_live_iter(&self.tracker) {
             if key
                 .checked_sub(SYNTHETIC_ADDRESS_BASE)
@@ -2586,6 +2875,12 @@ impl DemoEngine {
             } else {
                 NO_ALT
             };
+            if self.config.recorded
+                && !self.drawn_by_altitude(key, history.address, row.lat_e7, row.lon_e7, alt_ft)
+            {
+                self.counters.altitude_filtered = self.counters.altitude_filtered.saturating_add(1);
+                continue;
+            }
             let flags = target_flags(row.flags);
             // The rate is shown only when the tracker stands behind it; otherwise it is unknown.
             // The variance against the square of the limit: the same test as the replay adapter's, with no root.
@@ -2976,14 +3271,14 @@ enum CaPair {
     NoPosition,
 }
 
+/// The status rows of the ORD preview: the conflict alert status and the three notes of what the preview does not have.
+/// The recorded demo draws its own (`draw_recorded_status`).
 fn draw_demo_safety_status(
     list: &mut DisplayList,
     states: &StateTable,
     inhibits: &InhibitTable,
     now_ns: i64,
-    (alerts, ca_cycles, terrain_line): (u64, u64, &str),
-    recorded_ca: Option<(f64, f64, i64, i32)>,
-    desk_line: &str,
+    (alerts, ca_cycles): (u64, u64),
 ) -> Result<(), DisplayError> {
     use oa_display::core::palette;
     // Before the first scan the net has not reported, and that is a start, not a fault.
@@ -3013,55 +3308,15 @@ fn draw_demo_safety_status(
             ALIGN_LEFT,
         )?;
     }
-    let mut setting = oa_display::core::text::text_new();
-    let mut floor_line = oa_display::core::text::text_new();
-    if let Some((h_m, v_ft, look_ahead_ns, floor_ft)) = recorded_ca {
-        use oa_display::core::text::{text_push_dec, text_push_str};
-        text_push_str(&mut setting, "CA DEMO SETTING ");
-        text_push_dec(&mut setting, (h_m / 1852.0) as u64, 1);
-        text_push_str(&mut setting, " NM ");
-        text_push_dec(&mut setting, v_ft as u64, 1);
-        text_push_str(&mut setting, " FT ");
-        text_push_dec(&mut setting, (look_ahead_ns / 1_000_000_000) as u64, 1);
-        text_push_str(&mut setting, " S LOOK-AHEAD");
-        text_push_str(&mut floor_line, "AIRLINE TRAFFIC AT ");
-        text_push_dec(&mut floor_line, u64::try_from(floor_ft).unwrap_or(0), 1);
-        text_push_str(&mut floor_line, " FT AND ABOVE FROM PUBLIC ADS-B");
-    }
-    let final_off = recorded_ca.map(|(_, _, _, floor_ft)| final_monitor_off(floor_ft));
-    let lines: [&str; 7] = if recorded_ca.is_some() {
-        [
-            oa_display::core::text::text_str(&setting),
-            terrain_line,
-            final_off.as_deref().unwrap_or_default(),
-            ROUTE_OFF,
-            AREA_OFF,
-            desk_line,
-            oa_display::core::text::text_str(&floor_line),
-        ]
-    } else {
-        [
-            "MSAW NOT CONFIGURED IN THIS PREVIEW",
-            "APPROACH-PATH MONITORING NOT IN THIS PREVIEW",
-            "AREA PROXIMITY NOT IN THIS PREVIEW",
-            "",
-            "",
-            "",
-            "",
-        ]
-    };
-    let used = if recorded_ca.is_some() { 7 } else { 3 };
-    // The recorded demo's seven rows are 16 px apart, which keeps the rows of 10 px text apart; the ORD preview's
-    // three keep their own place and pitch.
-    let (first, pitch) = if recorded_ca.is_some() {
-        (STATUS_FIRST_ROW_PX, STATUS_ROW_PITCH_PX)
-    } else {
-        (68, 14)
-    };
-    for (n, text) in lines.into_iter().take(used).enumerate() {
+    let lines = [
+        "MSAW NOT CONFIGURED IN THIS PREVIEW",
+        "APPROACH-PATH MONITORING NOT IN THIS PREVIEW",
+        "AREA PROXIMITY NOT IN THIS PREVIEW",
+    ];
+    for (n, text) in lines.into_iter().enumerate() {
         push_text(
             list,
-            (8 * 16, (first + n as i32 * pitch) * 16),
+            (8 * 16, (68 + n as i32 * 14) * 16),
             10,
             ALIGN_LEFT,
             palette::DIM_TEXT,
@@ -3567,6 +3822,60 @@ fn show_fix_name(lat: i32, lon: i32, name: &str) -> bool {
         || ord_distance_m(lat, lon).is_some_and(|distance| distance >= 12.0 * 1852.0)
 }
 
+/// The centre and range, whole nautical miles, that hold `ring` (1e-7 degree) in the map area of the demo frame with a
+/// margin of 6 percent on each side. The projection scales both axes alike, so the ring's extent in pixels is
+/// measured once at a probe range and the range is what makes the larger of its two extents fit. With no ring, or one
+/// that cannot be projected, `fallback` and the default range.
+fn fit_ring(ring: &[(i32, i32)], lat: i32, lon: i32) -> ((i32, i32), u16) {
+    let fallback = ((lat, lon), DEMO_RANGE_NM);
+    if ring.is_empty() {
+        return fallback;
+    }
+    let (mut la0, mut la1, mut lo0, mut lo1) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+    for &(la, lo) in ring {
+        la0 = la0.min(la);
+        la1 = la1.max(la);
+        lo0 = lo0.min(lo);
+        lo1 = lo1.max(lo);
+    }
+    let centre = (
+        ((i64::from(la0) + i64::from(la1)) / 2) as i32,
+        ((i64::from(lo0) + i64::from(lo1)) / 2) as i32,
+    );
+    const PROBE_NM: f64 = 100.0;
+    let Ok(probe) = demo_projection(true, centre.0, centre.1, PROBE_NM) else {
+        return fallback;
+    };
+    let (cx, cy) = (probe.cx16, probe.cy16);
+    let (mut hx, mut hy) = (0.0_f64, 0.0_f64);
+    for &(la, lo) in ring {
+        let Some((x, y)) = project(&probe, la, lo) else {
+            return fallback;
+        };
+        hx = oa_math::max_f64(hx, (f64::from(x) - cx).abs());
+        hy = oa_math::max_f64(hy, (f64::from(y) - cy).abs());
+    }
+    // Half the map area, 1/16 pixel, along each axis; the range is 100 NM for half the shorter one.
+    let half_w = f64::from(SCOPE_FRAME_PX) * 8.0;
+    let half_h = f64::from(DEMO_CONSOLE_TOP_PX - DEMO_HEADER_PX) * 8.0;
+    let need = oa_math::max_f64(hx / half_w, hy / half_h) / FIT_FILL;
+    let exact = PROBE_NM * need;
+    if !exact.is_finite() {
+        return fallback;
+    }
+    // Rounded up to a whole nautical mile: the cast truncates, so one is added unless it was exact.
+    let whole = oa_math::clamp_f64(exact, 0.0, 250.0) as u16;
+    let range = if f64::from(whole) < exact {
+        whole.saturating_add(1)
+    } else {
+        whole
+    };
+    (centre, range.clamp(5, 250))
+}
+
+/// The share of the map area the fitted ring may take along its larger extent.
+const FIT_FILL: f64 = 0.94;
+
 /// Draws the demo's base map: the ORD table, or the caller's public lines and named points. A
 /// line is drawn between two consecutive vertices that both project; a point is a small ring with
 /// its name beside it, on the map-name layer so the label placement treats it as a map name.
@@ -3583,7 +3892,7 @@ fn demo_projection(
             lat_e7,
             lon_e7,
             range_nm,
-            DEMO_FRAME_WIDTH,
+            SCOPE_FRAME_PX,
             DEMO_CONSOLE_TOP_PX,
             DEMO_HEADER_PX,
         )
@@ -3601,11 +3910,26 @@ fn demo_projection(
 
 /// Where the selection and command status text of a recorded demo sits: the first row's top, in pixels, in the
 /// header band under the range line, where no map line or data block is drawn.
-const INTERACTION_TOP_PX: i32 = 62;
+const INTERACTION_TOP_PX: i32 = 22;
 
 /// Where the same text starts across, pixels: right of the status lines at the left and left of the conflict-alert
 /// list and the range text at the right.
 const INTERACTION_LEFT_PX: i32 = 640;
+
+/// Where the conflict alert banner of the ERAM look sits: its left edge, and its distance under the header band.
+const BANNER_LEFT_PX: i32 = 8;
+const BANNER_GAP_PX: i32 = 8;
+
+/// The most characters a row of the console band holds at 10 px in the 960 px frame, with 8 px each side.
+const CONSOLE_ROW_CHARS: usize = 94;
+
+/// A console row cut to what the band holds.
+fn clipped(text: &str) -> String {
+    text.chars().take(CONSOLE_ROW_CHARS).collect()
+}
+
+/// What the recorded demo does not have, on one dim line of the status block. The reasons are in the relief briefing.
+const NOT_IN_DEMO: &str = "NOT IN DEMO: ALTIMETER, FINAL MONITOR, ROUTE CONFORMANCE, AREA NETS";
 
 /// Moves the product's selection and command status text up into the header band. The product puts it at the top
 /// right of the map, where the data blocks of a busy sector are; the header band is reserved and empty there, between
@@ -3810,15 +4134,29 @@ fn draw_map(
                 }
             }
             if let Some(label) = &data.label {
-                push_text(
-                    list,
-                    (8 * 16, 30 * 16),
-                    9,
-                    ALIGN_LEFT,
-                    palette::DIM_TEXT,
-                    15,
-                    label,
-                )?;
+                // Two rows: whose the sector is, and the position and the centre it is inside.
+                let (whose, position) = label.split_once("  POSITION ").unwrap_or((label, ""));
+                let mut rows = [(whose, 0_usize), ("", 1)];
+                let mut rest = String::new();
+                if !position.is_empty() {
+                    rest.push_str("POSITION ");
+                    rest.push_str(position);
+                }
+                rows[1].0 = rest.as_str();
+                for (text, n) in rows {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    push_text(
+                        list,
+                        (8 * 16, STATUS_ROWS_PX.get(n).copied().unwrap_or(0) * 16),
+                        9,
+                        ALIGN_LEFT,
+                        palette::DIM_TEXT,
+                        15,
+                        text,
+                    )?;
+                }
             }
             for (lat, lon, name) in &data.points {
                 if let Some(at) = project(projection, *lat, *lon) {
@@ -4935,17 +5273,11 @@ mod tests {
             .map(|n| super::text_at(&engine.display_list, n))
             .collect();
         assert!(engine.display_list.text.contains("TESTPT"), "{texts:?}");
-        assert!(
-            texts.contains(&"CA DEMO SETTING 5 NM 1000 FT 60 S LOOK-AHEAD"),
-            "{texts:?}"
-        );
         for line in [
+            "CA DEMO SETTING 5 NM 1000 FT 60 S",
             "TERRAIN WARNING OFF - USGS 3DEP NOT IN THIS BUILD",
-            "FINAL MONITOR OFF - KDEN FINALS BELOW THE 9000 FT FLOOR",
-            "ROUTE CONFORMANCE OFF - NO PUBLIC FLIGHT PLANS",
-            "AREA NETS OFF - NO AIRSPACE DATA",
             "SIGN-IN AND RELIEF ON - ALPHA AT LOW NW",
-            "AIRLINE TRAFFIC AT 9000 FT AND ABOVE FROM PUBLIC ADS-B",
+            super::NOT_IN_DEMO,
         ] {
             assert!(texts.contains(&line), "{line}");
         }
@@ -4981,11 +5313,11 @@ mod tests {
         assert_eq!(super::AREA_OFF, "AREA NETS OFF - NO AIRSPACE DATA");
     }
 
-    // The status block of the recorded demo has its seven rows 16 px apart.
+    // The status block of the recorded demo has its rows 14 px apart, small, under the prototype mark.
     // REQ: OA-DEMO-014
     #[test]
     #[allow(clippy::indexing_slicing)]
-    fn the_status_rows_of_the_recorded_demo_are_seven_and_the_ord_preview_keeps_three(
+    fn the_status_rows_of_the_recorded_demo_are_the_eram_ones_and_none_says_dev(
     ) -> Result<(), super::EngineError> {
         let mut engine = recorded_engine(
             (0..=30_000)
@@ -5011,21 +5343,31 @@ mod tests {
         let rows: Vec<(String, i32)> = (0..l.x.len())
             .map(|n| (super::text_at(&engine.display_list, n).to_owned(), l.y[n]))
             .filter(|(t, _)| {
-                t.starts_with("CA DEMO SETTING")
-                    || t.contains(" OFF - ")
+                t.starts_with("CA ACTIVE")
+                    || t.starts_with("TERRAIN WARNING")
                     || t.starts_with("SIGN-IN AND RELIEF ON")
-                    || t.starts_with("AIRLINE TRAFFIC AT")
+                    || t.starts_with("NOT IN DEMO")
+                    || t.contains("ALT FILTER")
             })
             .collect();
-        let ys: Vec<i32> = rows.iter().map(|r| r.1 / 16).collect();
-        assert_eq!(ys, [70, 86, 102, 118, 134, 150, 166], "{rows:?}");
-        assert!(rows[0].0.starts_with("CA DEMO SETTING"));
+        let ys: Vec<(&str, i32)> = rows.iter().map(|r| (r.0.as_str(), r.1 / 16)).collect();
+        // CA status, terrain, sign-in, the dim line, and the readout at the top right.
+        assert_eq!(
+            ys.iter().map(|r| r.1).collect::<Vec<_>>(),
+            [50, 70, 86, 102, 4],
+            "{rows:?}"
+        );
+        assert!(rows[0].0.starts_with("CA ACTIVE"));
         assert!(rows[1].0.starts_with("TERRAIN WARNING OFF"));
-        assert!(rows[2].0.starts_with("FINAL MONITOR OFF"));
-        assert!(rows[3].0.starts_with("ROUTE CONFORMANCE OFF"));
-        assert!(rows[4].0.starts_with("AREA NETS OFF"));
-        assert!(rows[5].0.starts_with("SIGN-IN AND RELIEF ON"));
-        assert!(rows[6].0.starts_with("AIRLINE TRAFFIC AT"));
+        assert!(rows[2].0.starts_with("SIGN-IN AND RELIEF ON"));
+        assert_eq!(rows[3].0, super::NOT_IN_DEMO);
+        assert!(rows[4].0.ends_with("ALT FILTER 078-252"), "{}", rows[4].0);
+        // The readout is the time, the altimeter (not known here), the range and the filter.
+        assert!(rows[4].0.contains("Z  ALTIM --.--  RNG 60 NM  "));
+        // No row of the screen says it is a development build.
+        assert!(super::text_at(&engine.display_list, 0).len() < 200);
+        assert!(!engine.frame_texts().iter().any(|t| t.contains("(DEV)")));
+        assert!(!super::terrain::TERRAIN_ON.contains("DEV"));
         Ok(())
     }
 
@@ -6144,7 +6486,7 @@ mod tests {
             )?;
         }
         lift_interaction_text(&mut list);
-        assert_eq!(list.texts.y, [60 * 16, 62 * 16, 76 * 16]);
+        assert_eq!(list.texts.y, [60 * 16, 22 * 16, 36 * 16]);
         assert_eq!(list.texts.x, [1100 * 16, 640 * 16, 640 * 16]);
         Ok(())
     }
@@ -6160,5 +6502,156 @@ mod tests {
         assert!(point_in_ring(&square, 50, 50));
         assert!(!point_in_ring(&square, 150, 50));
         assert!(!point_in_ring(&square, 50, 150));
+    }
+
+    /// A ring of 0.02 degrees around the demo's centre, and a recorded engine with it and one aircraft outside it,
+    /// level at `altitude_ft`, `n` aircraft in all.
+    fn filtered_engine(altitudes: &[i32]) -> Result<super::DemoEngine, super::EngineError> {
+        let ring = vec![
+            (DEN_LAT - 200_000, DEN_LON - 200_000),
+            (DEN_LAT - 200_000, DEN_LON + 200_000),
+            (DEN_LAT + 200_000, DEN_LON + 200_000),
+            (DEN_LAT + 200_000, DEN_LON - 200_000),
+            (DEN_LAT - 200_000, DEN_LON - 200_000),
+        ];
+        let map = super::MapData {
+            sector: ring,
+            ..super::MapData::default()
+        };
+        let mut reports = Vec::new();
+        let mut identities = Vec::new();
+        for (n, &alt) in altitudes.iter().enumerate() {
+            let index = n as u16;
+            for t in (0..=30_000).step_by(5_000) {
+                // Well outside the ring, to the north.
+                reports.push(report(
+                    index,
+                    t,
+                    DEN_LAT + 5_000_000,
+                    DEN_LON + 2_000_000 * n as i32,
+                    alt,
+                    2_000,
+                    0,
+                ));
+            }
+            identities.push(identity(
+                index,
+                0,
+                0xA3_0001 + u32::from(index),
+                &format!("MAPTST{n}"),
+            ));
+        }
+        recorded_engine(reports, identities, map)
+    }
+
+    // The filter admits its limits, and not a foot beyond them (JO 7110.65BB 5-13-5: stratum plus 1,200 ft).
+    // REQ: OA-DSP-153
+    #[test]
+    fn the_altitude_filter_draws_one_foot_inside_its_limits_and_not_one_foot_outside(
+    ) -> Result<(), super::EngineError> {
+        let engine = filtered_engine(&[10_000])?;
+        assert_eq!(engine.altitude_filter().lower_ft(), 7_800);
+        assert_eq!(engine.altitude_filter().upper_ft(), 25_200);
+        let far = (DEN_LAT + 5_000_000, DEN_LON);
+        let drawn = |alt| engine.drawn_by_altitude(7, 0xFFFF, far.0, far.1, alt);
+        assert!(drawn(7_800));
+        assert!(!drawn(7_799));
+        assert!(drawn(25_200));
+        assert!(!drawn(25_201));
+        // An aircraft with no altitude is never filtered.
+        assert!(drawn(super::NO_ALT));
+        Ok(())
+    }
+
+    // What an aircraft's position owns, is handed, has selected or is alerted on is drawn at any altitude.
+    // REQ: OA-DSP-153
+    #[test]
+    fn an_owned_aircraft_is_drawn_whatever_the_filter_says() -> Result<(), super::EngineError> {
+        let mut engine = filtered_engine(&[10_000])?;
+        let far = (DEN_LAT + 5_000_000, DEN_LON);
+        // Inside the ring and the band, at an altitude the entry has taken out of the filter.
+        engine.position.floor_ft = 20_000;
+        engine.position.ceiling_ft = 21_000;
+        assert!(engine.drawn_by_altitude(1, 0xAAA, DEN_LAT, DEN_LON, 12_000));
+        assert!(
+            !engine.drawn_by_altitude(1, 0xAAA, DEN_LAT, DEN_LON, 30_000),
+            "above the band"
+        );
+        assert!(
+            !engine.drawn_by_altitude(1, 0xAAA, far.0, far.1, 12_000),
+            "outside the ring"
+        );
+        // A handoff, owned or not, is in the list and is drawn.
+        engine
+            .ownership
+            .push(oa_display::core::traffic::BlockOwnership {
+                address: 0xAAA,
+                owner: oa_display::core::traffic::Ownership::NotOwned,
+            });
+        assert!(engine.drawn_by_altitude(1, 0xAAA, far.0, far.1, 40_000));
+        assert!(!engine.drawn_by_altitude(1, 0xBBB, far.0, far.1, 40_000));
+        Ok(())
+    }
+
+    // The hidden aircraft are counted, and an entry changes the limits and the status says them.
+    // REQ: OA-DSP-153
+    #[test]
+    fn hidden_aircraft_are_counted_and_the_filter_entry_changes_the_limits(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = filtered_engine(&[10_000, 25_200, 25_300, 40_000])?;
+        engine.advance_to(30_000)?;
+        engine.render_frame()?;
+        assert_eq!(engine.counters().altitude_filtered, 2);
+        assert_eq!(engine.target_views.len(), 2);
+        let said = engine.frame_texts();
+        assert!(
+            said.iter().any(|t| t.ends_with("ALT FILTER 078-252")),
+            "{said:?}"
+        );
+        type_line(&mut engine, "filter 100 300")?;
+        assert_eq!(engine.response, "ALT FILTER 100-300");
+        engine.render_frame()?;
+        assert_eq!(engine.counters().altitude_filtered, 1);
+        assert_eq!(engine.target_views.len(), 3);
+        assert!(engine
+            .frame_texts()
+            .iter()
+            .any(|t| t.ends_with("ALT FILTER 100-300")));
+        type_line(&mut engine, "filter 300 100")?;
+        assert!(
+            engine.response.starts_with("REFUSED"),
+            "{}",
+            engine.response
+        );
+        assert_eq!(engine.altitude_filter().lower_ft(), 10_000);
+        Ok(())
+    }
+
+    // A position starts with the filter of its stratum, and a view that fits its half of the ring.
+    // REQ: OA-DSP-153
+    #[test]
+    fn each_position_starts_with_the_filter_of_its_stratum() -> Result<(), super::EngineError> {
+        let mut engine = filtered_engine(&[10_000])?;
+        for (position, limits) in [
+            (SectorPosition::LowNw, (7_800, 25_200)),
+            (SectorPosition::LowSe, (7_800, 25_200)),
+            (SectorPosition::HighNw, (22_800, 47_200)),
+            (SectorPosition::HighSe, (22_800, 47_200)),
+        ] {
+            engine.set_position(position);
+            let f = engine.altitude_filter();
+            assert_eq!((f.lower_ft(), f.upper_ft()), limits, "{position:?}");
+        }
+        Ok(())
+    }
+
+    // The recorded demo's frame is square.
+    // REQ: OA-DSP-154
+    #[test]
+    fn the_recorded_frame_is_square() -> Result<(), super::EngineError> {
+        let engine = filtered_engine(&[10_000])?;
+        assert_eq!(engine.frame_spec.width, engine.frame_spec.height);
+        assert_eq!(engine.frame_spec.width, super::SCOPE_FRAME_PX);
+        Ok(())
     }
 }

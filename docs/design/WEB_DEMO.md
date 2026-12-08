@@ -28,7 +28,7 @@ wasm32 today and has a wasm shell (`tools/oa-demo-wasm`) with a CI parity check 
  virtual clock ticks (1 s)                       ├─ oa-demo-engine   tracker, flights, CA, nets, workstation, raster
                                                  ├─ oa-pilot-sim     new, core: the pilot model of (e)
                                                  └─ oa-web-script    new, core: scenario scripts and checks
- canvas  ◄── BGRX frame packet (1280x720) ◄──────┘
+ canvas  ◄── BGRX frame packet (960x960)  ◄──────┘
 ```
 
 Crates. New: `oa-pilot-sim` (core, pure, no allocation after init) and `tools/oa-web-demo` (shell: ABI and
@@ -240,7 +240,7 @@ Look-ahead of the demo setting. The look-ahead is 60 s; the volume stays at 5 NM
 | First download | 4 MB total transferred (wasm 2.5 MB gzip, data 0.5 MB, map 0.3 MB, page 0.05 MB) | data measured above; wasm size is an estimate until `oa-web-demo` exists |
 | Wasm linear memory | 64 MB peak, hard cap 128 MB | frame and packet 2 x 3.7 MB; cut 1 MB; the native whole-US hour peaks at 51 MB with 4.5 M reports, ours is 1/170 of that load plus fixed tables |
 | Tick (apply reports, tracker, alert, pilots) | 8 ms at p95 on a 2020 laptop | 76 aircraft, 128 track capacity |
-| Frame (list build and raster 1280x720, swizzle, paint) | 16 ms at p95, 30 frames a second maximum | software raster of the existing display list |
+| Frame (list build and raster 960x960, swizzle, paint) | 16 ms at p95, 30 frames a second maximum | software raster of the existing display list |
 | Input to frame | 100 ms from key or click to the redrawn entry line | |
 | Reproducibility | wasm hash stable across the two CI hosts, as for `oa-demo-wasm` | `repro.yml` |
 

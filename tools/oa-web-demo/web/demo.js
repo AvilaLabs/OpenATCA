@@ -22,7 +22,7 @@ const drillList = document.getElementById('drill-list');
 const drillsMenu = document.getElementById('drills');
 const reportBox = document.getElementById('report');
 const reportNote = document.getElementById('report-note');
-const FRAME_WIDTH = 1280;
+const FRAME_WIDTH = 960;
 const INTRO_KEY = 'openatca-demo-intro-v1';
 const introBox = document.getElementById('intro');
 const dataBox = document.getElementById('data');
@@ -80,6 +80,7 @@ const ROW_WORDS = {
   tags: 'Flags, such as CST for coasting',
   speed: 'Three-letter ID, then ground speed in knots',
   code: 'Transponder code',
+  destination: 'Destination airport of the flight plan',
 };
 const GUIDE_WORDS = {
   status: 'Status block: what the safety nets are doing, and this demo\'s settings',
@@ -99,10 +100,10 @@ function guideLabels(marks) {
   const add = (mark, text) => mark && labels.push({mark, text});
   add(first('status'), GUIDE_WORDS.status);
   const alerts = first('alerts');
-  add(alerts, alerts && alerts.text === 'live' ? 'Alert list: aircraft pairs in conflict, by callsign' : 'Alert list: pairs in conflict are named here. None now');
+  add(alerts, alerts && alerts.text === 'live' ? 'Conflict alert: the aircraft pairs in conflict, by callsign' : 'Conflict alert: pairs in conflict are named here. None now');
   add(first('entry'), GUIDE_WORDS.entry);
   // The full block nearest the middle of the scope, with its rows after it in the marks.
-  const centre = (m) => Math.abs(m.x + m.w / 2 - FRAME_WIDTH / 2) + Math.abs(m.y + m.h / 2 - 380);
+  const centre = (m) => Math.abs(m.x + m.w / 2 - FRAME_WIDTH / 2) + Math.abs(m.y + m.h / 2 - 481);
   const fulls = marks.map((m, i) => [m, i]).filter(([m]) => m.kind === 'block' && m.text === 'full');
   fulls.sort((a, b) => centre(a[0]) - centre(b[0]));
   if (fulls.length > 0) {

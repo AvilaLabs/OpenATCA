@@ -48,6 +48,17 @@ pub fn text_str(b: &TextBuf) -> &str {
         .unwrap_or("?")
 }
 
+/// Drops the first byte when it is a `0` followed by another digit, in place.
+pub fn text_drop_leading_zero(b: &mut TextBuf) {
+    let len = usize::from(b.len);
+    if let Some(&[b'0', d]) = b.bytes.get(..2).filter(|_| len >= 2) {
+        if d.is_ascii_digit() {
+            b.bytes.copy_within(1..len, 0);
+            b.len = b.len.saturating_sub(1);
+        }
+    }
+}
+
 /// True when something was refused for lack of room or because it was not ASCII.
 pub fn text_clipped(b: &TextBuf) -> bool {
     b.clipped

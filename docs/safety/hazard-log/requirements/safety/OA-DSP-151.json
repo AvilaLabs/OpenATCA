@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-151",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: a data block that drops or reorders a field, or draws a zero as a letter, can be misread for another aircraft or altitude. The tests read every line of a full and a limited block field by field."
+}

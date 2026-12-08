@@ -21,7 +21,7 @@ use crate::core::font::{strokes_of, ADVANCE, CAP_HEIGHT, MAX_GLYPH_STROKES};
 use crate::core::list::{
     DisplayList, MAX_LAYERS, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES, WIDTH_DASHED,
 };
-use crate::core::palette::{bytes_of, BACKGROUND, PALETTE_LEN};
+use crate::core::palette::{BACKGROUND, PALETTE, PALETTE_LEN};
 use oa_sha256::core::sha256::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::fmt;
@@ -805,8 +805,19 @@ pub(crate) fn prepare(
 /// the list and the frame are validated before any pixel is written. The padding at the end of
 /// each row (stride beyond width) is never written.
 pub fn rasterize(l: &DisplayList, spec: &FrameSpec, buf: &mut [u8]) -> Result<(), RenderError> {
+    rasterize_in(l, spec, buf, &PALETTE)
+}
+
+/// [`rasterize`] with the colours of `table` in place of the product palette: entry `i` of the table is the colour
+/// of palette index `i`. With the product table it draws exactly what [`rasterize`] draws.
+pub fn rasterize_in(
+    l: &DisplayList,
+    spec: &FrameSpec,
+    buf: &mut [u8],
+    table: &[u32; PALETTE_LEN],
+) -> Result<(), RenderError> {
     prepare(l, spec, buf.len())?;
-    clear_frame(spec, buf);
+    clear_frame(spec, buf, table);
     let mut c = Canvas {
         buf,
         w: i64::from(spec.width),
@@ -817,20 +828,22 @@ pub fn rasterize(l: &DisplayList, spec: &FrameSpec, buf: &mut [u8]) -> Result<()
     };
     for layer in 0..MAX_LAYERS as u8 {
         if l.layers_used & (1 << layer) != 0 {
-            draw_layer(&mut c, l, layer);
+            draw_layer(&mut c, l, layer, table);
         }
     }
     Ok(())
 }
 
 /// Sets every visible pixel to palette entry 0; the padding at the end of a row is not touched.
-pub(crate) fn clear_frame(spec: &FrameSpec, buf: &mut [u8]) {
+pub(crate) fn clear_frame(spec: &FrameSpec, buf: &mut [u8], table: &[u32; PALETTE_LEN]) {
     let (width, stride, height) = (
         spec.width as usize,
         spec.stride as usize,
         spec.height as usize,
     );
-    let bg = bytes_of(BACKGROUND).unwrap_or([0; 4]);
+    let bg = table
+        .get(usize::from(BACKGROUND))
+        .map_or([0; 4], |c| u32::to_le_bytes(*c));
     for row in buf.chunks_exact_mut(stride).take(height) {
         if let Some(visible) = row.get_mut(..width * 4) {
             for p in visible.as_chunks_mut::<4>().0 {
@@ -841,8 +854,12 @@ pub(crate) fn clear_frame(spec: &FrameSpec, buf: &mut [u8]) {
 }
 
 /// Draws one layer: rectangles, circles, polylines, lines, text, each in list order.
-fn draw_layer(c: &mut Canvas<'_>, l: &DisplayList, layer: u8) {
-    let colour = |i: u8| bytes_of(i).unwrap_or([0; 4]);
+fn draw_layer(c: &mut Canvas<'_>, l: &DisplayList, layer: u8, table: &[u32; PALETTE_LEN]) {
+    let colour = |i: u8| {
+        table
+            .get(usize::from(i))
+            .map_or([0; 4], |c| u32::to_le_bytes(*c))
+    };
     let r = &l.rects;
     for (((((x0, y0), x1), y1), k), ly) in
         r.x0.iter()
@@ -990,6 +1007,17 @@ pub fn render(l: &DisplayList, spec: &FrameSpec, buf: &mut [u8]) -> Result<Diges
     frame_digest(spec, buf)
 }
 
+/// [`render`] in the colours of `table` ([`rasterize_in`]).
+pub fn render_in(
+    l: &DisplayList,
+    spec: &FrameSpec,
+    buf: &mut [u8],
+    table: &[u32; PALETTE_LEN],
+) -> Result<Digest, RenderError> {
+    rasterize_in(l, spec, buf, table)?;
+    frame_digest(spec, buf)
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -1001,7 +1029,7 @@ mod tests {
     use super::*;
     use crate::core::list::*;
     use crate::core::list::{ALIGN_CENTRE, ALIGN_RIGHT};
-    use crate::core::palette::{PALETTE, TEXT};
+    use crate::core::palette::{bytes_of, PALETTE, TEXT};
 
     // REQ: OA-DSP-008
     #[test]

@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-518 texts, 479 of them failures or refusals: 118 already named a next action, 351 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+519 texts, 479 of them failures or refusals: 118 already named a next action, 351 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -527,3 +527,4 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-516 | `the position must be unit 1 or 2` | the unit of a sign-in entry is not 1 or 2 | the text gives the units | `crates/oa-relief/src/core/signin.rs` |
 | MSG-517 | `the position must be unit 1 to {positions}` | the unit of a sign-in entry is not one of the positions of a demo of more than two | the text gives the units | `crates/oa-relief/src/core/signin.rs` |
 | MSG-518 | `controller {} is repeated; name each controller once` | the registry names a controller twice | name each controller once | `crates/oa-relief/src/shell/registry.rs` |
+| MSG-519 | `CST` | a track the position owns is coasting, so the full block of the ERAM look says CST where its ground speed would be | none: not a failure | `crates/oa-display/src/core/traffic.rs` |

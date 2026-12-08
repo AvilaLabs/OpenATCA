@@ -4,8 +4,8 @@
 import {decodeLog, hidOf, load} from './api.js';
 
 const canvas = document.createElement('canvas');
-canvas.width = 1280;
-canvas.height = 720;
+canvas.width = 960;
+canvas.height = 960;
 const context = canvas.getContext('2d', {alpha: false});
 const FREE_SECONDS = 300;
 
