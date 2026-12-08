@@ -612,12 +612,13 @@ pub fn run_clip_events(
     };
     let mci = crate::runtime::regional_mci_totals(&stepper.runtime).cloned();
     let mut totals = stepper.totals;
-    totals.shortfall = crate::scale_drill::shortfall_line(
-        crate::runtime::regional_raw_fallback(&stepper.runtime).counts(),
-    );
+    let raw_state = crate::runtime::regional_raw_fallback(&stepper.runtime);
+    totals.shortfall = crate::scale_drill::shortfall_line(raw_state.counts())
+        + &crate::scale_drill::unexplained_moved_line(raw_state);
     if let Some(drill) = &config.drill {
         let state = crate::runtime::regional_raw_fallback(&stepper.runtime);
-        let lines = crate::scale_drill::log_lines(state.counts(), state.log());
+        let lines = crate::scale_drill::log_lines(state.counts(), state.log())
+            + &crate::scale_drill::unexplained_moved_line(state);
         totals.drill_report = Some(
             crate::scale_drill::verdict(&totals.drill_frames, drill)
                 .map(|text| lines.clone() + &text)

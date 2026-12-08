@@ -3696,6 +3696,9 @@ fn note_raw_answer(
     let silent = fusion_queued.is_none() && applied && !injected && counters_unmoved(before, after);
     if silent || raw.last_was_silent_drop() {
         raw.note_unexplained();
+        if silent {
+            raw.note_unexplained_moved(&other_counters_moved(before, after));
+        }
     }
     raw.note_offered(match (injected, fusion_queued) {
         (true, _) | (false, Some(false)) => Offer::Refused,
@@ -3723,6 +3726,115 @@ fn counters_unmoved(before: &TrackerStats, after: &TrackerStats) -> bool {
         && after.jump_rejected == before.jump_rejected
         && after.numerical_refused == before.numerical_refused
         && after.capacity_refused == before.capacity_refused
+}
+
+/// Names of the tracker counters other than the disposition ones, in the order
+/// [`other_counters_moved`] reports them: what moved for a report no disposition counter explains
+/// (a diagnostic of the scale tool's report, OA-DSP-146).
+pub(crate) const OTHER_COUNTER_NAMES: [&str; 41] = [
+    "ident_conflicts",
+    "replayed",
+    "alt_rejected",
+    "alt_geometric_skipped",
+    "confirmed",
+    "init_implausible",
+    "init_window_expired",
+    "init_window_extended",
+    "speed_implausible",
+    "moves_alt_restarted",
+    "ticks",
+    "ticks_skipped",
+    "rows_computed",
+    "rows_unrepresentable",
+    "rows_uncertain",
+    "nan_covariance",
+    "velocity_gated",
+    "time_steps",
+    "time_held_applied",
+    "time_steps_back",
+    "time_sensor_evicted",
+    "moves_unconfirmed",
+    "moves_confirmed",
+    "moves_rolled_back",
+    "moves_undecided",
+    "moves_decision_rejected",
+    "moves_late",
+    "moves_rollback_lost_late",
+    "moves_abandoned_ended",
+    "moves_abandoned_restarted",
+    "moves_abandoned_resync",
+    "moves_abandoned_demoted",
+    "moves_old_path_votes",
+    "moves_old_path_unpredictable",
+    "moves_resync_marked",
+    "move_no_snapshot",
+    "move_widen_failed",
+    "moves_internal_refused",
+    "moves_peak_active",
+    "nis_n",
+    "ended",
+];
+
+/// Which of [`OTHER_COUNTER_NAMES`] moved between `before` and `after`.
+fn other_counters_moved(
+    before: &TrackerStats,
+    after: &TrackerStats,
+) -> [bool; crate::raw_fallback::MOVED_SLOTS] {
+    let mut moved = [false; crate::raw_fallback::MOVED_SLOTS];
+    let mut at = 0;
+    macro_rules! note {
+        ($($field:ident),*) => {$(
+            if let Some(slot) = moved.get_mut(at) {
+                *slot = after.$field != before.$field;
+            }
+            at += 1;
+        )*};
+    }
+    note!(
+        ident_conflicts,
+        replayed,
+        alt_rejected,
+        alt_geometric_skipped,
+        confirmed,
+        init_implausible,
+        init_window_expired,
+        init_window_extended,
+        speed_implausible,
+        moves_alt_restarted,
+        ticks,
+        ticks_skipped,
+        rows_computed,
+        rows_unrepresentable,
+        rows_uncertain,
+        nan_covariance,
+        velocity_gated,
+        time_steps,
+        time_held_applied,
+        time_steps_back,
+        time_sensor_evicted,
+        moves_unconfirmed,
+        moves_confirmed,
+        moves_rolled_back,
+        moves_undecided,
+        moves_decision_rejected,
+        moves_late,
+        moves_rollback_lost_late,
+        moves_abandoned_ended,
+        moves_abandoned_restarted,
+        moves_abandoned_resync,
+        moves_abandoned_demoted,
+        moves_old_path_votes,
+        moves_old_path_unpredictable,
+        moves_resync_marked,
+        move_no_snapshot,
+        move_widen_failed,
+        moves_internal_refused,
+        moves_peak_active,
+        nis_n,
+        ended
+    );
+    let _ = at;
+    moved
 }
 
 /// What the tracker did with the report it was just offered, as the raw picture's decision reads

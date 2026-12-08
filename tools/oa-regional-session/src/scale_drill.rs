@@ -288,6 +288,26 @@ pub fn shortfall_line(c: crate::raw_fallback::RawFallbackCounts) -> String {
     )
 }
 
+/// The other counters that moved for the reports no disposition counter explained, one line, or
+/// none when every report was explained.
+#[must_use]
+pub fn unexplained_moved_line(raw: &crate::raw_fallback::RawFallback) -> String {
+    let named: Vec<String> = crate::surveillance::OTHER_COUNTER_NAMES
+        .iter()
+        .zip(raw.unexplained_moved())
+        .filter(|(_, &n)| n > 0)
+        .map(|(name, n)| format!("{name} {n}"))
+        .collect();
+    if named.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "RAW FALLBACK unexplained reports moved these other counters: {}\n",
+            named.join("; ")
+        )
+    }
+}
+
 /// The counts and the log of the run's raw picture, one line each.
 #[must_use]
 pub fn log_lines(

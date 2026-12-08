@@ -20,6 +20,18 @@ pub(crate) const PARTIAL_MIN_PERCENT: u64 = 1;
 /// (2 of 5 do not, and an alternating run of short and ordinary frames trips it on its 3rd short).
 pub(crate) const PARTIAL_WINDOW_FRAMES: u32 = 5;
 pub(crate) const PARTIAL_HOLD_FRAMES: u32 = 3;
+/// The counts of [`RawFallback::unexplained_moved`], with the default an array that long lacks.
+#[derive(Clone, Debug)]
+struct MovedCounts([u32; MOVED_SLOTS]);
+
+impl Default for MovedCounts {
+    fn default() -> Self {
+        Self([0; MOVED_SLOTS])
+    }
+}
+
+/// Room for the counters a diagnostic of the unexplained reports names.
+pub(crate) const MOVED_SLOTS: usize = 64;
 /// Position reports the tracker refused in one frame, at least which, with none taken, is a
 /// failure. OUR CHOICE: a single refused report is ordinary (a jump, a duplicate); five
 /// in one frame with none taken is not. At the 1 s frame the real hour offers about 1,250 a frame.
@@ -165,6 +177,9 @@ pub struct RawFallback {
     episode_error: Option<&'static str>,
     unexplained: u64,
     offered: u64,
+    /// For the reports no disposition counter explained, how many moved each other counter
+    /// ([`crate::surveillance::OTHER_COUNTER_NAMES`]): a diagnostic, read by the scale tool's report.
+    unexplained_moved: MovedCounts,
     /// The most unexplained reports in any one frame, for the measurement.
     max_frame_unexplained: u32,
     /// Frames whose tracker output could not be built.
@@ -359,6 +374,19 @@ impl RawFallback {
         self.frame_short = short;
         let window = (1u8 << PARTIAL_WINDOW_FRAMES) - 1;
         self.short_recent = ((self.short_recent << 1) | u8::from(short)) & window;
+    }
+
+    /// Notes which other counters the unexplained report just noted moved.
+    pub(crate) fn note_unexplained_moved(&mut self, moved: &[bool; MOVED_SLOTS]) {
+        for (count, &did) in self.unexplained_moved.0.iter_mut().zip(moved) {
+            *count = count.saturating_add(u32::from(did));
+        }
+    }
+
+    /// Per other counter, the reports no disposition counter explained that moved it.
+    #[must_use]
+    pub fn unexplained_moved(&self) -> &[u32; MOVED_SLOTS] {
+        &self.unexplained_moved.0
     }
 
     /// Notes that the tracker failed in this frame (a panic while it applied a report). The frame
