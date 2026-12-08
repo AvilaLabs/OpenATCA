@@ -352,7 +352,7 @@ fn candidate_places(from: (i32, i32), to: (i32, i32)) -> [((i32, i32), u8); PLAC
         }
     }
     for (x, y, rows) in [
-        (tx, ty, -1),
+        (tx, ty, -1_i32),
         (tx, ty, 1),
         (tx, ty, -2),
         (tx, ty, 2),
@@ -362,7 +362,7 @@ fn candidate_places(from: (i32, i32), to: (i32, i32)) -> [((i32, i32), u8); PLAC
         if let Some(slot) = places.get_mut(next) {
             // Centred above: a row (the figures and a gap) up per step; below: the first starts a
             // gap under the point.
-            let y = if rows < 0 {
+            let y = if rows.is_negative() {
                 up(y, rows)
             } else {
                 up(y, rows).saturating_sub(i32::from(BLOCK_SIZE) * 16)
@@ -931,5 +931,147 @@ mod tests {
                 y1: 20
             }
         ));
+    }
+
+    // The edges of a segment test: a segment that only touches the box's side shares ink, one that
+    // stops short does not even when its line would cross the box, and a box wholly to one side
+    // of a segment inside its extent does not.
+    // REQ: OA-DSP-157
+    #[test]
+    fn a_segment_touches_a_box_at_its_edge_and_not_short_of_it() {
+        let r = [0, 0, 160, 160];
+        assert!(segment_hits((-100, 80), (0, 80), r, 0));
+        assert!(segment_hits((160, 80), (260, 80), r, 0));
+        assert!(segment_hits((80, -100), (80, 0), r, 0));
+        assert!(segment_hits((80, 160), (80, 260), r, 0));
+        assert!(!segment_hits((-100, 80), (-1, 80), r, 0));
+        assert!(!segment_hits((161, 80), (260, 80), r, 0));
+        assert!(!segment_hits((80, -100), (80, -1), r, 0));
+        assert!(!segment_hits((80, 161), (80, 260), r, 0));
+        // Short of the box, along a slope that would cross it.
+        assert!(!segment_hits((-200, 70), (-100, 90), r, 0));
+        assert!(!segment_hits((300, 70), (400, 90), r, 0));
+        assert!(!segment_hits((70, -200), (90, -100), r, 0));
+        assert!(!segment_hits((70, 300), (90, 400), r, 0));
+        // A box on either side of a long diagonal, inside its extent.
+        assert!(!segment_hits((0, 0), (400, 400), [200, 0, 260, 60], 0));
+        assert!(!segment_hits((0, 0), (400, 400), [0, 200, 60, 260], 0));
+        assert!(segment_hits((0, 0), (400, 400), [190, 190, 260, 260], 0));
+    }
+
+    // Whole-pixel boxes become sixteenths, each side by its own factor; boxes sharing only an
+    // edge, on any side, do not overlap.
+    // REQ: OA-DSP-157
+    #[test]
+    fn boxes_convert_to_sixteenths_and_adjacent_boxes_do_not_overlap() {
+        let b = TextBounds {
+            x0: 1,
+            y0: 2,
+            x1: 3,
+            y1: 4,
+        };
+        assert_eq!(box16(&b), [16, 32, 48, 64]);
+        let at = |x0, y0| TextBounds {
+            x0,
+            y0,
+            x1: x0 + 10,
+            y1: y0 + 10,
+        };
+        let m = at(50, 50);
+        for (x, y) in [(40, 50), (60, 50), (50, 40), (50, 60), (40, 40), (60, 60)] {
+            assert!(!boxes_overlap(&m, &at(x, y)), "{x} {y}");
+        }
+        for (x, y) in [(41, 50), (59, 50), (50, 41), (50, 59), (59, 59), (41, 41)] {
+            assert!(boxes_overlap(&m, &at(x, y)), "{x} {y}");
+            assert!(boxes_overlap(&at(x, y), &m), "{x} {y}");
+        }
+    }
+
+    // A rectangle and a circle are ink to the sixteenth of a pixel, on every side, and only on the
+    // cue's layer and above.
+    // REQ: OA-DSP-157
+    #[test]
+    fn a_rectangle_and_a_circle_are_ink_to_the_sixteenth_of_a_pixel_on_every_side() {
+        // The candidate is 100,100 to 120,110 pixels: 1600,1600 to 1920,1760 in sixteenths. Each
+        // shape is a square 128 wide (a circle of radius 48 with its pixel of reach).
+        let candidate = TextBounds {
+            x0: 100,
+            y0: 100,
+            x1: 120,
+            y1: 110,
+        };
+        let far = [((-9999, -9999), (-9999, -9999)); 2];
+        let hits = |circle: bool, layer: u8, x0: i32, y0: i32| {
+            let mut l = big_list();
+            if circle {
+                push_circle(&mut l, (x0 + 64, y0 + 64), 48, palette::DIM_TEXT, layer).unwrap();
+            } else {
+                push_rect(
+                    &mut l,
+                    (x0, y0),
+                    (x0 + 128, y0 + 128),
+                    palette::DIM_TEXT,
+                    layer,
+                )
+                .unwrap();
+            }
+            touches_ink(&l, counts(&l), &candidate, far)
+        };
+        let block = crate::core::traffic::LAYER_BLOCK;
+        for circle in [false, true] {
+            // Touching on each side is not ink; a sixteenth in is.
+            for (x, y) in [
+                (1600 - 128, 1600),
+                (1920, 1600),
+                (1600, 1600 - 128),
+                (1600, 1760),
+            ] {
+                assert!(!hits(circle, block, x, y), "{circle} {x} {y}");
+            }
+            for (x, y) in [
+                (1600 - 127, 1600),
+                (1919, 1600),
+                (1600, 1600 - 127),
+                (1600, 1759),
+            ] {
+                assert!(hits(circle, block, x, y), "{circle} {x} {y}");
+            }
+            // Clear of it on every side and corner.
+            for (x, y) in [
+                (0, 1600),
+                (4000, 1600),
+                (1600, 0),
+                (1600, 4000),
+                (0, 0),
+                (4000, 0),
+                (0, 4000),
+                (4000, 4000),
+            ] {
+                assert!(!hits(circle, block, x, y), "{circle} {x} {y}");
+            }
+            // On a map layer it is not ink.
+            assert!(!hits(circle, crate::core::scene::LAYER_TEXT, 1600, 1600));
+        }
+    }
+
+    // The sixteen places, in order, for a line whose ends do not make round numbers.
+    // REQ: OA-DSP-157
+    #[test]
+    fn the_sixteen_places_are_in_order() {
+        let row = TEXT_OFFSET16 + 160;
+        let (from, to) = ((1001, 2001), (3000, 3400));
+        let (mx, my) = (2000, 2700);
+        let mut want = Vec::new();
+        for rows in [0, -1, 1, -2, 2] {
+            want.push(((to.0 + TEXT_OFFSET16, to.1 + rows * row), ALIGN_LEFT));
+            want.push(((to.0 - TEXT_OFFSET_LEFT16, to.1 + rows * row), ALIGN_RIGHT));
+        }
+        want.push(((to.0, to.1 - row), ALIGN_CENTRE));
+        want.push(((to.0, to.1 + row - 160), ALIGN_CENTRE));
+        want.push(((to.0, to.1 - 2 * row), ALIGN_CENTRE));
+        want.push(((to.0, to.1 + 2 * row - 160), ALIGN_CENTRE));
+        want.push(((mx, my - row), ALIGN_CENTRE));
+        want.push(((mx, my + row - 160), ALIGN_CENTRE));
+        assert_eq!(candidate_places(from, to).to_vec(), want);
     }
 }

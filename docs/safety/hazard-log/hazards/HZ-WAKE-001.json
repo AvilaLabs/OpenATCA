@@ -229,6 +229,26 @@
     },
     {
       "requirement_id": "OA-DSP-157",
+      "file": "crates/oa-display/src/core/wake_cue.rs",
+      "test_name": "a_segment_touches_a_box_at_its_edge_and_not_short_of_it"
+    },
+    {
+      "requirement_id": "OA-DSP-157",
+      "file": "crates/oa-display/src/core/wake_cue.rs",
+      "test_name": "boxes_convert_to_sixteenths_and_adjacent_boxes_do_not_overlap"
+    },
+    {
+      "requirement_id": "OA-DSP-157",
+      "file": "crates/oa-display/src/core/wake_cue.rs",
+      "test_name": "a_rectangle_and_a_circle_are_ink_to_the_sixteenth_of_a_pixel_on_every_side"
+    },
+    {
+      "requirement_id": "OA-DSP-157",
+      "file": "crates/oa-display/src/core/wake_cue.rs",
+      "test_name": "the_sixteen_places_are_in_order"
+    },
+    {
+      "requirement_id": "OA-DSP-157",
       "file": "tools/oa-regional-session/src/wake_session_tests.rs",
       "test_name": "the_figures_never_overlap_a_block_a_leader_or_other_text_in_a_frame"
     },
