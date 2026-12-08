@@ -22,6 +22,14 @@ FAA aeronautical data is public. The CIFP customer agreement obliges recipients 
 own users of reported CIFP errors and to report CIFP errors they discover to FAA Aeronautical
 Information Services. See `docs/M0_DESIGN.md`, "Obligations from the data".
 
+## ADS-B data from adsb.lol
+
+Contains airplane data from [adsb.lol](https://adsb.lol) licensed under ODbL 1.0. The recorded
+hour used by the whole-NAS check and the web demo (`validation/real-hour/`) and the excerpt in
+`testdata/adsblol/` come from adsb.lol's globe history; the licence text is in
+`testdata/adsblol/LICENSE`. adsb.lol agreed on 30 Nov 2026 that the excerpt may be kept in this
+repository.
+
 ## Generated radar site grid (no external data)
 
 The multi-site simulation (`oa-sensorsim --grid <spacing_nm>`, `crates/oa-sensorsim/src/grid.rs`)

@@ -53,6 +53,8 @@ current limits. The most important are:
 - some aircraft are not yet tracked;
 - radar fusion is not yet enabled in the product.
 
+Contains airplane data from [adsb.lol](https://adsb.lol) licensed under ODbL 1.0.
+
 ## What comes next
 
 - Close the limits listed in [docs/STATUS.md](docs/STATUS.md). Safety-net inputs and settings come
