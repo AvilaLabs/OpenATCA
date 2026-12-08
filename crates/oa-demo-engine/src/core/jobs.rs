@@ -63,7 +63,7 @@ impl DemoEngine {
         }
         let c = self.job.counts;
         format!(
-            "OFFERED IN {}  HANDED OUT {}  LEFT WITH NO HANDOFF {}",
+            "IN {}  OUT {}  LEFT UNHANDED {}",
             c.offers_in, c.handoffs_out, c.no_handoff
         )
     }
@@ -129,13 +129,17 @@ impl DemoEngine {
 
     /// The aircraft a neighbour has offered to this position and it has not accepted.
     pub fn offered_to_us(&self) -> alloc::vec::Vec<u32> {
-        self.histories
+        let mut list: alloc::vec::Vec<u32> = self
+            .histories
             .iter()
             .filter(|h| {
                 h.present && matches!(self.handoffs.get(h.address), Some(Handoff::OfferedToUs(_)))
             })
             .map(|h| h.address)
-            .collect()
+            .collect();
+        list.sort_unstable();
+        list.dedup();
+        list
     }
 
     /// The name an aircraft is entered by: its callsign.

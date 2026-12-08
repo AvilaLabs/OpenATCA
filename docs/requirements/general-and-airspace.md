@@ -757,7 +757,7 @@ This check is a library. No product binary runs it yet, and it has been run only
   the controller's to hand off: `EAST UAL499` offers it, the answer states the delay, `OFFERED TO EAST. EAST TAKES IT IN
   10 S`, and the neighbour says `UAL499 HANDOFF ACCEPTED BY EAST` ten seconds later (`NEIGHBOUR_ACCEPT_MS`). An
   aircraft owned that reaches the boundary with no handoff stays owned, is not handed off for the controller, and is counted
-  on the position line: `OFFERED IN n  HANDED OUT n  LEFT WITH NO HANDOFF n`. The states and colours are the product's
+  on the position line: `IN n  OUT n  LEFT UNHANDED n` (offers in, handoffs out, left with no handoff). The states and colours are the product's
   (OFFERED and ACCEPTED, OA-DSP-112). The product draws no late or handoff-needed indication, so the demo draws none.
   The handoff scenario scripts its own neighbours and the job is off in a scenario. Over the hour of free play, the offers in,
   handoffs out and aircraft left with no handoff are, at positions 1 to 4: with no controller (63, 0, 68), (88, 0, 70),
