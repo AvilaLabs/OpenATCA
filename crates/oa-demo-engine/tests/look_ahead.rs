@@ -199,7 +199,7 @@ fn watch(truth: &Truth, mut session: Session, inputs: &[Input], to_ms: u64) -> V
         for a in session.engine().active_ca_alerts() {
             let key = (a.addr_a, a.addr_b, a.start_ns);
             here.insert(key);
-            if !open.contains_key(&key) {
+            if let std::collections::btree_map::Entry::Vacant(slot) = open.entry(key) {
                 let start_ms = (a.start_ns - EPOCH_NS) / 1_000_000;
                 let pair = pair_of(
                     truth.address_of_alert(a.addr_a, start_ms),
@@ -210,13 +210,9 @@ fn watch(truth: &Truth, mut session: Session, inputs: &[Input], to_ms: u64) -> V
                     start_s: start_ms / 1_000,
                     gone_s: None,
                 });
-                open.insert(key, seen.len() - 1);
+                slot.insert(seen.len() - 1);
             }
         }
-        open.retain(|_, &mut i| {
-            // Kept below: those still shown.
-            seen[i].gone_s.is_none()
-        });
         let gone: Vec<_> = open
             .iter()
             .filter(|(k, _)| !here.contains(k))
