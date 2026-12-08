@@ -459,14 +459,14 @@ impl Session {
             return Err(EngineError::Scenario("the output is not one frame long"));
         }
         // A whole pixel at a time: the engine's little-endian word is 0xXXRRGGBB, the page's is
-        // 0xFFBBGGRR, so red and blue swap and alpha is set. Four byte moves a pixel took most of a
-        // frame's time in the browser.
+        // 0xFFBBGGRR, so red and blue swap and alpha is set. Four byte moves a pixel took about a fifth of a
+        // frame's time natively and more in the browser.
         for (to, from) in out.chunks_exact_mut(4).zip(frame.pixels.chunks_exact(4)) {
             if let (Ok(to), Ok(from)) = (<&mut [u8; 4]>::try_from(to), <[u8; 4]>::try_from(from)) {
                 let word = u32::from_le_bytes(from);
                 let swapped =
                     (word & 0x0000_ff00) | (word << 16 & 0x00ff_0000) | (word >> 16 & 0x0000_00ff);
-                *to = (swapped | 0xff00_0000).to_le_bytes();
+                *to = u32::to_le_bytes(swapped | 0xff00_0000);
             }
         }
         Ok(())
