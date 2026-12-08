@@ -2719,8 +2719,8 @@ pub(crate) struct FurnitureLayout {
     /// Text size and row pitch of the coast list, pixels.
     pub coast_size: u8,
     pub status_chars: usize,
-    /// Text size of the `SURVEILLANCE LOST` word, pixels.
-    pub lost_size: u8,
+    /// Height of the `SURVEILLANCE LOST` word with its step line under it, pixels.
+    pub lost_unit_px: i32,
 }
 
 /// Pixels between the reserved area of an alert list and the furniture below it. The rows' padded
@@ -2770,7 +2770,7 @@ pub(crate) fn furniture_layout_with(top_inset_px: u32, sizes: &TextSizes) -> Fur
         coast_chars: coast::COAST_LIST_MAX_CHARS,
         coast_size: sizes.coast_list,
         status_chars: status::STATUS_AREA_MAX_CHARS,
-        lost_size: sizes.surveillance_lost,
+        lost_unit_px: oa_display::core::safety::surveillance_lost_unit_height_px(sizes),
     }
 }
 
@@ -2883,14 +2883,15 @@ pub(crate) fn furniture_min_width_px(layout: FurnitureLayout) -> i32 {
 const MAX_FURNITURE_WIDTH_PX: i32 = 8_192;
 
 /// The least frame height that holds the furniture above the footer line: the stamp's padded
-/// bounds start 2 px above its anchor. The `SURVEILLANCE LOST` word must also have a place below
-/// the status rows, when it cannot stand clear of them at the centre: its padded bounds begin 2 px
-/// below the last row's padded end and run the word's size and 2 px more.
+/// bounds start 2 px above its anchor. The `SURVEILLANCE LOST` word and its step line, as one unit,
+/// must also have a place below the status rows, when they cannot stand clear of them at the
+/// centre: the unit's padded bounds begin 2 px below the last row's padded end and run the word's
+/// size, the gap, the step line's size and 2 px more.
 pub(crate) fn furniture_min_height_px(layout: FurnitureLayout) -> i32 {
     let footer = layout.coast_bottom_px.max(layout.status_bottom_px)
         + oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX
         + 2;
-    let notice = layout.status_bottom_px + 2 + 2 + i32::from(layout.lost_size) + 2;
+    let notice = layout.status_bottom_px + 2 + 2 + layout.lost_unit_px + 2;
     footer.max(notice)
 }
 
@@ -9322,37 +9323,52 @@ fn surveillance_present_controls_inner(
     Ok((digest, final_monitor_stats))
 }
 
-/// Draws the `SURVEILLANCE LOST` notice centred in the scope, or, when the rows of an alert list,
-/// the coast list or the status area (`furniture`, the text rows those two took) stand where it
-/// would cover them, below the lowest of those rows, and again below any row it then reaches. A
-/// row is covered when the ink of the row and the word overlap, the ink being the padded bounds
-/// less their 2 px margin; the padded bounds may touch or overlap where the ink does not. The rows
-/// never move. Where the frame has no room below them the notice stays centred, over the rows:
-/// it's never left out and the frame is never refused for it (`furniture_fits` keeps the room).
+/// Draws the `SURVEILLANCE LOST` notice, the word with its step line directly under it, centred in
+/// the scope, or, when the rows of an alert list, the coast list or the status area (`furniture`,
+/// the text rows those two took) stand where either line would be drawn, the whole unit below the
+/// lowest of those rows, and again below any row it then reaches. A row is covered when the ink of
+/// the row and of a line overlap, the ink being the padded bounds less their 2 px margin; the padded
+/// bounds may touch or overlap where the ink does not. The rows never move. Where the frame has no
+/// room below them the notice stays centred, over the rows: it's never left out and the frame is
+/// never refused for it (`furniture_fits` keeps the room).
 fn append_lost_notice(
     list: &mut DisplayList,
     proj: &oa_display::core::project::Projection,
     sizes: &TextSizes,
     furniture: (usize, usize),
 ) -> Result<(), String> {
+    use oa_display::core::safety::{
+        SURVEILLANCE_LOST_STEP, SURVEILLANCE_LOST_STEP_GAP_PX, SURVEILLANCE_LOST_TEXT,
+    };
     let size = sizes.surveillance_lost;
     let inset = i32::try_from(proj.top_inset).map_err(|_| "scope inset")?;
     let width = i32::try_from(proj.width).map_err(|_| "scope width")?;
     let centred_top =
         (inset + i32::try_from(proj.height).map_err(|_| "scope height")?) / 2 - i32::from(size) / 2;
-    let notice_at = |top: i32| {
-        font::text_block_bounds_px(
-            (width / 2 * 16, top * 16),
-            size,
-            oa_display::core::list::ALIGN_CENTRE,
-            oa_display::core::safety::SURVEILLANCE_LOST_TEXT.len(),
-            1,
-            u32::from(size) + 2,
-        )
+    // The padded bounds of the word and of its step line when the word's top is at `top`.
+    let unit_at = |top: i32| {
+        let line = |at: i32, size: u8, chars: usize| {
+            font::text_block_bounds_px(
+                (width / 2 * 16, at * 16),
+                size,
+                oa_display::core::list::ALIGN_CENTRE,
+                chars,
+                1,
+                u32::from(size) + 2,
+            )
+        };
+        [
+            line(top, size, SURVEILLANCE_LOST_TEXT.len()),
+            line(
+                top + i32::from(size) + SURVEILLANCE_LOST_STEP_GAP_PX,
+                sizes.banner,
+                SURVEILLANCE_LOST_STEP.len(),
+            ),
+        ]
     };
     let list_pitch = alert_list_pitch(sizes.alert_list)?;
     let first_row_y = (alert_list_band_top(proj, sizes)? + CA_LIST_MARGIN_PX) * 16;
-    // The padded bounds of every row the word must keep clear of.
+    // The padded bounds of every row the unit must keep clear of.
     let mut rows = Vec::new();
     for row in 0..list.texts.x.len() {
         if text_at(list, row).is_empty() {
@@ -9381,18 +9397,19 @@ fn append_lost_notice(
     let mut clear_top: Option<i32> = None;
     let mut top = centred_top;
     for _ in 0..=rows.len() {
-        let notice = notice_at(top);
         let below = rows
             .iter()
             .filter(|b| {
-                b.x0 + 2 < notice.x1 - 2
-                    && notice.x0 + 2 < b.x1 - 2
-                    && b.y0 + 2 < notice.y1 - 2
-                    && notice.y0 + 2 < b.y1 - 2
+                unit_at(top).iter().any(|notice| {
+                    b.x0 + 2 < notice.x1 - 2
+                        && notice.x0 + 2 < b.x1 - 2
+                        && b.y0 + 2 < notice.y1 - 2
+                        && notice.y0 + 2 < b.y1 - 2
+                })
             })
             .map(|b| b.y1 + 2)
             .max();
-        // The notice's padded bounds start 2 px above its anchor.
+        // The unit's padded bounds start 2 px above its anchor.
         match below {
             Some(t) if t > top => {
                 clear_top = Some(t);

@@ -1278,15 +1278,29 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 id = "MSG-096"
 text = "SURVEILLANCE LOST"
 condition = "no surveillance reaches the picture"
+next_action = "the line directly under the word carries the step"
+source = "crates/oa-display/src/core/safety.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+why = "the word stays at its 24 px size and the step is drawn as a second line directly under it (REPORT TO TECHNICIAN, row below), as one unit that keeps clear of the lists and the status rows"
+
+[[message]]
+id = "MSG-513"
+text = "REPORT TO TECHNICIAN"
+condition = "no surveillance reaches the picture (the line under the SURVEILLANCE LOST word)"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
 in_text = false
-changed = false
+changed = true
 no_action = false
-held = true
-technician = false
-why = "the text with its next step is 40 characters, 960 px wide at its 24 px size; it would not stand clear of the coast list and the status area at the 962 px minimum width, so where the step is drawn needs a layout decision"
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-097"

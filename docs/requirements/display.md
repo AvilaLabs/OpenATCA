@@ -1094,7 +1094,12 @@ frame of their feed has been fed (as the ADS-B table is).
     and a row may touch or overlap while their ink stays apart. At 962 x 600 the notice's box touches the conflict list's
     by 1 px with the ink 3 px apart. The status area's rows are 36 characters wide and reach in under the centred notice
     on a frame narrower than about 1156 px, so the notice goes below them, and the least frame height keeps room for it
-    there (the status rows' end, 2 px, 2 px of padding, the notice's size and 2 px).
+    there (the status rows' end, 2 px, 2 px of padding, the unit's height and 2 px).
+  - **Step line.** The notice is two lines drawn as one unit: the `SURVEILLANCE LOST` word at 24 px, unchanged, and
+    `REPORT TO TECHNICIAN` directly under it at the banner's 12 px, centred on the same column, in the same alert
+    colour, its top 31 px under the word's top (the word's 24 px and a 7 px gap). A row covered by the ink of either
+    line moves the whole unit below it, and again below any row it then reaches. The unit stays centred where there is
+    no room below, as the word alone did.
   - **Small frames.** Where there is no room below the rows the notice stays centred over them. It is never left out, and
     a frame is never refused for it.
   - **Refused entries.** A QUIT the console cannot honour is refused on the console row with its reason, and the session

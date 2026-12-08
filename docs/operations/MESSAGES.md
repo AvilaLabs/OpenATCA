@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-512 texts, 474 of them failures or refusals: 115 already named a next action, 348 changed to name one (193 of them say REPORT TO TECHNICIAN), 10 need none, 1 are held (their text is not changed yet, see the why of each row).
+513 texts, 475 of them failures or refusals: 115 already named a next action, 350 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -104,7 +104,8 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-093 | ` NOT LOADED - REPORT TO TECHNICIAN (` | special-use volumes were not loaded | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-094 | ` INACTIVE (` | special-use areas are held inactive | none: not a failure | `crates/oa-display/src/core/safety.rs` |
 | MSG-095 | `SAFETY DISPLAY ERROR - REPORT TO TECHNICIAN: ` | the safety display could not be built | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-096 | `SURVEILLANCE LOST` | no surveillance reaches the picture | REPORT TO TECHNICIAN (held: the text with its next step is 40 characters, 960 px wide at its 24 px size; it would not stand clear of the coast list and the status area at the 962 px minimum width, so where the step is drawn needs a layout decision) | `crates/oa-display/src/core/safety.rs` |
+| MSG-096 | `SURVEILLANCE LOST` | no surveillance reaches the picture | the line directly under the word carries the step | `crates/oa-display/src/core/safety.rs` |
+| MSG-513 | `REPORT TO TECHNICIAN` | no surveillance reaches the picture (the line under the SURVEILLANCE LOST word) | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-097 | `NOT PROVIDED - REPORT TO TECHNICIAN: ` | this build provides none of the named functions | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-098 | `MODE FLIGHT DATA ONLY \| FUSION OFF` | the scope shows flight data without surveillance | none: not a failure | `crates/oa-display/src/core/status_strip.rs` |
 | MSG-099 | `MODE SURVEILLANCE \| FUSION OFF` | the scope shows surveillance without fusion | none: not a failure | `crates/oa-display/src/core/status_strip.rs` |

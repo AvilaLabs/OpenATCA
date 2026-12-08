@@ -1747,7 +1747,14 @@ fn surveillance_lost_is_drawn_large_and_centred_in_the_scope_area() {
     let mut l = list_new(safety_caps()).unwrap();
     let p = proj();
     build_surveillance_lost(&mut l, &p).unwrap();
-    assert_eq!(texts(&l), ["SURVEILLANCE LOST"]);
+    assert_eq!(texts(&l), ["SURVEILLANCE LOST", "REPORT TO TECHNICIAN"]);
+    // The step line stands directly under the word: the word's 24 px and a 7 px gap lower, at the
+    // banner's 12 px, on the same centre and in the same colour.
+    assert_eq!(l.texts.size[1], 12);
+    assert_eq!(l.texts.colour[1], pal::ALERT);
+    assert_eq!(l.texts.align[1], ALIGN_CENTRE);
+    assert_eq!(l.texts.x[1], l.texts.x[0]);
+    assert_eq!(l.texts.y[1], l.texts.y[0] + (24 + 7) * 16);
     // At least three times the 7 px mode-row text (and 8 px safety rows).
     assert!(l.texts.size[0] >= 3 * 8);
     assert_eq!(l.texts.size[0], SURVEILLANCE_LOST_SIZE);
@@ -1783,8 +1790,9 @@ fn surveillance_lost_is_drawn_large_and_centred_in_the_scope_area() {
     );
 }
 
-// Derivation: the word is 24 px high, so in a 600 px frame the last line it fits at is 576. One pixel lower, or with no
-// line given, it's centred: the scope area runs from 104 to 600, its middle is 352, less half of 24 is 340.
+// Derivation: the word and its step line are one unit 24 + 7 + 12 = 43 px high, so in a 600 px frame the last line it
+// fits at is 557. One pixel lower, or with no line given, it's centred: the scope area runs from 104 to 600, its
+// middle is 352, less half of 24 is 340. The step line is 31 px under the word's top.
 // REQ: OA-DSP-124
 #[test]
 fn the_lost_notice_goes_where_it_is_asked_while_it_fits_and_is_centred_otherwise() {
@@ -1792,17 +1800,22 @@ fn the_lost_notice_goes_where_it_is_asked_while_it_fits_and_is_centred_otherwise
     for (asked, top) in [
         (None, 340),
         (Some(500), 500),
-        (Some(576), 576),
-        (Some(577), 340),
+        (Some(557), 557),
+        (Some(558), 340),
         (Some(i32::MAX), 340),
     ] {
         let mut l = list_new(safety_caps()).unwrap();
         oa_display::core::safety::build_surveillance_lost_clear_of(&mut l, &proj(), &sizes, asked)
             .unwrap();
-        assert_eq!(texts(&l), ["SURVEILLANCE LOST"]);
+        assert_eq!(texts(&l), ["SURVEILLANCE LOST", "REPORT TO TECHNICIAN"]);
         assert_eq!(
             (l.texts.x[0], l.texts.y[0]),
             (400 * 16, top * 16),
+            "{asked:?}"
+        );
+        assert_eq!(
+            (l.texts.x[1], l.texts.y[1]),
+            (400 * 16, (top + 31) * 16),
             "{asked:?}"
         );
     }
@@ -2370,9 +2383,9 @@ mod text_sizes {
     #[test]
     fn data_age_surveillance_lost_and_ca_status_follow_their_sizes() {
         let p = projection(LEGEND_STRIP_PX);
-        for (sizes, note, strip_note, lost, ca) in [
-            (TEXT_SIZES_TODAY, 12, 7, 24, 12),
-            (SEVENTEEN, 17, 17, 17, 17),
+        for (sizes, note, strip_note, lost, banner, ca) in [
+            (TEXT_SIZES_TODAY, 12, 7, 24, 12, 12),
+            (SEVENTEEN, 17, 17, 17, 17, 17),
         ] {
             let mut l = list_new(safety_caps()).unwrap();
             build_data_age_with(&mut l, &p, Some(NOW), NOW, 5 * S, false, &sizes).unwrap();
@@ -2384,7 +2397,7 @@ mod text_sizes {
                 align: ALIGN_RIGHT,
             };
             build_ca_status_with(&mut l, &st, &inh, NOW, 0, place, &sizes).unwrap();
-            assert_eq!(l.texts.size, [note, strip_note, lost, ca]);
+            assert_eq!(l.texts.size, [note, strip_note, lost, banner, ca]);
         }
     }
 

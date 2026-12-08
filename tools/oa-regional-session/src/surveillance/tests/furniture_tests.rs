@@ -171,10 +171,15 @@ fn the_furniture_stands_clear_of_every_other_row_with_every_list_full() {
                 // less their 2 px margin (`append_lost_notice`): at 962 px its padded box touches
                 // the CA list's by 1 px with the ink 3 px apart.
                 let ink = |r: Rect| (r.0 + 2, r.1 + 2, r.2 - 2, r.3 - 2);
-                let notice = text_at(&d.list, i) == "SURVEILLANCE LOST"
-                    || text_at(&d.list, j) == "SURVEILLANCE LOST";
+                let is_notice = |row: usize| {
+                    ["SURVEILLANCE LOST", "REPORT TO TECHNICIAN"].contains(&text_at(&d.list, row))
+                };
+                let notice = is_notice(i) || is_notice(j);
+                // The two lines of the notice are one unit, with ink 2 px apart (below).
+                let one_unit = is_notice(i) && is_notice(j);
                 assert!(
                     same_list
+                        || one_unit
                         || disjoint(rows[i], rows[j])
                         || (notice && disjoint(ink(rows[i]), ink(rows[j]))),
                     "{width}x{height}: {:?} {:?} overlaps {:?} {:?}",
@@ -203,18 +208,21 @@ fn ink_of(r: Rect) -> Rect {
     (r.0 + 2, r.1 + 2, r.2 - 2, r.3 - 2)
 }
 
-/// The ink rectangles of the `SURVEILLANCE LOST` word and of the rows it must stand clear of in
-/// `d`: the two alert lists, the coast list and the status area.
-fn lost_word_and_rows(d: &Drawn) -> (Rect, Vec<(String, Rect)>) {
+/// The ink rectangles of the `SURVEILLANCE LOST` word, of its step line and of the rows they must
+/// stand clear of in `d`: the two alert lists, the coast list and the status area.
+fn lost_word_and_rows(d: &Drawn) -> (Rect, Rect, Vec<(String, Rect)>) {
     let rows = bounds_of(&d.list);
-    let word = (0..rows.len())
-        .find(|&row| text_at(&d.list, row) == "SURVEILLANCE LOST")
-        .expect("the notice is drawn");
+    let find = |text: &str| {
+        (0..rows.len())
+            .find(|&row| text_at(&d.list, row) == text)
+            .expect("the notice is drawn")
+    };
+    let (word, step) = (find("SURVEILLANCE LOST"), find("REPORT TO TECHNICIAN"));
     let others = (d.ca.0..d.status.1)
         .filter(|&row| !text_at(&d.list, row).is_empty())
         .map(|row| (text_at(&d.list, row).to_owned(), ink_of(rows[row])))
         .collect();
-    (ink_of(rows[word]), others)
+    (ink_of(rows[word]), ink_of(rows[step]), others)
 }
 
 // Derivation: the status area's longest row is 36 characters (`SURV FAILED - REPORT TO
@@ -237,21 +245,23 @@ fn the_lost_word_is_ink_clear_of_the_status_area_the_coast_list_and_both_alert_l
         for height in (600..=900).step_by(10) {
             let s = session_at(width, height).expect("a frame that holds the furniture");
             let d = draw_all(&s, 12, 12);
-            let (word, others) = lost_word_and_rows(&d);
+            let (word, step, others) = lost_word_and_rows(&d);
             for (text, ink) in &others {
                 assert!(
-                    disjoint(word, *ink),
-                    "{width}x{height}: the word {word:?} meets {text:?} {ink:?}"
+                    disjoint(word, *ink) && disjoint(step, *ink),
+                    "{width}x{height}: the word {word:?} or its step line {step:?} meets {text:?} {ink:?}"
                 );
             }
-            // The word is inside the frame whole.
-            assert!(
-                word.0 >= 0
-                    && word.1 >= 0
-                    && word.2 <= i32::try_from(width).unwrap()
-                    && word.3 <= i32::try_from(height).unwrap(),
-                "{width}x{height}: the word {word:?} is not whole in the frame"
-            );
+            // Both lines are inside the frame whole.
+            for line in [word, step] {
+                assert!(
+                    line.0 >= 0
+                        && line.1 >= 0
+                        && line.2 <= i32::try_from(width).unwrap()
+                        && line.3 <= i32::try_from(height).unwrap(),
+                    "{width}x{height}: the line {line:?} is not whole in the frame"
+                );
+            }
             checked += 1;
             // Centred at the middle of the scope's rows unless a row was in its place.
             let centred = (i32::try_from(s.scope.view.proj.top_inset).unwrap()
@@ -277,7 +287,7 @@ fn the_lost_word_is_ink_clear_of_the_status_area_the_coast_list_and_both_alert_l
 fn the_word_moved_below_the_status_rows_stands_four_px_under_their_ink() {
     let s = session_at(1024, 768).expect("session");
     let d = draw_all(&s, 12, 12);
-    let (word, others) = lost_word_and_rows(&d);
+    let (word, _, others) = lost_word_and_rows(&d);
     let status_ink_bottom = others
         .iter()
         .filter(|(_, ink)| ink.2 > word.0 && ink.0 < word.2)
@@ -289,6 +299,33 @@ fn the_word_moved_below_the_status_rows_stands_four_px_under_their_ink() {
         4,
         "ink gap {word:?} {status_ink_bottom}"
     );
+}
+
+// Derivation: the step line stands directly under the word as one unit with it: its top is the
+// word's top plus the word's 24 px and the 7 px gap, 31 px lower, on the same centre column. The ink
+// of a row is its padded bounds less 2 px; a one-line row's ink is its size plus 5 px high from its
+// top, so the word's ink runs T to T + 29 and the step line's from T + 31: the ink gap is 2 px.
+// REQ: OA-DSP-124
+#[test]
+fn the_step_line_stands_under_the_word_at_a_pinned_gap_on_the_same_centre() {
+    let s = session_at(962, 600).expect("session");
+    let d = draw_all(&s, 12, 12);
+    let rows = bounds_of(&d.list);
+    let row_of = |text: &str| {
+        (0..rows.len())
+            .find(|&row| text_at(&d.list, row) == text)
+            .expect("the notice is drawn")
+    };
+    let (word, step) = (row_of("SURVEILLANCE LOST"), row_of("REPORT TO TECHNICIAN"));
+    assert_eq!(d.list.texts.size[word], 24);
+    assert_eq!(d.list.texts.size[step], 12);
+    assert_eq!(d.list.texts.x[word], d.list.texts.x[step], "one centre");
+    assert_eq!(d.list.texts.colour[word], d.list.texts.colour[step]);
+    assert_eq!(d.list.texts.colour[step], oa_display::core::palette::ALERT);
+    assert_eq!(d.list.texts.y[step] - d.list.texts.y[word], (24 + 7) * 16);
+    let (w, t) = (ink_of(rows[word]), ink_of(rows[step]));
+    assert_eq!(t.1 - w.3, 2);
+    assert!(disjoint(w, t));
 }
 
 // Derivation: at 962 x 600 the word stands centred between the CA list's last row (its heading,
@@ -386,6 +423,14 @@ fn a_frame_one_pixel_under_the_limit_is_refused_by_name_and_the_limit_itself_sta
     let least_height = top + 8 + 144 + 4 + 140 + 22 + 2;
     assert_eq!(least_height, 600);
     assert_eq!(furniture_min_height_px(layout), 600);
+    // The word with its step line is a unit 24 + 7 + 12 = 43 px high; below the status rows it
+    // needs the rows' end 536 + 2 + 2 + 43 + 2 = 585, under the 600 the footer needs, so the
+    // least height stays 600.
+    assert_eq!(layout.lost_unit_px, 43);
+    assert_eq!(
+        layout.status_bottom_px + 2 + 2 + layout.lost_unit_px + 2,
+        585
+    );
     // Each list's own end. Coast list: top inset + 8 + 144 + 4 + 10 rows of 14. Status area: top
     // inset + 8 + 160 (heading, doubt note and 8 rows of 16) + 4 + 6 rows of 14.
     let top = i32::try_from(top).expect("top");

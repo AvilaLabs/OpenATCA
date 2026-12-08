@@ -832,9 +832,21 @@ pub const SURVEILLANCE_LOST_TEXT: &str = "SURVEILLANCE LOST";
 /// Its size: three times the 8 px safety-row text, more than three times the 7 px mode row.
 pub const SURVEILLANCE_LOST_SIZE: u8 = 24;
 
+/// The step line drawn directly under the word: what to do when surveillance is lost.
+pub const SURVEILLANCE_LOST_STEP: &str = "REPORT TO TECHNICIAN";
+/// Pixels between the word's anchor box (its top plus its size) and the top of the step line.
+pub const SURVEILLANCE_LOST_STEP_GAP_PX: i32 = 7;
+
+/// The height of the word and its step line as one unit, pixels: the word's size, the gap and the
+/// step line's size (`sizes.banner`).
+pub fn surveillance_lost_unit_height_px(sizes: &TextSizes) -> i32 {
+    i32::from(sizes.surveillance_lost) + SURVEILLANCE_LOST_STEP_GAP_PX + i32::from(sizes.banner)
+}
+
 /// Draws [`SURVEILLANCE_LOST_TEXT`] at [`SURVEILLANCE_LOST_SIZE`] in the alert colour, centred in
-/// the scope area (below the reserved top band). Refused, drawing nothing, when it is wider than
-/// the frame.
+/// the scope area (below the reserved top band), with [`SURVEILLANCE_LOST_STEP`] directly under it
+/// at the banner's size, centred under the word in the same colour. Refused, drawing nothing, when
+/// the word is wider than the frame.
 pub fn build_surveillance_lost(l: &mut DisplayList, proj: &Projection) -> Result<(), DisplayError> {
     build_surveillance_lost_with(l, proj, &TEXT_SIZES_TODAY)
 }
@@ -870,8 +882,15 @@ pub fn build_surveillance_lost_clear_of(
     let centre_y =
         i32::try_from((u64::from(proj.top_inset) + u64::from(proj.height)) / 2).unwrap_or(i32::MAX);
     let centred_top = centre_y.saturating_sub(i32::from(size) / 2);
+    // The word keeps its centred place; a caller's clear line moves the word and its step line as
+    // one unit, and only when the whole unit fits above the frame's foot.
     let top = match clear_top_px {
-        Some(t) if i64::from(t) + i64::from(size) <= i64::from(proj.height) => t,
+        Some(t)
+            if i64::from(t) + i64::from(surveillance_lost_unit_height_px(sizes))
+                <= i64::from(proj.height) =>
+        {
+            t
+        }
         _ => centred_top,
     };
     push_text(
@@ -882,6 +901,20 @@ pub fn build_surveillance_lost_clear_of(
         palette::ALERT,
         LAYER_BANNER,
         SURVEILLANCE_LOST_TEXT,
+    )?;
+    push_text(
+        l,
+        (
+            px(centre_x),
+            px(top
+                .saturating_add(i32::from(size))
+                .saturating_add(SURVEILLANCE_LOST_STEP_GAP_PX)),
+        ),
+        sizes.banner,
+        ALIGN_CENTRE,
+        palette::ALERT,
+        LAYER_BANNER,
+        SURVEILLANCE_LOST_STEP,
     )
 }
 

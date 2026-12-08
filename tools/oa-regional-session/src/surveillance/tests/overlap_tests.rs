@@ -54,7 +54,7 @@ fn ink_items(list: &DisplayList, owners: &[(&str, std::ops::Range<usize>)]) -> V
             .unwrap_or_else(|| {
                 if text.contains("CURRENT POSITIONS") {
                     "stamp".to_owned()
-                } else if text == "SURVEILLANCE LOST" {
+                } else if text == "SURVEILLANCE LOST" || text == "REPORT TO TECHNICIAN" {
                     "lost notice".to_owned()
                 } else if layer == oa_display::core::traffic::LAYER_BLOCK {
                     "data block".to_owned()
@@ -65,7 +65,8 @@ fn ink_items(list: &DisplayList, owners: &[(&str, std::ops::Range<usize>)]) -> V
         let alert = list.texts.colour[row] == palette::ALERT
             || text == "CA"
             || text == "LA"
-            || text == "SURVEILLANCE LOST";
+            || text == "SURVEILLANCE LOST"
+            || text == "REPORT TO TECHNICIAN";
         items.push(Ink {
             owner,
             text,

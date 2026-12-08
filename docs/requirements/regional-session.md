@@ -955,9 +955,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     (`the_reserved_header_is_as_wide_as_the_widest_banner_line`,
     `profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets`). The real R-position screens
     are 3840 px wide, so the minimum profile width is not a limit there.
-  - **Held.** The `SURVEILLANCE LOST` word drawn over the scope at 24 px does not yet say what to do: with the step it is
-    960 px wide and would not stand clear of the coast list and the status area at 962 px. Its row in
-    `docs/operations/messages.toml` is held with why.
+  - **Lost surveillance.** The `SURVEILLANCE LOST` word keeps its 24 px size, text and colour. Directly under it, centred
+    on the same column in the same alert colour, `REPORT TO TECHNICIAN` is drawn at the banner's 12 px, 7 px under the
+    word's box. The two lines are one unit: where they would cover a row of an alert list, the coast list or the status
+    area, the unit moves down together (OA-DSP-124). No message is held now.
   - **Check.** `tools/gen_messages.py --check` reads the listed source files outside their test modules and fails
     when a message literal has no row, when a row's text is no longer in its source, when a failure has no way of
     naming its action, when a technician row lacks `REPORT TO TECHNICIAN` in its text or its why, or when
