@@ -1692,6 +1692,28 @@ pub fn build_ca_status_with(
     )
 }
 
+/// Draws `CA STARTING` in the normal text colour: the net is running but its first scan has not yet
+/// completed, so it has not reported. A caller uses it only until that first scan; a net that has
+/// had a scan and still has no report is a fault and is drawn by [`build_ca_status_with`]. `at` and
+/// `align` are as for [`build_ca_status`]. Appends to the list; draws one text.
+pub fn build_ca_starting(
+    l: &mut DisplayList,
+    at: (i32, i32),
+    align: u8,
+) -> Result<(), DisplayError> {
+    let mut line = text_new();
+    text_push_str(&mut line, "CA STARTING");
+    push_text(
+        l,
+        at,
+        TEXT_SIZES_TODAY.ca_status,
+        align,
+        palette::TEXT,
+        LAYER_BANNER,
+        text_str(&line),
+    )
+}
+
 /// Appends safety indications in a caller-reserved band above the traffic area.
 ///
 /// The caller must reserve the complete renderer-planned header band. If it does not, this

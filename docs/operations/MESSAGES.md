@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-513 texts, 475 of them failures or refusals: 115 already named a next action, 350 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+514 texts, 475 of them failures or refusals: 115 already named a next action, 350 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -91,6 +91,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-080 | `CA ACTIVE, ` | the conflict alert status line, running | none: not a failure | `crates/oa-display/src/core/safety.rs` |
 | MSG-081 | `CA DEGRADED - REPORT TO TECHNICIAN, ` | the conflict alert status line, degraded | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-082 | `CA INHIBITED, ` | the conflict alert status line, inhibited on purpose | none: not a failure | `crates/oa-display/src/core/safety.rs` |
+| MSG-514 | `CA STARTING` | the conflict alert status line, before the net's first scan has completed | none: not a failure, the line becomes CA ACTIVE when the first scan completes | `crates/oa-display/src/core/safety.rs` |
 | MSG-083 | `CA UNAVAILABLE - REPORT TO TECHNICIAN, ` | the conflict alert status line, unavailable | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-084 | `PICTURE FROZEN - REPORT TO TECHNICIAN, AGE ` | no track update within the freeze limit | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-085 | `PICTURE FROZEN, NO TRACK UPDATE - REPORT TO TECHNICIAN` | the picture froze with no track update ever seen | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |

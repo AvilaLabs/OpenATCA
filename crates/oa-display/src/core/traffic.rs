@@ -2894,6 +2894,33 @@ pub fn build_traffic_owned(
     )
 }
 
+/// [`build_traffic_owned`] with the alert tags (`CA`, `LA`) of `alerts`, which must be strictly
+/// increasing by address: a tag in the alert colour in the first row of each marked aircraft's
+/// block. Every marked block is drawn and tagged; no tag is dropped for want of room.
+pub fn build_traffic_alerted(
+    l: &mut DisplayList,
+    proj: &Projection,
+    ell: &Ellipsoid,
+    set: &TargetSet,
+    st: &TrafficStyle,
+    ownership: &[BlockOwnership],
+    alerts: &[BlockAlertMark],
+) -> Result<TrafficStats, DisplayError> {
+    build_traffic_inner(
+        l,
+        proj,
+        ell,
+        set,
+        st,
+        None,
+        BlockMarks {
+            ownership,
+            alerts,
+            ..BlockMarks::default()
+        },
+    )
+}
+
 /// [`build_traffic_with_policy`] that also records, in `spans`, the text rows of each target's
 /// data block. `spans` keeps the capacity it was made with.
 pub fn build_traffic_spans(

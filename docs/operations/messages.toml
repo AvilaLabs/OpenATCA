@@ -1094,6 +1094,19 @@ held = false
 technician = false
 
 [[message]]
+id = "MSG-514"
+text = "CA STARTING"
+condition = "the conflict alert status line, before the net's first scan has completed"
+next_action = "none: not a failure, the line becomes CA ACTIVE when the first scan completes"
+source = "crates/oa-display/src/core/safety.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
 id = "MSG-083"
 text = "CA UNAVAILABLE - REPORT TO TECHNICIAN, "
 condition = "the conflict alert status line, unavailable"

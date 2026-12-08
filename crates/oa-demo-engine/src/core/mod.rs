@@ -66,6 +66,17 @@ pub const SYNTHETIC_POSITION_SIGMA_M: f32 = 25.0;
 pub const SYNTHETIC_SENSOR_ID: u16 = 0xF201;
 /// Positive, unique 24-bit synthetic address range; bit 24 remains clear (ICAO namespace).
 pub const SYNTHETIC_ADDRESS_BASE: u32 = 0x0001_0000;
+/// Rows of the conflict-alert list below its heading, the product's (`alert_list::ROWS`).
+const CA_LIST_ROWS: usize = oa_display::core::alert_list::ROWS;
+/// Texts it adds to the frame: the heading and its rows. The pair's own mark is the `CA` tag of
+/// each aircraft's data block.
+const CA_LIST_TEXTS: usize = 1 + CA_LIST_ROWS;
+/// Bytes of those texts: a heading `CA 4294967295 (+4294967295 NOT LISTED)`, rows of up to 33.
+const CA_LIST_TEXT_BYTES: usize = 40 + CA_LIST_ROWS * (33 + 2);
+/// The first pixel row of the scope, under the status text (the projection's top inset).
+const SCOPE_TOP_PX: i32 = 104;
+/// The first pixel row of the conflict-alert list, under the range text.
+const CA_LIST_TOP_PX: i32 = 48;
 pub const POINTER_MOVE: u32 = 0;
 pub const POINTER_DOWN: u32 = 1;
 pub const POINTER_UP: u32 = 2;
@@ -684,8 +695,9 @@ impl DemoEngine {
         let caps = caps_add(
             &safety,
             &ListCaps {
-                texts: if config.recorded { 15 } else { 5 },
-                text_bytes: if config.recorded { 1536 } else { 512 },
+                // The conflict-alert list: a heading and its rows.
+                texts: (if config.recorded { 15 } else { 5 }) + CA_LIST_TEXTS,
+                text_bytes: (if config.recorded { 1536 } else { 512 }) + CA_LIST_TEXT_BYTES,
                 lines: cap,
                 rects: 0,
                 circles: 0,
@@ -1044,6 +1056,7 @@ impl DemoEngine {
             104,
         )?;
         draw_map(&mut self.display_list, &self.projection, &self.map)?;
+        let alert_marks = self.ca_block_marks();
         let interaction_frame = &self.interaction;
         let drawn = build_r_side(
             &mut self.display_list,
@@ -1056,6 +1069,7 @@ impl DemoEngine {
                 interaction: interaction_frame,
                 entry_receipt: self.receipt.as_ref(),
                 ownership: &self.ownership,
+                alerts: &alert_marks,
             },
         )?;
         self.last_traffic = drawn.traffic;
@@ -1076,6 +1090,7 @@ impl DemoEngine {
             &self.safety_inhibits,
             self.current_ns,
             self.counters.ca_open_alerts,
+            self.counters.ca_cycles,
             self.config.recorded.then_some((
                 self.config.ca_h_m,
                 self.config.ca_v_ft,
@@ -1083,6 +1098,7 @@ impl DemoEngine {
                 self.config.floor_ft,
             )),
         )?;
+        self.draw_ca_list()?;
         let mut range_text = oa_display::core::text::text_new();
         oa_display::core::text::text_push_str(&mut range_text, "RANGE ");
         oa_display::core::text::text_push_dec(
@@ -1133,6 +1149,119 @@ impl DemoEngine {
             ),
             msaw_available: false,
         })
+    }
+
+    /// The `CA` tag of each aircraft of an open conflict alert, by the address its block carries,
+    /// strictly increasing. An alert is conflict state, so the tag stays until the alert closes.
+    fn ca_block_marks(&self) -> Vec<oa_display::core::traffic::BlockAlertMark> {
+        use oa_display::core::traffic::{AlertState, BlockAlertMark};
+        let mut addresses: Vec<u32> = Vec::new();
+        for alert in oa_ca::ca_open(&self.ca_state) {
+            for key in [alert.addr_a, alert.addr_b] {
+                let shown = key
+                    .checked_sub(SYNTHETIC_ADDRESS_BASE)
+                    .and_then(|n| self.histories.get(usize::try_from(n).ok()?))
+                    .filter(|h| h.present)
+                    .map(|h| h.address);
+                addresses.extend(shown);
+            }
+        }
+        addresses.sort_unstable();
+        addresses.dedup();
+        addresses
+            .into_iter()
+            .map(|address| BlockAlertMark {
+                address,
+                conflict: AlertState::Unacknowledged,
+                terrain: AlertState::None,
+                altitude: AlertState::None,
+                route: AlertState::None,
+            })
+            .collect()
+    }
+
+    /// What each open conflict alert is on the scope, in alert order: the callsigns of the pair, where
+    /// the two aircraft are on the frame (1/16 pixel) when both can be seen, and how it stands.
+    fn ca_pairs(&self) -> Vec<(String, CaPair)> {
+        let at_ns = self.current_ns;
+        let place = |address: u32| {
+            let (row, _, _) = tracker_predict(&self.tracker, address, at_ns)?;
+            project(&self.projection, row.lat_e7, row.lon_e7)
+        };
+        let name = |address: u32| {
+            let callsign = address
+                .checked_sub(SYNTHETIC_ADDRESS_BASE)
+                .and_then(|n| self.histories.get(usize::try_from(n).ok()?))
+                .map_or([0; 8], |h| h.callsign);
+            let label = oa_display::core::alert_markers::identity_label(&callsign, address);
+            String::from(oa_display::core::text::text_str(&label))
+        };
+        let on_scope = |(x, y): (i32, i32)| {
+            (0..DEMO_FRAME_WIDTH as i32 * 16).contains(&x)
+                && (SCOPE_TOP_PX * 16..DEMO_FRAME_HEIGHT as i32 * 16).contains(&y)
+        };
+        oa_ca::ca_open(&self.ca_state)
+            .iter()
+            .map(|alert| {
+                let mut row = name(alert.addr_a);
+                row.push('/');
+                row.push_str(&name(alert.addr_b));
+                let state = match (place(alert.addr_a), place(alert.addr_b)) {
+                    (Some(a), Some(b)) if on_scope(a) && on_scope(b) => CaPair::Drawn,
+                    (Some(_), Some(_)) => CaPair::OffScreen,
+                    _ => CaPair::NoPosition,
+                };
+                (row, state)
+            })
+            .collect()
+    }
+
+    /// The conflict-alert list at the top right, as the product's: `CA <n>` and a row for each pair, the
+    /// pairs that cannot be seen on the scope first, so a pair off the screen is always named.
+    fn draw_ca_list(&mut self) -> Result<(), DisplayError> {
+        use oa_display::core::{alert_list, list::ALIGN_RIGHT, palette};
+        let pairs = self.ca_pairs();
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        // Stable: pairs that cannot be seen first, each group in alert order.
+        let mut order: Vec<&(String, CaPair)> = pairs.iter().collect();
+        order.sort_by_key(|(_, state)| matches!(state, CaPair::Drawn));
+        let listed = order.len().min(CA_LIST_ROWS);
+        let mut lines = Vec::with_capacity(1 + listed);
+        let mut heading = String::from("CA ");
+        heading.push_str(&count_text(pairs.len()));
+        if order.len() != listed {
+            heading.push_str(" (+");
+            heading.push_str(&count_text(order.len() - listed));
+            heading.push_str(" NOT LISTED)");
+        }
+        lines.push(heading);
+        for (row, state) in order.iter().take(listed) {
+            let mut line = row.clone();
+            line.push_str(match state {
+                CaPair::Drawn => "",
+                CaPair::OffScreen => " OFF MAP",
+                CaPair::NoPosition => " NO POSITION",
+            });
+            lines.push(line);
+        }
+        let pitch =
+            i32::try_from(alert_list::pitch_px(alert_list::SIZE).unwrap_or(16)).unwrap_or(16);
+        let x = (DEMO_FRAME_WIDTH as i32 - alert_list::MARGIN_PX) * 16;
+        for (n, line) in lines.iter().enumerate() {
+            let y = (CA_LIST_TOP_PX + n as i32 * pitch) * 16;
+            push_text(
+                &mut self.display_list,
+                (x, y),
+                alert_list::SIZE,
+                ALIGN_RIGHT,
+                palette::ALERT,
+                oa_display::core::safety::LAYER_BANNER,
+                line,
+            )?;
+        }
+        Ok(())
     }
 
     /// The entry being typed and the answer to the last one, under the scope.
@@ -2223,24 +2352,61 @@ fn demo_ca_config(config: &DemoEngineConfig, cap: usize) -> oa_ca::CaConfig {
     }
 }
 
+/// A count as decimal text.
+fn count_text(n: usize) -> String {
+    let mut b = oa_display::core::text::text_new();
+    oa_display::core::text::text_push_dec(&mut b, n as u64, 1);
+    String::from(oa_display::core::text::text_str(&b))
+}
+
+/// What one open conflict alert is on the scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaPair {
+    /// Both aircraft are on the scope, each with the `CA` tag on its block.
+    Drawn,
+    /// An aircraft is located but off the scope.
+    OffScreen,
+    /// An aircraft has no position on the scope.
+    NoPosition,
+}
+
 fn draw_demo_safety_status(
     list: &mut DisplayList,
     states: &StateTable,
     inhibits: &InhibitTable,
     now_ns: i64,
     alerts: u64,
+    ca_cycles: u64,
     recorded_ca: Option<(f64, f64, i64, i32)>,
 ) -> Result<(), DisplayError> {
     use oa_display::core::palette;
-    oa_display::core::safety::build_ca_status(
-        list,
-        states,
-        inhibits,
-        now_ns,
-        alerts,
-        (8 * 16, 50 * 16),
-        ALIGN_LEFT,
-    )?;
+    // Before the first scan the net has not reported, and that is a start, not a fault.
+    let starting = ca_cycles == 0
+        && matches!(
+            oa_safety::net::net_status(
+                states,
+                inhibits,
+                oa_safety::net::NetId::ConflictAlert,
+                now_ns
+            )
+            .state,
+            oa_safety::net::NetState::Unavailable {
+                reason: oa_safety::net::Reason::NeverReported
+            }
+        );
+    if starting {
+        oa_display::core::safety::build_ca_starting(list, (8 * 16, 50 * 16), ALIGN_LEFT)?;
+    } else {
+        oa_display::core::safety::build_ca_status(
+            list,
+            states,
+            inhibits,
+            now_ns,
+            alerts,
+            (8 * 16, 50 * 16),
+            ALIGN_LEFT,
+        )?;
+    }
     let mut setting = oa_display::core::text::text_new();
     let mut floor_line = oa_display::core::text::text_new();
     if let Some((h_m, v_ft, look_ahead_ns, floor_ft)) = recorded_ca {
@@ -2449,6 +2615,8 @@ fn declutter_labels(
     let mut starts = [0usize; ENGINE_CAPACITY];
     let mut ends = [0usize; ENGINE_CAPACITY];
     let mut order = [0usize; ENGINE_CAPACITY];
+    // The row of a block's alert tag, when it has one.
+    let mut tag_rows = [None::<usize>; ENGINE_CAPACITY];
     let mut cursor = 0;
     let mut block_count = 0;
     for (source, &center) in targets.iter().enumerate() {
@@ -2473,7 +2641,19 @@ fn declutter_labels(
         {
             end += 1;
         }
+        let floor = cursor;
         cursor = end;
+        // An alert tag row above the block moves with it, and takes no room in the placement, so a
+        // tag changes no other block's place.
+        if start > floor
+            && list.texts.layer.get(start - 1) == Some(&10)
+            && list.texts.x.get(start - 1) == Some(&old_x)
+            && oa_display::core::traffic::is_alert_tag_line(text_at(list, start - 1))
+        {
+            if let Some(slot) = tag_rows.get_mut(source) {
+                *slot = Some(start - 1);
+            }
+        }
         if let (Some(a), Some(b), Some(o)) = (
             starts.get_mut(source),
             ends.get_mut(source),
@@ -2564,7 +2744,8 @@ fn declutter_labels(
                 projection,
             );
         }
-        for n in start..end {
+        let tag = tag_rows.get(source).copied().flatten();
+        for n in tag.into_iter().chain(start..end) {
             if let Some(x) = list.texts.x.get_mut(n) {
                 *x += (bounds.x0 - old.x0) * 16;
             }
@@ -3076,6 +3257,162 @@ mod tests {
         assert_eq!(engine.counters.ca_open_alerts, 1);
         Ok(())
     }
+    /// An engine over the ORD view with two aircraft side by side at the given point, in conflict.
+    fn conflict_pair_engine(
+        lat_e7: i32,
+        lon_e7: i32,
+    ) -> Result<super::DemoEngine, super::EngineError> {
+        let config =
+            super::DemoEngineConfig::normal_ord(7, 2_700_000, 0, 5_000, 419_800_000, -878_000_000);
+        let mut reports = super::Vec::new();
+        for virtual_time_ms in [-10_000, -5_000, 0] {
+            for aircraft_index in 0..2 {
+                reports.push(super::SyntheticReport {
+                    aircraft_index,
+                    flags: 0,
+                    virtual_time_ms,
+                    lat_e7,
+                    lon_e7,
+                    altitude_ft: 10_000,
+                    ground_speed_dkt: 2_200,
+                    track_ddeg: 900,
+                    vertical_rate_fpm: 0,
+                });
+            }
+        }
+        super::DemoEngine::from_reports(config, reports)
+    }
+
+    fn frame_texts(engine: &super::DemoEngine) -> Vec<String> {
+        (0..engine.display_list.texts.x.len())
+            .map(|n| super::String::from(super::text_at(&engine.display_list, n)))
+            .collect()
+    }
+
+    // REQ: OA-DEMO-003
+    #[test]
+    fn before_the_first_scan_the_ca_line_says_starting_not_unavailable(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = conflict_pair_engine(419_800_000, -878_000_000)?;
+        assert_eq!(engine.counters.ca_cycles, 0);
+        engine.render_frame()?;
+        let texts = frame_texts(&engine);
+        assert!(texts.iter().any(|t| t == "CA STARTING"), "{texts:?}");
+        assert!(
+            !texts.iter().any(|t| t.starts_with("CA UNAVAILABLE")),
+            "{texts:?}"
+        );
+        // The line is in the normal text colour, not the alert colour.
+        let at = texts.iter().position(|t| t == "CA STARTING").unwrap_or(0);
+        assert_eq!(
+            engine.display_list.texts.colour.get(at).copied(),
+            Some(oa_display::core::palette::TEXT)
+        );
+        // After the first scan the net has reported and the line is the net's own.
+        engine.advance_to(0)?;
+        engine.render_frame()?;
+        let texts = frame_texts(&engine);
+        assert!(texts.iter().any(|t| t == "CA ACTIVE, 1 ALERT"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "CA STARTING"), "{texts:?}");
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-003
+    #[test]
+    fn a_net_that_has_scanned_and_not_reported_still_says_unavailable(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = conflict_pair_engine(419_800_000, -878_000_000)?;
+        // A scan has run, yet the net has no report: a fault, not a start.
+        engine.counters.ca_cycles = 1;
+        engine.render_frame()?;
+        let texts = frame_texts(&engine);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "CA UNAVAILABLE - REPORT TO TECHNICIAN, 0 ALERTS"),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "CA STARTING"), "{texts:?}");
+        let at = texts
+            .iter()
+            .position(|t| t.starts_with("CA UNAVAILABLE"))
+            .unwrap_or(0);
+        assert_eq!(
+            engine.display_list.texts.colour.get(at).copied(),
+            Some(oa_display::core::palette::ALERT)
+        );
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-003
+    #[test]
+    fn an_alerted_pair_is_on_the_scope_or_named_in_the_ca_list() -> Result<(), super::EngineError> {
+        // Under the range (60 NM), over each edge of the scope, and far off it.
+        for (lat_e7, lon_e7, on_scope) in [
+            (419_800_000, -878_000_000, true),
+            (419_800_000, -878_000_000 + 150_000_000, false),
+            (419_800_000 + 30_000_000, -878_000_000, false),
+            (419_800_000 - 30_000_000, -878_000_000, false),
+            (419_800_000, -878_000_000 - 150_000_000, false),
+            (419_800_000 - 4_000_000, -878_000_000 + 1_000_000, true),
+        ] {
+            let mut engine = conflict_pair_engine(lat_e7, lon_e7)?;
+            engine.advance_to(0)?;
+            assert_eq!(engine.counters.ca_open_alerts, 1, "{lat_e7} {lon_e7}");
+            engine.render_frame()?;
+            let pairs = engine.ca_pairs();
+            assert_eq!(pairs.len(), 1);
+            let drawn = pairs
+                .first()
+                .is_some_and(|p| matches!(p.1, super::CaPair::Drawn));
+            assert_eq!(drawn, on_scope, "{lat_e7} {lon_e7} {pairs:?}");
+            let texts = frame_texts(&engine);
+            // Either way the list names both callsigns; off the scope the row says so.
+            assert!(texts.iter().any(|t| t == "CA 1"), "{texts:?}");
+            let row = texts.iter().find(|t| t.starts_with("SYN0001/SYN0002"));
+            assert_eq!(
+                row.map(|t| t.contains("OFF MAP")),
+                Some(!on_scope),
+                "{texts:?}"
+            );
+            // A pair on the scope has the product's `CA` tag on both blocks, in the alert colour, and
+            // after the blocks are moved apart each tag is still the row above its own block.
+            let tags: Vec<usize> = (0..texts.len())
+                .filter(|&n| texts.get(n).is_some_and(|t| t == "CA"))
+                .collect();
+            assert_eq!(tags.len(), if on_scope { 2 } else { 0 }, "{texts:?}");
+            assert_eq!(engine.last_traffic.alert_tags, if on_scope { 2 } else { 0 });
+            for n in tags {
+                let list = &engine.display_list.texts;
+                assert_eq!(
+                    list.colour.get(n).copied(),
+                    Some(oa_display::core::palette::ALERT)
+                );
+                assert_eq!(list.x.get(n), list.x.get(n + 1), "{texts:?}");
+                assert!(list.y.get(n) < list.y.get(n + 1), "{texts:?}");
+            }
+        }
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-003
+    #[test]
+    fn with_no_alert_the_ca_list_is_not_drawn() -> Result<(), super::EngineError> {
+        let mut engine = conflict_pair_engine(419_800_000, -878_000_000)?;
+        engine.advance_to(0)?;
+        // Start the conflict state again, so no alert is open.
+        oa_ca::alert_log_clear(&mut engine.ca_closed);
+        engine.ca_state = oa_ca::ca_new(&super::demo_ca_config(&engine.config, 4))
+            .map_err(super::EngineError::Config)?;
+        engine.render_frame()?;
+        let texts = frame_texts(&engine);
+        assert!(
+            !texts.iter().any(|t| t.starts_with("CA 0") || t == "CA 1"),
+            "{texts:?}"
+        );
+        Ok(())
+    }
+
     // REQ: OA-DEMO-003
     #[test]
     fn terminal_map_hides_inner_names_and_keeps_published_final_approach_fixes() {

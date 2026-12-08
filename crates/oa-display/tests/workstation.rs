@@ -78,6 +78,7 @@ fn build(
             interaction: &interaction,
             entry_receipt: receipt,
             ownership: &[],
+            alerts: &[],
         },
     )
 }
@@ -327,6 +328,7 @@ fn the_frame_takes_the_owner_of_each_track_and_an_empty_list_changes_nothing() {
                 interaction: &interaction,
                 entry_receipt: None,
                 ownership,
+                alerts: &[],
             },
         )
         .unwrap();

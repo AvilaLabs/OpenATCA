@@ -130,7 +130,11 @@ asked of the engine: 128 tracks.
 Neighbour units are the console's numbers 1 and 2 (`parse_unit`), not facility identifiers; the scenarios name which side each is on.
 
 Nets that run, and what they use. Conflict alert (`oa-ca`), 60 s look-ahead, one volume of 5 NM and 1000 ft
-(the en-route minimum of JO 7110.65, public), shown as "DEMO SETTING". Altitude conformance (`oa-track-core`) against
+(the en-route minimum of JO 7110.65, public), shown as "DEMO SETTING". Until its first scan the status line says
+`CA STARTING` in the normal colour; a net that has scanned and not reported says `CA UNAVAILABLE`. Each open pair is
+named in the CA list at the top right (`CA <n>`, then `<callsign>/<callsign>`, with `OFF MAP` or `NO POSITION` when the
+pair cannot be seen on the scope, those first). Both aircraft of an open pair carry the `CA` tag, in the alert
+colour, on their data blocks; the tag moves with its block and changes no other block's place. Altitude conformance (`oa-track-core`) against
 altitudes the controller or script assigns. Off, and drawn as OFF with the reason: terrain warning (`oa-msaw`; no
 USGS terrain is shipped in version 1, a 15 arc-second grid of the circle is about 2 MB and is the next step),
 route conformance (no public flight plans), approach and area nets (no CIFP, no airspace). Never shown as
