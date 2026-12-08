@@ -928,12 +928,19 @@ impl DemoEngine {
                 texts: (if config.recorded { 26 } else { 5 })
                     + CA_LIST_TEXTS
                     + eram::banner_caps(eram::BANNER_ROWS).texts,
-                text_bytes: (if config.recorded { 2048 + select::SELECTION_TEXT_BYTES } else { 512 })
-                    + CA_LIST_TEXT_BYTES
+                text_bytes: (if config.recorded {
+                    2048 + select::SELECTION_TEXT_BYTES
+                } else {
+                    512
+                }) + CA_LIST_TEXT_BYTES
                     + eram::banner_caps(eram::BANNER_ROWS).text_bytes,
                 lines: cap
                     + eram::banner_caps(eram::BANNER_ROWS).lines
-                    + if config.recorded { select::MARK_LINES } else { 0 },
+                    + if config.recorded {
+                        select::MARK_LINES
+                    } else {
+                        0
+                    },
                 // The recorded demo draws the header band, the console band and the banner as rectangles.
                 rects: if config.recorded { 3 } else { 0 },
                 circles: 0,
@@ -1981,7 +1988,6 @@ impl DemoEngine {
         } else {
             first.push_str("  REQUESTED ALT NOT KNOWN");
         }
-        first.push_str(&alloc::format!("  ADDR {:06X}", flight.address));
         let mut route = String::from("ROUTE ");
         route.push_str(&plan.route);
         let mut kind = String::from("SYNTHETIC PLAN, NOT FILED: ");
@@ -2262,7 +2268,8 @@ impl DemoEngine {
         // The aircraft the entry is about: the one it names, or else the selected one.
         let address = match entry.flid {
             Some(flid) => self.resolve_flid(flid)?,
-            None => interaction::selected_address(&self.interaction).ok_or("SELECT AN AIRCRAFT FIRST")?,
+            None => interaction::selected_address(&self.interaction)
+                .ok_or("SELECT AN AIRCRAFT FIRST")?,
         };
         match entry.what {
             What::Accept(unit) => self.accept_handoff(address, unit),
@@ -2295,7 +2302,10 @@ impl DemoEngine {
         };
         let (head, flid): (&[&str], Option<&'a str>) = match words {
             [verb, rest @ ..] if arity(verb).is_some_and(|n| rest.len() == n + 1) => {
-                (&words[..words.len() - 1], words.last().copied())
+                match words.split_last() {
+                    Some((last, head)) => (head, Some(*last)),
+                    None => (words, None),
+                }
             }
             _ => (words, None),
         };
@@ -2312,20 +2322,29 @@ impl DemoEngine {
                     .ok()
                     .filter(|h| n.bytes().all(|b| b.is_ascii_digit()) && (10..=450).contains(h))
                     .ok_or("QZ TAKES 10 TO 450, HUNDREDS OF FEET")?;
-                return Ok(Entry::new(What::Clearance(Clearance::Altitude(hundreds as i32 * 100)), flid));
+                return Ok(Entry::new(
+                    What::Clearance(Clearance::Altitude(hundreds as i32 * 100)),
+                    flid,
+                ));
             }
             ["HO", unit] => {
-                let unit = unit_word(unit).ok_or(oa_display::core::console::HANDOFF_UNIT_REFUSAL)?;
+                let unit =
+                    unit_word(unit).ok_or(oa_display::core::console::HANDOFF_UNIT_REFUSAL)?;
                 return Ok(Entry::new(What::Offer(unit), flid));
             }
             ["ACCEPT"] => return Ok(Entry::new(What::Accept(None), flid)),
             [unit, name] if unit_word(unit).is_some() && flid.is_none() => {
-                return Ok(Entry::new(What::Offer(unit_of(unit).ok_or("")?), Some(name)));
+                return Ok(Entry::new(
+                    What::Offer(unit_of(unit).ok_or("")?),
+                    Some(name),
+                ));
             }
             _ => {}
         }
         match parse_demo(&head.join(" ")) {
-            Ok(DemoAction::Handoff(HandoffEntry::Offer(unit))) => Ok(Entry::new(What::Offer(unit), flid)),
+            Ok(DemoAction::Handoff(HandoffEntry::Offer(unit))) => {
+                Ok(Entry::new(What::Offer(unit), flid))
+            }
             Ok(DemoAction::Handoff(HandoffEntry::Accept(unit))) => {
                 Ok(Entry::new(What::Accept(Some(unit)), flid))
             }
@@ -3206,9 +3225,14 @@ impl<'a> Entry<'a> {
 
 /// The neighbour a word names.
 fn unit_of(word: &str) -> Option<DemoUnit> {
-    [DemoUnit::West, DemoUnit::East, DemoUnit::North, DemoUnit::South]
-        .into_iter()
-        .find(|unit| unit.name() == word)
+    [
+        DemoUnit::West,
+        DemoUnit::East,
+        DemoUnit::North,
+        DemoUnit::South,
+    ]
+    .into_iter()
+    .find(|unit| unit.name() == word)
 }
 
 /// A word that may be a flight identifier: a callsign or a computer ID, letters and digits.
@@ -6353,7 +6377,10 @@ mod tests {
             ("heading 361", "REFUSED: HEADING REQUIRES 1 TO 360 DEGREES"),
             ("speed 99", "REFUSED: SPEED REQUIRES 100 TO 500 KNOTS"),
             ("resume now", "REFUSED: NO AIRCRAFT NOW ON THE SCOPE"),
-            ("fly", "REFUSED: UNKNOWN ENTRY, AND NO AIRCRAFT FLY ON THE SCOPE"),
+            (
+                "fly",
+                "REFUSED: UNKNOWN ENTRY, AND NO AIRCRAFT FLY ON THE SCOPE",
+            ),
             ("fly 1 2", "REFUSED: UNKNOWN OR MALFORMED CONSOLE ACTION"),
             ("ho_offer 1", "REFUSED: NOT IN THIS DEMO BUILD YET"),
         ] {
@@ -6394,7 +6421,10 @@ mod tests {
         // The answer to the selection is the callsign, the altitude and no hex address, and the header says it too.
         assert!(texts.contains(&"DAL530 120"), "{texts:?}");
         assert!(texts.contains(&"SELECT DAL530 120"), "{texts:?}");
-        assert!(!texts.iter().any(|t| t.starts_with("SELECT FLT")), "{texts:?}");
+        assert!(
+            !texts.iter().any(|t| t.starts_with("SELECT FLT")),
+            "{texts:?}"
+        );
         Ok(())
     }
 

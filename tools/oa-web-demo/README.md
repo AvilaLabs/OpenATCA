@@ -5,7 +5,7 @@ wasm shell over `oa_demo_engine::web`: the page asks for a choice (free play, or
 steps the session one second at a time, types keys into the entry line, clicks, and reads back the scope as
 RGBA pixels. No pointer enters the ABI. The traffic cut (`validation/demo-cut`) is embedded in the module and
 the engine refuses any bytes but the pinned ones. The exported names are the `ws_*` functions of `src/abi.rs`,
-the only file allowed to carry them (`OA-TRC-270`). `ws_drill`, `ws_drills`, `ws_entry_len` and `ws_guide` serve
+the only file allowed to carry them (`OA-TRC-270`). `ws_hover` marks the aircraft under the pointer (page state, never logged). `ws_drill`, `ws_drills`, `ws_entry_len` and `ws_guide` serve
 the failure drills, the problem report and the guide layer (`OA-DEMO-015` to `OA-DEMO-017`).
 
 Static files, in `web/`: `index.html`, `demo.js` (the page), `api.js` (the wasm calls), `slides.js` (the opening

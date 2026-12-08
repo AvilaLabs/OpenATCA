@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-020",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: a clearance or handoff accepted on an aircraft the position does not own, or an acceptance said for an entry that was refused, would show a controller a change that nobody made. The entry is refused in the product's words with the reason and the next step, reaches no pilot, and ACCEPTED is said only to an entry that was taken."
+}

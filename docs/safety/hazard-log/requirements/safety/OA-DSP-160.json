@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-160",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: a click or hover that lands on the wrong aircraft, a selection that moves or changes a block, or a confirmation the controller cannot read would have an entry act on an aircraft the controller did not mean. A click takes the nearer aircraft, a second click the other, the block keeps its place, and the confirmation names the callsign, altitude and type; the tests click every drawn symbol and block."
+}

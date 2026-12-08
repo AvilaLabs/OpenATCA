@@ -1947,6 +1947,24 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   - **Tests.** `crates/oa-demo-engine/src/core/mod.rs` (`the_recorded_frame_is_square`,
     `the_status_rows_of_the_recorded_demo_are_the_eram_ones_and_none_says_dev`),
     `crates/oa-demo-engine/src/shell/desk_tests.rs` (`the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_at_every_position`).
+- **OA-DSP-160** In the recorded demo a click on an aircraft's symbol, or anywhere on its data block (its rows and an alert tag
+  above them), selects that aircraft. Where two aircraft are under the pixel the nearer is taken, measured to the middle
+  of the symbol or the block that was hit, and a second click on the same spot (within 2 px) takes the next one, then
+  the first again. The pointer over an aircraft marks it with a dim box about its symbol and block (a dwell, not logged
+  and not a selection); the selected aircraft has a bright box about both. Selecting changes no block: it keeps its
+  place, its rows and its kind (full or limited), whoever owns the aircraft. The product's `SELECT FLT <address>` row is
+  replaced by `SELECT <callsign> <altitude> <type>`, and the console's flight data carries no hex address. The data block's
+  fourth row, the destination, moves with the block in the placement.
+  - **Sources.** A controller names an aircraft by trackball click on the target or its data block, CID, beacon code or call
+    sign (TC-TN06/04 section 3.2.2, near Table 4: CID 54.8 percent and trackball 44.2 percent of implied selections). Dwell
+    emphasis exists in the ERAM lab entry types (TC-10/06 table, PDF p.60); the emphasis drawn here is community
+    emulation (vNAS). The box, the 2 px spot, the nearer-first rule, the second-click rule and the words of the
+    selection are ours.
+  - **Tests.** `crates/oa-demo-engine/tests/select.rs` (`a_click_on_a_symbol_or_a_block_selects_that_aircraft_and_no_other`,
+    `a_click_anywhere_on_a_block_selects_it_unless_another_is_there_too`,
+    `with_two_aircraft_under_the_cursor_the_nearer_is_picked_and_a_second_click_takes_the_other`,
+    `the_selection_says_callsign_altitude_and_type_and_never_the_address`,
+    `a_block_does_not_move_or_change_when_its_aircraft_is_selected`, `the_hover_marks_the_aircraft_and_is_not_logged`).
 
 ## Raw scope replay restart witness (oa-scope-replay)
 

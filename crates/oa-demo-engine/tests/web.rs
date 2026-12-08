@@ -159,7 +159,10 @@ fn a_click_on_an_aircraft_selects_it_through_a_logged_entry_and_keeps_typed_text
     assert_eq!(session.engine().entry_text(), "ab");
     // The answer names the aircraft by callsign, altitude and type, and carries no address.
     let said = session.engine().response();
-    assert!(!said.starts_with("REFUSED") && !said.contains(&format!("{address:06X}")), "{said}");
+    assert!(
+        !said.starts_with("REFUSED") && !said.contains(&format!("{address:06X}")),
+        "{said}"
+    );
 }
 
 /// The scope after 30 s of free play, drawn by the page's own path.

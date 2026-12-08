@@ -602,7 +602,10 @@ fn every_part_the_guide_names_is_found_where_it_is_with_its_rows_in_order() {
     // A full block has a third row, the speed line, and a fourth, the destination, when the plan has one; a limited
     // one has two rows only. The destination row moves with its block, so the guide counts it.
     assert_eq!(of("row").iter().filter(|m| m.text == "speed").count(), 20);
-    assert_eq!(of("row").iter().filter(|m| m.text == "destination").count(), 19);
+    assert_eq!(
+        of("row").iter().filter(|m| m.text == "destination").count(),
+        19
+    );
     assert_eq!(of("row").len(), 20 * 3 + 19 + 11 * 2);
     assert_eq!(of("leader").len(), 31);
     assert!(of("trail").len() > 20);

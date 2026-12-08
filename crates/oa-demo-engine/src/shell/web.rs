@@ -7,6 +7,7 @@
 
 use crate::core::drill::Drill;
 use crate::core::script::{Input, InputLog, Scenario, Session, SCENARIOS};
+use crate::core::select::AircraftMark;
 use crate::core::{DemoEngine, EngineError, SectorPosition, SCOPE_FRAME_PX, SCOPE_FRAME_STRIDE};
 use crate::shell::cut::from_demo_assets_at;
 use crate::shell::sector::parse_demo_sector;
@@ -174,6 +175,32 @@ impl WebDemo {
     /// A click at a frame pixel selects the aircraft under it.
     pub fn click(&mut self, x: i32, y: i32) -> Result<(), EngineError> {
         self.session.click(x, y)
+    }
+
+    /// The pointer is over this pixel of the frame (a pixel off the frame when it has left): the aircraft there is
+    /// marked in the next frame. Nothing is logged.
+    pub fn hover(&mut self, x: i32, y: i32) {
+        self.session.hover(x, y);
+    }
+
+    /// Where each aircraft of the last frame was drawn, for the tests of the clicks: address, symbol, block box.
+    pub fn aircraft_marks(&self) -> Vec<AircraftMark> {
+        self.session.engine().drawn_aircraft()
+    }
+
+    /// Every aircraft under a pixel of the last frame, nearest first.
+    pub fn aircraft_under(&self, x: i32, y: i32) -> Vec<u32> {
+        self.session.engine().aircraft_under(x, y)
+    }
+
+    /// The selected aircraft.
+    pub fn selected(&self) -> Option<u32> {
+        self.session.engine().selected_address()
+    }
+
+    /// The line under the scope that answers the last entry.
+    pub fn response(&self) -> &str {
+        self.session.engine().response()
     }
 
     /// Switches a failure drill (1 feed, 2 tracker, 3 conflict alert) on or off; it is logged.

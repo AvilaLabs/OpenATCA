@@ -44,9 +44,15 @@ fn load_at(position: SectorPosition) -> DemoEngine {
         }
         want
     };
-    from_demo_assets_at(&cut, unhex(CUT_SHA256), &sector, unhex(SECTOR_SHA256), position)
-        .unwrap()
-        .0
+    from_demo_assets_at(
+        &cut,
+        unhex(CUT_SHA256),
+        &sector,
+        unhex(SECTOR_SHA256),
+        position,
+    )
+    .unwrap()
+    .0
 }
 
 fn load_for(scenario: Option<&Scenario>) -> DemoEngine {

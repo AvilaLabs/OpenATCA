@@ -5,11 +5,11 @@
 //! has not asked for: a hover is state of the page and is never logged, so a log replays to the same frames.
 
 extern crate alloc;
+use super::handoff::Handoff;
 use super::{
     callsign_text, point_in_ring, text_at, DemoEngine, DisplayError, LabelBounds, NO_ALT,
     TARGET_PICK_RADIUS_PX,
 };
-use super::handoff::Handoff;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -29,6 +29,9 @@ pub(super) struct DrawnAircraft {
     pub symbol: (i32, i32),
     pub block: Option<[i32; 4]>,
 }
+
+/// An aircraft of a frame as the tests read it: its address, its symbol and its block's box `[x0, y0, x1, y1]`.
+pub type AircraftMark = (u32, (i32, i32), Option<[i32; 4]>);
 
 /// Clicks this near each other, pixels, are the same spot.
 const SAME_SPOT_PX: i32 = 2;
@@ -103,6 +106,25 @@ impl DemoEngine {
         found
     }
 
+    /// Every aircraft under a pixel, nearest first: what a click there could take.
+    pub fn aircraft_under(&self, x: i32, y: i32) -> Vec<u32> {
+        self.aircraft_at(x, y).into_iter().map(|(_, a)| a).collect()
+    }
+
+    /// Where each aircraft of the last frame was drawn: its address, its symbol and its data block's box
+    /// `[x0, y0, x1, y1]` in pixels, when it has one.
+    pub fn drawn_aircraft(&self) -> Vec<AircraftMark> {
+        self.drawn_aircraft
+            .iter()
+            .map(|a| (a.address, a.symbol, a.block))
+            .collect()
+    }
+
+    /// The selected aircraft, if there is one.
+    pub fn selected_address(&self) -> Option<u32> {
+        interaction::selected_address(&self.interaction)
+    }
+
     /// The address of the aircraft a click at this pixel would select, if there is one: the nearer of two.
     pub fn pick_address(&self, x: i32, y: i32) -> Option<u32> {
         self.aircraft_at(x, y).first().map(|&(_, address)| address)
@@ -112,9 +134,9 @@ impl DemoEngine {
     /// takes the next one under the cursor when the selected one is the nearest, and so on round.
     pub fn pick_for_click(&mut self, x: i32, y: i32) -> Option<u32> {
         let found = self.aircraft_at(x, y);
-        let same_spot = self
-            .last_click
-            .is_some_and(|(lx, ly)| (lx - x).abs() <= SAME_SPOT_PX && (ly - y).abs() <= SAME_SPOT_PX);
+        let same_spot = self.last_click.is_some_and(|(lx, ly)| {
+            (lx - x).abs() <= SAME_SPOT_PX && (ly - y).abs() <= SAME_SPOT_PX
+        });
         self.last_click = Some((x, y));
         let selected = interaction::selected_address(&self.interaction);
         if same_spot && found.len() > 1 {
@@ -135,7 +157,10 @@ impl DemoEngine {
     pub(super) fn draw_selection_marks(&mut self) -> Result<(), DisplayError> {
         let selected = interaction::selected_address(&self.interaction);
         for (address, colour) in [
-            (self.hover.filter(|h| Some(*h) != selected), palette::DIM_TEXT),
+            (
+                self.hover.filter(|h| Some(*h) != selected),
+                palette::DIM_TEXT,
+            ),
             (selected, palette::TEXT),
         ] {
             let Some(address) = address else { continue };
@@ -154,9 +179,9 @@ impl DemoEngine {
                 boxes.push([x0 - 2, y0 - 1, x1 + 2, y1 + 1]);
             }
             for [x0, y0, x1, y1] in boxes {
-                let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
-                for n in 0..4 {
-                    let (a, b) = (corners[n], corners[(n + 1) % 4]);
+                let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+                for edge in corners.windows(2) {
+                    let [a, b] = edge else { continue };
                     push_line(
                         &mut self.display_list,
                         (a.0 * 16, a.1 * 16),
@@ -177,7 +202,9 @@ impl DemoEngine {
             return Ok(());
         };
         let list = &mut self.display_list;
-        let Some(row) = (0..list.texts.x.len()).find(|&n| text_at(list, n).starts_with("SELECT FLT ")) else {
+        let Some(row) =
+            (0..list.texts.x.len()).find(|&n| text_at(list, n).starts_with("SELECT FLT "))
+        else {
             return Ok(());
         };
         let place = (
@@ -195,7 +222,15 @@ impl DemoEngine {
         }
         let mut words = String::from("SELECT ");
         words.push_str(&self.selection_text(address));
-        push_text(&mut self.display_list, place, size, align, colour, layer, &words)
+        push_text(
+            &mut self.display_list,
+            place,
+            size,
+            align,
+            colour,
+            layer,
+            &words,
+        )
     }
 
     /// The name of an aircraft for the controller: its callsign, or when it has none its computer ID. Never the
@@ -278,7 +313,8 @@ impl DemoEngine {
         let Some(ix) = self.target_views.iter().position(|v| v.address == address) else {
             return Ownership::NotOwned;
         };
-        let (Some(&(lat, lon)), Some(&alt)) = (self.target_positions.get(ix), self.target_alts.get(ix))
+        let (Some(&(lat, lon)), Some(&alt)) =
+            (self.target_positions.get(ix), self.target_alts.get(ix))
         else {
             return Ownership::NotOwned;
         };

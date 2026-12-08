@@ -154,6 +154,16 @@ pub extern "C" fn ws_click(x: i32, y: i32) -> i32 {
     with_demo(|demo| demo.click(x, y))
 }
 
+/// The pointer is over a pixel of the 960 by 960 frame, or a pixel off it when it has left: the aircraft there is
+/// marked in the next frame. Nothing is logged.
+#[no_mangle]
+pub extern "C" fn ws_hover(x: i32, y: i32) -> i32 {
+    with_demo(|demo| {
+        demo.hover(x, y);
+        Ok(())
+    })
+}
+
 /// Switches a failure drill (1 the surveillance feed, 2 the tracker, 3 conflict alert) on (`on` 1) or off (`on` 0).
 /// It is logged as an entry and replays.
 #[no_mangle]

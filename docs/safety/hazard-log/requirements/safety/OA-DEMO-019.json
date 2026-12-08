@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-019",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: an entry that reads a flight identifier as the wrong aircraft, or an ID two aircraft share as one of them, would clear the wrong flight. The callsign is read first, an ID shared by two aircraft is refused, an unknown identifier is refused by name, and every earlier form reads as it did."
+}

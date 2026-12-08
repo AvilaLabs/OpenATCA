@@ -356,6 +356,20 @@ function wire() {
     state.dirty = true;
     event.preventDefault();
   });
+  // The pointer over an aircraft marks it, as a dwell does on the real scope; off the canvas it marks none.
+  const framePoint = (event) => {
+    const box = canvas.getBoundingClientRect();
+    return [Math.floor(((event.clientX - box.left) * canvas.width) / box.width), Math.floor(((event.clientY - box.top) * canvas.height) / box.height)];
+  };
+  canvas.addEventListener('pointermove', (event) => {
+    if (event.pointerType === 'touch') return;
+    state.demo.hover(...framePoint(event));
+    state.dirty = true;
+  });
+  canvas.addEventListener('pointerleave', () => {
+    state.demo.hover(-1, -1);
+    state.dirty = true;
+  });
   wireEntryInput();
   // The wheel and the trackpad never move the scope: no wheel handler is bound to it.
   document.addEventListener('keydown', (event) => {

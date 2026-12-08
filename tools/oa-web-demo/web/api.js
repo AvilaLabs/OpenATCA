@@ -131,6 +131,11 @@ export class Demo {
     this.ok(this.x.ws_click(x, y), 'click');
   }
 
+  // The pointer is over a pixel of the frame, or off it (-1, -1). Nothing is logged.
+  hover(x, y) {
+    this.ok(this.x.ws_hover(x, y), 'hover');
+  }
+
   // Switches a failure drill on or off; it is logged as an entry, so a log replays it.
   drill(kind, on) {
     this.ok(this.x.ws_drill(kind, on ? 1 : 0), 'drill');

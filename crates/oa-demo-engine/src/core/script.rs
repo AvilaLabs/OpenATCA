@@ -471,6 +471,11 @@ impl Session {
         done
     }
 
+    /// The pointer is over a pixel of the frame: the aircraft there is marked. It is page state, never logged.
+    pub fn hover(&mut self, x: i32, y: i32) {
+        self.engine.set_hover(x, y);
+    }
+
     /// Turns the hash of each drawn frame on or off, see [`DemoEngine::set_frame_digests`].
     pub fn set_frame_digests(&mut self, on: bool) {
         self.engine.set_frame_digests(on);

@@ -1,7 +1,7 @@
 {
   "id": "HZ-DISPLAY-003",
   "function": "traffic_and_safety_status_display",
-  "cause": "The ERAM look or its altitude filter drops, reorders or misdraws a field of a data block, hides an aircraft the position is responsible for, or draws the conflict alert banner without both aircraft or over the traffic.",
+  "cause": "The ERAM look or its altitude filter drops, reorders or misdraws a field of a data block, hides an aircraft the position is responsible for, or draws the conflict alert banner without both aircraft or over the traffic, or a click, hover or entry acts on another aircraft than the controller named, or on one the position does not own.",
   "effect": "A controller may misread an aircraft's altitude or identity, or not see an aircraft or an alert that is present.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -11,12 +11,19 @@
     "OA-DSP-151",
     "OA-DSP-152",
     "OA-DSP-153",
-    "OA-DSP-154"
+    "OA-DSP-154",
+    "OA-DSP-160",
+    "OA-DEMO-019",
+    "OA-DEMO-020"
   ],
   "source_refs": [
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DSP-150 through OA-DSP-154"
+      "locator": "OA-DSP-150 through OA-DSP-154, OA-DSP-160"
+    },
+    {
+      "document": "docs/requirements/general-and-airspace.md",
+      "locator": "OA-DEMO-019 and OA-DEMO-020"
     }
   ],
   "verification_refs": [
@@ -69,6 +76,36 @@
       "requirement_id": "OA-DSP-154",
       "file": "crates/oa-demo-engine/src/shell/desk_tests.rs",
       "test_name": "the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_at_every_position"
+    },
+    {
+      "requirement_id": "OA-DSP-160",
+      "file": "crates/oa-demo-engine/tests/select.rs",
+      "test_name": "a_click_on_a_symbol_or_a_block_selects_that_aircraft_and_no_other"
+    },
+    {
+      "requirement_id": "OA-DSP-160",
+      "file": "crates/oa-demo-engine/tests/select.rs",
+      "test_name": "with_two_aircraft_under_the_cursor_the_nearer_is_picked_and_a_second_click_takes_the_other"
+    },
+    {
+      "requirement_id": "OA-DSP-160",
+      "file": "crates/oa-demo-engine/tests/select.rs",
+      "test_name": "a_block_does_not_move_or_change_when_its_aircraft_is_selected"
+    },
+    {
+      "requirement_id": "OA-DEMO-019",
+      "file": "crates/oa-demo-engine/tests/select.rs",
+      "test_name": "an_entry_can_name_the_aircraft_by_callsign_or_by_the_id_in_its_block"
+    },
+    {
+      "requirement_id": "OA-DEMO-020",
+      "file": "crates/oa-demo-engine/tests/select.rs",
+      "test_name": "an_entry_on_an_aircraft_the_position_does_not_own_is_refused_with_the_reason_and_the_next_step"
+    },
+    {
+      "requirement_id": "OA-DEMO-020",
+      "file": "crates/oa-demo-engine/tests/select.rs",
+      "test_name": "the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_gives_it"
     }
   ],
   "proof_refs": []

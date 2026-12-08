@@ -703,6 +703,37 @@ This check is a library. No product binary runs it yet, and it has been run only
 
 ### Traceability (oa-trace)
 
+- **OA-DEMO-019** An entry of the recorded demo may name the aircraft it is about, by callsign or by the three-character
+  computer ID shown in its data block (`oa_display::traffic::cid_of`), last: `QZ 110 UAL2064` (the assigned altitude in
+  hundreds of feet, 10 to 450), the product's `ASSIGNED 11000 UAL2064`, `HEADING 270 UAL2064`, `SPEED 250 UAL2064`,
+  `RESUME UAL2064`, `HO_OFFER EAST UAL2064`, `HO EAST UAL2064` and `EAST UAL2064`. `SELECT` takes a callsign,
+  an ID or the hexadecimal address the scenarios and logs keep. A flight identifier alone accepts a handoff offered to this
+  position and otherwise selects, and `ACCEPT [flight]` accepts it. A callsign is read before an ID, and an ID that two
+  drawn aircraft share is refused with the instruction to type the callsign. An entry that names its aircraft does not
+  change the selection; an entry that does not name one is about the selected aircraft, as before, and every earlier
+  form reads as it did. An identifier with no aircraft on the scope is refused by name.
+  - **Sources.** `QZ`, the flight identifier last, and `<sector> <flight>`: TC-TN06/04 (Table 4 and the text near it) and the
+    ERAM command forms of the vNAS emulation (community). The identifiers: callsign, CID, beacon code or trackball
+    (TC-TN06/04). The product's words `ASSIGNED`, `HEADING`, `SPEED`, `RESUME`, `HO_OFFER` and `HO_ACCEPT` are the
+    console's (`oa-display::console`), and `QZ`, `HO` and `ACCEPT` are the workstation's grammar (`oa-workstation`).
+    Beacon-code entry is not in the demo.
+  - **Tests.** `crates/oa-demo-engine/tests/select.rs` (`an_entry_can_name_the_aircraft_by_callsign_or_by_the_id_in_its_block`,
+    `the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_gives_it`),
+    `crates/oa-demo-engine/src/core/mod.rs` (`heading_speed_and_resume_reach_the_pilot_and_a_refused_entry_says_why`).
+- **OA-DEMO-020** An entry that changes an aircraft (a clearance, or a handoff offer) is refused when this position does not own
+  it, in the product's own refusal, `NOT OWNED BY THIS POSITION` (`oa-workstation::authorize`), with the reason and
+  the next step: a handoff another unit has offered is to be accepted by entering the flight; one a unit holds is
+  ours when it offers it and we accept; one the other position works is to be pointed out or handed off (the demo has no
+  point-out entry, and says so). Ownership is the handoff table when a handoff has touched the aircraft, else the sector's
+  ring and band as the blocks are drawn. The refused entry reaches no pilot, and `ACCEPTED` is said only to an entry that
+  was taken; a selection says the aircraft, not `ACCEPTED`. An aircraft the sector holds by its ring and band can be
+  handed off without a prior handoff to it. The level-off scenario is worked from LOW NW, which owns UAL2050.
+  - **Sources.** The refusals `FLIGHT NOT OWNED BY THIS POSITION` and `NO HANDOFF TO THIS POSITION` are the workstation's
+    (`crates/oa-workstation/src/lib.rs`, `authorize`); `SECTOR 19 HAS CONTROL` and `AC IN HANDOFF` are the legacy messages
+    of TC-TN06/04 Table 5. The next-step words are ours.
+  - **Tests.** `crates/oa-demo-engine/tests/select.rs` (`an_entry_on_an_aircraft_the_position_does_not_own_is_refused_with_the_reason_and_the_next_step`,
+    `the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_gives_it`),
+    `crates/oa-demo-engine/tests/scenarios.rs` (`a_handoff_entry_out_of_turn_is_refused_by_name`).
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
   other attributes.
   - **Fails** when a requirement has no test, proof or data run, or a tag names an unknown

@@ -182,7 +182,8 @@ fn a_plan_reaches_the_flight_table_and_the_flight_data_reads_it_from_there() {
     let lines = session.engine().flight_data(UAL1305).unwrap();
     assert!(lines[0].starts_with("UAL1305"), "{lines:?}");
     assert!(lines[0].contains("TYPE A320"), "{lines:?}");
-    assert!(lines[0].contains("ADDR A5DCDE"), "{lines:?}");
+    // The flight data carries no hex address: the controller names an aircraft by callsign or ID.
+    assert!(!lines[0].contains("A5DCDE"), "{lines:?}");
     // A flight that climbs or descends in the circle has no altitude shown as requested.
     let altitude = if plan.filed_fl == 0 {
         "REQUESTED ALT NOT KNOWN".to_owned()
