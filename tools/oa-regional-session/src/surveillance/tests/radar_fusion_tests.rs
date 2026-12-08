@@ -800,6 +800,39 @@ fn grid_sites(n: usize) -> RadarSites {
     parse_sites(text.as_bytes()).expect("grid table")
 }
 
+/// The limit on what the fusion reserves for 543 sites with registration off: 80 MiB, in the
+/// binary units of the other memory limits (`memory_limit_kib`), approved by Connor Avila on
+/// 8 Dec 2026 (the measured 67.3 MB and about 20% headroom). Registration on has no limit yet.
+const FUSION_543_OFF_LIMIT_BYTES: u64 = 80 * 1024 * 1024;
+
+/// Whether `reserved` bytes are within `limit`; the refusal names both.
+fn check_reserved_limit(reserved: u64, limit: u64) -> Result<(), String> {
+    if reserved > limit {
+        return Err(format!(
+            "the fusion reserves {reserved} bytes, over the {limit} byte limit (OA-REG-098)"
+        ));
+    }
+    Ok(())
+}
+
+// REQ: OA-REG-098
+#[test]
+fn the_reserved_limit_check_fails_over_the_limit_and_passes_at_and_under_it() {
+    let limit = FUSION_543_OFF_LIMIT_BYTES;
+    assert_eq!(limit, 83_886_080);
+    assert_eq!(check_reserved_limit(limit - 1, limit), Ok(()));
+    assert_eq!(check_reserved_limit(limit, limit), Ok(()));
+    assert_eq!(
+        check_reserved_limit(limit + 1, limit),
+        Err(
+            "the fusion reserves 83886081 bytes, over the 83886080 byte limit (OA-REG-098)"
+                .to_owned()
+        )
+    );
+    // The measured figure of the design row is inside it with headroom.
+    assert_eq!(check_reserved_limit(67_334_701, limit), Ok(()));
+}
+
 // The radar memory row (OA-REG-098): the fusion over the 543 sites of the synthetic CONUS grid
 // reserves its tables once, at attach, and the bytes it reports are the row. The figures are printed (`--nocapture`) and bounded here with room, so the row cannot
 // grow unseen; the measured values are in docs/design/FUSION_IN_SESSION.md.
@@ -826,6 +859,10 @@ fn the_543_site_fusion_reserves_a_bounded_amount_once() {
     let on = measure(543, true);
     // Exact, so that a change of the reservation is seen: the figures of the design row.
     assert_eq!(off, 67_334_701);
+    assert_eq!(
+        check_reserved_limit(off, FUSION_543_OFF_LIMIT_BYTES),
+        Ok(())
+    );
     assert_eq!(on, 432_035_221);
     assert!(measure(2, false) < measure(2, true));
     // 544 is the network profile's limit and attaches; one site more is refused by name.

@@ -443,8 +443,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     radar only when registration is on, and its reference slots likewise (35.7 MB for two sites with it off and 37.0 MB on;
     67.3 MB for 543 sites off and 432.0 MB on, in the row of `docs/design/FUSION_IN_SESSION.md`). The plots and decisions of
     a bucket lie in one pool shared by the sources, and the per-source lists of association are the eight of a work unit's
-    (OA-TRK-421). A second tracker and the output table are
-    separate bounded tables.
+    (OA-TRK-421). A second tracker and the output table are separate bounded tables.
+    **Limit.** The fusion reserves at most 80 MiB (83,886,080 bytes, binary units like the other memory limits) for 543 sites
+    with registration off, the measured 67.3 MB and about 20% headroom, approved by Connor Avila on 8 Dec 2026. The test
+    `the_543_site_fusion_reserves_a_bounded_amount_once` fails when it is over, in every CI run of the crate, and
+    `the_reserved_limit_check_fails_over_the_limit_and_passes_at_and_under_it` tests the check itself. **Open item.** With
+    registration on (432.0 MB) there is no limit yet: the registration history of 10,080 samples per radar is 350 MB of it and
+    is not cut, and registration is off by default (OA-TRK-445). A limit comes with the cut of the history.
   - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry FUSION-SESSION-HOLES). The first-report marks
     and the track-start counters of the session are not raised for fused tracks; the bundle (OA-REG-091) and the
     `replay-log` command carry no site table, so a radar log is replayed through the library and not by those
