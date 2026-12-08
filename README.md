@@ -37,6 +37,16 @@ OpenATCA aims to show that the software part does not need billions. The goals:
 - **Free and auditable.** Anyone can read the code, rerun the tests and reproduce the results.
   Fixes reach every user.
 
+![Every aircraft over the lower 48 states during one recorded hour, drawn as small targets on a dark background. The shape of the country appears from the traffic alone, densest over the East Coast, Chicago, Atlanta, Dallas and California.](docs/media/whole-nas-hour.gif)
+
+One recorded hour of real traffic over the lower 48 states, 21:00 to 22:00 UTC on 17 November
+2026, shown at about 167 times real speed. Around 7,300 aircraft are in the air at once. OpenATCA
+tracked every one, ran every safety net that works without flight plans, and drew the scope each
+second, taking 108 ms per update (median) on a 4-core machine. Red rings mark aircraft in a
+conflict alert on development settings, not a facility's. Contains airplane data from
+[adsb.lol](https://adsb.lol) licensed under ODbL 1.0. `docs/media/make-whole-nas-media.sh` makes
+the picture again.
+
 ## What exists today
 
 An offline regional session replays recorded traffic through these parts:
