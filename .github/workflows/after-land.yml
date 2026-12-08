@@ -26,8 +26,8 @@ jobs:
   # take twelve runners. `--list` does not build; it uses the same script, packages and
   # .cargo/mutants.toml as the shards, so the count is the set they test.
   # Runs on each push to main: the diff is what the landing changed. Survivors are a defect on main,
-  # fixed the same day by exact tests. A lane that wants mutants before landing dispatches lane.yml
-  # or pushes a train/mut-<name> copy and runs this workflow by hand.
+  # fixed the same day by exact tests. A lane that wants mutants before landing pushes wip/<name> and
+  # dispatches mutants-lane.yml, which runs this same script on GitHub's runners.
   mutants-plan:
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-24.04
