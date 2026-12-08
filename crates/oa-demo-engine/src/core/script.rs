@@ -73,6 +73,8 @@ pub struct Scenario {
     pub first_event_ms: u64,
     /// The time of the last event of the scenario's outcome.
     pub last_event_ms: u64,
+    /// The two aircraft the scenario is about, when it is about a pair: the alert list names their alert first.
+    pub pair: Option<(u32, u32)>,
     /// The neighbours' actions, in time order.
     pub events: &'static [Event],
     /// The reference controller's entries, in time order.
@@ -114,6 +116,7 @@ pub const SCENARIOS: [Scenario; 3] = [
         // at 1124 s is outside the three minutes). The alert ends at 1193 s once DAL530 is level.
         first_event_ms: 1_178_000,
         last_event_ms: 1_193_000,
+        pair: Some((DAL530, UAL1305)),
         events: &[],
         solution: &[
             Input {
@@ -134,6 +137,7 @@ pub const SCENARIOS: [Scenario; 3] = [
         // controller's offer at 1830 s.
         first_event_ms: 750_000,
         last_event_ms: 1_840_000,
+        pair: None,
         events: &[
             Event {
                 at_ms: 0,
@@ -170,6 +174,7 @@ pub const SCENARIOS: [Scenario; 3] = [
         // alerts with UAL2050 again once it is level on 10,000 ft, at 1618 s.
         first_event_ms: 1_546_000,
         last_event_ms: 1_618_000,
+        pair: Some((UAL2050, UAL1604)),
         events: &[],
         solution: &[
             Input {
@@ -331,6 +336,9 @@ impl Session {
             next_event: 0,
             entries: Vec::new(),
         };
+        session
+            .engine
+            .set_scenario_pair(scenario.and_then(|s| s.pair));
         session.apply_due_events()?;
         let start = scenario.map_or(0, Scenario::start_ms);
         session.run_to(start)?;
@@ -691,6 +699,7 @@ mod tests {
             brief: "x",
             first_event_ms: 200_000,
             last_event_ms: 300_000,
+            pair: None,
             events: &[],
             solution: &[],
         };

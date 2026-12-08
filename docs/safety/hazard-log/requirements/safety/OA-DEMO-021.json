@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-021",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: a scenario's conflict pair buried under other alerts, or a scenario started at a fast speed, would have a controller miss the pair the instruction names. The pair is listed first and a scenario starts at 1x."
+}

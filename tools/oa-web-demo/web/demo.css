@@ -79,6 +79,8 @@ canvas.crisp { image-rendering: pixelated; }
 .drills { display: grid; gap: 6px; margin-top: 6px; }
 .small { color: var(--placard); font-size: 12px; line-height: 18px; }
 .drills .small { margin: 0 0 4px; }
+#position-note { margin: 6px 0 0; color: var(--lamp); font-size: 12px; line-height: 18px; }
+#position-note:empty { display: none; }
 #brief { margin: 8px 0 0; color: var(--placard); font-size: 12px; line-height: 18px; }
 .credit { margin: auto 0 0; color: var(--placard); font-size: 12px; line-height: 18px; }
 

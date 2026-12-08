@@ -655,6 +655,8 @@ pub struct DemoEngine {
     handoffs: HandoffTable,
     /// Where each aircraft and its block was drawn in the last frame, for a click and the marks.
     drawn_aircraft: Vec<select::DrawnAircraft>,
+    /// The pair of aircraft of the scenario worked, which the alert list names first.
+    priority_pair: Option<(u32, u32)>,
     /// The aircraft the pointer is on, and where the last click was (page state, never logged).
     hover: Option<u32>,
     last_click: Option<(i32, i32)>,
@@ -1067,6 +1069,7 @@ impl DemoEngine {
             handoffs: HandoffTable::new(),
             drawn_aircraft: Vec::with_capacity(cap),
             hover: None,
+            priority_pair: None,
             last_click: None,
             ownership: Vec::with_capacity(handoff::MAX_HANDOFFS),
             last_traffic: TrafficStats::default(),
@@ -1487,6 +1490,22 @@ impl DemoEngine {
             .collect()
     }
 
+    /// Whether a row of the alert list, `CALLSIGN/CALLSIGN`, is the pair of the scenario being worked: it is listed
+    /// first. Nothing else is marked: the blocks carry the tags the product draws.
+    fn is_scenario_pair(&self, row: &str) -> bool {
+        let Some((a, b)) = self.priority_pair else {
+            return false;
+        };
+        let (a, b) = (self.name_of(a), self.name_of(b));
+        row.split_once('/')
+            .is_some_and(|(x, y)| (x == a && y == b) || (x == b && y == a))
+    }
+
+    /// The pair of aircraft a scenario is about, by their addresses, or none in free play.
+    pub fn set_scenario_pair(&mut self, pair: Option<(u32, u32)>) {
+        self.priority_pair = pair;
+    }
+
     /// What each open conflict alert is on the scope, in alert order: the callsigns of the pair, where
     /// the two aircraft are on the frame (1/16 pixel) when both can be seen, and how it stands.
     fn ca_pairs(&self) -> Vec<(String, CaPair)> {
@@ -1544,7 +1563,9 @@ impl DemoEngine {
         }
         // Stable: pairs that cannot be seen first, each group in alert order.
         let mut order: Vec<&(String, CaPair)> = pairs.iter().collect();
-        order.sort_by_key(|(_, state)| matches!(state, CaPair::Drawn));
+        order.sort_by_key(|(row, state)| {
+            (!self.is_scenario_pair(row), matches!(state, CaPair::Drawn))
+        });
         let listed = order.len().min(CA_LIST_ROWS);
         let mut lines = Vec::with_capacity(1 + listed);
         let mut heading = String::from("CA ");
@@ -1587,7 +1608,9 @@ impl DemoEngine {
     /// the ones that cannot be seen on the scope first, as the list names them.
     fn draw_ca_banner(&mut self, pairs: &[(String, CaPair)]) -> Result<(), DisplayError> {
         let mut order: Vec<&(String, CaPair)> = pairs.iter().collect();
-        order.sort_by_key(|(_, state)| matches!(state, CaPair::Drawn));
+        order.sort_by_key(|(row, state)| {
+            (!self.is_scenario_pair(row), matches!(state, CaPair::Drawn))
+        });
         let rows: Vec<(&str, &str)> = order
             .iter()
             .take(eram::BANNER_ROWS)

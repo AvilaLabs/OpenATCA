@@ -11,6 +11,7 @@ const canvas = document.getElementById('scope');
 const context = canvas.getContext('2d', {alpha: false});
 const clock = document.getElementById('clock');
 const brief = document.getElementById('brief');
+const positionNote = document.getElementById('position-note');
 const choices = document.getElementById('choices');
 const speeds = document.getElementById('speeds');
 const positions = document.getElementById('positions');
@@ -63,6 +64,7 @@ function show(seconds) {
 // Position 0 is the choice's own: LOW NW for free play, LOW SE for the conflict and level-off, HIGH NW for the handoff.
 function begin(choice, position = 0) {
   const code = choice + position * 4;
+  const was = state.demo.position(state.code);
   state.demo.start(code);
   state.choice = choice;
   state.position = position;
@@ -71,7 +73,12 @@ function begin(choice, position = 0) {
   state.accumulatedMs = 0;
   state.ended = false;
   state.dirty = true;
-  brief.textContent = `${state.demo.title(choice)}. ${state.demo.brief(choice)} You are working the ${state.demo.position(code)} position.`;
+  const now = state.demo.position(code);
+  brief.textContent = `${state.demo.title(choice)}. ${state.demo.brief(choice)} You are working the ${now} position.`;
+  // A scenario works from the position that owns its aircraft. The page says when that is not the one you had; the scope does not.
+  positionNote.textContent = position === 0 && choice > 0 && now !== was ? `Position changed from ${was} to ${now}: the aircraft of this scenario are worked from ${now}.` : '';
+  // A scenario starts at normal speed, whatever speed the last one ended at.
+  if (choice > 0) setSpeed(1);
   for (const button of choices.children) button.setAttribute('aria-pressed', String(Number(button.dataset.choice) === choice));
   syncDrills();
 }

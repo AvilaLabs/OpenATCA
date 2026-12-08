@@ -14,7 +14,8 @@
     "OA-DSP-154",
     "OA-DSP-160",
     "OA-DEMO-019",
-    "OA-DEMO-020"
+    "OA-DEMO-020",
+    "OA-DEMO-021"
   ],
   "source_refs": [
     {
@@ -106,6 +107,11 @@
       "requirement_id": "OA-DEMO-020",
       "file": "crates/oa-demo-engine/tests/select.rs",
       "test_name": "the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_gives_it"
+    },
+    {
+      "requirement_id": "OA-DEMO-021",
+      "file": "crates/oa-demo-engine/tests/scenario_view.rs",
+      "test_name": "the_scenarios_pair_is_listed_first_in_the_banner"
     }
   ],
   "proof_refs": []

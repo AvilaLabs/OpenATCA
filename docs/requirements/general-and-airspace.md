@@ -734,6 +734,13 @@ This check is a library. No product binary runs it yet, and it has been run only
   - **Tests.** `crates/oa-demo-engine/tests/select.rs` (`an_entry_on_an_aircraft_the_position_does_not_own_is_refused_with_the_reason_and_the_next_step`,
     `the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_gives_it`),
     `crates/oa-demo-engine/tests/scenarios.rs` (`a_handoff_entry_out_of_turn_is_refused_by_name`).
+- **OA-DEMO-021** In a scenario the conflict alert banner and list name the scenario's own pair first, then the other open alerts
+  as before, and nothing more is marked on the scope for it. Starting a scenario sets the speed to 1x, and when the
+  scenario is worked from another position than the page had, the page's panel states the change and the scope does not.
+  - **Sources.** Ours, unsourced: the product orders alerts by time; the order here puts the pair the instruction text names where
+    the controller reads first. Next: confirm with controller play-tests.
+  - **Tests.** `crates/oa-demo-engine/tests/scenario_view.rs` (`the_scenarios_pair_is_listed_first_in_the_banner`),
+    `tools/oa-web-demo/ci/test_entry.mjs`.
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
   other attributes.
   - **Fails** when a requirement has no test, proof or data run, or a tag names an unknown
