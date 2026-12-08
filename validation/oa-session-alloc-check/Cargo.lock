@@ -300,6 +300,7 @@ dependencies = [
  "oa-nam",
  "oa-quarantine",
  "oa-regional-input",
+ "oa-relief",
  "oa-route-conform",
  "oa-runway",
  "oa-safety",
@@ -314,6 +315,13 @@ dependencies = [
  "oa-track-core",
  "oa-xml",
  "oa-zip",
+]
+
+[[package]]
+name = "oa-relief"
+version = "0.0.1"
+dependencies = [
+ "oa-sha256",
 ]
 
 [[package]]
