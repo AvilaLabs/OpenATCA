@@ -29,7 +29,8 @@
     "OA-DSP-145",
     "OA-DEMO-008",
     "OA-DEMO-009",
-    "OA-REG-102"
+    "OA-REG-102",
+    "OA-DEMO-014"
   ],
   "source_refs": [
     {
@@ -817,6 +818,21 @@
       "requirement_id": "OA-REG-102",
       "file": "tools/test_gen_messages.py",
       "test_name": "test_every_message_literal_of_the_product_has_a_row_and_the_page_is_current"
+    },
+    {
+      "requirement_id": "OA-DEMO-014",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "the_final_monitor_says_it_is_off_and_names_the_floor_of_the_traffic"
+    },
+    {
+      "requirement_id": "OA-DEMO-014",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "the_status_rows_of_the_recorded_demo_are_seven_and_the_ord_preview_keeps_three"
+    },
+    {
+      "requirement_id": "OA-DEMO-014",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "the_conflict_alert_row_is_at_its_place_before_and_after_its_first_cycle"
     }
   ],
   "proof_refs": []

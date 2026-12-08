@@ -135,10 +135,10 @@ Nets that run, and what they use. Conflict alert (`oa-ca`), 60 s look-ahead, one
 named in the CA list at the top right (`CA <n>`, then `<callsign>/<callsign>`, with `OFF MAP` or `NO POSITION` when the
 pair cannot be seen on the scope, those first). Both aircraft of an open pair carry the `CA` tag, in the alert
 colour, on their data blocks; the tag moves with its block and changes no other block's place. Altitude conformance (`oa-track-core`) against
-altitudes the controller or script assigns. Off, and drawn as OFF with the reason: terrain warning (`oa-msaw`; no
-USGS terrain is shipped in version 1, a 15 arc-second grid of the circle is about 2 MB and is the next step),
-route conformance (no public flight plans), approach and area nets (no CIFP, no airspace). Never shown as
-running when not run (OA-DEMO-008). No CIFP, MVA or NASR file is read by the traffic cut. The sector and the flight plans (section (i)) are a second asset made from NASR.
+altitudes the controller or script assigns. Off, and drawn as OFF with the reason: terrain warning (`oa-msaw`; the USGS 3DEP
+tiles of the circle are public but are not on the host that builds the page, see (j)), the final monitor (the finals of KDEN are below the
+floor of the traffic, see (j)), route conformance (no public flight plans) and the area nets (no airspace data). Sign-in and relief of the four
+positions run (OA-DEMO-013). Never shown as running when not run (OA-DEMO-014). No CIFP, MVA or NASR file is read by the traffic cut. The sector and the flight plans (section (i)) are a second asset made from NASR.
 
 Base map. Version 1 draws the Colorado state line only. Its boundary is defined by law as the parallels 37 N and 41 N and the
 meridians 102 deg 03 min W and 109 deg 03 min W, so five corners draw it; nothing on the display comes from memory, and no outside
@@ -268,8 +268,8 @@ reported when this step was first parked was not reproduced on this laptop with 
 
 ## (h) Out of scope
 
-Voice, real pilots or multi-player, any FAA data beyond the NASR fixes, airways, airports, boundary and published routes of section (i) (CIFP, MVA,
-an FAA sector file, filed flight plans, terminal procedures), terrain warning and route conformance in version 1, wind and type performance, handoff to a
+Voice, real pilots or multi-player, any FAA data beyond the NASR fixes, airways, airports, boundary and published routes of section (i) and the
+KDEN thresholds measured in (j) (MVA, an FAA sector file, filed flight plans, terminal procedures), terrain warning, the final monitor and route conformance in version 1, wind and type performance, handoff to a
 real neighbour, radar sources other than ADS-B, a claim of ERAM or STARS syntax or layout, saving sessions on a
 server, accounts, mobile layout, accessibility beyond keyboard entry (revisit after 0.1.0), and compiling
 `oa-regional-session` to wasm.
@@ -324,6 +324,44 @@ Scope. The ring, J and Q segments inside it with their names, the fixes on them 
 and the neighbour names. Map text is on the map-name layer, so label placement keeps data blocks clear of it, and the line `OUR OWN SECTOR, NOT
 AN FAA SECTOR` is drawn once under the banner.
 
+## (j) Position desk, terrain and the final monitor (OA-DEMO-013, OA-DEMO-014)
+
+Built 8 Dec 2026 on the decision of (a) to (b): the product's code is reused through a small seam, not written again.
+
+Sign-in and relief. `crates/oa-relief` (split: core `signin`, `brief`, `text`; shell `registry`) holds what the operated console's
+`signin.rs` and `relief_brief.rs` kept that is state and text: the plan of every sign-in, sign-out and relief entry, the offer and its 300 s
+timeout, the briefing of JO 7210.3EE 2-2-4c.1 with its pages, and the console's answers and refusals. The console re-exports it
+(`oa-regional-session` keeps the audit record that is on the chain before a plan takes effect, the registry and preference files and the time
+checks) and its own tests and texts are unchanged. The seam is small in lines of the console's, large in lines moved (about 1,300): the
+number of positions of a session is now a value (two for the console, `POSITIONS`; four for the demo, `MAX_POSITIONS`), the briefing's
+staffing line takes a list instead of two and may carry each unit's name, and the audit word of a line (`AUDIT`) is a parameter, since the
+browser has no audit chain and says `ENTRY`. No other crate of the 9 of the estimate was touched; the 64-bit guards of (b) were not needed for this crate, which
+carries the audited wasm32 form (`oa-trace` allowlist, 16 packages).
+
+The demo's four positions are units 1 to 4 (LOW NW, LOW SE, HIGH NW, HIGH SE). The roster is ours (ALPHA, BRAVO, CHARLIE, DELTA; the console has no
+default controller). ALPHA holds the position worked at the start, so a relief can be offered at once. The briefing is built from the engine at the
+last tick (the aircraft the position owns by its ring and band or by handoff, handoffs to it, conflict alerts open) and lists the nets that are off with
+their reasons. Only the position worked can be briefed: the demo draws one position's traffic and has no handoff book for another.
+Decision: that is a refusal, with its reason, and not a briefing of traffic the demo does not hold.
+
+Terrain warning. Measured: of the data on disk, `raw/terrain/3dep` holds 1 arc-second tiles `n39w084` to `n47w094` and four at n36 and n37 (Great Lakes, Ohio valley and Appalachians), none for
+Colorado. The circle (39.40 N, 104.90 W, 80 NM) needs twelve tiles, `USGS_1_{n39,n40,n41}_{w104,w105,w106,w107}`, that is `n39w104`, `n39w105`, `n39w106`,
+`n39w107`, `n40w104` to `n40w107` and `n41w104` to `n41w107`. The tiles on disk are 41 to 59 MB each, so the twelve are about 0.6 to 0.7 GB (the exact sizes
+are USGS's and were not fetched). Colorado obstacles are on disk (`raw/dof/DOF_260927.zip`, `08-CO.Dat`, 1.6 MB), and no MVA of ZDV or D01 is
+(the MVA is not an alert floor of `oa-msaw` in any case). Terrain therefore stays OFF with its reason on screen. What is left to turn it on, when the tiles
+are fetched: a stdlib script that bakes a 15 arc-second grid of the circle to a hashed asset (about 2 MB raw, to be measured deflated against the 4 MB
+budget; 1.35 MB today), and the wasm seam for `oa-msaw` (b): its 64-bit guard and its `size_of` assertions, `oa-ieee`, `oa-math` and `oa-safety` already build for wasm32. The pilot
+model has no response to a terrain alert, so none is shown; the sign-in briefing already says `TERRAIN ALERTS NOT RUNNING`.
+
+Final monitor. Measured on the committed cut (26,765 reports) against the twelve KDEN landing thresholds of CIFP 29 Oct 2026: the monitor's finals are at
+most 16,000 m (8.6 NM) of extended centreline (`oa_runway::adaptation`), whose 3 degree path is at about 8,200 ft at the far end over a field at 5,434 ft. The cut starts at 9,000 ft.
+112 reports lie within 1 NM of such a segment; the lowest is 9,000 ft and every one is an overflight or a departure crossing the line at 90 degrees or
+the reverse, none a final. The finals themselves are in the raw hour: 56 aircraft (54 with an airline callsign) fly a KDEN final below 9,000 ft (track within 20 degrees of the runway, 0.5 NM of
+the centreline, 8.6 NM), all on the 34 and 35 ends, because the cut drops them. So the sector of the demo, 9,000 ft and above, has no final in it, and the monitor is OFF with that
+reason. The smallest honest scope for turning it on is a second traffic cut of the same hour: airline aircraft within 25 NM of KDEN from 5,600 to 9,000 ft
+(2,925 reports of 128 aircraft, about 70 KB at 24 bytes a row), a KDEN approach position below the sector, with `OAFM-1` adaptation pairs for 34L/34R and 35L/35R from the CIFP
+thresholds and `oa-runway` made wasm-clean (the 64-bit guard of (b) and its layout assertions). That is a new traffic asset and a new position, and is not done here.
+
 ## Requirements
 
 Numbers as used in `docs/requirements/general-and-airspace.md`. Done: OA-DEMO-004 the pilot entries `HEADING`, `SPEED`
@@ -333,7 +371,8 @@ alert volume of its own, refuses what the screen would misstate, and keeps the O
 entry grammar is read by one function for the console and the demo; OA-DEMO-008 the pilot model follows the
 table in (e) and is deterministic. Done: OA-DEMO-009 each of the three scenarios reaches its stated outcome and a session
 replays from its input log to the same frame digests natively and in wasm; OA-DEMO-010 the download, memory and time
-budgets of (g) hold in CI; OA-DEMO-011 the page is static files with one network call, the fetch of the wasm module; OA-DEMO-012 the sector and the synthetic plans of (i).
+budgets of (g) hold in CI; OA-DEMO-011 the page is static files with one network call, the fetch of the wasm module; OA-DEMO-012 the sector and the synthetic plans of (i); OA-DEMO-013 sign-in and relief of the four positions with the console's own code
+and words; OA-DEMO-014 the status block names every function that runs and every one that is off with its reason (j).
 
 ## Decisions taken (7 Dec 2026)
 

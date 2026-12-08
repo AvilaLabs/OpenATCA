@@ -2217,10 +2217,7 @@ impl SessionRunner {
         let line = match *outcome {
             Ok(receipt) => {
                 let mut line = if kind == "CANCEL RELIEF" {
-                    format!(
-                        "CANCEL RELIEF UNIT {unit} OFFER WITHDRAWN AUDIT {}",
-                        receipt.audit_sequence
-                    )
+                    crate::signin::cancel_row(unit, &receipt, crate::signin::AUDIT_WORD)
                 } else {
                     crate::signin::receipt_line(unit, kind, &receipt)
                 };
@@ -2297,15 +2294,8 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<(), String> {
         let pages = relief_pages(&brief.lines);
-        let head = format!(
-            "RELIEF {unit} {} TO {} OFFERED AUDIT {} | READ: BRIEF {unit} 1 TO {} | ACCEPT RELIEF {unit} {} IN {} S",
-            crate::signin::holder_name(receipt.outgoing),
-            crate::signin::holder_name(receipt.incoming),
-            receipt.audit_sequence,
-            pages.len(),
-            crate::signin::holder_name(receipt.incoming),
-            crate::signin::RELIEF_TIMEOUT_NS / 1_000_000_000,
-        );
+        let head =
+            crate::signin::relief_offer_row(unit, receipt, pages.len(), crate::signin::AUDIT_WORD);
         operator_journal_push(
             &mut self.journal,
             format!(
@@ -2346,10 +2336,7 @@ impl SessionRunner {
         };
         let now_ns = frame.surveillance.time_ns;
         if crate::runtime::regional_relief_open(&self.runtime, unit, now_ns).is_none() {
-            return self.refusal(
-                ordinal,
-                &format!("BRIEF REFUSED: no relief is offered at unit {unit}; enter RELIEF {unit} NAME first"),
-            );
+            return self.refusal(ordinal, &crate::signin::brief_none_offered(unit));
         }
         let pages = unit
             .checked_sub(1)
@@ -2361,10 +2348,7 @@ impl SessionRunner {
             Some(text) => self.update_overlay(text, ordinal, stamp),
             None => self.refusal(
                 ordinal,
-                &format!(
-                    "BRIEF REFUSED: the briefing at unit {unit} has pages 1 to {}; enter BRIEF {unit} and one of them",
-                    pages.len()
-                ),
+                &crate::signin::brief_page_missing(unit, pages.len()),
             ),
         }
     }

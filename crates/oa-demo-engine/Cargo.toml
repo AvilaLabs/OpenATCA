@@ -21,6 +21,8 @@ oa-flight = { path = "../oa-flight" }
 oa-geo = { path = "../oa-geo" }
 oa-math = { path = "../oa-math" }
 oa-pilot-sim = { path = "../oa-pilot-sim" }
+# The console's own sign-in and relief briefing, for the position desk (OA-DEMO-013).
+oa-relief = { path = "../oa-relief" }
 oa-safety = { path = "../oa-safety" }
 oa-sha256 = { path = "../oa-sha256" }
 oa-track-core = { path = "../oa-track-core" }

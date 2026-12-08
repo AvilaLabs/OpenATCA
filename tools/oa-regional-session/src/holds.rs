@@ -356,12 +356,7 @@ fn apply(
     result.map_err(|reason| refusal_text(reason).to_owned())
 }
 
-pub(crate) fn clean(text: &str, max: usize) -> String {
-    text.chars()
-        .take(max)
-        .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
-        .collect()
-}
+pub(crate) use oa_relief::text::clean;
 
 /// A fix as the controller typed it: the bytes up to the first zero.
 pub fn fix_text(fix: &FixId) -> String {

@@ -1,0 +1,17 @@
+[package]
+name = "oa-relief"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Workspace crate, not an outside dependency (RULESET F1); the digest of a briefing.
+oa-sha256 = { path = "../oa-sha256" }
+
+[package.metadata.openatca]
+class = "split"

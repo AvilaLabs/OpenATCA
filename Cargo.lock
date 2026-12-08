@@ -161,6 +161,7 @@ dependencies = [
  "oa-geo",
  "oa-math",
  "oa-pilot-sim",
+ "oa-relief",
  "oa-safety",
  "oa-sealed",
  "oa-sha256",
@@ -433,6 +434,7 @@ dependencies = [
  "oa-nam",
  "oa-quarantine",
  "oa-regional-input",
+ "oa-relief",
  "oa-route-conform",
  "oa-runway",
  "oa-safety",
@@ -448,6 +450,13 @@ dependencies = [
  "oa-truth",
  "oa-xml",
  "oa-zip",
+]
+
+[[package]]
+name = "oa-relief"
+version = "0.0.1"
+dependencies = [
+ "oa-sha256",
 ]
 
 [[package]]

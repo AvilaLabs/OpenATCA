@@ -40,6 +40,8 @@ oa-ieee = { path = "../../crates/oa-ieee" }
 oa-geo = { path = "../../crates/oa-geo" }
 # Bind inputs, adaptation, source, executable and output evidence to exact bytes.
 oa-sha256 = { path = "../../crates/oa-sha256" }
+# Sign-in state and the relief briefing, the part that is text and state (core).
+oa-relief = { path = "../../crates/oa-relief" }
 oa-sha256-ni = { path = "../../crates/oa-sha256-ni" }
 # F1a: the existing shell adaptation verifier supplies the exact issued model at startup and
 # bounded on-demand disk identity checks; the regional runtime consumes its verified model.

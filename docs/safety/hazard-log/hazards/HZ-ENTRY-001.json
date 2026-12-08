@@ -34,7 +34,8 @@
     "OA-REG-096",
     "OA-DEMO-004",
     "OA-DEMO-007",
-    "OA-FLT-067"
+    "OA-FLT-067",
+    "OA-DEMO-013"
   ],
   "source_refs": [
     {
@@ -445,17 +446,17 @@
     },
     {
       "requirement_id": "OA-FLT-067",
-      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "every_state_item_has_its_line_with_the_paragraph_and_the_rest_is_listed_not_available"
     },
     {
       "requirement_id": "OA-FLT-067",
-      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "missing_state_says_not_available_and_the_raw_picture_says_alerts_are_not_running"
     },
     {
       "requirement_id": "OA-FLT-067",
-      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "a_long_list_is_cut_at_twelve_and_counted_and_the_digest_follows_the_text"
     },
     {
@@ -500,22 +501,22 @@
     },
     {
       "requirement_id": "OA-FLT-067",
-      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "every_list_is_cut_at_twelve_and_not_at_twelve_exactly"
     },
     {
       "requirement_id": "OA-FLT-067",
-      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "a_briefing_of_the_fullest_session_stays_under_its_bound"
     },
     {
       "requirement_id": "OA-FLT-067",
-      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "the_pages_carry_every_line_exactly"
     },
     {
       "requirement_id": "OA-FLT-067",
-      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "a_line_is_ascii_whatever_a_feed_is_called"
     },
     {
@@ -535,18 +536,88 @@
     },
     {
       "requirement_id": "OA-FLT-067",
-      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "an_overlong_line_is_cut_at_its_maximum_with_a_visible_marker"
     },
     {
       "requirement_id": "OA-FLT-067",
-      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "the_total_is_cut_at_the_bound_with_a_count_of_the_lines_left_out"
     },
     {
       "requirement_id": "OA-FLT-067",
       "file": "tools/oa-regional-session/src/operator.rs",
       "test_name": "a_page_is_the_same_whatever_the_notice_and_fits_the_row_with_it"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/shell/desk_tests.rs",
+      "test_name": "the_position_worked_starts_held_and_the_others_empty"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/shell/desk_tests.rs",
+      "test_name": "a_controller_signs_in_and_out_of_a_position_in_the_consoles_words"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/shell/desk_tests.rs",
+      "test_name": "a_relief_is_offered_briefed_a_page_at_a_time_and_accepted"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/shell/desk_tests.rs",
+      "test_name": "a_relief_is_refused_unmade_cancelled_or_left_to_time_out_by_the_consoles_rules"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/shell/desk_tests.rs",
+      "test_name": "another_position_is_worked_from_its_own_unit"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/shell/desk_tests.rs",
+      "test_name": "a_session_with_sign_in_entries_replays_from_its_log_to_the_same_frames"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/shell/desk_tests.rs",
+      "test_name": "the_briefing_counts_the_flights_of_a_handoff_the_position_made"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/core/desk.rs",
+      "test_name": "a_briefing_is_read_at_its_own_unit_while_its_offer_is_open"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/core/desk.rs",
+      "test_name": "a_briefing_that_cannot_be_built_is_refused_with_why"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/core/desk.rs",
+      "test_name": "a_roster_name_is_the_consoles_eight_zero_filled_bytes"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/core/desk.rs",
+      "test_name": "the_position_worked_is_held_by_the_first_controller_and_the_others_are_empty"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/core/desk.rs",
+      "test_name": "entries_are_counted_when_taken_and_the_status_line_follows_the_holders_and_the_offer"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "the_positions_are_units_one_to_four_and_an_aircraft_is_named_by_its_callsign"
+    },
+    {
+      "requirement_id": "OA-DEMO-013",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "the_briefing_says_the_conflict_alert_runs_only_after_its_first_cycle"
     }
   ],
   "proof_refs": []

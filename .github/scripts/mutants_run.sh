@@ -59,6 +59,7 @@ case "${MUTANTS_SET:-blocking}" in
       --package oa-terminal-aids
       --package oa-route-conform
       --package oa-pilot-sim
+      --package oa-relief
     )
     ;;
   follow-up)

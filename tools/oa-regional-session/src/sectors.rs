@@ -85,31 +85,8 @@ pub fn refusal_text(reason: Refusal) -> &'static str {
     }
 }
 
-/// A sector or position name: one to eight capital letters or digits, zero filled.
-pub fn parse_name(text: &str) -> Result<[u8; 8], String> {
-    let bytes = text.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 8
-        || !bytes
-            .iter()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-    {
-        return Err(format!(
-            "{} is not one to eight capital letters or digits",
-            clean(text, 12)
-        ));
-    }
-    let mut name = [0u8; 8];
-    for (slot, byte) in name.iter_mut().zip(bytes) {
-        *slot = *byte;
-    }
-    Ok(name)
-}
-
-/// A name as typed, without its zero fill.
-pub fn name_text(name: &[u8; 8]) -> String {
-    ident_text(name)
-}
+// The names are `oa-relief`'s, read by the sign-in and the relief briefing too.
+pub use oa_relief::text::{name_text, parse_name};
 
 /// The first assignment, as the caller wrote it.
 // A7.2: cold struct, size guard waived; one per run.

@@ -5,6 +5,9 @@ pub mod cut;
 pub mod sector;
 pub mod web;
 
+#[cfg(test)]
+mod desk_tests;
+
 use crate::core::{DemoEngine, DemoEngineConfig, EngineError, NORMAL_SAMPLE_INTERVAL_MS};
 use oa_demo_scenario::core::{SyntheticReport, NORMAL_ORD_DURATION_MS, NORMAL_ORD_SEED};
 use oa_demo_scenario::shell::ScenarioArtifact;

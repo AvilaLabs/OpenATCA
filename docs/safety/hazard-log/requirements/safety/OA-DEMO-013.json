@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-013",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Engineering safety candidate: the demo's sign-in and relief would teach a controller a position changes hands in a way the operated console does not allow (before the briefing was read, on a withdrawn or timed-out offer, to a controller already at another position), or a briefing that left out what is off, if it were written apart from the console. The demo runs the console's own plan and briefing code, and its tests pin each refusal text, the briefing lines and the replay of a log with these entries."
+}

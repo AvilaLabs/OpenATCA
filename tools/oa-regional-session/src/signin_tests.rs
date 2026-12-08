@@ -254,7 +254,8 @@ fn accept_and_cancel_relief_parse_strictly() {
 fn session_at(holder: &str) -> crate::signin::SignInSession {
     let mut s = crate::signin::SignInSession::new(&registry());
     let cur = Preferences::default();
-    s.test_apply(
+    crate::signin::apply_for_test(
+        &mut s,
         &cur,
         &SignInCommand {
             principal: 1,
@@ -294,7 +295,7 @@ fn an_offer_times_out_after_three_hundred_seconds() {
             restore: None,
         },
     };
-    s.test_apply(&cur, &offer(1_000)).unwrap();
+    crate::signin::apply_for_test(&mut s, &cur, &offer(1_000)).unwrap();
     assert_eq!(
         s.relief_open(1, 1_000 + RELIEF_TIMEOUT_NS),
         Some((name("BRAVO"), 1_000 + RELIEF_TIMEOUT_NS))

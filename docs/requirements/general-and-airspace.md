@@ -635,6 +635,29 @@ This check is a library. No product binary runs it yet, and it has been run only
   on the screen calls a plan filed. The three scenarios and free play keep their alert times.
   - **Tests.** `crates/oa-demo-engine/tests/sector.rs`, `crates/oa-demo-engine/tests/scenarios.rs`,
     `crates/oa-demo-engine/tests/web.rs` and `.github/scripts/test_demo_sector.py`.
+- **OA-DEMO-013** The demo's four positions (LOW NW, LOW SE, HIGH NW and HIGH SE, units 1 to 4) are signed in to and relieved
+  with the operated console's own code and words (`crates/oa-relief`, which `oa-regional-session` reads too): `SIGNIN unit
+  NAME`, `SIGNOUT unit`, `RELIEF unit NAME`, `BRIEF unit page`, `ACCEPT RELIEF unit NAME` and `CANCEL RELIEF unit`. The
+  demo's own roster is ALPHA, BRAVO, CHARLIE and DELTA, and ALPHA holds the position worked at the start. The plan of every
+  entry is the console's: a position has one holder and a controller holds one position, a relief changes hands only on the
+  accept of the controller offered, a withdrawn, refused or timed-out (300 s of session time) relief changes nothing, and a
+  refusal says why in the console's text. The briefing (`RELIEF` shows its pages, `BRIEF` reads them) is the console's, JO
+  7210.3EE 2-2-4c.1, built from the engine at the last tick: the four positions' holders with their names, the aircraft the
+  position owns and the handoffs to it, the conflict alerts open, the equipment (the recorded hour), that terrain alerts are
+  not running, and each net that is off with its reason. The demo works one position, so only its relief can be briefed.
+  There is no audit chain in the browser: a line ends `ENTRY n` where the console's ends `AUDIT n`. Each entry is in the input
+  log and the log replays to the same frames. The console's behaviour is unchanged: its own tests, and its sign-in and
+  briefing texts, pass through the same code.
+  - **Tests.** `crates/oa-relief/src/core/signin.rs`, `crates/oa-relief/src/core/brief.rs`, `crates/oa-relief/src/core/text.rs`,
+    `crates/oa-relief/src/shell/registry.rs`, `crates/oa-demo-engine/src/core/desk.rs`, `crates/oa-demo-engine/src/shell/desk_tests.rs`
+    and `crates/oa-demo-engine/src/core/mod.rs`; the console's `tools/oa-regional-session/tests/operator_signin.rs` is unchanged.
+- **OA-DEMO-014** The status block of the recorded demo says, for every function, whether it runs and, when it does not, why.
+  It runs the conflict alert (its setting) and sign-in and relief (the holder of each position and any relief offered). It
+  shows OFF with the reason for terrain warning (the USGS 3DEP tiles of the sector are not in the build: no terrain is baked
+  into the page, and the pilot model has no terrain response), the final monitor (the finals of KDEN are below the 9,000 ft floor
+  of the traffic; over the recorded hour no aircraft of the cut is on one), route conformance and the area nets. A net is
+  never drawn as running when it does not run. The ORD preview's three lines are unchanged and keep their pinned frame digest.
+  - **Tests.** `crates/oa-demo-engine/src/core/mod.rs`.
 
 ### Traceability (oa-trace)
 

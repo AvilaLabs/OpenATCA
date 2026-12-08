@@ -2827,10 +2827,11 @@ pub fn regional_relief_facts(
         unit,
         outgoing,
         incoming,
-        staffing: [
+        staffing: vec![
             regional_signin_holder(runtime, 1),
             regional_signin_holder(runtime, 2),
         ],
+        labels: Vec::new(),
         sectors_held,
         owned,
         incoming_handoffs,

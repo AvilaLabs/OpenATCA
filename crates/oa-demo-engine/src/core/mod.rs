@@ -3,6 +3,7 @@
 
 mod ord_map;
 
+pub mod desk;
 pub mod handoff;
 pub mod script;
 
@@ -354,6 +355,19 @@ pub enum SectorPosition {
 }
 
 impl SectorPosition {
+    /// The four positions in unit order: the console's unit 1 is LOW NW, unit 4 HIGH SE (OA-DEMO-013).
+    pub const ALL: [Self; 4] = [Self::LowNw, Self::LowSe, Self::HighNw, Self::HighSe];
+
+    /// The unit number of the position in the sign-in entries, 1 to 4.
+    pub const fn unit(self) -> u32 {
+        match self {
+            Self::LowNw => 1,
+            Self::LowSe => 2,
+            Self::HighNw => 3,
+            Self::HighSe => 4,
+        }
+    }
+
     /// The altitude band, feet, both ends inclusive.
     pub const fn band_ft(self) -> (i32, i32) {
         match self {
@@ -573,6 +587,8 @@ pub struct DemoEngine {
     sector_ring: Vec<(i32, i32)>,
     /// The position whose aircraft are owned: those inside the ring and its band.
     sector_position: SectorPosition,
+    /// Who holds each of the four positions and the relief briefings offered (OA-DEMO-013).
+    desk: desk::PositionDesk,
     display_list: DisplayList,
     projection: Projection,
     view_centre_lat_e7: i32,
@@ -935,6 +951,7 @@ impl DemoEngine {
             target_alts,
             sector_ring,
             sector_position: SectorPosition::LowNw,
+            desk: desk::PositionDesk::new(SectorPosition::LowNw),
             display_list,
             projection,
             view_centre_lat_e7: config.centre_lat_e7,
@@ -1260,14 +1277,14 @@ impl DemoEngine {
             &self.safety_states,
             &self.safety_inhibits,
             self.current_ns,
-            self.counters.ca_open_alerts,
-            self.counters.ca_cycles,
+            (self.counters.ca_open_alerts, self.counters.ca_cycles),
             self.config.recorded.then_some((
                 self.config.ca_h_m,
                 self.config.ca_v_ft,
                 self.config.ca_look_ahead_ns,
                 self.config.floor_ft,
             )),
+            &self.desk.status_text(self.last_tick_ns),
         )?;
         self.draw_ca_list()?;
         let mut range_text = oa_display::core::text::text_new();
@@ -1539,6 +1556,8 @@ impl DemoEngine {
     /// blocks are full and which are limited, and nothing about the traffic or the alerts.
     pub fn set_position(&mut self, position: SectorPosition) {
         self.sector_position = position;
+        // The desk starts again with the first controller of the roster at the position worked.
+        self.desk = desk::PositionDesk::new(position);
     }
 
     /// The position worked.
@@ -1888,6 +1907,12 @@ impl DemoEngine {
     fn apply_recorded_entry(&mut self, line: &str) -> Result<String, String> {
         use oa_display::core::console::{parse_demo, ConsoleAction, DemoAction, PilotEntry};
         use oa_display::core::interaction::Intent;
+        let words: Vec<&str> = line.split_ascii_whitespace().collect();
+        if let Some(parsed) =
+            oa_relief::core::signin::parse_signin_for(&words, SectorPosition::ALL.len())
+        {
+            return self.apply_desk_entry(parsed?);
+        }
         let clearance = match parse_demo(line.trim())? {
             DemoAction::Handoff(entry) => return self.apply_handoff(entry),
             DemoAction::Pilot(PilotEntry::Heading(d)) => Clearance::Heading(d),
@@ -1931,6 +1956,127 @@ impl DemoEngine {
         }
         self.counters.pilot_clearances = self.counters.pilot_clearances.saturating_add(1);
         Ok("ACCEPTED".into())
+    }
+
+    /// `SIGNIN`, `SIGNOUT`, `RELIEF`, `ACCEPT RELIEF`, `CANCEL RELIEF` and `BRIEF`, in the console's own words
+    /// (OA-DEMO-013). A refusal is the console's line and counts as a refused entry.
+    fn apply_desk_entry(
+        &mut self,
+        action: oa_relief::core::signin::SignInAction,
+    ) -> Result<String, String> {
+        use oa_relief::core::signin::SignInAction;
+        let facts = match action {
+            SignInAction::Relief { unit, controller } => Some(self.relief_facts(unit, controller)),
+            _ => None,
+        };
+        let answer = self.desk.enter(action, self.last_tick_ns, facts);
+        if answer.refused {
+            self.counters.input_command_refused =
+                self.counters.input_command_refused.saturating_add(1);
+        }
+        Ok(answer.line)
+    }
+
+    /// The facts of the relief briefing of the position worked, as of the last tick: the aircraft it owns, the
+    /// handoffs to it, the conflict alerts open, and the nets that are off with their reasons. The demo works one
+    /// position, so the briefing of another is refused.
+    fn relief_facts(
+        &mut self,
+        unit: u32,
+        incoming: oa_relief::core::signin::ControllerName,
+    ) -> Result<oa_relief::core::brief::ReliefFacts, String> {
+        use oa_relief::core::brief::{OwnedFlight, ReliefFacts};
+        let worked = self.sector_position;
+        let outgoing = self.desk.held_by(unit).ok_or_else(|| {
+            alloc::format!("no controller is signed in at unit {unit} to relieve; use SIGNIN")
+        })?;
+        if unit != worked.unit() {
+            return Err(alloc::format!(
+                "this demo works {} (unit {}), and only its relief can be briefed",
+                worked.name(),
+                worked.unit()
+            ));
+        }
+        self.rebuild_targets()
+            .map_err(|_| String::from("the traffic of the scope could not be read"))?;
+        let (floor, ceiling) = worked.band_ft();
+        let mut owned = Vec::new();
+        let mut incoming_handoffs = Vec::new();
+        for ((view, &(lat, lon)), &alt) in self
+            .target_views
+            .iter()
+            .zip(&self.target_positions)
+            .zip(&self.target_alts)
+        {
+            let ident = self.ident_of(view.address);
+            let flight = |to| OwnedFlight {
+                ident,
+                handoff_to: to,
+                doubtful: false,
+            };
+            match self.handoffs.get(view.address) {
+                Some(Handoff::Ours) => owned.push(flight(None)),
+                Some(Handoff::OfferedBy { to, .. }) => {
+                    owned.push(flight(Some(desk::controller(to.name()))));
+                }
+                Some(Handoff::OfferedToUs(_)) => incoming_handoffs.push(ident),
+                Some(Handoff::Held(_) | Handoff::Given(_)) => {}
+                None => {
+                    if !self.sector_ring.is_empty()
+                        && alt != NO_ALT
+                        && (floor..=ceiling).contains(&alt)
+                        && point_in_ring(&self.sector_ring, lat, lon)
+                    {
+                        owned.push(flight(None));
+                    }
+                }
+            }
+        }
+        Ok(ReliefFacts {
+            as_of_ns: self.last_tick_ns,
+            unit,
+            outgoing,
+            incoming,
+            staffing: self.desk.staffing(),
+            labels: SectorPosition::ALL
+                .iter()
+                .map(|position| String::from(position.name()))
+                .collect(),
+            sectors_held: Some(vec![desk::controller("EVAL1")]),
+            owned,
+            incoming_handoffs,
+            pointouts: Vec::new(),
+            ca_open: u32::try_from(oa_ca::ca_open(&self.ca_state).len()).unwrap_or(u32::MAX),
+            ca_running: self.counters.ca_cycles > 0,
+            terrain_open: None,
+            terrain_running: false,
+            holds: Ok(None),
+            feeds: vec![(String::from("ADS-B RECORDED HOUR"), String::from("REPLAY"))],
+            raw_active: false,
+            raw_enters: 0,
+            raw_exits: 0,
+            not_shown: vec![
+                String::from(TERRAIN_OFF),
+                final_monitor_off(self.config.floor_ft),
+                String::from(ROUTE_OFF),
+                String::from(AREA_OFF),
+            ],
+        })
+    }
+
+    /// An aircraft's callsign as the console's eight-byte name, or its address in hex when it has none.
+    fn ident_of(&self, address: u32) -> [u8; 8] {
+        let text = self
+            .index_of_address(address)
+            .and_then(|ix| self.histories.get(ix))
+            .map(|h| callsign_text(&h.callsign))
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| alloc::format!("{address:06X}"));
+        let mut ident = [0u8; 8];
+        for (slot, byte) in ident.iter_mut().zip(text.bytes()) {
+            *slot = byte;
+        }
+        ident
     }
 
     /// The state the tracker holds for a slot's aircraft at the last tick, as the start of its
@@ -2516,6 +2662,22 @@ fn target_flags(o: u16) -> u16 {
 /// The highest altitude a simulated aircraft is cleared to: the top of the demo's flight levels.
 const PILOT_CEILING_FT: i32 = 45_000;
 
+/// Why terrain warning is off. The USGS 3DEP tiles of the sector are public, but they are not on the host that
+/// builds the page, so none is baked into it (`docs/design/WEB_DEMO.md`, Position desk and nets).
+const TERRAIN_OFF: &str = "TERRAIN WARNING OFF - USGS 3DEP TILES OF THE SECTOR NOT IN THIS BUILD";
+/// Why route conformance is off.
+const ROUTE_OFF: &str = "ROUTE CONFORMANCE OFF - NO PUBLIC FLIGHT PLANS";
+/// Why the approach and area nets other than the final monitor are off.
+const AREA_OFF: &str = "AREA NETS OFF - NO AIRSPACE DATA";
+
+/// Why the parallel-final monitor is off: the finals of KDEN, which is in the sector's ring, end below the
+/// floor of the traffic, so no aircraft of the cut is on one (measured over the recorded hour).
+fn final_monitor_off(floor_ft: i32) -> String {
+    alloc::format!(
+        "FINAL MONITOR OFF - KDEN FINALS ARE BELOW THE {floor_ft} FT FLOOR OF THIS TRAFFIC"
+    )
+}
+
 /// A callsign as text: the bytes up to the first padding.
 fn callsign_text(callsign: &[u8; 8]) -> String {
     callsign
@@ -2738,9 +2900,9 @@ fn draw_demo_safety_status(
     states: &StateTable,
     inhibits: &InhibitTable,
     now_ns: i64,
-    alerts: u64,
-    ca_cycles: u64,
+    (alerts, ca_cycles): (u64, u64),
     recorded_ca: Option<(f64, f64, i64, i32)>,
+    desk_line: &str,
 ) -> Result<(), DisplayError> {
     use oa_display::core::palette;
     // Before the first scan the net has not reported, and that is a start, not a fault.
@@ -2785,12 +2947,15 @@ fn draw_demo_safety_status(
         text_push_dec(&mut floor_line, u64::try_from(floor_ft).unwrap_or(0), 1);
         text_push_str(&mut floor_line, " FT AND ABOVE FROM PUBLIC ADS-B");
     }
-    let lines: [&str; 5] = if recorded_ca.is_some() {
+    let final_off = recorded_ca.map(|(_, _, _, floor_ft)| final_monitor_off(floor_ft));
+    let lines: [&str; 7] = if recorded_ca.is_some() {
         [
             oa_display::core::text::text_str(&setting),
-            "TERRAIN WARNING OFF - NO PUBLIC TERRAIN IN THIS DEMO",
-            "ROUTE CONFORMANCE OFF - NO PUBLIC FLIGHT PLANS",
-            "APPROACH AND AREA NETS OFF - NO AIRSPACE DATA",
+            TERRAIN_OFF,
+            final_off.as_deref().unwrap_or_default(),
+            ROUTE_OFF,
+            AREA_OFF,
+            desk_line,
             oa_display::core::text::text_str(&floor_line),
         ]
     } else {
@@ -2800,13 +2965,17 @@ fn draw_demo_safety_status(
             "AREA PROXIMITY NOT IN THIS PREVIEW",
             "",
             "",
+            "",
+            "",
         ]
     };
-    let used = if recorded_ca.is_some() { 5 } else { 3 };
+    let used = if recorded_ca.is_some() { 7 } else { 3 };
+    // Seven rows of the recorded demo and the preview's three are 14 px apart, which keeps the rows of 10 px text apart.
+    let pitch = 14;
     for (n, text) in lines.into_iter().take(used).enumerate() {
         push_text(
             list,
-            (8 * 16, (68 + n as i32 * 14) * 16),
+            (8 * 16, (68 + n as i32 * pitch) * 16),
             10,
             ALIGN_LEFT,
             palette::DIM_TEXT,
@@ -4685,9 +4854,11 @@ mod tests {
             "{texts:?}"
         );
         for line in [
-            "TERRAIN WARNING OFF - NO PUBLIC TERRAIN IN THIS DEMO",
+            "TERRAIN WARNING OFF - USGS 3DEP TILES OF THE SECTOR NOT IN THIS BUILD",
+            "FINAL MONITOR OFF - KDEN FINALS ARE BELOW THE 9000 FT FLOOR OF THIS TRAFFIC",
             "ROUTE CONFORMANCE OFF - NO PUBLIC FLIGHT PLANS",
-            "APPROACH AND AREA NETS OFF - NO AIRSPACE DATA",
+            "AREA NETS OFF - NO AIRSPACE DATA",
+            "SIGN-IN AND RELIEF ON  1 LOW NW ALPHA  2 LOW SE NONE  3 HIGH NW NONE  4 HIGH SE NONE",
             "AIRLINE TRAFFIC AT 9000 FT AND ABOVE FROM PUBLIC ADS-B",
         ] {
             assert!(texts.contains(&line), "{line}");
@@ -4697,6 +4868,194 @@ mod tests {
             engine.display_list.lines.x0.len() >= 2,
             "the map line and a leader"
         );
+        Ok(())
+    }
+
+    // The reason the final monitor is off carries the floor of the traffic it is told, and the preview's three nets
+    // keep their own words.
+    // REQ: OA-DEMO-014
+    #[test]
+    fn the_final_monitor_says_it_is_off_and_names_the_floor_of_the_traffic() {
+        assert_eq!(
+            super::final_monitor_off(9_000),
+            "FINAL MONITOR OFF - KDEN FINALS ARE BELOW THE 9000 FT FLOOR OF THIS TRAFFIC"
+        );
+        assert_eq!(
+            super::final_monitor_off(12_500),
+            "FINAL MONITOR OFF - KDEN FINALS ARE BELOW THE 12500 FT FLOOR OF THIS TRAFFIC"
+        );
+        assert_eq!(
+            super::TERRAIN_OFF,
+            "TERRAIN WARNING OFF - USGS 3DEP TILES OF THE SECTOR NOT IN THIS BUILD"
+        );
+        assert_eq!(
+            super::ROUTE_OFF,
+            "ROUTE CONFORMANCE OFF - NO PUBLIC FLIGHT PLANS"
+        );
+        assert_eq!(super::AREA_OFF, "AREA NETS OFF - NO AIRSPACE DATA");
+    }
+
+    // The status block of the recorded demo has its seven rows 14 px apart.
+    // REQ: OA-DEMO-014
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn the_status_rows_of_the_recorded_demo_are_seven_and_the_ord_preview_keeps_three(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = recorded_engine(
+            (0..=30_000)
+                .step_by(5_000)
+                .map(|t| {
+                    report(
+                        0,
+                        t,
+                        DEN_LAT + 100_000,
+                        DEN_LON + 100_000,
+                        30_000,
+                        2_000,
+                        900,
+                    )
+                })
+                .collect(),
+            vec![identity(0, 0, 0xA3_0001, "MAPTST1")],
+            super::MapData::default(),
+        )?;
+        engine.advance_to(30_000)?;
+        engine.render_frame()?;
+        let l = &engine.display_list.texts;
+        let rows: Vec<(String, i32)> = (0..l.x.len())
+            .map(|n| (super::text_at(&engine.display_list, n).to_owned(), l.y[n]))
+            .filter(|(t, _)| {
+                t.starts_with("CA DEMO SETTING")
+                    || t.contains(" OFF - ")
+                    || t.starts_with("SIGN-IN AND RELIEF ON")
+                    || t.starts_with("AIRLINE TRAFFIC AT")
+            })
+            .collect();
+        let ys: Vec<i32> = rows.iter().map(|r| r.1 / 16).collect();
+        assert_eq!(ys, [68, 82, 96, 110, 124, 138, 152], "{rows:?}");
+        assert!(rows[0].0.starts_with("CA DEMO SETTING"));
+        assert!(rows[1].0.starts_with("TERRAIN WARNING OFF"));
+        assert!(rows[2].0.starts_with("FINAL MONITOR OFF"));
+        assert!(rows[3].0.starts_with("ROUTE CONFORMANCE OFF"));
+        assert!(rows[4].0.starts_with("AREA NETS OFF"));
+        assert!(rows[5].0.starts_with("SIGN-IN AND RELIEF ON"));
+        assert!(rows[6].0.starts_with("AIRLINE TRAFFIC AT"));
+        Ok(())
+    }
+
+    // The four positions are units 1 to 4 in the order of the page, and a callsign is the console's name for its
+    // aircraft, or its address in hex when it has none.
+    // REQ: OA-DEMO-013
+    #[test]
+    fn the_positions_are_units_one_to_four_and_an_aircraft_is_named_by_its_callsign(
+    ) -> Result<(), super::EngineError> {
+        use super::SectorPosition as P;
+        assert_eq!(P::ALL, [P::LowNw, P::LowSe, P::HighNw, P::HighSe]);
+        assert_eq!(P::ALL.map(P::unit), [1, 2, 3, 4]);
+        let mut engine = recorded_engine(
+            (0..=30_000)
+                .step_by(5_000)
+                .map(|t| {
+                    report(
+                        0,
+                        t,
+                        DEN_LAT + 100_000,
+                        DEN_LON + 100_000,
+                        30_000,
+                        2_000,
+                        900,
+                    )
+                })
+                .collect(),
+            vec![identity(0, 0, 0xA3_0001, "MAPTST1")],
+            super::MapData::default(),
+        )?;
+        engine.advance_to(30_000)?;
+        assert_eq!(engine.ident_of(0xA3_0001), *b"MAPTST1\0");
+        assert_eq!(engine.ident_of(0x01_02_03), *b"010203\0\0");
+        // Setting the position worked restarts the desk with the first controller there.
+        engine.set_position(P::HighSe);
+        assert_eq!(engine.desk.held_by(4).map(|c| c[0]), Some(b'A'));
+        assert_eq!(engine.desk.held_by(1), None);
+        engine.set_position(P::LowSe);
+        assert_eq!(engine.desk.held_by(4), None);
+        assert_eq!(engine.desk.held_by(2).map(|c| c[0]), Some(b'A'));
+        Ok(())
+    }
+
+    // The briefing says the conflict alert runs only once it has run a cycle.
+    // REQ: OA-DEMO-013
+    #[test]
+    fn the_briefing_says_the_conflict_alert_runs_only_after_its_first_cycle(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = recorded_engine(
+            (0..=30_000)
+                .step_by(5_000)
+                .map(|t| {
+                    report(
+                        0,
+                        t,
+                        DEN_LAT + 100_000,
+                        DEN_LON + 100_000,
+                        30_000,
+                        2_000,
+                        900,
+                    )
+                })
+                .collect(),
+            vec![identity(0, 0, 0xA3_0001, "MAPTST1")],
+            super::MapData::default(),
+        )?;
+        let name = super::desk::controller("BRAVO");
+        let before = engine
+            .relief_facts(1, name)
+            .map_err(|_| super::EngineError::Scenario("facts"))?;
+        assert!(!before.ca_running);
+        engine.advance_to(30_000)?;
+        let after = engine
+            .relief_facts(1, name)
+            .map_err(|_| super::EngineError::Scenario("facts"))?;
+        assert!(after.ca_running);
+        assert!(!after.terrain_running);
+        Ok(())
+    }
+
+    // Before its first cycle the conflict alert's row is the start notice at 8 px, 50 px of the page, and after it the
+    // status row is at the same place.
+    // REQ: OA-DEMO-014
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn the_conflict_alert_row_is_at_its_place_before_and_after_its_first_cycle(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = recorded_engine(
+            (0..=30_000)
+                .step_by(5_000)
+                .map(|t| {
+                    report(
+                        0,
+                        t,
+                        DEN_LAT + 100_000,
+                        DEN_LON + 100_000,
+                        30_000,
+                        2_000,
+                        900,
+                    )
+                })
+                .collect(),
+            vec![identity(0, 0, 0xA3_0001, "MAPTST1")],
+            super::MapData::default(),
+        )?;
+        let at_row = |engine: &super::DemoEngine| {
+            let l = &engine.display_list.texts;
+            (0..l.x.len())
+                .filter(|&n| l.x[n] == 8 * 16 && l.y[n] == 50 * 16)
+                .count()
+        };
+        engine.render_frame()?;
+        assert_eq!(at_row(&engine), 1);
+        engine.advance_to(30_000)?;
+        engine.render_frame()?;
+        assert_eq!(at_row(&engine), 1);
         Ok(())
     }
 
