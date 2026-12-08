@@ -78,6 +78,18 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A cut after its hash and structure are checked.
+struct ParsedCut {
+    epoch_ms: i64,
+    duration_ms: u32,
+    centre_lat: i32,
+    centre_lon: i32,
+    floor_ft: u16,
+    identities: Vec<SlotIdentity>,
+    reports: Vec<SyntheticReport>,
+    info: CutInfo,
+}
+
 /// Validates the complete cut against its pinned hash, then builds the recorded engine from it. The same
 /// bytes are hashed before they are parsed. A cut with a row whose slot has no identity, a slot past the
 /// engine's 128, rows out of time order or bytes left over is refused.
@@ -85,6 +97,48 @@ pub fn from_demo_cut(
     bytes: &[u8],
     expected_sha256: [u8; 32],
 ) -> Result<(DemoEngine, CutInfo), EngineError> {
+    from_demo_cut_with_look_ahead(bytes, expected_sha256, None)
+}
+
+/// The recorded reports and slot identities of a cut, after the same checks as [`from_demo_cut`]; a
+/// measurement reads the recorded positions from them as the truth the alert is judged against.
+pub fn demo_cut_traffic(
+    bytes: &[u8],
+    expected_sha256: [u8; 32],
+) -> Result<(Vec<SyntheticReport>, Vec<SlotIdentity>), EngineError> {
+    let parsed = parse_cut(bytes, expected_sha256)?;
+    Ok((parsed.reports, parsed.identities))
+}
+
+/// As [`from_demo_cut`], with the conflict alert's look-ahead replaced by `look_ahead_ns` when given. The
+/// demo's own setting is untouched; this is for measuring other values.
+pub fn from_demo_cut_with_look_ahead(
+    bytes: &[u8],
+    expected_sha256: [u8; 32],
+    look_ahead_ns: Option<i64>,
+) -> Result<(DemoEngine, CutInfo), EngineError> {
+    let parsed = parse_cut(bytes, expected_sha256)?;
+    let mut config = DemoEngineConfig::recorded(
+        CUT_SEED,
+        u64::from(parsed.duration_ms),
+        parsed
+            .epoch_ms
+            .checked_mul(1_000_000)
+            .ok_or(EngineError::Scenario("cut epoch overflow"))?,
+        parsed.centre_lat,
+        parsed.centre_lon,
+    );
+    // The screen states the floor, so the engine holds every report to it.
+    config.floor_ft = i32::from(parsed.floor_ft);
+    if let Some(ns) = look_ahead_ns {
+        config.ca_look_ahead_ns = ns;
+    }
+    let engine =
+        DemoEngine::from_recorded(config, parsed.reports, parsed.identities, denver_map())?;
+    Ok((engine, parsed.info))
+}
+
+fn parse_cut(bytes: &[u8], expected_sha256: [u8; 32]) -> Result<ParsedCut, EngineError> {
     if bytes.is_empty() || bytes.len() > MAX_CUT_BYTES {
         return Err(EngineError::Scenario("cut is empty or exceeds 4 MiB"));
     }
@@ -177,21 +231,15 @@ pub fn from_demo_cut(
             vertical_rate_fpm: vrate_16 * 16,
         });
     }
-    let mut config = DemoEngineConfig::recorded(
-        CUT_SEED,
-        u64::from(duration_ms),
-        epoch_ms
-            .checked_mul(1_000_000)
-            .ok_or(EngineError::Scenario("cut epoch overflow"))?,
+    Ok(ParsedCut {
+        epoch_ms,
+        duration_ms,
         centre_lat,
         centre_lon,
-    );
-    // The screen states the floor, so the engine holds every report to it.
-    config.floor_ft = i32::from(floor_ft);
-    let engine = DemoEngine::from_recorded(config, reports, identities, denver_map())?;
-    Ok((
-        engine,
-        CutInfo {
+        floor_ft,
+        identities,
+        reports,
+        info: CutInfo {
             rows,
             visits,
             hidden_aircraft,
@@ -200,7 +248,7 @@ pub fn from_demo_cut(
             source_sha256,
             licence,
         },
-    ))
+    })
 }
 
 /// The base map of the Denver evaluation sector: the Colorado state line only. Colorado's boundary

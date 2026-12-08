@@ -26,6 +26,8 @@ pub use crate::core::{
     POINTER_CANCEL, POINTER_DOWN, POINTER_MOVE, POINTER_UP, RECORDED_TICK_MS,
     SYNTHETIC_ADDRESS_BASE,
 };
-pub use crate::shell::cut::{denver_map, from_demo_cut, CutInfo};
+pub use crate::shell::cut::{
+    demo_cut_traffic, denver_map, from_demo_cut, from_demo_cut_with_look_ahead, CutInfo,
+};
 pub use crate::shell::from_oasd;
 pub use crate::shell::web::{self, WebDemo};
