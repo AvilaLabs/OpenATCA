@@ -16,8 +16,6 @@ const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179ba
 const TERRAIN_PATH: &str = "../../validation/demo-cut/denver-terrain-1.oadt";
 const TERRAIN_SHA256: &str = "ad02addf04f73015402826ba663c84f34f62cd7a1fbc737b6f964c1cae494648";
 const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
-/// DAL530 and UAL1305, the conflict scenario's pair, both owned by LOW SE.
-
 fn unhex(text: &str) -> [u8; 32] {
     let mut want = [0u8; 32];
     for (n, b) in want.iter_mut().enumerate() {
