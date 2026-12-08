@@ -16,6 +16,16 @@ One minute of synthetic traffic over synthetic airspace, shown at ten times real
 aircraft come from OpenATCA's tracker, and its conflict alert opens on SYN201 and SYN202 partway
 through. [docs/media/make-readme-media.sh](docs/media/make-readme-media.sh) regenerates the clip.
 
+![Every aircraft over the lower 48 states during one recorded hour, drawn as small targets on a dark background. The shape of the country appears from the traffic alone, densest over the East Coast, Chicago, Atlanta, Dallas and California.](docs/media/whole-nas-hour.gif)
+
+One recorded hour of real traffic over the lower 48 states, 21:00 to 22:00 UTC on 17 November
+2026, shown at about 167 times real speed. Around 7,300 aircraft are in the air at once. OpenATCA
+tracked every one, ran every safety net that works without flight plans, and drew the scope each
+second, taking 108 ms per update (median) on a 4-core machine. Red rings mark aircraft in a
+conflict alert on development settings, not a facility's. Contains airplane data from
+[adsb.lol](https://adsb.lol) licensed under ODbL 1.0. `docs/media/make-whole-nas-media.sh` makes
+the picture again.
+
 ## Why
 
 The automation that separates aircraft over the United States is closed, ageing and hard to
@@ -36,16 +46,6 @@ OpenATCA aims to show that the software part does not need billions. The goals:
   it.
 - **Free and auditable.** Anyone can read the code, rerun the tests and reproduce the results.
   Fixes reach every user.
-
-![Every aircraft over the lower 48 states during one recorded hour, drawn as small targets on a dark background. The shape of the country appears from the traffic alone, densest over the East Coast, Chicago, Atlanta, Dallas and California.](docs/media/whole-nas-hour.gif)
-
-One recorded hour of real traffic over the lower 48 states, 21:00 to 22:00 UTC on 17 November
-2026, shown at about 167 times real speed. Around 7,300 aircraft are in the air at once. OpenATCA
-tracked every one, ran every safety net that works without flight plans, and drew the scope each
-second, taking 108 ms per update (median) on a 4-core machine. Red rings mark aircraft in a
-conflict alert on development settings, not a facility's. Contains airplane data from
-[adsb.lol](https://adsb.lol) licensed under ODbL 1.0. `docs/media/make-whole-nas-media.sh` makes
-the picture again.
 
 ## What exists today
 
