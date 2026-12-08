@@ -834,3 +834,17 @@ fn a_time_at_the_end_of_the_clock_does_not_overflow() {
         assert_eq!(f.altitude_ft, 11_990, "{at_ms}");
     }
 }
+
+// REQ: OA-DEMO-008
+#[test]
+fn a_position_past_the_south_edge_is_put_back_on_that_edge() {
+    // 95 degrees south is brought to 90 south, not to 90 north: the aircraft stays in the southern half.
+    let south = Start {
+        lat_e7: -950_000_000,
+        ..start(12_000, 2_600, 2_650, 0)
+    };
+    let mut p = Pilot::new(south, SECTOR);
+    let (f, r) = p.step();
+    assert_eq!(said(&r), ["DAL530 UNABLE"]);
+    assert_eq!((f.lat_e7, f.lon_e7), (-899_988_025, 1_601_000_000));
+}

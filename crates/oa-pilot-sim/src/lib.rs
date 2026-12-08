@@ -713,7 +713,18 @@ impl Pilot {
 
 #[cfg(test)]
 mod tests {
-    use super::{wrap_180, wrap_360};
+    use super::{wrap_180, wrap_360, Readback, Readbacks, MAX_READBACKS};
+
+    // REQ: OA-DEMO-008
+    #[test]
+    fn a_step_holds_four_waiting_clearances_a_level_off_and_an_unable_and_no_more() {
+        assert_eq!(MAX_READBACKS, 6);
+        let mut said = Readbacks::EMPTY;
+        for _ in 0..8 {
+            said.push(Readback::Unable);
+        }
+        assert_eq!(said.len(), 6);
+    }
 
     // REQ: OA-DEMO-008
     #[test]
