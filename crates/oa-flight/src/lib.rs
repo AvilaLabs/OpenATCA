@@ -21,6 +21,8 @@
 //! * The lag: an operation is available at `max(seen, stamped + lag floor)` and never before an
 //!   earlier operation was, so no function reads SFDPS as current before its time (UK-004). The
 //!   driver feeds operations in the order they were seen.
+//! * The aircraft type designator is a field of the record set by its own operation ([`OP_TYPE`]),
+//!   never read from the callsign or the address; a flight with none states none.
 //! * A value the source sent malformed or unknown is not applied, and the value the record still
 //!   holds is not left looking current: an [`OP_DOUBT`] sets that field's bit in
 //!   [`Flight::doubt`], and the next valid value for the field clears it.
@@ -63,7 +65,7 @@ mod table;
 pub mod trajectory;
 mod types;
 
-pub use apply::{flights_apply, flights_op_avail, op_new};
+pub use apply::{flights_apply, flights_op_avail, op_new, type_designator_valid};
 pub use beacon::{
     bank_assign, bank_check, bank_code_of, bank_held, bank_parse, bank_release, bank_size,
     bank_sync, bank_synthetic, code_is_discrete, code_is_reserved, BankError, BankRefusal,
@@ -86,13 +88,13 @@ pub use types::{
     ALT_MIN_FT, ALT_NIL, ALT_NONE, ALT_SIMPLE, ALT_VFR, ALT_VFR_ON_TOP_PLUS, C_ADDRESS_TWICE,
     C_COUNT, C_PLAN_CHANGED, C_PLAN_REFILED, C_TFMS_KEY_TWICE, DOUBT_ALL, DOUBT_ASSIGNED,
     DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER, DOUBT_REQUESTED, DOUBT_STATUS, FLIGHT_FREE,
-    F_ADDRESS, F_ASSIGNED, F_COUNT, F_HANDOFF, F_IDENTITY, F_INTERIM, F_OWNER, F_REQUESTED,
+    F_ADDRESS, F_ASSIGNED, F_COUNT, F_HANDOFF, F_IDENTITY, F_INTERIM, F_OWNER, F_REQUESTED, F_TYPE,
     HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_FREE, KEY_GUFI, KEY_TFMS, MAX_VIEWS, OP_ADDRESS,
     OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT,
     OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM,
-    OP_NAMES, OP_OWNER, OP_REQUEST, OP_SET_PLAN, REM_COUNT, REM_EXPLICIT, REM_RETIRED, REM_SILENT,
-    R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NAMES,
-    R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL,
+    OP_NAMES, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE, REM_COUNT, REM_EXPLICIT, REM_RETIRED,
+    REM_SILENT, R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING,
+    R_NAMES, R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL,
     R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_COUNT, ST_DEPARTED,
     ST_DROPPED, ST_NONE, ST_PROPOSED,
 };

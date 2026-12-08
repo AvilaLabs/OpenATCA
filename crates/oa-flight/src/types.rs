@@ -153,8 +153,9 @@ pub const F_OWNER: usize = 3;
 pub const F_HANDOFF: usize = 4;
 pub const F_ADDRESS: usize = 5;
 pub const F_IDENTITY: usize = 6;
+pub const F_TYPE: usize = 7;
 /// Number of stamped fields.
-pub const F_COUNT: usize = 7;
+pub const F_COUNT: usize = 8;
 
 /// One flight's record.
 // A3 exception, recorded: one array of structs, because every operation reads and writes several
@@ -192,6 +193,9 @@ pub struct Flight {
     /// `DOUBT_*` bits: the fields whose held value the source has since sent malformed or
     /// unknown. 0 when every held value is the source's latest.
     pub doubt: u8,
+    /// The ICAO aircraft type designator (Doc 8643), upper case, zero padded; all zero when not
+    /// stated. Never inferred from the callsign or the address.
+    pub aircraft_type: [u8; 4],
     pub views: [View; MAX_VIEWS],
     /// Stamps by `F_*`.
     pub stamps: [Stamp; F_COUNT],
@@ -201,7 +205,7 @@ pub struct Flight {
     pub last_avail_ms: i64,
 }
 // Budget: held once per flight (tens of thousands live); read and written by every operation.
-const _: () = assert!(core::mem::size_of::<Flight>() == 768);
+const _: () = assert!(core::mem::size_of::<Flight>() == 800);
 
 /// The slot of a flight not in use.
 pub const FLIGHT_FREE: Flight = Flight {
@@ -241,6 +245,7 @@ pub const FLIGHT_FREE: Flight = Flight {
     arr: [0; 12],
     n_views: 0,
     doubt: 0,
+    aircraft_type: [0; 4],
     views: [View {
         centre: [0; 4],
         state: ST_NONE,
@@ -292,8 +297,11 @@ pub const OP_IDENTITY: u8 = 17;
 /// Marks the fields in `Op::doubt` as in doubt: the source sent them malformed or unknown, so
 /// the value held for each is no longer known to be current. It changes no value.
 pub const OP_DOUBT: u8 = 18;
+/// The aircraft type designator (`Op::aircraft_type`): 2 to 4 characters, A to Z and 0 to 9, the
+/// first a letter. A restated value changes nothing; a later one replaces it.
+pub const OP_TYPE: u8 = 19;
 /// Number of operation codes.
-pub const OP_COUNT: usize = 19;
+pub const OP_COUNT: usize = 20;
 
 /// Display names, indexed by operation code.
 pub const OP_NAMES: [&str; OP_COUNT] = [
@@ -316,6 +324,7 @@ pub const OP_NAMES: [&str; OP_COUNT] = [
     "address",
     "identity",
     "doubt",
+    "aircraft_type",
 ];
 
 /// One operation on a flight, as plain data. A7.2: cold struct, size guard waived (built and
@@ -345,6 +354,8 @@ pub struct Op {
     pub arr: [u8; 12],
     /// `DOUBT_*` bits for [`OP_DOUBT`].
     pub doubt: u8,
+    /// The type designator for [`OP_TYPE`], zero padded.
+    pub aircraft_type: [u8; 4],
 }
 
 /// Why an operation was refused.

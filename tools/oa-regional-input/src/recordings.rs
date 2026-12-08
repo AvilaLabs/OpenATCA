@@ -14,7 +14,7 @@ use oa_fixm::{new_events, Decoder, Field, Limits as FixmLimits};
 use oa_flight::{
     Alt, ALT_NIL, ALT_SIMPLE, DOUBT_ALL, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT,
     OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT,
-    OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
+    OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE,
 };
 use oa_flight_sfdps::{row_ops_with_doubt, AdapterStats as SfdpsAdapterStats, MAX_OPS_PER_MESSAGE};
 use oa_quarantine::{
@@ -2821,6 +2821,7 @@ fn adapt_sfdps_frame(
                 dep: op.dep,
                 arr: op.arr,
                 doubt: op.doubt,
+                aircraft_type: op.aircraft_type,
             }) {
                 Some((operation, address)) => {
                     let Some(source_ns) = op.ts_ms.checked_mul(1_000_000) else {
@@ -2986,6 +2987,7 @@ struct NormalizedFlightOperationInput {
     dep: [u8; 12],
     arr: [u8; 12],
     doubt: u8,
+    aircraft_type: [u8; 4],
 }
 
 fn normalized_flight_operation(
@@ -3004,6 +3006,7 @@ fn normalized_flight_operation(
         dep,
         arr,
         doubt,
+        aircraft_type,
     } = input;
     let op = match kind {
         OP_SET_PLAN if valid_padded_code(&plan_id) => FlightOperation::SetPlan {
@@ -3032,6 +3035,11 @@ fn normalized_flight_operation(
             }
         }
         OP_ADDRESS => FlightOperation::SetAddress,
+        OP_TYPE if oa_flight::type_designator_valid(&aircraft_type) => {
+            FlightOperation::SetAircraftType {
+                code: aircraft_type,
+            }
+        }
         OP_DOUBT if doubt != 0 && doubt & !DOUBT_ALL == 0 => {
             FlightOperation::SetDoubt { mask: doubt }
         }
@@ -3381,6 +3389,12 @@ fn append_recorded_event_payload(
                     )
                 }
                 FlightOperation::SetAddress => write!(out, "\tADDRESS"),
+                FlightOperation::SetAircraftType { code } => {
+                    if !oa_flight::type_designator_valid(&code) {
+                        return Err(AdapterError::InvalidField);
+                    }
+                    write!(out, "\tTYPE\t{}", ascii_trimmed(&code)?)
+                }
                 FlightOperation::SetDoubt { mask } => {
                     if mask == 0 || mask & !DOUBT_ALL != 0 {
                         return Err(AdapterError::InvalidField);
@@ -4018,6 +4032,7 @@ mod tests {
             dep: [0; 12],
             arr: [0; 12],
             doubt: 0,
+            aircraft_type: [0; 4],
         });
         assert_eq!(
             set,
@@ -4044,6 +4059,7 @@ mod tests {
             dep: [0; 12],
             arr: [0; 12],
             doubt: 0,
+            aircraft_type: [0; 4],
         });
         assert_eq!(block, None);
         let initiation = normalized_flight_operation(NormalizedFlightOperationInput {
@@ -4058,6 +4074,7 @@ mod tests {
             dep: [0; 12],
             arr: [0; 12],
             doubt: 0,
+            aircraft_type: [0; 4],
         });
         assert_eq!(initiation, None);
     }
@@ -4080,6 +4097,7 @@ mod tests {
             dep: [0; 12],
             arr: [0; 12],
             doubt,
+            aircraft_type: [0; 4],
         };
         assert_eq!(
             normalized_flight_operation(input(oa_flight::DOUBT_OWNER | oa_flight::DOUBT_HANDOFF)),

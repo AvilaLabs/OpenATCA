@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-147",
+  "function": "terminal_wake_spacing_cue",
+  "hazard_id": "HZ-WAKE-001",
+  "rationale": "A wake figure that is not the Order's, or a type given a category nobody assigned, would call a pair clear that is below its required separation."
+}

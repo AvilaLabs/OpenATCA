@@ -100,6 +100,11 @@ pub enum FlightOperation {
         unit: [u8; 8],
     },
     SetAddress,
+    /// The ICAO aircraft type designator (OA-FLT-082), zero padded. The flight table refuses a
+    /// value that is not a designator and counts it.
+    SetAircraftType {
+        code: [u8; 4],
+    },
     /// Marks the fields in the `oa_flight::DOUBT_*` mask as not currently known. Sets bits only;
     /// a later valid value for a field clears its bit.
     SetDoubt {
@@ -601,6 +606,9 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
             },
         },
         "ADDRESS" if parts.len() == 10 => FlightOperation::SetAddress,
+        "TYPE" if parts.len() == 11 => FlightOperation::SetAircraftType {
+            code: field::<4>(part(parts, 10)?)?,
+        },
         "DOUBT" if parts.len() == 11 => FlightOperation::SetDoubt {
             mask: match part(parts, 10)?.parse::<u8>() {
                 Ok(mask) if mask != 0 && mask & !oa_flight::DOUBT_ALL == 0 => mask,
@@ -1355,6 +1363,38 @@ mod tests {
         embedded_nul[1] = 0;
         embedded_nul[2] = b'A';
         assert!(!is_valid_centre_code(&embedded_nul));
+    }
+
+    // REQ: OA-FLT-072
+    #[test]
+    fn an_aircraft_type_line_parses_round_trips_and_a_bad_one_is_refused() {
+        let line = "v1\t2000000000\t1000000000\t7\tFLIGHT\t00000000000000000000000000000001\t000000\tZAU\tFLIGHT\tTYPE\tB738";
+        let event = parse_event_line(line).unwrap();
+        assert!(matches!(
+            event.kind,
+            crate::input::EventKind::Flight(crate::input::FlightOperation::SetAircraftType {
+                code
+            }) if code == *b"B738"
+        ));
+        let serialized = serialize_recorded_events(&[event]).unwrap();
+        let row = serialized.split_terminator('\n').nth(1).unwrap();
+        assert!(row.ends_with("\tTYPE\tB738"), "{row}");
+        assert_eq!(parse_event_line(row).unwrap(), event);
+        // A fifth character, a missing value and an extra part are not a type line.
+        for bad in [
+            line.replace("B738", "B7388"),
+            line.replace("\tB738", ""),
+            format!("{line}\tX"),
+        ] {
+            assert!(parse_event_line(&bad).is_err(), "{bad}");
+        }
+        // A value the flight table would refuse is not written either.
+        let mut bad = event;
+        bad.kind =
+            crate::input::EventKind::Flight(crate::input::FlightOperation::SetAircraftType {
+                code: *b"b738",
+            });
+        assert!(serialize_recorded_events(&[bad]).is_err());
     }
 
     #[test]

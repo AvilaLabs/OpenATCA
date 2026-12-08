@@ -292,6 +292,10 @@ fn encode_flight_op(enc: &mut Enc, op: &FlightOperation) {
             enc.u8(handoff_tag(operation));
             enc.raw(&unit);
         }
+        FlightOperation::SetAircraftType { code } => {
+            enc.u8(18);
+            enc.raw(&code);
+        }
         FlightOperation::HandoffByKey {
             key,
             operation,
@@ -360,6 +364,7 @@ fn decode_flight_op(dec: &mut Dec<'_>) -> Result<FlightOperation, CodecError> {
             from_unit: dec.arr()?,
             to_unit: dec.arr()?,
         },
+        18 => FlightOperation::SetAircraftType { code: dec.arr()? },
         _ => return Err(CodecError::UnknownTag("flight operation", tag)),
     })
 }

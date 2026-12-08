@@ -8,11 +8,13 @@
 //! * [`in_trail`]: the leader, the gap and the separation state of each aircraft on one final.
 //! * [`mci`]: the Mode C intruder alert, a pair alert between a controlled track and an untracked
 //!   Mode C target, predicted by conflict alert's own solver.
+//! * [`wake`]: the wake turbulence table for aircraft on approach (JO 7110.65BB, TBL 5-5-2): an
+//!   aircraft type to its category, and a pair of categories to the separation required in trail.
 //!
 //! No function allocates or panics on any input, and nothing here reads a file, a clock or the
 //! network: the caller passes plain values in. Every region size, limit and offset is a value the
-//! caller supplies; this crate holds no wake-separation table, no look-ahead constant and no
-//! display symbol.
+//! caller supplies; this crate holds no look-ahead constant and no display symbol; its only table
+//! is [`wake`], whose every figure is the Order's.
 
 // The width of `usize` is fixed by construction: no 32-bit build of the core (B10).
 #[cfg(not(target_pointer_width = "64"))]
@@ -21,3 +23,5 @@ compile_error!("the core crates support 64-bit targets only, so that usize is 64
 pub mod crda;
 pub mod in_trail;
 pub mod mci;
+pub mod wake;
+pub mod wake_types;

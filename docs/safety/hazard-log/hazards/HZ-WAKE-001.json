@@ -1,0 +1,65 @@
+{
+  "id": "HZ-WAKE-001",
+  "function": "terminal_wake_spacing_cue",
+  "cause": "An aircraft's wake category is taken from the wrong place, guessed for a type the table does not assign, or left out, or a required wake spacing is wrong, so the spacing cue on final shows a pair clear or with less than its required separation, or shows no cue where one is required.",
+  "effect": "A follower may be allowed to close inside the wake separation behind a heavier leader, and a wake turbulence encounter on final can follow.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A wake encounter on final can upset an aircraft close to the ground; likelihood, controller mitigations and independent barriers are not assessed.",
+  "mitigation_requirement_ids": [
+    "OA-DSP-147",
+    "OA-FLT-072"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DSP-147"
+    },
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-072"
+    },
+    {
+      "document": "FAA Order JO 7110.65BB CHG 2",
+      "locator": "paragraph 5-5-4 subparagraph h, TBL 5-5-2"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-DSP-147",
+      "file": "crates/oa-terminal-aids/tests/wake.rs",
+      "test_name": "every_cell_of_the_table_is_the_printed_one_and_a_blank_is_no_minimum"
+    },
+    {
+      "requirement_id": "OA-DSP-147",
+      "file": "crates/oa-terminal-aids/tests/wake.rs",
+      "test_name": "the_types_read_from_the_order_match_the_printed_pages"
+    },
+    {
+      "requirement_id": "OA-DSP-147",
+      "file": "crates/oa-terminal-aids/tests/wake.rs",
+      "test_name": "a_pair_is_a_minimum_in_metres_no_minimum_or_unknown"
+    },
+    {
+      "requirement_id": "OA-FLT-072",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "an_aircraft_type_is_set_restated_changed_and_stamped"
+    },
+    {
+      "requirement_id": "OA-FLT-072",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "a_bad_aircraft_type_is_refused_counted_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-FLT-072",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "the_type_designator_check_accepts_exactly_two_to_four_upper_case_letters_and_digits"
+    },
+    {
+      "requirement_id": "OA-FLT-072",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "the_audit_refuses_a_table_holding_a_bad_type"
+    }
+  ],
+  "proof_refs": []
+}

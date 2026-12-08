@@ -1221,6 +1221,9 @@ fn every_short_sequence_of_operations_leaves_a_valid_record() {
     id.dep = code("KAAA");
     id.arr = code("KBBB");
     alphabet.push(id);
+    let mut ty = op(OP_TYPE, k, ZAU, 0);
+    ty.aircraft_type = *b"B738";
+    alphabet.push(ty);
     // Out of order: stamped before the step that came before it (marked by a time of -1).
     let older = |mut o: Op| {
         o.ts_ms = -1;
@@ -1722,4 +1725,136 @@ fn the_audit_refuses_an_unwritten_slot_that_is_not_free_and_a_table_longer_than_
     // A written part longer than the capacity.
     t.flights.resize(cfg().capacity + 1, FLIGHT_FREE);
     assert!(flights_check(&t).is_err());
+}
+
+fn typed(key: FlightKey, ts: i64, designator: &str) -> Op {
+    let mut o = op(OP_TYPE, key, ZAU, ts);
+    o.aircraft_type = code(designator);
+    o
+}
+
+// REQ: OA-FLT-072
+#[test]
+fn an_aircraft_type_is_set_restated_changed_and_stamped() {
+    let mut t = table();
+    let k = gk(1);
+    live(&mut t, k);
+    assert_eq!(flight_get(&t, &k).unwrap().aircraft_type, [0; 4]);
+    assert_eq!(apply(&mut t, &typed(k, 2_000, "B738")), Outcome::Applied);
+    let f = flight_get(&t, &k).unwrap();
+    assert_eq!(f.aircraft_type, *b"B738");
+    assert_eq!(f.stamps[F_TYPE].ts_ms, 2_000);
+    assert_eq!(f.stamps[F_TYPE].avail_ms, 2_000 + 61_000);
+    assert_eq!(f.ops_applied, 2, "the plan and the type");
+    // Restated: nothing changes, not even the stamp.
+    assert_eq!(apply(&mut t, &typed(k, 3_000, "B738")), Outcome::Unchanged);
+    assert_eq!(flight_get(&t, &k).unwrap().stamps[F_TYPE].ts_ms, 2_000);
+    // Changed by a later value; a two-character designator is held padded.
+    assert_eq!(apply(&mut t, &typed(k, 4_000, "E75L")), Outcome::Applied);
+    assert_eq!(apply(&mut t, &typed(k, 5_000, "H1")), Outcome::Applied);
+    assert_eq!(flight_get(&t, &k).unwrap().aircraft_type, *b"H1\0\0");
+    // An older value is stale, and the same time with another value keeps the earlier.
+    assert_eq!(
+        apply(&mut t, &typed(k, 4_500, "A320")),
+        Outcome::Refused(R_STALE)
+    );
+    let mut tie = typed(k, 5_000, "A320");
+    tie.msg = 99;
+    assert_eq!(
+        apply(&mut t, &tie),
+        Outcome::Refused(R_SAME_STAMP_DIFFERENT)
+    );
+    assert_eq!(flight_get(&t, &k).unwrap().aircraft_type, *b"H1\0\0");
+    // It touches no other field.
+    let f = flight_get(&t, &k).unwrap();
+    assert_eq!((f.address, f.owner, f.doubt), (0, [0; 8], 0));
+    flights_check(&t).unwrap();
+}
+
+// REQ: OA-FLT-072
+#[test]
+fn a_bad_aircraft_type_is_refused_counted_and_changes_nothing() {
+    let mut t = table();
+    let k = gk(1);
+    live(&mut t, k);
+    apply(&mut t, &typed(k, 2_000, "B738"));
+    let before = flights_digest(&t);
+    let bad: [[u8; 4]; 12] = [
+        [0; 4],
+        *b"A\0\0\0",
+        *b"a320",
+        *b"B7 8",
+        *b"7380",
+        *b"B7-8",
+        *b"B\0\0\0",
+        *b"B7\0Q",
+        *b"\0B73",
+        *b"B73\xC9",
+        *b"AB\0D",
+        *b"\0\0\0\0",
+    ];
+    for (i, code4) in bad.iter().enumerate() {
+        let mut o = op(OP_TYPE, k, ZAU, 3_000 + 1_000 * i as i64);
+        o.aircraft_type = *code4;
+        assert_eq!(
+            apply(&mut t, &o),
+            Outcome::Refused(R_BAD_VALUE),
+            "{code4:?}"
+        );
+    }
+    let f = flight_get(&t, &k).unwrap();
+    assert_eq!(f.aircraft_type, *b"B738");
+    assert_eq!(f.stamps[F_TYPE].ts_ms, 2_000);
+    let slot = usize::from(OP_TYPE) * R_COUNT + usize::from(R_BAD_VALUE);
+    assert_eq!(t.stats.refused[slot], bad.len() as u64);
+    assert_eq!(
+        t.refusals.iter().filter(|r| r.op == OP_TYPE).count(),
+        bad.len()
+    );
+    assert_ne!(flights_digest(&t), before, "the refusals are in the digest");
+    // Unknown flight, and a flight whose plans ended.
+    assert_eq!(
+        apply(&mut t, &typed(gk(9), 2_000, "B738")),
+        Outcome::Refused(R_UNKNOWN_FLIGHT)
+    );
+    apply(&mut t, &op(OP_CANCEL, k, ZAU, 20_000));
+    assert_eq!(
+        apply(&mut t, &typed(k, 21_000, "A320")),
+        Outcome::Refused(R_TERMINAL)
+    );
+    assert_eq!(OP_NAMES[usize::from(OP_TYPE)], "aircraft_type");
+    assert_eq!(OP_COUNT, usize::from(OP_TYPE) + 1);
+}
+
+// REQ: OA-FLT-072
+#[test]
+fn the_type_designator_check_accepts_exactly_two_to_four_upper_case_letters_and_digits() {
+    for good in ["B738", "A320", "C172", "H1", "E75L", "B77W", "DH8D", "F2TH"] {
+        assert!(type_designator_valid(&code(good)), "{good}");
+    }
+    assert!(!type_designator_valid(&code("B")));
+    assert!(!type_designator_valid(&code("1B")));
+    assert!(!type_designator_valid(&code("Bb")));
+    assert!(!type_designator_valid(&[0; 4]));
+}
+
+// REQ: OA-FLT-072
+#[test]
+fn the_audit_refuses_a_table_holding_a_bad_type() {
+    let mut t = table();
+    let k = gk(1);
+    live(&mut t, k);
+    apply(&mut t, &typed(k, 2_000, "B738"));
+    flights_check(&t).unwrap();
+    for f in t.flights.iter_mut().filter(|f| f.key.kind != KEY_FREE) {
+        f.aircraft_type = *b"b738";
+    }
+    assert!(flights_check(&t).is_err());
+}
+
+// REQ: OA-FLT-072
+#[test]
+fn the_flight_record_is_800_bytes() {
+    assert_eq!(std::mem::size_of::<Flight>(), 800);
+    assert_eq!(F_COUNT, F_TYPE + 1);
 }

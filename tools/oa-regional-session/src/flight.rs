@@ -8,8 +8,8 @@ use oa_flight::{
     ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_HANDOFF, DOUBT_OWNER, HO_ACCEPTED, HO_NONE,
     HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART,
     OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE,
-    OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_SET_PLAN, REM_RETIRED, R_COUNT, ST_ACTIVE,
-    ST_PROPOSED,
+    OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_SET_PLAN, OP_TYPE, REM_RETIRED, R_COUNT,
+    ST_ACTIVE, ST_PROPOSED,
 };
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
@@ -934,6 +934,9 @@ fn flight_apply_validated_event(
             Some(event.identity.aircraft_address),
             None,
         ),
+        FlightOperation::SetAircraftType { .. } => {
+            (OP_TYPE, 0, [0; 12], None, [0; 8], [0; 8], None, None)
+        }
         FlightOperation::SetDoubt { mask } => {
             // The mask rides in `state`; `op.doubt` is set below once the op exists.
             (OP_DOUBT, mask, [0; 12], None, [0; 8], [0; 8], None, None)
@@ -1077,6 +1080,9 @@ fn flight_apply_validated_event(
     op.unit_b = unit_b;
     if let Some(address) = address {
         op.address = address;
+    }
+    if let FlightOperation::SetAircraftType { code } = operation {
+        op.aircraft_type = code;
     }
     if let Some((callsign, dep, arr)) = identity {
         op.callsign = callsign;
@@ -1869,6 +1875,39 @@ mod bank_tests {
             .expect("whole-millisecond stamps");
         assert_eq!(code(&d, 3), Some(freed));
         assert_eq!(flight_driver_stats(&d).beacon_codes_refused, 1);
+    }
+
+    // Derivation: a live flight takes the type, a restatement changes nothing, and a value that
+    // is not a designator is refused by the table, counted under its operation and reason, and
+    // leaves the held type and its stamp alone.
+    // REQ: OA-FLT-072
+    #[test]
+    fn an_aircraft_type_event_sets_the_type_and_a_bad_one_is_counted() {
+        let mut d = driver();
+        activate(&mut d, 1, 1_000);
+        let set = |code: [u8; 4]| FlightOperation::SetAircraftType { code };
+        let outcome = flight_apply_event(&mut d, &event(1, 2_000, 2_000, set(*b"B738")))
+            .expect("whole-millisecond stamps");
+        assert_eq!(outcome.operation, Some(Outcome::Applied));
+        let held = flight_get(&d.table, &key_gufi(1)).expect("flight");
+        assert_eq!(held.aircraft_type, *b"B738");
+        assert_eq!(held.stamps[oa_flight::F_TYPE].ts_ms, 2_000);
+        let again = flight_apply_event(&mut d, &event(1, 3_000, 3_000, set(*b"B738")))
+            .expect("whole-millisecond stamps");
+        assert_eq!(again.operation, Some(Outcome::Unchanged));
+        for bad in [*b"b738", *b"1738", [0; 4], *b"B\0\0\0", *b"B7 8"] {
+            let refused = flight_apply_event(&mut d, &event(1, 4_000, 4_000, set(bad)))
+                .expect("whole-millisecond stamps");
+            assert_eq!(
+                refused.operation,
+                Some(Outcome::Refused(oa_flight::R_BAD_VALUE))
+            );
+        }
+        let held = flight_get(&d.table, &key_gufi(1)).expect("flight");
+        assert_eq!(held.aircraft_type, *b"B738");
+        assert_eq!(held.stamps[oa_flight::F_TYPE].ts_ms, 2_000);
+        let slot = usize::from(OP_TYPE) * R_COUNT + usize::from(oa_flight::R_BAD_VALUE);
+        assert_eq!(d.table.stats.refused[slot], 5);
     }
 
     fn end(d: &mut FlightDriver, gufi: u128, time_ms: i64, operation: FlightOperation) {

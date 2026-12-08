@@ -679,6 +679,7 @@ fn replay_sfdps_counted_inner(
                             assigned: flight.assigned,
                             interim: flight.interim,
                             requested: flight.requested,
+                            aircraft_type: flight.aircraft_type,
                             stamps: flight.stamps,
                             plan_state: oa_flight::view_of(&flight, &o.centre)
                                 .map(|view| view.state),

@@ -533,3 +533,19 @@ id = "HZ-WEATHER-001"
   target = "Any nonzero value is counted, listed and lowers the allowance."
   basis = "requirement"
   source = "OA-MSAW-045"
+
+[[hazard]]
+id = "HZ-WAKE-001"
+  [[hazard.indicator]]
+  means = "Aircraft type operations the flight table refused, by operation and reason (a value that is not a designator, a stale or conflicting one, an unknown or ended flight)."
+  names = ["refused"]
+  kind = "field"
+  file = "crates/oa-flight/src/types.rs"
+  target = "Any nonzero count for the aircraft type operation is counted and listed, and the type held is left as it was."
+  basis = "requirement"
+  source = "OA-FLT-072"
+  [[hazard.gap]]
+  missing = "Pairs on final shown with no wake cue because a type is missing or not in the table."
+  counter = "wake_cue_not_drawn_by_reason"
+  counts = "Pairs on final the in-trail check could not give a wake spacing for, one count per reason (no type, type not in the table, no wake minimum)."
+  hole = "FIELD-MON-WAKE-CUE"

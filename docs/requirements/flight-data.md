@@ -419,6 +419,26 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
   ends.
   - **Tests.** `crates/oa-flight/tests/pointout.rs`, `tools/oa-regional-session/tests/point_out.rs` and
     `tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs`.
+- **OA-FLT-072** A flight has an aircraft type, set by its own flight operation (`OP_TYPE`, event line `FLIGHT ... TYPE
+  <designator>`, `FlightOperation::SetAircraftType`) and by nothing else: it is not read from the callsign, the
+  address or the plan. The value is an ICAO type designator held upper case and zero padded: 2 to 4 characters, A to Z
+  and 0 to 9, the first a letter. The record holds none until one is stated, and a flight with none is a flight with no
+  type (OA-DSP-147).
+  - **Apply.** Like the address: a restated value is unchanged and moves no stamp, a later value replaces it, an older
+    one is refused as stale and one at the same time with another value as same time, different value (OA-FLT-011). The
+    value has its own stamp (`F_TYPE`). The operation needs a live flight; an unknown flight and an ended one are
+    refused as for every other amendment. It changes no other field and clears no doubt.
+  - **Refusal.** A value that is not a designator (all zero, one character, a lower case letter, a digit first, a
+    blank or other character, a zero byte inside) is refused as a bad value, counted under the operation and the reason
+    (OA-FLT-006) and listed; the type and stamp held are left as they were. The audit of the table (OA-FLT-013) fails on
+    a held type that is neither blank nor a designator, and the digest holds the type.
+  - **Everywhere.** The audit record of an operation (`StateProjection`) holds the type after it. The recorded event text
+    and the input log carry it (`TYPE`; tag 18 of a flight operation in the log). No source adapter sends it yet: the
+    SFDPS adapter makes no type operation, so only a recorded event, a log or a test gives a flight a type.
+  - **Pin.** The flight record grew from 768 to 800 bytes: the type (4 bytes) and its stamp (24 bytes), with the padding
+    the record's alignment takes. This is the only pin the change moves apart from the digests that hold the record.
+  - **Tests.** `crates/oa-flight/tests/flight.rs`, the type tests of `tools/oa-regional-session/src/flight.rs` and
+    `tools/oa-regional-input/src/input.rs`, and the log byte test of `tools/oa-regional-session/src/input_log_codec_tests.rs`.
 - **OA-FLT-070** The book of open point-outs is a fixed 64 records of 80 bytes and never grows: a request to a full
   book is refused as capacity reached, drops nothing and leaves the book as it was; an ending frees one slot. The
   book is held beside the flight table and is not read by its digest, so a session that makes no point-out has

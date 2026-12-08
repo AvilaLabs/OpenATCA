@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "FIELD-MON-WAKE-CUE",
+  "detail": "Field monitoring (w5-06) has no indicator yet for pairs on final shown with no wake cue because a type is missing or not in the table. Smallest counter that would give one: wake_cue_not_drawn_by_reason, counting the pairs on final the in-trail check could not give a wake spacing for, one count per reason. The in-trail wake cue is not wired into the session yet (row w4-14, step 3). Mitigates HZ-WAKE-001 when closed.",
+  "revisit": true
+}

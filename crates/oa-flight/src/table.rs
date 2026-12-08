@@ -593,6 +593,7 @@ impl Digest {
         self.bytes(&f.callsign);
         self.bytes(&f.dep);
         self.bytes(&f.arr);
+        self.bytes(&f.aircraft_type);
         self.bytes(&[f.n_views, f.doubt]);
         for v in f.views.iter().take(usize::from(f.n_views)) {
             self.bytes(&v.centre);
@@ -840,6 +841,9 @@ pub fn flights_check(t: &FlightTable) -> Result<(), FlightError> {
         }
         if f.doubt & !crate::types::DOUBT_ALL != 0 {
             return Err(inv("doubt holds only the doubt bits"));
+        }
+        if f.aircraft_type != [0; 4] && !crate::apply::type_designator_valid(&f.aircraft_type) {
+            return Err(inv("an aircraft type is blank or a valid designator"));
         }
         for (k, v) in f.views.iter().enumerate() {
             if k >= usize::from(f.n_views) {

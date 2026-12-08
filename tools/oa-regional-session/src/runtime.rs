@@ -8570,9 +8570,11 @@ mod memory_guard_tests {
             }
         }
         assert_eq!(report.prefaulted_bytes, reserved - used);
+        // 512 bytes more than before the aircraft type (OA-FLT-072): 16 flight slots, each 32 bytes
+        // larger (768 to 800).
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_613_920, 64, 8_613_856)
+            (8_614_432, 64, 8_614_368)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -8628,7 +8630,7 @@ mod memory_guard_tests {
         let reserved = reserved_bytes(&mut on) + reserved_bytes(&mut *probe);
         let prefaulted =
             prefault_all(&mut on).prefaulted_bytes + prefault_all(&mut *probe).prefaulted_bytes;
-        assert_eq!((reserved, prefaulted), (9_064_352, 9_064_288));
+        assert_eq!((reserved, prefaulted), (9_064_864, 9_064_800));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="

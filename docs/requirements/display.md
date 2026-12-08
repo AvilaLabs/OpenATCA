@@ -1076,6 +1076,23 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Limits.** The caller gives the required separation of every pair used and the horizon; there is no wake
     table here. Only the aircraft next ahead is compared. A requirement behind a heavier aircraft further ahead is
     not checked, so the caller must not treat a clear pair as clear of all wake. No product program runs this yet.
+- **OA-DSP-147** The wake table (oa-terminal-aids, `wake`) gives an aircraft type designator's wake category and a pair
+  of categories' required separation in trail on approach, from FAA Order JO 7110.65BB CHG 2: paragraph 5-5-4
+  subparagraph h and its TBL 5-5-2 (Wake Turbulence Separation for On Approach), with the categories of the Pilot/Controller
+  Glossary entry AIRCRAFT WAKE CATEGORIES. The table is the printed one cell for cell, in tenths of a nautical mile
+  (3.5 NM is 35), and a blank cell is no wake minimum, not zero miles to give. Exactly one NM is 1,852 m.
+  - **Types.** The category of a designator is the CWT column of FAA Order JO 7360.1K (12 June 2025), Appendix A,
+    read by `tools/gen_wake_types.py` into `wake_types.rs` (2,645 designators: A 2, B 16, C 12, D 41, E 2, F 143, G 97,
+    H 185, I 2,147), and the edition and the SHA-256 of its PDF are in the file. JO 7360.1K paragraph 2-11 defers the
+    definitions of the CWT categories to JO 7110.126, which JO 7110.65BB incorporated for terminal facilities with
+    the same nine categories A to I; the Glossary's A388 (Category A) and all B757 (Category E) agree with the CWT
+    column, and the table's A to I are those of TBL 5-5-2. A designator the order lists with no CWT (46) or does not
+    list is "not in the table" (UK-010), and a flight with no type is "no type". Neither is treated as a small
+    aircraft, as a large one or as having no minimum: the answer for a pair with either is the reason (`NoType` before
+    `NotInTable`) and the caller counts it.
+  - **Log.** `table_text` writes the order's SHA-256 and the minima in a fixed text so that a log can record its digest (OA-DSP-148).
+  - **Limits.** The table holds the leader rows A to F and follower columns of TBL 5-5-2 only, and no figure of
+    JO 7110.65 TBL 5-5-1 (directly behind), which applies to other cases.
 - **OA-DSP-122** Every text role of the scope can take its size from a viewing profile of pixel pitch and viewing
   distance, and the row pitches and anchors follow the size. With no profile every picture is byte for byte today's.
   - **Fit.** Each row kind states the width and height it needs, a frame one pixel under either is refused, and the

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-072",
+  "function": "terminal_wake_spacing_cue",
+  "hazard_id": "HZ-WAKE-001",
+  "rationale": "An aircraft type taken from the wrong place, kept after a refusal or filled in when none was stated would give a follower the wrong wake category and so the wrong required spacing."
+}

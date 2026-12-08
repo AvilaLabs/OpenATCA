@@ -70,6 +70,8 @@ pub struct StateProjection {
     pub assigned: Alt,
     pub interim: Alt,
     pub requested: Alt,
+    /// The aircraft type designator held after the operation, zero padded; all zero when none.
+    pub aircraft_type: [u8; 4],
     pub stamps: [Stamp; F_COUNT],
     pub plan_state: Option<u8>,
 }
@@ -399,7 +401,7 @@ mod encoding_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod counter_tests {
     use super::*;
-    use oa_flight::{key_gufi, OP_OWNER};
+    use oa_flight::{key_gufi, OP_OWNER, OP_TYPE};
 
     fn op(outcome: Outcome, kind: u8) -> Observation {
         Observation::Operation(OperationObservation {
@@ -432,6 +434,7 @@ mod counter_tests {
                 dep: [0; 12],
                 arr: [0; 12],
                 doubt: 0,
+                aircraft_type: [0; 4],
             },
             outcome,
             state: None,
@@ -478,6 +481,28 @@ mod counter_tests {
                 .and_then(|counts| counts.get(3)),
             Some(&1)
         );
+    }
+
+    // REQ: OA-FLT-072
+    #[test]
+    fn the_type_operation_has_its_own_counters_and_the_last_code_is_the_last_counted() {
+        let mut sink = |_: &Observation| Ok(());
+        let mut audit = ReplayAudit {
+            limits: AuditLimits {
+                frames: 1,
+                rows: 1,
+                events: 4,
+            },
+            stats: AuditStats::default(),
+            inputs: Vec::new(),
+            sink: &mut sink,
+        };
+        assert_eq!(usize::from(OP_TYPE) + 1, OP_COUNT);
+        audit_emit(&mut audit, op(Outcome::Applied, OP_TYPE)).unwrap();
+        audit_emit(&mut audit, op(Outcome::Refused(2), OP_TYPE)).unwrap();
+        assert_eq!(audit.stats.operations_applied[usize::from(OP_TYPE)], 1);
+        assert_eq!(audit.stats.operations_refused[usize::from(OP_TYPE)][2], 1);
+        assert_eq!(audit.stats.operations_applied[usize::from(OP_TYPE) - 1], 0);
     }
 
     #[test]
