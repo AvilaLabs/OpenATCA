@@ -105,7 +105,7 @@ fn each_scenario_starts_three_minutes_before_its_first_event_and_ends_two_after_
         [
             ("conflict", 998, 1_313),
             ("handoff", 570, 1_960),
-            ("level-off", 1_290, 1_863)
+            ("level-off", 1_366, 1_738)
         ]
     );
 }
@@ -133,11 +133,10 @@ fn the_alert_onsets_are_the_ones_the_product_measures() {
     assert_eq!(
         onsets,
         [
-            // One scan at 1124 s, then the alert that stays open from 1178 s.
-            ("DAL530/UAL1305", 1_124_000),
+            // The alert that stays open from 1178 s.
             ("DAL530/UAL1305", 1_178_000),
-            ("UAL2050/UAL1604", 1_485_000),
-            ("UAL2050/UAL1604", 1_566_000),
+            ("UAL2050/UAL1604", 1_546_000),
+            ("UAL2050/UAL1604", 1_572_000),
             ("UAL2050/UAL1604", 1_593_000),
             ("UAL2050/UAL1604", 1_602_000),
             ("UAL2050/UAL1604", 1_710_000),
@@ -176,8 +175,7 @@ fn the_conflict_alert_ends_within_the_delay_and_the_hysteresis_and_does_not_retu
             _ => {}
         }
     });
-    // The one-scan alert at 1124 s is inside the window; the alert of the scenario is the next.
-    assert_eq!(onset, Some(1_124_000));
+    assert_eq!(onset, Some(1_178_000));
     let ended = ended.unwrap();
     assert_eq!(ended, 1_193_000);
     assert!(ended <= entry_ms + RESPONSE_DELAY_MS as u64 + HYSTERESIS_MS);
@@ -343,12 +341,22 @@ fn the_level_off_ends_on_ten_thousand_and_the_second_alert_comes_from_ual1604() 
     );
     assert_eq!(lowest, 10_000);
     assert!(level_at.unwrap() > entry_ms + RESPONSE_DELAY_MS as u64);
-    assert_eq!(level_at, Some(1_561_000));
+    assert_eq!(level_at, Some(1_584_000));
     let fix = session.engine().flown_fix(UAL2050).unwrap();
     assert_eq!((fix.altitude_ft, fix.vertical_rate_fpm), (10_000, 0));
-    // The free hour has the pair alert from 1485 s; with the clearance it is the single alert of
-    // 1743 s, the scenario's second alert, ended 9 s later.
-    assert_eq!(alerts, [(1_743_000, 1_752_000)]);
+    // The pair alerts at 1546 s, before the first entry at 1552 s (the alert has ended by 1560 s,
+    // as it does in free play). Level on 10,000 ft, UAL2050 is level with UAL1604 and the pair
+    // alerts again at 1584 s and from 1618 s on, the scenario's second alert, still open at the end.
+    assert!(alerts[0].0 < sc.solution[0].at_ms);
+    assert_eq!(
+        alerts,
+        [
+            (1_546_000, 1_560_000),
+            (1_566_000, 1_580_000),
+            (1_584_000, 1_613_000)
+        ]
+    );
+    assert_eq!(open, Some(1_618_000));
 }
 
 // REQ: OA-DEMO-009
@@ -467,8 +475,7 @@ fn free_play_runs_the_whole_hour_takes_entries_and_replays() {
     assert!(s.enter("go;").is_err());
 }
 
-// The alert volume of the demo setting (5 NM, 1,000 ft, 120 s): measured on the cut, reported, and
-// not changed.
+// The alert volume of the demo setting (5 NM, 1,000 ft, 60 s): measured on the cut and reported.
 // REQ: OA-DEMO-009
 #[test]
 fn the_alert_volume_of_the_hour_and_of_each_window_is_measured() {
@@ -484,14 +491,14 @@ fn the_alert_volume_of_the_hour_and_of_each_window_is_measured() {
     let most = concurrent.iter().rposition(|&n| n > 0).unwrap();
     assert_eq!(
         (records.len(), seconds_with_alert, most),
-        (401, 3_600 - 217, 14),
+        (204, 3_600 - 622, 10),
         "records in the hour, seconds of the hour with an alert open, most open at once"
     );
     let windows: Vec<usize> = SCENARIOS
         .iter()
         .map(|sc| in_window(&records, sc.start_ms(), sc.end_ms()))
         .collect();
-    assert_eq!(windows, [43, 241, 93]);
+    assert_eq!(windows, [25, 134, 25]);
     // With the reference entries the windows hold these many.
     let solved: Vec<usize> = SCENARIOS
         .iter()
@@ -503,5 +510,5 @@ fn the_alert_volume_of_the_hour_and_of_each_window_is_measured() {
             in_window(&r, sc.start_ms(), sc.end_ms())
         })
         .collect();
-    assert_eq!(solved, [42, 241, 88]);
+    assert_eq!(solved, [21, 134, 23]);
 }

@@ -138,7 +138,7 @@ pub struct DemoEngineConfig {
 
 impl DemoEngineConfig {
     /// Settings for a recorded-traffic demo: scans every second over reports of any cadence, the
-    /// conflict alert at 5 NM and 1,000 ft with a 120 s look-ahead (a labelled demo setting).
+    /// conflict alert at 5 NM and 1,000 ft with a 60 s look-ahead (a labelled demo setting).
     pub fn recorded(
         seed: u64,
         duration_ms: u64,
@@ -168,7 +168,7 @@ impl DemoEngineConfig {
             aircraft_limit: ENGINE_CAPACITY as u16,
             ca_h_m: 5.0 * 1852.0,
             ca_v_ft: 1000.0,
-            ca_look_ahead_ns: 120_000_000_000,
+            ca_look_ahead_ns: 60_000_000_000,
             floor_ft: 9_000,
             recorded: true,
         }
@@ -3548,7 +3548,7 @@ mod tests {
             .collect();
         assert!(engine.display_list.text.contains("TESTPT"), "{texts:?}");
         assert!(
-            texts.contains(&"CA DEMO SETTING 5 NM 1000 FT 120 S LOOK-AHEAD"),
+            texts.contains(&"CA DEMO SETTING 5 NM 1000 FT 60 S LOOK-AHEAD"),
             "{texts:?}"
         );
         for line in [
@@ -3967,8 +3967,8 @@ mod tests {
 
     // REQ: OA-DEMO-006
     #[test]
-    fn the_alert_volume_has_its_edges_at_five_nm_a_thousand_feet_and_a_hundred_twenty_seconds(
-    ) -> Result<(), E> {
+    fn the_alert_volume_has_its_edges_at_five_nm_a_thousand_feet_and_sixty_seconds() -> Result<(), E>
+    {
         // Two aircraft side by side at 200 kt, the lateral gap and the vertical gap chosen per case.
         let case = |gap_e7: i32, dz_ft: i32| -> Result<u64, E> {
             let mut rows = Vec::new();
@@ -4002,7 +4002,7 @@ mod tests {
         assert_eq!(case(666_000, 500)?, 1, "500 ft apart");
         assert_eq!(case(666_000, 1_500)?, 0, "1500 ft apart");
         // Closing head on at 400 kt each (about 0.22 NM a second together): the closest approach is a long way ahead
-        // at the first look and inside 120 s of it later.
+        // at the first look and inside 60 s of it later.
         let closing = |half_gap_e7: i32| -> Result<u64, E> {
             let mut rows = Vec::new();
             for t in (0..=20_000).step_by(5_000) {
@@ -4031,8 +4031,8 @@ mod tests {
             engine.advance_to(20_000)?;
             Ok(engine.counters.ca_open_alerts)
         };
-        assert_eq!(closing(3_672_000)?, 1, "inside 5 NM in about 110 s");
-        assert_eq!(closing(4_212_000)?, 0, "inside 5 NM in about 133 s");
+        assert_eq!(closing(2_264_000)?, 1, "inside 5 NM in about 50 s");
+        assert_eq!(closing(2_732_000)?, 0, "inside 5 NM in about 70 s");
         Ok(())
     }
 

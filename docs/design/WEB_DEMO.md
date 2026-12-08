@@ -129,7 +129,7 @@ asked of the engine: 128 tracks.
 
 Neighbour units are the console's numbers 1 and 2 (`parse_unit`), not facility identifiers; the scenarios name which side each is on.
 
-Nets that run, and what they use. Conflict alert (`oa-ca`), 120 s look-ahead, one volume of 5 NM and 1000 ft
+Nets that run, and what they use. Conflict alert (`oa-ca`), 60 s look-ahead, one volume of 5 NM and 1000 ft
 (the en-route minimum of JO 7110.65, public), shown as "DEMO SETTING". Altitude conformance (`oa-track-core`) against
 altitudes the controller or script assigns. Off, and drawn as OFF with the reason: terrain warning (`oa-msaw`; no
 USGS terrain is shipped in version 1, a 15 arc-second grid of the circle is about 2 MB and is the next step),
@@ -222,11 +222,13 @@ Each scenario starts 3 minutes before its first event so the tracks are confirme
 
 Measured in step (e) on the committed cut, with the product's own `oa-ca` (OA-DEMO-009). The estimates above are replaced by these times, in seconds after 21:00:00Z.
 
-1. Conflict alert. DAL530 and UAL1305 alert for one scan at 1,124 s and then from 1,178 s (19:38, not 19:00). The reference controller enters `SELECT A43B91` at 1,181 s and `ASSIGNED 11000` at 1,184 s; the pilot acts at 1,189 s, DAL530 is level on 11,000 ft, and the alert has ended at 1,193 s, inside the 5 s delay and 5 s hysteresis of the entry (1,194 s), and does not return. Without the entry it stays open to 1,320 s. Window 998 s to 1,313 s.
+1. Conflict alert. DAL530 and UAL1305 alert from 1,178 s (19:38, not 19:00). The reference controller enters `SELECT A43B91` at 1,181 s and `ASSIGNED 11000` at 1,184 s; the pilot acts at 1,189 s, DAL530 is level on 11,000 ft, and the alert has ended at 1,193 s, inside the 5 s delay and 5 s hysteresis of the entry (1,194 s), and does not return. Without the entry it stays open to 1,320 s. Window 998 s to 1,313 s.
 2. Handoff. UAL499 is on the scope from 718 s and not 11:55 on the plan's straight line; WEST offers it at 750 s (12:30, the plan's 11:35 is before it is on the scope), the controller enters `SELECT A1272F` at 755 s and `HO_ACCEPT WEST` at 758 s, and `HO_OFFER EAST` at 1,830 s; EAST takes it at 1,840 s, 10 s later (a demo assumption: there is no real neighbour). Window 570 s to 1,960 s.
-3. Level-off. The reference entries are at 1,470 s and 1,473 s (the plan's 24:30). The pilot acts at 1,478 s and UAL2050 is level on 10,000 ft at 1,561 s. UAL1604's alert with UAL2050 opens at 1,743 s (29:03) and ends at 1,752 s; without the clearance the pair alerts from 1,485 s. Window 1,290 s to 1,863 s.
+3. Level-off. UAL2050 and UAL1604 first alert at 1,546 s (a 60 s look-ahead sees UAL2050 coming down through UAL1604's level; the alert has ended by 1,560 s). The reference entries are at 1,552 s and 1,555 s, after the alert. The pilot acts at 1,560 s and UAL2050 is level on 10,000 ft at 1,584 s. Level with UAL1604, the pair alerts at 1,584 s and again from 1,618 s, the scenario's second alert, still open at the end. Window 1,366 s to 1,738 s.
 
-Alert volume of the demo setting (5 NM, 1,000 ft, 120 s): 401 alert records in the hour, an alert open in 3,383 of the 3,600 s, at most 14 open at once; 43, 241 and 93 records start inside the three windows (42, 241 and 88 with the reference entries). The setting is not changed.
+Alert volume of the demo setting (5 NM, 1,000 ft, 60 s): 204 alert records in the hour, an alert open in 2,978 of the 3,600 s, at most 10 open at once; 25, 134 and 25 records start inside the three windows (21, 134 and 23 with the reference entries).
+
+Look-ahead of the demo setting. The look-ahead is 60 s; the volume stays at 5 NM and 1,000 ft. No public ERAM or STARS reference value for the conflict alert look-ahead was found, so the value is measured, not taken from the FAA. It is chosen from the table that `crates/oa-demo-engine/tests/look_ahead.rs` prints (`cargo test -p oa-demo-engine --release --test look_ahead -- --ignored --nocapture`), which runs the recorded hour in free play and the three scenarios at 30 s to 180 s and judges the alerts against the recorded positions. At 60 s against 120 s, free play has 204 against 401 alerts in the hour, 76 against 233 alerts on pairs that never came within 5 NM and 1,000 ft, 51 against 117 alerts that open and close within 10 s, and the same 16 real conflicts missed (13 of them alerted 1 to 4 s late, which no look-ahead changes), with a median warning of 21 s and a minimum of 0 s at both. The look-ahead does not change what is missed or the warning on real conflicts above 45 s, only how many alerts are nuisance or flicker.
 
 ## (g) Budgets (enforced in CI)
 
@@ -283,7 +285,7 @@ budgets of (g) hold in CI; OA-DEMO-011 the page is static files with one network
 
 1. `oa-demo-engine` is the base. The 64-bit seam programme of (b) is not started. It is recorded as the path to
    terrain warning in the browser: `oa-msaw` is behind the same guard (and `oa-time-window`, `oa-runway`).
-2. Alert volume 5 NM and 1000 ft, 120 s look-ahead, shown as "DEMO SETTING".
+2. Alert volume 5 NM and 1000 ft, 60 s look-ahead (see "Look-ahead of the demo setting" below), shown as "DEMO SETTING".
 3. Simulated pilots never bust an assigned level in version 1.
 4. OA-DSP-143 lands from train/r-side-req; Phase B uses it from main.
 5. Commands are the console's own grammar, see (d).

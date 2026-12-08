@@ -530,7 +530,7 @@ This check is a library. No product binary runs it yet, and it has been run only
   - **Tests.** `crates/oa-demo-engine/src/shell/cut.rs` and `.github/scripts/test_demo_cut.py`.
 - **OA-DEMO-006** The demo engine takes up to 128 aircraft at once, reports of any cadence, a caller's base map and a
   conflict alert volume of its own. A recorded demo scans every second, shows each aircraft's real address and callsign,
-  and gives a slot that a later aircraft takes a new generation and flight key. Its alert volume (5 NM, 1,000 ft, 120 s
+  and gives a slot that a later aircraft takes a new generation and flight key. Its alert volume (5 NM, 1,000 ft, 60 s
   look-ahead for the recorded demo, 3 NM and 60 s for the ORD push), the altitude floor and the nets that are off are
   named on screen, and the engine refuses what would make a line untrue: a report below the stated floor, a callsign that
   is not an airline callsign, a non-whole or out-of-range alert setting (1 to 53 NM, 200 to 50,000 ft, 1 to 240 s), an
@@ -566,7 +566,7 @@ This check is a library. No product binary runs it yet, and it has been run only
 - **OA-DEMO-009** The demo has three scripted scenarios and free play, each a session that steps the engine one second
   at a time and keeps every entry in a log that replays to the same frames (`oa_demo_engine::Session`, `InputLog`). A scenario starts 3 minutes before its first event and ends 2 minutes
   after its last. Its times are measured on the committed cut: the product's own conflict alert opens DAL530 and UAL1305
-  for good at 1,178 s (after a one-scan alert at 1,124 s), and with `SELECT A43B91` at 1,181 s and `ASSIGNED 11000` at
+  for good at 1,178 s, and with `SELECT A43B91` at 1,181 s and `ASSIGNED 11000` at
   1,184 s it ends at 1,193 s, within the 5 s response delay and the 5 s hysteresis of the entry, and does not return. In
   the handoff WEST holds UAL499 and offers it at 750 s; `HO_ACCEPT WEST` makes it this position's, drawn owned (white,
   full block) where a flight held by a neighbour is drawn not owned (green, limited block); `HO_OFFER EAST` at 1,830 s is
@@ -577,12 +577,15 @@ This check is a library. No product binary runs it yet, and it has been run only
   with a unit that is neither a number nor one of the four names is refused as `HANDOFF UNIT MUST BE WEST, EAST, NORTH OR
   SOUTH`. The last two response lines stay on the screen, so a neighbour's acceptance does not hide a pilot's readback
   of the same second. A log holds at most 4,096 entries of at most 96 printable characters that the entry line can
-  type (at most 438,292 bytes), and a longer log or a log with another character is refused before it is replayed. With `ASSIGNED 10000` at 1,473 s UAL2050 levels
-  on 10,000 ft at 1,561 s and never passes it, and UAL1604 raises the scenario's second alert at 1,743 s. A flight no
+  type (at most 438,292 bytes), and a longer log or a log with another character is refused before it is replayed. With `ASSIGNED 10000` at 1,555 s UAL2050 levels
+  on 10,000 ft at 1,584 s and never passes it, and UAL1604 raises the scenario's second alert at 1,618 s. A flight no
   handoff has touched has no owner and is drawn as before; a frame with no ownership entry is the frame `build_traffic`
-  draws. The alert volume of the demo setting (5 NM, 1,000 ft, 120 s) is measured and reported, not changed: 401 alert
-  records in the hour, an alert open in 3,383 of its 3,600 s, at most 14 open at once, and 43, 241 and 93 records in the
-  three windows (42, 241 and 88 with the reference entries).
+  draws. The alert volume of the demo setting (5 NM, 1,000 ft, 60 s) is measured and reported: 204 alert
+  records in the hour, an alert open in 2,978 of its 3,600 s, at most 10 open at once, and 25, 134 and 25 records in the
+  three windows (21, 134 and 23 with the reference entries). The 60 s look-ahead is chosen by measurement and not from an FAA
+  value, none being public that was found: against 120 s it takes the alerts of the hour from 401 to 204, those on pairs
+  that never lost separation from 233 to 76 and those that close within 10 s from 117 to 51, with the same 16 missed real
+  conflicts and the same median warning of 21 s (table printed by `crates/oa-demo-engine/tests/look_ahead.rs`).
   The browser build drives the same session: free play and the three scenarios by one page choice, keys typed into
   the entry line (logged when Enter enters the line, in capitals), a click that selects the aircraft under it as a
   logged `SELECT address` entry (a click on nothing logs nothing and text already typed stays in the line), and the

@@ -165,17 +165,18 @@ pub const SCENARIOS: [Scenario; 3] = [
         id: "level-off",
         title: "Level-off",
         brief: "Select UAL2050 and enter ASSIGNED 10000; watch UAL1604.",
-        // The entry is at 1470 s; UAL2050 and UAL1604 alert at 1743 s, when UAL2050 is level.
-        first_event_ms: 1_470_000,
-        last_event_ms: 1_743_000,
+        // The pair's first alert opens at 1546 s; the entries are at 1552 s and 1555 s, and UAL1604
+        // alerts with UAL2050 again once it is level on 10,000 ft, at 1618 s.
+        first_event_ms: 1_546_000,
+        last_event_ms: 1_618_000,
         events: &[],
         solution: &[
             Input {
-                at_ms: 1_470_000,
+                at_ms: 1_552_000,
                 line: "SELECT A0B867",
             },
             Input {
-                at_ms: 1_473_000,
+                at_ms: 1_555_000,
                 line: "ASSIGNED 10000",
             },
         ],
