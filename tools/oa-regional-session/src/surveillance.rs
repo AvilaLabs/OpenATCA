@@ -6587,6 +6587,32 @@ pub(crate) fn surveillance_set_wake(s: &mut Surveillance, frame: &crate::wake_se
     wake.status = frame.strip_text(0);
 }
 
+/// The bounds, in whole pixels, of the wake cues' figures in the last frame's display list.
+#[cfg(test)]
+pub(crate) fn surveillance_wake_figures(
+    s: &Surveillance,
+) -> Vec<oa_display::core::font::TextBounds> {
+    let t = &s.scope.list.texts;
+    t.x.iter()
+        .zip(&t.y)
+        .zip(&t.size)
+        .zip(&t.align)
+        .zip(&t.len)
+        .zip(&t.layer)
+        .filter(|(_, layer)| **layer == oa_display::core::wake_cue::CUE_LAYER)
+        .map(|(((((x, y), size), align), len), _)| {
+            oa_display::core::font::text_block_bounds_px(
+                (*x, *y),
+                *size,
+                *align,
+                *len as usize,
+                1,
+                0,
+            )
+        })
+        .collect()
+}
+
 /// The CRDA row's text of the last frame drawn, for the tests.
 #[cfg(test)]
 pub(crate) fn surveillance_crda_notice(s: &Surveillance) -> Option<&str> {
@@ -6611,15 +6637,22 @@ fn append_wake_cues(s: &mut Surveillance) -> Result<(), String> {
         &wake.marks,
     )
     .map_err(err)?;
-    wake.notice = match (&wake.status, stats.off_picture) {
-        (Some(text), 0) => Some(text.clone()),
-        (Some(text), n) => Some(format!("{text} OFF PICTURE {n}")),
-        (None, 0) => None,
-        (None, n) => Some(format!(
-            "WAKE {} CUES, 0 NOT DRAWN OFF PICTURE {n}",
-            wake.marks.len()
-        )),
-    };
+    // The row's text: the status of the frame, or the count of cues with none not drawn when the
+    // frame had nothing to say, then the cues off the picture and the cues drawn without figures.
+    let said = wake.status.is_some() || stats.off_picture > 0 || stats.figures_not_placed > 0;
+    wake.notice = said.then(|| {
+        let mut text = wake
+            .status
+            .clone()
+            .unwrap_or_else(|| format!("WAKE {} CUES, 0 NOT DRAWN", wake.marks.len()));
+        if stats.off_picture > 0 {
+            text.push_str(&format!(" OFF PICTURE {}", stats.off_picture));
+        }
+        if stats.figures_not_placed > 0 {
+            text.push_str(&format!(" FIGURES NOT PLACED {}", stats.figures_not_placed));
+        }
+        text
+    });
     Ok(())
 }
 

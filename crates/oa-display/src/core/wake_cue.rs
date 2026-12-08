@@ -13,10 +13,19 @@
 //! data blocks, so a cue under an aircraft never hides it. A cue whose near end is not on the
 //! picture, or whose far end has no place on the projection, is not drawn and is counted. At most
 //! [`MAX_CUES`] are read. No allocation: text is written to a fixed buffer.
+//!
+//! The figures are placed clear of the ink already in the list: every text row (data blocks, map
+//! labels, other cues' figures) and every line, polyline, rectangle and circle on a layer from
+//! [`CUE_LAYER`] up (leaders, symbols, other cues), and of the cue's own line and tick. Candidate
+//! places are tried in a fixed order around the far end, then along the line; the first whose
+//! bounds touch none of that ink and lie on the picture is used. When none is clear the line and
+//! tick are kept, the figures are dropped and the cue is counted in
+//! [`CueStats::figures_not_placed`]; the figures never overlap anything.
 
+use crate::core::font::{text_block_bounds_px, TextBounds};
 use crate::core::list::{
     begin_polyline_dashed, begin_polyline_w, push_line, push_text, push_vertex, DisplayError,
-    DisplayList, ListCaps, ALIGN_LEFT,
+    DisplayList, ListCaps, ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT,
 };
 use crate::core::palette;
 use crate::core::project::{project, Projection};
@@ -35,8 +44,12 @@ pub const ALERT_COLOUR: u8 = palette::ALERT;
 pub const CUE_LAYER: u8 = LAYER_TRAIL;
 /// Half the tick's length, 1/16 pixel (4 pixels), before it is scaled to the cue's direction.
 pub const TICK_HALF16: i32 = 4 * 16;
-/// The figures' distance right of the far end, 1/16 pixel (6 pixels).
-pub const TEXT_OFFSET16: i32 = 6 * 16;
+/// The figures' distance from the far end, 1/16 pixel (8 pixels): the tick reaches 4, the line one more,
+/// and the bounds of the figures keep 2 clear of their own ink.
+pub const TEXT_OFFSET16: i32 = 8 * 16;
+/// The figures' distance left of the far end, 1/16 pixel (12 pixels): right-aligned figures end
+/// their bounds 4 pixels past the anchor, so they need that much more than those at the right.
+pub const TEXT_OFFSET_LEFT16: i32 = 12 * 16;
 /// The largest figure shown, tenths of a nautical mile: 99.9.
 pub const MAX_TENTHS: u16 = 999;
 /// The longest text, bytes: `W 99.9/99.9`.
@@ -88,6 +101,8 @@ pub struct CueStats {
     pub off_picture: u32,
     /// Cues past [`MAX_CUES`], not read.
     pub over_capacity: u32,
+    /// Cues drawn without their figures because no place for them was clear of other ink.
+    pub figures_not_placed: u32,
 }
 
 /// The figures and the state letter: `3.2/4.0`, `C 3.2/4.0`, `W 3.2/4.0`. A figure past
@@ -149,8 +164,227 @@ fn tick_ends(from: (i32, i32), to: (i32, i32)) -> Option<((i32, i32), (i32, i32)
     Some((at(-1), at(1)))
 }
 
+/// How many rows of each table the list held before a cue's own were added.
+#[derive(Clone, Copy)]
+struct Counts {
+    lines: usize,
+    rects: usize,
+    circles: usize,
+    polylines: usize,
+    texts: usize,
+}
+
+fn counts(l: &DisplayList) -> Counts {
+    Counts {
+        lines: l.lines.x0.len(),
+        rects: l.rects.x0.len(),
+        circles: l.circles.x.len(),
+        polylines: l.polylines.start.len(),
+        texts: l.texts.x.len(),
+    }
+}
+
+/// Whether two boxes share any area.
+fn boxes_overlap(a: &TextBounds, b: &TextBounds) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+}
+
+/// A box in 1/16 pixel from one in whole pixels, as `[x0, y0, x1, y1]`.
+fn box16(b: &TextBounds) -> [i64; 4] {
+    [
+        i64::from(b.x0) * 16,
+        i64::from(b.y0) * 16,
+        i64::from(b.x1) * 16,
+        i64::from(b.y1) * 16,
+    ]
+}
+
+/// Whether the segment `p` to `q` (1/16 pixel) touches the box `r`, widened by `pad`.
+fn segment_hits(p: (i32, i32), q: (i32, i32), r: [i64; 4], pad: i64) -> bool {
+    let (px, py, qx, qy) = (
+        i64::from(p.0),
+        i64::from(p.1),
+        i64::from(q.0),
+        i64::from(q.1),
+    );
+    let (x0, y0, x1, y1) = (r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad);
+    if px.max(qx) < x0 || px.min(qx) > x1 || py.max(qy) < y0 || py.min(qy) > y1 {
+        return false;
+    }
+    let side = |x: i64, y: i64| (qx - px) * (y - py) - (qy - py) * (x - px);
+    let corners = [side(x0, y0), side(x1, y0), side(x1, y1), side(x0, y1)];
+    !(corners.iter().all(|v| *v > 0) || corners.iter().all(|v| *v < 0))
+}
+
+/// One pixel in 1/16, the reach of a line two pixels wide to either side of its centre.
+const INK_PAD16: i64 = 16;
+
+/// Whether `candidate` (whole pixels) touches ink the list held before the cue, or the cue's own
+/// line `from` to `to` and tick.
+fn touches_ink(
+    l: &DisplayList,
+    before: Counts,
+    candidate: &TextBounds,
+    own: [((i32, i32), (i32, i32)); 2],
+) -> bool {
+    let r = box16(candidate);
+    if own.iter().any(|(p, q)| segment_hits(*p, *q, r, INK_PAD16)) {
+        return true;
+    }
+    let texts = &l.texts;
+    let text_hit = texts
+        .x
+        .iter()
+        .zip(&texts.y)
+        .zip(&texts.size)
+        .zip(&texts.align)
+        .zip(&texts.len)
+        .take(before.texts)
+        .any(|((((x, y), size), align), len)| {
+            let bounds = text_block_bounds_px((*x, *y), *size, *align, *len as usize, 1, 0);
+            boxes_overlap(&bounds, candidate)
+        });
+    if text_hit {
+        return true;
+    }
+    let lines = &l.lines;
+    let line_hit = lines
+        .x0
+        .iter()
+        .zip(&lines.y0)
+        .zip(&lines.x1)
+        .zip(&lines.y1)
+        .zip(&lines.layer)
+        .take(before.lines)
+        .any(|((((x0, y0), x1), y1), layer)| {
+            *layer >= CUE_LAYER && segment_hits((*x0, *y0), (*x1, *y1), r, INK_PAD16)
+        });
+    if line_hit {
+        return true;
+    }
+    let rects = &l.rects;
+    let rect_hit = rects
+        .x0
+        .iter()
+        .zip(&rects.y0)
+        .zip(&rects.x1)
+        .zip(&rects.y1)
+        .zip(&rects.layer)
+        .take(before.rects)
+        .any(|((((x0, y0), x1), y1), layer)| {
+            let (xa, xb) = (i64::from(*x0.min(x1)), i64::from(*x0.max(x1)));
+            let (ya, yb) = (i64::from(*y0.min(y1)), i64::from(*y0.max(y1)));
+            *layer >= CUE_LAYER && xa < r[2] && r[0] < xb && ya < r[3] && r[1] < yb
+        });
+    if rect_hit {
+        return true;
+    }
+    let circles = &l.circles;
+    let circle_hit = circles
+        .x
+        .iter()
+        .zip(&circles.y)
+        .zip(&circles.r)
+        .zip(&circles.layer)
+        .take(before.circles)
+        .any(|(((x, y), rad), layer)| {
+            let (x, y, rad) = (i64::from(*x), i64::from(*y), i64::from(*rad) + INK_PAD16);
+            *layer >= CUE_LAYER
+                && x - rad < r[2]
+                && r[0] < x + rad
+                && y - rad < r[3]
+                && r[1] < y + rad
+        });
+    if circle_hit {
+        return true;
+    }
+    let polylines = &l.polylines;
+    polylines
+        .start
+        .iter()
+        .zip(&polylines.len)
+        .zip(&polylines.layer)
+        .take(before.polylines)
+        .any(|((start, len), layer)| {
+            let (start, len) = (*start as usize, *len as usize);
+            let xs = l
+                .poly_x
+                .get(start..start.saturating_add(len))
+                .unwrap_or(&[]);
+            let ys = l
+                .poly_y
+                .get(start..start.saturating_add(len))
+                .unwrap_or(&[]);
+            *layer >= CUE_LAYER
+                && xs.windows(2).zip(ys.windows(2)).any(|(x, y)| match (x, y) {
+                    ([x0, x1], [y0, y1]) => segment_hits((*x0, *y0), (*x1, *y1), r, INK_PAD16),
+                    _ => false,
+                })
+        })
+}
+
+/// The most places [`candidate_places`] gives.
+const PLACES: usize = 16;
+
+/// The places tried for the figures, in order: right of the far end then left of it at its own
+/// height, then the same one row above, one below, two above and two below; then centred above and below the far end,
+/// one and two rows out; then centred above and below the middle of the line. Each is an anchor in
+/// 1/16 pixel and an alignment; the vertical anchor is the top of the capitals.
+fn candidate_places(from: (i32, i32), to: (i32, i32)) -> [((i32, i32), u8); PLACES] {
+    let row = TEXT_OFFSET16 + i32::from(BLOCK_SIZE) * 16;
+    let (tx, ty) = to;
+    let (mx, my) = (
+        i32::try_from((i64::from(from.0) + i64::from(to.0)) / 2).unwrap_or(tx),
+        i32::try_from((i64::from(from.1) + i64::from(to.1)) / 2).unwrap_or(ty),
+    );
+    let up = |y: i32, rows: i32| y.saturating_add(rows.saturating_mul(row));
+    let mut places = [((0, 0), ALIGN_LEFT); PLACES];
+    let mut next = 0;
+    for rows in [0, -1, 1, -2, 2] {
+        for (x, align) in [
+            (tx.saturating_add(TEXT_OFFSET16), ALIGN_LEFT),
+            (tx.saturating_sub(TEXT_OFFSET_LEFT16), ALIGN_RIGHT),
+        ] {
+            if let Some(slot) = places.get_mut(next) {
+                *slot = ((x, up(ty, rows)), align);
+            }
+            next += 1;
+        }
+    }
+    for (x, y, rows) in [
+        (tx, ty, -1),
+        (tx, ty, 1),
+        (tx, ty, -2),
+        (tx, ty, 2),
+        (mx, my, -1),
+        (mx, my, 1),
+    ] {
+        if let Some(slot) = places.get_mut(next) {
+            // Centred above: a row (the figures and a gap) up per step; below: the first starts a
+            // gap under the point.
+            let y = if rows < 0 {
+                up(y, rows)
+            } else {
+                up(y, rows).saturating_sub(i32::from(BLOCK_SIZE) * 16)
+            };
+            *slot = ((x, y), ALIGN_CENTRE);
+        }
+        next += 1;
+    }
+    places
+}
+
+/// Whether a box in whole pixels lies on the picture: within the width and below the top inset.
+fn box_on_picture(proj: &Projection, b: &TextBounds) -> bool {
+    b.x0 >= 0
+        && b.x1 <= i32::try_from(proj.width).unwrap_or(i32::MAX)
+        && b.y0 >= i32::try_from(proj.top_inset).unwrap_or(i32::MAX)
+        && b.y1 <= i32::try_from(proj.height).unwrap_or(i32::MAX)
+}
+
 /// Draws the cues, in the order given: for each, the line, the tick across its far end and the
-/// figures at its right. Nothing else is drawn for a cue.
+/// figures at the first place clear of other ink (see the module note). Nothing else is drawn for
+/// a cue.
 pub fn append_wake_cues(
     l: &mut DisplayList,
     proj: &Projection,
@@ -170,6 +404,7 @@ pub fn append_wake_cues(
             stats.off_picture = stats.off_picture.saturating_add(1);
             continue;
         };
+        let before = counts(l);
         let (colour, width, dashed) = style_of(cue.state);
         if dashed {
             begin_polyline_dashed(l, colour, CUE_LAYER, width)?;
@@ -182,15 +417,29 @@ pub fn append_wake_cues(
             push_line(l, a, b, colour, CUE_LAYER)?;
         }
         let text = cue_text(cue.state, cue.gap_tenths_nm, cue.required_tenths_nm);
-        push_text(
-            l,
-            (to.0.saturating_add(TEXT_OFFSET16), to.1),
-            BLOCK_SIZE,
-            ALIGN_LEFT,
-            colour,
-            CUE_LAYER,
-            text_str(&text),
-        )?;
+        let tick = tick_ends(from, to).unwrap_or((to, to));
+        let own = [(from, to), tick];
+        let place = candidate_places(from, to)
+            .into_iter()
+            .find(|(anchor, align)| {
+                let bounds =
+                    text_block_bounds_px(*anchor, BLOCK_SIZE, *align, text_str(&text).len(), 1, 0);
+                box_on_picture(proj, &bounds) && !touches_ink(l, before, &bounds, own)
+            });
+        match place {
+            Some((anchor, align)) => push_text(
+                l,
+                anchor,
+                BLOCK_SIZE,
+                align,
+                colour,
+                CUE_LAYER,
+                text_str(&text),
+            )?,
+            None => {
+                stats.figures_not_placed = stats.figures_not_placed.saturating_add(1);
+            }
+        }
         stats.drawn = stats.drawn.saturating_add(1);
     }
     Ok(stats)
@@ -276,7 +525,8 @@ mod tests {
             CueStats {
                 drawn: 1,
                 off_picture: 0,
-                over_capacity: 0
+                over_capacity: 0,
+                figures_not_placed: 0
             }
         );
         let from = project(&p, c.from_lat_e7, c.from_lon_e7).unwrap();
@@ -299,7 +549,7 @@ mod tests {
         assert_eq!((l.lines.y0[0], l.lines.y1[0]), (to.1, to.1));
         assert_eq!(l.lines.colour, [palette::DIM_TEXT]);
         assert_eq!(l.lines.layer, [7]);
-        assert_eq!(l.texts.x, [to.0 + 96]);
+        assert_eq!(l.texts.x, [to.0 + TEXT_OFFSET16]);
         assert_eq!(l.texts.y, [to.1]);
         assert_eq!(l.texts.size, [10]);
         assert_eq!(l.texts.align, [0]);
@@ -382,12 +632,19 @@ mod tests {
             CueStats {
                 drawn: MAX_CUES as u32,
                 off_picture: 0,
-                over_capacity: 0
+                over_capacity: 0,
+                figures_not_placed: stats.figures_not_placed
             }
         );
         assert_eq!(l.polylines.len.len(), MAX_CUES);
         assert_eq!(l.lines.x0.len(), MAX_CUES);
-        assert_eq!(l.texts.x.len(), MAX_CUES);
+        // Identical cues lie on one another, so later figures find no clear place: each cue has
+        // its figures or is counted without them.
+        assert_eq!(
+            l.texts.x.len() + stats.figures_not_placed as usize,
+            MAX_CUES
+        );
+        assert!(l.texts.x.len() < MAX_CUES);
         let mut l = list();
         let stats = append_wake_cues(&mut l, &p, &[on; MAX_CUES + 1]).unwrap();
         assert_eq!((stats.drawn, stats.over_capacity), (MAX_CUES as u32, 1));
@@ -417,5 +674,262 @@ mod tests {
         assert!(at(0, 30 * 16) && at(800 * 16, 600 * 16));
         assert!(!at(-1, 30 * 16) && !at(800 * 16 + 1, 600 * 16));
         assert!(!at(0, 30 * 16 - 1) && !at(0, 600 * 16 + 1));
+    }
+
+    use crate::core::list::{push_circle, push_rect};
+
+    /// The figures of the cue the list ends with, as whole-pixel bounds.
+    fn figures_bounds(l: &DisplayList, row: usize) -> TextBounds {
+        text_block_bounds_px(
+            (l.texts.x[row], l.texts.y[row]),
+            l.texts.size[row],
+            l.texts.align[row],
+            l.texts.len[row] as usize,
+            1,
+            0,
+        )
+    }
+
+    /// The far end of `cue(..)` on [`proj`], 1/16 pixel.
+    fn far_end() -> (i32, i32) {
+        let c = cue(CueState::Alert);
+        project(&proj(), c.to_lat_e7, c.to_lon_e7).unwrap()
+    }
+
+    /// A block's row of text on the data block layer, `chars` wide, at pixel `(x, y)` and left aligned.
+    fn block_row(l: &mut DisplayList, (x, y): (i32, i32), chars: usize) {
+        let text = "X".repeat(chars);
+        push_text(
+            l,
+            (x * 16, y * 16),
+            BLOCK_SIZE,
+            ALIGN_LEFT,
+            palette::DIM_TEXT,
+            crate::core::traffic::LAYER_BLOCK,
+            &text,
+        )
+        .unwrap();
+    }
+
+    fn big_list() -> DisplayList {
+        let mut caps = CUE_CAPS;
+        caps.texts += 64;
+        caps.text_bytes += 4096;
+        caps.lines += 64;
+        caps.rects += 8;
+        caps.circles += 8;
+        caps.polylines += 8;
+        caps.poly_vertices += 64;
+        list_new(caps).unwrap()
+    }
+
+    // The figures go to the first place whose bounds touch no ink and lie on the picture: right of
+    // the far end when it is clear, and the next place when a data block's text is there.
+    // REQ: OA-DSP-157
+    #[test]
+    fn the_figures_take_the_first_clear_place_and_never_overlap_a_block() {
+        let p = proj();
+        let to = far_end();
+        // Clear: the first place, at the right.
+        let mut l = big_list();
+        append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
+        assert_eq!(l.texts.x, [to.0 + TEXT_OFFSET16]);
+        assert_eq!(l.texts.align, [ALIGN_LEFT]);
+        // A block row where the right-hand figures would be: they go to the left, right aligned.
+        let mut l = big_list();
+        block_row(&mut l, (to.0 / 16 + 8, to.1 / 16), 12);
+        let stats = append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
+        assert_eq!(stats.figures_not_placed, 0);
+        assert_eq!(
+            (l.texts.x[1], l.texts.align[1]),
+            (to.0 - TEXT_OFFSET_LEFT16, ALIGN_RIGHT)
+        );
+        assert!(!boxes_overlap(
+            &figures_bounds(&l, 0),
+            &figures_bounds(&l, 1)
+        ));
+        // Blocks at both sides of the far end's row: the figures move to the next row up.
+        let mut l = big_list();
+        block_row(&mut l, (to.0 / 16 + 8, to.1 / 16), 12);
+        block_row(&mut l, (to.0 / 16 - 8 - 130, to.1 / 16), 12);
+        append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
+        assert_eq!(
+            (l.texts.x[2], l.texts.align[2], l.texts.y[2]),
+            (to.0 + TEXT_OFFSET16, ALIGN_LEFT, to.1 - 18 * 16)
+        );
+        for row in 0..2 {
+            assert!(!boxes_overlap(
+                &figures_bounds(&l, row),
+                &figures_bounds(&l, 2)
+            ));
+        }
+    }
+
+    // A leader line, a symbol circle and a rectangle on the leader and block layers are ink to
+    // keep clear of, as is another cue's figures; a line on a map layer below the cue is not.
+    // REQ: OA-DSP-157
+    #[test]
+    fn leaders_symbols_and_other_cues_are_ink_and_map_lines_are_not() {
+        let p = proj();
+        let to = far_end();
+        let right = (to.0 + TEXT_OFFSET16, to.1);
+        let first = |l: &DisplayList| l.texts.x.last().copied().unwrap();
+        // A leader across the right-hand place.
+        let mut l = big_list();
+        push_line(
+            &mut l,
+            (right.0 + 16, right.1 - 16 * 6),
+            (right.0 + 16, right.1 + 16 * 20),
+            palette::DIM_TEXT,
+            crate::core::traffic::LAYER_LEADER,
+        )
+        .unwrap();
+        append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
+        assert_ne!(first(&l), right.0);
+        // A symbol circle there.
+        let mut l = big_list();
+        push_circle(
+            &mut l,
+            (right.0 + 16 * 10, right.1 + 16 * 4),
+            16 * 6,
+            palette::DIM_TEXT,
+            crate::core::traffic::LAYER_SYMBOL,
+        )
+        .unwrap();
+        append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
+        assert_ne!(first(&l), right.0);
+        // A filled rectangle there.
+        let mut l = big_list();
+        push_rect(
+            &mut l,
+            (right.0 + 16 * 10, right.1),
+            (right.0 + 16 * 20, right.1 + 16 * 8),
+            palette::DIM_TEXT,
+            crate::core::traffic::LAYER_BLOCK,
+        )
+        .unwrap();
+        append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
+        assert_ne!(first(&l), right.0);
+        // A polyline there.
+        let mut l = big_list();
+        begin_polyline_w(
+            &mut l,
+            palette::DIM_TEXT,
+            crate::core::traffic::LAYER_LEADER,
+            1,
+        )
+        .unwrap();
+        push_vertex(&mut l, right.0 + 16 * 10, right.1 - 16 * 20).unwrap();
+        push_vertex(&mut l, right.0 + 16 * 10, right.1 + 16 * 20).unwrap();
+        append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
+        assert_ne!(first(&l), right.0);
+        // A map line on a layer below the cue's does not count.
+        let mut l = big_list();
+        push_line(
+            &mut l,
+            (right.0 + 16, right.1 - 16 * 30),
+            (right.0 + 16, right.1 + 16 * 30),
+            palette::DIM_TEXT,
+            crate::core::scene::LAYER_TEXT,
+        )
+        .unwrap();
+        append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
+        assert_eq!(first(&l), right.0);
+        // The same cue twice: the second's figures are elsewhere and clear of the first's.
+        let mut l = big_list();
+        append_wake_cues(&mut l, &p, &[cue(CueState::Alert), cue(CueState::Alert)]).unwrap();
+        assert_eq!(l.texts.x.len(), 2);
+        assert!(!boxes_overlap(
+            &figures_bounds(&l, 0),
+            &figures_bounds(&l, 1)
+        ));
+    }
+
+    // With no clear place the line and tick stay, the figures are dropped and the cue is counted;
+    // a cue whose far end is at the right edge puts its figures at the left.
+    // REQ: OA-DSP-157
+    #[test]
+    fn with_no_clear_place_the_figures_are_dropped_and_counted_and_the_edge_is_respected() {
+        let p = proj();
+        let mut l = big_list();
+        push_rect(
+            &mut l,
+            (0, 0),
+            (800 * 16, 600 * 16),
+            palette::DIM_TEXT,
+            crate::core::traffic::LAYER_BLOCK,
+        )
+        .unwrap();
+        let stats = append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
+        assert_eq!((stats.drawn, stats.figures_not_placed), (1, 1));
+        assert_eq!(l.texts.x.len(), 0);
+        assert_eq!(l.polylines.len.len(), 1);
+        assert_eq!(l.lines.x0.len(), 1);
+        // The far end 4 pixels from the right edge: the right-hand places do not fit.
+        let mut c = cue(CueState::Normal);
+        let x_of = |c: &CueMark| i64::from(project(&p, c.to_lat_e7, c.to_lon_e7).unwrap().0);
+        let slope = {
+            let mut probe = c;
+            probe.to_lon_e7 += 10_000;
+            x_of(&probe) - x_of(&c)
+        };
+        for _ in 0..4 {
+            let shift = i32::try_from((796 * 16 - x_of(&c)) * 10_000 / slope).unwrap();
+            c.to_lon_e7 += shift;
+            c.from_lon_e7 += shift;
+        }
+        let at = project(&p, c.to_lat_e7, c.to_lon_e7).unwrap();
+        assert!((at.0 / 16 - 796).abs() <= 1, "{at:?}");
+        let mut l = big_list();
+        let stats = append_wake_cues(&mut l, &p, &[c]).unwrap();
+        assert_eq!((stats.drawn, stats.figures_not_placed), (1, 0));
+        assert_eq!(l.texts.align[0], ALIGN_RIGHT);
+        let b = figures_bounds(&l, 0);
+        assert!(b.x1 <= 800 && b.x0 >= 0, "{b:?}");
+    }
+
+    // Segments and boxes: a crossing, a miss to the side, a point inside, a corner cut by a
+    // diagonal that stays outside, and touching boxes that share no area.
+    // REQ: OA-DSP-157
+    #[test]
+    fn segments_and_boxes_touch_only_where_they_share_ink() {
+        let r = [0, 0, 160, 160];
+        assert!(segment_hits((-16, 80), (176, 80), r, 0));
+        assert!(segment_hits((80, 80), (400, 400), r, 0));
+        assert!(!segment_hits((-16, -16), (-16, 400), r, 0));
+        assert!(!segment_hits((-100, 60), (60, -100), r, 0));
+        assert!(segment_hits((-100, 60), (60, -100), r, 80));
+        assert!(!segment_hits((200, 0), (200, 160), r, 0));
+        assert!(segment_hits((176, 0), (176, 160), r, 16));
+        assert!(!segment_hits((177, 0), (177, 160), r, 16));
+        let a = TextBounds {
+            x0: 0,
+            y0: 0,
+            x1: 10,
+            y1: 10,
+        };
+        let b = TextBounds {
+            x0: 10,
+            y0: 0,
+            x1: 20,
+            y1: 10,
+        };
+        let c = TextBounds {
+            x0: 9,
+            y0: 9,
+            x1: 20,
+            y1: 20,
+        };
+        assert!(!boxes_overlap(&a, &b));
+        assert!(boxes_overlap(&a, &c));
+        assert!(!boxes_overlap(
+            &b,
+            &TextBounds {
+                x0: 0,
+                y0: 10,
+                x1: 20,
+                y1: 20
+            }
+        ));
     }
 }

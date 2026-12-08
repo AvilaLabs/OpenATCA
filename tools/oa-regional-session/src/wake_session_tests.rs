@@ -1150,25 +1150,47 @@ fn stepped(wake: bool, extra_m: f64, types: bool) -> crate::runtime::RegionalRun
 
 /// As [`stepped`], on the given runtime.
 fn stepped_in(
+    runtime: crate::runtime::RegionalRuntime,
+    wake: bool,
+    extra_m: f64,
+    types: bool,
+) -> crate::runtime::RegionalRuntime {
+    scene_in(runtime, wake, extra_m, types, 0)
+}
+
+/// As [`stepped_in`] with `crowd` aircraft beside the final near the cue's far end, outside the
+/// final's region and with no flight, so their data blocks stand around the cue.
+fn scene_in(
     mut runtime: crate::runtime::RegionalRuntime,
     wake: bool,
     extra_m: f64,
     types: bool,
+    crowd: u32,
 ) -> crate::runtime::RegionalRuntime {
     use crate::runtime::{regional_enable_wake, regional_step};
     if wake {
         regional_enable_wake(&mut runtime, &config()).unwrap();
     }
-    let aircraft = [
-        (1_u128, 0xABC101_u32, 3_000.0, "A388"),
-        (2, 0xABC102, 3_000.0 + A_F_M + extra_m, "B738"),
+    let mut aircraft = vec![
+        (1_u128, 0xABC101_u32, 3_000.0, 0.0, "A388"),
+        (2, 0xABC102, 3_000.0 + A_F_M + extra_m, 0.0, "B738"),
     ];
+    for k in 0..crowd {
+        let side = if k % 2 == 0 { -1_500.0 } else { 2_500.0 };
+        aircraft.push((
+            100 + u128::from(k),
+            0xABC300 + k,
+            3_000.0 + extra_m + f64::from(k) * 300.0 - 1_000.0,
+            side,
+            "",
+        ));
+    }
     let mut n = 0;
     for second in 1..=6_i64 {
         let t = second * 1_000_000_000;
         let mut events = Vec::new();
-        for (gufi, address, distance, _) in aircraft {
-            let (lat, lon) = place(0, distance, 0.0);
+        for (gufi, address, distance, lateral, _) in &aircraft {
+            let (lat, lon) = place(0, *distance, *lateral);
             n += 1;
             events.push(crate::parse_event_line(&format!(
                 "v1\t{t}\t{t}\t{n}\tSURVEILLANCE\t{gufi:032X}\t{address:06X}\tZAU1\tPOS\t{lat}\t{lon}\t3000\t0\t0\t0\tCALLSIGN\tABC{gufi:03}\tACCURACY\t3000\t-\t0\tOK"
@@ -1176,7 +1198,7 @@ fn stepped_in(
             .unwrap());
         }
         if second == 1 {
-            for (gufi, address, _, ty) in aircraft {
+            for (gufi, address, _, _, ty) in aircraft.iter().filter(|a| a.0 < 100) {
                 let mut bodies = vec![
                     format!("FLIGHT\tPLAN\tPLAN{gufi:08}\t2"),
                     "FLIGHT\tADDRESS".to_owned(),
@@ -1250,9 +1272,9 @@ fn the_frame_of_each_state_is_drawn_and_pinned() {
     assert_ne!(off_pixels.len(), 0);
     // Normal, caution and alert: the frame of the scene with the cue drawn.
     let want = [
-        "bf5b86612234ba737ebff1b8061643a13f410ce8477ea5dd4d7d879a00821c3d",
-        "a842c30075a4b84ccada088a7ec81c56206b8bde820a04fe22f2ed29f83c24df",
-        "2ab560a4cfda8b89ed6d4b0bf99e5c86f52b76c6d303fa8d3cfbc655b7ac09ba",
+        "69104d0e6c3f167e3ecebafc1ab94ab652b5147785ff6718cc46f28f84933acd",
+        "a1833e471c55dc948f732af31eb2b0dabbe6ef143826fcd390bea44c7b5857e6",
+        "a4626268edb0a339db04d9752e8d17716de1fbfaafcb0e25fe68bff4149e0154",
     ];
     for ((got, _), pin) in digests.iter().zip(want) {
         assert_eq!(got, pin);
@@ -1573,4 +1595,111 @@ fn the_far_end_is_on_the_followers_own_line_along_an_oblique_course() {
     );
     let (from_lat, from_lon) = at(2_000.0 + B_F_M + 4_000.0, 250.0);
     assert_eq!((cue.from_lat_e7, cue.from_lon_e7), (from_lat, from_lon));
+}
+
+/// The frame of six cutoffs with no traffic: the map and the furniture alone.
+fn empty_scene_pixels() -> Vec<u8> {
+    let mut runtime = scope_runtime();
+    for second in 1..=6_i64 {
+        crate::runtime::regional_step(
+            &mut runtime,
+            &crate::ReceiptBatch {
+                receipt_ns: second * 1_000_000_000,
+                source_clock_regressions: 0,
+                events: Vec::new(),
+            },
+        )
+        .unwrap();
+    }
+    pixels_of(&runtime)
+}
+
+/// The scene with and without the wake config: the figures' boxes, and for each whether a pixel
+/// the cue changed inside it was on aircraft ink of the frame without the config.
+fn figure_ink(
+    extra_m: f64,
+    crowd: u32,
+) -> (Vec<oa_display::core::font::TextBounds>, Vec<bool>, u32) {
+    use crate::runtime::{regional_frame_spec, regional_pixels, regional_wake_figures};
+    let on = scene_in(scope_runtime(), true, extra_m, true, crowd);
+    let off = scene_in(scope_runtime(), false, extra_m, true, crowd);
+    let spec = regional_frame_spec(&on).unwrap();
+    let bytes = (spec.stride / spec.width) as usize;
+    let (a, b) = (
+        regional_pixels(&on).unwrap(),
+        regional_pixels(&off).unwrap(),
+    );
+    // The map alone, the same frame with no aircraft: what is not in it is aircraft ink (symbols,
+    // leaders, trails and blocks), which the figures must not touch.
+    let map = empty_scene_pixels();
+    let background = b[..bytes].to_vec();
+    let pixel = |buf: &[u8], x: usize, y: usize| {
+        let at = y * spec.stride as usize + x * bytes;
+        buf[at..at + bytes].to_vec()
+    };
+    let boxes = regional_wake_figures(&on);
+    // For each figure box: whether a pixel the cue changed in it was on ink of the frame without.
+    let mut overlapped = Vec::new();
+    let mut changed = 0u32;
+    for b0 in &boxes {
+        let mut hit = false;
+        for y in b0.y0.max(0) as usize..(b0.y1 as usize).min(spec.height as usize) {
+            for x in b0.x0.max(0) as usize..(b0.x1 as usize).min(spec.width as usize) {
+                if pixel(a, x, y) != pixel(b, x, y) {
+                    changed += 1;
+                    let base = pixel(b, x, y);
+                    hit |= base != background && base != pixel(&map, x, y);
+                }
+            }
+        }
+        overlapped.push(hit);
+    }
+    (boxes, overlapped, changed)
+}
+
+// The cue's figures are drawn only on pixels that were not aircraft ink, in a normal, a caution
+// and an alert scene and in a crowded one with four more aircraft around the cue: their ink touches
+// no block, leader or other text. In the crowded scene they stand at another place than the clear
+// scene's, and in one with eight more aircraft no place is clear, so the line and tick stay, the
+// figures are dropped and the row says so.
+// REQ: OA-DSP-157, OA-DSP-158
+#[test]
+fn the_figures_never_overlap_a_block_a_leader_or_other_text_in_a_frame() {
+    let mut first_place = Vec::new();
+    for (extra, crowd) in [
+        (3_000.0, 0),
+        (400.0, 0),
+        (-400.0, 0),
+        (-400.0, 4),
+        (400.0, 4),
+    ] {
+        let (boxes, overlapped, changed) = figure_ink(extra, crowd);
+        assert_eq!(boxes.len(), 1, "{extra} {crowd}");
+        assert!(
+            changed > 20,
+            "the figures are drawn: {extra} {crowd} {changed}"
+        );
+        assert_eq!(overlapped, [false], "{extra} {crowd}");
+        if extra == 400.0 {
+            first_place.push((boxes[0].x0, boxes[0].y0));
+        }
+    }
+    // The crowd moved the figures to another place.
+    assert_ne!(first_place[0], first_place[1]);
+    for extra in [400.0, -400.0] {
+        let (boxes, overlapped, changed) = figure_ink(extra, 8);
+        assert!(
+            boxes.is_empty() && overlapped.is_empty() && changed == 0,
+            "{extra}"
+        );
+        let on = scene_in(scope_runtime(), true, extra, true, 8);
+        let off = scene_in(scope_runtime(), false, extra, true, 8);
+        assert_eq!(
+            crate::runtime::regional_wake_notice(&on).as_deref(),
+            Some("WAKE 1 CUES, 0 NOT DRAWN FIGURES NOT PLACED 1")
+        );
+        // The line and tick are drawn (the frame differs from the one without the config) and no
+        // figures are.
+        assert_ne!(pixels_of(&on), pixels_of(&off), "{extra}");
+    }
 }

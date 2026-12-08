@@ -1733,6 +1733,16 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Figures.** The gap is rounded down to a tenth (a shortfall is never shown as the requirement, and exactly 2.0 NM is
     shown as 2.0), and the required distance is the table's own tenths. A figure past 99.9 is shown as 99.9.
     The far end is at the follower's own lateral offset and may lie past the threshold.
+  - **Placement.** The figures are placed clear of the ink already on the scope: every text row (data blocks, map
+    labels, other cues' figures), every line, polyline, rectangle and circle on the layer of the cues or above it
+    (leaders, symbols, other cues), and the cue's own line and tick. Sixteen places are tried in a fixed order and the
+    first whose bounds (the conservative bounds of the text, two pixels on every side) touch none of that ink and lie
+    on the picture is used: right of the far end (8 px out) then left of it (12 px out, since right-aligned bounds end
+    4 px past their anchor), at the far end's height, one row above, one below, two above and two below; then centred
+    above and below the far end, one and two rows out; then centred above and below the middle of the line. A row is
+    18 px. When no place is clear the line and tick stay, the figures are dropped and the cue is counted, `FIGURES NOT
+    PLACED n` on the status row (OA-DSP-158); the figures never overlap. Lines on the map layers below the cues
+    (rings, airways, boundaries) are not ink here: the figures may cross them.
   - **Source.** The required distance is the table's (OA-DSP-147, JO 7110.65BB CHG 2 TBL 5-5-2). ATPA is the FAA's
     terminal automation function that gives a controller the required spacing between aircraft on final. The FAA's
     own display rules for it (the cone, its colours, the states and the margin that gives a caution) were not found in
@@ -1743,14 +1753,16 @@ frame of their feed has been fed (as the ADS-B table is).
     place on it, is not drawn and is counted off the picture. The rows are reserved only when the run gives a
     config, so no frame moves without one.
   - **Tests.** `wake_cue.rs` (the text, the form of each state, the tick in every direction, off the picture, the
-    capacity), `wake_session_tests.rs` (each state at, just under and just over the required distance and the margin,
+    capacity, each kind of ink and the order of the places, no clear place, the picture's edge), `wake_session_tests.rs`
+    (a frame test that the figures' pixels never fall on aircraft ink in the normal, caution and alert scenes and a
+    crowded one, and that a very crowded one drops them; each state at, just under and just over the required distance and the margin,
     the far end's place, the figures' rounding) and `tests/wake_session.rs` (a cue drawn in each state, and a replay).
 - **OA-DSP-158** The status area speaks of the wake check only when a cue cannot be drawn, and every alert start and end is
   in the alert log.
   - **Status.** After the CRDA notice on the track-loss row, `WAKE n CUES, m NOT DRAWN` and each reason by name with
     its count (`NO TYPE`, `TYPE NOT IN TABLE`, `NO WAKE MINIMUM`, the position reasons, `NOT PLACED`, `OVER CAPACITY`,
-    `OUT OF ALT BAND` (aircraft, not pairs), the library refusals), then `OFF PICTURE n` for cues off the picture and `ALERT LOG FULL n` for records the log had no
-    room for. When every cue is drawn the cues are the status and the row shows nothing. Without a track product the
+    `OUT OF ALT BAND` (aircraft, not pairs), the library refusals), then `OFF PICTURE n` for cues off the picture, `ALERT LOG FULL n` for records the log had no
+    room for and `FIGURES NOT PLACED n` for cues drawn without their figures (OA-DSP-157). When every cue is drawn the cues are the status and the row shows nothing. Without a track product the
     row says `WAKE NO TRACK PRODUCT, NO CUES`. The notice gives way before any other, as the CRDA notice does.
   - **Alert log.** An alert is a pair (final, follower, leader) in the alert state. Each scan, a start is recorded
     for a pair newly in alert, and an end for a pair that was in alert and is not, with its reason: `CLEARED`

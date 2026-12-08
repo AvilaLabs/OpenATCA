@@ -209,6 +209,31 @@
     },
     {
       "requirement_id": "OA-DSP-157",
+      "file": "crates/oa-display/src/core/wake_cue.rs",
+      "test_name": "the_figures_take_the_first_clear_place_and_never_overlap_a_block"
+    },
+    {
+      "requirement_id": "OA-DSP-157",
+      "file": "crates/oa-display/src/core/wake_cue.rs",
+      "test_name": "leaders_symbols_and_other_cues_are_ink_and_map_lines_are_not"
+    },
+    {
+      "requirement_id": "OA-DSP-157",
+      "file": "crates/oa-display/src/core/wake_cue.rs",
+      "test_name": "with_no_clear_place_the_figures_are_dropped_and_counted_and_the_edge_is_respected"
+    },
+    {
+      "requirement_id": "OA-DSP-157",
+      "file": "crates/oa-display/src/core/wake_cue.rs",
+      "test_name": "segments_and_boxes_touch_only_where_they_share_ink"
+    },
+    {
+      "requirement_id": "OA-DSP-157",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_figures_never_overlap_a_block_a_leader_or_other_text_in_a_frame"
+    },
+    {
+      "requirement_id": "OA-DSP-157",
       "file": "tools/oa-regional-session/tests/wake_session.rs",
       "test_name": "a_cue_is_drawn_for_a_pair_with_types_and_an_alert_is_in_the_log"
     },

@@ -2972,6 +2972,14 @@ pub(crate) fn regional_wake_types_room(runtime: &RegionalRuntime) -> Option<(usi
     })
 }
 
+/// The bounds of the wake cues' figures in the last frame, whole pixels, for the tests.
+#[cfg(test)]
+pub(crate) fn regional_wake_figures(
+    runtime: &RegionalRuntime,
+) -> Vec<oa_display::core::font::TextBounds> {
+    surveillance::surveillance_wake_figures(&runtime.surveillance)
+}
+
 /// The CRDA notice the last frame drew on the track-loss row, `None` when it showed none.
 #[cfg(test)]
 pub(crate) fn regional_crda_notice(runtime: &RegionalRuntime) -> Option<String> {
