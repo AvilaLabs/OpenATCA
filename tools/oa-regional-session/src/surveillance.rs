@@ -3849,9 +3849,21 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 // The report is the track's newest when the track's own newest update is its time;
                 // the tracker's newest of all is the newest of other tracks too, which reports of
                 // other aircraft arriving out of source order make later than this one.
-                if tracker_last_update_ns(&s.tracker, event.identity.aircraft_address)
-                    == Some(event.source_ns)
-                {
+                // Where no track has had a later update than this report's time, this track's own
+                // is this time: the tracker's newest of all answers without a lookup of the track.
+                let newest_of_track = if s.fusion.is_none() && accepted == event.source_ns {
+                    #[cfg(test)]
+                    assert_eq!(
+                        tracker_last_update_ns(&s.tracker, event.identity.aircraft_address),
+                        Some(event.source_ns),
+                        "the newest of all tracks is this report's time but the track's is not"
+                    );
+                    true
+                } else {
+                    tracker_last_update_ns(&s.tracker, event.identity.aircraft_address)
+                        == Some(event.source_ns)
+                };
+                if newest_of_track {
                     track_callsign_note(
                         s,
                         event.identity.aircraft_address,
@@ -5530,15 +5542,18 @@ fn track_callsign_note(
         track_callsign_drop(s, address);
         return;
     };
-    let conflicts = s
-        .track_callsigns
-        .get(&address)
-        .is_some_and(|prior| prior.callsign != callsign);
-    if conflicts {
+    // One walk of the map for the common case, a report that repeats the callsign held.
+    let held_callsign = match s.track_callsigns.get_mut(&address) {
+        Some(held) if held.callsign == callsign => {
+            held.source_ns = source_ns;
+            return;
+        }
+        Some(_) => true,
+        None => false,
+    };
+    if held_callsign {
         track_callsign_drop(s, address);
-    } else if s.track_callsigns.len() < s.profile.max_tracks
-        || s.track_callsigns.contains_key(&address)
-    {
+    } else if s.track_callsigns.len() < s.profile.max_tracks {
         track_callsign_set(
             s,
             address,
@@ -7975,19 +7990,16 @@ fn first_clear_block_bounds(
         if taken & (1 << bit) != 0 {
             return None;
         }
-        if capped {
-            let (dx, dy) = *BLOCK_PLACEMENT_DIRECTIONS.get(direction)?;
-            let distance = *BLOCK_PLACEMENT_BASE_DISTANCES_PX
-                .get(slot)
-                .unwrap_or(&BLOCK_PLACEMENT_FALLBACK_PX);
-            if !place_in_reach(dx, dy, distance) {
-                return None;
-            }
-        }
         let candidate = place_candidate(center, width, height, bit);
         (!scene.priority_or_placed_blocks(candidate)).then_some(candidate)
     };
     if let Some(taken) = taken {
+        // The places beyond the leader cap are taken for a capped block.
+        let taken = if capped {
+            taken | OUT_OF_REACH_PLACES
+        } else {
+            taken
+        };
         for direction in 0..BLOCK_PLACEMENT_DIRECTIONS.len() {
             for slot in 0..BLOCK_PLACEMENT_BASE_DISTANCES_PX.len() {
                 if let Some(found) = clear_given(taken, direction, slot) {
@@ -8987,6 +8999,38 @@ const PARKED_LINE: (i32, i32) = (-16 * 16, -16 * 16);
 fn place_in_reach(dx: i32, dy: i32, distance: i32) -> bool {
     i64::from(distance).pow(2) * i64::from(dx * dx + dy * dy) <= i64::from(MAX_LEADER_PX).pow(2)
 }
+
+/// The candidate places beyond [`MAX_LEADER_PX`], one bit for each as [`view_symbol_mask`] numbers
+/// them: a capped block takes these as taken, so the search for a clear place tests one mask and
+/// asks the scene about the places in reach only.
+const OUT_OF_REACH_PLACES: u32 = {
+    let mut mask = 0u32;
+    let mut directions: &[(i32, i32)] = &BLOCK_PLACEMENT_DIRECTIONS;
+    let mut direction = 0;
+    while let [(dx, dy), rest @ ..] = directions {
+        let (dx, dy) = (*dx as i64, *dy as i64);
+        let mut distances: &[i32] = &BLOCK_PLACEMENT_BASE_DISTANCES_PX;
+        let mut slot = 0;
+        while slot < PLACES_PER_DIRECTION {
+            let distance = match distances {
+                [first, tail @ ..] => {
+                    distances = tail;
+                    *first
+                }
+                [] => BLOCK_PLACEMENT_FALLBACK_PX,
+            } as i64;
+            if distance * distance * (dx * dx + dy * dy)
+                > (MAX_LEADER_PX as i64) * (MAX_LEADER_PX as i64)
+            {
+                mask |= 1 << (direction * PLACES_PER_DIRECTION + slot);
+            }
+            slot += 1;
+        }
+        directions = rest;
+        direction += 1;
+    }
+    mask
+};
 
 /// Whether the block of `group` has alert tags (`CA`, `LA`, `ALT` or `RTE`, in the alert colour) in
 /// its first row.
@@ -15518,6 +15562,25 @@ mod tests {
             assert!(place_in_reach(dx, dy, 113));
             assert!(!place_in_reach(dx, dy, 114));
         }
+    }
+
+    // REQ: OA-REG-085
+    #[test]
+    fn the_out_of_reach_mask_has_the_place_of_each_bit_that_is_not_in_reach() {
+        for bit in 0..BLOCK_PLACEMENT_MAX_CANDIDATES {
+            let (direction, slot) = (bit / PLACES_PER_DIRECTION, bit % PLACES_PER_DIRECTION);
+            let (dx, dy) = BLOCK_PLACEMENT_DIRECTIONS[direction];
+            let distance = BLOCK_PLACEMENT_BASE_DISTANCES_PX
+                .get(slot)
+                .copied()
+                .unwrap_or(BLOCK_PLACEMENT_FALLBACK_PX);
+            assert_eq!(
+                OUT_OF_REACH_PLACES & (1 << bit) != 0,
+                !place_in_reach(dx, dy, distance),
+                "bit {bit}"
+            );
+        }
+        assert_eq!(OUT_OF_REACH_PLACES >> BLOCK_PLACEMENT_MAX_CANDIDATES, 0);
     }
 
     /// Every place of a block `w` by `h` about `center` that is in reach, as a placed block, so
