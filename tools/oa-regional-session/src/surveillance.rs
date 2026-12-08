@@ -5382,19 +5382,28 @@ fn track_nets(
     Ok((msaw, ca))
 }
 
-fn run_frame_products(
+/// What a frame's products do before they read its rows. A frame with no rows keeps every
+/// callsign: the tracks are still there, only their rows are not (OA-DSP-146).
+fn begin_products(
     s: &mut Surveillance,
-    mut context: ProductCycleContext<'_, '_, '_>,
-) -> Result<ProductCycleOutput, String> {
+    tracks: &[ObservedTrack],
+    time_ns: i64,
+) -> Result<(), String> {
     #[cfg(test)]
     if s.test_products_error {
         return Err("test: the frame's products failed".into());
     }
-    // A frame with no rows keeps every callsign: the tracks are still there, only their rows are
-    // not (OA-DSP-146).
     if !s.unbuilt {
-        prune_track_callsigns(s, context.tracks, context.time_ns);
+        prune_track_callsigns(s, tracks, time_ns);
     }
+    Ok(())
+}
+
+fn run_frame_products(
+    s: &mut Surveillance,
+    mut context: ProductCycleContext<'_, '_, '_>,
+) -> Result<ProductCycleOutput, String> {
+    begin_products(s, context.tracks, context.time_ns)?;
     let traffic_block_policies = if context.include_surveillance {
         match context.policy_for_track.as_deref_mut() {
             Some(select) => {
