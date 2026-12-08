@@ -2551,12 +2551,11 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
         return None;
     };
     let workspace = radar % MAX_RADARS;
-    // Everything taken below exists for a radar of the layer; checked before any is taken.
+    // What is taken later from the per-unit lists exists for a radar of the layer; checked before
+    // any is taken. The spans and the unit's workspace are read below before anything is taken.
     if f.grids.get(workspace).is_none()
         || f.pairs_bufs.get(workspace).is_none()
         || f.infos_bufs.get(workspace).is_none()
-        || f.spans.get(radar).is_none()
-        || f.workspaces.get(radar % MAX_RADARS).is_none()
     {
         return None;
     }
@@ -3849,8 +3848,11 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
     // The decisions go to the source's places in the bucket pool.
     let start = f.spans.get(radar).map_or(0, |span| span.start as usize);
     match f.bucket_dec.get_mut(start..start.saturating_add(dec.len())) {
-        Some(dst) if dec.len() == dst.len() => {
-            dst.copy_from_slice(&dec);
+        Some(dst) => {
+            // The places are as many as the decisions, by the range just taken.
+            for (place, decision) in dst.iter_mut().zip(&dec) {
+                *place = *decision;
+            }
             if let Some(span) = f.spans.get_mut(radar) {
                 span.decided = u32::try_from(dec.len()).unwrap_or(u32::MAX);
             }
@@ -4296,7 +4298,8 @@ fn group_plots_by_source(f: &mut Fusion, plots: &[PendPlot]) {
         span.start = next_start;
         next_start = next_start.saturating_add(span.plots);
     }
-    if let Some(first) = plots.first().filter(|_| taken_total > 0) {
+    // With nothing taken the pools stay empty and the fill passes below do nothing.
+    if let Some(first) = plots.first() {
         // `decided` serves as the fill position until the pass ends.
         f.bucket_plots.resize(taken_total, first.plot);
         f.bucket_dec.resize(taken_total, undecided(0));
@@ -9797,6 +9800,134 @@ mod tests {
             f.spans.iter().map(|s| s.plots).collect::<Vec<_>>(),
             [1, 1, 2]
         );
+    }
+
+    // REQ: OA-REG-098
+    #[test]
+    fn the_plots_a_full_pool_refuses_leave_the_other_sources_places_alone() {
+        let (mut f, plots) = three_source_bucket();
+        f.bucket_pool_max = 4;
+        let mut out = output_new(1 << 10);
+        process_bucket(&mut f, &[], &plots, &mut out);
+        let labels = |r: usize| -> Vec<u32> {
+            source_lists(&f.spans[r], &f.bucket_plots, &f.bucket_dec)
+                .0
+                .iter()
+                .map(|p| p.label)
+                .collect()
+        };
+        // Taken in time order: labels 0 (source 2), 1 (0), 2 (2), 3 (1); labels 4 and 5 refused.
+        assert_eq!(labels(0), [1]);
+        assert_eq!(labels(1), [3]);
+        assert_eq!(labels(2), [0, 2]);
+    }
+
+    // REQ: OA-REG-098
+    #[test]
+    fn a_unit_missing_any_one_list_is_refused_before_anything_is_taken() {
+        let (base, plots) = three_source_bucket();
+        type Remove = fn(&mut Fusion);
+        let cases: [(&str, Remove); 5] = [
+            ("grids", |f| f.grids.clear()),
+            ("pairs", |f| f.pairs_bufs.clear()),
+            ("infos", |f| f.infos_bufs.clear()),
+            ("spans", |f| f.spans.clear()),
+            ("workspaces", |f| f.workspaces.clear()),
+        ];
+        let mut out = output_new(1 << 10);
+        let mut with_all = base;
+        process_bucket(&mut with_all, &[], &plots, &mut out);
+        let mut left = usize::MAX;
+        assert!(assoc_prepare(&mut with_all, 0, &mut left).is_some());
+        for (name, remove) in cases {
+            let (mut f, plots) = three_source_bucket();
+            process_bucket(&mut f, &[], &plots, &mut output_new(1 << 10));
+            remove(&mut f);
+            let mut left = usize::MAX;
+            assert!(assoc_prepare(&mut f, 0, &mut left).is_none(), "{name}");
+            // Nothing was taken: the unit's workspace keeps its lists.
+            if let Some(w) = f.workspaces.first() {
+                assert!(w.plots.capacity() >= NETWORK_RADAR_PLOTS_MAX, "{name}");
+            }
+        }
+    }
+
+    // REQ: OA-REG-098
+    #[test]
+    fn a_refused_association_source_marks_its_decisions_and_counts_its_anonymous_plots() {
+        let (mut f, plots) = three_source_bucket();
+        process_bucket(&mut f, &[], &plots, &mut output_new(1 << 10));
+        // Source 2 has plots 3..6 of the pool; one of the three has an address.
+        f.bucket_plots[3].addr = 0x10_0001;
+        for d in &mut f.bucket_dec {
+            d.kind = D_UNASSIGNED;
+        }
+        let before = *fusion_stats(&f);
+        refuse_association_source(&mut f, 2);
+        let st = fusion_stats(&f);
+        assert_eq!(st.scratch_full, before.scratch_full + 1);
+        assert_eq!(
+            st.assoc_incomplete_batches,
+            before.assoc_incomplete_batches + 1
+        );
+        assert_eq!(
+            st.assoc_incomplete_deferred,
+            before.assoc_incomplete_deferred + 2
+        );
+        let src = &st.association_radar[2];
+        assert_eq!(
+            src.anonymous_offered,
+            before.association_radar[2].anonymous_offered + 2
+        );
+        assert_eq!(src.incomplete, before.association_radar[2].incomplete + 2);
+        let kinds: Vec<u8> = f.bucket_dec.iter().map(|d| d.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                D_UNASSIGNED,
+                D_UNASSIGNED,
+                D_UNASSIGNED,
+                D_REFUSED,
+                D_REFUSED,
+                D_REFUSED
+            ]
+        );
+        // A radar the layer does not have changes nothing.
+        let again = *fusion_stats(&f);
+        refuse_association_source(&mut f, 99);
+        assert_eq!(fusion_stats(&f).scratch_full, again.scratch_full + 1);
+        assert_eq!(
+            fusion_stats(&f).assoc_incomplete_batches,
+            again.assoc_incomplete_batches
+        );
+    }
+
+    // REQ: OA-REG-098
+    #[test]
+    fn a_refused_initiation_unit_refuses_each_unassigned_decision_and_counts_the_pass() {
+        let (mut f, plots) = three_source_bucket();
+        process_bucket(&mut f, &[], &plots, &mut output_new(1 << 10));
+        for (j, d) in f.bucket_dec.iter_mut().enumerate() {
+            d.kind = if j % 2 == 0 { D_UNASSIGNED } else { D_APPLY };
+        }
+        let before = *fusion_stats(&f);
+        refuse_initiation_unit(&mut f, 0, 3);
+        let st = fusion_stats(&f);
+        assert_eq!(st.scratch_full, before.scratch_full + 1);
+        assert_eq!(
+            st.init_refusal_pass_visits,
+            before.init_refusal_pass_visits + 6
+        );
+        assert_eq!(st.init_plots_refused, before.init_plots_refused + 3);
+        let kinds: Vec<u8> = f.bucket_dec.iter().map(|d| d.kind).collect();
+        assert_eq!(
+            kinds,
+            [D_REFUSED, D_APPLY, D_REFUSED, D_APPLY, D_REFUSED, D_APPLY]
+        );
+        // A radar the layer does not have is a counted scratch loss.
+        let again = *fusion_stats(&f);
+        refuse_initiation_unit(&mut f, 3, 4);
+        assert_eq!(fusion_stats(&f).scratch_full, again.scratch_full + 2);
     }
 
     // REQ: OA-REG-098
