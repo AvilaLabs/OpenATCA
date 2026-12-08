@@ -392,6 +392,9 @@ pub struct RegionalRuntime {
     crda: Option<Box<crate::crda_session::CrdaSession>>,
     /// The Mode C intruder alert; present only when the run gave an MCI config (OA-DSP-134).
     mci: Option<Box<crate::mci_session::MciSession>>,
+    /// The in-trail wake check and its cues; present only when the run gave a wake config
+    /// (OA-DSP-155).
+    wake: Option<Box<crate::wake_session::WakeSession>>,
     /// The digest of the beacon code bank file the run loaded (OA-FLT-065); `None` when it gave
     /// none, and then no code is assigned and nothing is logged.
     code_bank_sha256: Option<[u8; 32]>,
@@ -689,6 +692,7 @@ impl RegionalRuntime {
             signin: self.signin.clone(),
             crda: self.crda.clone(),
             mci: self.mci.clone(),
+            wake: self.wake.clone(),
             code_bank_sha256: self.code_bank_sha256,
             sua_sha256: self.sua_sha256,
             log_stopped: self.log_stopped,
@@ -2899,6 +2903,81 @@ pub fn regional_enable_mci(
     Ok(())
 }
 
+/// Gives the session its wake cues on final from the caller's config (OA-DSP-155). Without this
+/// nothing is evaluated or reserved. A second call is refused, and so is a final whose region does
+/// not fit its local plane.
+pub fn regional_enable_wake(
+    runtime: &mut RegionalRuntime,
+    config: &crate::wake_session::WakeConfig,
+) -> Result<(), String> {
+    if runtime.wake.is_some() {
+        return Err("wake config is already set".into());
+    }
+    let session = crate::wake_session::WakeSession::new(
+        config,
+        flight::controlled_capacity(&runtime.flights),
+    )?;
+    surveillance::surveillance_enable_wake(&mut runtime.surveillance)?;
+    runtime.wake = Some(session);
+    Ok(())
+}
+
+/// The wake cues' last frame, `None` when the run gave no wake config.
+pub fn regional_wake_frame(runtime: &RegionalRuntime) -> Option<&crate::wake_session::WakeFrame> {
+    runtime.wake.as_deref().map(|w| w.frame())
+}
+
+/// The wake alert log: every alert start and end so far, `None` when the run gave no wake config.
+pub fn regional_wake_log(
+    runtime: &RegionalRuntime,
+) -> Option<&[crate::wake_session::WakeLogEntry]> {
+    runtime.wake.as_deref().map(|w| w.log())
+}
+
+/// The wake alert log as the text of the run's `wake-alerts.tsv`, `None` when the run gave no
+/// wake config.
+pub fn regional_wake_log_tsv(runtime: &RegionalRuntime) -> Option<String> {
+    runtime.wake.as_deref().map(|w| w.log_tsv())
+}
+
+/// The digest of the wake config the session runs under, `None` without one.
+pub fn regional_wake_config_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    runtime.wake.as_deref().map(|w| w.config_sha256())
+}
+
+/// Checks the digest of the wake config a log was written under against this session's. A session
+/// with none refuses, naming that.
+pub(crate) fn regional_check_wake_config(
+    runtime: &RegionalRuntime,
+    logged: &[u8; 32],
+    logged_table: &[u8; 32],
+) -> Result<(), String> {
+    match runtime.wake.as_deref() {
+        Some(wake) => wake.check_config(logged, logged_table),
+        None => Err(format!(
+            "the log was written under wake config {} and this session was given none",
+            oa_sha256::to_hex(logged)
+        )),
+    }
+}
+
+/// The room the wake session's types buffer has and the room it was reserved with, for the tests.
+#[cfg(test)]
+pub(crate) fn regional_wake_types_room(runtime: &RegionalRuntime) -> Option<(usize, usize)> {
+    runtime.wake.as_deref().map(|w| {
+        (
+            w.types_capacity(),
+            flight::controlled_capacity(&runtime.flights),
+        )
+    })
+}
+
+/// The wake notice the last frame drew on the track-loss row, `None` when it showed none.
+#[cfg(test)]
+pub(crate) fn regional_wake_notice(runtime: &RegionalRuntime) -> Option<String> {
+    surveillance::surveillance_wake_notice(&runtime.surveillance).map(str::to_owned)
+}
+
 /// Where the withheld rows' buffer is and its capacity.
 #[cfg(test)]
 pub(crate) fn regional_withheld_buffer(runtime: &RegionalRuntime) -> (usize, usize) {
@@ -3637,6 +3716,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         signin: None,
         crda: None,
         mci: None,
+        wake: None,
         code_bank_sha256: None,
         sua_sha256: None,
         log_stopped: None,
@@ -4562,6 +4642,21 @@ fn execute(
     if let Some(crda) = runtime.crda.as_deref_mut() {
         crda.evaluate(&surveillance);
         surveillance::surveillance_set_crda(&mut runtime.surveillance, crda.frame());
+    }
+    if let Some(wake) = runtime.wake.as_deref_mut() {
+        // The type of each flight comes from the flight table alone (OA-FLT-072), asked for
+        // directly so the cue runs in every automation mode.
+        let mut types = wake.take_types();
+        flight::aircraft_types(&runtime.flights, runtime.centre, &mut types);
+        wake.evaluate_rows(
+            surveillance.time_ns,
+            surveillance.track_product == surveillance::ProductAvailability::Available,
+            &surveillance.tracks,
+            &surveillance.flags,
+            &types,
+        );
+        wake.put_types(types);
+        surveillance::surveillance_set_wake(&mut runtime.surveillance, wake.frame());
     }
     if let Some(mci) = runtime.mci.as_deref_mut() {
         // The alert reads the tracker's rows whatever the automation mode shows, and asks the

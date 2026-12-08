@@ -331,6 +331,9 @@ pub struct RegionalSessionOptions {
     /// The special use area file (OA-DSP-136), read and checked by the caller; `None` leaves the
     /// feature off and the session as it was, byte for byte.
     pub sua: Option<crate::sua::SuaConfig>,
+    /// The wake cue config (OA-DSP-155), read and checked by the caller; `None` leaves the feature
+    /// off and the session as it was, byte for byte.
+    pub wake: Option<crate::wake_session::WakeConfig>,
 }
 
 /// The frame size and the viewing position of a run (OA-DSP-127). Both absent is today's 962 x 600
@@ -1388,6 +1391,7 @@ pub fn run_session_with_profile_options_and_quarantine_release(
             mci: None,
             code_bank: None,
             sua: None,
+            wake: None,
         },
         quarantine_release,
     )
@@ -1704,6 +1708,9 @@ fn construct_session_runtime(
     if let Some(config) = &request.options.sua {
         crate::runtime::regional_enable_sua(&mut runtime, config)?;
     }
+    if let Some(config) = &request.options.wake {
+        crate::runtime::regional_enable_wake(&mut runtime, config)?;
+    }
     Ok(RuntimeConstruction {
         runtime,
         cfg,
@@ -1904,6 +1911,16 @@ fn load_session_auxiliary(
             }
         }
     }
+    // The wake config's digest follows (OA-DSP-155), so a replay given another file is refused.
+    if let (Some(config), Some(log)) = (&request.options.wake, log.as_deref_mut()) {
+        log.apply_strict(
+            runtime,
+            &LogInput::WakeConfig {
+                sha256: config.sha256(),
+                table_sha256: crate::wake_session::table_sha256(),
+            },
+        )?;
+    }
     // The area file's digest follows (OA-DSP-136), so a replay given another file is refused.
     if let (Some(config), Some(log)) = (&request.options.sua, log.as_deref_mut()) {
         log.apply_strict(
@@ -2030,6 +2047,9 @@ fn optional_config_settings(options: &RegionalSessionOptions) -> String {
     }
     if let Some(config) = &options.mci {
         text.push_str(&crate::mci_session::MciSession::settings_text(config));
+    }
+    if let Some(config) = &options.wake {
+        text.push_str(&crate::wake_session::WakeSession::settings_text(config));
     }
     text
 }
@@ -2884,6 +2904,14 @@ fn publish_session_output(
             ));
         }
     }
+    // The wake alert log, only when the run gave a wake config (OA-DSP-158).
+    if let Some(tsv) = crate::runtime::regional_wake_log_tsv(runtime) {
+        write_new(&output_path.join("wake-alerts.tsv"), tsv.as_bytes())?;
+        manifest.push_str(&format!(
+            "wake_alerts\twake-alerts.tsv\t{}\n",
+            oa_sha256::to_hex(&oa_sha256::sha256(tsv.as_bytes()))
+        ));
+    }
     write_new(
         &output_path.join("processor-report.tsv"),
         processor_report.as_bytes(),
@@ -3174,6 +3202,7 @@ mod recorded_hour_tests {
                 mci: None,
                 code_bank: None,
                 sua: None,
+                wake: None,
             };
             let input_event = event(start + second, 1);
             let bytes = crate::recordings::serialize_recorded_events(&[input_event])
@@ -3741,6 +3770,7 @@ mod recorded_hour_tests {
                 mci: None,
                 code_bank: None,
                 sua: None,
+                wake: None,
             },
             manifest: String::new(),
             frame_count: window.frame_count(),
@@ -4063,6 +4093,7 @@ mod recorded_hour_tests {
                 mci: None,
                 code_bank: None,
                 sua: None,
+                wake: None,
             },
             None,
         )
@@ -4148,6 +4179,7 @@ mod recorded_hour_tests {
                     mci: None,
                     code_bank: None,
                     sua: None,
+                    wake: None,
                 },
                 quarantine_release: None,
                 radar: None,
@@ -4250,6 +4282,7 @@ mod recorded_hour_tests {
                 mci: None,
                 code_bank: None,
                 sua: None,
+                wake: None,
             },
             None,
         )
@@ -4277,6 +4310,22 @@ mod recorded_hour_tests {
         assert!(settings.contains(&format!("frame_height\t{}\n", expected_dimensions.1)));
         std::fs::remove_dir_all(output).expect("remove synthetic review output");
         std::fs::remove_file(snapshot_path).expect("remove synthetic snapshot fixture");
+    }
+
+    /// The options of a rendered recorded hour with no optional config.
+    fn rendered_hour_options(window: RecordedHourWindow) -> RegionalSessionOptions {
+        RegionalSessionOptions {
+            profile: RegionalCliProfile::RecordedHourRendered,
+            recorded_hour: Some(window),
+            review_view: None,
+            display: Default::default(),
+            route_conform: None,
+            crda: None,
+            mci: None,
+            code_bank: None,
+            sua: None,
+            wake: None,
+        }
     }
 
     // Mutation killed: rejecting the warmup frame capacity at runtime startup
@@ -4352,17 +4401,7 @@ mod recorded_hour_tests {
             &ModelSource::Synthetic,
             &MsawSource::Disabled,
             None,
-            RegionalSessionOptions {
-                profile: RegionalCliProfile::RecordedHourRendered,
-                recorded_hour: Some(window),
-                review_view: None,
-                display: Default::default(),
-                route_conform: None,
-                crda: None,
-                mci: None,
-                code_bank: None,
-                sua: None,
-            },
+            rendered_hour_options(window),
             None,
         )
         .expect("recorded-hour consumer accepts bounded warmup capacity");

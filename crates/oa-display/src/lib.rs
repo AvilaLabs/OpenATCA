@@ -30,7 +30,7 @@ pub use crate::core::raster::MAX_DISPLAY_PIXELS;
 pub use crate::core::{
     alert_list, alert_markers, coast_list, console, crda_ghosts, ctl_tools, eram, fit, font,
     interaction, list, ownership, palette, profile, project, raster, raster_cache, safety, scene,
-    status_area, status_strip, sua_outline, text, traffic, workstation,
+    status_area, status_strip, sua_outline, text, traffic, wake_cue, workstation,
 };
 #[cfg(not(all(
     target_arch = "wasm32",

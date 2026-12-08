@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-157",
+  "function": "terminal_wake_spacing_cue",
+  "hazard_id": "HZ-WAKE-001",
+  "rationale": "A cue that shows the wrong required distance or the wrong state, or that cannot be told from a normal cue by form, would show a pair clear while it is inside its wake separation."
+}

@@ -617,6 +617,10 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
         }),
         LogInput::CrdaConfig { sha256: [0xA7; 32] },
         LogInput::CodeBank { sha256: [0xA8; 32] },
+        LogInput::WakeConfig {
+            sha256: [0xA9; 32],
+            table_sha256: [0x5C; 32],
+        },
         LogInput::Step {
             batch: step(30),
             stamp: crate::entry_audit::Stamp {
@@ -792,4 +796,58 @@ fn the_position_record_is_tag_25_and_a_stray_brightness_byte_is_refused() {
     assert_eq!((kind, body.as_slice()), (25, &[250, 0, 88, 2, 0, 0][..]));
     let stray = [250, 0, 88, 2, 0, 80];
     assert!(crate::input_log::decode_input(25, &stray).is_err());
+}
+
+// A session given a wake config refuses a log with no wake config record before its first step,
+// and a log that has one replays; a session with none replays the log written without one.
+// REQ: OA-DSP-155
+#[test]
+fn a_log_without_the_wake_record_is_refused_by_a_session_given_a_config() {
+    let config =
+        crate::wake_session::parse_config(crate::wake_session_tests::GOOD.as_bytes()).unwrap();
+    let written = |first: Option<LogInput>| {
+        let mut live = LoggedSession::new(runtime(), Vec::new(), 100, 1 << 20).unwrap();
+        for input in first.into_iter().chain([step_input(21), step_input(22)]) {
+            live.apply(&input).unwrap();
+        }
+        live.into_log().into_inner()
+    };
+    let wake_runtime = || {
+        let mut r = runtime();
+        crate::runtime::regional_enable_wake(&mut r, &config).unwrap();
+        r
+    };
+    let without = written(None);
+    let error = replay_log_with(&mut wake_runtime(), &mut InputSide::none(), &without).unwrap_err();
+    assert_eq!(error.record, 0);
+    assert_eq!(
+        error.reason,
+        "this session was given a wake config and the log has no wake config record; the log was written without one"
+    );
+    // A log of setup records alone is refused at its end, at the next record's position.
+    let setup_only = {
+        let mut live = LoggedSession::new(runtime(), Vec::new(), 100, 1 << 20).unwrap();
+        live.apply(&LogInput::CodeBank { sha256: [0; 32] }).unwrap();
+        live.into_log().into_inner()
+    };
+    let error =
+        replay_log_with(&mut wake_runtime(), &mut InputSide::none(), &setup_only).unwrap_err();
+    assert_eq!(error.record, 1);
+    assert!(error.reason.contains("no wake config record"), "{error:?}");
+    assert!(replay_log_with(&mut runtime(), &mut InputSide::none(), &without).is_ok());
+    // With the record, in a session that holds the config, the log replays.
+    let mut live = LoggedSession::new(wake_runtime(), Vec::new(), 100, 1 << 20).unwrap();
+    for input in [
+        LogInput::WakeConfig {
+            sha256: config.sha256(),
+            table_sha256: crate::wake_session::table_sha256(),
+        },
+        step_input(21),
+    ] {
+        live.apply(&input).unwrap();
+    }
+    let with = live.into_log().into_inner();
+    let replayed = replay_log_with(&mut wake_runtime(), &mut InputSide::none(), &with).unwrap();
+    assert_eq!(replayed.len(), 2);
+    assert!(matches!(&replayed[0], Evidence::Done(text) if text.starts_with("wake config ")));
 }

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-148",
+  "function": "terminal_wake_spacing_cue",
+  "hazard_id": "HZ-WAKE-001",
+  "rationale": "A log replayed under a wake table with other minima would draw cues and alerts that the run never showed; recording the table's digest makes the replay refuse it."
+}

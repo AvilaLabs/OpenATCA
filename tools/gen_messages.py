@@ -75,6 +75,7 @@ SOURCES = {
     S + "sector_console.rs": ("err",),
     S + "crda_session.rs": ("refusal", "err"),
     S + "mci_session.rs": ("refusal", "err"),
+    S + "wake_session.rs": ("refusal", "err"),
 }
 # Spelled out in the table, not in a source: only these may have no literal in their source.
 KEYS = ("id", "text", "condition", "next_action", "source")

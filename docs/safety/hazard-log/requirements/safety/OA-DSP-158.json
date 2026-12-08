@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-158",
+  "function": "terminal_wake_spacing_cue",
+  "hazard_id": "HZ-WAKE-001",
+  "rationale": "A cue that cannot be drawn without the row saying so, or an alert start or end left out of the log, would hide that a pair has no wake cue or that a wake alert happened."
+}

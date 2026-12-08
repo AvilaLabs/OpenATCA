@@ -32,6 +32,7 @@ fn options(code_bank: Option<CodeBankConfig>) -> RegionalSessionOptions {
         mci: None,
         code_bank,
         sua: None,
+        wake: None,
     }
 }
 

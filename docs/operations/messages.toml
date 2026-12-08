@@ -6955,6 +6955,150 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-520"
+text = "caution_margin_m is repeated; give it once"
+condition = "the wake config states caution_margin_m twice"
+next_action = "give it once"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-521"
+text = "caution_margin_m {} is not a whole number of metres from 1 to {MAX_MARGIN_M}"
+condition = "the wake config's caution margin is not a whole number of metres in range"
+next_action = "give a whole number of metres from 1 to 20000"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-522"
+text = "final before caution_margin_m; give the margin first"
+condition = "a final line comes before the caution margin line"
+next_action = "give the margin first"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-523"
+text = "final {} is repeated; name each final once"
+condition = "the wake config names the same final twice"
+next_action = "name each final once"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-524"
+text = "more than {MAX_FINALS} finals; remove finals"
+condition = "the wake config has more than 8 finals"
+next_action = "remove finals"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-525"
+text = "not caution_margin_m METRES or final NAME lat_e7=N lon_e7=N course_mdeg=N length_m=N half_width_m=N floor_ft=N ceiling_ft=N"
+condition = "a line of the wake config is neither the margin nor a final"
+next_action = "the text lists the two forms a line takes"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+terminal = true
+
+[[message]]
+id = "MSG-526"
+text = "wake config is {} bytes, over the {MAX_CONFIG_BYTES} allowed; shorten the file and start again"
+condition = "the wake config file is over its size limit"
+next_action = "shorten the file and start again"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-527"
+text = "wake config names no final; add a final and start again"
+condition = "the wake config has no final"
+next_action = "add a final and start again"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-528"
+text = "wake config {} is not the one the log was written under, {}; start with the config the log was written under"
+condition = "a replay is started with another wake config than the log's"
+next_action = "start with the config the log was written under"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-529"
+text = "{label} reaches {reach} m from its threshold, past the plane's {EXTENT_M} m; shorten the final"
+condition = "a final's region reaches past the local plane"
+next_action = "shorten the final"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-530"
+text = "wake table {} is not the one the log was written under, {}; replay with the build the log was written under"
+condition = "a replay is started under a build whose wake table differs from the log's"
+next_action = "replay with the build the log was written under"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "crates/oa-display/src/core/interaction.rs"
 text = "NOT SENDABLE: "

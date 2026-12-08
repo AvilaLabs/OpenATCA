@@ -173,6 +173,13 @@ pub enum LogInput {
     CrdaConfig {
         sha256: [u8; 32],
     },
+    /// The SHA-256 of the wake config file the run was given (OA-DSP-155), logged so a replay
+    /// given another file is refused by name.
+    WakeConfig {
+        sha256: [u8; 32],
+        /// The SHA-256 of the wake table's text (OA-DSP-148) the run read its minima from.
+        table_sha256: [u8; 32],
+    },
     /// The SHA-256 of the beacon code bank file the run was given (OA-FLT-065), logged before any
     /// flight so a replay given another file, or none, is refused by name.
     CodeBank {
@@ -361,6 +368,14 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.raw(sha256);
             28
         }
+        LogInput::WakeConfig {
+            sha256,
+            table_sha256,
+        } => {
+            enc.raw(sha256);
+            enc.raw(table_sha256);
+            36
+        }
         // Tag 29 is not used.
         LogInput::SignIn(command) => {
             encode_signin_command(enc, command);
@@ -502,6 +517,10 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         26 => LogInput::Sector(decode_sector_command(dec)?),
         27 => LogInput::CrdaConfig { sha256: dec.arr()? },
         28 => LogInput::CodeBank { sha256: dec.arr()? },
+        36 => LogInput::WakeConfig {
+            sha256: dec.arr()?,
+            table_sha256: dec.arr()?,
+        },
         30 => LogInput::SignIn(decode_signin_command(dec)?),
         31 => LogInput::View(decode_view_command(dec)?),
         32 => LogInput::SuaFile { sha256: dec.arr()? },
@@ -1249,6 +1268,13 @@ pub fn apply_with(
             crate::runtime::regional_check_crda_config(runtime, sha256)
                 .map(|()| format!("crda config {}", oa_sha256::to_hex(sha256))),
         ),
+        LogInput::WakeConfig {
+            sha256,
+            table_sha256,
+        } => done_evidence(
+            crate::runtime::regional_check_wake_config(runtime, sha256, table_sha256)
+                .map(|()| format!("wake config {}", oa_sha256::to_hex(sha256))),
+        ),
         LogInput::CodeBank { sha256 } => done_evidence(
             crate::runtime::regional_check_code_bank(runtime, sha256)
                 .map(|()| format!("code bank {}", oa_sha256::to_hex(sha256))),
@@ -1911,15 +1937,47 @@ pub fn replay_stream<R: std::io::Read>(
         Ok(reader) => reader,
         Err(fault) => return Some(fault),
     };
+    // A session given a wake config must find its digest among the setup records before the first
+    // step: a log with no record 36 was written without one, and its frames would have no cues
+    // (OA-DSP-155).
+    let wake_given = crate::runtime::regional_wake_config_sha256(runtime).is_some();
+    let missing = |sequence: u64| {
+        fault(
+            sequence,
+            "this session was given a wake config and the log has no wake config record; the log was written without one",
+        )
+    };
+    let (mut next, mut saw_wake_config) = (0u64, false);
     loop {
         match reader.next_record() {
             Ok(Some((sequence, input))) => {
+                next = sequence.saturating_add(1);
+                saw_wake_config |= matches!(input, LogInput::WakeConfig { .. });
+                if wake_given && !saw_wake_config && !is_setup_record(&input) {
+                    return Some(missing(sequence));
+                }
                 visit(sequence, apply_with(runtime, side, &input).evidence);
             }
-            Ok(None) => return None,
+            Ok(None) => return (wake_given && !saw_wake_config).then(|| missing(next)),
             Err(fault) => return Some(fault),
         }
     }
+}
+
+/// Whether a record is one a run writes before its first step: the digests of its config files
+/// and the enabling of its features.
+fn is_setup_record(input: &LogInput) -> bool {
+    matches!(
+        input,
+        LogInput::CrdaConfig { .. }
+            | LogInput::CodeBank { .. }
+            | LogInput::RadarSetup { .. }
+            | LogInput::SuaFile { .. }
+            | LogInput::SetPosition { .. }
+            | LogInput::EnableSyntheticMsaw
+            | LogInput::EnableMsaw { .. }
+            | LogInput::EnableRouteConform(_)
+    )
 }
 
 #[cfg(test)]

@@ -473,10 +473,19 @@ impl<E: BufRead> EvidenceCompare<E> {
     }
 
     /// Records compared; the first difference, or a live line left after the last record, is the
-    /// error.
-    pub fn finish(mut self) -> Result<usize, String> {
+    /// error. A replay that ended in a fault leaves live lines unread because of it, so they are
+    /// not an error of their own and the fault is the one reported.
+    pub fn finish(self) -> Result<usize, String> {
+        self.finish_after(false)
+    }
+
+    /// As [`Self::finish`]; `faulted` is whether the replay ended in a fault.
+    pub fn finish_after(mut self, faulted: bool) -> Result<usize, String> {
         if let Some(difference) = self.first_difference.take() {
             return Err(difference);
+        }
+        if faulted {
+            return Ok(self.index);
         }
         for line in self.live {
             let line = line.map_err(|error| format!("evidence read failed: {error}"))?;
@@ -511,7 +520,7 @@ pub fn replay_check<R: Read, E: BufRead>(
         compare.push(&format!("{record}\t{}", item.line()));
     });
     let compared = compare.index;
-    let matched = compare.finish();
+    let matched = compare.finish_after(fault.is_some());
     match (fault, matched) {
         (_, Err(difference)) => Err(difference),
         (Some(fault), Ok(_)) => Err(format!(

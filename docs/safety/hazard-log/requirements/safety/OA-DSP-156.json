@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-156",
+  "function": "terminal_wake_spacing_cue",
+  "hazard_id": "HZ-WAKE-001",
+  "rationale": "A pair compared with the wrong aircraft, a type guessed or treated as small, or a pair left unchecked without a count would show a pair clear that is inside its wake separation or show no cue where one is required."
+}

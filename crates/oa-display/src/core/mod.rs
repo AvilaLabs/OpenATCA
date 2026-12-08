@@ -29,6 +29,7 @@ pub mod status_strip;
 pub mod sua_outline;
 pub mod text;
 pub mod traffic;
+pub mod wake_cue;
 pub mod workstation;
 
 // Checkpoint allocation belongs to the offline caller; no live update invokes this helper.

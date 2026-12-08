@@ -1434,6 +1434,44 @@ pub fn controlled_addresses(driver: &FlightDriver, centre: [u8; 4], out: &mut Ve
     out.sort_unstable();
 }
 
+/// The aircraft type designator of each flight live at `centre` with an address, as
+/// `(address, type)` sorted by address (OA-DSP-156). A flight is live at the centre as in
+/// [`controlled_addresses`]. A flight that states no type gives all zero bytes, which the wake table
+/// reads as no type. Two flights claiming one address with different types give all zero bytes
+/// too: the type of an aircraft is never picked between two. `out` is the caller's buffer.
+pub fn aircraft_types(driver: &FlightDriver, centre: [u8; 4], out: &mut Vec<(u32, [u8; 4])>) {
+    out.clear();
+    for flight in &driver.table.flights {
+        if flight.key.kind != oa_flight::KEY_GUFI
+            || flight.address == 0
+            || flight.address > ICAO_ADDRESS_MAX
+        {
+            continue;
+        }
+        let live = flight
+            .views
+            .iter()
+            .take(usize::from(flight.n_views).min(MAX_VIEWS))
+            .find(|view| view.centre == centre)
+            .is_some_and(|view| {
+                matches!(view.state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED)
+            });
+        if live {
+            out.push((flight.address, flight.aircraft_type));
+        }
+    }
+    out.sort_unstable();
+    out.dedup_by(|later, kept| {
+        if later.0 != kept.0 {
+            return false;
+        }
+        if later.1 != kept.1 {
+            kept.1 = [0; 4];
+        }
+        true
+    });
+}
+
 /// Looks up a GUFI by its full 128-bit value and freezes only the requested centre's current view.
 pub fn flight_view_for_gufi(
     driver: &mut FlightDriver,
@@ -1921,6 +1959,134 @@ mod bank_tests {
             ),
         )
         .expect("whole-millisecond stamps");
+    }
+
+    /// [`event`] for an aircraft with the given address.
+    fn event_at(
+        gufi: u128,
+        address: u32,
+        time_ms: i64,
+        operation: FlightOperation,
+    ) -> NormalizedEvent {
+        let mut e = event(
+            gufi,
+            time_ms,
+            u64::try_from(time_ms).unwrap_or(0),
+            operation,
+        );
+        e.identity.aircraft_address = address;
+        e
+    }
+
+    fn types(d: &FlightDriver, centre: [u8; 4]) -> Vec<(u32, [u8; 4])> {
+        let mut out = vec![(9, *b"JUNK")];
+        aircraft_types(d, centre, &mut out);
+        out
+    }
+
+    // Derivation: flights 1 to 3 are live with addresses 0xAB0003, 0xAB0002 and 0xAB0001; 1 states
+    // B738, 2 states nothing, 3 states A388. They come out sorted by address, the stale content of
+    // the buffer gone, and flight 2 has all zero bytes (no type). Another centre sees none of
+    // them. A completed flight is not live. Two flights claiming one address give its type only
+    // when they state the same one: with B738 and B744 it is zero bytes, never the first or the
+    // last.
+    // REQ: OA-DSP-156
+    #[test]
+    fn aircraft_types_are_those_of_the_live_flights_by_address_and_a_contested_address_has_none() {
+        let mut d = driver();
+        let mut at = 0;
+        let mut apply = |d: &mut FlightDriver, gufi: u128, address: u32, op: FlightOperation| {
+            at += 1_000;
+            flight_apply_event(d, &event_at(gufi, address, at, op))
+                .expect("whole-millisecond stamps");
+        };
+        let plan = |n: u8| FlightOperation::SetPlan {
+            plan_id: [
+                b'P',
+                b'L',
+                b'A',
+                b'N',
+                b'0',
+                b'0',
+                b'0',
+                b'0',
+                b'0',
+                b'0',
+                b'0',
+                b'0' + n,
+            ],
+            status: 2,
+        };
+        for gufi in 1..=3_u128 {
+            let address = 0x00ab_0004 - u32::try_from(gufi).unwrap();
+            apply(&mut d, gufi, address, plan(u8::try_from(gufi).unwrap()));
+            apply(&mut d, gufi, address, FlightOperation::SetAddress);
+        }
+        apply(
+            &mut d,
+            1,
+            0x00ab_0003,
+            FlightOperation::SetAircraftType { code: *b"B738" },
+        );
+        apply(
+            &mut d,
+            3,
+            0x00ab_0001,
+            FlightOperation::SetAircraftType { code: *b"A388" },
+        );
+        let want = vec![
+            (0x00ab_0001, *b"A388"),
+            (0x00ab_0002, [0; 4]),
+            (0x00ab_0003, *b"B738"),
+        ];
+        assert_eq!(types(&d, *b"ZAU1"), want);
+        assert!(types(&d, *b"ZAU2").is_empty());
+        apply(&mut d, 3, 0x00ab_0001, FlightOperation::Complete);
+        assert_eq!(types(&d, *b"ZAU1"), want[1..].to_vec());
+        // A second flight on the address of flight 1.
+        apply(&mut d, 4, 0x00ab_0003, plan(4));
+        apply(&mut d, 4, 0x00ab_0003, FlightOperation::SetAddress);
+        apply(
+            &mut d,
+            4,
+            0x00ab_0003,
+            FlightOperation::SetAircraftType { code: *b"B744" },
+        );
+        assert_eq!(
+            types(&d, *b"ZAU1"),
+            vec![(0x00ab_0002, [0; 4]), (0x00ab_0003, [0; 4])]
+        );
+        // The same type on both is that type.
+        apply(
+            &mut d,
+            4,
+            0x00ab_0003,
+            FlightOperation::SetAircraftType { code: *b"B738" },
+        );
+        assert_eq!(types(&d, *b"ZAU1")[1], (0x00ab_0003, *b"B738"));
+    }
+
+    // Derivation: the 24-bit address 0xFFFFFF is an aircraft's and is listed; 0 (none) and 0x1000000
+    // (anonymous, above 24 bits) name no aircraft and are not, whatever type they state.
+    // REQ: OA-DSP-156
+    #[test]
+    fn only_a_flight_with_an_icao_address_has_a_type_listed() {
+        let mut d = driver();
+        let mut at = 0;
+        for (gufi, address) in [(1_u128, 0x00ff_ffff_u32), (2, 0x0100_0000), (3, 0)] {
+            let mut plan_id = *b"PLAN00000000";
+            plan_id[11] = b'0' + u8::try_from(gufi).unwrap();
+            for op in [
+                FlightOperation::SetPlan { plan_id, status: 2 },
+                FlightOperation::SetAddress,
+                FlightOperation::SetAircraftType { code: *b"B738" },
+            ] {
+                at += 1_000;
+                flight_apply_event(&mut d, &event_at(gufi, address, at, op))
+                    .expect("whole-millisecond stamps");
+            }
+        }
+        assert_eq!(types(&d, *b"ZAU1"), vec![(0x00ff_ffff, *b"B738")]);
     }
 
     fn activate_plan(d: &mut FlightDriver, gufi: u128, time_ms: i64, plan_id: [u8; 12]) {

@@ -510,6 +510,9 @@ pub struct Surveillance {
     /// The converging-runway ghosts to draw and their status text (OA-DSP-130); `None` unless the
     /// run gave a CRDA config. Display only: nothing here is read by any safety net.
     crda: Option<Box<CrdaDraw>>,
+    /// The wake spacing cues to draw and their status text (OA-DSP-157); `None` unless the run
+    /// gave a wake config. Display only: nothing here is read by any safety net.
+    wake: Option<Box<WakeDraw>>,
     /// The special use areas the run carries and their status (OA-DSP-136); `None` without a file.
     sua: Option<Box<crate::sua::SuaSet>>,
     /// The owner sectors the position of this scope holds (OA-FLT-063); `None` unless the run has
@@ -1083,6 +1086,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_hold: source.notice_hold.clone(),
         notice_codes: source.notice_codes.clone(),
         crda: source.crda.clone(),
+        wake: source.wake.clone(),
         sua: source.sua.clone(),
         scope_sectors: source.scope_sectors.clone(),
         pointout_pending: source.pointout_pending.clone(),
@@ -2444,6 +2448,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_hold: None,
         notice_codes: None,
         crda: None,
+        wake: None,
         sua: None,
         scope_sectors: None,
         pointout_pending: Vec::new(),
@@ -3439,6 +3444,9 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_codes = None;
     if let Some(crda) = s.crda.as_deref_mut() {
         crda.clear();
+    }
+    if let Some(wake) = s.wake.as_deref_mut() {
+        wake.clear();
     }
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
@@ -6278,11 +6286,13 @@ fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result
     let isr = (s.notice_isr > 0).then(|| oa_display::core::text::text_str(&isr_buf));
     // A raised ALT or RTE line or the holds notice: one rule fits the whole row (strip_row.rs).
     let crda_text = s.crda.as_deref().and_then(|crda| crda.notice.as_deref());
+    let wake_text = s.wake.as_deref().and_then(|wake| wake.notice.as_deref());
     let codes_text = s.notice_codes.as_deref();
     if !s.notice_alt.is_empty()
         || !status.raised.is_empty()
         || s.notice_hold.is_some()
         || crda_text.is_some()
+        || wake_text.is_some()
         || codes_text.is_some()
     {
         let lost = alert_track_lost_text(&s.notice_lost_tracks);
@@ -6300,6 +6310,7 @@ fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result
                     .iter()
                     .map(|part| (part.clone(), lost.as_deref() == Some(part.as_str())))
                     .chain(crda_text.map(|text| (text.to_owned(), false)))
+                    .chain(wake_text.map(|text| (text.to_owned(), false)))
                     .chain(codes_text.map(|text| (text.to_owned(), false)))
                     .collect(),
             },
@@ -6506,6 +6517,103 @@ pub(crate) fn surveillance_enable_crda(s: &mut Surveillance) -> Result<(), Strin
         status: None,
         notice: None,
     }));
+    Ok(())
+}
+
+/// The wake cues of one frame as the display draws them, and the text for the track-loss row.
+/// Room for [`oa_display::core::wake_cue::MAX_CUES`] is reserved once, when the run gives a config.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone)]
+pub(crate) struct WakeDraw {
+    marks: Vec<oa_display::core::wake_cue::CueMark>,
+    /// The status text of the frame without the picture count; `None` shows nothing.
+    status: Option<String>,
+    /// The row's text once the cues were drawn: the status and the count outside the picture.
+    notice: Option<String>,
+}
+
+impl WakeDraw {
+    fn clear(&mut self) {
+        self.marks.clear();
+        self.status = None;
+        self.notice = None;
+    }
+}
+
+/// Reserves the display-list rows of the wake cues. Called once, before the first frame, and only
+/// when the run gives a config; without it nothing is reserved and no frame byte changes. An
+/// analysis-only profile draws nothing and reserves nothing.
+pub(crate) fn surveillance_enable_wake(s: &mut Surveillance) -> Result<(), String> {
+    use oa_display::core::wake_cue::{CUE_CAPS, MAX_CUES};
+    if s.wake.is_some() {
+        return Err("wake cues are already enabled".into());
+    }
+    if s.frames != 0 {
+        return Err("wake cues must be enabled before the first frame".into());
+    }
+    if s.profile.render_scope {
+        let caps = oa_display::traffic::caps_add(&s.scope.list.caps, &CUE_CAPS).map_err(err)?;
+        s.scope.list = oa_display::list::list_new(caps).map_err(err)?;
+        oa_scope_replay::frame::replay_fit_raster_scratch(&mut s.scope).map_err(err)?;
+    }
+    s.wake = Some(Box::new(WakeDraw {
+        marks: Vec::with_capacity(MAX_CUES),
+        status: None,
+        notice: None,
+    }));
+    Ok(())
+}
+
+/// Sets this cutoff's cues and the status text. A run without a wake config ignores it.
+pub(crate) fn surveillance_set_wake(s: &mut Surveillance, frame: &crate::wake_session::WakeFrame) {
+    let Some(wake) = s.wake.as_deref_mut() else {
+        return;
+    };
+    wake.clear();
+    wake.marks.extend(
+        frame
+            .cues
+            .iter()
+            .map(|cue| oa_display::core::wake_cue::CueMark {
+                from_lat_e7: cue.from_lat_e7,
+                from_lon_e7: cue.from_lon_e7,
+                to_lat_e7: cue.to_lat_e7,
+                to_lon_e7: cue.to_lon_e7,
+                state: cue.state,
+                gap_tenths_nm: crate::wake_session::tenths_nm_floor(cue.gap_m),
+                required_tenths_nm: crate::wake_session::tenths_nm_round(cue.required_m),
+            }),
+    );
+    wake.status = frame.strip_text(0);
+}
+
+/// The row's text of the last frame drawn, for the tests.
+#[cfg(test)]
+pub(crate) fn surveillance_wake_notice(s: &Surveillance) -> Option<&str> {
+    s.wake.as_deref().and_then(|wake| wake.notice.as_deref())
+}
+
+/// Draws the cues of this cutoff on the control frame, after the traffic has been placed so that
+/// no block moves for them, and fixes the row's text with the count outside the picture.
+fn append_wake_cues(s: &mut Surveillance) -> Result<(), String> {
+    let Some(wake) = s.wake.as_deref_mut() else {
+        return Ok(());
+    };
+    let stats = oa_display::core::wake_cue::append_wake_cues(
+        &mut s.scope.list,
+        &s.scope.view.proj,
+        &wake.marks,
+    )
+    .map_err(err)?;
+    wake.notice = match (&wake.status, stats.off_picture) {
+        (Some(text), 0) => Some(text.clone()),
+        (Some(text), n) => Some(format!("{text} OFF PICTURE {n}")),
+        (None, 0) => None,
+        (None, n) => Some(format!(
+            "WAKE {} CUES, 0 NOT DRAWN OFF PICTURE {n}",
+            wake.marks.len()
+        )),
+    };
     Ok(())
 }
 
@@ -10033,6 +10141,7 @@ fn surveillance_present_controls_inner(
     force_data_blocks(s);
     append_sua_outlines(s)?;
     append_crda_ghosts(s)?;
+    append_wake_cues(s)?;
     append_data_block_notice(s)?;
     stage_clock::leave(tail_mark);
     let controls_raster_mark = stage_clock::enter(Stage::RasterControls);

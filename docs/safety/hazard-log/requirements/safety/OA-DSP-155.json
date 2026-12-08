@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-155",
+  "function": "terminal_wake_spacing_cue",
+  "hazard_id": "HZ-WAKE-001",
+  "rationale": "A config read wrongly, or a replay run under another file, would draw wake cues for finals the controller never named or hide the ones the run was started with."
+}

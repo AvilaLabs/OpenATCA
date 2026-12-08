@@ -1,0 +1,1576 @@
+//! The in-trail wake check and its cue in the session (OA-DSP-155 to OA-DSP-158): the config
+//! file's every refusal, the required distance and the states at, just under and just over each
+//! bound, each reason a pair is not checked, the order of aircraft, an aircraft leaving a region,
+//! two finals, the capacity, the status row and the alert log.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use crate::surveillance::ObservedTrack;
+use crate::wake_session::table_sha256;
+use crate::wake_session::{
+    cue_state, not_checked_name, parse_config, push_log, tenths_nm_floor, tenths_nm_round,
+    trail_refusal_name, EndReason, NotChecked, OpenAlertForTests, WakeConfig, WakeCue, WakeEvent,
+    WakeFrame, WakeLogEntry, WakeSession, MAX_CUES, MAX_FINALS, MAX_LOG, NOT_CHECKED,
+};
+use oa_display::core::wake_cue::CueState;
+use oa_runway::plane::{plane_new, to_geo, to_local, Geo, Local};
+use oa_terminal_aids::crda;
+use oa_terminal_aids::in_trail;
+use oa_track_core::{to_e7, NONE_I32, O_COAST, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_UNCERTAIN};
+
+/// Two finals on a 270 degree course (flying west), each 19 km long and 500 m either side, 1.1 km
+/// apart; the caution margin is 926 m (0.5 NM).
+pub(crate) const GOOD: &str = "\
+# two parallel finals; the courses are degrees TRUE in thousandths
+caution_margin_m 926
+final 28R lat_e7=419000000 lon_e7=-879000000 course_mdeg=270000 length_m=19000 half_width_m=500 floor_ft=0 ceiling_ft=10000
+
+final 28L lat_e7=419100000 lon_e7=-879000000 course_mdeg=270000 length_m=19000 half_width_m=500 floor_ft=0 ceiling_ft=10000
+";
+
+const A388: [u8; 4] = *b"A388";
+const B744: [u8; 4] = *b"B744";
+const B738: [u8; 4] = *b"B738";
+const C172: [u8; 4] = *b"C172";
+const NONE: [u8; 4] = [0; 4];
+/// A designator the order does not list, and one it lists with no CWT (UK-010).
+const ZZZZ: [u8; 4] = *b"ZZZZ";
+const AG1: [u8; 4] = *b"AG1\0";
+
+/// A388 behind nothing, then B738: category A leader, F follower, 7.0 NM.
+const A_F_M: f64 = 12_964.0;
+/// B744 (B) then B738 (F), 5.0 NM; B744 then B744, 3.0 NM; B738 (F) then C172 (I), 4.0 NM.
+const B_F_M: f64 = 9_260.0;
+const B_B_M: f64 = 5_556.0;
+const F_I_M: f64 = 7_408.0;
+const MARGIN_M: f64 = 926.0;
+
+fn config() -> WakeConfig {
+    parse_config(GOOD.as_bytes()).unwrap()
+}
+
+fn session() -> Box<WakeSession> {
+    WakeSession::new(&config(), 16).unwrap()
+}
+
+fn refusal(text: &str) -> String {
+    parse_config(text.as_bytes()).unwrap_err()
+}
+
+/// The position `distance_m` back from a final's threshold and `lateral_m` right of its course,
+/// on the first final (28R) or the second (28L), in 1e-7 degrees.
+fn place(final_index: usize, distance_m: f64, lateral_m: f64) -> (i32, i32) {
+    let lat = if final_index == 0 { 41.9 } else { 41.91 };
+    let plane = plane_new(lat, -87.9).unwrap();
+    // The course is 270 degrees: east is back along the final and right of the course is north.
+    let geo = to_geo(
+        &plane,
+        Local {
+            east_m: distance_m,
+            north_m: lateral_m,
+        },
+    )
+    .unwrap();
+    (to_e7(geo.lat_deg).unwrap(), to_e7(geo.lon_deg).unwrap())
+}
+
+fn track(address: u32, final_index: usize, distance_m: f64, altitude_ft: i32) -> ObservedTrack {
+    let (lat_e7, lon_e7) = place(final_index, distance_m, 0.0);
+    ObservedTrack {
+        state_ns: 0,
+        newest_source_ns: 0,
+        address,
+        lat_e7,
+        lon_e7,
+        altitude_ft,
+        vertical_rate_fpm: 0,
+        east_mmps: 0,
+        north_mmps: 0,
+        r95_mm: 0,
+    }
+}
+
+/// The distance back from 28R's threshold and the lateral offset of a position, metres.
+fn frame_of(lat_e7: i32, lon_e7: i32) -> (f64, f64) {
+    let plane = plane_new(41.9, -87.9).unwrap();
+    let local = to_local(
+        &plane,
+        Geo {
+            lat_deg: f64::from(lat_e7) / 1e7,
+            lon_deg: f64::from(lon_e7) / 1e7,
+        },
+    )
+    .unwrap();
+    (local.east_m, local.north_m)
+}
+
+fn types(list: &[(u32, [u8; 4])]) -> Vec<(u32, [u8; 4])> {
+    let mut v = list.to_vec();
+    v.sort_unstable();
+    v
+}
+
+/// One frame at `time_ns` with every track flagged good.
+fn run(
+    s: &mut WakeSession,
+    time_ns: i64,
+    tracks: &[ObservedTrack],
+    list: &[(u32, [u8; 4])],
+) -> WakeFrame {
+    let flags = vec![0u16; tracks.len()];
+    s.evaluate_rows(time_ns, true, tracks, &flags, &types(list));
+    s.frame().clone()
+}
+
+fn one_hot(frame: &WakeFrame, why: NotChecked, count: u32) {
+    for other in NOT_CHECKED {
+        let want = if other == why { count } else { 0 };
+        let at = NOT_CHECKED.iter().position(|w| *w == other).unwrap();
+        assert_eq!(frame.not_checked[at], want, "{:?} when {:?}", other, why);
+    }
+    assert_eq!(frame.not_drawn(), count);
+}
+
+// REQ: OA-DSP-155
+#[test]
+fn the_config_is_read_exactly_and_its_digest_is_the_files() {
+    let c = config();
+    assert_eq!(c.sha256(), oa_sha256::sha256(GOOD.as_bytes()));
+    assert_eq!(c.margin_m(), 926);
+    assert_eq!(c.finals().len(), 2);
+    let first = &c.finals()[0];
+    assert_eq!(&first.name, b"28R\0\0\0\0\0");
+    assert_eq!(first.lat_e7, 419_000_000);
+    assert_eq!(first.lon_e7, -879_000_000);
+    assert_eq!(first.course_mdeg, 270_000);
+    assert_eq!(first.length_m, 19_000);
+    assert_eq!(first.half_width_m, 500);
+    assert_eq!((first.floor_ft, first.ceiling_ft), (0, 10_000));
+    assert_eq!(&c.finals()[1].name, b"28L\0\0\0\0\0");
+    assert_eq!(c.finals()[1].lat_e7, 419_100_000);
+    // One changed byte is another digest, and the same bytes the same one.
+    let other = GOOD.replace(
+        "length_m=19000 half_width_m=500 floor_ft=0 ceiling_ft=10000\n\n",
+        "length_m=19001 half_width_m=500 floor_ft=0 ceiling_ft=10000\n\n",
+    );
+    assert_ne!(parse_config(other.as_bytes()).unwrap().sha256(), c.sha256());
+    assert_eq!(config(), c);
+    let text = WakeSession::settings_text(&c);
+    assert!(text.starts_with(&format!(
+        "wake_config_sha256\t{}\nwake_caution_margin_m\t926\nwake_finals\t2\nwake_final_1\t28R lat_e7=419000000 ",
+        oa_sha256::to_hex(&c.sha256())
+    )));
+    assert!(text.contains(
+        "course_mdeg=270000 (true) length_m=19000 half_width_m=500 floor_ft=0 ceiling_ft=10000 (pressure altitude)\nwake_final_2\t28L "
+    ));
+}
+
+const A: &str = "final A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000";
+
+// REQ: OA-DSP-155
+#[test]
+fn every_kind_of_bad_line_is_refused_with_its_number() {
+    let cases: Vec<(String, &str)> = vec![
+        (format!("caution_margin_m 9\n{A}\nrunway 5\n"), "wake config line 3: not caution_margin_m"),
+        (format!("{A}\n"), "wake config line 1: final before caution_margin_m; give the margin first"),
+        (format!("caution_margin_m 9\ncaution_margin_m 9\n{A}\n"), "wake config line 2: caution_margin_m is repeated; give it once"),
+        (format!("caution_margin_m 9\n{A}\ncaution_margin_m 9\n"), "wake config line 3: caution_margin_m is repeated; give it once"),
+        (format!("caution_margin_m 9\n{A}\n{A}\n"), "wake config line 3: final A is repeated; name each final once"),
+        ("caution_margin_m\n".to_owned(), "wake config line 1: not caution_margin_m"),
+        ("caution_margin_m 9 9\n".to_owned(), "wake config line 1: not caution_margin_m"),
+        (format!("caution_margin_m 0\n{A}\n"), "wake config line 1: caution_margin_m 0 is not a whole number of metres from 1 to 20000"),
+        (format!("caution_margin_m 20001\n{A}\n"), "wake config line 1: caution_margin_m 20001 is not a whole number of metres from 1 to 20000"),
+        (format!("caution_margin_m +9\n{A}\n"), "wake config line 1: caution_margin_m +9 is not a whole number"),
+        (format!("caution_margin_m 9.5\n{A}\n"), "wake config line 1: caution_margin_m 9.5 is not a whole number"),
+        (format!("caution_margin_m -9\n{A}\n"), "wake config line 1: caution_margin_m -9 is not a whole number"),
+        ("caution_margin_m 9\nfinal\n".to_owned(), "wake config line 2: approach has no name"),
+        ("caution_margin_m 9\nfinal a\n".to_owned(), "wake config line 2: a is not one to eight capital"),
+        ("caution_margin_m 9\nfinal A\n".to_owned(), "wake config line 2: lat_e7= is missing"),
+        ("caution_margin_m 9\nfinal A lon_e7=2\n".to_owned(), "wake config line 2: expected lat_e7=NUMBER, found lon_e7=2"),
+        ("caution_margin_m 9\nfinal A lat_e7=1 lon_e7=2 course_mdeg=360000 length_m=4 half_width_m=5 floor_ft=0 ceiling_ft=9\n".to_owned(), "wake config line 2: course_mdeg=360000 is outside 0 to 359999"),
+        ("caution_margin_m 9\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=20001 half_width_m=5 floor_ft=0 ceiling_ft=9\n".to_owned(), "wake config line 2: length_m=20001 is outside 1 to 20000"),
+        ("caution_margin_m 9\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=0 floor_ft=0 ceiling_ft=9\n".to_owned(), "wake config line 2: half_width_m=0 is outside 1 to 20000"),
+        ("caution_margin_m 9\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=100 ceiling_ft=100\n".to_owned(), "wake config line 2: floor_ft=100 is not below ceiling_ft=100; give a floor below the ceiling"),
+        (format!("caution_margin_m 9\n{A} extra=1\n"), "wake config line 2: approach has more than"),
+        ("caution_margin_m 9\n".to_owned(), "wake config names no final; add a final and start again"),
+        ("# nothing\n\n".to_owned(), "wake config has no caution_margin_m; add it and start again"),
+        (String::new(), "wake config has no caution_margin_m; add it and start again"),
+        ("caution_margin_m 9\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=0 ceiling_ft=9\nmode tie\n".to_owned(), "wake config line 3: not caution_margin_m"),
+    ];
+    for (text, want) in &cases {
+        let got = refusal(text);
+        assert!(got.contains(want), "{text:?}: got {got:?}, want {want:?}");
+    }
+    // Not UTF-8: the line of the bad byte.
+    let mut bytes = b"caution_margin_m 9\n".to_vec();
+    bytes.extend_from_slice(b"final \xff\n");
+    assert_eq!(
+        parse_config(&bytes).unwrap_err(),
+        "wake config line 2: not UTF-8"
+    );
+    // The size limit is the CRDA config's: 4096 bytes are read, 4097 refused.
+    let pad = |n: usize| format!("{A}\n# {}\n", "x".repeat(n));
+    let base = format!("caution_margin_m 9\n{}", pad(0));
+    let fill = 4096 - base.len();
+    let at_limit = format!("caution_margin_m 9\n{}", pad(fill));
+    assert_eq!(at_limit.len(), 4096);
+    assert!(parse_config(at_limit.as_bytes()).is_ok());
+    let over = format!("caution_margin_m 9\n{}", pad(fill + 1));
+    assert_eq!(
+        refusal(&over),
+        "wake config is 4097 bytes, over the 4096 allowed; shorten the file and start again"
+    );
+}
+
+// REQ: OA-DSP-155
+#[test]
+fn eight_finals_are_read_and_a_ninth_is_refused_and_the_margin_bounds_are_inclusive() {
+    let finals = |n: usize| {
+        let mut text = String::from("caution_margin_m 1\n");
+        for i in 0..n {
+            text.push_str(&format!("final F{i} lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=0 ceiling_ft=9\n"));
+        }
+        text
+    };
+    assert_eq!(
+        parse_config(finals(MAX_FINALS).as_bytes())
+            .unwrap()
+            .finals()
+            .len(),
+        8
+    );
+    assert!(refusal(&finals(MAX_FINALS + 1))
+        .contains("wake config line 10: more than 8 finals; remove finals"));
+    assert_eq!(
+        parse_config(format!("caution_margin_m 20000\n{A}\n").as_bytes())
+            .unwrap()
+            .margin_m(),
+        20_000
+    );
+    assert_eq!(
+        parse_config(format!("caution_margin_m 1\n{A}\n").as_bytes())
+            .unwrap()
+            .margin_m(),
+        1
+    );
+    // A comment line and blank lines are skipped, and the numbers of later lines count them.
+    let text = format!("# one\n\ncaution_margin_m 5\n\n# two\n{A}\nbad\n");
+    assert!(refusal(&text).contains("wake config line 7:"));
+}
+
+// REQ: OA-DSP-155
+#[test]
+fn a_final_that_does_not_fit_its_plane_is_refused_and_the_digest_is_checked_by_name() {
+    let long = GOOD.replace("length_m=19000", "length_m=20000");
+    let error = WakeSession::new(&parse_config(long.as_bytes()).unwrap(), 0)
+        .err()
+        .unwrap();
+    assert!(error.contains("wake final 1 (28R) reaches "), "{error}");
+    assert!(
+        error.contains("past the plane's 20000 m; shorten the final"),
+        "{error}"
+    );
+    // 19,999 m long and 1 m either side reaches 19,999.00005 m: inside.
+    let edge = GOOD.replace(
+        "length_m=19000 half_width_m=500",
+        "length_m=19999 half_width_m=1",
+    );
+    assert!(WakeSession::new(&parse_config(edge.as_bytes()).unwrap(), 0).is_ok());
+    let wide = GOOD.replace(
+        "length_m=19000 half_width_m=500",
+        "length_m=1 half_width_m=20000",
+    );
+    assert!(WakeSession::new(&parse_config(wide.as_bytes()).unwrap(), 0).is_err());
+    let s = session();
+    assert_eq!(s.config_sha256(), config().sha256());
+    assert!(s.check_config(&config().sha256(), &table_sha256()).is_ok());
+    let other = [0x5A; 32];
+    let error = s.check_config(&other, &table_sha256()).unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "wake config {} is not the one the log was written under, {}; start with the config the log was written under",
+            oa_sha256::to_hex(&config().sha256()),
+            oa_sha256::to_hex(&other)
+        )
+    );
+}
+
+// REQ: OA-DSP-157
+#[test]
+fn the_state_is_decided_at_each_bound_exactly() {
+    // Required 7,000 m with a 926 m margin: alert under 7,000, caution from 7,000 to under 7,926,
+    // normal from 7,926. Reaching a bound is not under it.
+    let at = |gap: f64| cue_state(gap, 7_000.0, 926.0);
+    assert_eq!(at(0.0), CueState::Alert);
+    assert_eq!(at(6_999.999), CueState::Alert);
+    assert_eq!(at(7_000.0), CueState::Caution);
+    assert_eq!(at(7_000.001), CueState::Caution);
+    assert_eq!(at(7_925.999), CueState::Caution);
+    assert_eq!(at(7_926.0), CueState::Normal);
+    assert_eq!(at(7_926.001), CueState::Normal);
+    assert_eq!(at(50_000.0), CueState::Normal);
+    // The margin and the requirement each move their own bound.
+    assert_eq!(cue_state(10.0, 10.0, 0.0), CueState::Normal);
+    assert_eq!(cue_state(9.0, 10.0, 0.0), CueState::Alert);
+    assert_eq!(cue_state(10.0, 10.0, 1.0), CueState::Caution);
+    assert_eq!(cue_state(11.0, 10.0, 1.0), CueState::Normal);
+}
+
+// REQ: OA-DSP-157
+#[test]
+fn the_figures_are_tenths_rounded_down_for_the_gap_and_to_the_nearest_for_the_requirement() {
+    // 1 NM is 1,852 m, so a tenth is 185.2 m; the gap is floored so that it never reads as the
+    // requirement while it is short of it.
+    for (metres, floor, round) in [
+        (0.0, 0, 0),
+        (-5.0, 0, 0),
+        (92.5, 0, 0),
+        (92.6, 0, 1),
+        (185.19, 0, 1),
+        (185.2, 1, 1),
+        (1_851.9, 9, 10),
+        (1_852.0, 10, 10),
+        (3_703.9, 19, 20),
+        (3_704.0, 20, 20),
+        (3_704.1, 20, 20),
+        (6_482.0, 35, 35),
+        (7_408.0, 40, 40),
+        (12_964.0, 70, 70),
+        (1.0e9, 65_535, 65_535),
+        (f64::NAN, 0, 0),
+        (-5.0, 0, 0),
+        (f64::INFINITY, 65_535, 65_535),
+        (f64::NEG_INFINITY, 0, 0),
+        (12_200_000.0, 65_535, 65_535),
+    ] {
+        assert_eq!(tenths_nm_floor(metres), floor, "floor {metres}");
+        assert_eq!(tenths_nm_round(metres), round, "round {metres}");
+    }
+    // 6,481 m is 34.99 tenths: shown as 3.4 against a requirement of 3.5.
+    assert_eq!(tenths_nm_floor(6_481.0), 34);
+}
+
+/// The one pair of a frame: a leader at 3,000 m on 28R and a follower `gap` behind it.
+fn pair(types_of: [([u8; 4], [u8; 4]); 1], gap: f64) -> (Vec<ObservedTrack>, Vec<(u32, [u8; 4])>) {
+    let (leader, follower) = types_of[0];
+    (
+        vec![
+            track(0xA0_0002, 0, 500.0 + gap, 3_000),
+            track(0xA0_0001, 0, 500.0, 3_000),
+        ],
+        vec![(0xA0_0001, leader), (0xA0_0002, follower)],
+    )
+}
+
+// REQ: OA-DSP-157, OA-DSP-156
+#[test]
+fn the_required_distance_and_each_state_at_just_under_just_over() {
+    for (gap_from_required, state) in [
+        (-1.0, CueState::Alert),
+        (-0.5, CueState::Alert),
+        (0.5, CueState::Caution),
+        (1.0, CueState::Caution),
+        (MARGIN_M - 1.0, CueState::Caution),
+        (MARGIN_M - 0.5, CueState::Caution),
+        (MARGIN_M + 0.5, CueState::Normal),
+        (MARGIN_M + 1.0, CueState::Normal),
+        (5_000.0, CueState::Normal),
+    ] {
+        let mut s = session();
+        let (tracks, list) = pair([(A388, B738)], A_F_M + gap_from_required);
+        let frame = run(&mut s, 1, &tracks, &list);
+        assert_eq!(frame.cues.len(), 1, "{gap_from_required}");
+        let cue = frame.cues[0];
+        assert_eq!(cue.state, state, "{gap_from_required}");
+        assert_eq!(
+            (cue.follower, cue.leader, cue.final_index),
+            (0xA0_0002, 0xA0_0001, 0)
+        );
+        // The table's 7.0 NM, exactly.
+        assert_eq!(cue.required_m, A_F_M);
+        assert!(
+            (cue.gap_m - (A_F_M + gap_from_required)).abs() < 0.05,
+            "{}",
+            cue.gap_m
+        );
+        assert_eq!(
+            (cue.from_lat_e7, cue.from_lon_e7),
+            (tracks[0].lat_e7, tracks[0].lon_e7)
+        );
+        // The far end is the required distance ahead of the follower, on its own offset.
+        let (d_end, l_end) = frame_of(cue.to_lat_e7, cue.to_lon_e7);
+        let (d_from, l_from) = frame_of(cue.from_lat_e7, cue.from_lon_e7);
+        assert!((d_from - d_end - A_F_M).abs() < 0.05, "{d_from} {d_end}");
+        assert!((l_end - l_from).abs() < 0.05);
+        assert_eq!(frame.not_drawn(), 0);
+        assert_eq!(frame.strip_text(0), None);
+    }
+}
+
+// The cue's far end keeps the follower's lateral offset and goes past the threshold when the
+// requirement is longer than the distance to it.
+// REQ: OA-DSP-157
+#[test]
+fn the_far_end_keeps_the_lateral_offset_and_may_pass_the_threshold() {
+    let mut s = session();
+    let (lat_e7, lon_e7) = place(0, 4_000.0, 120.0);
+    let mut follower = track(0xA0_0002, 0, 4_000.0, 3_000);
+    follower.lat_e7 = lat_e7;
+    follower.lon_e7 = lon_e7;
+    let leader = track(0xA0_0001, 0, 1_000.0, 3_000);
+    let frame = run(
+        &mut s,
+        1,
+        &[follower, leader],
+        &[(0xA0_0001, A388), (0xA0_0002, B738)],
+    );
+    let cue = frame.cues[0];
+    assert_eq!(cue.state, CueState::Alert);
+    let (d_end, l_end) = frame_of(cue.to_lat_e7, cue.to_lon_e7);
+    // 4,000 less 12,964 m is 8,964 m past the threshold.
+    assert!((d_end - (4_000.0 - A_F_M)).abs() < 0.05, "{d_end}");
+    assert!((l_end - 120.0).abs() < 0.05, "{l_end}");
+}
+
+// Each aircraft is compared only with the one directly ahead: the A388 two ahead of the last is
+// not looked at, whatever the input order.
+// REQ: OA-DSP-156
+#[test]
+fn only_the_aircraft_directly_ahead_is_compared_and_the_input_order_does_not_matter() {
+    let list = [(1, A388), (2, B744), (3, B738)];
+    let a = track(1, 0, 3_000.0, 3_000);
+    let b = track(2, 0, 3_000.0 + B_B_M - 100.0, 3_000);
+    let c = track(3, 0, 3_000.0 + B_B_M - 100.0 + B_F_M + 500.0, 3_000);
+    let reference = {
+        let mut s = session();
+        run(&mut s, 1, &[a, b, c], &list)
+    };
+    assert_eq!(reference.cues.len(), 2);
+    for order in [[c, b, a], [b, a, c], [c, a, b]] {
+        let mut s = session();
+        assert_eq!(run(&mut s, 1, &order, &list), reference);
+    }
+    let first = reference.cues[0];
+    assert_eq!((first.leader, first.follower), (1, 2));
+    // A388 then B744 is 5.0 NM, and the gap is 5,456 m: an alert.
+    assert_eq!(first.required_m, B_F_M);
+    assert_eq!(first.state, CueState::Alert);
+    let second = reference.cues[1];
+    assert_eq!((second.leader, second.follower), (2, 3));
+    // B744 then B738 is 5.0 NM, not the 7.0 NM an A388 two ahead would give: 9,760 m is a caution
+    // against 9,260 m plus the margin 926 m.
+    assert_eq!(second.required_m, B_F_M);
+    assert_eq!(second.state, CueState::Caution);
+    assert_eq!(reference.not_drawn(), 0);
+}
+
+/// Two aircraft with the given types, the follower 100 m behind a leader at 3,000 m, and what the
+/// frame counted.
+fn reasons(leader: Option<[u8; 4]>, follower: Option<[u8; 4]>) -> WakeFrame {
+    let mut s = session();
+    let tracks = [track(2, 0, 3_100.0, 3_000), track(1, 0, 3_000.0, 3_000)];
+    let mut list = Vec::new();
+    if let Some(t) = leader {
+        list.push((1, t));
+    }
+    if let Some(t) = follower {
+        list.push((2, t));
+    }
+    run(&mut s, 1, &tracks, &list)
+}
+
+// Each pair that cannot be checked is counted under exactly one reason and gets no cue, and an
+// aircraft with no known type is never read as small.
+// REQ: OA-DSP-156
+#[test]
+fn each_reason_a_pair_is_not_checked_is_counted_once() {
+    // A flight with no type, a flight with the zero type and no flight at all are the same.
+    for (leader, follower) in [
+        (Some(A388), None),
+        (Some(A388), Some(NONE)),
+        (None, Some(B738)),
+        (Some(NONE), Some(B738)),
+        (None, None),
+        // One with no type and the other not in the table is no type, not the table's.
+        (Some(ZZZZ), None),
+        (None, Some(ZZZZ)),
+        (Some(NONE), Some(AG1)),
+    ] {
+        let frame = reasons(leader, follower);
+        assert!(frame.cues.is_empty(), "{leader:?} {follower:?}");
+        one_hot(&frame, NotChecked::NoType, 1);
+    }
+    for (leader, follower) in [
+        (Some(ZZZZ), Some(B738)),
+        (Some(A388), Some(ZZZZ)),
+        (Some(AG1), Some(B738)),
+        (Some(A388), Some(AG1)),
+        (Some(ZZZZ), Some(AG1)),
+    ] {
+        let frame = reasons(leader, follower);
+        assert!(frame.cues.is_empty(), "{leader:?} {follower:?}");
+        one_hot(&frame, NotChecked::TypeNotInTable, 1);
+    }
+    // Both known, and the table's cell is blank: C172 (I) and B738 (F) leaders have no minimum.
+    for (leader, follower) in [
+        (C172, B738),
+        (C172, A388),
+        (B738, B738),
+        (A388, A388),
+        (*b"A306", B744),
+    ] {
+        let frame = reasons(Some(leader), Some(follower));
+        assert!(frame.cues.is_empty(), "{leader:?} {follower:?}");
+        one_hot(&frame, NotChecked::NoWakeMinimum, 1);
+    }
+    // And the checkable ones have a cue and no count.
+    for (leader, follower) in [(A388, B738), (B738, C172), (B744, B744), (*b"A306", B738)] {
+        let frame = reasons(Some(leader), Some(follower));
+        assert_eq!(frame.cues.len(), 1, "{leader:?} {follower:?}");
+        assert_eq!(frame.not_drawn(), 0);
+    }
+}
+
+// A pair is counted under its own reason, and the counts of a frame are the sum over its pairs.
+// REQ: OA-DSP-156
+#[test]
+fn the_counts_of_a_frame_add_up_over_its_pairs() {
+    let mut s = session();
+    let tracks = [
+        track(1, 0, 3_000.0, 3_000),
+        track(2, 0, 4_000.0, 3_000),
+        track(3, 0, 5_000.0, 3_000),
+        track(4, 0, 6_000.0, 3_000),
+        track(5, 0, 7_000.0, 3_000),
+    ];
+    // 1 to 2 no type, 2 to 3 no type, 3 to 4 not in the table, 4 to 5 not in the table.
+    let frame = run(
+        &mut s,
+        1,
+        &tracks,
+        &[(1, A388), (3, ZZZZ), (4, B738), (5, ZZZZ)],
+    );
+    assert!(frame.cues.is_empty());
+    assert_eq!(frame.not_checked[0], 2);
+    assert_eq!(frame.not_checked[1], 2);
+    assert_eq!(frame.not_drawn(), 4);
+    assert_eq!(
+        frame.status_text(),
+        "WAKE 0 CUES, 4 NOT DRAWN NO TYPE 2 TYPE NOT IN TABLE 2"
+    );
+}
+
+// An aircraft whose position the tracker does not vouch for stays in the order, so no aircraft is
+// compared past it, and a pair holding it is counted under its own reason.
+// REQ: OA-DSP-156
+#[test]
+fn an_untrusted_position_keeps_its_place_and_its_pairs_are_counted_by_reason() {
+    let list = [(1, A388), (2, B744), (3, B738)];
+    let tracks = [
+        track(1, 0, 3_000.0, 3_000),
+        track(2, 0, 20_000.0 - 8_000.0, 3_000),
+        track(3, 0, 18_500.0, 3_000),
+    ];
+    for (flag, why) in [
+        (O_COAST, NotChecked::Coasting),
+        (O_UNCERTAIN, NotChecked::Uncertain),
+        (O_MOVE_UNCONFIRMED, NotChecked::MoveUnconfirmed),
+        (O_RADAR_DISAGREES, NotChecked::RadarDisagrees),
+    ] {
+        let mut s = session();
+        let flags = [0, flag, 0];
+        s.evaluate_rows(1, true, &tracks, &flags, &types(&list));
+        let frame = s.frame().clone();
+        // Both pairs hold the middle aircraft: the third is not compared with the first.
+        assert!(frame.cues.is_empty(), "{why:?}");
+        one_hot(&frame, why, 2);
+    }
+    // The reason is the leader's first, then the follower's, then the table's: a coasting leader
+    // with a follower of no type is coasting.
+    let mut s = session();
+    s.evaluate_rows(1, true, &tracks[..2], &[O_COAST, 0], &types(&[(1, A388)]));
+    one_hot(s.frame(), NotChecked::Coasting, 1);
+    // No flag for the track.
+    let mut s = session();
+    s.evaluate_rows(1, true, &tracks[..2], &[0], &types(&list));
+    one_hot(s.frame(), NotChecked::FlagsUnknown, 1);
+    // No altitude: inside on the map, so it is in the order and counted.
+    let mut s = session();
+    let mut no_alt = tracks;
+    no_alt[1].altitude_ft = NONE_I32;
+    let frame = run(&mut s, 1, &no_alt, &list);
+    one_hot(&frame, NotChecked::NoAltitude, 2);
+}
+
+// An aircraft that leaves the region (above the ceiling, below the floor or past the end) is no
+// longer in the order: the aircraft behind it is compared with the one that is now ahead of it.
+// REQ: OA-DSP-156
+#[test]
+fn an_aircraft_leaving_the_region_is_dropped_and_the_next_is_compared_with_the_one_ahead() {
+    let list = [(1, A388), (2, B744), (3, B738)];
+    let gap_13 = A_F_M + 500.0;
+    let tracks = |alt: i32, d2: f64| {
+        [
+            track(1, 0, 3_000.0, 3_000),
+            track(2, 0, d2, alt),
+            track(3, 0, 3_000.0 + gap_13, 3_000),
+        ]
+    };
+    let mut s = session();
+    let inside = run(&mut s, 1, &tracks(3_000, 3_000.0 + 7_000.0), &list);
+    assert_eq!(inside.cues.len(), 2);
+    assert_eq!((inside.cues[1].leader, inside.cues[1].follower), (2, 3));
+    // The altitude limits are inclusive: 0 and 10,000 ft are inside, -1 and 10,001 are not.
+    for (alt, inside_region) in [(0, true), (10_000, true), (-1, false), (10_001, false)] {
+        let mut s = session();
+        let frame = run(&mut s, 1, &tracks(alt, 3_000.0 + 7_000.0), &list);
+        if inside_region {
+            assert_eq!(frame.cues.len(), 2, "{alt}");
+        } else {
+            assert_eq!(frame.cues.len(), 1, "{alt}");
+            let cue = frame.cues[0];
+            // Now 3 is behind 1 directly: 7.0 NM against the gap.
+            assert_eq!((cue.leader, cue.follower), (1, 3), "{alt}");
+            assert_eq!(cue.required_m, A_F_M);
+            assert_eq!(cue.state, CueState::Caution);
+            // The aircraft in the region and out of the band is said, by aircraft, on the row.
+            assert_eq!(frame.not_drawn(), 1, "{alt}");
+            one_hot(&frame, NotChecked::OutOfAltBand, 1);
+            assert_eq!(
+                frame.strip_text(0).as_deref(),
+                Some("WAKE 1 CUES, 1 NOT DRAWN OUT OF ALT BAND 1"),
+                "{alt}"
+            );
+        }
+    }
+    // Past the end of the region (19,000 m), and outside its half-width (500 m), the same.
+    for (d, lateral, inside_region) in [
+        (18_990.0, 0.0, true),
+        (19_010.0, 0.0, false),
+        (5_000.0, 499.0, true),
+        (5_000.0, 501.0, false),
+        (5_000.0, -499.0, true),
+        (5_000.0, -501.0, false),
+        (-10.0, 0.0, false),
+    ] {
+        let mut s = session();
+        let (lat_e7, lon_e7) = place(0, d, lateral);
+        let mut mid = track(2, 0, d, 3_000);
+        mid.lat_e7 = lat_e7;
+        mid.lon_e7 = lon_e7;
+        let frame = run(
+            &mut s,
+            1,
+            &[
+                track(1, 0, 3_000.0, 3_000),
+                mid,
+                track(3, 0, 3_000.0 + gap_13, 3_000),
+            ],
+            &list,
+        );
+        // The last is at 16,464 m; the one at 18,990 m is behind it, so there are pairs 1-3 and 3-2.
+        let expected = if inside_region { 2 } else { 1 };
+        assert_eq!(
+            frame.cues.len() + frame.not_drawn() as usize,
+            expected,
+            "{d} {lateral}"
+        );
+    }
+}
+
+// Two finals are checked on their own: an aircraft on one is never the leader of one on the other.
+// REQ: OA-DSP-156
+#[test]
+fn two_finals_are_checked_apart() {
+    let mut s = session();
+    let tracks = [
+        track(1, 0, 3_000.0, 3_000),
+        track(2, 0, 3_000.0 + A_F_M + 100.0, 3_000),
+        // 28L, 1.1 km north: a leader nearer than the first final's and a follower inside the
+        // first's requirement if they were one line.
+        track(3, 1, 2_000.0, 3_000),
+        track(4, 1, 2_000.0 + B_F_M - 100.0, 3_000),
+    ];
+    let frame = run(
+        &mut s,
+        1,
+        &tracks,
+        &[(1, A388), (2, B738), (3, B744), (4, B738)],
+    );
+    assert_eq!(frame.cues.len(), 2);
+    let on_first = frame.cues[0];
+    assert_eq!(
+        (on_first.final_index, on_first.leader, on_first.follower),
+        (0, 1, 2)
+    );
+    assert_eq!(on_first.state, CueState::Caution);
+    let on_second = frame.cues[1];
+    assert_eq!(
+        (on_second.final_index, on_second.leader, on_second.follower),
+        (1, 3, 4)
+    );
+    assert_eq!(on_second.required_m, B_F_M);
+    assert_eq!(on_second.state, CueState::Alert);
+    assert_eq!(frame.not_drawn(), 0);
+    // Each final has its own place: the second's near end is on its own centre line.
+    let (_, l) = frame_of(on_second.from_lat_e7, on_second.from_lon_e7);
+    assert!((l - 1_111.9).abs() < 5.0, "{l}");
+    // An aircraft inside neither, and one at the same distance on each, are not paired.
+    let mut s = session();
+    let frame = run(
+        &mut s,
+        1,
+        &[track(1, 0, 3_000.0, 3_000), track(3, 1, 9_000.0, 3_000)],
+        &[(1, A388), (3, B738)],
+    );
+    assert!(frame.cues.is_empty());
+    assert_eq!(frame.not_drawn(), 0);
+}
+
+// Sixteen aircraft are checked; a seventeenth leaves the whole final unchecked and counted by pair.
+// REQ: OA-DSP-156
+#[test]
+fn a_full_final_is_checked_and_one_past_it_is_counted_as_a_whole() {
+    let all = |n: u32| -> (Vec<ObservedTrack>, Vec<(u32, [u8; 4])>) {
+        (
+            (0..n)
+                .map(|i| track(100 + i, 0, 500.0 + 1_000.0 * f64::from(i), 3_000))
+                .collect(),
+            (0..n).map(|i| (100 + i, B744)).collect(),
+        )
+    };
+    let mut s = session();
+    let (tracks, list) = all(16);
+    let frame = run(&mut s, 1, &tracks, &list);
+    assert_eq!(frame.cues.len(), 15);
+    assert!(frame.cues.iter().all(|c| c.state == CueState::Alert));
+    assert_eq!(frame.not_drawn(), 0);
+    let (tracks, list) = all(17);
+    let frame = run(&mut s, 2, &tracks, &list);
+    assert!(frame.cues.is_empty());
+    one_hot(&frame, NotChecked::OverCapacity, 16);
+    // One final over capacity leaves the other as it was.
+    let (mut tracks, mut list) = all(17);
+    tracks.push(track(900, 1, 1_000.0, 3_000));
+    tracks.push(track(901, 1, 1_000.0 + F_I_M - 10.0, 3_000));
+    list.push((900, B738));
+    list.push((901, C172));
+    let frame = run(&mut s, 3, &tracks, &list);
+    assert_eq!(frame.cues.len(), 1);
+    assert_eq!(frame.cues[0].final_index, 1);
+    assert_eq!(frame.cues[0].required_m, F_I_M);
+    assert_eq!(frame.not_checked[10], 16);
+    // The frame holds at most 8 finals of 15 pairs.
+    assert_eq!(MAX_CUES, 120);
+}
+
+// The check's own refusals are counted by name: a duplicate address in one final.
+// REQ: OA-DSP-156
+#[test]
+fn a_refused_check_is_counted_by_name_and_gives_no_cue() {
+    let mut s = session();
+    let frame = run(
+        &mut s,
+        1,
+        &[track(1, 0, 3_000.0, 3_000), track(1, 0, 9_000.0, 3_000)],
+        &[(1, A388)],
+    );
+    assert!(frame.cues.is_empty());
+    assert_eq!(
+        in_trail::refusal_count(&frame.trail, in_trail::Refusal::DuplicateKey),
+        1
+    );
+    assert_eq!(frame.not_drawn(), 1);
+    assert_eq!(
+        frame.status_text(),
+        "WAKE 0 CUES, 1 NOT DRAWN DUPLICATE ADDRESS 1"
+    );
+    // The next frame starts over.
+    let frame = run(&mut s, 2, &[], &[]);
+    assert_eq!(frame.not_drawn(), 0);
+    assert_eq!(frame.trail, in_trail::RefusalCounts::default());
+}
+
+// With no track product nothing is looked at, the row says so, and every alert in force ends.
+// REQ: OA-DSP-158
+#[test]
+fn no_track_product_is_said_and_ends_the_alerts() {
+    let mut s = session();
+    let tracks = [
+        track(2, 0, 3_000.0 + 1_000.0, 3_000),
+        track(1, 0, 3_000.0, 3_000),
+    ];
+    let list = [(1, A388), (2, B738)];
+    assert_eq!(
+        run(&mut s, 10, &tracks, &list).cues[0].state,
+        CueState::Alert
+    );
+    s.evaluate_rows(20, false, &tracks, &[0, 0], &types(&list));
+    let frame = s.frame();
+    assert!(frame.tracks_unavailable && frame.cues.is_empty());
+    assert_eq!(frame.status_text(), "WAKE NO TRACK PRODUCT, NO CUES");
+    assert_eq!(
+        frame.strip_text(0).as_deref(),
+        Some("WAKE NO TRACK PRODUCT, NO CUES")
+    );
+    let log = s.log();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[1].event, WakeEvent::End(EndReason::NoCue));
+    assert_eq!(log[1].time_ns, 20);
+    // Back again: a new alert is a new start.
+    run(&mut s, 30, &tracks, &list);
+    assert_eq!(s.log().len(), 3);
+    assert_eq!(s.log()[2].event, WakeEvent::Start);
+}
+
+// The status row speaks only for a cue that cannot be drawn: it names each reason and its count,
+// and it is silent for a frame with every cue drawn.
+// REQ: OA-DSP-158
+#[test]
+fn the_status_row_speaks_only_when_a_cue_cannot_be_drawn_and_gives_each_count() {
+    let quiet = WakeFrame::new();
+    assert_eq!(quiet.strip_text(0), None);
+    assert_eq!(quiet.status_text(), "WAKE 0 CUES, 0 NOT DRAWN");
+    assert_eq!(
+        quiet.strip_text(3).as_deref(),
+        Some("WAKE 0 CUES, 0 NOT DRAWN OFF PICTURE 3")
+    );
+    let mut f = WakeFrame::new();
+    for (i, why) in NOT_CHECKED.iter().enumerate() {
+        f.not_checked[i] = u32::try_from(i + 1).unwrap();
+        assert!(!not_checked_name(*why).is_empty());
+    }
+    f.region.refused[0] = 4;
+    f.region.refused[11] = 5;
+    f.trail.refused[1] = 6;
+    f.trail.refused[9] = 7;
+    f.log_lost = 8;
+    let want = "WAKE 0 CUES, 100 NOT DRAWN NO TYPE 1 TYPE NOT IN TABLE 2 NO WAKE MINIMUM 3 COASTING 4 \
+UNCERTAIN 5 MOVE UNCONFIRMED 6 RADAR DISAGREES 7 FLAGS UNKNOWN 8 NO ALTITUDE 9 NOT PLACED 10 \
+OVER CAPACITY 11 OUT OF ALT BAND 12 POSITION NOT FINITE 4 STAGGER OUT OF RANGE 5 DUPLICATE ADDRESS 6 HORIZON OUT OF RANGE 7 ALERT LOG FULL 8";
+    assert_eq!(f.status_text(), want);
+    assert_eq!(f.strip_text(0).as_deref(), Some(want));
+    // Only a lost log record, or only a refusal, is enough to speak.
+    let mut f = WakeFrame::new();
+    f.log_lost = 1;
+    assert_eq!(
+        f.strip_text(0).as_deref(),
+        Some("WAKE 0 CUES, 0 NOT DRAWN ALERT LOG FULL 1")
+    );
+    let mut f = WakeFrame::new();
+    f.region.refused[3] = 2;
+    assert_eq!(f.not_drawn(), 2);
+    assert!(f.strip_text(0).is_some());
+    let mut f = WakeFrame::new();
+    f.trail.refused[3] = 2;
+    assert_eq!(f.not_drawn(), 2);
+    assert!(f.strip_text(0).is_some());
+    // The counts of cues drawn are not trouble.
+    let mut f = WakeFrame::new();
+    f.region.ghosts = 9;
+    f.region.no_ghosts = 9;
+    f.trail.accepted = 9;
+    assert_eq!(f.strip_text(0), None);
+}
+
+// REQ: OA-DSP-158
+#[test]
+fn every_refusal_has_its_own_name() {
+    let names: Vec<&str> = crda::REFUSALS
+        .iter()
+        .map(|r| crate::crda_session::refusal_name(*r))
+        .collect();
+    assert_eq!(names.len(), 12);
+    let trail: Vec<&str> = in_trail::REFUSALS
+        .iter()
+        .map(|r| trail_refusal_name(*r))
+        .collect();
+    assert_eq!(
+        trail,
+        [
+            "CHECK OVER CAPACITY",
+            "DUPLICATE ADDRESS",
+            "DISTANCE NOT FINITE",
+            "DISTANCE OUT OF RANGE",
+            "SPEED NOT FINITE",
+            "SPEED OUT OF RANGE",
+            "REQUIRED NOT FINITE",
+            "REQUIRED OUT OF RANGE",
+            "HORIZON NOT FINITE",
+            "HORIZON OUT OF RANGE",
+        ]
+    );
+    let all: Vec<&str> = NOT_CHECKED.iter().map(|w| not_checked_name(*w)).collect();
+    assert_eq!(
+        all,
+        [
+            "NO TYPE",
+            "TYPE NOT IN TABLE",
+            "NO WAKE MINIMUM",
+            "COASTING",
+            "UNCERTAIN",
+            "MOVE UNCONFIRMED",
+            "RADAR DISAGREES",
+            "FLAGS UNKNOWN",
+            "NO ALTITUDE",
+            "NOT PLACED",
+            "OVER CAPACITY",
+            "OUT OF ALT BAND",
+        ]
+    );
+}
+
+// Each alert start and end is in the log, once, in the order it happened.
+// REQ: OA-DSP-158
+#[test]
+fn every_alert_start_and_end_is_logged_once_with_its_reason() {
+    let list = [(1, A388), (2, B738), (3, B744)];
+    let gap = |extra: f64| {
+        vec![
+            track(2, 0, 500.0 + A_F_M + extra, 3_000),
+            track(1, 0, 500.0, 3_000),
+        ]
+    };
+    let mut s = session();
+    // A clear pair, then a caution: nothing is logged.
+    run(&mut s, 100, &gap(5_000.0), &list);
+    run(&mut s, 200, &gap(500.0), &list);
+    assert!(s.log().is_empty());
+    // Under the requirement: the start, once, however long it lasts.
+    run(&mut s, 300, &gap(-500.0), &list);
+    run(&mut s, 400, &gap(-600.0), &list);
+    run(&mut s, 500, &gap(-700.0), &list);
+    assert_eq!(s.log().len(), 1);
+    let start = s.log()[0];
+    assert_eq!(
+        (
+            start.time_ns,
+            start.final_index,
+            start.follower,
+            start.leader,
+            start.event
+        ),
+        (300, 0, 2, 1, WakeEvent::Start)
+    );
+    assert!((start.gap_m - (A_F_M - 500.0)).abs() < 0.05);
+    assert_eq!(start.required_m, A_F_M);
+    // Back to a caution: the end, with the values of the last scan the alert held.
+    run(&mut s, 600, &gap(100.0), &list);
+    assert_eq!(s.log().len(), 2);
+    let end = s.log()[1];
+    assert_eq!(end.event, WakeEvent::End(EndReason::Cleared));
+    assert_eq!((end.time_ns, end.follower, end.leader), (600, 2, 1));
+    assert!((end.gap_m - (A_F_M - 700.0)).abs() < 0.05, "{}", end.gap_m);
+    // Again: a new start. Then the follower leaves the region: its cue is gone.
+    run(&mut s, 700, &gap(-100.0), &list);
+    assert_eq!(s.log().len(), 3);
+    assert_eq!(s.log()[2].event, WakeEvent::Start);
+    run(&mut s, 800, &[track(1, 0, 500.0, 3_000)], &list);
+    assert_eq!(s.log().len(), 4);
+    assert_eq!(s.log()[3].event, WakeEvent::End(EndReason::NoCue));
+    assert_eq!(s.log()[3].time_ns, 800);
+    // Nothing more while nothing is in force.
+    run(&mut s, 900, &[track(1, 0, 500.0, 3_000)], &list);
+    assert_eq!(s.log().len(), 4);
+}
+
+// The log as the run's file: a header and a line for each start and end, the final by name.
+// REQ: OA-DSP-158
+#[test]
+fn the_log_is_written_as_text_with_the_final_named() {
+    let list = [(0xAB_C001, A388), (0xAB_C002, B738)];
+    let mut s = session();
+    assert_eq!(
+        s.log_tsv(),
+        "OA_REGIONAL_WAKE_ALERTS\t1\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\n"
+    );
+    let tracks = [
+        track(0xAB_C002, 1, 500.0 + 1_000.0, 3_000),
+        track(0xAB_C001, 1, 500.0, 3_000),
+    ];
+    run(&mut s, 7, &tracks, &list);
+    run(&mut s, 8, &[tracks[1]], &list);
+    run(&mut s, 9, &tracks, &list);
+    run(
+        &mut s,
+        10,
+        &[tracks[0], tracks[1]].map(|mut t| {
+            t.altitude_ft = 20_000;
+            t
+        }),
+        &list,
+    );
+    let text = s.log_tsv();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2 + 4);
+    assert_eq!(
+        lines[2],
+        "7\t28L\tABC002\tABC001\tSTART\t-\t1000.0\t12964.0"
+    );
+    assert_eq!(
+        lines[3],
+        "8\t28L\tABC002\tABC001\tEND\tNO CUE\t1000.0\t12964.0"
+    );
+    assert_eq!(
+        lines[4],
+        "9\t28L\tABC002\tABC001\tSTART\t-\t1000.0\t12964.0"
+    );
+    assert_eq!(
+        lines[5],
+        "10\t28L\tABC002\tABC001\tEND\tNO CUE\t1000.0\t12964.0"
+    );
+    // A cleared alert is named so.
+    let mut s = session();
+    run(&mut s, 1, &tracks, &list);
+    let mut far = tracks;
+    far[0] = track(0xAB_C002, 1, 500.0 + 14_000.0, 3_000);
+    run(&mut s, 2, &far, &list);
+    assert!(s
+        .log_tsv()
+        .ends_with("2\t28L\tABC002\tABC001\tEND\tCLEARED\t1000.0\t12964.0\n"));
+}
+
+// A pair that stops being checkable has no cue, so its alert ends as no cue; a new leader ends the
+// alert behind the old one and starts the one behind the new, in that order in the one frame.
+// REQ: OA-DSP-158
+#[test]
+fn an_alert_ends_when_its_pair_cannot_be_checked_and_a_new_leader_is_a_new_alert() {
+    let list = [(1, A388), (2, B738), (3, B744)];
+    let mut s = session();
+    let tracks = [track(2, 0, 4_000.0, 3_000), track(1, 0, 3_000.0, 3_000)];
+    run(&mut s, 1, &tracks, &list);
+    assert_eq!(s.log().len(), 1);
+    // The leader's type is gone: no cue for the follower at all.
+    run(&mut s, 2, &tracks, &[(2, B738)]);
+    assert_eq!(s.log().len(), 2);
+    assert_eq!(s.log()[1].event, WakeEvent::End(EndReason::NoCue));
+    run(&mut s, 3, &tracks, &list);
+    assert_eq!(s.log().len(), 3);
+    // Aircraft 3 comes in between: 2 now follows 3 (alert again, another leader).
+    let tracks = [
+        track(2, 0, 4_000.0, 3_000),
+        track(3, 0, 3_500.0, 3_000),
+        track(1, 0, 3_000.0, 3_000),
+    ];
+    run(&mut s, 4, &tracks, &list);
+    let log = s.log();
+    assert_eq!(log.len(), 6);
+    // The end of 2 behind 1 comes before the starts, and the starts are in key order: 2 behind 3,
+    // then 3 behind 1.
+    let tail: Vec<_> = log[3..]
+        .iter()
+        .map(|e| (e.follower, e.leader, e.event))
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            (2, 1, WakeEvent::End(EndReason::Cleared)),
+            (2, 3, WakeEvent::Start),
+            (3, 1, WakeEvent::Start),
+        ]
+    );
+}
+
+// A full log counts what it cannot hold, and the row says so.
+// REQ: OA-DSP-158
+#[test]
+fn a_full_log_counts_what_it_loses() {
+    let alert = OpenAlertForTests::new();
+    let mut log: Vec<WakeLogEntry> = Vec::new();
+    let mut frame = WakeFrame::new();
+    for _ in 0..MAX_LOG - 1 {
+        push_log(&mut log, &mut frame, 1, &alert.0, WakeEvent::Start);
+    }
+    assert_eq!((log.len(), frame.log_lost), (MAX_LOG - 1, 0));
+    push_log(&mut log, &mut frame, 1, &alert.0, WakeEvent::Start);
+    assert_eq!((log.len(), frame.log_lost), (MAX_LOG, 0));
+    push_log(&mut log, &mut frame, 1, &alert.0, WakeEvent::Start);
+    push_log(&mut log, &mut frame, 1, &alert.0, WakeEvent::Start);
+    assert_eq!((log.len(), frame.log_lost), (MAX_LOG, 2));
+    assert_eq!(
+        frame.strip_text(0).as_deref(),
+        Some("WAKE 0 CUES, 0 NOT DRAWN ALERT LOG FULL 2")
+    );
+}
+
+// A cloned session carries its open alerts and its log, so a checkpoint resumes mid-alert.
+// REQ: OA-DSP-158
+#[test]
+fn a_cloned_session_carries_its_alerts_and_log() {
+    let list = [(1, A388), (2, B738)];
+    let tracks = [track(2, 0, 4_000.0, 3_000), track(1, 0, 3_000.0, 3_000)];
+    let mut s = session();
+    run(&mut s, 1, &tracks, &list);
+    let mut copy = s.clone();
+    assert_eq!(copy.log(), s.log());
+    assert_eq!(copy.frame(), s.frame());
+    // Both end the alert the same way, with one end each and not two.
+    let a = run(&mut s, 2, &[], &list);
+    let b = run(&mut copy, 2, &[], &list);
+    assert_eq!(a, b);
+    assert_eq!(copy.log(), s.log());
+    assert_eq!(s.log().len(), 2);
+    assert!(s.frame().cues.capacity() >= MAX_CUES);
+}
+
+// ---- through the runtime: the frame the scope draws ----
+
+/// A runtime centred on the finals, 30 NM across, with the synthetic model.
+fn scope_runtime() -> crate::runtime::RegionalRuntime {
+    scope_runtime_in(30.0, crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE)
+}
+
+fn scope_runtime_in(
+    range_nm: f64,
+    profile: crate::runtime::RegionalRunProfile,
+) -> crate::runtime::RegionalRuntime {
+    let model = crate::cli::synthetic_model().unwrap();
+    let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
+    let cfg = crate::surveillance::SurveillanceConfig {
+        centre_lat_e7: 419_050_000,
+        centre_lon_e7: -878_000_000,
+        range_nm,
+    };
+    crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
+        model,
+        oa_sha256::sha256(&snapshot),
+        *b"ZAU1",
+        cfg,
+        profile,
+        b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=120000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n",
+    )
+    .unwrap()
+}
+
+/// Six cutoffs of an A388 at 3,000 m and a B738 `REQUIRED + extra_m` behind it on 28R, each with a
+/// flight that states its type when `types`; returns the runtime after the last.
+fn stepped(wake: bool, extra_m: f64, types: bool) -> crate::runtime::RegionalRuntime {
+    stepped_in(scope_runtime(), wake, extra_m, types)
+}
+
+/// As [`stepped`], on the given runtime.
+fn stepped_in(
+    mut runtime: crate::runtime::RegionalRuntime,
+    wake: bool,
+    extra_m: f64,
+    types: bool,
+) -> crate::runtime::RegionalRuntime {
+    use crate::runtime::{regional_enable_wake, regional_step};
+    if wake {
+        regional_enable_wake(&mut runtime, &config()).unwrap();
+    }
+    let aircraft = [
+        (1_u128, 0xABC101_u32, 3_000.0, "A388"),
+        (2, 0xABC102, 3_000.0 + A_F_M + extra_m, "B738"),
+    ];
+    let mut n = 0;
+    for second in 1..=6_i64 {
+        let t = second * 1_000_000_000;
+        let mut events = Vec::new();
+        for (gufi, address, distance, _) in aircraft {
+            let (lat, lon) = place(0, distance, 0.0);
+            n += 1;
+            events.push(crate::parse_event_line(&format!(
+                "v1\t{t}\t{t}\t{n}\tSURVEILLANCE\t{gufi:032X}\t{address:06X}\tZAU1\tPOS\t{lat}\t{lon}\t3000\t0\t0\t0\tCALLSIGN\tABC{gufi:03}\tACCURACY\t3000\t-\t0\tOK"
+            ))
+            .unwrap());
+        }
+        if second == 1 {
+            for (gufi, address, _, ty) in aircraft {
+                let mut bodies = vec![
+                    format!("FLIGHT\tPLAN\tPLAN{gufi:08}\t2"),
+                    "FLIGHT\tADDRESS".to_owned(),
+                ];
+                if types {
+                    bodies.push(format!("FLIGHT\tTYPE\t{ty}"));
+                }
+                for body in bodies {
+                    n += 1;
+                    events.push(
+                        crate::parse_event_line(&format!(
+                            "v1\t{t}\t{t}\t{n}\tFLIGHT\t{gufi:032X}\t{address:06X}\tZAU1\t{body}"
+                        ))
+                        .unwrap(),
+                    );
+                }
+            }
+        }
+        regional_step(
+            &mut runtime,
+            &crate::ReceiptBatch {
+                receipt_ns: t,
+                source_clock_regressions: 0,
+                events,
+            },
+        )
+        .unwrap();
+    }
+    runtime
+}
+
+fn pixels_of(runtime: &crate::runtime::RegionalRuntime) -> Vec<u8> {
+    crate::runtime::regional_pixels(runtime).unwrap().to_vec()
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    oa_sha256::to_hex(&oa_sha256::sha256(bytes))
+}
+
+// The frames of a run with the config in each state. A frame without the config is the frame
+// the run was; with it only the cue's pixels differ (the status row stays empty), and each state
+// is its own picture. The frames' digests are pinned (the new pins of the wake cue).
+// REQ: OA-DSP-157, OA-DSP-158
+#[test]
+fn the_frame_of_each_state_is_drawn_and_pinned() {
+    use crate::runtime::{regional_wake_frame, regional_wake_log};
+    let off = stepped(false, 0.0, true);
+    assert!(regional_wake_frame(&off).is_none() && regional_wake_log(&off).is_none());
+    let off_pixels = pixels_of(&off);
+    let mut digests = Vec::new();
+    for (extra, state) in [
+        (3_000.0, CueState::Normal),
+        (400.0, CueState::Caution),
+        (-400.0, CueState::Alert),
+    ] {
+        let on = stepped(true, extra, true);
+        let frame = regional_wake_frame(&on).unwrap();
+        assert_eq!(frame.cues.len(), 1);
+        assert_eq!(frame.cues[0].state, state);
+        assert_eq!(frame.strip_text(0), None);
+        let on_pixels = pixels_of(&on);
+        let reference = pixels_of(&stepped(false, extra, true));
+        assert_eq!(on_pixels.len(), reference.len());
+        assert_ne!(on_pixels, reference, "{state:?}: the cue is drawn");
+        digests.push((sha_hex(&on_pixels), sha_hex(&reference)));
+        assert_eq!(
+            regional_wake_log(&on).unwrap().len(),
+            usize::from(state == CueState::Alert)
+        );
+    }
+    assert_ne!(off_pixels.len(), 0);
+    // Normal, caution and alert: the frame of the scene with the cue drawn.
+    let want = [
+        "bf5b86612234ba737ebff1b8061643a13f410ce8477ea5dd4d7d879a00821c3d",
+        "a842c30075a4b84ccada088a7ec81c56206b8bde820a04fe22f2ed29f83c24df",
+        "2ab560a4cfda8b89ed6d4b0bf99e5c86f52b76c6d303fa8d3cfbc655b7ac09ba",
+    ];
+    for ((got, _), pin) in digests.iter().zip(want) {
+        assert_eq!(got, pin);
+    }
+}
+
+// A pair whose flights state no type is given no cue: the row says why and the digest of the frame
+// is pinned, and an unavailable cue draws only on the row.
+// REQ: OA-DSP-156, OA-DSP-158
+#[test]
+fn a_pair_with_no_type_has_no_cue_and_the_row_says_so() {
+    use crate::runtime::regional_wake_frame;
+    let on = stepped(true, -400.0, false);
+    let frame = regional_wake_frame(&on).unwrap();
+    assert!(frame.cues.is_empty());
+    assert_eq!(
+        frame.strip_text(0).as_deref(),
+        Some("WAKE 0 CUES, 1 NOT DRAWN NO TYPE 1")
+    );
+    let on_pixels = pixels_of(&on);
+    let off_pixels = pixels_of(&stepped(false, -400.0, false));
+    assert_ne!(on_pixels, off_pixels, "the row is drawn");
+    assert_eq!(
+        sha_hex(&on_pixels),
+        "f5c28f75f8a9c6968c68efc296c4a32c60396eaa86d6f2b3b83afac607026fea"
+    );
+}
+
+// The runtime holds the config once, a log record for the same digest is accepted and for another
+// refused by name, and a session without a config refuses it.
+// REQ: OA-DSP-155
+#[test]
+fn the_runtime_holds_the_config_once_and_checks_the_logged_digest() {
+    use crate::input_log::{apply_input, Evidence, LogInput};
+    use crate::runtime::{
+        regional_enable_wake, regional_wake_config_sha256, regional_wake_frame, regional_wake_log,
+        regional_wake_log_tsv,
+    };
+    let mut runtime = scope_runtime();
+    let c = config();
+    assert!(regional_wake_config_sha256(&runtime).is_none());
+    assert!(regional_wake_frame(&runtime).is_none());
+    assert!(regional_wake_log(&runtime).is_none() && regional_wake_log_tsv(&runtime).is_none());
+    let record = LogInput::WakeConfig {
+        sha256: c.sha256(),
+        table_sha256: table_sha256(),
+    };
+    assert_eq!(
+        apply_input(&mut runtime, &record).evidence,
+        Evidence::Refused(format!(
+            "the log was written under wake config {} and this session was given none",
+            oa_sha256::to_hex(&c.sha256())
+        ))
+    );
+    regional_enable_wake(&mut runtime, &c).unwrap();
+    assert_eq!(
+        regional_enable_wake(&mut runtime, &c).unwrap_err(),
+        "wake config is already set"
+    );
+    assert_eq!(regional_wake_config_sha256(&runtime), Some(c.sha256()));
+    assert_eq!(
+        regional_wake_frame(&runtime).unwrap().status_text(),
+        "WAKE 0 CUES, 0 NOT DRAWN"
+    );
+    assert_eq!(regional_wake_log(&runtime).unwrap().len(), 0);
+    assert_eq!(
+        apply_input(&mut runtime, &record).evidence,
+        Evidence::Done(format!("wake config {}", oa_sha256::to_hex(&c.sha256())))
+    );
+    let mut other = c.sha256();
+    other[0] ^= 0x80;
+    assert!(matches!(
+        apply_input(
+            &mut runtime,
+            &LogInput::WakeConfig {
+                sha256: other,
+                table_sha256: table_sha256()
+            }
+        )
+        .evidence,
+        Evidence::Refused(text) if text.contains("is not the one the log was written under")
+    ));
+}
+
+// The leader's threshold crossing ends the pair (JO 7110.65BB 5-5-4h asks for the minimum at the
+// time the preceding aircraft is over the landing threshold): at 0 m it still leads and has its
+// cue, just short of the threshold (past it) it is not on the final and the follower has none.
+// REQ: OA-DSP-156
+#[test]
+fn a_leader_holds_its_cue_at_the_threshold_and_ends_it_just_past() {
+    let list = [(1, B744), (2, B738)];
+    for (leader_d, cues) in [(0.0, 1), (0.5, 1), (-0.5, 0), (-1.0, 0)] {
+        let mut s = session();
+        let tracks = [track(1, 0, leader_d, 3_000), track(2, 0, 12_000.0, 3_000)];
+        let frame = run(&mut s, 1, &tracks, &list);
+        assert_eq!(frame.cues.len(), cues, "{leader_d}");
+        assert_eq!(frame.not_drawn(), 0, "{leader_d}");
+        if cues == 1 {
+            assert_eq!((frame.cues[0].leader, frame.cues[0].follower), (1, 2));
+            assert_eq!(frame.cues[0].state, CueState::Normal);
+        }
+    }
+}
+
+// The wake table's digest is its own text's, and it is what a log records.
+// REQ: OA-DSP-148
+#[test]
+fn the_table_digest_is_that_of_the_tables_text_and_a_session_holds_it() {
+    let mut text = [0u8; oa_terminal_aids::wake::TABLE_TEXT_MAX];
+    let n = oa_terminal_aids::wake::table_text(&mut text).unwrap();
+    assert!(n > 100);
+    assert_eq!(table_sha256(), oa_sha256::sha256(&text[..n]));
+    assert_ne!(table_sha256(), oa_sha256::sha256(b""));
+    assert_eq!(session().table_sha256(), table_sha256());
+}
+
+// A log written under another table is refused by name, and the config is checked first.
+// REQ: OA-DSP-148, OA-DSP-155
+#[test]
+fn a_log_written_under_another_table_is_refused_naming_both_digests() {
+    let s = session();
+    let c = config();
+    assert_eq!(s.check_config(&c.sha256(), &table_sha256()), Ok(()));
+    let mut other = table_sha256();
+    other[31] ^= 1;
+    assert_eq!(
+        s.check_config(&c.sha256(), &other).unwrap_err(),
+        format!(
+            "wake table {} is not the one the log was written under, {}; replay with the build the log was written under",
+            oa_sha256::to_hex(&table_sha256()),
+            oa_sha256::to_hex(&other)
+        )
+    );
+    let mut other_config = c.sha256();
+    other_config[0] ^= 1;
+    let error = s.check_config(&other_config, &other).unwrap_err();
+    assert!(error.starts_with("wake config "), "{error}");
+}
+
+// A session whose profile draws no scope reserves no rows, draws no cue and still evaluates:
+// the frame has its cues and counts and the log its alerts; nothing is drawn.
+// REQ: OA-DSP-157, OA-DSP-158
+#[test]
+fn a_run_that_draws_no_scope_evaluates_the_cue_and_draws_nothing() {
+    use crate::runtime::{regional_pixels, regional_wake_frame, regional_wake_log};
+    let mut profile = crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE;
+    profile.surveillance.render_scope = false;
+    let on = stepped_in(scope_runtime_in(30.0, profile), true, -400.0, true);
+    let frame = regional_wake_frame(&on).unwrap();
+    assert_eq!(frame.cues.len(), 1);
+    assert_eq!(frame.cues[0].state, CueState::Alert);
+    assert_eq!(regional_wake_log(&on).unwrap().len(), 1);
+    assert!(regional_pixels(&on).is_err());
+    // The same with no type: the row's text is kept in the frame.
+    let on = stepped_in(scope_runtime_in(30.0, profile), true, -400.0, false);
+    assert_eq!(
+        regional_wake_frame(&on).unwrap().strip_text(0).as_deref(),
+        Some("WAKE 0 CUES, 1 NOT DRAWN NO TYPE 1")
+    );
+}
+
+// A cue off the picture with every pair checked is said on the row with the cues it has, not none.
+// REQ: OA-DSP-158
+#[test]
+fn a_cue_off_the_picture_is_said_with_the_real_count_of_cues() {
+    use crate::runtime::regional_wake_frame;
+    // 1 NM across: the trailing aircraft is past the edge.
+    let on = stepped_in(
+        scope_runtime_in(1.0, crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE),
+        true,
+        3_000.0,
+        true,
+    );
+    let frame = regional_wake_frame(&on).unwrap();
+    assert_eq!(frame.cues.len(), 1);
+    assert_eq!(frame.strip_text(0), None);
+    let notice = crate::runtime::regional_wake_notice(&on).expect("the row speaks");
+    assert_eq!(notice, "WAKE 1 CUES, 0 NOT DRAWN OFF PICTURE 1");
+}
+
+// A replay that ended in a fault leaves live evidence unread because of it: that is not an error of
+// its own, so the fault is the one a caller reports. Without a fault the same leftover is an error.
+// REQ: OA-DSP-155
+#[test]
+fn live_evidence_left_after_a_fault_is_not_an_error_of_its_own() {
+    use crate::input_log_file::EvidenceCompare;
+    let live = || std::io::BufReader::new(&b"0\tstep\n1\tframe\n"[..]);
+    let mut a = EvidenceCompare::new(live());
+    a.push("0\tstep");
+    assert_eq!(
+        a.finish_after(false).unwrap_err(),
+        "record 1: replay ends before the live evidence"
+    );
+    let mut b = EvidenceCompare::new(live());
+    b.push("0\tstep");
+    assert_eq!(b.finish_after(true), Ok(1));
+    // A difference is reported either way.
+    let mut c = EvidenceCompare::new(live());
+    c.push("0\tother");
+    assert!(c.finish_after(true).unwrap_err().contains("differs"));
+    let mut d = EvidenceCompare::new(live());
+    d.push("0\tstep");
+    d.push("1\tframe");
+    assert_eq!(d.finish(), Ok(2));
+}
+
+// The types buffer is the one reserved when the session was made and is given back after each
+// frame, so a frame allocates nothing.
+// REQ: OA-DSP-156
+#[test]
+fn the_types_buffer_is_reserved_once_and_given_back_after_every_frame() {
+    let on = stepped(true, 3_000.0, true);
+    let (capacity, reserved) = crate::runtime::regional_wake_types_room(&on).unwrap();
+    assert!(reserved >= 2, "{reserved}");
+    assert!(capacity >= reserved, "{capacity} < {reserved}");
+    let mut s = session();
+    assert!(s.types_capacity() >= 16);
+    let mut buffer = s.take_types();
+    assert!(buffer.capacity() >= 16);
+    assert_eq!(s.types_capacity(), 0);
+    buffer.push((1, B744));
+    s.put_types(buffer);
+    assert_eq!(s.take_types(), vec![(1, B744)]);
+}
+
+// A frame keeps at most MAX_CUES cues: it has room below that and none at it.
+// REQ: OA-DSP-156
+#[test]
+fn a_frame_has_room_for_a_cue_below_the_maximum_and_none_at_it() {
+    let mut frame = WakeFrame::new();
+    let cue = WakeCue {
+        final_index: 0,
+        follower: 2,
+        leader: 1,
+        state: CueState::Normal,
+        gap_m: 1.0,
+        required_m: 1.0,
+        from_lat_e7: 0,
+        from_lon_e7: 0,
+        to_lat_e7: 0,
+        to_lon_e7: 0,
+    };
+    assert!(frame.has_room());
+    for _ in 0..MAX_CUES - 1 {
+        frame.cues.push(cue);
+    }
+    assert!(frame.has_room());
+    frame.cues.push(cue);
+    assert!(!frame.has_room());
+    frame.cues.push(cue);
+    assert!(!frame.has_room());
+}
+
+// A final whose region reaches exactly the plane's extent is accepted and one metre longer is
+// refused: the reach is the diagonal of the length and the half-width (12,000 and 16,000 give 20,000).
+// REQ: OA-DSP-155
+#[test]
+fn a_region_reaching_exactly_the_planes_extent_is_accepted() {
+    let text = |length: u32| {
+        format!(
+            "caution_margin_m 926\nfinal 28R lat_e7=419000000 lon_e7=-879000000 course_mdeg=270000 length_m={length} half_width_m=16000 floor_ft=0 ceiling_ft=10000\n"
+        )
+    };
+    let at = parse_config(text(12_000).as_bytes()).unwrap();
+    assert!(WakeSession::new(&at, 1).is_ok());
+    let over = parse_config(text(12_001).as_bytes()).unwrap();
+    assert!(WakeSession::new(&over, 1)
+        .err()
+        .unwrap()
+        .contains("past the plane's 20000 m"));
+}
+
+// The cue ends ahead of the follower, on the follower's own side of the final, whatever the course:
+// on a final of course 300 degrees with the pair 250 m right of it, the far end is where an
+// independent rotation puts a point 4,000 m closer to the threshold at the same offset.
+// REQ: OA-DSP-157
+#[test]
+fn the_far_end_is_on_the_followers_own_line_along_an_oblique_course() {
+    let course_deg = 300.0_f64;
+    let text = "caution_margin_m 926\nfinal OBL lat_e7=419000000 lon_e7=-879000000 course_mdeg=300000 length_m=19000 half_width_m=1000 floor_ft=0 ceiling_ft=10000\n";
+    let mut s = WakeSession::new(&parse_config(text.as_bytes()).unwrap(), 4).unwrap();
+    let plane = plane_new(41.9, -87.9).unwrap();
+    let (sin, cos) = (course_deg.to_radians().sin(), course_deg.to_radians().cos());
+    // A position `back` metres behind the threshold along the course and `right` of it.
+    let at = |back: f64, right: f64| {
+        let geo = to_geo(
+            &plane,
+            Local {
+                east_m: -back * sin + right * cos,
+                north_m: -back * cos - right * sin,
+            },
+        )
+        .unwrap();
+        (to_e7(geo.lat_deg).unwrap(), to_e7(geo.lon_deg).unwrap())
+    };
+    let with = |address: u32, back: f64| {
+        let (lat_e7, lon_e7) = at(back, 250.0);
+        let mut t = track(address, 0, 0.0, 3_000);
+        t.lat_e7 = lat_e7;
+        t.lon_e7 = lon_e7;
+        t
+    };
+    let tracks = [with(1, 2_000.0), with(2, 2_000.0 + B_F_M + 4_000.0)];
+    let frame = run(&mut s, 1, &tracks, &[(1, B744), (2, B738)]);
+    assert_eq!(frame.cues.len(), 1);
+    let cue = frame.cues[0];
+    assert_eq!(cue.required_m, B_F_M);
+    let (want_lat, want_lon) = at(2_000.0 + 4_000.0, 250.0);
+    assert!(
+        (cue.to_lat_e7 - want_lat).abs() <= 2,
+        "{} {want_lat}",
+        cue.to_lat_e7
+    );
+    assert!(
+        (cue.to_lon_e7 - want_lon).abs() <= 2,
+        "{} {want_lon}",
+        cue.to_lon_e7
+    );
+    let (from_lat, from_lon) = at(2_000.0 + B_F_M + 4_000.0, 250.0);
+    assert_eq!((cue.from_lat_e7, cue.from_lon_e7), (from_lat, from_lon));
+}

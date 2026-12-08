@@ -1075,7 +1075,7 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Capacity.** 16 aircraft are accepted and a seventeenth is refused and counted, never left out.
   - **Limits.** The caller gives the required separation of every pair used and the horizon; there is no wake
     table here. Only the aircraft next ahead is compared. A requirement behind a heavier aircraft further ahead is
-    not checked, so the caller must not treat a clear pair as clear of all wake. No product program runs this yet.
+    not checked, so the caller must not treat a clear pair as clear of all wake. The regional session runs it, with the wake table, when the run gives a wake config (OA-DSP-155 to OA-DSP-158).
 - **OA-DSP-147** The wake table (oa-terminal-aids, `wake`) gives an aircraft type designator's wake category and a pair
   of categories' required separation in trail on approach, from FAA Order JO 7110.65BB CHG 2: paragraph 5-5-4
   subparagraph h and its TBL 5-5-2 (Wake Turbulence Separation for On Approach), with the categories of the Pilot/Controller
@@ -1093,6 +1093,14 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Log.** `table_text` writes the order's SHA-256 and the minima in a fixed text so that a log can record its digest (OA-DSP-148).
   - **Limits.** The table holds the leader rows A to F and follower columns of TBL 5-5-2 only, and no figure of
     JO 7110.65 TBL 5-5-1 (directly behind), which applies to other cases.
+- **OA-DSP-148** A run records the digest of the wake table it read its minima from, and a replay under another table is
+  refused. The digest is the SHA-256 of `wake::table_text` (the SHA-256 of the order the types are read from, then the
+  nine rows of minima in tenths of a nautical mile), so a change to any figure, to a blank cell or to the edition of
+  the order changes it.
+  - **Log.** It is the second field of input record 36 (OA-DSP-155), after the config's digest. A replay whose build
+    holds another table is refused at that record naming both digests; the config's digest is checked first.
+  - **Tests.** `wake_session_tests.rs` (the digest is that of the table's text, and a log under another table is
+    refused naming both).
 - **OA-DSP-122** Every text role of the scope can take its size from a viewing profile of pixel pitch and viewing
   distance, and the row pitches and anchors follow the size. With no profile every picture is byte for byte today's.
   - **Fit.** Each row kind states the width and height it needs, a frame one pixel under either is refused, and the
@@ -1656,6 +1664,106 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Tests.** `block_places.rs` (the places, the line, the crossing tests at their edges, the order within a
     ring), `surveillance.rs` (the search against the exhaustive one, the cap, the crossing and the kept place) and
     `oa-demo-engine` (`label_placement_*`).
+- **OA-DSP-155** The regional session takes the wake cue config from `--wake-config FILE` on `run` and on `replay-log`, and
+  runs no wake check and draws no cue without it (HZ-WAKE-001). Every region size, limit and the caution margin are our own,
+  not FAA values.
+  - **Config.** Strict text of at most 4,096 bytes, read through the guard, in the form of the CRDA config (OA-FLT-064): one
+    line `caution_margin_m METRES` (1 to 20,000), then at most 8 lines `final NAME lat_e7=N lon_e7=N course_mdeg=N length_m=N
+    half_width_m=N floor_ft=N ceiling_ft=N`, with the same keys, units, ranges and refusals as the CRDA approach line. The
+    reference point of a final is its threshold and the course is the direction of flight on final, degrees TRUE. The
+    margin comes first and is given once. A repeated, missing, misplaced or out-of-range line, a repeated name, a ninth
+    final and a file with no final are refused naming the line. Nothing has a default: the file states every number, the
+    margin included.
+  - **Fit.** A final whose region reaches more than 20 km from its threshold (the local plane's extent, taken as the
+    square root of length squared plus half-width squared) is refused at startup, naming it.
+  - **Log.** Input record 36 is the SHA-256 of the file and the SHA-256 of the wake table (OA-DSP-148), written after
+    the CRDA and code bank records. A replay is given the same file again; another file is refused at that record
+    naming both digests, another table is refused naming both, and a replay given none is refused naming the digest.
+    A replay given a config whose log has no record 36 is refused, by name, at the first record after the setup
+    records (or at the end of a log of setup records alone). The run settings name the digest, the margin and each
+    final.
+  - **Tests.** `wake_session_tests.rs` (the file's every refusal at its bound) and `tests/wake_session.rs` (the digest,
+    the settings, the replay with the same file, another file and none).
+- **OA-DSP-156** Each scan, for each final of the config, the aircraft inside its region (OA-DSP-130's region test, both
+  edges included, and the altitude limits, both included) are put in order of distance to the threshold and each is
+  compared with the aircraft directly ahead of it (OA-DSP-121) against the wake minimum the table gives for the two
+  types (OA-DSP-147). The type of an aircraft is the type of the flight live at the centre that holds its address
+  (OA-FLT-072) and nothing else.
+  - **Types.** `flight::aircraft_types` lists `(address, type)` of every flight live at the centre, sorted by address.
+    A flight with no type gives all zero bytes, and so do two live flights holding one address with different types:
+    the type is never picked between two. An aircraft whose address no flight holds has no type. A type that is missing
+    or not in the table is never read as small, as a large aircraft or as having no minimum.
+  - **Reasons.** A pair that cannot be checked has no cue and is counted under exactly one reason, in this order of
+    precedence: a position the tracker does not vouch for (`COASTING`, `UNCERTAIN`, `MOVE UNCONFIRMED`,
+    `RADAR DISAGREES`, `FLAGS UNKNOWN`, `NO ALTITUDE`, the leader's before the follower's), then `NO TYPE`, then `TYPE NOT
+    IN TABLE`, then `NO WAKE MINIMUM` (both categories known and the table's cell blank). Such an aircraft stays in the order,
+    so that no aircraft is compared past it. The position reasons are those of OA-DSP-130. `NOT PLACED` counts a cue
+    whose far end has no place, and `OVER CAPACITY` the pairs of a final with more than 16 aircraft inside it (none of
+    its pairs is checked, since leaving one out would pair another with the wrong leader). A refusal of the library's
+    own checks is counted by name (duplicate address, a value out of range).
+  - **Limits.** Each aircraft is compared only with the one directly ahead. A heavier aircraft two ahead is not
+    checked, so a pair without a cue, or with a normal cue, is not clear of all wake. The cue has no look-ahead: the
+    gap now against the requirement now, with a closure horizon of zero. JO 7110.65BB paragraph 5-5-4h asks for the
+    TBL 5-5-2 minimum to exist at the time the preceding aircraft is over the landing threshold; the cue shows the
+    gap now, not the gap at that crossing, so a compression of the pair on final is not predicted. A pair ends when
+    its leader crosses the threshold: an aircraft at 0 m still leads and one just past it is not on the final. A final
+    holds at most 16 aircraft and a frame at most 120 cues (8 finals of 15 pairs).
+  - **No pair gate.** The pairs are those of the order of distance alone: there is no lateral or vertical gate
+    between the two aircraft of a pair. Aircraft on parallel finals inside one wide region, and aircraft stacked at
+    different altitudes on one final, are paired as if one behind the other, so such a config alerts more and never
+    less. The note to TBL 5-5-2 (JO 7110.65BB, parallel runways less than 2,500 feet apart are a single runway
+    because of the possible effects of wake turbulence) is the config's to apply: parallel runways closer than that
+    are one final of one region, and a final whose region holds both runways further apart is a config the author
+    has chosen.
+  - **Altitude band.** An aircraft inside the region on the map and outside the final's altitude limits is not on the
+    final. It is left out of every pair and counted, by aircraft, as `OUT OF ALT BAND` (OA-DSP-158).
+  - **Tests.** `wake_session_tests.rs` (each reason once, the input order, only the aircraft ahead, an aircraft leaving
+    by altitude, distance and width at their edges, two finals, the capacity, the library refusal) and
+    `flight.rs` (`aircraft_types_are_those_of_the_live_flights_by_address_and_a_contested_address_has_none`).
+- **OA-DSP-157** A pair that is checked is drawn as a cue (ATPA style) on the scope: a line along the final from the
+  trailing aircraft, ahead of it, to the point at the required wake distance, a tick across its far end and the gap now
+  against the required distance in nautical miles to a tenth (`3.2/4.0`), in `oa_display::wake_cue`. The cue is drawn
+  on the layer of the history trails, after the traffic is placed, so no block moves for it and a cue never hides an
+  aircraft. Nothing is added to the palette.
+  - **States.** Alert when the gap is under the required distance, caution when it is at least the required distance and
+    under it plus the margin the config gives, normal otherwise. Reaching a bound exactly is not under it. The
+    states are told apart by form and not by colour alone: normal is a solid one-pixel line in the dim text colour;
+    caution is a dashed one-pixel line in the alert colour with `C` before the figures; alert is a solid two-pixel
+    line in the alert colour with `W` before the figures, as the alert markers write caution and warning.
+  - **Figures.** The gap is rounded down to a tenth (a shortfall is never shown as the requirement, and exactly 2.0 NM is
+    shown as 2.0), and the required distance is the table's own tenths. A figure past 99.9 is shown as 99.9.
+    The far end is at the follower's own lateral offset and may lie past the threshold.
+  - **Source.** The required distance is the table's (OA-DSP-147, JO 7110.65BB CHG 2 TBL 5-5-2). ATPA is the FAA's
+    terminal automation function that gives a controller the required spacing between aircraft on final. The FAA's
+    own display rules for it (the cone, its colours, the states and the margin that gives a caution) were not found in
+    JO 7110.65BB chapters 2, 5, 13 and 14, in JO 7210.3 or in any public FAA document held for this project
+    (UK-013). So the form of the cue, the three states, the caution margin (stated by the config), the colours and
+    the figures' format are ours, not the FAA's.
+  - **Capacity.** At most 128 cues are read; a cue whose trailing aircraft is off the picture, or whose far end has no
+    place on it, is not drawn and is counted off the picture. The rows are reserved only when the run gives a
+    config, so no frame moves without one.
+  - **Tests.** `wake_cue.rs` (the text, the form of each state, the tick in every direction, off the picture, the
+    capacity), `wake_session_tests.rs` (each state at, just under and just over the required distance and the margin,
+    the far end's place, the figures' rounding) and `tests/wake_session.rs` (a cue drawn in each state, and a replay).
+- **OA-DSP-158** The status area speaks of the wake check only when a cue cannot be drawn, and every alert start and end is
+  in the alert log.
+  - **Status.** After the CRDA notice on the track-loss row, `WAKE n CUES, m NOT DRAWN` and each reason by name with
+    its count (`NO TYPE`, `TYPE NOT IN TABLE`, `NO WAKE MINIMUM`, the position reasons, `NOT PLACED`, `OVER CAPACITY`,
+    `OUT OF ALT BAND` (aircraft, not pairs), the library refusals), then `OFF PICTURE n` for cues off the picture and `ALERT LOG FULL n` for records the log had no
+    room for. When every cue is drawn the cues are the status and the row shows nothing. Without a track product the
+    row says `WAKE NO TRACK PRODUCT, NO CUES`. The notice gives way before any other, as the CRDA notice does.
+  - **Alert log.** An alert is a pair (final, follower, leader) in the alert state. Each scan, a start is recorded
+    for a pair newly in alert, and an end for a pair that was in alert and is not, with its reason: `CLEARED`
+    when the follower still has a cue, `NO CUE` when it has none (an aircraft left the region, the pair cannot be
+    checked, or the frame had no tracks). A new leader ends the alert behind the old one and starts one behind the new.
+    Ends come before starts, each in order of final, follower and leader. A start holds the gap and the requirement of
+    the scan it began on and an end those of the last scan the alert was in force. The log holds 65,536 records; one
+    past that is counted (`ALERT LOG FULL`). The run writes it as `wake-alerts.tsv` (listed in the manifest) when it
+    was given a config.
+  - **Limits.** The log is of the cue's alert state, which is ours (OA-DSP-157), and not a record of a loss of
+    separation. No other safety net reads it.
+  - **Tests.** `wake_session_tests.rs` (the status text with every count, silence when drawn, no track product, the
+    log's starts, ends and reasons, a new leader, a full log, a cloned session) and `tests/wake_session.rs`.
 - **OA-DSP-140** The number of tracks not eligible for 3 NM separation inside a 3 NM area (OA-CA-070) is shown as `ISR n` on
   the status strip's track-loss row, after the stop lines (INPUT LOG STOPPED, ALERT END NOT AUDITED) and before every other notice (route, ALT, hold, CRDA, codes), never dropped or cut (the other notices give way, last first), and the selected aircraft has a 3 NM ring only where 3 NM separation applies to it: inside a
   3 NM area and eligible. The ring is the controller's halo tool at 3.0 NM, drawn without entering a tool; an aircraft marked ISR

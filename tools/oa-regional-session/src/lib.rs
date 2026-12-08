@@ -116,6 +116,9 @@ pub mod sua;
 mod sua_tests;
 pub mod surveillance;
 pub mod track_counts;
+pub mod wake_session;
+#[cfg(test)]
+mod wake_session_tests;
 pub mod whole_nas;
 pub mod whole_nas_frames;
 

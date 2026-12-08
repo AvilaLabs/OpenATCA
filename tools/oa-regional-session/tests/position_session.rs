@@ -35,6 +35,7 @@ fn options(display: DisplayOptions) -> RegionalSessionOptions {
         mci: None,
         code_bank: None,
         sua: None,
+        wake: None,
     }
 }
 

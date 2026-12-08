@@ -103,7 +103,7 @@ impl CrdaConfig {
 
 /// A whole number written as digits with an optional leading minus: no plus sign, no space, no
 /// other character.
-fn integer(text: &str) -> Option<i64> {
+pub(crate) fn integer(text: &str) -> Option<i64> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     if digits.is_empty() || digits.len() > 11 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -128,14 +128,14 @@ fn keyed(token: Option<&&str>, key: &str, lo: i64, hi: i64) -> Result<i64, Strin
 }
 
 /// A token shown in a refusal: at most 16 characters, nothing that is not printable ASCII.
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     text.chars()
         .take(16)
         .map(|c| if c.is_ascii_graphic() { c } else { '?' })
         .collect()
 }
 
-fn approach_line(fields: &[&str]) -> Result<ApproachSpec, String> {
+pub(crate) fn approach_line(fields: &[&str]) -> Result<ApproachSpec, String> {
     let name = fields.get(1).ok_or("approach has no name")?;
     let name = parse_name(name)?;
     let value = |index: usize, key: &str, lo: i64, hi: i64| keyed(fields.get(index), key, lo, hi);
@@ -414,7 +414,7 @@ pub fn refusal_name(why: Refusal) -> &'static str {
     }
 }
 
-fn stopped_for(flags: u16) -> Option<Stopped> {
+pub(crate) fn stopped_for(flags: u16) -> Option<Stopped> {
     if flags & O_COAST != 0 {
         Some(Stopped::Coasting)
     } else if flags & O_UNCERTAIN != 0 {
@@ -611,11 +611,11 @@ impl Clone for CrdaSession {
     }
 }
 
-fn degrees_e7(value: i32) -> f64 {
+pub(crate) fn degrees_e7(value: i32) -> f64 {
     f64::from(value) / 1.0e7
 }
 
-fn distance(local: Local) -> f64 {
+pub(crate) fn distance(local: Local) -> f64 {
     oa_ieee::sqrt(local.east_m * local.east_m + local.north_m * local.north_m)
 }
 

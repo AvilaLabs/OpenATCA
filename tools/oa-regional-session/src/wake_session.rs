@@ -1,0 +1,1087 @@
+//! The in-trail wake check and its spacing cue in the regional session (OA-DSP-155 to OA-DSP-158).
+//! An option, off everywhere: without a config the session holds nothing, evaluates nothing and no
+//! frame byte changes.
+//!
+//! The config is a strict text file in the form of the CRDA config (OA-DSP-130): one line
+//! `caution_margin_m N`, then up to [`MAX_FINALS`] lines
+//! `final NAME lat_e7=N lon_e7=N course_mdeg=N length_m=N half_width_m=N floor_ft=N ceiling_ft=N`,
+//! every number an integer in the unit its key names, nothing with a default, every line a reader
+//! would have to guess at refused with its line number. The reference point of a final is its
+//! threshold and the course is the direction of flight on final, degrees TRUE.
+//!
+//! Each frame, for each final, the aircraft inside its region are ordered by distance to the
+//! threshold and each is compared with the one directly ahead ([`oa_terminal_aids::in_trail`]),
+//! against the wake minimum the table gives for the two types ([`oa_terminal_aids::wake`]). Only
+//! the aircraft next ahead is compared: a heavier aircraft two ahead is not checked. A pair that
+//! cannot be checked is counted, by one reason, and is given no cue. The type of an aircraft is
+//! the type of its flight (OA-FLT-072) and never anything else; one that is missing or not in the
+//! table is never read as small. An aircraft whose position the tracker does not vouch for stays
+//! in the order, so that no aircraft is compared past it, but a pair holding it is not checked.
+//! The caution margin and every limit here are our own, not FAA values.
+
+use crate::crda_session::{
+    approach_line, clip, degrees_e7, integer, refusal_name, stopped_for, ApproachSpec, Stopped,
+};
+use crate::sectors::name_text;
+use crate::surveillance::ObservedTrack;
+use oa_display::core::wake_cue::CueState;
+use oa_runway::plane::{plane_new, to_geo, to_local, Geo, Local, Plane, EXTENT_M};
+use oa_terminal_aids::crda::{self, Approach, Mode, Outcome, Point, REFUSALS};
+use oa_terminal_aids::in_trail::{self, Aircraft, Required, MAX_AIRCRAFT};
+use oa_terminal_aids::wake::{self, pair_wake, PairWake, TypeUnknown, METRES_PER_NM};
+use oa_track_core::{to_e7, NONE_I32};
+
+/// The largest config file, bytes: the CRDA config's.
+pub const MAX_CONFIG_BYTES: usize = crate::crda_session::MAX_CONFIG_BYTES;
+/// The most finals a config holds. Our own choice, as the CRDA config's pairs.
+pub const MAX_FINALS: usize = 8;
+/// The most cues one frame keeps: every pair of every final at capacity.
+pub const MAX_CUES: usize = MAX_FINALS * (MAX_AIRCRAFT - 1);
+const _: () = assert!(MAX_CUES <= oa_display::core::wake_cue::MAX_CUES);
+/// The most alert starts and ends the log holds. Our own choice; the rest are counted and the
+/// status row says so.
+pub const MAX_LOG: usize = 65_536;
+/// The largest caution margin a config may state, metres.
+pub const MAX_MARGIN_M: u32 = 20_000;
+
+/// The config file, read and checked. Fixed capacity, so the option is plain `Copy` data in the
+/// session options and costs nothing when absent.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WakeConfig {
+    sha256: [u8; 32],
+    margin_m: u32,
+    count: u8,
+    finals: [ApproachSpec; MAX_FINALS],
+}
+
+impl WakeConfig {
+    /// SHA-256 of the exact config bytes.
+    pub fn sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    /// The caution margin the file states, metres.
+    pub fn margin_m(&self) -> u32 {
+        self.margin_m
+    }
+
+    /// The finals the file states, in file order.
+    pub fn finals(&self) -> &[ApproachSpec] {
+        self.finals.get(..usize::from(self.count)).unwrap_or(&[])
+    }
+}
+
+/// Reads a wake config. Blank lines and lines starting `#` are skipped. The first line is
+/// `caution_margin_m N` (1 to [`MAX_MARGIN_M`]) and each later line is
+/// `final NAME lat_e7=N lon_e7=N course_mdeg=N length_m=N half_width_m=N floor_ft=N ceiling_ft=N`,
+/// as the CRDA config's approach (the course in thousandths of a degree TRUE; the floor and
+/// ceiling in feet of the frame's own pressure altitude). A repeated, missing, unknown or out of
+/// order line, a repeated name, more than [`MAX_FINALS`] finals and a file over
+/// [`MAX_CONFIG_BYTES`] are refused with the line number, and a file with no final is refused.
+pub fn parse_config(bytes: &[u8]) -> Result<WakeConfig, String> {
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(format!(
+            "wake config is {} bytes, over the {MAX_CONFIG_BYTES} allowed; shorten the file and start again",
+            bytes.len()
+        ));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|e| {
+        format!(
+            "wake config line {}: not UTF-8",
+            crate::input::utf8_error_line(bytes, &e)
+        )
+    })?;
+    let blank = ApproachSpec {
+        name: [0; 8],
+        lat_e7: 0,
+        lon_e7: 0,
+        course_mdeg: 0,
+        length_m: 1,
+        half_width_m: 1,
+        floor_ft: 0,
+        ceiling_ft: 1,
+    };
+    let mut config = WakeConfig {
+        sha256: oa_sha256::sha256(bytes),
+        margin_m: 0,
+        count: 0,
+        finals: [blank; MAX_FINALS],
+    };
+    let mut margin: Option<u32> = None;
+    for (index, line) in text.lines().enumerate() {
+        let number = index.saturating_add(1);
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        if fields.first().is_none_or(|first| first.starts_with('#')) {
+            continue;
+        }
+        let fail = |reason: String| format!("wake config line {number}: {reason}");
+        match fields.as_slice() {
+            ["caution_margin_m", metres] => {
+                if margin.is_some() {
+                    return Err(fail("caution_margin_m is repeated; give it once".into()));
+                }
+                let value = integer(metres)
+                    .filter(|v| (1..=i64::from(MAX_MARGIN_M)).contains(v))
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| {
+                        fail(format!(
+                            "caution_margin_m {} is not a whole number of metres from 1 to {MAX_MARGIN_M}",
+                            clip(metres)
+                        ))
+                    })?;
+                margin = Some(value);
+            }
+            ["final", ..] => {
+                if margin.is_none() {
+                    return Err(fail(
+                        "final before caution_margin_m; give the margin first".into(),
+                    ));
+                }
+                let spec = approach_line(&fields).map_err(fail)?;
+                if config.finals().iter().any(|f| f.name == spec.name) {
+                    return Err(fail(format!(
+                        "final {} is repeated; name each final once",
+                        name_text(&spec.name)
+                    )));
+                }
+                let slot = config
+                    .finals
+                    .get_mut(usize::from(config.count))
+                    .ok_or_else(|| fail(format!("more than {MAX_FINALS} finals; remove finals")))?;
+                *slot = spec;
+                config.count += 1;
+            }
+            _ => {
+                return Err(fail(
+                    "not caution_margin_m METRES or final NAME lat_e7=N lon_e7=N course_mdeg=N \
+                     length_m=N half_width_m=N floor_ft=N ceiling_ft=N"
+                        .into(),
+                ))
+            }
+        }
+    }
+    config.margin_m =
+        margin.ok_or("wake config has no caution_margin_m; add it and start again")?;
+    if config.count == 0 {
+        return Err("wake config names no final; add a final and start again".into());
+    }
+    Ok(config)
+}
+
+/// Why a pair on final has no cue on this frame. Each has a slot in [`WakeFrame::not_checked`] and
+/// a name in the status row. A pair is counted under exactly one.
+// A7.2: cold enum, size guard waived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotChecked {
+    /// An aircraft of the pair has no type (its flight states none, or no flight has its address).
+    NoType,
+    /// An aircraft of the pair has a type the wake table gives no category (UK-010).
+    TypeNotInTable,
+    /// Both categories are known and the table gives no wake minimum for the pair.
+    NoWakeMinimum,
+    /// An aircraft of the pair is coasting (`O_COAST`).
+    Coasting,
+    /// An aircraft of the pair has a 95% radius past the coast limit (`O_UNCERTAIN`).
+    Uncertain,
+    /// An aircraft of the pair jumped and no second report confirms it (`O_MOVE_UNCONFIRMED`).
+    MoveUnconfirmed,
+    /// A radar contradicts an aircraft of the pair (`O_RADAR_DISAGREES`).
+    RadarDisagrees,
+    /// The frame has no flag for an aircraft of the pair.
+    FlagsUnknown,
+    /// An aircraft of the pair is inside the region on the map and the frame has no altitude for it.
+    NoAltitude,
+    /// The cue's far end has no plane or does not fit the coordinates the session keeps.
+    NotPlaced,
+    /// The final has more than [`MAX_AIRCRAFT`] aircraft inside it, so none of its pairs is
+    /// checked; or the frame holds more than [`MAX_CUES`] cues.
+    OverCapacity,
+    /// An aircraft inside the region on the map is outside the final's altitude limits. It is
+    /// not on the final and is left out of every pair; this counts aircraft, not pairs.
+    OutOfAltBand,
+}
+
+/// Every [`NotChecked`], in the order of [`WakeFrame::not_checked`] and of the status row.
+pub const NOT_CHECKED: [NotChecked; 12] = [
+    NotChecked::NoType,
+    NotChecked::TypeNotInTable,
+    NotChecked::NoWakeMinimum,
+    NotChecked::Coasting,
+    NotChecked::Uncertain,
+    NotChecked::MoveUnconfirmed,
+    NotChecked::RadarDisagrees,
+    NotChecked::FlagsUnknown,
+    NotChecked::NoAltitude,
+    NotChecked::NotPlaced,
+    NotChecked::OverCapacity,
+    NotChecked::OutOfAltBand,
+];
+
+fn not_checked_index(why: NotChecked) -> usize {
+    match why {
+        NotChecked::NoType => 0,
+        NotChecked::TypeNotInTable => 1,
+        NotChecked::NoWakeMinimum => 2,
+        NotChecked::Coasting => 3,
+        NotChecked::Uncertain => 4,
+        NotChecked::MoveUnconfirmed => 5,
+        NotChecked::RadarDisagrees => 6,
+        NotChecked::FlagsUnknown => 7,
+        NotChecked::NoAltitude => 8,
+        NotChecked::NotPlaced => 9,
+        NotChecked::OverCapacity => 10,
+        NotChecked::OutOfAltBand => 11,
+    }
+}
+
+/// The name in the status row.
+pub fn not_checked_name(why: NotChecked) -> &'static str {
+    match why {
+        NotChecked::NoType => "NO TYPE",
+        NotChecked::TypeNotInTable => "TYPE NOT IN TABLE",
+        NotChecked::NoWakeMinimum => "NO WAKE MINIMUM",
+        NotChecked::Coasting => "COASTING",
+        NotChecked::Uncertain => "UNCERTAIN",
+        NotChecked::MoveUnconfirmed => "MOVE UNCONFIRMED",
+        NotChecked::RadarDisagrees => "RADAR DISAGREES",
+        NotChecked::FlagsUnknown => "FLAGS UNKNOWN",
+        NotChecked::NoAltitude => "NO ALTITUDE",
+        NotChecked::NotPlaced => "NOT PLACED",
+        NotChecked::OverCapacity => "OVER CAPACITY",
+        NotChecked::OutOfAltBand => "OUT OF ALT BAND",
+    }
+}
+
+fn from_stopped(why: Stopped) -> NotChecked {
+    match why {
+        Stopped::Coasting => NotChecked::Coasting,
+        Stopped::Uncertain => NotChecked::Uncertain,
+        Stopped::MoveUnconfirmed => NotChecked::MoveUnconfirmed,
+        Stopped::RadarDisagrees => NotChecked::RadarDisagrees,
+        Stopped::FlagsUnknown => NotChecked::FlagsUnknown,
+        Stopped::NoAltitude => NotChecked::NoAltitude,
+        Stopped::NotPlaced => NotChecked::NotPlaced,
+    }
+}
+
+/// The name of a refusal of the in-trail check in the status row.
+pub fn trail_refusal_name(why: in_trail::Refusal) -> &'static str {
+    match why {
+        in_trail::Refusal::OverCapacity => "CHECK OVER CAPACITY",
+        in_trail::Refusal::DuplicateKey => "DUPLICATE ADDRESS",
+        in_trail::Refusal::DistanceNotFinite => "DISTANCE NOT FINITE",
+        in_trail::Refusal::DistanceOutOfRange => "DISTANCE OUT OF RANGE",
+        in_trail::Refusal::SpeedNotFinite => "SPEED NOT FINITE",
+        in_trail::Refusal::SpeedOutOfRange => "SPEED OUT OF RANGE",
+        in_trail::Refusal::RequiredNotFinite => "REQUIRED NOT FINITE",
+        in_trail::Refusal::RequiredOutOfRange => "REQUIRED OUT OF RANGE",
+        in_trail::Refusal::HorizonNotFinite => "HORIZON NOT FINITE",
+        in_trail::Refusal::HorizonOutOfRange => "HORIZON OUT OF RANGE",
+    }
+}
+
+/// The state of a pair from its gap, its required wake distance and the caution margin, metres.
+/// Under the required distance is an alert; at it, or under it plus the margin, a caution; at that
+/// or more, normal. Reaching a bound exactly is not under it.
+pub fn cue_state(gap_m: f64, required_m: f64, margin_m: f64) -> CueState {
+    if gap_m < required_m {
+        CueState::Alert
+    } else if gap_m < required_m + margin_m {
+        CueState::Caution
+    } else {
+        CueState::Normal
+    }
+}
+
+/// The SHA-256 of the wake table's text (OA-DSP-148): the order's digest and every minimum, so a
+/// log records which table it was written under.
+pub fn table_sha256() -> [u8; 32] {
+    let mut text = [0u8; wake::TABLE_TEXT_MAX];
+    let n = wake::table_text(&mut text).unwrap_or(0);
+    oa_sha256::sha256(text.get(..n).unwrap_or(&[]))
+}
+
+/// A count of tenths as a `u16`. The cast saturates: zero for a negative or NaN, the largest for
+/// one too large.
+fn clamp_tenths(tenths: f64) -> u16 {
+    tenths as u16
+}
+
+/// Tenths of a nautical mile, rounded down. The metres are multiplied by ten first, so a gap of
+/// exactly 2 NM is exactly 20 and a shortfall of a metre is never shown as the requirement.
+pub fn tenths_nm_floor(metres: f64) -> u16 {
+    clamp_tenths((metres * 10.0 / METRES_PER_NM).floor())
+}
+
+/// Tenths of a nautical mile, to the nearest. The wake table's distances are whole tenths, so this
+/// gives back the tenths of the table.
+pub fn tenths_nm_round(metres: f64) -> u16 {
+    clamp_tenths((metres * 10.0 / METRES_PER_NM).round())
+}
+
+/// One cue kept: a trailing aircraft, the aircraft ahead of it and where the pair stands.
+// A7.2: cold struct, size guard waived; at most MAX_CUES per frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WakeCue {
+    /// The final, in file order from 0.
+    pub final_index: u8,
+    /// The trailing aircraft's and the leader's addresses.
+    pub follower: u32,
+    pub leader: u32,
+    pub state: CueState,
+    /// The distance between them along the final, metres, and the wake distance required.
+    pub gap_m: f64,
+    pub required_m: f64,
+    /// The trailing aircraft's position.
+    pub from_lat_e7: i32,
+    pub from_lon_e7: i32,
+    /// The point ahead of it at the required distance, along the final.
+    pub to_lat_e7: i32,
+    pub to_lon_e7: i32,
+}
+
+/// What one frame gave. The cue vector is reserved once for [`MAX_CUES`].
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Debug, PartialEq)]
+pub struct WakeFrame {
+    /// The kept cues: by final in file order, nearest follower first.
+    pub cues: Vec<WakeCue>,
+    /// Pairs with no cue, by [`not_checked_index`].
+    pub not_checked: [u32; NOT_CHECKED.len()],
+    /// What the region test counted: aircraft inside and outside a region, and each refusal.
+    pub region: crda::RefusalCounts,
+    /// What the in-trail check counted: calls accepted and each refusal.
+    pub trail: in_trail::RefusalCounts,
+    /// Alert starts and ends the log had no room for, over the run.
+    pub log_lost: u32,
+    /// The frame had no track product, so no aircraft was looked at.
+    pub tracks_unavailable: bool,
+}
+
+impl Clone for WakeFrame {
+    fn clone(&self) -> Self {
+        let mut cues = Vec::with_capacity(MAX_CUES);
+        cues.extend_from_slice(&self.cues);
+        Self {
+            cues,
+            not_checked: self.not_checked,
+            region: self.region,
+            trail: self.trail,
+            log_lost: self.log_lost,
+            tracks_unavailable: self.tracks_unavailable,
+        }
+    }
+}
+
+impl WakeFrame {
+    pub(crate) fn new() -> Self {
+        Self {
+            cues: Vec::with_capacity(MAX_CUES),
+            not_checked: [0; NOT_CHECKED.len()],
+            region: crda::RefusalCounts::default(),
+            trail: in_trail::RefusalCounts::default(),
+            log_lost: 0,
+            tracks_unavailable: false,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.cues.clear();
+        self.not_checked = [0; NOT_CHECKED.len()];
+        self.region = crda::RefusalCounts::default();
+        self.trail = in_trail::RefusalCounts::default();
+        self.tracks_unavailable = false;
+    }
+
+    /// Whether the frame can keep one more cue: it keeps at most [`MAX_CUES`].
+    pub(crate) fn has_room(&self) -> bool {
+        self.cues.len() < MAX_CUES
+    }
+
+    fn count(&mut self, why: NotChecked, pairs: u32) {
+        if let Some(slot) = self.not_checked.get_mut(not_checked_index(why)) {
+            *slot = slot.saturating_add(pairs);
+        }
+    }
+
+    /// How many pairs had no cue and how many checks or tests were refused, for any reason.
+    pub fn not_drawn(&self) -> u32 {
+        let refused = |counts: &[u32]| counts.iter().fold(0u32, |s, n| s.saturating_add(*n));
+        refused(&self.not_checked)
+            .saturating_add(refused(&self.region.refused))
+            .saturating_add(refused(&self.trail.refused))
+    }
+
+    /// The text for the track-loss row, only when something is wrong: a pair had no cue, a check
+    /// was refused, the log is full, a cue kept was outside the picture, or the tracks were
+    /// unavailable. It is [`Self::status_text`] and, for cues outside the picture, ` OFF PICTURE
+    /// n`. `None` otherwise: when every cue is drawn the cues are the status.
+    pub fn strip_text(&self, off_picture: u32) -> Option<String> {
+        if !self.tracks_unavailable
+            && self.not_drawn() == 0
+            && self.log_lost == 0
+            && off_picture == 0
+        {
+            return None;
+        }
+        let mut text = self.status_text();
+        if off_picture > 0 {
+            text.push_str(&format!(" OFF PICTURE {off_picture}"));
+        }
+        Some(text)
+    }
+
+    /// The status row: the cues kept, the pairs not, and each reason by name with its count.
+    pub fn status_text(&self) -> String {
+        if self.tracks_unavailable {
+            return "WAKE NO TRACK PRODUCT, NO CUES".to_owned();
+        }
+        let mut text = format!(
+            "WAKE {} CUES, {} NOT DRAWN",
+            self.cues.len(),
+            self.not_drawn()
+        );
+        let mut add = |name: &str, count: u32| {
+            if count > 0 {
+                text.push_str(&format!(" {name} {count}"));
+            }
+        };
+        for why in NOT_CHECKED {
+            add(
+                not_checked_name(why),
+                self.not_checked
+                    .get(not_checked_index(why))
+                    .copied()
+                    .unwrap_or(0),
+            );
+        }
+        for why in REFUSALS {
+            add(refusal_name(why), crda::refusal_count(&self.region, why));
+        }
+        for why in in_trail::REFUSALS {
+            add(
+                trail_refusal_name(why),
+                in_trail::refusal_count(&self.trail, why),
+            );
+        }
+        add("ALERT LOG FULL", self.log_lost);
+        text
+    }
+}
+
+/// How an alert ended.
+// A7.2: cold enum, size guard waived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    /// The pair is no longer under its required distance, or the follower has another leader.
+    Cleared,
+    /// The pair has no cue: an aircraft left the region, the pair cannot be checked, or the
+    /// frame had no tracks.
+    NoCue,
+}
+
+/// An alert starting or ending.
+// A7.2: cold enum, size guard waived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeEvent {
+    Start,
+    End(EndReason),
+}
+
+/// One record of the alert log. A start holds the gap and the required distance of the scan it
+/// began on; an end holds those of the last scan the alert was in force.
+// A7.2: cold struct, size guard waived; at most MAX_LOG per run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WakeLogEntry {
+    pub time_ns: i64,
+    pub final_index: u8,
+    pub follower: u32,
+    pub leader: u32,
+    pub event: WakeEvent,
+    pub gap_m: f64,
+    pub required_m: f64,
+}
+
+/// An alert in force.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OpenAlert {
+    final_index: u8,
+    follower: u32,
+    leader: u32,
+    gap_m: f64,
+    required_m: f64,
+}
+
+impl OpenAlert {
+    fn key(&self) -> (u8, u32, u32) {
+        (self.final_index, self.follower, self.leader)
+    }
+}
+
+/// An alert in force, made for the tests of the log.
+#[cfg(test)]
+pub(crate) struct OpenAlertForTests(pub(crate) OpenAlert);
+
+#[cfg(test)]
+impl OpenAlertForTests {
+    pub(crate) fn new() -> Self {
+        Self(OpenAlert {
+            final_index: 0,
+            follower: 2,
+            leader: 1,
+            gap_m: 1.0,
+            required_m: 2.0,
+        })
+    }
+}
+
+/// One final with its plane (about the threshold) and the library's inputs, made once.
+#[derive(Clone, Copy)]
+struct FinalGeometry {
+    plane: Plane,
+    approach: Approach,
+    floor_ft: i32,
+    ceiling_ft: i32,
+    sin: f64,
+    cos: f64,
+}
+
+fn geometry(index: usize, spec: &ApproachSpec) -> Result<FinalGeometry, String> {
+    let label = format!("wake final {} ({})", index + 1, name_text(&spec.name));
+    let plane = plane_new(degrees_e7(spec.lat_e7), degrees_e7(spec.lon_e7))
+        .ok_or_else(|| format!("{label} has no local plane at its threshold"))?;
+    // Every point of the region must have a plane, so that an aircraft with none is known to be
+    // outside it and is not a count.
+    let reach = oa_ieee::sqrt(
+        f64::from(spec.length_m) * f64::from(spec.length_m)
+            + f64::from(spec.half_width_m) * f64::from(spec.half_width_m),
+    );
+    if reach > EXTENT_M {
+        return Err(format!(
+            "{label} reaches {reach} m from its threshold, past the plane's {EXTENT_M} m; shorten the final"
+        ));
+    }
+    let course_deg = f64::from(spec.course_mdeg) / 1000.0;
+    let (sin, cos) = oa_math::sin_cos(course_deg.to_radians());
+    Ok(FinalGeometry {
+        plane,
+        approach: Approach {
+            reference: Point {
+                east_m: 0.0,
+                north_m: 0.0,
+            },
+            course_deg,
+            max_distance_m: f64::from(spec.length_m),
+            half_width_m: f64::from(spec.half_width_m),
+        },
+        floor_ft: spec.floor_ft,
+        ceiling_ft: spec.ceiling_ft,
+        sin,
+        cos,
+    })
+}
+
+/// One aircraft inside a final.
+#[derive(Clone, Copy)]
+struct Member {
+    address: u32,
+    distance_m: f64,
+    lateral_m: f64,
+    lat_e7: i32,
+    lon_e7: i32,
+    ty: [u8; 4],
+    /// Why a pair holding this aircraft cannot be checked, if it cannot.
+    trouble: Option<NotChecked>,
+}
+
+const EMPTY_MEMBER: Member = Member {
+    address: 0,
+    distance_m: 0.0,
+    lateral_m: 0.0,
+    lat_e7: 0,
+    lon_e7: 0,
+    ty: [0; 4],
+    trouble: None,
+};
+
+/// The type of the flight with an address, all zero when none states one.
+fn type_of(types: &[(u32, [u8; 4])], address: u32) -> [u8; 4] {
+    types
+        .binary_search_by_key(&address, |(a, _)| *a)
+        .ok()
+        .and_then(|i| types.get(i))
+        .map_or([0; 4], |&(_, ty)| ty)
+}
+
+/// Why the pair has no wake distance, or the distance.
+fn wake_of(leader: &Member, follower: &Member) -> Result<(), NotChecked> {
+    if let Some(why) = leader.trouble.or(follower.trouble) {
+        return Err(why);
+    }
+    match pair_wake(&leader.ty, &follower.ty) {
+        PairWake::Minimum(_) => Ok(()),
+        PairWake::NoMinimum => Err(NotChecked::NoWakeMinimum),
+        PairWake::Unknown(TypeUnknown::NoType) => Err(NotChecked::NoType),
+        PairWake::Unknown(TypeUnknown::NotInTable) => Err(NotChecked::TypeNotInTable),
+    }
+}
+
+/// The session's cues: the config's finals, the last frame's result and the alert log.
+pub struct WakeSession {
+    sha256: [u8; 32],
+    /// The SHA-256 of the wake table's text ([`table_sha256`]), logged with the config's.
+    table_sha256: [u8; 32],
+    margin_m: f64,
+    /// The name of each final, for the log's text.
+    names: Vec<[u8; 8]>,
+    finals: Vec<FinalGeometry>,
+    frame: WakeFrame,
+    open: Vec<OpenAlert>,
+    scratch: Vec<OpenAlert>,
+    log: Vec<WakeLogEntry>,
+    /// The type of each flight live at the centre, sorted by address, reserved at the flight
+    /// table's capacity so a frame allocates nothing.
+    types: Vec<(u32, [u8; 4])>,
+}
+
+impl Clone for WakeSession {
+    fn clone(&self) -> Self {
+        let mut finals = Vec::with_capacity(MAX_FINALS);
+        finals.extend_from_slice(&self.finals);
+        let mut open = Vec::with_capacity(MAX_CUES);
+        open.extend_from_slice(&self.open);
+        let mut log = Vec::with_capacity(MAX_LOG);
+        log.extend_from_slice(&self.log);
+        Self {
+            sha256: self.sha256,
+            table_sha256: self.table_sha256,
+            margin_m: self.margin_m,
+            names: self.names.clone(),
+            finals,
+            frame: self.frame.clone(),
+            open,
+            scratch: Vec::with_capacity(MAX_CUES),
+            log,
+            types: Vec::new(),
+        }
+    }
+}
+
+impl WakeSession {
+    /// The session for a config, or the final it refuses and why. Reserves what the config can
+    /// use, and room for `types_reserve` flights' types; nothing at all when the run gave no
+    /// config.
+    pub fn new(config: &WakeConfig, types_reserve: usize) -> Result<Box<Self>, String> {
+        let mut finals = Vec::with_capacity(MAX_FINALS);
+        for (index, spec) in config.finals().iter().enumerate() {
+            finals.push(geometry(index, spec)?);
+        }
+        Ok(Box::new(Self {
+            sha256: config.sha256(),
+            table_sha256: table_sha256(),
+            margin_m: f64::from(config.margin_m()),
+            names: config.finals().iter().map(|f| f.name).collect(),
+            finals,
+            frame: WakeFrame::new(),
+            open: Vec::with_capacity(MAX_CUES),
+            scratch: Vec::with_capacity(MAX_CUES),
+            log: Vec::with_capacity(MAX_LOG),
+            types: Vec::with_capacity(types_reserve),
+        }))
+    }
+
+    /// Hands out the reserved types buffer to be filled; `put_types` gives it back.
+    pub(crate) fn take_types(&mut self) -> Vec<(u32, [u8; 4])> {
+        std::mem::take(&mut self.types)
+    }
+
+    pub(crate) fn put_types(&mut self, types: Vec<(u32, [u8; 4])>) {
+        self.types = types;
+    }
+
+    /// The room of the reserved types buffer, for the tests.
+    #[cfg(test)]
+    pub(crate) fn types_capacity(&self) -> usize {
+        self.types.capacity()
+    }
+
+    /// The digest of the config file this session runs under.
+    pub fn config_sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    /// Checks the digests of the config and of the wake table a log was written under against
+    /// this session's: a replay under another config file or another table is refused, naming
+    /// both digests.
+    pub(crate) fn check_config(
+        &self,
+        logged: &[u8; 32],
+        logged_table: &[u8; 32],
+    ) -> Result<(), String> {
+        if *logged != self.sha256 {
+            return Err(format!(
+                "wake config {} is not the one the log was written under, {}; start with the config the log was written under",
+                oa_sha256::to_hex(&self.sha256),
+                oa_sha256::to_hex(logged)
+            ));
+        }
+        if *logged_table != self.table_sha256 {
+            return Err(format!(
+                "wake table {} is not the one the log was written under, {}; replay with the build the log was written under",
+                oa_sha256::to_hex(&self.table_sha256),
+                oa_sha256::to_hex(logged_table)
+            ));
+        }
+        Ok(())
+    }
+
+    /// The digest of the wake table this session runs under.
+    pub fn table_sha256(&self) -> [u8; 32] {
+        self.table_sha256
+    }
+
+    /// The last frame's result.
+    pub fn frame(&self) -> &WakeFrame {
+        &self.frame
+    }
+
+    /// The alert log: every alert start and end so far, in the order they happened.
+    pub fn log(&self) -> &[WakeLogEntry] {
+        &self.log
+    }
+
+    /// The alert log as the run's `wake-alerts.tsv`: a header, then one line for each start and
+    /// end in the order they happened. The time is the frame's, nanoseconds; the addresses are hex;
+    /// the gap and the required distance are metres to a decimetre.
+    pub fn log_tsv(&self) -> String {
+        let mut text = String::from(
+            "OA_REGIONAL_WAKE_ALERTS\t1\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\n",
+        );
+        for entry in &self.log {
+            let name = self
+                .names
+                .get(usize::from(entry.final_index))
+                .map_or_else(String::new, name_text);
+            let (event, reason) = match entry.event {
+                WakeEvent::Start => ("START", "-"),
+                WakeEvent::End(EndReason::Cleared) => ("END", "CLEARED"),
+                WakeEvent::End(EndReason::NoCue) => ("END", "NO CUE"),
+            };
+            text.push_str(&format!(
+                "{}\t{name}\t{:06X}\t{:06X}\t{event}\t{reason}\t{:.1}\t{:.1}\n",
+                entry.time_ns, entry.follower, entry.leader, entry.gap_m, entry.required_m
+            ));
+        }
+        text
+    }
+
+    /// Evaluates one tracker frame (the frame's time, whether the tracker product is available,
+    /// the tracks, the tracker's flag for each, and the type of each flight live at the centre,
+    /// sorted by address): for each final, each pair of neighbours, kept as a cue or counted by
+    /// name; then the alert log.
+    pub(crate) fn evaluate_rows(
+        &mut self,
+        time_ns: i64,
+        available: bool,
+        tracks: &[ObservedTrack],
+        flags: &[u16],
+        types: &[(u32, [u8; 4])],
+    ) {
+        self.frame.clear();
+        if !available {
+            self.frame.tracks_unavailable = true;
+        } else {
+            for (index, fin) in self.finals.iter().enumerate() {
+                evaluate_final(
+                    index,
+                    fin,
+                    self.margin_m,
+                    Inputs {
+                        tracks,
+                        flags,
+                        types,
+                    },
+                    &mut self.frame,
+                );
+            }
+        }
+        self.update_log(time_ns);
+    }
+
+    /// Opens a record for each alert that began and closes each that ended.
+    fn update_log(&mut self, time_ns: i64) {
+        let mut now = std::mem::take(&mut self.scratch);
+        now.clear();
+        now.extend(
+            self.frame
+                .cues
+                .iter()
+                .filter(|cue| cue.state == CueState::Alert)
+                .map(|cue| OpenAlert {
+                    final_index: cue.final_index,
+                    follower: cue.follower,
+                    leader: cue.leader,
+                    gap_m: cue.gap_m,
+                    required_m: cue.required_m,
+                }),
+        );
+        now.sort_unstable_by_key(OpenAlert::key);
+        for held in &self.open {
+            if now.iter().any(|a| a.key() == held.key()) {
+                continue;
+            }
+            // The follower still has a cue behind this leader or another one: the alert cleared;
+            // with no cue at all, the pair is gone.
+            let reason = if self
+                .frame
+                .cues
+                .iter()
+                .any(|cue| (cue.final_index, cue.follower) == (held.final_index, held.follower))
+            {
+                EndReason::Cleared
+            } else {
+                EndReason::NoCue
+            };
+            push_log(
+                &mut self.log,
+                &mut self.frame,
+                time_ns,
+                held,
+                WakeEvent::End(reason),
+            );
+        }
+        for fresh in &now {
+            if !self.open.iter().any(|a| a.key() == fresh.key()) {
+                push_log(
+                    &mut self.log,
+                    &mut self.frame,
+                    time_ns,
+                    fresh,
+                    WakeEvent::Start,
+                );
+            }
+        }
+        std::mem::swap(&mut self.open, &mut now);
+        self.scratch = now;
+    }
+
+    /// The run-settings lines: the digest, the margin and each final as the file stated it.
+    pub fn settings_text(config: &WakeConfig) -> String {
+        let mut text = format!(
+            "wake_config_sha256\t{}\nwake_caution_margin_m\t{}\nwake_finals\t{}\n",
+            oa_sha256::to_hex(&config.sha256()),
+            config.margin_m(),
+            config.finals().len()
+        );
+        for (index, a) in config.finals().iter().enumerate() {
+            text.push_str(&format!(
+                "wake_final_{}\t{} lat_e7={} lon_e7={} course_mdeg={} (true) length_m={} half_width_m={} floor_ft={} ceiling_ft={} (pressure altitude)\n",
+                index + 1,
+                name_text(&a.name),
+                a.lat_e7,
+                a.lon_e7,
+                a.course_mdeg,
+                a.length_m,
+                a.half_width_m,
+                a.floor_ft,
+                a.ceiling_ft
+            ));
+        }
+        text
+    }
+}
+
+/// Appends a record to the log, or counts it lost when the log is full.
+pub(crate) fn push_log(
+    log: &mut Vec<WakeLogEntry>,
+    frame: &mut WakeFrame,
+    time_ns: i64,
+    alert: &OpenAlert,
+    event: WakeEvent,
+) {
+    if log.len() >= MAX_LOG {
+        frame.log_lost = frame.log_lost.saturating_add(1);
+        return;
+    }
+    log.push(WakeLogEntry {
+        time_ns,
+        final_index: alert.final_index,
+        follower: alert.follower,
+        leader: alert.leader,
+        event,
+        gap_m: alert.gap_m,
+        required_m: alert.required_m,
+    });
+}
+
+/// The aircraft inside one final, in track order. A position outside the region, or outside its
+/// altitude limits, is not a member. An aircraft past [`MAX_AIRCRAFT`] is counted in the second
+/// value.
+fn members_of(
+    fin: &FinalGeometry,
+    inputs: Inputs<'_>,
+    frame: &mut WakeFrame,
+) -> ([Member; MAX_AIRCRAFT], usize, usize) {
+    let mut members = [EMPTY_MEMBER; MAX_AIRCRAFT];
+    let (mut n, mut extra) = (0usize, 0usize);
+    for (row, track) in inputs.tracks.iter().enumerate() {
+        let geo = Geo {
+            lat_deg: degrees_e7(track.lat_e7),
+            lon_deg: degrees_e7(track.lon_e7),
+        };
+        // A position with no plane is outside the final's region.
+        let Some(local) = to_local(&fin.plane, geo) else {
+            continue;
+        };
+        let position = Point {
+            east_m: local.east_m,
+            north_m: local.north_m,
+        };
+        // The aircraft's own frame on its own approach: the tie ghost is at its own distance and
+        // lateral offset, and exists only inside the region.
+        let Some(Outcome::Ghost(own)) = crda::ghost_counted(
+            position,
+            &fin.approach,
+            &fin.approach,
+            Mode::Tie,
+            &mut frame.region,
+        ) else {
+            continue;
+        };
+        let trouble = if track.altitude_ft == NONE_I32 {
+            Some(NotChecked::NoAltitude)
+        } else if track.altitude_ft < fin.floor_ft || track.altitude_ft > fin.ceiling_ft {
+            // Inside the region on the map and not on the final: said, not silently dropped.
+            frame.count(NotChecked::OutOfAltBand, 1);
+            continue;
+        } else {
+            match inputs.flags.get(row) {
+                None => Some(NotChecked::FlagsUnknown),
+                Some(flag) => stopped_for(*flag).map(from_stopped),
+            }
+        };
+        let Some(slot) = members.get_mut(n) else {
+            extra += 1;
+            continue;
+        };
+        *slot = Member {
+            address: track.address,
+            distance_m: own.distance_m,
+            lateral_m: own.lateral_m,
+            lat_e7: track.lat_e7,
+            lon_e7: track.lon_e7,
+            ty: type_of(inputs.types, track.address),
+            trouble,
+        };
+        n += 1;
+    }
+    (members, n, extra)
+}
+
+/// The required wake distance of every ordered pair, by position in `members`; zero where there is
+/// none (such a pair is never read).
+fn required_matrix(members: &[Member]) -> Required {
+    let mut required = [[0.0; MAX_AIRCRAFT]; MAX_AIRCRAFT];
+    for (l, leader) in members.iter().enumerate() {
+        for (f, follower) in members.iter().enumerate() {
+            if let PairWake::Minimum(metres) = pair_wake(&leader.ty, &follower.ty) {
+                if let Some(cell) = required.get_mut(l).and_then(|row| row.get_mut(f)) {
+                    *cell = metres;
+                }
+            }
+        }
+    }
+    required
+}
+
+/// The point ahead of `follower` along the final at
+/// `required_m`, at the follower's own lateral offset, as a position in 1e-7 degrees.
+fn far_end(fin: &FinalGeometry, follower: &Member, required_m: f64) -> Option<(i32, i32)> {
+    let ahead = follower.distance_m - required_m;
+    let local = Local {
+        east_m: -ahead * fin.sin + follower.lateral_m * fin.cos,
+        north_m: -ahead * fin.cos - follower.lateral_m * fin.sin,
+    };
+    let geo = to_geo(&fin.plane, local)?;
+    Some((to_e7(geo.lat_deg)?, to_e7(geo.lon_deg)?))
+}
+
+/// What a frame is evaluated from.
+#[derive(Clone, Copy)]
+struct Inputs<'a> {
+    tracks: &'a [ObservedTrack],
+    flags: &'a [u16],
+    /// The type of each flight live at the centre, sorted by address.
+    types: &'a [(u32, [u8; 4])],
+}
+
+fn evaluate_final(
+    index: usize,
+    fin: &FinalGeometry,
+    margin_m: f64,
+    inputs: Inputs<'_>,
+    frame: &mut WakeFrame,
+) {
+    let (members, n, extra) = members_of(fin, inputs, frame);
+    let pairs = |aircraft: usize| u32::try_from(aircraft.saturating_sub(1)).unwrap_or(u32::MAX);
+    if extra > 0 {
+        // Leaving an aircraft out would compare another with the wrong leader.
+        frame.count(NotChecked::OverCapacity, pairs(n + extra));
+        return;
+    }
+    // One aircraft, or none, has nothing ahead of it to be compared with.
+    let Some(members) = members.get(..n).filter(|m| m.len() >= 2) else {
+        return;
+    };
+    let mut aircraft = [Aircraft {
+        key: 0,
+        distance_m: 0.0,
+        speed_mps: 0.0,
+    }; MAX_AIRCRAFT];
+    for (slot, m) in aircraft.iter_mut().zip(members) {
+        *slot = Aircraft {
+            key: m.address,
+            distance_m: m.distance_m,
+            // The cue has no look-ahead: the gap now against the requirement now.
+            speed_mps: 0.0,
+        };
+    }
+    let Some(aircraft) = aircraft.get(..members.len()) else {
+        return;
+    };
+    let required = required_matrix(members);
+    let Some(report) = in_trail::assess_counted(aircraft, &required, 0.0, &mut frame.trail) else {
+        return;
+    };
+    for row in report.rows() {
+        let (Some(leader), Some(follower)) = (members.get(row.leader), members.get(row.follower))
+        else {
+            continue;
+        };
+        if let Err(why) = wake_of(leader, follower) {
+            frame.count(why, 1);
+            continue;
+        }
+        let Some((to_lat_e7, to_lon_e7)) = far_end(fin, follower, row.required_m) else {
+            frame.count(NotChecked::NotPlaced, 1);
+            continue;
+        };
+        let (Ok(final_index), true) = (u8::try_from(index), frame.has_room()) else {
+            frame.count(NotChecked::OverCapacity, 1);
+            continue;
+        };
+        frame.cues.push(WakeCue {
+            final_index,
+            follower: follower.address,
+            leader: leader.address,
+            state: cue_state(row.gap_m, row.required_m, margin_m),
+            gap_m: row.gap_m,
+            required_m: row.required_m,
+            from_lat_e7: follower.lat_e7,
+            from_lon_e7: follower.lon_e7,
+            to_lat_e7,
+            to_lon_e7,
+        });
+    }
+}

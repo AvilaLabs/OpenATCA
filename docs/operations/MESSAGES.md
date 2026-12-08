@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-519 texts, 479 of them failures or refusals: 118 already named a next action, 351 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+530 texts, 490 of them failures or refusals: 129 already named a next action, 351 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -528,3 +528,14 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-517 | `the position must be unit 1 to {positions}` | the unit of a sign-in entry is not one of the positions of a demo of more than two | the text gives the units | `crates/oa-relief/src/core/signin.rs` |
 | MSG-518 | `controller {} is repeated; name each controller once` | the registry names a controller twice | name each controller once | `crates/oa-relief/src/shell/registry.rs` |
 | MSG-519 | `CST` | a track the position owns is coasting, so the full block of the ERAM look says CST where its ground speed would be | none: not a failure | `crates/oa-display/src/core/traffic.rs` |
+| MSG-520 | `caution_margin_m is repeated; give it once` | the wake config states caution_margin_m twice | give it once | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-521 | `caution_margin_m {} is not a whole number of metres from 1 to {MAX_MARGIN_M}` | the wake config's caution margin is not a whole number of metres in range | give a whole number of metres from 1 to 20000 | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-522 | `final before caution_margin_m; give the margin first` | a final line comes before the caution margin line | give the margin first | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-523 | `final {} is repeated; name each final once` | the wake config names the same final twice | name each final once | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-524 | `more than {MAX_FINALS} finals; remove finals` | the wake config has more than 8 finals | remove finals | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-525 | `not caution_margin_m METRES or final NAME lat_e7=N lon_e7=N course_mdeg=N length_m=N half_width_m=N floor_ft=N ceiling_ft=N` | a line of the wake config is neither the margin nor a final | the text lists the two forms a line takes | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-526 | `wake config is {} bytes, over the {MAX_CONFIG_BYTES} allowed; shorten the file and start again` | the wake config file is over its size limit | shorten the file and start again | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-527 | `wake config names no final; add a final and start again` | the wake config has no final | add a final and start again | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-528 | `wake config {} is not the one the log was written under, {}; start with the config the log was written under` | a replay is started with another wake config than the log's | start with the config the log was written under | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-529 | `{label} reaches {reach} m from its threshold, past the plane's {EXTENT_M} m; shorten the final` | a final's region reaches past the local plane | shorten the final | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-530 | `wake table {} is not the one the log was written under, {}; replay with the build the log was written under` | a replay is started under a build whose wake table differs from the log's | replay with the build the log was written under | `tools/oa-regional-session/src/wake_session.rs` |

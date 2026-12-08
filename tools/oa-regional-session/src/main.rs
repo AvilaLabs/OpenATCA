@@ -123,6 +123,7 @@ fn arguments_from(
     let mut mci = None;
     let mut code_bank = None;
     let mut sua = None;
+    let mut wake = None;
     let mut radar_fusion = false;
     let mut radar_registration = false;
     // No count of arguments is kept: every flag is taken once (a repeat falls to the refusal arm),
@@ -234,6 +235,20 @@ fn arguments_from(
                 .map_err(CliError::Runtime)?;
                 sua = Some(
                     oa_regional_session::sua::parse_file(&bytes)
+                        .map_err(|e| CliError::Runtime(format!("{}: {e}", path.display())))?,
+                );
+            }
+            // The wake cue config (OA-DSP-155). A replay is given the same file again: the log
+            // holds only its digest, and a different file is refused by name.
+            Some("--wake-config") if execute && wake.is_none() => {
+                let path = args.next().map(PathBuf::from).ok_or(CliError::Usage)?;
+                let bytes = oa_regional_session::cli::read_guarded(
+                    &path,
+                    oa_regional_session::wake_session::MAX_CONFIG_BYTES,
+                )
+                .map_err(CliError::Runtime)?;
+                wake = Some(
+                    oa_regional_session::wake_session::parse_config(&bytes)
                         .map_err(|e| CliError::Runtime(format!("{}: {e}", path.display())))?,
                 );
             }
@@ -478,6 +493,7 @@ fn arguments_from(
     options.mci = mci;
     options.code_bank = code_bank;
     options.sua = sua;
+    options.wake = wake;
     if radar_registration && !radar_fusion {
         eprintln!("--radar-registration needs --radar-fusion");
         return Err(CliError::Usage);
@@ -757,6 +773,7 @@ fn session_options_with_warmup_and_view(
         mci: None,
         code_bank: None,
         sua: None,
+        wake: None,
     })
 }
 
@@ -2032,3 +2049,54 @@ mod tests {
 #[cfg(test)]
 #[path = "main_seventh_tests.rs"]
 mod seventh_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod wake_flag_tests {
+    use super::*;
+
+    const CONFIG: &str = "caution_margin_m 926\nfinal 27 lat_e7=413000000 lon_e7=-860000000 course_mdeg=270000 length_m=19000 half_width_m=500 floor_ft=0 ceiling_ft=20000\n";
+
+    fn parse(args: &[&str]) -> Result<Arguments, CliError> {
+        arguments_from(args.iter().map(std::ffi::OsString::from))
+    }
+
+    // `--wake-config` names a file once, on a command that runs a session (OA-DSP-155): the file is
+    // read and parsed, a second one is refused, `stage` takes none, and a run without it has none.
+    // REQ: OA-DSP-155
+    #[test]
+    fn the_wake_config_flag_is_taken_once_and_only_by_a_command_that_runs() {
+        let path = std::env::temp_dir().join(format!("oa-wake-flag-{}.cfg", std::process::id()));
+        std::fs::write(&path, CONFIG).unwrap();
+        let file = path.to_str().unwrap();
+        let base = ["run", "--input", "in", "--out", "out", "--synthetic-model"];
+        let with = |extra: &[&str]| {
+            let mut all = base.to_vec();
+            all.extend_from_slice(extra);
+            parse(&all)
+        };
+        let one = with(&["--wake-config", file]).ok().unwrap();
+        let held = one.options.wake.unwrap();
+        assert_eq!(held.sha256(), oa_sha256::sha256(CONFIG.as_bytes()));
+        assert_eq!(held.finals().len(), 1);
+        assert!(with(&[]).ok().unwrap().options.wake.is_none());
+        assert!(with(&["--wake-config", file, "--wake-config", file]).is_err());
+        assert!(parse(&[
+            "stage",
+            "--input",
+            "in",
+            "--out",
+            "out",
+            "--wake-config",
+            file
+        ])
+        .is_err());
+        assert!(with(&["--wake-config"]).is_err());
+        std::fs::write(&path, "caution_margin_m 0\n").unwrap();
+        assert!(matches!(
+            with(&["--wake-config", file]),
+            Err(CliError::Runtime(text)) if text.contains("caution_margin_m 0")
+        ));
+        let _ = std::fs::remove_file(&path);
+    }
+}
