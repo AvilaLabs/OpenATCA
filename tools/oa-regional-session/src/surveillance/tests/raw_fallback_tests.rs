@@ -533,3 +533,244 @@ fn an_unbuildable_tracker_output_steps_down_to_the_raw_picture_and_the_session_g
     assert_eq!(frame.track_product, ProductAvailability::Available);
     assert!(!frame.tracks.is_empty());
 }
+
+/// Stats after `bump` has changed one counter of the zero stats.
+fn moved(bump: impl FnOnce(&mut TrackerStats)) -> TrackerStats {
+    let mut after = TrackerStats::default();
+    bump(&mut after);
+    after
+}
+
+// The detector reads the counters that say what became of a report: none moved is unexplained, and
+// each one of them moving, taken or counted for a reason, is explained. The counters of other work
+// (ticks, rows, tracks ended or confirmed, restarts of a tentative track, the offers) are no account.
+// REQ: OA-DSP-146
+#[test]
+fn a_report_is_unexplained_only_when_no_counter_of_its_disposition_moved() {
+    let before = TrackerStats::default();
+    assert!(counters_unmoved(&before, &before));
+    let explained: [fn(&mut TrackerStats); 14] = [
+        |s| s.applied += 1,
+        |s| s.started += 1,
+        |s| s.refiltered += 1,
+        |s| s.resyncs += 1,
+        |s| s.duplicates += 1,
+        |s| s.late_window += 1,
+        |s| s.late_ring += 1,
+        |s| s.time_held += 1,
+        |s| s.time_future_dropped += 1,
+        |s| s.refused[s.refused.len() - 1] += 1,
+        |s| s.jump_rejected += 1,
+        |s| s.numerical_refused += 1,
+        |s| s.capacity_refused += 1,
+        |s| s.refused[0] += 1,
+    ];
+    for (n, bump) in explained.into_iter().enumerate() {
+        assert!(!counters_unmoved(&before, &moved(bump)), "counter {n}");
+    }
+    let no_account: [fn(&mut TrackerStats); 8] = [
+        |s| s.offered += 1,
+        |s| s.ticks += 1,
+        |s| s.rows_computed += 1,
+        |s| s.ended[0] += 1,
+        |s| s.confirmed += 1,
+        |s| s.init_implausible += 1,
+        |s| s.init_window_expired += 1,
+        |s| s.alt_rejected += 1,
+    ];
+    for (n, bump) in no_account.into_iter().enumerate() {
+        assert!(counters_unmoved(&before, &moved(bump)), "other counter {n}");
+    }
+}
+
+/// The raw state after one answer for a report noted in a frame of the session's own clock.
+fn answered(
+    flags: (bool, bool),
+    fusion: Option<bool>,
+    after: &TrackerStats,
+    silent_drop: bool,
+) -> crate::raw_fallback::RawFallback {
+    let mut raw = crate::raw_fallback::RawFallback::new(10);
+    raw.begin_frame(SECOND_NS);
+    if silent_drop {
+        raw.set_injected_drop(1);
+    }
+    raw.note_report(A, (SECOND_NS, SECOND_NS, 0, 0));
+    note_raw_answer(&mut raw, flags, fusion, &TrackerStats::default(), after);
+    raw
+}
+
+fn unexplained_of(raw: &crate::raw_fallback::RawFallback) -> u32 {
+    let mut raw = raw.clone();
+    raw.evaluate(SECOND_NS, true);
+    u32::try_from(raw.counts().unexplained).unwrap()
+}
+
+// note_raw_answer counts a report that moved nothing as unexplained, and does not count a report
+// the tracker took or counted a reason for, one the drill made it refuse, one whose application
+// failed (that is the fault already counted), one the fusion queued, or one it refused.
+// REQ: OA-DSP-146
+#[test]
+fn the_answer_counts_a_silent_report_and_leaves_every_other_uncounted() {
+    let none = TrackerStats::default();
+    assert_eq!(
+        unexplained_of(&answered((false, true), None, &none, false)),
+        1
+    );
+    // Dropped silently by the drill: not offered to the tracker, nothing moved.
+    assert_eq!(
+        unexplained_of(&answered((true, true), None, &none, true)),
+        1
+    );
+    // The drill's counted refusal (the full failure) is explained by the drill.
+    assert_eq!(
+        unexplained_of(&answered((true, true), None, &none, false)),
+        0
+    );
+    // A tracker that panicked on it is the fault, not a shortfall.
+    assert_eq!(
+        unexplained_of(&answered((false, false), None, &none, false)),
+        0
+    );
+    // Taken, and counted for a reason.
+    let taken = moved(|s| s.applied += 1);
+    let jump = moved(|s| s.jump_rejected += 1);
+    assert_eq!(
+        unexplained_of(&answered((false, true), None, &taken, false)),
+        0
+    );
+    assert_eq!(
+        unexplained_of(&answered((false, true), None, &jump, false)),
+        0
+    );
+    // The fusion's own answer is read, whatever the counters did.
+    for queued in [true, false] {
+        assert_eq!(
+            unexplained_of(&answered((false, true), Some(queued), &none, false)),
+            0
+        );
+    }
+}
+
+/// One frame of `n` reports of other aircraft besides `A`, finished in the mode that withheld the
+/// tracks for `reason`, as the runtime does.
+fn withheld_frame(
+    s: &mut Surveillance,
+    t: i64,
+    reason: ProductUnavailableReason,
+) -> Result<SurveillanceFrame, String> {
+    let time = t * SECOND_NS;
+    surveillance_begin(s, time)?;
+    let mut event = position(time, time, A, u64::try_from(t).unwrap() * 10);
+    event.identity.flight_gufi = u128::from(A);
+    surveillance_event(s, &event)?;
+    surveillance_evaluate_tracking(s, time, false);
+    surveillance_finish_with_visibility(s, None, false, Some(reason))
+}
+
+// A frame a mode withheld whose tracker output cannot be built keeps the mode's own reason: it is
+// counted, the picture is not entered, and the session goes on to the next frame.
+// REQ: OA-DSP-146
+#[test]
+fn a_withheld_mode_frame_that_cannot_be_built_keeps_its_reason_and_the_session_goes_on() {
+    for reason in [
+        ProductUnavailableReason::OperatorSelectedFlightDataOnly,
+        ProductUnavailableReason::SurveillanceFeedUnavailable,
+    ] {
+        let mut s = session();
+        withheld_frame(&mut s, 1, reason).expect("first frame");
+        surveillance_inject_output_failure(&mut s, true);
+        let frame = withheld_frame(&mut s, 2, reason).expect("a frame, not an error");
+        let withheld = ProductAvailability::Withheld(reason);
+        assert_eq!(
+            (frame.track_product, frame.ca_product),
+            (withheld, withheld)
+        );
+        let raw = s.raw.counts();
+        assert_eq!(
+            (raw.build_faults, raw.enters, raw.active),
+            (1, 0, false),
+            "{reason:?}"
+        );
+        assert!(s.raw.log().is_empty());
+        assert!(frame.tracks.is_empty());
+        surveillance_inject_output_failure(&mut s, false);
+        withheld_frame(&mut s, 3, reason).expect("the next frame");
+        assert_eq!(s.raw.counts().build_faults, 1);
+    }
+}
+
+/// A frame as the runtime runs it, finished with the rows failing with `error`.
+fn frame_failing_with(error: &'static str) -> (Result<SurveillanceFrame, String>, Surveillance) {
+    let mut s = session();
+    drilled_frame(&mut s, 1, 5);
+    s.test_prepare_error = Some(error);
+    let time = 2 * SECOND_NS;
+    surveillance_begin(&mut s, time).expect("begin");
+    let raw = surveillance_evaluate_tracking(&mut s, time, true);
+    let reason = raw.then_some(ProductUnavailableReason::TrackingFailed);
+    let result = surveillance_finish_with_visibility(&mut s, None, !raw, reason);
+    (result, s)
+}
+
+// Only a lack of room steps down: lost work, a full table, a count that overflowed and the live
+// identity budget. The invariants stay terminal with their own text, and the session is poisoned.
+// REQ: OA-DSP-146
+#[test]
+fn only_capacity_and_overflow_failures_of_the_output_recover_and_the_rest_end_the_session() {
+    for room in [
+        "tracker output lost work",
+        "current track capacity exhausted",
+        "dropped track count overflow",
+        "tracker live identity budget exceeded",
+    ] {
+        let (result, s) = frame_failing_with(room);
+        assert!(result.is_ok(), "{room}");
+        assert_eq!(s.raw.log().last().and_then(|c| c.error), Some(room));
+        assert!(!s.failed);
+    }
+    for broken in [
+        "emitted row has no live track",
+        "tracker snapshot contains future source evidence",
+        "invalid tracker radius",
+        "inconsistent tracker output columns",
+    ] {
+        let (result, s) = frame_failing_with(broken);
+        assert_eq!(result.err().as_deref(), Some(broken));
+        assert!(s.failed);
+        assert_eq!(s.raw.counts().build_faults, 0);
+    }
+}
+
+// The callsigns of the tracks survive a frame with no rows: the tracks are still there.
+// REQ: OA-DSP-146
+#[test]
+fn an_unbuilt_frame_keeps_the_callsigns_of_the_tracks() {
+    let mut s = session();
+    for t in 1..=3 {
+        drilled_frame(&mut s, t, 5);
+    }
+    surveillance_inject_output_failure(&mut s, true);
+    let time = 4 * SECOND_NS;
+    surveillance_begin(&mut s, time).expect("begin");
+    let event = position(time, time, A, 400);
+    surveillance_event(&mut s, &event).expect("event");
+    // Evidence of the report just taken: a frame that built its rows would keep it, so would this.
+    s.track_callsigns.insert(
+        A,
+        TrackCallsignEvidence {
+            callsign: [b'A'; 8],
+            source_ns: time,
+        },
+    );
+    let raw = surveillance_evaluate_tracking(&mut s, time, true);
+    surveillance_finish_with_visibility(
+        &mut s,
+        None,
+        !raw,
+        Some(ProductUnavailableReason::TrackingFailed),
+    )
+    .expect("finish");
+    assert_eq!(s.raw.counts().build_faults, 1);
+    assert_eq!(s.track_callsigns.len(), 1);
+}

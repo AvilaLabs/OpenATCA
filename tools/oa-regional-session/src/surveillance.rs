@@ -480,6 +480,9 @@ pub struct Surveillance {
     withheld_rows: (Vec<ObservedTrack>, Vec<u16>),
     /// The last frame's rows are in `withheld_rows`.
     withheld_held: bool,
+    /// The frame being finished has no rows because the tracker's output could not be built
+    /// (OA-DSP-146): its nets hold their alerts, its callsigns are kept, and it holds no rows.
+    unbuilt: bool,
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
     fast_rates_table_full: u64,
@@ -567,6 +570,12 @@ pub struct Surveillance {
     /// Test fault injection: the least number of data blocks the frame reports not placed.
     #[cfg(test)]
     test_force_data_blocks: usize,
+    /// Test fault injection: the error the frame's rows fail with, before they are built.
+    #[cfg(test)]
+    test_prepare_error: Option<&'static str>,
+    /// Test fault injection: the frame's products fail after its rows are built.
+    #[cfg(test)]
+    test_products_error: bool,
 }
 
 /// Where a session's conflict-alert settings came from.
@@ -1072,6 +1081,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         keep_withheld_rows: source.keep_withheld_rows,
         withheld_rows: (Vec::new(), Vec::new()),
         withheld_held: false,
+        unbuilt: false,
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
         fast_rates_table_full: source.fast_rates_table_full,
@@ -1121,6 +1131,10 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         test_keep_all_rows: source.test_keep_all_rows,
         #[cfg(test)]
         test_force_data_blocks: source.test_force_data_blocks,
+        #[cfg(test)]
+        test_prepare_error: source.test_prepare_error,
+        #[cfg(test)]
+        test_products_error: source.test_products_error,
     })
 }
 
@@ -2434,6 +2448,7 @@ pub fn surveillance_new_with_profile_and_ca(
         keep_withheld_rows: false,
         withheld_rows: (Vec::new(), Vec::new()),
         withheld_held: false,
+        unbuilt: false,
         tracks_dropped_in_outage: 0,
         baro_table_full: 0,
         fast_rates_table_full: 0,
@@ -2482,6 +2497,10 @@ pub fn surveillance_new_with_profile_and_ca(
         test_keep_all_rows: false,
         #[cfg(test)]
         test_force_data_blocks: 0,
+        #[cfg(test)]
+        test_prepare_error: None,
+        #[cfg(test)]
+        test_products_error: false,
         previous_ns: None,
         frames: 0,
         completed: true,
@@ -3670,8 +3689,10 @@ fn note_raw_answer(
         raw.note_fault();
     }
     // A report the tracker was offered (or the drill dropped before it counted anything) that moved
-    // none of its counters is a loss no reason explains. The fusion queues a report without a
-    // count, so it has none to read; a refusal the drill counts is explained.
+    // none of the counters that say what became of it is a loss no reason explains. LIMIT: the
+    // fusion queues a report and applies it when its bucket completes, so it has no count to read
+    // here and a partial failure under it is not detected (RAW-FALLBACK-HOLES). A refusal the drill
+    // counts is explained, and a tracker that panicked is the fault already counted.
     let silent = fusion_queued.is_none() && applied && !injected && counters_unmoved(before, after);
     if silent || raw.last_was_silent_drop() {
         raw.note_unexplained();
@@ -3683,12 +3704,25 @@ fn note_raw_answer(
     });
 }
 
-/// Whether the tracker moved no counter at all but the count of reports offered: it neither took
-/// the report nor counted a reason for leaving it.
+/// Whether the tracker moved none of the counters that say what became of a report: the ones
+/// [`raw_outcome`] reads (taken, duplicate, late, held) and every refusal (by validation, a jump,
+/// a numerical failure, a full table). It neither took the report nor counted a reason for leaving
+/// it. Movements of other counters (ticks, rows computed, tracks ended or confirmed, restarts of a
+/// tentative track) are not an account of the report and do not count.
 fn counters_unmoved(before: &TrackerStats, after: &TrackerStats) -> bool {
-    let mut now = *after;
-    now.offered = before.offered;
-    now == *before
+    after.applied == before.applied
+        && after.started == before.started
+        && after.refiltered == before.refiltered
+        && after.resyncs == before.resyncs
+        && after.duplicates == before.duplicates
+        && after.late_window == before.late_window
+        && after.late_ring == before.late_ring
+        && after.time_held == before.time_held
+        && after.time_future_dropped == before.time_future_dropped
+        && after.refused == before.refused
+        && after.jump_rejected == before.jump_rejected
+        && after.numerical_refused == before.numerical_refused
+        && after.capacity_refused == before.capacity_refused
 }
 
 /// What the tracker did with the report it was just offered, as the raw picture's decision reads
@@ -4723,7 +4757,18 @@ fn prepare_current_frame_rows(
     s: &mut Surveillance,
     time_ns: i64,
 ) -> Result<PreparedFrameRows, String> {
+    // The mark is left whether the rows were built or not: a frame that cannot be built no longer
+    // ends the session (OA-DSP-146).
     let rows_mark = stage_clock::enter(Stage::PrepareRows);
+    let rows = build_current_frame_rows(s, time_ns);
+    stage_clock::leave(rows_mark);
+    rows
+}
+
+fn build_current_frame_rows(
+    s: &mut Surveillance,
+    time_ns: i64,
+) -> Result<PreparedFrameRows, String> {
     let advance_mark = stage_clock::enter(Stage::TrackerAdvance);
     match s.fusion.as_mut() {
         Some(radar) => radar.advance(time_ns, &mut s.drain),
@@ -4745,7 +4790,11 @@ fn prepare_current_frame_rows(
     }
     let frame_output = &s.drain;
     if s.raw.injects_build_failure() {
-        return Err("tracker output cannot be built (drill)".into());
+        return Err(DRILL_BUILD_ERROR.into());
+    }
+    #[cfg(test)]
+    if let Some(text) = s.test_prepare_error {
+        return Err(text.into());
     }
     if s.drain.overflow != 0
         || s.drain.t_ns.len() > s.profile.max_drain_rows
@@ -4767,18 +4816,30 @@ fn prepare_current_frame_rows(
     let hidden = |address: u32| s.test_hidden_rows.contains(&address);
     #[cfg(not(test))]
     let hidden = |_address: u32| false;
-    let duplicate_rows_replaced = index_current_rows(
+    let built = index_current_rows(
         &mut index.latest,
         frame_output,
         time_ns,
         s.profile.max_tracks,
         hidden,
-    )?;
-    index_live_tracks(
-        &mut index.live,
-        tracker_live_iter(s.trk()),
-        s.profile.max_tracks,
-    )?;
+    )
+    .and_then(|replaced| {
+        index_live_tracks(
+            &mut index.live,
+            tracker_live_iter(s.trk()),
+            s.profile.max_tracks,
+        )
+        .map(|()| replaced)
+    });
+    let duplicate_rows_replaced = match built {
+        Ok(replaced) => replaced,
+        Err(error) => {
+            // The buffers go back for the frame that stands in for this one.
+            s.frame_scratch = Some(scratch);
+            s.frame_index = Some(index);
+            return Err(error);
+        }
+    };
     prune_ground_to_live(&mut s.ground_transitions, &index.live);
     prune_baro_evidence(&mut s.baro_seen, time_ns);
     prune_fast_rates(&mut s.fast_rates, time_ns);
@@ -4815,7 +4876,7 @@ fn prepare_current_frame_rows(
         duplicate_rows_replaced,
     };
     for &(address, row_index) in &index.latest {
-        append_current_track_row(
+        if let Err(error) = append_current_track_row(
             s,
             time_ns,
             frame_output,
@@ -4823,34 +4884,69 @@ fn prepare_current_frame_rows(
             address,
             row_index,
             &mut prepared,
-        )?;
+        ) {
+            let PreparedFrameRows {
+                snapshot,
+                ca_rows,
+                msaw_rows,
+                live_without_row,
+                live_now,
+                ..
+            } = prepared;
+            s.frame_scratch = Some(FrameScratch {
+                snapshot,
+                ca_rows,
+                msaw_rows,
+                live_without_row,
+                live_now,
+            });
+            s.frame_index = Some(index);
+            return Err(error);
+        }
     }
     s.frame_index = Some(index);
     settle_first_reports(s, time_ns, &prepared.live_now);
-    stage_clock::leave(rows_mark);
     Ok(prepared)
 }
 
+/// The text of the drill's unbuildable output.
+const DRILL_BUILD_ERROR: &str = "tracker output cannot be built (drill)";
+
+/// Whether a failure to build the frame's output is a capacity or overflow failure, which the
+/// session survives as the raw picture (OA-DSP-146), and the fixed text the log keeps for it. Every
+/// other failure (a row with no live track, evidence from the future, an invalid radius, a missing
+/// column) is a broken invariant and ends the session as before.
+fn recoverable_build_error(error: &str) -> Option<&'static str> {
+    [
+        "tracker output lost work",
+        "current track capacity exhausted",
+        "dropped track count overflow",
+        "tracker live identity budget exceeded",
+        DRILL_BUILD_ERROR,
+    ]
+    .into_iter()
+    .find(|text| error == *text)
+}
+
 /// The frame's rows when the tracker's output could not be built: none, with the live tracks
-/// counted as having no row. Built from the live tracks alone, so it fails to account for none of
-/// them and builds nothing the failed step could fail on again.
+/// counted as having no row. Built from the live tracks alone, in the frame's own buffers, so it
+/// allocates nothing per frame and builds nothing the failed step could fail on again.
 fn unbuilt_rows(s: &mut Surveillance) -> PreparedFrameRows {
-    let mut scratch = FrameScratch::new(s.profile.max_tracks);
+    let mut scratch = s
+        .frame_scratch
+        .take()
+        .unwrap_or_else(|| FrameScratch::new(s.profile.max_tracks));
     scratch.clear();
-    s.frame_index = None;
-    let mut live_now: Vec<u32> = tracker_live_iter(s.trk())
-        .map(|(address, _)| address)
-        .collect();
-    live_now.sort_unstable();
-    live_now.dedup();
     let FrameScratch {
         snapshot,
         ca_rows,
         msaw_rows,
-        live_without_row,
-        ..
+        mut live_without_row,
+        mut live_now,
     } = scratch;
-    let mut live_without_row = live_without_row;
+    live_now.extend(tracker_live_iter(s.trk()).map(|(address, _)| address));
+    live_now.sort_unstable();
+    live_now.dedup();
     live_without_row.extend_from_slice(&live_now);
     PreparedFrameRows {
         snapshot,
@@ -5290,7 +5386,15 @@ fn run_frame_products(
     s: &mut Surveillance,
     mut context: ProductCycleContext<'_, '_, '_>,
 ) -> Result<ProductCycleOutput, String> {
-    prune_track_callsigns(s, context.tracks, context.time_ns);
+    #[cfg(test)]
+    if s.test_products_error {
+        return Err("test: the frame's products failed".into());
+    }
+    // A frame with no rows keeps every callsign: the tracks are still there, only their rows are
+    // not (OA-DSP-146).
+    if !s.unbuilt {
+        prune_track_callsigns(s, context.tracks, context.time_ns);
+    }
     let traffic_block_policies = if context.include_surveillance {
         match context.policy_for_track.as_deref_mut() {
             Some(select) => {
@@ -5344,7 +5448,7 @@ fn run_frame_products(
     // Tracking has failed (OA-DSP-146): the nets that read tracks do not run, say so in the state
     // table, and show no alert, as when a net's input is lost. Their open alerts stay as they were
     // and are not shown; the first cycle after the return to tracks carries on from them.
-    let raw = s.raw.is_active();
+    let raw = s.raw.is_active() || s.unbuilt;
     let (msaw, ca) = if raw {
         (None, raw_picture_nets(s, context.time_ns)?)
     } else {
@@ -7225,19 +7329,27 @@ fn surveillance_finish_with_policy(
     // From this point the tracker, CA and scope are mutated. Any later error makes this object
     // terminal so callers cannot append events to or retry the partially completed frame.
     s.failed = true;
+    s.unbuilt = false;
+    let asked_for_tracks = include_surveillance;
     let (prepared, include_surveillance, unavailable_reason) =
         match prepare_current_frame_rows(s, time_ns) {
             Ok(prepared) => (prepared, include_surveillance, unavailable_reason),
-            // The tracker's output cannot be built (OA-DSP-146): the frame is the raw picture, the
-            // same as when tracking fails, and the session goes on. Counted and logged; the live
-            // tracks have no row this frame and are counted as such.
-            Err(_) => {
-                s.raw.note_build_failure(time_ns);
-                (
-                    unbuilt_rows(s),
-                    false,
-                    Some(ProductUnavailableReason::TrackingFailed),
-                )
+            // A capacity or overflow failure of the tracker's output (OA-DSP-146): the frame has
+            // no rows and the session goes on. A frame that was to show tracks is the raw picture,
+            // the same as when tracking fails; a frame the mode withheld keeps its own reason.
+            // Counted and logged either way. Any other failure ends the session, as before.
+            Err(error) => {
+                let Some(text) = recoverable_build_error(&error) else {
+                    return Err(error);
+                };
+                s.raw.note_build_failure(time_ns, asked_for_tracks, text);
+                s.unbuilt = true;
+                let reason = if asked_for_tracks {
+                    Some(ProductUnavailableReason::TrackingFailed)
+                } else {
+                    unavailable_reason
+                };
+                (unbuilt_rows(s), false, reason)
             }
         };
     let PreparedFrameRows {
@@ -7350,8 +7462,11 @@ fn surveillance_finish_with_policy(
     s.completed = true;
     s.failed = false;
     s.withheld_held = false;
+    let unbuilt = std::mem::take(&mut s.unbuilt);
     if !include_surveillance {
-        if s.keep_withheld_rows {
+        // No rows were built, so none are held: a reader of them (the mode C intruder alert) is told
+        // the tracks are unavailable and keeps its pairs.
+        if s.keep_withheld_rows && !unbuilt {
             let (held_tracks, held_flags) = &mut s.withheld_rows;
             held_tracks.clear();
             held_tracks.extend_from_slice(&tracks);
@@ -15119,12 +15234,15 @@ mod tests {
 
     // A finish that fails after the frame's rows are built still poisons the session: nothing more
     // is taken, and the frame is not retried or drawn.
+    // REQ: OA-DSP-146
     #[test]
     fn failed_finish_poison_blocks_new_events_retries_and_pixels() {
         let mut s = new_surveillance();
         surveillance_begin(&mut s, SECOND_NS).expect("begin first frame");
-        s.failed = true;
+        // The frame's products fail after its rows were built, which is not a lack of room.
+        s.test_products_error = true;
         assert!(surveillance_finish(&mut s, None).is_err());
+        assert_eq!(s.raw.counts().build_faults, 0);
         assert!(surveillance_event(&mut s, &position(SECOND_NS, SECOND_NS, 0x123456, 1)).is_err());
         assert!(surveillance_finish(&mut s, None).is_err());
         assert!(surveillance_begin(&mut s, 2 * SECOND_NS).is_err());
@@ -22466,6 +22584,15 @@ mod tests {
         reports: u32,
         keep_all: bool,
     ) -> Result<(usize, String), String> {
+        gap_frame_session(max_drain_rows, reports, keep_all).map(|(rows, text, _)| (rows, text))
+    }
+
+    /// [`gap_frame`], with the session the frame was finished in.
+    fn gap_frame_session(
+        max_drain_rows: usize,
+        reports: u32,
+        keep_all: bool,
+    ) -> Result<(usize, String, Surveillance), String> {
         let mut s = gap_session(4, max_drain_rows);
         s.test_keep_all_rows = keep_all;
         let all: Vec<(u32, u32)> = (0..4).map(|k| (k, 1)).collect();
@@ -22489,7 +22616,7 @@ mod tests {
             }
         }
         let frame = surveillance_finish(&mut s, None)?;
-        Ok((s.drain.t_ns.len(), format!("{frame:?}")))
+        Ok((s.drain.t_ns.len(), format!("{frame:?}"), s))
     }
 
     // Derivation: a gap of 60 s drains a tick row a second from each of 4 live tracks, 60 * 4 =
@@ -22506,8 +22633,17 @@ mod tests {
             assert_eq!(rows_of_the_gap_frame(rows, reports), Ok(rows));
             // One row fewer than the frame needs: the output cannot be built, and the frame is the
             // raw picture (OA-DSP-146), not the end of the session.
-            let (_, text) = gap_frame(rows - 1, reports, true).expect("a frame, drawn raw");
+            let (_, text, s) =
+                gap_frame_session(rows - 1, reports, true).expect("a frame, drawn raw");
             assert!(text.contains("Withheld(TrackingFailed)"), "{text}");
+            let raw = s.raw.counts();
+            assert_eq!((raw.build_faults, raw.enters), (1, 1));
+            let entry = s.raw.log().last().expect("logged");
+            assert_eq!(
+                entry.cause,
+                crate::raw_fallback::RawFallbackCause::OutputUnbuildable
+            );
+            assert_eq!(entry.error, Some("tracker output lost work"));
             assert!(rows <= gap_drain_rows(4));
         }
         assert_eq!(GAP_TICK_ROWS, 60);

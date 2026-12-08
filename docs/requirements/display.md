@@ -1603,22 +1603,33 @@ frame of their feed has been fed (as the ADS-B table is).
     nothing and does not break the count of healthy frames. A frame with no report at all is a feed outage, which the
     feed status already reports, and is not a tracking failure.
   - **Partial failure.** (4) The tracker takes some reports and silently drops the rest (`REPORTS DROPPED`). A report
-    offered to the tracker that moves none of its counters at all (not taken, and no duplicate, late, held,
-    refused, jump, numerical or capacity count) is unexplained. A frame is short when at least 5 of its reports are
-    unexplained and they are at least 1% of the reports offered in it (5 of 500 is short, 5 of 501 is not, 4 of any
-    number is not). The failure is decided on the 3rd short frame in a row; a frame that is not short starts the count
-    again. The normal refusals (jumps, speed, stale, duplicates, late, held, capacity) each move a counter, so they
-    are counted reasons and never make a frame short. The radar fusion queues a report without a count, so it reads
-    the fusion's own answer and has no unexplained report. Measured with this rule on the real recorded hour and on
-    the synthetic loads, the unexplained reports in normal running are 0 in every frame (the most in any one frame is
-    0), so the thresholds sit above a measured 0 and not on a tuned edge. The decision is made on
-    counts the session already keeps and is replayable from the input log.
-  - **Unbuildable output.** When the tracker's output for the frame cannot be built (the output lost work, a full
-    table, a column it lacks), the frame is drawn as the raw picture with the same notice and products, instead of
-    ending the session (`OUTPUT UNBUILDABLE`). It is counted (`build_faults`), logged with the step down, and the live
-    tracks that have no row that frame are counted as such; every open alert is counted as withheld as in any raw
-    frame. The picture returns on the recovery rule below. The failure is a function of the input, so a replay of
-    the input log builds the same frames.
+    offered to the tracker that moves none of the counters that say what became of it is unexplained. Those counters
+    are the ones the decision above reads (applied, started, re-filtered, restarted, duplicate, late in the window or
+    the ring, held by the time gate, dropped ahead of it) and every refusal (by validation, a jump, a numerical failure,
+    a full table); no other counter (ticks, rows computed, tracks ended or confirmed, restarts of a tentative track)
+    counts. A frame is short when at least 5 of its reports are unexplained and they are at least 1% of the reports
+    offered in it (5 of 500 is short, 5 of 501 is not, 4 of any number is not). The failure is decided when 3 of the
+    last 5 frames are short: 2 of 5 do not trip it, the 3rd short frame of 5 does, and an alternating run of short and
+    ordinary frames trips it on its 3rd short frame. While the picture is in force a short frame is not healthy, so the
+    return needs the 10 frames in a row that are not short; alternating short and ordinary frames neither return nor
+    escape detection. The normal refusals (jumps, speed, stale, duplicates, late, held, capacity) each move a counter,
+    so they are counted reasons and never make a frame short. Measured on the real recorded hour and on the synthetic
+    loads, the unexplained reports in normal running are 0 in every frame. LIMIT, listed in the hazard log as
+    `RAW-FALLBACK-HOLES`: the radar fusion queues a report and applies it when its time bucket completes, merging
+    reports of a target in the bucket, so the count of reports queued is not the count the tracker later takes or
+    refuses and a report it silently drops cannot be counted the same way; a session that runs the fusion does not
+    detect a partial failure, only the full failures above. The decision is made on counts the session already keeps
+    and is replayable from the input log.
+  - **Unbuildable output.** When the tracker's output for the frame cannot be built for want of room (the output lost
+    work, a full table, a count that overflowed, the live identity budget), the frame has no rows and the session goes
+    on, counted (`build_faults`). A frame that was to show tracks is drawn as the raw picture with the same notice and
+    products (`OUTPUT UNBUILDABLE`), logged with its first error; a frame the mode withheld keeps its own reason, is
+    counted, and does not enter the picture. The nets hold their alerts as in the raw picture (every open alert is
+    counted as withheld), the callsigns are kept, no rows are held for the mode C intruder alert (which reports the
+    tracks unavailable and keeps its pairs), and the live tracks that have no row are counted as such. A broken
+    invariant (an emitted row with no live track, evidence from the future, an invalid radius, a missing column) is
+    not a lack of room and ends the session as before, with its own error. The failure is a function of the input, so
+    a replay of the input log builds the same frames.
   - **Drills.** The scale tool can make the tracker take nothing (`--inject-tracker-failure FROM,TO`), silently drop
     one report in EVERY (`--inject-tracker-drop FROM,TO,EVERY`) or fail to build its output
     (`--inject-output-failure FROM,TO`), on the synthetic load and on a recorded clip; the reports still reach the

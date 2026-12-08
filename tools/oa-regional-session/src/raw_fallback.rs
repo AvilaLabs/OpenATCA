@@ -12,10 +12,13 @@ use oa_scope_replay::raw::RAW_STALE_CUTOFF_NS;
 /// Measured on the real hour and the synthetic loads, a frame has none (OA-DSP-146).
 pub(crate) const PARTIAL_MIN_UNEXPLAINED: u32 = 5;
 /// A short frame also has at least this many percent of its offers unexplained. OUR CHOICE: 1%,
-/// which is 12 of the real hour's 1,250 a frame, with 0 measured in normal running.
+/// which is 13 of the real hour's 1,250 a frame, with 0 measured in normal running.
 pub(crate) const PARTIAL_MIN_PERCENT: u64 = 1;
-/// Short frames in a row that are a failure: the shortfall is held, not a single frame's. OUR
-/// CHOICE: 3 frames, 3 s at the 1 s frame.
+/// The frames the shortfall is judged over, and the short frames among them that are a failure: the
+/// shortfall is held, not a single frame's, and a frame that is not short in between does not hide
+/// it. OUR CHOICE: 3 of the last 5 frames, 5 s at the 1 s frame; the 3rd short frame of 5 trips it
+/// (2 of 5 do not, and an alternating run of short and ordinary frames trips it on its 3rd short).
+pub(crate) const PARTIAL_WINDOW_FRAMES: u32 = 5;
 pub(crate) const PARTIAL_HOLD_FRAMES: u32 = 3;
 /// Position reports the tracker refused in one frame, at least which, with none taken, is a
 /// failure. OUR CHOICE: a single refused report is ordinary (a jump, a duplicate); five
@@ -48,13 +51,13 @@ pub enum RawFallbackCause {
     OutputStale,
     /// The tracker failed in the frame (a panic while it applied a report), whatever it offered.
     TrackerFault,
-    /// The tracker took some reports and silently dropped others: [`PARTIAL_HOLD_FRAMES`] frames
-    /// in a row each had [`PARTIAL_MIN_UNEXPLAINED`] or more reports, and
-    /// [`PARTIAL_MIN_PERCENT`] percent or more of its offers, that it neither took nor counted a
-    /// reason for.
+    /// The tracker took some reports and silently dropped others: [`PARTIAL_HOLD_FRAMES`] of the
+    /// last [`PARTIAL_WINDOW_FRAMES`] frames each had [`PARTIAL_MIN_UNEXPLAINED`] or more reports,
+    /// and [`PARTIAL_MIN_PERCENT`] percent or more of its offers, that it neither took nor counted
+    /// a reason for.
     ReportsDropped,
-    /// The tracker's output for the frame could not be built (lost work, a full table, a column
-    /// it lacks); the frame is drawn as the raw picture instead of ending the session.
+    /// The tracker's output for the frame could not be built for want of room (lost work, a full
+    /// table, a count that overflowed, the live identity budget); the frame is drawn as the raw picture instead of ending the session.
     OutputUnbuildable,
     /// Tracking was healthy for [`RECOVERY_FRAMES`] frames in a row.
     Recovered,
@@ -117,6 +120,9 @@ pub struct RawFallbackChange {
     /// True for the step down to the raw picture, false for the return to tracks.
     pub to_raw: bool,
     pub cause: RawFallbackCause,
+    /// For a step down, the first error building the tracker's output in the picture, when there
+    /// was one.
+    pub error: Option<&'static str>,
 }
 
 /// The newest report of one address, 16 bytes: the time is in whole milliseconds after the table's
@@ -151,8 +157,12 @@ pub struct RawFallback {
     /// reason for.
     frame_offered: u32,
     frame_unexplained: u32,
-    /// Short frames in a row.
-    partial_streak: u32,
+    /// The last [`PARTIAL_WINDOW_FRAMES`] frames, newest in the low bit: set when the frame was short.
+    short_recent: u8,
+    /// This frame was short.
+    frame_short: bool,
+    /// The first build error of the picture in force, for the log.
+    episode_error: Option<&'static str>,
     unexplained: u64,
     offered: u64,
     /// The most unexplained reports in any one frame, for the measurement.
@@ -346,11 +356,9 @@ impl RawFallback {
         let short = self.frame_unexplained >= PARTIAL_MIN_UNEXPLAINED
             && u64::from(self.frame_unexplained) * 100
                 >= u64::from(self.frame_offered) * PARTIAL_MIN_PERCENT;
-        self.partial_streak = if short {
-            self.partial_streak.saturating_add(1)
-        } else {
-            0
-        };
+        self.frame_short = short;
+        let window = (1u8 << PARTIAL_WINDOW_FRAMES) - 1;
+        self.short_recent = ((self.short_recent << 1) | u8::from(short)) & window;
     }
 
     /// Notes that the tracker failed in this frame (a panic while it applied a report). The frame
@@ -393,13 +401,30 @@ impl RawFallback {
         self.inject_build
     }
 
-    /// The frame's tracker output could not be built: the frame is the raw picture, whatever the
-    /// decision before it was. Counted and logged. Called at most once per frame, after
-    /// [`Self::evaluate`].
-    pub(crate) fn note_build_failure(&mut self, time_ns: i64) {
+    /// The frame's tracker output could not be built (`error`, a fixed text). Counted always. A
+    /// frame that was to show tracks (`asked_for_tracks`) is the raw picture, whatever the decision
+    /// before it was, and the log keeps the first `error` of the picture; a frame the mode
+    /// withheld stays what it was. Called at most once per frame, after [`Self::evaluate`].
+    pub(crate) fn note_build_failure(
+        &mut self,
+        time_ns: i64,
+        asked_for_tracks: bool,
+        error: &'static str,
+    ) {
         self.build_faults += 1;
+        if !asked_for_tracks && !self.active {
+            return;
+        }
         self.streak = 0;
-        if !self.active {
+        if self.active {
+            if self.episode_error.is_none() {
+                self.episode_error = Some(error);
+                if let Some(entry) = self.log.iter_mut().rev().find(|c| c.to_raw) {
+                    entry.error.get_or_insert(error);
+                }
+            }
+        } else {
+            self.episode_error = Some(error);
             self.change(time_ns, true, RawFallbackCause::OutputUnbuildable);
             self.frames_raw += 1;
         }
@@ -424,8 +449,14 @@ impl RawFallback {
             self.prune(time_ns);
             return false;
         }
+        // A frame that is short is not healthy, whatever the last few frames were: recovery needs
+        // the stated frames in a row that are not short.
         let cause = self.failure(time_ns);
-        let healthy = cause.is_none() && self.frame_accepted >= 1;
+        let healthy = cause.is_none() && !self.frame_short && self.frame_accepted >= 1;
+        let cause = cause.or_else(|| {
+            self.shortfall_held()
+                .then_some(RawFallbackCause::ReportsDropped)
+        });
         if !self.active {
             if let Some(cause) = cause {
                 self.change(time_ns, true, cause);
@@ -455,7 +486,12 @@ impl RawFallback {
         if self.output_is_stale(time_ns) {
             return Some(RawFallbackCause::OutputStale);
         }
-        (self.partial_streak >= PARTIAL_HOLD_FRAMES).then_some(RawFallbackCause::ReportsDropped)
+        None
+    }
+
+    /// Whether [`PARTIAL_HOLD_FRAMES`] of the last [`PARTIAL_WINDOW_FRAMES`] frames were short.
+    fn shortfall_held(&self) -> bool {
+        self.short_recent.count_ones() >= PARTIAL_HOLD_FRAMES
     }
 
     fn output_is_stale(&self, time_ns: i64) -> bool {
@@ -469,6 +505,9 @@ impl RawFallback {
     fn change(&mut self, time_ns: i64, to_raw: bool, cause: RawFallbackCause) {
         self.active = to_raw;
         self.streak = 0;
+        if !to_raw {
+            self.episode_error = None;
+        }
         if to_raw {
             self.enters += 1;
         } else {
@@ -480,6 +519,7 @@ impl RawFallback {
                 frame: self.frame_no,
                 to_raw,
                 cause,
+                error: if to_raw { self.episode_error } else { None },
             });
         } else {
             self.log_overflow += 1;
@@ -683,30 +723,67 @@ mod tests {
         f.evaluate(t * S, true)
     }
 
-    // The shortfall must be held for exactly PARTIAL_HOLD_FRAMES frames in a row: one fewer does not
-    // trip it, the last does, with its own cause; a frame that is not short starts the count again.
+    /// Runs one frame per letter, `S` a short frame and `o` an ordinary one, from second 1; the
+    /// seconds at which the picture changed and whether it is in force at the end.
+    fn run_pattern(f: &mut RawFallback, pattern: &str) -> Vec<i64> {
+        let mut changes = Vec::new();
+        for (k, c) in pattern.chars().enumerate() {
+            let t = i64::try_from(k).unwrap() + 1;
+            let before = f.is_active();
+            let after = short_frame(f, t, 100, if c == 'S' { 10 } else { 0 });
+            if before != after {
+                changes.push(t);
+            }
+        }
+        changes
+    }
+
+    // The shortfall trips it when 3 of the last 5 frames are short, on the 3rd short frame: 2 of 5
+    // do not, and neither does a third short frame 5 or more frames after the first.
     // REQ: OA-DSP-146
     #[test]
-    fn a_shortfall_held_for_the_stated_frames_trips_it_on_the_last_and_one_fewer_does_not() {
+    fn three_short_frames_of_the_last_five_trip_it_on_the_third_and_two_of_five_do_not() {
+        assert_eq!((PARTIAL_HOLD_FRAMES, PARTIAL_WINDOW_FRAMES), (3, 5));
+        for (pattern, trips) in [
+            ("SSooo", None),
+            ("SoSoo", None),
+            ("SSS", Some(3)),
+            ("SSoS", Some(4)),
+            ("SoSoS", Some(5)),
+            ("SooSS", Some(5)),
+            ("SoooSS", None),
+            ("SooooSoooSoooS", None),
+            ("SSooooS", None),
+        ] {
+            let mut f = RawFallback::new(100);
+            let changes = run_pattern(&mut f, pattern);
+            assert_eq!(changes.first().copied(), trips, "{pattern}");
+            if trips.is_some() {
+                assert_eq!(f.log()[0].cause, RawFallbackCause::ReportsDropped);
+            } else {
+                assert!(f.log().is_empty(), "{pattern}");
+            }
+        }
+    }
+
+    // Alternating short and ordinary frames neither return from the picture nor escape being
+    // detected: the picture is entered on the 3rd short frame and a run of them never leaves it,
+    // because every short frame starts the count of frames that are not short again.
+    // REQ: OA-DSP-146
+    #[test]
+    fn alternating_short_and_ordinary_frames_neither_recover_nor_escape_detection() {
         let mut f = RawFallback::new(100);
-        for t in 1..i64::from(PARTIAL_HOLD_FRAMES) {
-            assert!(!short_frame(&mut f, t, 100, 10), "frame {t}");
-        }
-        // A frame that is not short in between: the count starts again.
-        assert!(!short_frame(&mut f, 10, 100, 0));
-        for t in 11..10 + i64::from(PARTIAL_HOLD_FRAMES) {
-            assert!(!short_frame(&mut f, t, 100, 10), "frame {t}");
-        }
-        assert!(f.log().is_empty());
-        assert!(short_frame(
-            &mut f,
-            10 + i64::from(PARTIAL_HOLD_FRAMES),
-            100,
-            10
-        ));
-        assert_eq!(f.log().len(), 1);
-        assert_eq!(f.log()[0].cause, RawFallbackCause::ReportsDropped);
-        assert!(f.log()[0].to_raw);
+        let changes = run_pattern(&mut f, &"So".repeat(40));
+        assert_eq!(changes, [5]);
+        assert!(f.is_active());
+        // Nine ordinary frames then a short one never reach the tenth.
+        let mut f = RawFallback::new(100);
+        let changes = run_pattern(&mut f, &format!("SSS{}", "oooooooooS".repeat(4)));
+        assert_eq!(changes, [3]);
+        // Ten ordinary frames in a row leave it, on the tenth.
+        let changes = run_pattern(&mut f, &"o".repeat(10));
+        assert_eq!(changes.len(), 1);
+        assert!(!f.is_active());
     }
 
     // A frame is short at exactly PARTIAL_MIN_UNEXPLAINED unexplained reports and not at one fewer,
@@ -779,6 +856,33 @@ mod tests {
         );
     }
 
+    // A frame the mode withheld that cannot be built is counted and does not enter the picture; one
+    // that was to show tracks keeps the first error of the picture in its log entry, also when the
+    // picture was entered for another cause.
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_withheld_frame_is_counted_and_the_log_keeps_the_first_error_of_the_picture() {
+        let mut f = RawFallback::new(100);
+        assert!(!frame(&mut f, 1, 10, 10));
+        f.note_build_failure(S, false, "tracker output lost work");
+        assert!(!f.is_active());
+        assert_eq!(
+            (f.counts().build_faults, f.counts().enters, f.log().len()),
+            (1, 0, 0)
+        );
+        assert!(frame(&mut f, 2, 10, 0));
+        f.note_build_failure(2 * S, true, "current track capacity exhausted");
+        f.note_build_failure(2 * S, true, "dropped track count overflow");
+        assert_eq!(f.log().len(), 1);
+        assert_eq!(f.log()[0].cause, RawFallbackCause::AllReportsRefused);
+        assert_eq!(f.log()[0].error, Some("current track capacity exhausted"));
+        let mut f = RawFallback::new(100);
+        f.note_build_failure(S, true, "tracker output lost work");
+        f.note_build_failure(2 * S, true, "dropped track count overflow");
+        assert_eq!(f.log()[0].error, Some("tracker output lost work"));
+        assert_eq!(f.counts().build_faults, 2);
+    }
+
     // A frame whose output cannot be built is the raw picture: counted, logged once with its cause,
     // held until the recovery frames pass, and a second failed frame in force logs nothing new.
     // REQ: OA-DSP-146
@@ -786,13 +890,13 @@ mod tests {
     fn an_unbuildable_output_steps_down_is_counted_and_returns_on_the_recovery_frame() {
         let mut f = RawFallback::new(100);
         assert!(!frame(&mut f, 1, 10, 10));
-        f.note_build_failure(S);
+        f.note_build_failure(S, true, "tracker output lost work");
         assert!(f.is_active());
         assert_eq!(f.log().len(), 1);
         assert_eq!(f.log()[0].cause, RawFallbackCause::OutputUnbuildable);
         assert_eq!(f.counts().frames_raw, 1);
         assert!(frame(&mut f, 2, 10, 10));
-        f.note_build_failure(2 * S);
+        f.note_build_failure(2 * S, true, "current track capacity exhausted");
         assert_eq!(
             (
                 f.log().len(),

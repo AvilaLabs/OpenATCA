@@ -981,3 +981,54 @@ fn the_withheld_rows_reuse_one_buffer_across_frames() {
     assert!(later.iter().all(|b| *b == later[0]), "{seen:?}");
     assert!(later[0].1 >= 6);
 }
+
+// A frame whose tracker output cannot be built has no rows to judge: the alert is told the tracks are
+// unavailable, in the raw picture and in a lowered mode, and not shown zero tracks as available.
+// A frame after it with rows is judged as before.
+// REQ: OA-DSP-146
+#[test]
+fn an_unbuilt_frame_is_unavailable_to_the_alert_in_every_mode() {
+    use crate::runtime::{
+        regional_enable_mci, regional_inject_output_failure, regional_mci_frame,
+        regional_select_automation_mode, regional_step, RegionalAutomationMode,
+    };
+    for mode in [
+        RegionalAutomationMode::Surveillance,
+        RegionalAutomationMode::FlightDataOnly,
+    ] {
+        let mut runtime = mci_runtime();
+        regional_enable_mci(&mut runtime, &config()).unwrap();
+        regional_select_automation_mode(&mut runtime, mode).unwrap();
+        let mut n = 0;
+        for second in 1..=6_i64 {
+            let t = second * 1_000_000_000;
+            regional_inject_output_failure(&mut runtime, second == 4);
+            let events = (0..6_u32)
+                .map(|k| {
+                    n += 1;
+                    crate::parse_event_line(&format!(
+                        "v1\t{t}\t{t}\t{n}\tSURVEILLANCE\t{:032X}\t{:06X}\tZAU1\tPOS\t{}\t-870000000\t10000\t0\t0\t0\tCALLSIGN\tABC10{k}",
+                        0,
+                        0xabc100 + k,
+                        410_000_000 + 10_000 * i64::from(k),
+                    ))
+                    .unwrap()
+                })
+                .collect();
+            regional_step(
+                &mut runtime,
+                &crate::ReceiptBatch {
+                    receipt_ns: t,
+                    source_clock_regressions: 0,
+                    events,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                regional_mci_frame(&runtime).unwrap().tracks_unavailable,
+                second == 4,
+                "{mode:?} second {second}"
+            );
+        }
+    }
+}
