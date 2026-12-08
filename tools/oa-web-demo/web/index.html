@@ -21,12 +21,14 @@
 <main class="console">
 <div class="scope">
 <canvas id="scope" width="960" height="960" tabindex="0" aria-label="Controller scope"></canvas>
+<input id="entry-input" type="text" inputmode="text" autocapitalize="characters" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="send" maxlength="96" aria-label="Entry line">
 <div id="guide" hidden>
 <svg id="guide-lines" viewBox="0 0 960 960" preserveAspectRatio="none" aria-hidden="true"></svg>
 <p id="guide-note">Plain-language guide by OpenATCA. It is not FAA material or training.</p>
 </div>
 </div>
 <aside class="rail" aria-label="Console">
+<p id="mobile-note">Built for a desktop with a keyboard and mouse. On a phone, tap the entry line to type.</p>
 <section class="group" aria-labelledby="g-position">
 <h2 id="g-position" class="placard">Position</h2>
 <div id="positions" class="keys" role="group" aria-label="Position of our own sector"></div>

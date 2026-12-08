@@ -49,6 +49,10 @@ kbd { padding: 0 4px; border: 1px solid var(--bevel); background: var(--room); c
 canvas { display: block; width: 100%; height: 100%; background: #000; }
 canvas:focus-visible { outline-offset: -2px; }
 canvas.crisp { image-rendering: pixelated; }
+/* The phone's entry input lies over the entry line of the scope: there to take the keyboard, not to be seen. */
+#entry-input { position: absolute; left: 0; top: 87.5%; width: 45%; height: 6%; padding: 0; border: 0; background: transparent; color: transparent; caret-color: transparent; font-size: 16px; opacity: 0.02; }
+#entry-input:focus { outline: none; }
+#mobile-note { display: none; margin: 0; color: var(--placard); font-size: 12px; line-height: 18px; }
 #guide { position: absolute; inset: 0; pointer-events: none; }
 #guide[hidden] { display: none; }
 #guide-lines { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -110,6 +114,7 @@ dialog.long { max-height: calc(100dvh - 24px); overflow-y: auto; }
   .scope { width: 100%; height: auto; }
   .rail { border-left: 0; border-top: 1px solid var(--bevel); }
   .credit { margin-top: 0; }
+  #mobile-note { display: block; }
 }
 
 @media (prefers-reduced-motion: reduce) {

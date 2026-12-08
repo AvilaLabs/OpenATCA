@@ -20,6 +20,51 @@ export function hidOf(code, shift) {
   return code in arrows ? [arrows[code], 0] : null;
 }
 
+// The key code of a character an entry may hold, or null: letters, digits, space and the underscore.
+export function codeOfChar(ch) {
+  if (/^[A-Za-z]$/.test(ch)) return [`Key${ch.toUpperCase()}`, false];
+  if (/^[0-9]$/.test(ch)) return [`Digit${ch}`, false];
+  if (ch === ' ') return ['Space', false];
+  if (ch === '_') return ['Minus', true];
+  return null;
+}
+
+export class EntryMirror {
+  // `press(usage, shift)` and `submit()` are the engine's own calls.
+  constructor({press, submit}) {
+    this.press = press;
+    this.submit = submit;
+    this.text = '';
+  }
+
+  // The input's value changed: Backspace for each character taken off its end, then a key for each one added.
+  // A character the entry line has no key for is dropped. Returns the text the engine now holds.
+  sync(value) {
+    let common = 0;
+    while (common < this.text.length && common < value.length && this.text[common] === value[common].toUpperCase()) common += 1;
+    for (let n = this.text.length; n > common; n -= 1) this.press(...hidOf('Backspace', false));
+    this.text = this.text.slice(0, common);
+    for (const ch of value.slice(common)) {
+      const code = codeOfChar(ch);
+      if (code === null) continue;
+      this.press(...hidOf(code[0], code[1]));
+      this.text += ch.toUpperCase();
+    }
+    return this.text;
+  }
+
+  enter() {
+    this.submit();
+    this.text = '';
+  }
+
+  // The engine's line was emptied or typed into by something else: take it as it is, empty it through the keys.
+  reset(engineLength) {
+    for (let n = 0; n < engineLength; n += 1) this.press(...hidOf('Backspace', false));
+    this.text = '';
+  }
+}
+
 // The SHA-256 of bytes as hex, or 'unavailable' where the browser offers no digest (a page not served securely).
 async function sha256Hex(bytes) {
   try {

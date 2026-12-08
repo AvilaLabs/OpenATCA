@@ -1,6 +1,6 @@
 // The controller web demo page. It runs in this browser from static files: one module, no server, no
 // network after the module has loaded. The one thing it stores is that the opening slides were shown.
-import {DRILLS, buildReport, hidOf, load, recordedTime} from './api.js';
+import {DRILLS, EntryMirror, buildReport, hidOf, load, recordedTime} from './api.js';
 import {Intro, SLIDES, trapFocus} from './slides.js';
 
 const SPEEDS = [0, 1, 2, 4];
@@ -23,6 +23,9 @@ const drillsMenu = document.getElementById('drills');
 const reportBox = document.getElementById('report');
 const reportNote = document.getElementById('report-note');
 const FRAME_WIDTH = 960;
+// The rows of the frame under this are the entry line and its answer.
+const ENTRY_TOP = 842;
+const entryInput = document.getElementById('entry-input');
 const INTRO_KEY = 'openatca-demo-intro-v1';
 const introBox = document.getElementById('intro');
 const dataBox = document.getElementById('data');
@@ -272,6 +275,29 @@ function stripIds(choice) {
   return ids.length === 0 ? '21:00' : ids.join('\n');
 }
 
+// The text input that mirrors into the entry line, so a phone has a keyboard to type with.
+const mirror = new EntryMirror({press: (usage, shift) => state.demo.key(usage, shift), submit: () => state.demo.submit()});
+
+function openKeyboard() {
+  mirror.reset(state.demo.entryLength);
+  entryInput.value = '';
+  entryInput.focus({preventScroll: true});
+}
+
+function wireEntryInput() {
+  entryInput.addEventListener('input', () => {
+    entryInput.value = mirror.sync(entryInput.value);
+    state.dirty = true;
+  });
+  entryInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    mirror.enter();
+    entryInput.value = '';
+    state.dirty = true;
+    event.preventDefault();
+  });
+}
+
 function wire() {
   for (let choice = 0; choice <= 3; choice += 1) {
     const button = document.createElement('button');
@@ -323,13 +349,19 @@ function wire() {
     const box = canvas.getBoundingClientRect();
     const x = Math.min(Math.max(Math.floor(((event.clientX - box.left) * canvas.width) / box.width), 0), canvas.width - 1);
     const y = Math.min(Math.max(Math.floor(((event.clientY - box.top) * canvas.height) / box.height), 0), canvas.height - 1);
-    state.demo.click(x, y);
+    // A touch on the entry line, or on the scope where it selects nothing, opens the phone's keyboard.
+    const logged = state.demo.log().length;
+    if (!(event.pointerType === 'touch' && y >= ENTRY_TOP)) state.demo.click(x, y);
+    if (event.pointerType === 'touch' && (y >= ENTRY_TOP || state.demo.log().length === logged)) openKeyboard();
     state.dirty = true;
     event.preventDefault();
   });
+  wireEntryInput();
   // The wheel and the trackpad never move the scope: no wheel handler is bound to it.
   document.addEventListener('keydown', (event) => {
     if (reportBox.open || introBox.open || dataBox.open || event.ctrlKey || event.metaKey || event.altKey) return;
+    // The phone's input takes its own keys, through the mirror below.
+    if (event.target === entryInput) return;
     // A focused key or summary takes Enter and Space itself.
     if (event.target.closest('button, summary') && (event.code === 'Enter' || event.code === 'Space')) return;
     // G is for the guide only when nothing is typed: no entry word starts with it. ? is not an entry character.
