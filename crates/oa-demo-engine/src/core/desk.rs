@@ -7,7 +7,7 @@
 
 extern crate alloc;
 use super::SectorPosition;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 use oa_relief::core::brief::{build, pages, ReliefFacts};
 use oa_relief::core::signin::{
@@ -101,27 +101,27 @@ impl PositionDesk {
         self.entries
     }
 
-    /// The status line: that sign-in and relief run, who holds each position, and the relief offered.
-    pub fn status_text(&self, now_ns: i64) -> String {
-        let mut text = String::from("SIGN-IN AND RELIEF ON");
-        for position in SectorPosition::ALL {
-            text.push_str("  ");
-            text.push_str(&position.unit().to_string());
-            text.push(' ');
-            text.push_str(position.name());
-            text.push(' ');
-            text.push_str(&oa_relief::core::signin::holder_name(
-                self.session.held_by(position.unit()),
-            ));
-        }
+    /// The status line: that sign-in and relief run, and who is signed in at the position worked or, while a relief
+    /// is offered, the relief offered. The other positions' holders and the briefing are what `BRIEF` and the
+    /// entries are for. At most 60 characters, so that it ends before the text the entry status keeps to its right.
+    pub fn status_text(&self, worked: SectorPosition, now_ns: i64) -> String {
+        let mut text = String::from("SIGN-IN AND RELIEF ON - ");
         for position in SectorPosition::ALL {
             if let Some((incoming, _)) = self.session.relief_open(position.unit(), now_ns) {
-                text.push_str("  RELIEF ");
-                text.push_str(&position.unit().to_string());
+                text.push_str("RELIEF AT ");
+                text.push_str(position.name());
                 text.push_str(" TO ");
                 text.push_str(&oa_relief::core::signin::holder_name(Some(incoming)));
+                text.push_str(" OFFERED");
+                return text;
             }
         }
+        match self.session.held_by(worked.unit()) {
+            Some(name) => text.push_str(&oa_relief::core::signin::holder_name(Some(name))),
+            None => text.push_str("NOBODY"),
+        }
+        text.push_str(" AT ");
+        text.push_str(worked.name());
         text
     }
 
@@ -332,8 +332,12 @@ mod tests {
         assert_eq!(PositionDesk::new(SectorPosition::LowNw).held_by(0), None);
         assert_eq!(PositionDesk::new(SectorPosition::LowNw).held_by(5), None);
         assert_eq!(
-            PositionDesk::new(SectorPosition::HighNw).status_text(T0),
-            "SIGN-IN AND RELIEF ON  1 LOW NW NONE  2 LOW SE NONE  3 HIGH NW ALPHA  4 HIGH SE NONE"
+            PositionDesk::new(SectorPosition::HighNw).status_text(SectorPosition::HighNw, T0),
+            "SIGN-IN AND RELIEF ON - ALPHA AT HIGH NW"
+        );
+        assert_eq!(
+            PositionDesk::new(SectorPosition::HighNw).status_text(SectorPosition::LowSe, T0),
+            "SIGN-IN AND RELIEF ON - NOBODY AT LOW SE"
         );
     }
 
@@ -381,22 +385,27 @@ mod tests {
             .starts_with("RELIEF 3 ALPHA TO BRAVO OFFERED ENTRY 2 | READ: BRIEF 3 1 TO "));
         assert_eq!(desk.entries(), 2);
         assert_eq!(
-            desk.status_text(T0 + SECOND),
-            "SIGN-IN AND RELIEF ON  1 LOW NW DELTA  2 LOW SE NONE  3 HIGH NW ALPHA  4 HIGH SE NONE  RELIEF 3 TO BRAVO"
+            desk.status_text(SectorPosition::HighNw, T0 + SECOND),
+            "SIGN-IN AND RELIEF ON - RELIEF AT HIGH NW TO BRAVO OFFERED"
         );
         // The offer is in the line for its 300 s and not after.
-        assert!(desk
-            .status_text(T0 + 300 * SECOND)
-            .ends_with("  RELIEF 3 TO BRAVO"));
-        assert!(desk
-            .status_text(T0 + 301 * SECOND)
-            .ends_with("4 HIGH SE NONE"));
+        assert_eq!(
+            desk.status_text(SectorPosition::HighNw, T0 + 300 * SECOND),
+            "SIGN-IN AND RELIEF ON - RELIEF AT HIGH NW TO BRAVO OFFERED"
+        );
+        assert_eq!(
+            desk.status_text(SectorPosition::HighNw, T0 + 301 * SECOND),
+            "SIGN-IN AND RELIEF ON - ALPHA AT HIGH NW"
+        );
         let cancelled = desk.enter(SignInAction::ReliefCancel { unit: 3 }, T0 + SECOND, None);
         assert_eq!(
             cancelled.line,
             "CANCEL RELIEF UNIT 3 OFFER WITHDRAWN ENTRY 3"
         );
-        assert!(desk.status_text(T0 + SECOND).ends_with("4 HIGH SE NONE"));
+        assert_eq!(
+            desk.status_text(SectorPosition::HighNw, T0 + SECOND),
+            "SIGN-IN AND RELIEF ON - ALPHA AT HIGH NW"
+        );
     }
 
     // Derivation: a briefing is kept at the unit it was offered at, and read only while that offer is open.

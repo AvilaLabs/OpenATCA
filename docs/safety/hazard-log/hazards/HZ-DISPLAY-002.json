@@ -833,6 +833,11 @@
       "requirement_id": "OA-DEMO-014",
       "file": "crates/oa-demo-engine/src/core/mod.rs",
       "test_name": "the_conflict_alert_row_is_at_its_place_before_and_after_its_first_cycle"
+    },
+    {
+      "requirement_id": "OA-DEMO-014",
+      "file": "crates/oa-demo-engine/src/shell/desk_tests.rs",
+      "test_name": "the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_at_every_position"
     }
   ],
   "proof_refs": []

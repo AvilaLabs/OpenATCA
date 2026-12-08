@@ -267,10 +267,20 @@ pub struct MapData {
 /// Dashes drawn in each airway segment.
 const AIRWAY_DASHES: usize = 8;
 /// Rows at the top of the recorded demo's screen kept for its status lines and the workstation's read-out.
-const DEMO_HEADER_PX: u32 = 156;
+const DEMO_HEADER_PX: u32 = 182;
+/// The status block's rows start here and are this far apart, pixels: a row of 10 px text takes 16 with the clearance
+/// the label placement keeps, so a row never meets the next.
+const STATUS_FIRST_ROW_PX: i32 = 70;
+const STATUS_ROW_PITCH_PX: i32 = 16;
 /// Where the recorded demo's console band starts: the flight data, the response lines and the entry line, rows kept
 /// clear of the map and of every data block.
-const DEMO_CONSOLE_TOP_PX: u32 = 604;
+const DEMO_CONSOLE_TOP_PX: u32 = 584;
+/// The rows of the console band are this far apart, pixels: a row of 12 px text takes 19 with its clearance.
+const CONSOLE_ROW_PITCH_PX: i32 = 19;
+/// The top of the console band's first row, pixels.
+const CONSOLE_FIRST_ROW_PX: i32 = DEMO_CONSOLE_TOP_PX as i32 + 4;
+/// The four rows of flight data come first, then the earlier answer, the last answer and the entry being typed.
+const CONSOLE_FLIGHT_ROWS: i32 = 4;
 
 impl MapData {
     fn caps(&self) -> ListCaps {
@@ -875,7 +885,8 @@ impl DemoEngine {
                 texts: (if config.recorded { 19 } else { 5 }) + CA_LIST_TEXTS,
                 text_bytes: (if config.recorded { 2048 } else { 512 }) + CA_LIST_TEXT_BYTES,
                 lines: cap,
-                rects: usize::from(config.recorded),
+                // The recorded demo draws the header band and the console band as rectangles.
+                rects: if config.recorded { 2 } else { 0 },
                 circles: 0,
                 polylines: 0,
                 poly_vertices: 0,
@@ -927,7 +938,6 @@ impl DemoEngine {
             counters: EngineCounters {
                 reports_supplied: reports.len() as u64,
                 report_order_ties: tie_count,
-                scenario_start_virtual_ms: 0,
                 earliest_report_virtual_ms,
                 preroll_ms,
                 scenario_duration_ms: config.duration_ms,
@@ -1284,7 +1294,9 @@ impl DemoEngine {
                 self.config.ca_look_ahead_ns,
                 self.config.floor_ft,
             )),
-            &self.desk.status_text(self.last_tick_ns),
+            &self
+                .desk
+                .status_text(self.sector_position, self.last_tick_ns),
         )?;
         self.draw_ca_list()?;
         let mut range_text = oa_display::core::text::text_new();
@@ -1463,7 +1475,10 @@ impl DemoEngine {
         entry.push('|');
         push_text(
             &mut self.display_list,
-            (8 * 16, 700 * 16),
+            (
+                8 * 16,
+                (CONSOLE_FIRST_ROW_PX + (CONSOLE_FLIGHT_ROWS + 2) * CONSOLE_ROW_PITCH_PX) * 16,
+            ),
             12,
             ALIGN_LEFT,
             palette::DIM_TEXT,
@@ -1472,12 +1487,24 @@ impl DemoEngine {
         )?;
         push_text(
             &mut self.display_list,
-            (8 * 16, 684 * 16),
+            (
+                8 * 16,
+                (CONSOLE_FIRST_ROW_PX + (CONSOLE_FLIGHT_ROWS + 1) * CONSOLE_ROW_PITCH_PX) * 16,
+            ),
             12,
             ALIGN_LEFT,
             palette::DIM_TEXT,
             15,
             &self.response,
+        )?;
+        // The header band is opaque and above the map, as the console band is below it: the status rows and the
+        // readout stand on it, and no map line that runs out of the map area is seen through them.
+        push_rect(
+            &mut self.display_list,
+            (0, 0),
+            (DEMO_FRAME_WIDTH as i32 * 16, DEMO_HEADER_PX as i32 * 16),
+            palette::BACKGROUND,
+            14,
         )?;
         // The console band is opaque and below the map: no data block or map line runs through it.
         push_rect(
@@ -1495,7 +1522,7 @@ impl DemoEngine {
                     &mut self.display_list,
                     (
                         8 * 16,
-                        (DEMO_CONSOLE_TOP_PX as i32 + 8 + n as i32 * 14) * 16,
+                        (CONSOLE_FIRST_ROW_PX + n as i32 * CONSOLE_ROW_PITCH_PX) * 16,
                     ),
                     12,
                     ALIGN_LEFT,
@@ -1508,7 +1535,10 @@ impl DemoEngine {
         if !self.earlier_response.is_empty() {
             push_text(
                 &mut self.display_list,
-                (8 * 16, 668 * 16),
+                (
+                    8 * 16,
+                    (CONSOLE_FIRST_ROW_PX + CONSOLE_FLIGHT_ROWS * CONSOLE_ROW_PITCH_PX) * 16,
+                ),
                 12,
                 ALIGN_LEFT,
                 palette::DIM_TEXT,
@@ -1517,6 +1547,12 @@ impl DemoEngine {
             )?;
         }
         Ok(())
+    }
+
+    /// The list the last frame was drawn from, for the tests of where things are on the screen.
+    #[cfg(test)]
+    pub(crate) const fn drawn(&self) -> &DisplayList {
+        &self.display_list
     }
 
     /// Synthetic-preview diagnostic view of the actual bounded CA pair table.
@@ -2664,7 +2700,7 @@ const PILOT_CEILING_FT: i32 = 45_000;
 
 /// Why terrain warning is off. The USGS 3DEP tiles of the sector are public, but they are not on the host that
 /// builds the page, so none is baked into it (`docs/design/WEB_DEMO.md`, Position desk and nets).
-const TERRAIN_OFF: &str = "TERRAIN WARNING OFF - USGS 3DEP TILES OF THE SECTOR NOT IN THIS BUILD";
+const TERRAIN_OFF: &str = "TERRAIN WARNING OFF - USGS 3DEP NOT IN THIS BUILD";
 /// Why route conformance is off.
 const ROUTE_OFF: &str = "ROUTE CONFORMANCE OFF - NO PUBLIC FLIGHT PLANS";
 /// Why the approach and area nets other than the final monitor are off.
@@ -2673,9 +2709,7 @@ const AREA_OFF: &str = "AREA NETS OFF - NO AIRSPACE DATA";
 /// Why the parallel-final monitor is off: the finals of KDEN, which is in the sector's ring, end below the
 /// floor of the traffic, so no aircraft of the cut is on one (measured over the recorded hour).
 fn final_monitor_off(floor_ft: i32) -> String {
-    alloc::format!(
-        "FINAL MONITOR OFF - KDEN FINALS ARE BELOW THE {floor_ft} FT FLOOR OF THIS TRAFFIC"
-    )
+    alloc::format!("FINAL MONITOR OFF - KDEN FINALS BELOW THE {floor_ft} FT FLOOR")
 }
 
 /// A callsign as text: the bytes up to the first padding.
@@ -2970,12 +3004,17 @@ fn draw_demo_safety_status(
         ]
     };
     let used = if recorded_ca.is_some() { 7 } else { 3 };
-    // Seven rows of the recorded demo and the preview's three are 14 px apart, which keeps the rows of 10 px text apart.
-    let pitch = 14;
+    // The recorded demo's seven rows are 16 px apart, which keeps the rows of 10 px text apart; the ORD preview's
+    // three keep their own place and pitch.
+    let (first, pitch) = if recorded_ca.is_some() {
+        (STATUS_FIRST_ROW_PX, STATUS_ROW_PITCH_PX)
+    } else {
+        (68, 14)
+    };
     for (n, text) in lines.into_iter().take(used).enumerate() {
         push_text(
             list,
-            (8 * 16, (68 + n as i32 * pitch) * 16),
+            (8 * 16, (first + n as i32 * pitch) * 16),
             10,
             ALIGN_LEFT,
             palette::DIM_TEXT,
@@ -3519,7 +3558,7 @@ const INTERACTION_TOP_PX: i32 = 62;
 
 /// Where the same text starts across, pixels: right of the status lines at the left and left of the conflict-alert
 /// list and the range text at the right.
-const INTERACTION_LEFT_PX: i32 = 600;
+const INTERACTION_LEFT_PX: i32 = 640;
 
 /// Moves the product's selection and command status text up into the header band. The product puts it at the top
 /// right of the map, where the data blocks of a busy sector are; the header band is reserved and empty there, between
@@ -4854,11 +4893,11 @@ mod tests {
             "{texts:?}"
         );
         for line in [
-            "TERRAIN WARNING OFF - USGS 3DEP TILES OF THE SECTOR NOT IN THIS BUILD",
-            "FINAL MONITOR OFF - KDEN FINALS ARE BELOW THE 9000 FT FLOOR OF THIS TRAFFIC",
+            "TERRAIN WARNING OFF - USGS 3DEP NOT IN THIS BUILD",
+            "FINAL MONITOR OFF - KDEN FINALS BELOW THE 9000 FT FLOOR",
             "ROUTE CONFORMANCE OFF - NO PUBLIC FLIGHT PLANS",
             "AREA NETS OFF - NO AIRSPACE DATA",
-            "SIGN-IN AND RELIEF ON  1 LOW NW ALPHA  2 LOW SE NONE  3 HIGH NW NONE  4 HIGH SE NONE",
+            "SIGN-IN AND RELIEF ON - ALPHA AT LOW NW",
             "AIRLINE TRAFFIC AT 9000 FT AND ABOVE FROM PUBLIC ADS-B",
         ] {
             assert!(texts.contains(&line), "{line}");
@@ -4878,15 +4917,15 @@ mod tests {
     fn the_final_monitor_says_it_is_off_and_names_the_floor_of_the_traffic() {
         assert_eq!(
             super::final_monitor_off(9_000),
-            "FINAL MONITOR OFF - KDEN FINALS ARE BELOW THE 9000 FT FLOOR OF THIS TRAFFIC"
+            "FINAL MONITOR OFF - KDEN FINALS BELOW THE 9000 FT FLOOR"
         );
         assert_eq!(
             super::final_monitor_off(12_500),
-            "FINAL MONITOR OFF - KDEN FINALS ARE BELOW THE 12500 FT FLOOR OF THIS TRAFFIC"
+            "FINAL MONITOR OFF - KDEN FINALS BELOW THE 12500 FT FLOOR"
         );
         assert_eq!(
             super::TERRAIN_OFF,
-            "TERRAIN WARNING OFF - USGS 3DEP TILES OF THE SECTOR NOT IN THIS BUILD"
+            "TERRAIN WARNING OFF - USGS 3DEP NOT IN THIS BUILD"
         );
         assert_eq!(
             super::ROUTE_OFF,
@@ -4895,7 +4934,7 @@ mod tests {
         assert_eq!(super::AREA_OFF, "AREA NETS OFF - NO AIRSPACE DATA");
     }
 
-    // The status block of the recorded demo has its seven rows 14 px apart.
+    // The status block of the recorded demo has its seven rows 16 px apart.
     // REQ: OA-DEMO-014
     #[test]
     #[allow(clippy::indexing_slicing)]
@@ -4932,7 +4971,7 @@ mod tests {
             })
             .collect();
         let ys: Vec<i32> = rows.iter().map(|r| r.1 / 16).collect();
-        assert_eq!(ys, [68, 82, 96, 110, 124, 138, 152], "{rows:?}");
+        assert_eq!(ys, [70, 86, 102, 118, 134, 150, 166], "{rows:?}");
         assert!(rows[0].0.starts_with("CA DEMO SETTING"));
         assert!(rows[1].0.starts_with("TERRAIN WARNING OFF"));
         assert!(rows[2].0.starts_with("FINAL MONITOR OFF"));
@@ -4952,6 +4991,15 @@ mod tests {
         use super::SectorPosition as P;
         assert_eq!(P::ALL, [P::LowNw, P::LowSe, P::HighNw, P::HighSe]);
         assert_eq!(P::ALL.map(P::unit), [1, 2, 3, 4]);
+        assert_eq!(
+            P::ALL.map(P::band_text),
+            [
+                "9000 FT TO BELOW FL240",
+                "9000 FT TO BELOW FL240",
+                "FL240 TO FL450",
+                "FL240 TO FL450"
+            ]
+        );
         let mut engine = recorded_engine(
             (0..=30_000)
                 .step_by(5_000)
@@ -4980,6 +5028,82 @@ mod tests {
         engine.set_position(P::LowSe);
         assert_eq!(engine.desk.held_by(4), None);
         assert_eq!(engine.desk.held_by(2).map(|c| c[0]), Some(b'A'));
+        Ok(())
+    }
+
+    // The counters of a built engine name its report set and its clock: the reports that tie, the earliest report
+    // and the pre-roll it needs, the duration and the sample interval.
+    // REQ: OA-DEMO-006
+    #[test]
+    fn a_built_engine_counts_its_report_set_and_names_its_clock() -> Result<(), super::EngineError>
+    {
+        let mut reports: Vec<super::SyntheticReport> = (-2..=6)
+            .map(|k| {
+                report(
+                    0,
+                    k * 5_000,
+                    DEN_LAT + 100_000,
+                    DEN_LON + 100_000,
+                    30_000,
+                    2_000,
+                    900,
+                )
+            })
+            .collect();
+        reports.push(report(
+            0,
+            0,
+            DEN_LAT + 100_000,
+            DEN_LON + 100_000,
+            30_000,
+            2_000,
+            900,
+        ));
+        let engine = recorded_engine(
+            reports,
+            vec![identity(0, -10_000, 0xA3_0001, "MAPTST1")],
+            super::MapData::default(),
+        )?;
+        let c = engine.counters();
+        assert_eq!(c.reports_supplied, 10);
+        assert_eq!(c.report_order_ties, 1);
+        assert_eq!(c.scenario_start_virtual_ms, 0);
+        assert_eq!(c.earliest_report_virtual_ms, -10_000);
+        assert_eq!(c.preroll_ms, 10_000);
+        assert_eq!(c.scenario_duration_ms, 600_000);
+        assert_eq!(c.sample_interval_ms, super::RECORDED_TICK_MS);
+        Ok(())
+    }
+
+    // The pilot's clock is the session's time since its epoch: a clearance given at 65 s of a session whose epoch is
+    // not zero is acted on at 70 s, as it is when the epoch is zero.
+    // REQ: OA-DEMO-008
+    #[test]
+    fn a_clearance_is_acted_on_five_seconds_later_whatever_the_epoch(
+    ) -> Result<(), super::EngineError> {
+        let config = super::DemoEngineConfig::recorded(
+            9,
+            600_000,
+            1_794_949_800_000_000_000,
+            DEN_LAT,
+            DEN_LON,
+        );
+        let mut engine = super::DemoEngine::from_recorded(
+            config,
+            westbound(40),
+            vec![identity(0, 0, 0xA3_0001, "DAL530")],
+            super::MapData::default(),
+        )?;
+        run_to(&mut engine, 1, 65)?;
+        engine.render_frame()?;
+        type_line(&mut engine, "select a30001")?;
+        assert_eq!(engine.response(), "ACCEPTED");
+        type_line(&mut engine, "heading 180")?;
+        assert_eq!(engine.response(), "ACCEPTED");
+        run_to(&mut engine, 66, 69)?;
+        assert_eq!(engine.response(), "ACCEPTED");
+        run_to(&mut engine, 70, 70)?;
+        assert_eq!(engine.response(), "DAL530 HEADING 180");
         Ok(())
     }
 
@@ -5974,7 +6098,7 @@ mod tests {
         }
         lift_interaction_text(&mut list);
         assert_eq!(list.texts.y, [60 * 16, 62 * 16, 76 * 16]);
-        assert_eq!(list.texts.x, [1100 * 16, 600 * 16, 600 * 16]);
+        assert_eq!(list.texts.x, [1100 * 16, 640 * 16, 640 * 16]);
         Ok(())
     }
 

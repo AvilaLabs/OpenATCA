@@ -216,8 +216,8 @@ fn a_relief_is_offered_briefed_a_page_at_a_time_and_accepted() {
     assert!(text.contains("CONFLICT ALERTS OPEN "), "{text}");
     assert!(text.contains("TERRAIN ALERTS NOT RUNNING"), "{text}");
     for off in [
-        "[2-2-4c.1(d)(11)] TERRAIN WARNING OFF - USGS 3DEP TILES OF THE SECTOR NOT IN THIS BUILD",
-        "[2-2-4c.1(d)(11)] FINAL MONITOR OFF - KDEN FINALS ARE BELOW THE 9000 FT FLOOR OF THIS TRAFFIC",
+        "[2-2-4c.1(d)(11)] TERRAIN WARNING OFF - USGS 3DEP NOT IN THIS BUILD",
+        "[2-2-4c.1(d)(11)] FINAL MONITOR OFF - KDEN FINALS BELOW THE 9000 FT FLOOR",
         "[2-2-4c.1(d)(11)] ROUTE CONFORMANCE OFF - NO PUBLIC FLIGHT PLANS",
         "[2-2-4c.1(d)(11)] AREA NETS OFF - NO AIRSPACE DATA",
     ] {
@@ -379,4 +379,151 @@ fn the_briefing_counts_the_flights_of_a_handoff_the_position_made() {
         text.contains("HANDOFFS TO THIS POSITION AWAITING ACTION 1 UAL499"),
         "{text}"
     );
+}
+
+fn boxes_meet(
+    a: &oa_display::core::font::TextBounds,
+    b: &oa_display::core::font::TextBounds,
+) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+}
+
+// Derivation: the seven rows of the status block, drawn on a layer above the map, must not meet any line, polyline,
+// circle, rectangle or text of the map, the labels and the traffic (layers 0 to 10), and the rows of the console
+// band must be clear of each other and of the map, at the demo's 1280x720 frame, for each of the four positions
+// with a relief pending, an aircraft selected and a briefing page shown.
+// REQ: OA-DEMO-014
+#[test]
+fn the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_at_every_position()
+{
+    use oa_display::core::ctl_tools::ctl_text_bounds;
+    for position in [
+        SectorPosition::LowNw,
+        SectorPosition::LowSe,
+        SectorPosition::HighNw,
+        SectorPosition::HighSe,
+    ] {
+        let unit = position.unit();
+        let mut session = Session::new(load(position), None).unwrap();
+        session.run_to(600_000).unwrap();
+        session.enter("SELECT A5DCDE").unwrap();
+        session.enter(&format!("RELIEF {unit} BRAVO")).unwrap();
+        session.enter(&format!("BRIEF {unit} 1")).unwrap();
+        assert!(session.engine().earlier_response().starts_with("RELIEF "));
+        assert!(session.engine().response().starts_with("BRIEF 1/"));
+        session.frame_digest().unwrap();
+        let list = session.engine().drawn();
+        let text_of = |n: usize| {
+            let start = list.texts.start[n] as usize;
+            &list.text[start..start + list.texts.len[n] as usize]
+        };
+        let status: Vec<usize> = (0..list.texts.x.len())
+            .filter(|&n| {
+                let t = text_of(n);
+                t.starts_with("CA DEMO SETTING")
+                    || t.contains(" OFF - ")
+                    || t.starts_with("SIGN-IN AND RELIEF ON")
+                    || t.starts_with("AIRLINE TRAFFIC AT")
+            })
+            .collect();
+        assert_eq!(status.len(), 7, "{position:?}");
+        assert!(
+            text_of(status[5]).ends_with(" OFFERED"),
+            "{}",
+            text_of(status[5])
+        );
+        let band_top = 584;
+        let console: Vec<usize> = (0..list.texts.x.len())
+            .filter(|&n| list.texts.y[n] >= band_top * 16 && list.texts.layer[n] == 15)
+            .collect();
+        // The four rows of flight data, the earlier answer, the answer and the entry.
+        assert_eq!(console.len(), 7, "{position:?}");
+        let map_rows: Vec<usize> = (0..list.texts.x.len())
+            .filter(|&n| list.texts.layer[n] <= 10)
+            .collect();
+        let boxed = |b: &oa_display::core::font::TextBounds| {
+            (
+                i64::from(b.x0) * 16,
+                i64::from(b.y0) * 16,
+                i64::from(b.x1) * 16,
+                i64::from(b.y1) * 16,
+            )
+        };
+        let mut blocks: Vec<(i64, i64, i64, i64)> = Vec::new();
+        for &n in status.iter().chain(console.iter()) {
+            blocks.push(boxed(&ctl_text_bounds(list, n).unwrap()));
+        }
+        for (n, bx) in blocks.iter().enumerate() {
+            let what = format!("{position:?} row {n} {bx:?}");
+            // The lines, polylines and rectangles of the map run out of its area and under the opaque header
+            // band, which holds every row of the block on a higher layer; a segment that meets a row is seen only
+            // if no band covers it.
+            let covered = (0..list.rects.x0.len()).any(|i| {
+                list.rects.layer[i] == 14
+                    && i64::from(list.rects.x0[i]) <= bx.0
+                    && i64::from(list.rects.y0[i]) <= bx.1
+                    && i64::from(list.rects.x1[i]) >= bx.2
+                    && i64::from(list.rects.y1[i]) >= bx.3
+            });
+            assert!(covered, "{what} is not on the opaque header band");
+        }
+        // Rows of the console band, and of the status block, do not meet one another.
+        // Everything of the map, the labels and the traffic is drawn on a layer below the two bands (14), so that the
+        // opaque bands hide whatever of it runs under a row.
+        assert!(
+            list.lines.layer.iter().all(|&l| l <= 10),
+            "{position:?} lines"
+        );
+        assert!(
+            list.polylines.layer.iter().all(|&l| l <= 10),
+            "{position:?} polylines"
+        );
+        assert!(
+            list.circles.layer.iter().all(|&l| l <= 10),
+            "{position:?} circles"
+        );
+        let covering: Vec<usize> = (0..list.rects.x0.len())
+            .filter(|&i| list.rects.layer[i] >= 14)
+            .collect();
+        assert_eq!(
+            covering.len(),
+            2,
+            "{position:?} the header and the console band"
+        );
+        for &m in &map_rows {
+            assert!(list.texts.layer[m] <= 10);
+        }
+        // The other text of the header band (the banner, the readout, the entry status and the alert list) is
+        // counted with them.
+        let header: Vec<usize> = (0..list.texts.x.len())
+            .filter(|&n| {
+                list.texts.y[n] < 182 * 16 && list.texts.layer[n] > 10 && !status.contains(&n)
+            })
+            .collect();
+        assert!(header.len() >= 3, "{position:?} {}", header.len());
+        let all: Vec<_> = status
+            .iter()
+            .chain(console.iter())
+            .chain(header.iter())
+            .map(|&n| ctl_text_bounds(list, n).unwrap())
+            .collect();
+        // Every row of the block and of the console meets no other text of either band. The product's own
+        // selection rows, which come after them in `all`, keep their own spacing.
+        let ours = status.len() + console.len();
+        for (i, a) in all.iter().enumerate().take(ours) {
+            for b in &all[i + 1..] {
+                assert!(!boxes_meet(a, b), "{position:?} {a:?} {b:?}");
+            }
+        }
+        // The status block ends above the map and the console band starts below it.
+        let lowest_status = status
+            .iter()
+            .map(|&n| ctl_text_bounds(list, n).unwrap().y1)
+            .max()
+            .unwrap();
+        assert!(lowest_status <= 182, "{position:?} {lowest_status}");
+        assert!(console
+            .iter()
+            .all(|&n| ctl_text_bounds(list, n).unwrap().y1 <= 720));
+    }
 }

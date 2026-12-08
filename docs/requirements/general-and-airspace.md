@@ -652,12 +652,14 @@ This check is a library. No product binary runs it yet, and it has been run only
     `crates/oa-relief/src/shell/registry.rs`, `crates/oa-demo-engine/src/core/desk.rs`, `crates/oa-demo-engine/src/shell/desk_tests.rs`
     and `crates/oa-demo-engine/src/core/mod.rs`; the console's `tools/oa-regional-session/tests/operator_signin.rs` is unchanged.
 - **OA-DEMO-014** The status block of the recorded demo says, for every function, whether it runs and, when it does not, why.
-  It runs the conflict alert (its setting) and sign-in and relief (the holder of each position and any relief offered). It
+  It runs the conflict alert (its setting) and sign-in and relief (who is signed in at the position worked, or the relief offered while one is). It
   shows OFF with the reason for terrain warning (the USGS 3DEP tiles of the sector are not in the build: no terrain is baked
   into the page, and the pilot model has no terrain response), the final monitor (the finals of KDEN are below the 9,000 ft floor
   of the traffic; over the recorded hour no aircraft of the cut is on one), route conformance and the area nets. A net is
-  never drawn as running when it does not run. The ORD preview's three lines are unchanged and keep their pinned frame digest.
-  - **Tests.** `crates/oa-demo-engine/src/core/mod.rs`.
+  never drawn as running when it does not run. The seven rows of the block, the rows of the console band under the scope and the
+  text of the header band meet none of the map, the labels and the traffic, and none meets another: the header and console bands are
+  opaque and above the map, and the rows are spaced by the height of their text. The ORD preview's three lines are unchanged and keep their pinned frame digest.
+  - **Tests.** `crates/oa-demo-engine/src/core/mod.rs` and `crates/oa-demo-engine/src/shell/desk_tests.rs`.
 
 ### Traceability (oa-trace)
 

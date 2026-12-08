@@ -301,8 +301,8 @@ resolved from NASR (airways expanded between fixes; a SID or STAR name stands fo
 recorded track (`DCT BKF DCT EEONS`), never with a position. Result: 34 CDR plans, 2 PFR plans, 221 direct plans. The recorded hour has no origin or destination, which is why
 most plans stay direct: an aircraft cruising through the circle has neither end inside the hour. The aircraft type is the `t` field of the adsb.lol archive for 237 aircraft (the standing data is the fallback and adds none) and blank for the other 20 (`docs/UNKNOWNS.md` UK-011).
 
-Scope. The map keeps the top 156 rows for the status lines and the readout and stops above the console band, so no data block runs
-through either. An aircraft inside the sector ring and altitude band has the full block; any other has the product's limited block (callsign and
+Scope. The map keeps the top 182 rows for the status lines and the readout and stops above the console band (from row 584), so no data block runs
+through either. Both bands are opaque and above the map, and their rows are spaced so that no row meets another (OA-DEMO-014). An aircraft inside the sector ring and altitude band has the full block; any other has the product's limited block (callsign and
 altitude, green) through the ownership entry the demo gives it, and the selected aircraft is never limited. Airways are dashed and dimmer than a
 leader. WEST and EAST are marked as handoff boundary points on the ring. The Colorado state line is not drawn over the sector.
 
