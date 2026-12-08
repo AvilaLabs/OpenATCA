@@ -627,6 +627,62 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   other frame buffers and empties it before each cutoff. Frames, digests and every refusal are unchanged.
   Evidence: on the real recorded hour (`measure.yml`, `real_hour`, three runs) the peak resident memory fell
   from 54,676, 54,864 and 54,972 KiB to 52,384, 52,500 and 52,480 KiB.
+- **OA-REG-085** A data block is on the aircraft it names, and the session measures that on the frames it draws
+  (`regional-scale-load --clip FILE --render --tag-audit`, or `--tag-audit-strict` to fail the run on any finding).
+  The truth is the recorded ADS-B report stream: a report carries its ICAO address, so the identity a block may
+  show for an address is the address in hex or the callsign of that address's own newest position report. Three
+  measures are counted on every displayed target of every frame.
+  - **Misassociation.** The identity row of the block (its first row that is not an alert or doubt tag row,
+    when a second such row, the altitude, follows it; an altitude-only block has none) names another aircraft (the identity the track carries into the target columns is checked the same way on every
+    target, whether or not its block draws it, and a row that differs from the columns is checked too), meaning it is neither the address in hex nor the callsign of the address's newest
+    report nor one the address ever reported; or the target symbol lies more than 1.0 nm plus 0.03 nm for each
+    second of report age (and 600 knots more when the report carries no velocity) from where the address's newest
+    report, carried to the frame time by its own velocity, puts the aircraft (a report older than 20 s is not used), counted apart when the track is already marked in
+    doubt (coasting, uncertain, movement or identity unconfirmed) and when the address's own reports have
+    jumped over 1,500 knots across at least 1 nm, which says two aircraft share the address; or the address has no report.
+  - **Swap.** Two blocks of one frame each show the other's identity, or each target lies where the other
+    address's report puts the aircraft and not where its own does. The pair counts once as a swap and not as
+    two misassociations.
+  - **Drift.** The block's text lies more than 32 px from the symbol centre and no leader line that starts inside
+    the target's own symbol (the box of 9 px up and left of the centre and 10 px down and right) ends within 8 px of
+    the text; a block nearer than that is drifted too when a leader line leaves its symbol and none ends at the
+    text; or the block shows a callsign its address reported earlier but not in its newest report, which is what a
+    track restart leaves behind; or it shows the address in hex while the reports its track had taken carry a
+    callsign (unless two callsigns were heard at one instant). A block farther than the leader cap and a block
+    the declutter hid with a leader line still leaving its symbol, whoever drew the line, are drifted as well.
+  - **Report.** Block-frames and distinct addresses per class, and the first five examples of each with the
+    address, the second of the clip and the receipt time, how many drawn blocks lie in each distance band from their
+    symbol, and how many reports put one address two places no aircraft could have flown between (over 1,500
+    knots and 1 nm), which is evidence that two aircraft share an address. The owner mark and tag rows are not identities. A block the declutter hid shows no text and is counted as hidden, not as detached. The audit only
+    reads the frame: no frame, hash or decision changes with it on.
+  - **Leader.** When the declutter moves a block it moves the block's leader line with it: the line runs from
+    8 px out of the symbol centre, on the way to the nearest point of the moved block, to that point (and has
+    no length when the block is within 8 px of the symbol). A block left where it was drawn keeps its leader line
+    when that ends within 8 px of it, and is joined the same way when it does not (a block of a tag row alone).
+    A block drawn with no leader line (it sat on its symbol) is given one when it moves away. Every drawn block is
+    joined to its symbol.
+  - **Leader cap.** The leader line is at most 160 px long, measured as the distance from the symbol centre to the
+    nearest point of the block: sixteen times the 10 px text height of a data block, eleven row pitches, the
+    second ring of places the declutter tries. The value is ours; no public STARS or ERAM document gives one. The
+    cap is part of the search: a place beyond it (the diagonals of the 160 px ring, 226 px to the box, and the
+    320 px ring) is skipped and the next one tried, then the shortened block in the same places, so a block that
+    fits within the cap is found there. A block that fits nowhere within it is not placed, and counts with the
+    other blocks not placed (`DATA BLOCK +n NOT PLACED`). A block with alert tags (`CA`, `LA`, `ALT`, `RTE`) is
+    never held to the cap: it takes the nearest clear place at any distance or the shortened form, and when it has
+    none it is marked on its symbol with the dashed outline, as a block with a doubt tag is.
+  - **Hidden block.** A block the declutter hides draws no leader line: its line is taken off the frame, the
+    line a later pass of the frame drew for it included.
+  - **Callsign.** The scope's callsign table holds, for each displayed track, the callsign of the track's newest
+    report. A track whose newest report carried none, or whose callsign evidence is older than that report, has
+    none, so its block shows the address; a flight plan's callsign still replaces either. A report whose
+    callsign differs from the one held is a conflict and drops it; the new callsign is held once the next report
+    of the track repeats it, so the block shows the address until then. The table is counted in the memory report (`scope callsigns`). The table is kept
+    current as the evidence changes. A report counts as its track's newest when its source time is its own
+    track's newest update (not the newest of all tracks, which other aircraft's reports can put ahead of it).
+  - **Tests.** `surveillance/tag_audit.rs` (every class, the exact tolerances, the 32 px edge, the symbol box a
+    leader starts in and the 160 px cap) and
+    `scale_clip.rs` (the flags, the refusal without `--render`, strict against report mode), and
+    `surveillance.rs` (a moved block's leader line, the callsign table following the reports).
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
   a time.
   - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each

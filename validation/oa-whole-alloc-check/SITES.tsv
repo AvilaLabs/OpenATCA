@@ -5,7 +5,6 @@
 oa_regional_session::msaw_bridge::evaluate_cycle	25
 oa_regional_session::runtime::execute	125
 oa_regional_session::surveillance::collect_block_groups	25
-oa_regional_session::surveillance::collect_map_text_rows	25
 oa_regional_session::surveillance::collect_priority_text_bounds	125
 oa_regional_session::surveillance::declutter_blocks	352
 oa_regional_session::surveillance::feed_statuses_with_track_period	50

@@ -3174,6 +3174,15 @@ pub fn tracker_has_key(t: &Tracker, key: u32) -> bool {
     lookup(t, key).is_some_and(|slot| col(&t.state, slot, FREE) != FREE)
 }
 
+/// The newest update time of the track keyed `key`, `None` when there is no such track. One key
+/// lookup: a caller that must know whether the report it just offered was this track's newest asks
+/// it, where [`tracker_newest_update_ns`] is the newest of all tracks.
+pub fn tracker_last_update_ns(t: &Tracker, key: u32) -> Option<i64> {
+    lookup(t, key)
+        .filter(|&slot| col(&t.state, slot, FREE) != FREE)
+        .map(|slot| col(&t.last_ns, slot, 0))
+}
+
 /// Whether a keyed track is confirmed, independent of forecastability.
 #[doc(hidden)]
 pub fn tracker_is_confirmed(t: &Tracker, key: u32) -> bool {
@@ -3910,6 +3919,8 @@ mod tests {
         second.vel_lag_s = 0.0;
         tracker_update(&mut t, &second, &mut out);
         assert!(tracker_is_confirmed(&t, ADDR));
+        assert_eq!(tracker_last_update_ns(&t, ADDR), Some(second.toa_ns));
+        assert_eq!(tracker_last_update_ns(&t, ADDR + 1), None);
         assert!(tracker_set_expected_interval(&mut t, ADDR, S / 10));
 
         let now_ns = second.toa_ns + 3 * S / 5;

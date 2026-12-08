@@ -554,17 +554,31 @@ fn counts_toward_duplicate(ident: u16, state: u8, age_s: u32) -> bool {
 /// Where each target's data block went in the display list, by position in the target set: the
 /// first text row and how many rows. Written by the traffic build as it draws, so a layout pass
 /// reads the rows instead of finding them again by their coordinates. A7.2: cold struct (columns).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct BlockSpans {
     first: Vec<u32>,
     rows: Vec<u8>,
+    /// The line row of each target's leader line, `NO_LEADER` when it has none.
+    leader: Vec<u32>,
 }
+
+/// Two spans are equal when they hold the same blocks; where a leader line is does not make them
+/// different blocks.
+impl PartialEq for BlockSpans {
+    fn eq(&self, other: &Self) -> bool {
+        self.first == other.first && self.rows == other.rows
+    }
+}
+impl Eq for BlockSpans {}
+
+const NO_LEADER: u32 = u32::MAX;
 
 /// Spans for up to `capacity` targets; nothing is allocated after this.
 pub fn block_spans_new(capacity: usize) -> BlockSpans {
     BlockSpans {
         first: Vec::with_capacity(capacity),
         rows: Vec::with_capacity(capacity),
+        leader: Vec::with_capacity(capacity),
     }
 }
 
@@ -581,6 +595,7 @@ pub fn block_spans_from_rows(rows: &[(usize, usize)]) -> BlockSpans {
             .iter()
             .map(|&(_, count)| u8::try_from(count).unwrap_or(u8::MAX))
             .collect(),
+        leader: vec![NO_LEADER; rows.len()],
     }
 }
 
@@ -701,6 +716,16 @@ pub fn block_row_overlaps(list: &DisplayList, spans: &BlockSpans) -> u32 {
         }
     }
     pairs
+}
+
+/// The line row of the leader line the traffic build drew from target `index`'s symbol to its
+/// block; `None` when it drew none (a block beside its symbol, or no block).
+pub fn block_leader(spans: &BlockSpans, index: usize) -> Option<usize> {
+    spans
+        .leader
+        .get(index)
+        .filter(|&&row| row != NO_LEADER)
+        .map(|&row| row as usize)
 }
 
 /// Number of targets in the set.
@@ -964,10 +989,93 @@ mod checkpoint_tests {
         );
     }
 
+    // The traffic build records the line row of each block's leader line, so a layout pass moves
+    // that line with the block and no other. REQ: OA-REG-085
+    #[test]
+    fn the_build_records_the_leader_line_row_of_each_block() {
+        let mut set = targets_new(2).unwrap();
+        for (lat, addr) in [(419_786_000, 1), (419_800_000, 2)] {
+            let t = Target {
+                lat_e7: lat,
+                lon_e7: -879_048_000,
+                alt_ft: 20_000,
+                addr,
+                ident_age_s: u32::MAX,
+                r95_m: f32::NAN,
+                trail: [(0, 0); MAX_TRAIL],
+                callsign: *b"UAL001\0\0",
+                track_ddeg: NO_U16,
+                gs_dkt: NO_U16,
+                reacq_age_s: NO_REACQ,
+                meas_age_s: 0,
+                ident: NO_IDENT,
+                flags: 0,
+                vrate_fpm: 0,
+                trail_len: 0,
+                ident_state: IDENT_UNKNOWN,
+            };
+            targets_push(&mut set, &t).unwrap();
+        }
+        let mut list =
+            crate::core::list::list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+        let proj =
+            crate::core::project::projection_new(419_786_000, -879_048_000, 20.0, 800, 600, 0)
+                .unwrap();
+        let mut spans = block_spans_new(2);
+        build_traffic_spans(
+            &mut list,
+            &proj,
+            &oa_geo::wgs84(),
+            &set,
+            &DEFAULT_STYLE,
+            None,
+            &mut spans,
+        )
+        .unwrap();
+        for index in 0..2 {
+            let row = block_leader(&spans, index).expect("a leader line");
+            assert_eq!(list.lines.layer.get(row), Some(&LAYER_LEADER));
+        }
+        assert_ne!(block_leader(&spans, 0), block_leader(&spans, 1));
+        assert_eq!(block_leader(&spans, 2), None);
+        assert_eq!(block_leader(&block_spans_from_rows(&[(0, 1)]), 0), None);
+    }
+
+    // A row of alert tags is made of the words `CA`, `LA`, `ALT` and `RTE` only, single-spaced, and
+    // is not empty: a callsign, a doubt tag or a word with anything added is not one.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_row_of_alert_tags_is_only_the_four_words_single_spaced() {
+        for line in ["CA", "LA", "ALT", "RTE", "CA LA", "CA LA ALT RTE", "RTE CA"] {
+            assert!(is_alert_tag_line(line), "{line}");
+        }
+        for line in [
+            "", "C", "CAA", "ACA", "CA  LA", " CA", "CA ", "ca", "UAL1", "CA UAL1", "UAL1 CA",
+            "LQ", "OLD 30", "CA LQ", "ALTS", "RT",
+        ] {
+            assert!(!is_alert_tag_line(line), "{line:?}");
+        }
+    }
+
+    // Two spans are the same blocks when they hold the same rows, wherever their leader lines are.
+    // REQ: OA-REG-085
+    #[test]
+    fn spans_are_equal_when_their_blocks_are() {
+        let plain = block_spans_from_rows(&[(0, 2), (2, 3)]);
+        let mut led = plain.clone();
+        *led.leader.get_mut(1).unwrap() = 9;
+        assert_eq!(plain, led);
+        assert_ne!(plain, block_spans_from_rows(&[(0, 2), (2, 4)]));
+        assert_ne!(plain, block_spans_from_rows(&[(0, 2), (3, 3)]));
+        assert_ne!(plain, block_spans_from_rows(&[(1, 2), (2, 3)]));
+        assert_ne!(plain, block_spans_from_rows(&[(0, 2)]));
+    }
+
     #[test]
     fn block_spans_reserve_their_capacity_and_a_build_never_grows_it() {
         let spans = block_spans_new(7);
         assert!(spans.first.capacity() >= 7 && spans.rows.capacity() >= 7);
+        assert!(spans.leader.capacity() >= 7);
         assert!(spans.first.is_empty() && spans.rows.is_empty());
         let set = targets_new(7).unwrap();
         let mut list =
@@ -976,7 +1084,11 @@ mod checkpoint_tests {
             crate::core::project::projection_new(419_786_000, -879_048_000, 20.0, 800, 600, 0)
                 .unwrap();
         let mut spans = spans;
-        let (first, rows) = (spans.first.capacity(), spans.rows.capacity());
+        let (first, rows, leader) = (
+            spans.first.capacity(),
+            spans.rows.capacity(),
+            spans.leader.capacity(),
+        );
         build_traffic_spans(
             &mut list,
             &proj,
@@ -988,8 +1100,12 @@ mod checkpoint_tests {
         )
         .unwrap();
         assert_eq!(
-            (spans.first.capacity(), spans.rows.capacity()),
-            (first, rows)
+            (
+                spans.first.capacity(),
+                spans.rows.capacity(),
+                spans.leader.capacity()
+            ),
+            (first, rows, leader)
         );
     }
 
@@ -2478,6 +2594,15 @@ const ALT_DEVIATION_TAG: &str = "ALT";
 /// own placeholder, as for `ALT`.
 const ROUTE_DEVIATION_TAG: &str = "RTE";
 
+/// True when `line` is a row of alert tags: one or more of `CA`, `LA`, the altitude tag and the
+/// route tag, as [`alert_tags_text`] writes them, and nothing else.
+pub fn is_alert_tag_line(line: &str) -> bool {
+    !line.is_empty()
+        && line
+            .split(' ')
+            .all(|word| matches!(word, "CA" | "LA" | ALT_DEVIATION_TAG | ROUTE_DEVIATION_TAG))
+}
+
 /// The alert tags that show in this frame, as the row of text above the block, or an empty text.
 /// True when the altitude-deviation tag is among them.
 fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash) -> bool {
@@ -2987,6 +3112,8 @@ fn build_traffic_inner(
         spans.rows.clear();
         spans.first.resize(set.lat_e7.len(), 0);
         spans.rows.resize(set.lat_e7.len(), 0);
+        spans.leader.clear();
+        spans.leader.resize(set.lat_e7.len(), NO_LEADER);
     }
     let policy = marks.policy;
     let notice_px = marks.notice_px.unwrap_or(NOTICE_SIZE);
@@ -3077,6 +3204,9 @@ fn build_traffic_inner(
         draw_data_block(l, t, detail, reacq, no_circle, extras, &mut stats)?;
         // The leader joins the symbol to a block that has text.
         if let (Some((from, to)), true) = (extras.place.line, l.texts.x.len() > block_first) {
+            if let Some(slot) = spans.as_deref_mut().and_then(|s| s.leader.get_mut(i)) {
+                *slot = u32::try_from(l.lines.x0.len()).unwrap_or(NO_LEADER);
+            }
             push_line(l, from, to, ink, LAYER_LEADER)?;
             stats.leader_lines += 1;
         }

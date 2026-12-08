@@ -297,6 +297,63 @@ jobs:
             echo "::error::whole-NAS peak resident ${hwm} KiB is over whole_nas_memory_limit_kib in validation/real-hour/PIN (row w2-39)"
           fi
           (( run_status == 0 && peak_status == 0 ))
+  # Row w2-54 (OA-REG-085): every drawn data block is on its own aircraft. The real recorded hour (the same pinned
+  # asset as the checks above) is drawn through the session and every displayed target of every frame is checked
+  # against the recorded reports (`regional-scale-load --clip --render --tag-audit`). The job fails when a swap, a
+  # block detached from its symbol, a stale callsign, a block farther than the 160 px leader cap or the leader line
+  # of a hidden block is counted (check_tag_audit.py). The misassociation classes and the blocks that show an
+  # address while the reports carry a callsign are printed as figures in the summary and never fail the job.
+  # Runtime: about 6.5 minutes of run on a development laptop for the 3,601 frames, plus the release build and the
+  # download; the timeout is 45 minutes.
+  tag-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Checker tests
+        run: python3 .github/scripts/test_check_tag_audit.py
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Every drawn block is on its own aircraft
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -uo pipefail
+          /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" --render --tag-audit --out "$RUNNER_TEMP/tag-frames" \
+            > "$RUNNER_TEMP/tag.out" 2> "$RUNNER_TEMP/tag.err"
+          run_status=$?
+          wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/tag.err" | awk '{print $NF}')
+          hwm=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/tag.err" | awk '{print $NF}')
+          if (( run_status != 0 )); then tail -n 20 "$RUNNER_TEMP/tag.err"; echo "::error::the tag audit run failed"; exit 1; fi
+          {
+            printf 'tag association audit, wall %s, peak resident %s KiB\n' "$wall" "$hwm"
+            echo '```'
+            sed -n '/^tag association:/,$p' "$RUNNER_TEMP/tag.out"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/check_tag_audit.py "$RUNNER_TEMP/tag.out" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
   # Row w2-50: the time from a command being delivered to the flip that shows it, per kind of command, at 5,000 and
   # 10,000 synthetic aircraft with the scope drawn (OA-REG-088). One run of each here (the three-run measurement that set the limit is the
   # `response_limit` input of measure.yml); the job fails when a run's 95th

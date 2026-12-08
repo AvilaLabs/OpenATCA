@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-085",
+  "function": "offline_encounter_and_migration_evaluation",
+  "register_clause": "`regional-scale-load --clip FILE --render --tag-audit` (`--tag-audit-strict` fails the run on any finding) checks every displayed target of every drawn frame against the recorded ADS-B reports: misassociation (the block's identity row names another aircraft, the target lies away from where its own address's newest report puts the aircraft, or the address has no report), swap (two blocks exchange identities or positions) and drift (the block is detached from its symbol, or shows a callsign its address reported earlier and not in its newest report). It prints the block-frames and distinct addresses per class and five examples of each.",
+  "rationale": "Measurement tooling: a non-safety assessment. It reads the drawn frame and the input reports after the frame is built, changes no frame, hash or decision, and only counts how often a block is not on the aircraft it names; the data block itself is the product of OA-DSP-100 and the tracker."
+}
