@@ -312,7 +312,8 @@ fn the_position_worked_decides_which_blocks_are_full() {
         )
         .unwrap();
         let mut session = Session::new(engine, None).unwrap();
-        session.run_to(1_000_000).unwrap();
+        // Early in the hour, before the job has moved aircraft between positions with no controller to do it.
+        session.run_to(60_000).unwrap();
         session.frame_digest().unwrap();
         let (own, other, _) = session.engine().ownership_counts();
         assert!(own > 0 && other > 0, "{}: {own} {other}", position.name());

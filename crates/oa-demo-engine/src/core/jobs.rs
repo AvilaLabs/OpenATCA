@@ -163,18 +163,18 @@ impl DemoEngine {
             };
             let was = self.job.inside.insert(address, now);
             match self.handoffs.get(address) {
-                None if !now && soon => {
+                None | Some(Handoff::Ours) if was == Some(true) && !now => {
+                    // Reached the boundary still ours: it stays ours, and is counted.
+                    if self.handoffs.claim(address).is_ok() {
+                        self.job.counts.no_handoff += 1;
+                    }
+                }
+                None if !now && soon && was != Some(true) => {
                     let unit = self.side_of(row.lat_e7, row.lon_e7);
                     if self.handoffs.hold(address, unit).is_ok()
                         && self.handoffs.offered_by_neighbour(address).is_ok()
                     {
                         self.job.counts.offers_in += 1;
-                    }
-                }
-                None | Some(Handoff::Ours) if was == Some(true) && !now => {
-                    // Reached the boundary still ours: it stays ours, and is counted.
-                    if self.handoffs.claim(address).is_ok() {
-                        self.job.counts.no_handoff += 1;
                     }
                 }
                 _ => {}
