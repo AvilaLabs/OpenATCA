@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-017",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "The guide is an overlay in the page that labels parts of the screen; it is not drawn into the engine frame, changes no digest and decides no alert or track.",
+  "register_clause": "The web demo's guide layer is off by default, drawn by the page over the scope, never changes an engine frame, and does not imply FAA training or approval."
+}

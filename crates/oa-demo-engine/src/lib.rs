@@ -16,6 +16,7 @@ compile_error!("oa-demo-engine supports 64-bit targets and audited wasm32-unknow
 pub mod core;
 pub mod shell;
 
+pub use crate::core::drill::Drill;
 pub use crate::core::handoff::{Handoff, HandoffTable};
 pub use crate::core::script::{Action, Event, Input, InputLog, Scenario, Session, SCENARIOS};
 pub use crate::core::{

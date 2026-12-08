@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-015",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "The problem report of the demo page is a download of the page's own input log and a note; it is not sent anywhere, changes no display and decides no alert or track.",
+  "register_clause": "The web demo's problem report is one downloaded file with the input log, the note, the build hash, the scenario, position and recorded time; it sends nothing, and a saved report replays to the same frame digests natively and in the browser module."
+}

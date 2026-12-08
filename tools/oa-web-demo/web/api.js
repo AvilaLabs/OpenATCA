@@ -20,16 +20,29 @@ export function hidOf(code, shift) {
   return code in arrows ? [arrows[code], 0] : null;
 }
 
+// The SHA-256 of bytes as hex, or 'unavailable' where the browser offers no digest (a page not served securely).
+async function sha256Hex(bytes) {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return 'unavailable';
+  }
+}
+
 export async function load(url = 'demo.wasm') {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`the module did not load: ${response.status}`);
-  const {instance} = await WebAssembly.instantiate(await response.arrayBuffer(), {});
-  return new Demo(instance.exports);
+  const module = await response.arrayBuffer();
+  const {instance} = await WebAssembly.instantiate(module, {});
+  return new Demo(instance.exports, await sha256Hex(module));
 }
 
 export class Demo {
-  constructor(exports) {
+  // `build` is the SHA-256 of the module that runs, which is what a saved report must be replayed on.
+  constructor(exports, build = 'unknown') {
     this.x = exports;
+    this.build = build;
   }
 
   get memoryBytes() {
@@ -71,6 +84,26 @@ export class Demo {
 
   click(x, y) {
     this.ok(this.x.ws_click(x, y), 'click');
+  }
+
+  // Switches a failure drill on or off; it is logged as an entry, so a log replays it.
+  drill(kind, on) {
+    this.ok(this.x.ws_drill(kind, on ? 1 : 0), 'drill');
+  }
+
+  // The drills switched on, one bit each: bit 0 the feed, bit 1 the tracker, bit 2 conflict alert.
+  get drills() {
+    return this.x.ws_drills();
+  }
+
+  // Characters typed in the entry line and not yet entered.
+  get entryLength() {
+    return this.x.ws_entry_len();
+  }
+
+  // Where each part of the last frame drawn is, in pixels of the 1280 by 720 frame.
+  guide() {
+    return parseGuide(this.text(this.x.ws_guide()));
   }
 
   // Draws the scope in the module: the RGBA pixels, in the module's memory.
@@ -154,4 +187,42 @@ export function decodeLog(bytes) {
     at += 11 + length;
   }
   return {entries, endMs};
+}
+
+// The failure drills of the page: the module's code, the button's words and what it does.
+export const DRILLS = [
+  [1, 'Surveillance feed lost', 'No position reports reach the tracker. The scope shows the feed and frozen-picture notices.'],
+  [2, 'Tracker restart', 'Raw positions only. Recorded reports arrive about every 7 s and raw positions older than 3 s are not drawn, so most aircraft drop out. The tracks return about 10 s after you end it.'],
+  [3, 'Conflict alert unavailable', 'The conflict alert reports itself unavailable. No pairs are listed or tagged until you end it.'],
+];
+
+// The marks of the guide, from the module's lines `kind x y w h ax ay text`.
+export function parseGuide(text) {
+  const marks = [];
+  for (const line of text.split('\n')) {
+    const [kind, x, y, w, h, ax, ay, ...rest] = line.split(' ');
+    if (!kind || [x, y, w, h, ax, ay].some((n) => !Number.isInteger(Number(n)))) continue;
+    marks.push({kind, x: +x, y: +y, w: +w, h: +h, ax: +ax, ay: +ay, text: rest.join(' ')});
+  }
+  return marks;
+}
+
+const SESSION_START_UTC_S = Date.UTC(2026, 10, 17, 21, 0, 0) / 1000;
+
+// The recorded time of a second of the session, as ISO 8601 UTC.
+export function recordedTime(seconds) {
+  return new Date((SESSION_START_UTC_S + seconds) * 1000).toISOString().replace('.000Z', 'Z');
+}
+
+// A problem report: one JSON text holding the note, the build, what was running, the recorded time and the encoded
+// input log as hex, which replays to the same frames.
+export function buildReport({note, build, code, title, position, seconds, log}) {
+  return JSON.stringify({
+    format: 'openatca-demo-report-1',
+    build: {module_sha256: build},
+    scenario: {code, title, position},
+    recorded: {utc: recordedTime(seconds), seconds},
+    log_hex: Array.from(log, (b) => b.toString(16).padStart(2, '0')).join(''),
+    note,
+  }, null, 1);
 }

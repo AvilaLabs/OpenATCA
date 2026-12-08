@@ -4,6 +4,8 @@
 mod ord_map;
 
 pub mod desk;
+pub mod drill;
+pub mod guide;
 pub mod handoff;
 pub mod script;
 
@@ -45,10 +47,9 @@ use oa_safety::{
 };
 use oa_track_core::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_live_iter, tracker_new,
-    tracker_predict, tracker_retire, tracker_update, Measurement, TrackOutput, Tracker,
-    TrackerConfig, DEFAULT_CONFIG, M_HAS_VEL, O_COAST, O_CODE_CONFLICT, O_HAS_ALT,
-    O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_UNCERTAIN,
-    RATE_KNOWN_MAX_STD_FPS,
+    tracker_predict, tracker_retire, Measurement, TrackOutput, Tracker, TrackerConfig,
+    DEFAULT_CONFIG, M_HAS_VEL, O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
+    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_UNCERTAIN, RATE_KNOWN_MAX_STD_FPS,
 };
 use oa_workstation::{
     execute_prototype_entry, position_new, Context, Coordination, EntryReceipt, Position, R_SIDE,
@@ -643,6 +644,8 @@ pub struct DemoEngine {
     input_sequence: u32,
     counters: EngineCounters,
     noted_output_overflow: u64,
+    /// The failure drills switched on and what they leave of the picture.
+    drill: drill::DrillState,
 }
 
 impl DemoEngine {
@@ -907,7 +910,10 @@ impl DemoEngine {
             }
             MapKind::Custom(data) => data.caps(),
         };
-        let display_list = list_new(caps_add(&caps, &map_caps)?)?;
+        let display_list = list_new(caps_add(
+            &caps_add(&caps, &map_caps)?,
+            &drill::notice_caps(),
+        )?)?;
         let target_set = targets_new(cap)?;
         let target_views = Vec::with_capacity(cap);
         let target_positions = Vec::with_capacity(cap);
@@ -996,6 +1002,7 @@ impl DemoEngine {
             view_sequence: 0,
             input_sequence: 0,
             noted_output_overflow: 0,
+            drill: drill::DrillState::new(cap)?,
         })
     }
 
@@ -1029,10 +1036,9 @@ impl DemoEngine {
                 continue;
             }
             let measurement = measurement_of(report, report_ns, self.config.position_sigma_m);
-            tracker_update(&mut self.tracker, &measurement, &mut self.tracker_output);
-            self.note_output_overflow();
-            output_clear(&mut self.tracker_output);
-            self.record_report(report)?;
+            if self.offer_to_tracker(&measurement, report.aircraft_index, report_ns) {
+                self.record_report(report)?;
+            }
             self.next_report += 1;
             processed = processed.saturating_add(1);
         }
@@ -1268,6 +1274,7 @@ impl DemoEngine {
             },
         )?;
         self.last_traffic = drawn.traffic;
+        self.draw_raw_picture()?;
         if self.config.recorded {
             lift_interaction_text(&mut self.display_list);
         }
@@ -1298,6 +1305,7 @@ impl DemoEngine {
                 .desk
                 .status_text(self.sector_position, self.last_tick_ns),
         )?;
+        self.draw_drill_notices()?;
         self.draw_ca_list()?;
         let mut range_text = oa_display::core::text::text_new();
         oa_display::core::text::text_push_str(&mut range_text, "RANGE ");
@@ -1355,6 +1363,9 @@ impl DemoEngine {
     /// strictly increasing. An alert is conflict state, so the tag stays until the alert closes.
     fn ca_block_marks(&self) -> Vec<oa_display::core::traffic::BlockAlertMark> {
         use oa_display::core::traffic::{AlertState, BlockAlertMark};
+        if !self.ca_running() {
+            return Vec::new();
+        }
         let mut addresses: Vec<u32> = Vec::new();
         for alert in oa_ca::ca_open(&self.ca_state) {
             for key in [alert.addr_a, alert.addr_b] {
@@ -1383,6 +1394,9 @@ impl DemoEngine {
     /// What each open conflict alert is on the scope, in alert order: the callsigns of the pair, where
     /// the two aircraft are on the frame (1/16 pixel) when both can be seen, and how it stands.
     fn ca_pairs(&self) -> Vec<(String, CaPair)> {
+        if !self.ca_running() {
+            return Vec::new();
+        }
         let at_ns = self.current_ns;
         let place = |address: u32| {
             let (row, _, _) = tracker_predict(&self.tracker, address, at_ns)?;
@@ -1877,10 +1891,9 @@ impl DemoEngine {
                 vertical_rate_fpm: fix.vertical_rate_fpm,
             };
             let measurement = measurement_of(report, at_ns, self.config.position_sigma_m);
-            tracker_update(&mut self.tracker, &measurement, &mut self.tracker_output);
-            self.note_output_overflow();
-            output_clear(&mut self.tracker_output);
-            self.record_report(report)?;
+            if self.offer_to_tracker(&measurement, report.aircraft_index, at_ns) {
+                self.record_report(report)?;
+            }
             self.counters.pilot_fixes = self.counters.pilot_fixes.saturating_add(1);
             if !said.is_empty() {
                 let callsign = self
@@ -2312,6 +2325,7 @@ impl DemoEngine {
             next = next
                 .checked_add(tick_ns)
                 .ok_or(EngineError::Time("tracker clock overflow"))?;
+            self.drill_tick();
             self.fly_pilots(next)?;
             tracker_advance(&mut self.tracker, next, &mut self.tracker_output);
             self.run_ca_scan(next);
@@ -2324,6 +2338,9 @@ impl DemoEngine {
     }
 
     fn run_ca_scan(&mut self, at_ns: i64) {
+        if self.skip_ca_scan(at_ns) {
+            return;
+        }
         self.ca_rows.clear();
         for (key, _) in tracker_live_iter(&self.tracker) {
             if key
@@ -2492,6 +2509,10 @@ impl DemoEngine {
         self.target_views.clear();
         self.target_positions.clear();
         self.target_alts.clear();
+        if self.raw_picture() {
+            self.fill_raw_targets();
+            return Ok(());
+        }
         let at_ns = self.current_ns;
         for (key, _) in tracker_live_iter(&self.tracker) {
             if key

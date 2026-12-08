@@ -6,6 +6,7 @@
 //! nothing is random.
 
 extern crate alloc;
+use super::drill::{self, Drill};
 use super::{DemoEngine, EngineError};
 use alloc::format;
 use alloc::string::String;
@@ -193,6 +194,8 @@ pub struct InputLog {
 
 const LOG_MAGIC: &[u8; 8] = b"OAIL1\0\0\0";
 const KIND_ENTRY: u8 = 1;
+/// An entry that switches a failure drill, see [`drill::parse_line`].
+const KIND_DRILL: u8 = 2;
 const TOO_MANY_ENTRIES: &str = "input log has more entries than a session keeps";
 const ENTRY_TOO_LONG: &str = "input log entry is longer than the entry line";
 
@@ -215,7 +218,11 @@ impl InputLog {
                 return Err(ENTRY_TOO_LONG);
             }
             out.extend_from_slice(&u64::to_le_bytes(*at_ms));
-            out.push(KIND_ENTRY);
+            out.push(if drill::parse_line(line).is_some() {
+                KIND_DRILL
+            } else {
+                KIND_ENTRY
+            });
             out.extend_from_slice(&u16::to_le_bytes(
                 u16::try_from(line.len()).map_err(|_| ENTRY_TOO_LONG)?,
             ));
@@ -256,8 +263,14 @@ impl InputLog {
                 take(2)?.try_into().map_err(|_| "log length")?,
             ));
             let text = take(len)?;
-            if kind != KIND_ENTRY {
+            let drill_line = core::str::from_utf8(text)
+                .ok()
+                .is_some_and(|line| drill::parse_line(line).is_some());
+            if kind != KIND_ENTRY && kind != KIND_DRILL {
                 return Err("input log kind is unknown");
+            }
+            if (kind == KIND_DRILL) != drill_line {
+                return Err("input log kind does not match its entry");
             }
             if at_ms < last || at_ms > end_ms {
                 return Err("input log times are out of order or past its end");
@@ -388,6 +401,11 @@ impl Session {
                 "entry is longer than the entry line",
             ));
         }
+        if let Some((drill, on)) = drill::parse_line(line) {
+            self.engine.set_drill(drill, on);
+            self.entries.push((self.now_ms, String::from(line)));
+            return Ok(());
+        }
         let keys = line
             .bytes()
             .map(key_of)
@@ -411,6 +429,12 @@ impl Session {
         for _ in 0..n {
             self.entries.push((self.now_ms, String::new()));
         }
+    }
+
+    /// Switches a failure drill on or off. It is logged as an entry and replays, and a typed line that names
+    /// it does the same.
+    pub fn drill(&mut self, drill: Drill, on: bool) -> Result<(), EngineError> {
+        self.enter(&drill::line_of(drill, on))
     }
 
     /// Presses one key of the entry line, or a view key, as the page does. Nothing is logged until
@@ -568,7 +592,11 @@ mod tests {
         }
         assert_eq!(with(&|b| b.push(0)), Err("input log has bytes left over"));
         // The first entry's kind is at 8 + 8 + 4 + 8.
-        assert_eq!(with(&|b| b[28] = 2), Err("input log kind is unknown"));
+        assert_eq!(
+            with(&|b| b[28] = 2),
+            Err("input log kind does not match its entry")
+        );
+        assert_eq!(with(&|b| b[28] = 3), Err("input log kind is unknown"));
         assert_eq!(with(&|b| b[28] = 0), Err("input log kind is unknown"));
         // Times: the second entry before the first, and the last past the end.
         let second = 28 + 1 + 2 + 13;

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-016",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "The failure drills reproduce notices the product already shows, in its own words and at its own limits, on a recorded evaluation demo. They are for showing a controller what a failure looks like and decide no alert, track or clearance of the product.",
+  "register_clause": "The web demo's failure drills show only the product's own status texts and step-down behaviour, end on demand, return the picture, and are logged in the input log so a report replays them."
+}

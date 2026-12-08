@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Replay parity of the web demo (OA-DEMO-009): the native session (`crates/oa-demo-engine/tests/web_replay.rs`) and the actual wasm
 module, run through Node's built-in WebAssembly, give the same reference logs and the same frame
-digests for free play and the three scenarios."""
+digests for free play and the three scenarios, and for a saved problem report with entries and failure drills (OA-DEMO-015)."""
 import argparse
 import os
 from pathlib import Path
@@ -20,9 +20,10 @@ def run(command, **kwargs):
     return done
 
 
-def native_lines():
-    """The native reference logs and digests: lines `WEBREPLAY log CHOICE HEX` and `WEBREPLAY digest CHOICE HEX`."""
-    env = dict(os.environ, OA_WEB_REPLAY_INTERVAL_MS=str(INTERVAL_MS))
+def native_lines(report):
+    """The native reference logs and digests: lines `WEBREPLAY log CHOICE HEX` and `WEBREPLAY digest CHOICE HEX`, and
+    for the saved report `WEBREPLAY digest report HEX`."""
+    env = dict(os.environ, OA_WEB_REPLAY_INTERVAL_MS=str(INTERVAL_MS), OA_WEB_REPORT=str(report))
     command = ['cargo', '+1.89.0', 'test', '--release', '--locked', '--offline', '-p', 'oa-demo-engine',
                '--test', 'web_replay', '--', '--nocapture', '--test-threads=1']
     out = run(command, env=env).stdout
@@ -41,7 +42,10 @@ def main():
         build.assemble(site, build.build_wasm())
     native = args.out / 'native'
     native.mkdir()
-    lines = native_lines()
+    # A report made by the page's own code, saved as a file; the native run replays that file.
+    report = native / 'report.json'
+    print(run(['node', REPO / 'tools/oa-web-demo/check_parity.mjs', 'make-report', site, report]).stdout)
+    lines = native_lines(report)
     if len(lines) < 8:
         raise SystemExit(f'native replay printed {len(lines)} lines')
     for kind, choice, value in (line[1:] for line in lines):

@@ -1,7 +1,7 @@
 # Controller web demo
 
-Row w6-11. Requirements OA-DEMO-004 to OA-DEMO-012, proposed here and not yet in `docs/requirements/`
-(each needs its test before it is added, so that `oa-trace` stays green).
+Row w6-11. Requirements OA-DEMO-004 to OA-DEMO-017, now in `docs/requirements/`
+(each has its test, so that `oa-trace` stays green).
 
 Status: Phase A, a design and a feasibility measurement. No product code is written. It is an engineering
 design for a prototype and makes no ERAM or STARS claim (`docs/DEMO_FIDELITY.md`).
@@ -392,3 +392,20 @@ demo alert volume, ORD scenario and parity check byte-identical); (c) the sector
 a script from the pinned hour, hash pinned; (d) pilot model; (e) the three scenarios with alert onset confirmed by
 `oa-ca`, and free play; (f) wasm build with size and headless browser timing in CI against (g) (built: `tools/oa-web-demo`, `tools/check_web_demo_parity.py`, `tools/check_web_demo_budgets.py`). Each step is its
 own commit with tests; OA-DEMO-004 to 010 enter `docs/requirements` as each gets its test.
+
+## (k) Problem report, failure drills and guide (OA-DEMO-015 to OA-DEMO-017)
+
+Report: the `?` key (not a letter, so it never types into the entry line) or the Report a problem button opens a box for
+a note and pauses the demo. Saving downloads one JSON file with the input log in hex, the note, the SHA-256 of the
+wasm module, the scenario code, title and position, and the recorded time. Nothing is sent. The parity check makes a
+report in a live browser session and replays it natively and in wasm to the same digests.
+
+Drills use the product's own paths. Feed loss stops reports reaching the tracker and uses the product's `feed_line` and
+`frozen_line` at the product's 1 s period, 2x slow, 5x lost and 5 s frozen limits. Tracker failure uses the OA-DSP-146 raw
+step-down (banner, age of newest report, 3 s cutoff, symbol-only blocks, nets unavailable, 10 healthy frames to return).
+Conflict alert unavailable uses `ca_publish_refused` and the product's `CA UNAVAILABLE` status. A drill is a log entry
+of kind 2 (`DRILL FEED`, `DRILL END FEED`, and so on), so a report replays it. Where the demo places a notice and
+how large it is are the demo's; the words are the product's.
+
+Guide: the `G` key or button. The engine lists the screen's parts with their boxes (`ws_guide`); the page draws labels
+and lines in an HTML/SVG layer over the canvas, so no frame digest depends on it.

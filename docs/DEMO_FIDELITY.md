@@ -271,3 +271,10 @@ reads the product's own flight table (identity, filed altitude, address) and the
 is the product's data block and carries no origin, destination or type, as in the product. The screen says `OUR OWN SECTOR, NOT AN FAA SECTOR` in one
 line under the banner. Excluded sources: VATSIM, SimAware, vNAS, adsbdb and OpenSky data.
 
+
+## Web demo failure drills (OA-DEMO-016)
+
+Feed loss, tracker failure and conflict alert unavailable show the product's own texts and step-down behaviour
+(`feed_line`, `frozen_line`, the raw-position banner and `CA UNAVAILABLE - REPORT TO TECHNICIAN, n ALERTS`). The
+placement and size of the notices are the demo's own. While conflict alert is down the demo hides open alerts and their
+tags. The tracker drill shows few aircraft because the product's 3 s raw cutoff meets the cut's cadence of about 6.7 s.

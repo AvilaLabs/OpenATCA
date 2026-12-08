@@ -1,7 +1,8 @@
 //! The native half of the web demo's replay parity (OA-DEMO-009): the reference log of each page choice
 //! and the frame digests of its replay, printed for `tools/check_web_demo_parity.py`, which compares them
 //! with what the wasm module gives for the same logs. The interval of the digests is
-//! `OA_WEB_REPLAY_INTERVAL_MS`, 60 s when not set.
+//! `OA_WEB_REPLAY_INTERVAL_MS`, 60 s when not set. A problem report saved by the page (`OA_WEB_REPORT`, the
+//! path of its file) is replayed too, every `OA_WEB_REPORT_INTERVAL_MS`, 1 s when not set (OA-DEMO-015).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -53,5 +54,53 @@ fn the_reference_log_and_replay_digests_of_every_choice_are_printed_for_the_wasm
         for digest in digests {
             println!("WEBREPLAY digest {choice} {}", hex(&digest));
         }
+    }
+}
+
+/// The text after `"key": ` in a report, up to the closing quote for a string and up to a comma or newline for a
+/// number: the page writes each of these keys once, as `JSON.stringify` does.
+fn report_field<'a>(report: &'a str, key: &str) -> &'a str {
+    let at = report.find(&format!("\"{key}\": ")).unwrap() + key.len() + 4;
+    let rest = &report[at..];
+    match rest.strip_prefix('"') {
+        Some(text) => &text[..text.find('"').unwrap()],
+        None => rest[..rest.find([',', '\n']).unwrap()].trim(),
+    }
+}
+
+// REQ: OA-DEMO-015
+#[test]
+fn a_report_saved_by_the_page_is_replayed_and_its_frame_digests_printed_for_the_wasm_comparison() {
+    let Ok(path) = std::env::var("OA_WEB_REPORT") else {
+        return;
+    };
+    let interval =
+        std::env::var("OA_WEB_REPORT_INTERVAL_MS").map_or(1_000, |text| text.parse().unwrap());
+    let report = std::fs::read_to_string(path).unwrap();
+    let code: u32 = report_field(&report, "code").parse().unwrap();
+    let bytes: Vec<u8> = report_field(&report, "log_hex")
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    let log = InputLog::decode(&bytes).unwrap();
+    let cut = std::fs::read(CUT_PATH).unwrap();
+    let sector = std::fs::read(SECTOR_PATH).unwrap();
+    let mut sha = [0u8; 32];
+    let mut sector_sha = [0u8; 32];
+    for n in 0..32 {
+        sha[n] = u8::from_str_radix(&CUT_SHA256[n * 2..n * 2 + 2], 16).unwrap();
+        sector_sha[n] = u8::from_str_radix(&SECTOR_SHA256[n * 2..n * 2 + 2], 16).unwrap();
+    }
+    let assets = Assets {
+        cut: &cut,
+        cut_sha256: sha,
+        sector: &sector,
+        sector_sha256: sector_sha,
+    };
+    let digests = replay_digests(&assets, code, &log, interval).unwrap();
+    assert!(digests.len() > 40);
+    for digest in digests {
+        println!("WEBREPLAY digest report {}", hex(&digest));
     }
 }

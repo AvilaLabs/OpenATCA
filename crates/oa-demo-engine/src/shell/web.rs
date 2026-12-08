@@ -5,6 +5,7 @@
 //! how a log is shown to replay to the same frame digests in both. Nothing here reads a file or a
 //! clock.
 
+use crate::core::drill::Drill;
 use crate::core::script::{Input, InputLog, Scenario, Session, SCENARIOS};
 use crate::core::{EngineError, SectorPosition, DEMO_FRAME_HEIGHT, DEMO_FRAME_STRIDE};
 use crate::shell::cut::from_demo_assets_at;
@@ -156,6 +157,42 @@ impl WebDemo {
     /// A click at a frame pixel selects the aircraft under it.
     pub fn click(&mut self, x: i32, y: i32) -> Result<(), EngineError> {
         self.session.click(x, y)
+    }
+
+    /// Switches a failure drill (1 feed, 2 tracker, 3 conflict alert) on or off; it is logged.
+    pub fn drill(&mut self, code: u32, on: bool) -> Result<(), EngineError> {
+        let drill = Drill::of_code(code).ok_or(EngineError::Workstation("no such drill"))?;
+        self.session.drill(drill, on)
+    }
+
+    /// The drills switched on, one bit each: bit 0 the feed, bit 1 the tracker, bit 2 conflict alert.
+    pub fn drills(&self) -> u8 {
+        self.session.engine().drills()
+    }
+
+    /// How many characters of the entry line are typed and not yet entered.
+    pub fn entry_len(&self) -> usize {
+        self.session.engine().entry_text().len()
+    }
+
+    /// How many aircraft the last frame drew on the scope.
+    pub fn aircraft_drawn(&self) -> usize {
+        self.session.engine().frame_target_count()
+    }
+
+    /// The text of the last frame drawn, one string a row.
+    pub fn scope_texts(&self) -> Vec<String> {
+        self.session.engine().frame_texts()
+    }
+
+    /// The pixel place of each text of the last frame drawn, in the order of `scope_texts`.
+    pub fn scope_text_places(&self) -> Vec<(i32, i32)> {
+        self.session.engine().frame_text_places()
+    }
+
+    /// Where each part of the scope is in the last frame drawn, for the page's guide layer.
+    pub fn guide(&self) -> String {
+        self.session.engine().guide_marks()
     }
 
     /// Draws the scope and returns its pixels as RGBA, 1280 by 720, every alpha opaque.

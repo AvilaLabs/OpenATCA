@@ -42,6 +42,7 @@ fn assets() -> Assets<'static> {
 struct State {
     demo: Option<Box<WebDemo>>,
     log_bytes: Vec<u8>,
+    guide_text: String,
     replay_bytes: Vec<u8>,
     digests: Vec<[u8; 32]>,
 }
@@ -51,6 +52,7 @@ thread_local! {
         RefCell::new(State {
             demo: None,
             log_bytes: Vec::new(),
+            guide_text: String::new(),
             replay_bytes: Vec::new(),
             digests: Vec::new(),
         })
@@ -140,6 +142,53 @@ pub extern "C" fn ws_click(x: i32, y: i32) -> i32 {
         return ABI_INPUT_ERROR;
     }
     with_demo(|demo| demo.click(x, y))
+}
+
+/// Switches a failure drill (1 the surveillance feed, 2 the tracker, 3 conflict alert) on (`on` 1) or off (`on` 0).
+/// It is logged as an entry and replays.
+#[no_mangle]
+pub extern "C" fn ws_drill(kind: u32, on: u32) -> i32 {
+    if on > 1 {
+        return ABI_INPUT_ERROR;
+    }
+    with_demo(|demo| demo.drill(kind, on == 1))
+}
+
+/// The drills switched on, one bit each (bit 0 the feed, bit 1 the tracker, bit 2 conflict alert); 0 with no session.
+#[no_mangle]
+pub extern "C" fn ws_drills() -> u32 {
+    with_state(|state| {
+        state
+            .demo
+            .as_ref()
+            .map_or(0, |demo| u32::from(demo.drills()))
+    })
+    .unwrap_or(0)
+}
+
+/// How many characters of the entry line are typed and not yet entered; 0 with no session.
+#[no_mangle]
+pub extern "C" fn ws_entry_len() -> u32 {
+    with_state(|state| {
+        state.demo.as_ref().map_or(0, |demo| {
+            u32::try_from(demo.entry_len()).unwrap_or(u32::MAX)
+        })
+    })
+    .unwrap_or(0)
+}
+
+/// Where each part of the last frame drawn is, as lines of text at a packed offset and length, for the guide layer.
+#[no_mangle]
+pub extern "C" fn ws_guide() -> u64 {
+    with_state(|state| {
+        state.guide_text = state
+            .demo
+            .as_ref()
+            .map(|demo| demo.guide())
+            .unwrap_or_default();
+        packed_str(&state.guide_text)
+    })
+    .unwrap_or(0)
 }
 
 /// Draws the scope; the RGBA pixels as a packed offset and length, or zero.

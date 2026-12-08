@@ -660,6 +660,28 @@ This check is a library. No product binary runs it yet, and it has been run only
   text of the header band meet none of the map, the labels and the traffic, and none meets another: the header and console bands are
   opaque and above the map, and the rows are spaced by the height of their text. The ORD preview's three lines are unchanged and keep their pinned frame digest.
   - **Tests.** `crates/oa-demo-engine/src/core/mod.rs` and `crates/oa-demo-engine/src/shell/desk_tests.rs`.
+- **OA-DEMO-015** The web demo's page offers a problem report: the key `?` or a button opens a box for a note, and saving
+  downloads one file holding the replayable input log (hex), the note, the SHA-256 of the demo module, the scenario code,
+  title and position, and the recorded time. Nothing is sent anywhere and the box says so. A report saved by the page
+  replays, natively and in the browser module, to the same frame digests as the live session, every second.
+  - **Tests.** `crates/oa-demo-engine/tests/web_replay.rs`, `crates/oa-demo-engine/tests/drills.rs`,
+    `tools/oa-web-demo/check_parity.mjs` and `tools/check_web_demo_parity.py` (CI).
+- **OA-DEMO-016** The web demo has three failure drills a controller switches on and off from a menu, each logged in the
+  input log (its own entry kind) so a report replays them. Loss of the surveillance feed shows the product's feed notice
+  (`FEED TRACK SLOW` from 2 s, `LOST` from 5 s, and `PICTURE FROZEN` from 5 s, each with the age, or the no-message text
+  when no report has been taken). Tracker failure shows the product's raw-position step-down (`TRACKING FAILED - RAW POSITIONS ONLY`, the
+  age of the newest report, symbol-only blocks, reports older than 3 s left out, the nets unavailable) and the tracks
+  return after 10 healthy frames. Conflict alert unavailable shows `CA UNAVAILABLE - REPORT TO TECHNICIAN, 0 ALERTS`, lists no
+  pair and draws no alert tag until the next scan after the drill ends. The texts are the product's and no text is invented. A
+  session without a drill keeps its frame digests.
+  - **Tests.** `crates/oa-demo-engine/tests/drills.rs`, `crates/oa-demo-engine/src/core/script.rs` and
+    `tools/check_web_demo_parity.py` (CI).
+- **OA-DEMO-017** The web demo has a guide layer, off by default, toggled by the `G` key and a button. It is an HTML and CSS
+  overlay in the page, not drawn into the engine frame, so no frame digest changes. It labels the status block, the alert
+  list, the entry line, a data block's rows, a limited block, the leader line, the history dots, the sector ring, the
+  neighbour half, the handoff points, fixes and airways, in short plain words that do not imply FAA training or
+  approval. Positions come from the engine through `ws_guide`.
+  - **Tests.** `crates/oa-demo-engine/tests/drills.rs` (with `tests/data/guide-*.txt`) and `tools/test_web_demo_checks.py`.
 
 ### Traceability (oa-trace)
 
