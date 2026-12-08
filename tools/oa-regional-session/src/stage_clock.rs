@@ -281,6 +281,13 @@ pub struct PassCounts {
 }
 
 impl PassCounts {
+    /// Adds the questions a block asked of the scene: every place taken, a clear one, scored.
+    pub fn add_probes(&mut self, [taken, clear, scored]: [u32; 3]) {
+        self.taken_probes += taken;
+        self.clear_probes += clear;
+        self.scored_probes += scored;
+    }
+
     pub const ZERO: PassCounts = PassCounts {
         groups: 0,
         skipped_by_kept_flag: 0,

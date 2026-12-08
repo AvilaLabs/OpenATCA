@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-149",
+  "function": "offline_encounter_and_migration_evaluation",
+  "register_clause": "A data block is placed beside its symbol at the standard leader length in the standard direction when that place is free, otherwise in the nearest free place within the leader cap, preferring a place whose leader line crosses no other block or line, and keeps its place from frame to frame while that is clear.",
+  "rationale": "A display-layout rule that changes where a data block is drawn and which line joins it to its symbol; it changes no track, identity, association or alert, and the tag audit of OA-REG-085 counts that each block is on its own aircraft and its leader crossings."
+}

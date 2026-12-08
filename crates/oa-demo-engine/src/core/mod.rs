@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use oa_demo_scenario::core::{SyntheticReport, MAX_DURATION_MS, NORMAL_ORD_AIRCRAFT};
 use oa_display::core::{
+    block_places,
     interaction::{self, FlightIdentity, InteractionResult, InteractionState, TargetView},
     list::{
         list_clear, list_new, push_circle, push_line, push_rect, push_text, DisplayError,
@@ -608,6 +609,7 @@ pub struct DemoEngine {
     ownership: Vec<BlockOwnership>,
     /// What the last frame drew of the traffic: its ownership counts are public.
     last_traffic: TrafficStats,
+    /// Where each block went in the last frame.
     current_virtual_ms: Option<u64>,
     current_ns: i64,
     last_tick_ns: i64,
@@ -2871,16 +2873,100 @@ fn target_bounds(center: (i32, i32)) -> LabelBounds {
     }
 }
 
-/// Eight compass directions, each with short/long leaders; stable ties keep NE short.
+/// A leader line, 1/16 pixel.
+type Leader = ((i32, i32), (i32, i32));
+
+/// What a block is placed among.
+struct LabelScene<'a> {
+    /// The blocks placed so far, and the leader lines drawn to them.
+    placed: &'a [LabelBounds],
+    leaders: &'a [Leader],
+    /// The symbol centres, 1/16 pixel.
+    targets: &'a [(i32, i32)],
+    /// The map names, which yield to a block when they must.
+    fixes: &'a [LabelBounds],
+}
+
+impl<'a> LabelScene<'a> {
+    fn new(
+        placed: &'a [LabelBounds],
+        leaders: &'a [Leader],
+        targets: &'a [(i32, i32)],
+        fixes: &'a [LabelBounds],
+    ) -> Self {
+        Self {
+            placed,
+            leaders,
+            targets,
+            fixes,
+        }
+    }
+}
+
+/// How much a candidate place has to clear, from everything down to the old rule.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clear {
+    /// No leader line crosses another block or another leader line.
+    All,
+    /// No leader line crosses another block.
+    Blocks,
+    /// Only the blocks and symbols themselves.
+    Boxes,
+}
+
+/// Whether `candidate`, a block about the symbol at `center`, lies wholly in `view`, touches no
+/// other block or symbol, and clears what `level` asks of its leader line.
+fn label_place_clear(
+    candidate: LabelBounds,
+    center: (i32, i32),
+    view: LabelBounds,
+    scene: &LabelScene<'_>,
+    level: Clear,
+) -> bool {
+    if overlap_area(candidate, candidate) != overlap_area(candidate, view)
+        || scene.placed.iter().any(|&b| overlap_area(candidate, b) > 0)
+        || scene
+            .targets
+            .iter()
+            .any(|&at| overlap_area(candidate, target_bounds(at)) > 0)
+    {
+        return false;
+    }
+    if level == Clear::Boxes {
+        return true;
+    }
+    let line = block_places::leader_line(center, bounds_array(candidate));
+    !scene
+        .placed
+        .iter()
+        .any(|&b| block_places::segment_crosses_box(line, bounds_array(b)))
+        && !scene
+            .leaders
+            .iter()
+            .any(|&l| block_places::segment_crosses_box(l, bounds_array(candidate)))
+        && (level == Clear::Blocks
+            || !scene
+                .leaders
+                .iter()
+                .any(|&l| block_places::segments_cross(line, l)))
+}
+
+fn bounds_array(b: LabelBounds) -> [i32; 4] {
+    [b.x0, b.y0, b.x1, b.y1]
+}
+
+/// The place of a block about `center` (1/16 pixel), as `ring * 8 + direction` with the box. The
+/// standard place (east, 30 px out) when it is clear; otherwise the nearest clear one, ring by
+/// ring, within a ring in [`block_places::DIRECTIONS`] order, which is the standard direction first. A place within the leader cap
+/// whose leader line crosses nothing is looked for first, then one whose line crosses only other
+/// lines, then any clear one; map names count only within a ring, where a place that covers none is
+/// taken before one that does. A block with no clear place takes the cheapest of all of them.
 fn choose_label_bounds(
     center: (i32, i32),
-    width: i32,
-    height: i32,
-    placed: &[LabelBounds],
-    targets: &[(i32, i32)],
-    fixes: &[LabelBounds],
+    (width, height): (i32, i32),
+    scene: &LabelScene<'_>,
     projection: &Projection,
-) -> LabelBounds {
+) -> (LabelBounds, usize) {
     let (x, y) = (center.0 / 16, center.1 / 16);
     let view = LabelBounds {
         x0: 2,
@@ -2888,58 +2974,60 @@ fn choose_label_bounds(
         x1: projection.width as i32 - 2,
         y1: projection.height as i32 - 2,
     };
-    let mut best = EMPTY_LABEL;
+    let at = |direction: usize, distance: i32| {
+        let (dx, dy) = block_places::DIRECTIONS
+            .get(direction)
+            .copied()
+            .unwrap_or((1, 0));
+        let [x0, y0, x1, y1] = block_places::place_box((x, y), (dx, dy), distance, (width, height));
+        LabelBounds { x0, y0, x1, y1 }
+    };
+    for level in [Clear::All, Clear::Blocks, Clear::Boxes] {
+        for (ring, distance) in block_places::RINGS_PX.into_iter().enumerate() {
+            let order = block_places::ring_order(ring, None);
+            for names_clear in [true, false] {
+                for direction in order {
+                    let reach = block_places::DIRECTIONS
+                        .get(direction)
+                        .is_some_and(|&d| block_places::place_in_reach(d, distance));
+                    let candidate = at(direction, distance);
+                    if reach
+                        && label_place_clear(candidate, center, view, scene, level)
+                        && (!names_clear
+                            || scene.fixes.iter().all(|&b| overlap_area(candidate, b) == 0))
+                    {
+                        return (candidate, ring * 8 + direction);
+                    }
+                }
+            }
+        }
+    }
+    // Nothing is clear: the place that costs least, the view weighted most, the first of equals.
+    let mut best = (EMPTY_LABEL, 0);
     let mut best_cost = i64::MAX;
-    for (dx, dy) in [
-        (1, -1),
-        (1, 0),
-        (1, 1),
-        (0, 1),
-        (-1, 1),
-        (-1, 0),
-        (-1, -1),
-        (0, -1),
-    ] {
-        for length in [60, 160] {
-            let x0 = x + dx * length
-                - if dx < 0 {
-                    width
-                } else if dx == 0 {
-                    width / 2
-                } else {
-                    0
-                };
-            let y0 = y + dy * length
-                - if dy < 0 {
-                    height
-                } else if dy == 0 {
-                    height / 2
-                } else {
-                    0
-                };
-            let candidate = LabelBounds {
-                x0,
-                y0,
-                x1: x0 + width,
-                y1: y0 + height,
-            };
+    for (ring, distance) in block_places::RINGS_PX.into_iter().enumerate() {
+        for direction in 0..8 {
+            let candidate = at(direction, distance);
             let outside = i64::from(width) * i64::from(height) - overlap_area(candidate, view);
             let cost = outside * 1000
-                + placed
+                + scene
+                    .placed
                     .iter()
                     .map(|&b| overlap_area(candidate, b))
                     .sum::<i64>()
-                + targets
+                + scene
+                    .targets
                     .iter()
-                    .map(|&at| overlap_area(candidate, target_bounds(at)))
+                    .map(|&t| overlap_area(candidate, target_bounds(t)))
                     .sum::<i64>()
-                + fixes
+                + scene
+                    .fixes
                     .iter()
                     .map(|&b| overlap_area(candidate, b))
                     .sum::<i64>();
             if cost < best_cost {
                 best_cost = cost;
-                best = candidate;
+                best = (candidate, ring * 8 + direction);
             }
         }
     }
@@ -3053,6 +3141,8 @@ fn declutter_labels(
     let mut placed = [EMPTY_LABEL; ENGINE_CAPACITY];
     let mut placed_near = [false; ENGINE_CAPACITY];
     let mut placed_count = 0;
+    let mut leaders = [((0, 0), (0, 0)); ENGINE_CAPACITY];
+    let mut leader_count = 0;
     for &source in order.get(..block_count).unwrap_or(&[]) {
         let Some(&center) = targets.get(source) else {
             continue;
@@ -3060,18 +3150,21 @@ fn declutter_labels(
         let start = starts.get(source).copied().unwrap_or(0);
         let end = ends.get(source).copied().unwrap_or(0);
         let old = text_bounds(list, start, end);
-        let mut bounds = choose_label_bounds(
+        let size = (old.x1 - old.x0, old.y1 - old.y0);
+        let (mut bounds, _) = choose_label_bounds(
             center,
-            old.x1 - old.x0,
-            old.y1 - old.y0,
-            placed.get(..placed_count).unwrap_or(&[]),
-            targets,
-            fixes.get(..fix_count).unwrap_or(&[]),
+            size,
+            &LabelScene::new(
+                placed.get(..placed_count).unwrap_or(&[]),
+                leaders.get(..leader_count).unwrap_or(&[]),
+                targets,
+                fixes.get(..fix_count).unwrap_or(&[]),
+            ),
             projection,
         );
-        // Mandatory traffic wins over optional map names. If their current cost would
-        // force a traffic collision, let only the names covering a clear candidate yield,
-        // then evaluate the same sixteen candidates against the remaining obstacles.
+        // Mandatory traffic wins over optional map names. A block with no clear place is
+        // placed where it costs least; if that is on traffic, let only the names covering a
+        // clear candidate yield, then place it again against the remaining obstacles.
         let traffic_collision = placed
             .get(..placed_count)
             .unwrap_or(&[])
@@ -3081,13 +3174,15 @@ fn declutter_labels(
                 .iter()
                 .any(|&t| overlap_area(bounds, target_bounds(t)) > 0);
         if traffic_collision {
-            let clear = choose_label_bounds(
+            let (clear, _) = choose_label_bounds(
                 center,
-                old.x1 - old.x0,
-                old.y1 - old.y0,
-                placed.get(..placed_count).unwrap_or(&[]),
-                targets,
-                &[],
+                size,
+                &LabelScene::new(
+                    placed.get(..placed_count).unwrap_or(&[]),
+                    leaders.get(..leader_count).unwrap_or(&[]),
+                    targets,
+                    &[],
+                ),
                 projection,
             );
             for fix in fixes.get_mut(..fix_count).unwrap_or(&mut []) {
@@ -3095,13 +3190,15 @@ fn declutter_labels(
                     *fix = EMPTY_LABEL;
                 }
             }
-            bounds = choose_label_bounds(
+            (bounds, _) = choose_label_bounds(
                 center,
-                old.x1 - old.x0,
-                old.y1 - old.y0,
-                placed.get(..placed_count).unwrap_or(&[]),
-                targets,
-                fixes.get(..fix_count).unwrap_or(&[]),
+                size,
+                &LabelScene::new(
+                    placed.get(..placed_count).unwrap_or(&[]),
+                    leaders.get(..leader_count).unwrap_or(&[]),
+                    targets,
+                    fixes.get(..fix_count).unwrap_or(&[]),
+                ),
                 projection,
             );
         }
@@ -3122,17 +3219,14 @@ fn declutter_labels(
             *near = near_airport.get(source).copied().unwrap_or(false);
             placed_count += 1;
         }
-        let endpoint = (
-            (center.0 / 16).clamp(bounds.x0, bounds.x1) * 16,
-            (center.1 / 16).clamp(bounds.y0, bounds.y1) * 16,
-        );
-        push_line(
-            list,
-            center,
-            endpoint,
-            oa_display::core::palette::DIM_TEXT,
-            8,
-        )?;
+        let line = block_places::leader_line(center, bounds_array(bounds));
+        if line.0 != line.1 {
+            if let Some(slot) = leaders.get_mut(leader_count) {
+                *slot = line;
+                leader_count += 1;
+            }
+            push_line(list, line.0, line.1, oa_display::core::palette::DIM_TEXT, 8)?;
+        }
     }
     // Fix names yield to aircraft blocks and symbols; KORD precedes active IAF/FAF, then other names.
     if let Some(rows) = fix_rows.get_mut(..fix_count) {
@@ -3839,23 +3933,91 @@ mod tests {
         assert!(engine.position.range_nm < zoomed);
         Ok(())
     }
+    // REQ: OA-DSP-149
     #[test]
-    fn label_placement_keeps_default_ties_and_avoids_occupied_labels(
+    fn label_placement_takes_the_standard_place_then_the_nearest_free_one(
     ) -> Result<(), super::DisplayError> {
         let projection = super::projection_new(419_800_000, -878_000_000, 80.0, 1280, 720, 104)?;
         let center = (640 * 16, 400 * 16);
-        let first = super::choose_label_bounds(center, 72, 32, &[], &[center], &[], &projection);
+        let size = (72, 32);
+        let centres = [center];
+        let choose = |placed: &[super::LabelBounds]| {
+            let scene = super::LabelScene::new(placed, &[], &centres, &[]);
+            super::choose_label_bounds(center, size, &scene, &projection)
+        };
+        // East, 30 px out, centred on the symbol's height.
+        let (first, place) = choose(&[]);
+        assert_eq!(place, 0);
         assert_eq!(
             (first.x0, first.y0),
-            (center.0 / 16 + 60, center.1 / 16 - 32 - 60)
+            (center.0 / 16 + 30, center.1 / 16 - 16)
         );
-        let second =
-            super::choose_label_bounds(center, 72, 32, &[first], &[center], &[], &projection);
+        // With that place taken, the next in the same ring that is free: north east, which clears it.
+        let (second, place) = choose(&[first]);
+        assert_eq!(place, 1);
         assert_eq!(super::overlap_area(first, second), 0);
-        assert_ne!((first.x0, first.y0), (second.x0, second.y0));
-        let repeated =
-            super::choose_label_bounds(center, 72, 32, &[first], &[center], &[], &projection);
-        assert_eq!((second.x0, second.y0), (repeated.x0, repeated.y0));
+        assert_eq!(
+            (second.x0, second.y1),
+            (center.0 / 16 + 30, center.1 / 16 - 30)
+        );
+        // The same again, whatever was drawn before: the place is a function of the scene alone.
+        assert_eq!(choose(&[first]), (second, 1));
+        // With the whole first ring taken the block goes to the next ring.
+        let ring: Vec<_> = super::block_places::DIRECTIONS
+            .into_iter()
+            .map(|(dx, dy)| {
+                let [x0, y0, x1, y1] = super::block_places::place_box(
+                    (center.0 / 16, center.1 / 16),
+                    (dx, dy),
+                    30,
+                    size,
+                );
+                super::LabelBounds { x0, y0, x1, y1 }
+            })
+            .collect();
+        let (outer, place) = choose(&ring);
+        assert!(place >= 8 && ring.iter().all(|&b| super::overlap_area(outer, b) == 0));
+        Ok(())
+    }
+    // A place whose leader line would run through another block is not taken while another is
+    // free. REQ: OA-DSP-149
+    #[test]
+    fn label_placement_keeps_a_leader_line_out_of_other_blocks() -> Result<(), super::DisplayError>
+    {
+        let projection = super::projection_new(419_800_000, -878_000_000, 80.0, 1280, 720, 104)?;
+        let center = (640 * 16, 400 * 16);
+        let size = (72, 32);
+        // A thin block just off the symbol's east side, which no place's box touches but the
+        // leader lines of the 30 px east place and nearer ones would.
+        let wall = super::LabelBounds {
+            x0: 640 + 10,
+            y0: 400 - 3,
+            x1: 640 + 13,
+            y1: 400 + 3,
+        };
+        let (walls, centres) = ([wall], [center]);
+        let choose = |leaders: &[super::Leader]| {
+            let scene = super::LabelScene::new(&walls, leaders, &centres, &[]);
+            super::choose_label_bounds(center, size, &scene, &projection).0
+        };
+        let at = choose(&[]);
+        let line = super::block_places::leader_line(center, super::bounds_array(at));
+        assert_eq!(super::overlap_area(at, wall), 0);
+        assert!(!super::block_places::segment_crosses_box(
+            line,
+            super::bounds_array(wall)
+        ));
+        // Another leader line across the east place is avoided too.
+        let across = (
+            (640 * 16 + 30 * 16 + 20, 330 * 16),
+            (640 * 16 + 30 * 16 + 20, 375 * 16),
+        );
+        let clear = choose(&[across]);
+        assert!(!super::block_places::segment_crosses_box(
+            across,
+            super::bounds_array(clear)
+        ));
+        assert_ne!(clear, at);
         Ok(())
     }
     #[test]
@@ -5007,12 +5169,16 @@ mod tests {
         Ok(())
     }
 
+    // Re-pinned (8 Dec 2026, OA-DSP-149) for block placement: the data blocks stand at the standard leader
+    // length and the leader lines run from the symbol to them. The alert and label counts of all seven frames are
+    // identical, the 60 minute frame is byte-identical, and in the other six the only pixels that differ are those
+    // of block text, leader lines and the map names that yield to a block. Old digest 7be5c954...e9f0.
     // REQ: OA-DEMO-006
     #[test]
     fn the_ord_push_frames_keep_their_digest() -> Result<(), super::EngineError> {
         assert_eq!(
             ord_frame_fold()?,
-            "7be5c954f36943dc239104ef6cb37dc1c037068eac7f55c5b7c18eb4ec5ce9f0"
+            "5a88f5cf645429a18775b92e9b191e4895ba6df47e6fde5394022247152078c7"
         );
         Ok(())
     }

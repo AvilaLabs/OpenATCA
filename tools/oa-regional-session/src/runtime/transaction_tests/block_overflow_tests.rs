@@ -669,7 +669,7 @@ fn block_scene(tagged: bool, squawk: Option<u16>, frame_height: u32) -> BlockSce
 }
 
 impl BlockScene {
-    /// Six MSAW warning markers in the band just above the callsign row, at the three bounded
+    /// Ten MSAW warning markers in the band just above the callsign row, at the five bounded
     /// horizontal distances on both sides: layout obstacles, not detector evidence. Together they
     /// cover every candidate the placer tries for the whole block.
     fn upper_band_markers(&self) -> Vec<oa_display::core::alert_markers::AlertMarker> {
@@ -679,7 +679,7 @@ impl BlockScene {
         assert!(warning_y + 9 <= callsign_candidate_top);
         assert!(warning_y + 9 > full_candidate_top);
         let mut markers = Vec::new();
-        for distance in [60_i32, 160, 320] {
+        for distance in [30_i32, 46, 60, 160, 320] {
             for direction in [-1_i32, 1] {
                 let candidate_x0 = if direction > 0 {
                     self.centre.0 + distance
@@ -703,14 +703,14 @@ impl BlockScene {
         markers
     }
 
-    /// The target's own warning marker, then six obstacles that each cover the callsign-row
+    /// The target's own warning marker, then ten obstacles that each cover the callsign-row
     /// candidate at one of the three bounded distances on either side. The glyph uses a 10 px
     /// font and a five-pixel label offset, so aligning the point 7 px below the candidate's top
     /// puts its padded bounds in the callsign's vertical band.
     fn callsign_band_markers(&self) -> Vec<oa_display::core::alert_markers::AlertMarker> {
         let mut markers = vec![warning_marker(0x000abc, self.target.0, self.target.1)];
         let candidate_top_y = self.centre.1 - self.callsign_height / 2;
-        for (distance_index, distance) in [60_i32, 160, 320].into_iter().enumerate() {
+        for (distance_index, distance) in [30_i32, 46, 60, 160, 320].into_iter().enumerate() {
             for direction in [-1_i32, 1] {
                 let candidate_center_x = if direction > 0 {
                     self.centre.0 + distance + self.callsign_width / 2
@@ -726,7 +726,7 @@ impl BlockScene {
                 markers.push(warning_marker(
                     0x00ad_0100
                         + u32::try_from(distance_index * 2 + usize::from(direction > 0))
-                            .expect("six bounded warning addresses"),
+                            .expect("ten bounded warning addresses"),
                     lat,
                     lon,
                 ));
@@ -736,12 +736,33 @@ impl BlockScene {
         markers
     }
 
-    /// Six obstacles in the part of each candidate that only the whole block covers (its
+    /// Three obstacles over the places above the symbol that a one-row block fits in (north, north
+    /// east and north west at 14 px): the other places above lie outside the view of this canvas.
+    /// The second target's block of the shared-plan scene has one row, 16 px high, where the first
+    /// has three, so the markers of `callsign_band_markers` leave those free.
+    fn one_row_block_markers(&self) -> Vec<oa_display::core::alert_markers::AlertMarker> {
+        let y = self.centre.1 - 14 - 16 + 7;
+        [-31_i32, 0, 31]
+            .into_iter()
+            .enumerate()
+            .map(|(n, dx)| {
+                let (lat, lon) = oa_display::core::project::unproject(
+                    &self.projection,
+                    (self.centre.0 + dx) * 16,
+                    y * 16,
+                )
+                .expect("bounded upper point converts to geographic coordinates");
+                warning_marker(0x00ad_0400 + u32::try_from(n).unwrap(), lat, lon)
+            })
+            .collect()
+    }
+
+    /// Ten obstacles in the part of each candidate that only the whole block covers (its
     /// `MODE A` row is wider than the callsign, tag and altitude rows kept by the shortened form).
     fn beyond_short_block_markers(&self) -> Vec<oa_display::core::alert_markers::AlertMarker> {
         let mut markers = Vec::new();
         let reach = (self.block_width + self.callsign_width) / 2;
-        for distance in [60_i32, 160, 480] {
+        for distance in [30_i32, 46, 60, 160, 480] {
             for direction in [-1_i32, 1] {
                 let x = if direction > 0 {
                     self.centre.0 + distance + reach
@@ -784,7 +805,7 @@ impl BlockScene {
 // count, mark the symbol of a block that held no tag, or let a row move onto a warning.
 // The fixture's block is `N123AB` and `100 00` (no tag: the track has accuracy, no ground report
 // and no doubt): the shortened form (no speed) is as wide and as high as the whole block, so the
-// same six warnings obstruct both and the block is not placed. No row of it is drawn, it is
+// same ten warnings obstruct both and the block is not placed. No row of it is drawn, it is
 // counted once, and, having held no tag, it leaves no dashes on the symbol.
 // REQ: OA-REG-019, OA-DSP-078, OA-DSP-085
 #[test]
@@ -795,7 +816,7 @@ fn a_block_that_cannot_be_placed_is_counted_and_drawn_nowhere() {
     let runtime = &scene.runtime;
 
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
-    assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 6);
+    assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 10);
     assert!(
         !rows.iter().any(|row| row.text == "N123AB"),
         "the callsign row of a block that is not placed is not drawn"
@@ -847,7 +868,7 @@ fn an_unplaced_block_that_held_a_tag_leaves_the_dashed_outline_on_its_symbol() {
 
 // Mutation killed: count a block that fits only shortened as unplaced, or draw the dropped row.
 // The block has five rows (`N123AB`, `100`, `UNC LQ`, `Z.. 000`, `MODE A 1200 AGE 0s`); its `MODE A` row
-// is 184 px wide against the 64 px of the others. Six warnings sit in the part of each candidate
+// is 184 px wide against the 64 px of the others. Ten warnings sit in the part of each candidate
 // that only the whole block covers, so the whole block is refused and the shortened block (the
 // callsign, the altitude without its speed and the tag) is placed: counted DECLUTTERED, never
 // NOT PLACED, with no dashes on the symbol and the dropped rows drawn nowhere.
@@ -863,7 +884,7 @@ fn a_block_that_fits_only_shortened_is_counted_decluttered_and_drops_the_extra_r
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
     // The two 480 px candidates lie outside the 962 px frame, so their markers are off the map and
     // counted as such; the other four are drawn.
-    assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 4);
+    assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 8);
     assert!(rows.iter().any(|row| row.text.contains(" OFF 2 ")));
     assert_eq!(overflow_count(&rows, "DATA BLOCK +1 DECLUTTERED"), 1);
     assert!(rows.iter().all(|row| !row.text.contains("NOT PLACED")));
@@ -902,7 +923,11 @@ fn assert_exhausted_compact_scene(include_second_target: bool, expected_notice: 
             .expect("second normalized tracker target is admitted");
         }
     }
-    let markers = scene.callsign_band_markers();
+    let mut markers = scene.callsign_band_markers();
+    if include_second_target {
+        markers.extend(scene.one_row_block_markers());
+        markers.sort_unstable_by_key(|marker| marker.address);
+    }
     scene.obstruct(&markers);
     let runtime = &scene.runtime;
 
@@ -916,7 +941,10 @@ fn assert_exhausted_compact_scene(include_second_target: bool, expected_notice: 
         .iter()
         .find(|row| row.text == expected_notice)
         .expect("exhausted candidate layout reports omitted full blocks");
-    assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 7);
+    assert_eq!(
+        rows.iter().filter(|row| row.text == "W").count(),
+        11 + 3 * usize::from(include_second_target)
+    );
     assert!(!rows.iter().any(|row| row.text == "N123AB"));
     assert!(
         rows.iter()
@@ -1098,24 +1126,24 @@ fn composed_blocks_drawn(runtime: &RegionalRuntime) -> (usize, usize) {
 
 // Mutation killed: drop an overflow row or allow it to collide with other status/map text.
 // The 129 symbols are close together, so the leader cap (160 px, held in the search so that a
-// place out of reach is passed over for the next) leaves room for 88 of the 129 two-row blocks on
-// the review canvas: the notice counts the other 41 as not placed.
+// place out of reach is passed over for the next) leaves room for 84 of the 129 two-row blocks on
+// the review canvas: the notice counts the other 45 as not placed.
 // REQ: OA-REG-020, OA-DSP-078, OA-DSP-085
 #[test]
 fn simultaneous_alert_overflows_have_disjoint_text_at_review_canvas() {
     let runtime = composed_overflow_runtime(1_600 + ALERT_BAND_AT_10_PX);
     super::overflow_pixels::assert_all_text_disjoint(&runtime);
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
-    assert_eq!(overflow_count(&rows, "DATA BLOCK +41 NOT PLACED"), 1);
-    assert_eq!(composed_blocks_drawn(&runtime), (88, 88));
+    assert_eq!(overflow_count(&rows, "DATA BLOCK +45 NOT PLACED"), 1);
+    assert_eq!(composed_blocks_drawn(&runtime), (84, 84));
     // 128 retained MSAW alerts are drawn; the 129th was refused by the open table.
     assert_eq!(overflow_count(&rows, "W"), 128);
 }
 
 // The compact canvas places fewer blocks still. Of the 129 blocks, 64 are not placed: the notice
 // counts exactly those (65 blocks drawn), and each not placed block held the `UNC LQ` tag, so each
-// leaves UNPLACED_MARK_LINES dashes on its symbol; the review canvas, where 41 are unplaced, has
-// 23 blocks' dashes fewer on the symbol layer.
+// leaves UNPLACED_MARK_LINES dashes on its symbol; the review canvas, where 45 are unplaced, has
+// 19 blocks' dashes fewer on the symbol layer.
 // REQ: OA-REG-020, OA-DSP-078, OA-DSP-085
 #[test]
 fn simultaneous_alert_overflows_keep_notice_pixels_at_compact_canvas() {
@@ -1131,7 +1159,7 @@ fn simultaneous_alert_overflows_keep_notice_pixels_at_compact_canvas() {
     assert_eq!(
         surveillance::surveillance_symbol_layer_target_lines(&runtime.surveillance)
             - surveillance::surveillance_symbol_layer_target_lines(&review.surveillance),
-        23 * oa_display::core::traffic::UNPLACED_MARK_LINES
+        19 * oa_display::core::traffic::UNPLACED_MARK_LINES
     );
     super::overflow_pixels::assert_notice_isolated(
         &runtime,

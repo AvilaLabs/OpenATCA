@@ -1629,6 +1629,33 @@ frame of their feed has been fed (as the ADS-B table is).
     so no recorded frame text moves.
   - **Reach.** The offline raw fallback (`replay_build_raw`) is unchanged. A frame of tracks is byte for byte as before.
 
+- **OA-DSP-149** A data block sits beside its symbol at the standard leader length in the standard direction when
+  that place is free, and otherwise in the nearest free place; a leader line does not run through another block.
+  Shared by the regional session's declutter and the demo's (`core/block_places.rs`).
+  - **Standard place.** East of the symbol, 30 px out to the nearest point of the block's box, the block centred on
+    the symbol's height: leader length 3, the longest, east of OA-DSP-105. The first length, 14 px, which the traffic
+    build draws a block at before any placement, puts the block against its symbol's history dots and its leader line
+    against the text, so that an altitude reads as a minus sign and digits; 30 px leaves a gap of about the symbol's own
+    size. The value and the direction are ours. A search of the public documents already held for this project found no
+    ERAM or STARS leader length or default direction (UK-012); the controller's own direction and length (OA-DSP-105)
+    replace it where the console sets them.
+  - **Search.** Rings of places, nearest first, each of the eight directions in the order east, north east, south east,
+    north, south, west, north west, south west: 30 px (the longest style leader), 46 px, 60 px and 160 px, and for a block that
+    may be anywhere a last ring at 320 px. The first place whose box is wholly in view and touches no warning
+    text, placed block or symbol is taken, so a block moves away only when the nearer place is taken. A block that
+    has no place within the leader cap of OA-REG-085 (160 px to the nearest point of its box) is shortened or not placed
+    as before.
+  - **Leader lines.** Within that order a place whose leader line crosses no other block's box and no other leader line
+    is taken first, then one whose line crosses only other lines, then any clear place. A placed block's own line is
+    the one OA-REG-085 draws: from 8 px out of the symbol centre to the nearest point of the box.
+  - **Stability.** A block keeps the direction it had in the last frame while that place is clear and no nearer
+    place is, the standard direction excepted, which is taken whenever it is free, so a block does not hop between
+    scans; the regional session keeps the place of each address. The demo keeps none, since a frame there must be
+    the same whether or not the frames between were drawn (OA-DEMO-009): it places its blocks in callsign order, so a
+    place changes only when the scene around it does.
+  - **Tests.** `block_places.rs` (the places, the line, the crossing tests at their edges, the order within a
+    ring), `surveillance.rs` (the search against the exhaustive one, the cap, the crossing and the kept place) and
+    `oa-demo-engine` (`label_placement_*`).
 - **OA-DSP-140** The number of tracks not eligible for 3 NM separation inside a 3 NM area (OA-CA-070) is shown as `ISR n` on
   the status strip's track-loss row, after the stop lines (INPUT LOG STOPPED, ALERT END NOT AUDITED) and before every other notice (route, ALT, hold, CRDA, codes), never dropped or cut (the other notices give way, last first), and the selected aircraft has a 3 NM ring only where 3 NM separation applies to it: inside a
   3 NM area and eligible. The ring is the controller's halo tool at 3.0 NM, drawn without entering a tool; an aircraft marked ISR

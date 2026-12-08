@@ -953,6 +953,11 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // ownership_unknown_tracks, altitude_only_blocks, coasting, uncertain, symbol_only_targets, and the
 // data blocks not placed); every track, alert, receipt and tracker counter is identical. The output
 // digest is now 99c604e4...4e24 (was d8696273...038f).
+// Re-recorded (8 Dec 2026, OA-DSP-149) for block placement: the 300th frame's hash is now 6e1c6d38...daf1 (was
+// 86ef444b...b524). Checked by dumping all 300 frames on the base and on this change: the only differences are
+// the frame hashes, the count in the `DATA BLOCK +n NOT PLACED` notice (it falls, and the notice is
+// gone from 37 frames) and the count in the `MAP LABELS YIELDED` notice;
+// every track, alert, receipt and counter is identical. The output digest is now db8b6531...2f66 (was 2ecd3b06...8924).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -960,10 +965,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "86ef444ba3e183b963cb47c52f146ebfc42e88307fd70278115fa7d9f7beb524"
+        "6e1c6d38cf098fa00d118bd9fa9bf85cab3084860a4f6a33754132c87a8adaf1"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "2ecd3b0620681ccf1a315e877c36b0a2d68f9629547fc50c0ed710e6b8268924"
+        "db8b653162dd7f86e2e4b0d20b235c3c4d7da2cf6ee609421650e1282b542f66"
     );
 }

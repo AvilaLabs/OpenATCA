@@ -9,11 +9,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_tag_audit as c  # noqa: E402
 
 
-def report(**counts):
+def report(through=0, pairs=0, leader_row=True, **counts):
     rows = {label: 0 for label in c.MUST_BE_ZERO + c.FIGURES}
     for key, value in counts.items():
         rows[next(label for label in rows if label.endswith(key))] = value
-    return "".join(f"  {label}: {n} block-frames, {1 if n else 0} addresses\n" for label, n in rows.items())
+    text = "".join(f"  {label}: {n} block-frames, {1 if n else 0} addresses\n" for label, n in rows.items())
+    if leader_row:
+        text += f"leader crossings: 200000 leader lines drawn, {through} through another block's box, {pairs} pairs of leader lines crossing\n"
+    return text
 
 
 def run(text):
@@ -38,6 +41,15 @@ class TagAudit(unittest.TestCase):
     def test_a_missing_row_fails(self):
         self.assertEqual(run(report().replace("drift / stale callsign", "drift / renamed")), 1)
         self.assertEqual(run("tag association: 0 frames\n"), 1)
+
+    def test_leader_lines_through_a_block_fail_above_the_ceiling_only(self):
+        self.assertEqual(run(report(through=c.LEADER_THROUGH_BLOCK_CEILING)), 0)
+        self.assertEqual(run(report(through=c.LEADER_THROUGH_BLOCK_CEILING + 1)), 1)
+        self.assertEqual(run(report(pairs=10**9)), 0)
+
+    def test_a_missing_leader_row_fails(self):
+        self.assertEqual(run(report(leader_row=False)), 1)
+        self.assertEqual(c.leader_crossings(report(through=3, pairs=4)), (200000, 3, 4))
 
     def test_the_counts_are_read(self):
         self.assertEqual(c.block_frames(report(**{"stale callsign": 7}), "drift / stale callsign"), (7, 1))

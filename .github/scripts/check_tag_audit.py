@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Fail when the tag audit of a regional-scale-load report finds a swap, a detached block, a stale
-callsign, a block too far from its symbol or the leader line of a hidden block (row w2-54, OA-REG-085).
+callsign, a block too far from its symbol or the leader line of a hidden block (row w2-54, OA-REG-085), or
+when leader lines through another block's box rise above the level measured with block placement
+(OA-DSP-149).
 
 usage: check_tag_audit.py REPORT
 
 Reads the class rows of REPORT (stdout of `regional-scale-load --clip FILE --render --tag-audit`).
 The five classes above must each be zero. The misassociation classes and the blocks that show an
-address while the reports carry a callsign are printed as figures and never fail the job. A report
+address while the reports carry a callsign are printed as figures and never fail the job. The count of leader
+lines through another block's box must not exceed LEADER_THROUGH_BLOCK_CEILING, and the count of
+pairs of leader lines crossing is printed as a figure. A report
 with a missing class row fails, so a changed report cannot pass by saying nothing.
 """
 import re
@@ -28,6 +32,20 @@ FIGURES = [
     "misassociation / address has no report",
     "drift / address shown, the reports carry a callsign",
 ]
+# Leader lines through another block's box on the recorded 17 November 2026 hour, as measured with
+# the block placement of OA-DSP-149 (it was 244,730 before). A rise fails the job.
+LEADER_THROUGH_BLOCK_CEILING = 186_844
+LEADER_ROW = re.compile(
+    r"^leader crossings: (\d+) leader lines drawn, (\d+) through another block's box, "
+    r"(\d+) pairs of leader lines crossing\s*$",
+    re.MULTILINE,
+)
+
+
+def leader_crossings(text):
+    """(lines drawn, through another block's box, pairs crossing), or None without the row."""
+    m = LEADER_ROW.search(text)
+    return tuple(int(g) for g in m.groups()) if m else None
 
 
 def block_frames(text, label):
@@ -52,6 +70,19 @@ def main(argv):
     for label in FIGURES:
         row = block_frames(text, label)
         print(f"{label}: " + ("not in the report" if row is None else f"{row[0]} block-frames, {row[1]} addresses (figure only)"))
+    crossings = leader_crossings(text)
+    if crossings is None:
+        print("::error::no 'leader crossings' row in the report")
+        failed = True
+    else:
+        drawn, through, pairs = crossings
+        print(
+            f"leader crossings: {drawn} leader lines drawn, {through} through another block's box "
+            f"(at most {LEADER_THROUGH_BLOCK_CEILING}), {pairs} pairs of leader lines crossing (figure only)"
+        )
+        if through > LEADER_THROUGH_BLOCK_CEILING:
+            print(f"::error::{through} leader lines through another block's box, above {LEADER_THROUGH_BLOCK_CEILING} (OA-DSP-149)")
+            failed = True
     return 1 if failed else 0
 
 

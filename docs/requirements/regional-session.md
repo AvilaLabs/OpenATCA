@@ -665,13 +665,19 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     joined to its symbol.
   - **Leader cap.** The leader line is at most 160 px long, measured as the distance from the symbol centre to the
     nearest point of the block: sixteen times the 10 px text height of a data block, eleven row pitches, the
-    second ring of places the declutter tries. The value is ours; no public STARS or ERAM document gives one. The
+    fourth ring of places the declutter tries (OA-DSP-149). The value is ours; no public STARS or ERAM document gives one. The
     cap is part of the search: a place beyond it (the diagonals of the 160 px ring, 226 px to the box, and the
     320 px ring) is skipped and the next one tried, then the shortened block in the same places, so a block that
     fits within the cap is found there. A block that fits nowhere within it is not placed, and counts with the
     other blocks not placed (`DATA BLOCK +n NOT PLACED`). A block with alert tags (`CA`, `LA`, `ALT`, `RTE`) is
     never held to the cap: it takes the nearest clear place at any distance or the shortened form, and when it has
     none it is marked on its symbol with the dashed outline, as a block with a doubt tag is.
+  - **Crossings.** The audit also counts the leader lines drawn, those that run through another block's box, and
+    the pairs of leader lines that cross, and prints them as `leader crossings` (the line of a block meets its own
+    symbol and its own box, so neither counts). On the recorded hour the lines through another block's box number
+    186,844 with the placement of OA-DSP-149 (244,730 before it), and the job fails when that count rises
+    (`.github/scripts/check_tag_audit.py`); the pairs of crossing lines are a figure. The scope of that hour is the
+    whole of the United States at a range of 1,600 NM, where thousands of symbols lie under each block.
   - **Hidden block.** A block the declutter hides draws no leader line: its line is taken off the frame, the
     line a later pass of the frame drew for it included.
   - **Callsign.** The scope's callsign table holds, for each displayed track, the callsign of the track's newest

@@ -5,6 +5,7 @@
 
 pub mod alert_list;
 pub mod alert_markers;
+pub mod block_places;
 pub mod coast_list;
 pub mod console;
 pub mod crda_ghosts;

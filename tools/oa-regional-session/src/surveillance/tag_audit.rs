@@ -335,6 +335,11 @@ pub struct Audit {
     distances: [u64; 6],
     /// Detached blocks whose symbol still has a leader line that does not end at them.
     detached_with_leader: u64,
+    /// Leader lines drawn, those that run through another block's box and the pairs of leader
+    /// lines that cross each other, counted on every frame.
+    leaders_drawn: u64,
+    pub crossings_block: u64,
+    pub crossings_leader: u64,
     tallies: BTreeMap<Class, Tally>,
 }
 
@@ -488,6 +493,11 @@ fn too_far_finding(t: &Drawn, distance: f64) -> Option<Finding> {
             super::MAX_LEADER_PX
         ),
     })
+}
+
+/// Whether the line (1/16 pixel) passes through the inside of the box.
+fn block_crossed(line: ((i32, i32), (i32, i32)), b: TextBounds) -> bool {
+    oa_display::core::block_places::segment_crosses_box(line, [b.x0, b.y0, b.x1, b.y1])
 }
 
 /// Pixels from the point (1/16 pixel) to the box.
@@ -733,7 +743,78 @@ impl Audit {
                 }
             }
         }
+        self.count_crossings(drawn, leaders);
         self.settle(second, time_ns, findings);
+    }
+
+    /// Counts the leader lines of the frame that run through another block's box, and the pairs of
+    /// lines that cross each other (row w2-54, OA-REG-085). A line ends on its own block's box and
+    /// starts in its own symbol, so its own block is never counted; a line of no length (one parked
+    /// off the frame) leads nowhere and is not counted.
+    fn count_crossings(&mut self, drawn: &[Drawn], leaders: &[Leader]) {
+        let lines: Vec<Leader> = leaders
+            .iter()
+            .copied()
+            .filter(|l| !near((l.0, l.1), (l.2, l.3), 1))
+            .collect();
+        self.leaders_drawn += lines.len() as u64;
+        let cell = |v: i32| v.div_euclid(CELL);
+        let mut boxes: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
+        for (i, t) in drawn.iter().enumerate() {
+            if let Some(b) = t.bounds {
+                for x in cell(b.x0 * 16)..=cell(b.x1 * 16) {
+                    for y in cell(b.y0 * 16)..=cell(b.y1 * 16) {
+                        boxes.entry((x, y)).or_default().push(i);
+                    }
+                }
+            }
+        }
+        let mut lines_in: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
+        let mut through = 0u64;
+        for (n, &(x0, y0, x1, y1)) in lines.iter().enumerate() {
+            let line = ((x0, y0), (x1, y1));
+            let (cx, cy) = (
+                cell(x0.min(x1))..=cell(x0.max(x1)),
+                cell(y0.min(y1))..=cell(y0.max(y1)),
+            );
+            let mut seen = BTreeSet::new();
+            for x in cx {
+                for y in cy.clone() {
+                    lines_in.entry((x, y)).or_default().push(n);
+                    for &i in boxes.get(&(x, y)).into_iter().flatten() {
+                        let Some((t, b)) = drawn.get(i).and_then(|t| Some((t, t.bounds?))) else {
+                            continue;
+                        };
+                        if seen.insert(i)
+                            && !starts_in_symbol((x0, y0), t.centre)
+                            && block_crossed(line, b)
+                        {
+                            through += 1;
+                        }
+                    }
+                }
+            }
+        }
+        self.crossings_block += through;
+        let mut pairs = BTreeSet::new();
+        for members in lines_in.values() {
+            for (k, &a) in members.iter().enumerate() {
+                for &b in members.iter().skip(k + 1) {
+                    pairs.insert((a.min(b), a.max(b)));
+                }
+            }
+        }
+        self.crossings_leader += pairs
+            .into_iter()
+            .filter(|&(a, b)| {
+                lines.get(a).zip(lines.get(b)).is_some_and(|(p, q)| {
+                    oa_display::core::block_places::segments_cross(
+                        ((p.0, p.1), (p.2, p.3)),
+                        ((q.0, q.1), (q.2, q.3)),
+                    )
+                })
+            })
+            .count() as u64;
     }
 
     fn check_shown(
@@ -938,6 +1019,11 @@ impl Audit {
             book.reports,
             book.with_callsign,
             book.history.len()
+        );
+        let _ = writeln!(
+            out,
+            "leader crossings: {} leader lines drawn, {} through another block's box, {} pairs of leader lines crossing",
+            self.leaders_drawn, self.crossings_block, self.crossings_leader
         );
         let (reports, jumped) = book.jump_counts();
         let _ = writeln!(

@@ -301,7 +301,8 @@ jobs:
   # asset as the checks above) is drawn through the session and every displayed target of every frame is checked
   # against the recorded reports (`regional-scale-load --clip --render --tag-audit`). The job fails when a swap, a
   # block detached from its symbol, a stale callsign, a block farther than the 160 px leader cap or the leader line
-  # of a hidden block is counted (check_tag_audit.py). The misassociation classes and the blocks that show an
+  # of a hidden block is counted, or when leader lines through another block's box rise above the measured level
+  # (check_tag_audit.py, OA-DSP-149). The misassociation classes and the blocks that show an
   # address while the reports carry a callsign are printed as figures in the summary and never fail the job.
   # Runtime: about 6.5 minutes of run on a development laptop for the 3,601 frames, plus the release build and the
   # download; the timeout is 45 minutes.

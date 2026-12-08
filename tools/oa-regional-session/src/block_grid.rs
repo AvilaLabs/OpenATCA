@@ -36,7 +36,11 @@ const _: () = assert!(BLOCK_GRID_CELL_PX as u32 == CELL_PX_U32);
 /// the longest row of a block is the 50 byte tag line (traffic.rs), 50 * 10 + 4 = 504 px, which
 /// at 32 px cells covers at most 17 columns (504 / 32 rounded up, plus one for the offset), by 3
 /// rows for a block of four rows (58 px), plus 4 for the symbol (2 columns by 2 rows).
-const ENTRIES_PER_TARGET: usize = 17 * 3 + 4;
+const ENTRIES_PER_TARGET: usize = 17 * 3 + 4 + LEADER_ENTRIES;
+/// Cells the box of one leader line is listed in: the longest line a block that is not alerted may
+/// have is 160 px (and an alerted block's can be longer, but a longer box is listed in as many
+/// cells as it covers, which the budget of the widest block above allows for), so at most 7 by 7.
+const LEADER_ENTRIES: usize = 49;
 /// Entries for the warning text and the map labels, whose count the targets do not bound. A scope
 /// carries at most [`MAX_TEXT_ROWS`] text rows; a row lists in one to a few cells, so this holds
 /// that many at 2.6 cells each. A scope that needs more fails its frame with the capacity error.
@@ -44,12 +48,14 @@ pub(crate) const BLOCK_GRID_TEXT_ENTRIES: usize = 262_144;
 const MAX_TEXT_ROWS: usize = 100_000;
 const _: () = assert!(BLOCK_GRID_TEXT_ENTRIES > MAX_TEXT_ROWS);
 
-/// The four lists of obstacles a pass keeps.
+/// The five lists of obstacles a pass keeps.
 pub(crate) const BLOCK_KIND_PRIORITY: usize = 0;
 pub(crate) const BLOCK_KIND_PLACED: usize = 1;
 pub(crate) const BLOCK_KIND_SYMBOL: usize = 2;
 pub(crate) const BLOCK_KIND_LABEL: usize = 3;
-const KINDS: usize = 4;
+/// The leader lines of the blocks placed so far, listed by the box of each line.
+pub(crate) const BLOCK_KIND_LEADER: usize = 4;
+const KINDS: usize = 5;
 
 const NIL: u32 = u32::MAX;
 
@@ -65,14 +71,14 @@ struct Entry {
 /// the size of the block the bits were made for (a block of another size has other places).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PlaceMask {
-    pub(crate) taken: u32,
+    pub(crate) taken: u64,
     pub(crate) width: i32,
     pub(crate) height: i32,
 }
 
 impl PlaceMask {
     /// The record of a block's places (`None`: not known this pass, which no block matches).
-    pub(crate) fn of(taken: Option<u32>, (width, height): (i32, i32)) -> Self {
+    pub(crate) fn of(taken: Option<u64>, (width, height): (i32, i32)) -> Self {
         Self {
             taken: taken.unwrap_or(0),
             width: if taken.is_some() { width } else { -1 },
@@ -124,6 +130,14 @@ pub(crate) struct BlockGrid {
     /// The blocks the last finished pass placed, in order, and the list that pass's successor
     /// fills; grown on first use, never beyond the pass's group count.
     pub(crate) prev_placed: Vec<TextBounds>,
+    /// The place each block had in the last frame's last pass (the aircraft's address and the
+    /// place, as [`crate::surveillance`] numbers them), by address, and the list the pass fills;
+    /// a block keeps its place while that is clear.
+    pub(crate) prev_places: Vec<(u32, u8)>,
+    pub(crate) spare_places: Vec<(u32, u8)>,
+    /// The leader lines of the blocks the pass has placed, 1/16 pixel, by the id they are listed
+    /// under, and the list of the pass before.
+    pub(crate) leaders: Vec<((i32, i32), (i32, i32))>,
     pub(crate) spare_placed: Vec<TextBounds>,
     /// The places of each block (in the pass's block order) taken by the view or a symbol, as the
     /// last finished pass knew them, and the list that pass's successor fills; kept for a pass
@@ -133,6 +147,8 @@ pub(crate) struct BlockGrid {
     /// The symbols of the unplaced blocks that held a tag, as the pass left them; the next pass
     /// refills the same buffer.
     pub(crate) spare_marks: Vec<(i32, i32)>,
+    /// The symbol boxes of the last pass, kept so the next pass fills the same buffer.
+    pub(crate) spare_symbols: Vec<TextBounds>,
     /// The leader line rows of the last pass, kept so the next pass fills the same buffer.
     pub(crate) spare_leaders: Vec<(u32, u32)>,
     /// The leader lines the passes of this frame drew for blocks that had none (the first text row
@@ -293,10 +309,14 @@ impl BlockGrid {
             cols: 1,
             rows: 1,
             prev_placed: Vec::new(),
+            prev_places: Vec::new(),
+            spare_places: Vec::new(),
+            leaders: Vec::new(),
             spare_placed: Vec::new(),
             prev_masks: Vec::new(),
             spare_masks: Vec::new(),
             spare_marks: Vec::new(),
+            spare_symbols: Vec::new(),
             spare_leaders: Vec::new(),
             pushed_leaders: Vec::new(),
             spare_map_rows: Vec::new(),
@@ -726,6 +746,17 @@ impl BlockGrid {
         sum
     }
 
+    /// Whether `hit` says yes of the id of any obstacle of `kind` listed in a cell `query` covers
+    /// (the caller makes the exact test); stops at the first yes.
+    pub(crate) fn any_listed(
+        &self,
+        kind: usize,
+        query: TextBounds,
+        mut hit: impl FnMut(usize) -> bool,
+    ) -> bool {
+        self.visit(kind, query, |id, _, _| hit(id))
+    }
+
     /// Whether any obstacle of `kind` overlaps `query`.
     pub(crate) fn any_overlap<T>(
         &self,
@@ -947,11 +978,14 @@ mod tests {
     // Derivation: the widest block is a 50 byte tag line, 50 * 10 + 4 = 504 px; at 32 px cells it
     // starts in one of 504 / 32 = 15.75, rounded up to 16, columns and may cross into a 17th; its
     // four rows are 58 px, 2 cells high plus one for where it starts, 3; the symbol (19 px) is in
-    // at most 2 columns by 2 rows, 4. So 17 * 3 + 4 = 55 listings.
+    // at most 2 columns by 2 rows, 4. So 17 * 3 + 4 = 55 listings. The leader line of a block that is
+    // not alerted is at most 160 px long: its box is at most 160 / 32 = 5 cells and one more across
+    // each way, 7 * 7 = 49 listings, for 104 in all.
     // REQ: OA-REG-019
     #[test]
     fn one_target_is_budgeted_the_listings_of_its_widest_block_and_its_symbol() {
-        assert_eq!(ENTRIES_PER_TARGET, 55);
+        assert_eq!(ENTRIES_PER_TARGET, 55 + 49);
+        assert_eq!(LEADER_ENTRIES, 7 * 7);
         assert_eq!(BLOCK_GRID_CELL_PX, 32);
         assert_eq!(CELL_PX_U32, 32);
         let widest = (504 + BLOCK_GRID_CELL_PX - 1) / BLOCK_GRID_CELL_PX + 1;
