@@ -312,4 +312,95 @@ mod tests {
         assert_eq!(segment_bounds(((16, 32), (48, 16))), [1, 1, 4, 3]);
         assert_eq!(segment_bounds(((-17, -1), (0, 0))), [-2, -1, 1, 1]);
     }
+
+    // The places of a ring, in order: the standard east first, then north east, south east, north,
+    // south, west, north west and south west (screen y grows downward, so north is -1). Each is
+    // asserted whole, as the sign of each axis decides which side of the symbol a block takes.
+    // REQ: OA-DSP-149
+    #[test]
+    fn the_directions_are_the_eight_places_in_the_order_a_ring_is_tried() {
+        assert_eq!(DIRECTIONS[0], (1, 0));
+        assert_eq!(DIRECTIONS[1], (1, -1));
+        assert_eq!(DIRECTIONS[2], (1, 1));
+        assert_eq!(DIRECTIONS[3], (0, -1));
+        assert_eq!(DIRECTIONS[4], (0, 1));
+        assert_eq!(DIRECTIONS[5], (-1, 0));
+        assert_eq!(DIRECTIONS[6], (-1, -1));
+        assert_eq!(DIRECTIONS[7], (-1, 1));
+        assert_eq!(DIRECTIONS.len(), 8);
+        // The box of each about a symbol, 30 px out, 60 by 40: it lies on that side.
+        let boxes: Vec<[i32; 4]> = DIRECTIONS
+            .iter()
+            .map(|&d| place_box((100, 100), d, 30, (60, 40)))
+            .collect();
+        assert_eq!(
+            boxes,
+            [
+                [130, 80, 190, 120],
+                [130, 30, 190, 70],
+                [130, 130, 190, 170],
+                [70, 30, 130, 70],
+                [70, 130, 130, 170],
+                [10, 80, 70, 120],
+                [10, 30, 70, 70],
+                [10, 130, 70, 170],
+            ]
+        );
+    }
+
+    // A leader line to a box below the symbol runs to the box's top edge: the nearest point takes
+    // the box's own coordinate on the axis the symbol is outside it on, in 1/16 px.
+    // REQ: OA-DSP-149
+    #[test]
+    fn a_leader_line_to_a_box_below_or_above_ends_on_its_near_edge() {
+        let c = (100 * 16, 100 * 16);
+        // Straight below: starts 8 px down, ends at the top edge (y 130).
+        assert_eq!(
+            leader_line(c, [80, 130, 120, 170]),
+            ((100 * 16, 108 * 16), (100 * 16, 130 * 16))
+        );
+        // Straight above: ends on the bottom edge (y 70), starts 8 px up.
+        assert_eq!(
+            leader_line(c, [80, 30, 120, 70]),
+            ((100 * 16, 92 * 16), (100 * 16, 70 * 16))
+        );
+        // To a box off to the right and below: the corner (130, 150), the line 8 px along the way.
+        let (from, to) = leader_line(c, [130, 150, 190, 190]);
+        assert_eq!(to, (130 * 16, 150 * 16));
+        assert_eq!(from, (100 * 16 + 66, 100 * 16 + 110));
+    }
+
+    // A segment that ends exactly on an edge of a box, or only touches a corner of it, does not
+    // cross it: crossing is through the inside. Each of the four edges and four corners is pinned.
+    // REQ: OA-DSP-149
+    #[test]
+    fn a_line_that_ends_on_an_edge_or_grazes_a_corner_does_not_cross_the_box() {
+        let b = [10, 10, 20, 20];
+        let l = |a: (i32, i32), z: (i32, i32)| ((a.0 * 16, a.1 * 16), (z.0 * 16, z.1 * 16));
+        // Ending on the left, top, right and bottom edge, from outside.
+        assert!(!segment_crosses_box(l((0, 15), (10, 15)), b));
+        assert!(!segment_crosses_box(l((15, 0), (15, 10)), b));
+        assert!(!segment_crosses_box(l((30, 15), (20, 15)), b));
+        assert!(!segment_crosses_box(l((15, 30), (15, 20)), b));
+        // And one pixel more, inside, on each.
+        assert!(segment_crosses_box(l((0, 15), (11, 15)), b));
+        assert!(segment_crosses_box(l((15, 0), (15, 11)), b));
+        assert!(segment_crosses_box(l((30, 15), (19, 15)), b));
+        assert!(segment_crosses_box(l((15, 30), (15, 19)), b));
+        // Touching a corner only, along a diagonal that passes it.
+        assert!(!segment_crosses_box(l((5, 15), (15, 5)), b));
+        assert!(!segment_crosses_box(l((15, 5), (25, 15)), b));
+        assert!(!segment_crosses_box(l((25, 15), (15, 25)), b));
+        assert!(!segment_crosses_box(l((5, 15), (15, 25)), b));
+        // Ending on a corner.
+        assert!(!segment_crosses_box(l((0, 0), (10, 10)), b));
+        assert!(!segment_crosses_box(l((30, 30), (20, 20)), b));
+        assert!(!segment_crosses_box(l((30, 0), (20, 10)), b));
+        assert!(!segment_crosses_box(l((0, 30), (10, 20)), b));
+        // An end on an edge with the other end across the box does cross it.
+        assert!(segment_crosses_box(l((10, 15), (30, 15)), b));
+        assert!(segment_crosses_box(l((20, 15), (0, 15)), b));
+        assert!(segment_crosses_box(l((15, 10), (15, 30)), b));
+        assert!(segment_crosses_box(l((15, 20), (15, 0)), b));
+    }
 }
