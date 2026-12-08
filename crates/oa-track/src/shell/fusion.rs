@@ -4263,9 +4263,8 @@ fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &
     note_plot_code(f, dj.key, radar, p);
 }
 
-fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out: &mut TrackOutput) {
-    f.stats.reg_clamped = f.reg.iter().map(|r| r.clamped).sum();
-    f.stats.processed += (adsb.len() + plots.len()) as u64;
+/// Puts the bucket's plots in the pool, grouped by radar in time order (see [`SourceSpan`]).
+fn group_plots_by_source(f: &mut Fusion, plots: &[PendPlot]) {
     // Group plots by radar, keeping time order, in the bucket pool: first each source's count
     // (the first `radar_plots_max` of its plots, the rest refused and counted), then the places.
     for span in &mut f.spans {
@@ -4319,6 +4318,12 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             span.decided = 0;
         }
     }
+}
+
+fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out: &mut TrackOutput) {
+    f.stats.reg_clamped = f.reg.iter().map(|r| r.clamped).sum();
+    f.stats.processed += (adsb.len() + plots.len()) as u64;
+    group_plots_by_source(f, plots);
     f.stats.buckets += 1;
     f.init_capped_mask.fill(0);
     prune_plot_scan(f, plots.first().map_or(0, |p| p.plot.time_ns));
