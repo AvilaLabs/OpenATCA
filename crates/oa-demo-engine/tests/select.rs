@@ -423,7 +423,7 @@ fn an_entry_on_an_aircraft_the_position_does_not_own_is_refused_with_the_reason_
             enter(&mut demo, line);
             assert_eq!(
                 demo.response(),
-                "REFUSED: DAL530 IS NOT OWNED BY THIS POSITION. ANOTHER POSITION WORKS IT. POINT IT OUT TO THEM OR ASK FOR A HANDOFF; THIS DEMO HAS NO POINT-OUT ENTRY",
+                "REFUSED: DAL530 NOT OWNED BY THIS POSITION. ASK ITS OWNER FOR A HANDOFF. NO POINT-OUT ENTRY HERE",
                 "{line}"
             );
         }
@@ -432,7 +432,7 @@ fn an_entry_on_an_aircraft_the_position_does_not_own_is_refused_with_the_reason_
         enter(&mut demo, "ASSIGNED 11000");
         assert!(demo
             .response()
-            .starts_with("REFUSED: DAL530 IS NOT OWNED BY THIS POSITION."));
+            .starts_with("REFUSED: DAL530 NOT OWNED BY THIS POSITION."));
         // Nothing was sent to a pilot: the aircraft keeps its recording, and ACCEPTED was not said.
         step(&mut demo, 12);
         demo.render().unwrap();
@@ -469,7 +469,7 @@ fn the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_g
             enter(&mut demo, "QZ 340 UAL499");
             assert!(
                 demo.response()
-                    .ends_with("WEST HAS OFFERED IT. ENTER UAL499 TO ACCEPT THE HANDOFF"),
+                    .ends_with("WEST OFFERED IT. ENTER UAL499 TO ACCEPT"),
                 "{}",
                 demo.response()
             );

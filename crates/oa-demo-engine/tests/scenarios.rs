@@ -310,9 +310,10 @@ fn a_handoff_entry_out_of_turn_is_refused_by_name() {
     answered(north_west.engine().response(), "SELECT A43B91");
     north_west.enter("HO_OFFER EAST").unwrap();
     assert!(
-        north_west.engine().response().starts_with(
-            "REFUSED: DAL530 IS NOT OWNED BY THIS POSITION. ANOTHER POSITION WORKS IT. POINT IT OUT"
-        ),
+        north_west
+            .engine()
+            .response()
+            .starts_with("REFUSED: DAL530 NOT OWNED BY THIS POSITION. ASK ITS OWNER"),
         "{}",
         north_west.engine().response()
     );
@@ -330,7 +331,7 @@ fn a_handoff_entry_out_of_turn_is_refused_by_name() {
     session.enter("HO_OFFER EAST").unwrap();
     assert_eq!(
         session.engine().response(),
-        "REFUSED: UAL499 IS NOT OWNED BY THIS POSITION. WEST HOLDS IT. IT IS YOURS WHEN THEY OFFER IT AND YOU ACCEPT"
+        "REFUSED: UAL499 NOT OWNED BY THIS POSITION. WEST HOLDS IT. ACCEPT IT WHEN THEY OFFER IT"
     );
     session.run_to(751_000).unwrap();
     session.enter("HO_ACCEPT EAST").unwrap();

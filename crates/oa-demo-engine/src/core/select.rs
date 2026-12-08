@@ -349,16 +349,14 @@ impl DemoEngine {
         let name = self.name_of(address);
         let why = match self.handoffs.get(address) {
             Some(Handoff::OfferedToUs(unit)) => {
-                format!("{} HAS OFFERED IT. ENTER {name} TO ACCEPT THE HANDOFF", unit.name())
+                format!("{} OFFERED IT. ENTER {name} TO ACCEPT", unit.name())
             }
             Some(Handoff::Held(unit)) => {
-                format!("{} HOLDS IT. IT IS YOURS WHEN THEY OFFER IT AND YOU ACCEPT", unit.name())
+                format!("{} HOLDS IT. ACCEPT IT WHEN THEY OFFER IT", unit.name())
             }
             Some(Handoff::Given(unit)) => format!("{} HAS IT NOW", unit.name()),
-            _ => String::from(
-                "ANOTHER POSITION WORKS IT. POINT IT OUT TO THEM OR ASK FOR A HANDOFF; THIS DEMO HAS NO POINT-OUT ENTRY",
-            ),
+            _ => String::from("ASK ITS OWNER FOR A HANDOFF. NO POINT-OUT ENTRY HERE"),
         };
-        Err(format!("{name} IS NOT OWNED BY THIS POSITION. {why}"))
+        Err(format!("{name} NOT OWNED BY THIS POSITION. {why}"))
     }
 }

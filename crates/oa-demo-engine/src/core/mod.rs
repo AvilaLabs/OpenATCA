@@ -6631,7 +6631,7 @@ mod tests {
         type_line(&mut engine, "ho_offer south")?;
         assert_eq!(
             engine.response,
-            "REFUSED: DAL530 IS NOT OWNED BY THIS POSITION. NORTH HAS OFFERED IT. ENTER DAL530 TO ACCEPT THE HANDOFF"
+            "REFUSED: DAL530 NOT OWNED BY THIS POSITION. NORTH OFFERED IT. ENTER DAL530 TO ACCEPT"
         );
         type_line(&mut engine, "ho_accept north")?;
         assert_eq!(engine.response, "ACCEPTED");
