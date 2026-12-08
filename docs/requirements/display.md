@@ -1605,9 +1605,9 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Partial failure.** (4) The tracker takes some reports and silently drops the rest (`REPORTS DROPPED`). A report
     offered to the tracker that moves none of the counters that say what became of it is unexplained. Those counters
     are the ones the decision above reads (applied, started, re-filtered, restarted, duplicate, late in the window or
-    the ring, held by the time gate, dropped ahead of it) and every refusal (by validation, a jump, a numerical failure,
-    a full table); no other counter (ticks, rows computed, tracks ended or confirmed, restarts of a tentative track)
-    counts. A frame is short when at least 5 of its reports are unexplained and they are at least 1% of the reports
+    the ring, held by the time gate, dropped ahead of it), the restart or expiry of a tentative candidate by the report
+    (`init_implausible`, `init_window_expired`) and every refusal (by validation, a jump, a numerical failure,
+    a full table); no other counter (ticks, rows computed, tracks ended or confirmed) counts. A frame is short when at least 5 of its reports are unexplained and they are at least 1% of the reports
     offered in it (5 of 500 is short, 5 of 501 is not, 4 of any number is not). The failure is decided when 3 of the
     last 5 frames are short: 2 of 5 do not trip it, the 3rd short frame of 5 does, and an alternating run of short and
     ordinary frames trips it on its 3rd short frame. While the picture is in force a short frame is not healthy, so the

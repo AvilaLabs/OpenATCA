@@ -3708,8 +3708,10 @@ fn note_raw_answer(
 }
 
 /// Whether the tracker moved none of the counters that say what became of a report: the ones
-/// [`raw_outcome`] reads (taken, duplicate, late, held) and every refusal (by validation, a jump,
-/// a numerical failure, a full table). It neither took the report nor counted a reason for leaving
+/// [`raw_outcome`] reads (taken, duplicate, late, held), every refusal (by validation, a jump,
+/// a numerical failure, a full table), and the restart or expiry of a tentative candidate by the
+/// report (`init_implausible`, `init_window_expired`: the report was handled, measured on the real
+/// hour as the whole of what moved for the reports no other counter explained). It neither took the report nor counted a reason for leaving
 /// it. Movements of other counters (ticks, rows computed, tracks ended or confirmed, restarts of a
 /// tentative track) are not an account of the report and do not count.
 fn counters_unmoved(before: &TrackerStats, after: &TrackerStats) -> bool {
@@ -3722,6 +3724,8 @@ fn counters_unmoved(before: &TrackerStats, after: &TrackerStats) -> bool {
         && after.late_ring == before.late_ring
         && after.time_held == before.time_held
         && after.time_future_dropped == before.time_future_dropped
+        && after.init_implausible == before.init_implausible
+        && after.init_window_expired == before.init_window_expired
         && after.refused == before.refused
         && after.jump_rejected == before.jump_rejected
         && after.numerical_refused == before.numerical_refused

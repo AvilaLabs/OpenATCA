@@ -543,13 +543,13 @@ fn moved(bump: impl FnOnce(&mut TrackerStats)) -> TrackerStats {
 
 // The detector reads the counters that say what became of a report: none moved is unexplained, and
 // each one of them moving, taken or counted for a reason, is explained. The counters of other work
-// (ticks, rows, tracks ended or confirmed, restarts of a tentative track, the offers) are no account.
+// (ticks, rows, tracks ended or confirmed, the offers) are no account.
 // REQ: OA-DSP-146
 #[test]
 fn a_report_is_unexplained_only_when_no_counter_of_its_disposition_moved() {
     let before = TrackerStats::default();
     assert!(counters_unmoved(&before, &before));
-    let explained: [fn(&mut TrackerStats); 14] = [
+    let explained: [fn(&mut TrackerStats); 16] = [
         |s| s.applied += 1,
         |s| s.started += 1,
         |s| s.refiltered += 1,
@@ -559,6 +559,8 @@ fn a_report_is_unexplained_only_when_no_counter_of_its_disposition_moved() {
         |s| s.late_ring += 1,
         |s| s.time_held += 1,
         |s| s.time_future_dropped += 1,
+        |s| s.init_implausible += 1,
+        |s| s.init_window_expired += 1,
         |s| s.refused[s.refused.len() - 1] += 1,
         |s| s.jump_rejected += 1,
         |s| s.numerical_refused += 1,
@@ -568,14 +570,12 @@ fn a_report_is_unexplained_only_when_no_counter_of_its_disposition_moved() {
     for (n, bump) in explained.into_iter().enumerate() {
         assert!(!counters_unmoved(&before, &moved(bump)), "counter {n}");
     }
-    let no_account: [fn(&mut TrackerStats); 8] = [
+    let no_account: [fn(&mut TrackerStats); 6] = [
         |s| s.offered += 1,
         |s| s.ticks += 1,
         |s| s.rows_computed += 1,
         |s| s.ended[0] += 1,
         |s| s.confirmed += 1,
-        |s| s.init_implausible += 1,
-        |s| s.init_window_expired += 1,
         |s| s.alt_rejected += 1,
     ];
     for (n, bump) in no_account.into_iter().enumerate() {
