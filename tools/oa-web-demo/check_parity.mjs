@@ -43,6 +43,11 @@ if (makeReport) {
   run(2);
   typeLine('ASSIGNED 11000');
   run(2);
+  // The pointer over the frame and off it: taken, and not in the log.
+  const entriesBefore = decodeLog(demo.log()).entries.length;
+  demo.hover(480, 480);
+  demo.hover(-1, -1);
+  assert.equal(decodeLog(demo.log()).entries.length, entriesBefore);
   demo.drill(1, true);
   run(7);
   demo.drill(1, false);

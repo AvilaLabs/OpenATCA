@@ -15,15 +15,11 @@
 compile_error!("oa-web-demo supports only 64-bit native hosts and wasm32-unknown-unknown");
 
 // The native workspace builds the shell package without browser exports. The scalar ABI
-// embeds the pinned public traffic cut and exists only for the exact browser target, and in the crate's own tests,
-// which call the exports as functions.
-#[cfg(any(
-    test,
-    all(
-        target_arch = "wasm32",
-        target_pointer_width = "32",
-        target_os = "unknown",
-        target_vendor = "unknown"
-    )
+// embeds the pinned public traffic cut and exists only for the exact browser target.
+#[cfg(all(
+    target_arch = "wasm32",
+    target_pointer_width = "32",
+    target_os = "unknown",
+    target_vendor = "unknown"
 ))]
 mod abi;

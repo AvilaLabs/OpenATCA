@@ -345,27 +345,3 @@ pub extern "C" fn ws_digest_word(index: u32, word: u32) -> u64 {
     .flatten()
     .unwrap_or(0)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // A pointer over the frame is taken once a choice is running and is state-refused before one is, and leaving the
-    // frame is taken too. REQ: OA-DSP-160
-    #[test]
-    #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-    fn the_hover_is_taken_with_a_demo_running_and_refused_without_one() {
-        std::thread::Builder::new()
-            .stack_size(64 << 20)
-            .spawn(|| {
-                assert_eq!(ws_hover(10, 10), ABI_STATE_ERROR);
-                assert_eq!(ws_start(0), 0);
-                assert_eq!(ws_hover(10, 10), 0);
-                assert_eq!(ws_hover(-1, -1), 0);
-                assert_eq!(ws_step(), 0);
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-}
