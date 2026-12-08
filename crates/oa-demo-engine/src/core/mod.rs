@@ -4847,6 +4847,7 @@ mod tests {
     // The placement moves a block's rows and the alert tag above them together and no others: four rows of the ERAM look,
     // three of the product's preview, and a fifth text at the same place stays where it was. REQ: OA-DEMO-022
     #[test]
+    #[allow(clippy::expect_used, clippy::indexing_slicing)]
     fn the_placement_moves_four_rows_of_a_recorded_block_and_three_of_the_preview(
     ) -> Result<(), super::DisplayError> {
         let projection = super::projection_new(419_800_000, -878_000_000, 80.0, 1280, 720, 104)?;
