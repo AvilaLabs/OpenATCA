@@ -36,3 +36,9 @@ compares. `denver-sector-1.oads.json` records the counts and every input hash, a
 the plans are synthetic and were never filed; the aircraft type comes from the adsb.lol archive's own `t` field (`denver-types-1.csv`) and the airports of a callsign from the Virtual Radar Server standing data (CC0, commit `dac8943ecfd7ebe57b188f222339841e260ede1f`) where it has them (`docs/UNKNOWNS.md` UK-011). It follows this cut's licence, since the plans
 are keyed by aircraft addresses and tracks from adsb.lol.
 
+## Terrain
+
+`denver-terrain-1.oadt` (OADT1, 638,944 bytes) is the terrain warning's data: the highest ground of each cell of 1/240 degree (15 arc-seconds) over 38 to 41 N and 107 to 103 W from twelve USGS 3DEP 1 arc-second
+GeoTIFF tiles (public domain, credit USGS), in steps of 64 ft rounded up, and the 346 obstacles of 8,000 ft and above of the FAA Digital Obstacle File of Colorado (cycle of 27 Sep 2026, a US government work). It is built by
+`python3 -I .github/scripts/demo_terrain.py build TILE_DIR DOF_ZIP OUT` (four minutes; `check` rebuilds and compares) and checked by `.github/scripts/test_demo_terrain.py`. `denver-terrain-1.oadt.json` records the counts and the SHA-256 of every
+input, and `PIN` carries the asset's. The terrain is not traffic and carries no aircraft; it follows the licences of its sources.

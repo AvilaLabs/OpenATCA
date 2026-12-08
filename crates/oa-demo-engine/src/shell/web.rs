@@ -7,8 +7,9 @@
 
 use crate::core::drill::Drill;
 use crate::core::script::{Input, InputLog, Scenario, Session, SCENARIOS};
-use crate::core::{EngineError, SectorPosition, DEMO_FRAME_HEIGHT, DEMO_FRAME_STRIDE};
+use crate::core::{DemoEngine, EngineError, SectorPosition, DEMO_FRAME_HEIGHT, DEMO_FRAME_STRIDE};
 use crate::shell::cut::from_demo_assets_at;
+use crate::shell::sector::parse_demo_sector;
 use std::string::String;
 use std::vec::Vec;
 
@@ -82,28 +83,43 @@ pub fn brief(choice: u32) -> &'static str {
         .map_or(FREE_BRIEF, |scenario| scenario.brief)
 }
 
-/// The two pinned assets of the page: the traffic cut and the sector with its flight plans, each with its
-/// SHA-256.
+/// The three pinned assets of the page: the traffic cut, the sector with its flight plans, and the baked terrain
+/// of the terrain warning, each with its SHA-256.
 #[derive(Clone, Copy, Debug)]
 pub struct Assets<'a> {
     pub cut: &'a [u8],
     pub cut_sha256: [u8; 32],
     pub sector: &'a [u8],
     pub sector_sha256: [u8; 32],
+    pub terrain: &'a [u8],
+    pub terrain_sha256: [u8; 32],
 }
 
 /// A session on the cut for a page choice, and the cut's licence line. The engine is large (a debug build keeps a
 /// few copies of it on the stack), so it is built and moved into its session here, apart from the callers.
 #[inline(never)]
 fn load(assets: &Assets<'_>, code: u32) -> Result<(Session, String), EngineError> {
-    let (engine, info) = from_demo_assets_at(
+    let (mut engine, info) = from_demo_assets_at(
         assets.cut,
         assets.cut_sha256,
         assets.sector,
         assets.sector_sha256,
         position_of(code)?,
     )?;
+    enable_terrain(&mut engine, assets)?;
     Ok((Session::new(engine, scenario_of(code)?)?, info.licence))
+}
+
+/// The terrain warning of the page: the baked terrain after its hash is checked, with the airports of the sector
+/// asset (OA-DEMO-018).
+pub fn enable_terrain(engine: &mut DemoEngine, assets: &Assets<'_>) -> Result<(), EngineError> {
+    if oa_sha256::core::sha256::sha256(assets.terrain) != assets.terrain_sha256 {
+        return Err(EngineError::Scenario(
+            "terrain asset does not match its pinned hash",
+        ));
+    }
+    let sector = parse_demo_sector(assets.sector, assets.sector_sha256, assets.cut_sha256)?;
+    engine.enable_terrain(assets.terrain, &sector.airports())
 }
 
 /// One page session: the engine behind a [`Session`], and the pixels the page paints.

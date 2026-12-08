@@ -17,6 +17,8 @@ const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oad
 const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
 const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
 const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
+const TERRAIN_PATH: &str = "../../validation/demo-cut/denver-terrain-1.oadt";
+const TERRAIN_SHA256: &str = "ad02addf04f73015402826ba663c84f34f62cd7a1fbc737b6f964c1cae494648";
 const DEFAULT_INTERVAL_MS: u64 = 60_000;
 
 fn hex(bytes: &[u8]) -> String {
@@ -34,6 +36,7 @@ fn the_reference_log_and_replay_digests_of_every_choice_are_printed_for_the_wasm
     }
     let cut = std::fs::read(CUT_PATH).unwrap();
     let sector = std::fs::read(SECTOR_PATH).unwrap();
+    let terrain = std::fs::read(TERRAIN_PATH).unwrap();
     let mut sector_sha = [0u8; 32];
     for (n, b) in sector_sha.iter_mut().enumerate() {
         *b = u8::from_str_radix(&SECTOR_SHA256[n * 2..n * 2 + 2], 16).unwrap();
@@ -43,6 +46,8 @@ fn the_reference_log_and_replay_digests_of_every_choice_are_printed_for_the_wasm
         cut_sha256: sha,
         sector: &sector,
         sector_sha256: sector_sha,
+        terrain: &terrain,
+        terrain_sha256: unhex_terrain(),
     };
     for choice in 0..4u32 {
         let log = reference_log(&assets, choice).unwrap();
@@ -86,6 +91,7 @@ fn a_report_saved_by_the_page_is_replayed_and_its_frame_digests_printed_for_the_
     let log = InputLog::decode(&bytes).unwrap();
     let cut = std::fs::read(CUT_PATH).unwrap();
     let sector = std::fs::read(SECTOR_PATH).unwrap();
+    let terrain = std::fs::read(TERRAIN_PATH).unwrap();
     let mut sha = [0u8; 32];
     let mut sector_sha = [0u8; 32];
     for n in 0..32 {
@@ -97,10 +103,20 @@ fn a_report_saved_by_the_page_is_replayed_and_its_frame_digests_printed_for_the_
         cut_sha256: sha,
         sector: &sector,
         sector_sha256: sector_sha,
+        terrain: &terrain,
+        terrain_sha256: unhex_terrain(),
     };
     let digests = replay_digests(&assets, code, &log, interval).unwrap();
     assert!(digests.len() > 40);
     for digest in digests {
         println!("WEBREPLAY digest report {}", hex(&digest));
     }
+}
+
+fn unhex_terrain() -> [u8; 32] {
+    let mut sha = [0u8; 32];
+    for (n, b) in sha.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&TERRAIN_SHA256[n * 2..n * 2 + 2], 16).unwrap();
+    }
+    sha
 }

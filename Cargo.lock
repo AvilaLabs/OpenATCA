@@ -160,6 +160,7 @@ dependencies = [
  "oa-flight",
  "oa-geo",
  "oa-math",
+ "oa-msaw",
  "oa-pilot-sim",
  "oa-relief",
  "oa-safety",

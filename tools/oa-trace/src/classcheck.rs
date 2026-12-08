@@ -149,7 +149,7 @@ pub const UNSPLIT_ALLOWED: [&str; 0] = [];
 /// Exact runtime/compilation packages whose wasm32-unknown-unknown source and width assumptions
 /// are reviewed for the F2 demo. Includes named split packages whose unused shell modules compile
 /// in the target closure; it does not authorize other split packages or general 32-bit builds.
-pub const WASM32_PACKAGE_ALLOWLIST: [&str; 16] = [
+pub const WASM32_PACKAGE_ALLOWLIST: [&str; 17] = [
     "oa-adsb-model",
     "oa-airspace",
     "oa-ca",
@@ -160,6 +160,7 @@ pub const WASM32_PACKAGE_ALLOWLIST: [&str; 16] = [
     "oa-geo",
     "oa-ieee",
     "oa-math",
+    "oa-msaw",
     "oa-pilot-sim",
     "oa-relief",
     "oa-safety",

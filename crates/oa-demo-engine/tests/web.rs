@@ -17,6 +17,8 @@ use oa_demo_engine::{InputLog, Session, WebDemo, SCENARIOS};
 const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
 const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
 const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
+const TERRAIN_PATH: &str = "../../validation/demo-cut/denver-terrain-1.oadt";
+const TERRAIN_SHA256: &str = "ad02addf04f73015402826ba663c84f34f62cd7a1fbc737b6f964c1cae494648";
 const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
 
 fn unhex(text: &str) -> [u8; 32] {
@@ -31,6 +33,7 @@ fn unhex(text: &str) -> [u8; 32] {
 struct Owned {
     cut: Vec<u8>,
     sector: Vec<u8>,
+    terrain: Vec<u8>,
 }
 
 impl Owned {
@@ -40,6 +43,8 @@ impl Owned {
             cut_sha256: unhex(CUT_SHA256),
             sector: &self.sector,
             sector_sha256: unhex(SECTOR_SHA256),
+            terrain: &self.terrain,
+            terrain_sha256: unhex(TERRAIN_SHA256),
         }
     }
 }
@@ -49,6 +54,7 @@ fn cut() -> (Owned, ()) {
         Owned {
             cut: std::fs::read(CUT_PATH).unwrap(),
             sector: std::fs::read(SECTOR_PATH).unwrap(),
+            terrain: std::fs::read(TERRAIN_PATH).unwrap(),
         },
         (),
     )
@@ -122,9 +128,12 @@ fn a_click_on_an_aircraft_selects_it_through_a_logged_entry_and_keeps_typed_text
     let (bytes, ()) = cut();
     let engine = {
         let a = bytes.assets();
-        oa_demo_engine::from_demo_assets(a.cut, a.cut_sha256, a.sector, a.sector_sha256)
-            .unwrap()
-            .0
+        let mut engine =
+            oa_demo_engine::from_demo_assets(a.cut, a.cut_sha256, a.sector, a.sector_sha256)
+                .unwrap()
+                .0;
+        oa_demo_engine::web::enable_terrain(&mut engine, &a).unwrap();
+        engine
     };
     let mut session = Session::new(engine, scenario_of(1).unwrap()).unwrap();
     session.run_to(1_181_000).unwrap();
@@ -168,9 +177,12 @@ fn hashed_session_scope() -> (Vec<u8>, [u8; 32]) {
     let (bytes, ()) = cut();
     let engine = {
         let a = bytes.assets();
-        oa_demo_engine::from_demo_assets(a.cut, a.cut_sha256, a.sector, a.sector_sha256)
-            .unwrap()
-            .0
+        let mut engine =
+            oa_demo_engine::from_demo_assets(a.cut, a.cut_sha256, a.sector, a.sector_sha256)
+                .unwrap()
+                .0;
+        oa_demo_engine::web::enable_terrain(&mut engine, &a).unwrap();
+        engine
     };
     let mut session = Session::new(engine, None).unwrap();
     session.run_to(30_000).unwrap();
@@ -256,6 +268,15 @@ fn a_session_stops_at_its_end_and_free_play_at_the_end_of_the_hour() {
     assert!(WebDemo::new(
         &Assets {
             sector_sha256: [0; 32],
+            ..bytes.assets()
+        },
+        0
+    )
+    .is_err());
+    // The terrain is pinned like the cut and the sector (OA-DEMO-018).
+    assert!(WebDemo::new(
+        &Assets {
+            terrain_sha256: [0; 32],
             ..bytes.assets()
         },
         0

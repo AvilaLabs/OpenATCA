@@ -196,6 +196,15 @@ fn on_ring(ring: &[(i32, i32)], lat: i32, lon: i32) -> bool {
 }
 
 impl DemoSector {
+    /// The airports of the sector asset: latitude and longitude in 1e-7 degree.
+    pub fn airports(&self) -> Vec<(i32, i32)> {
+        self.fixes
+            .iter()
+            .filter(|(_, _, _, kind)| *kind == KIND_AIRPORT)
+            .map(|(lat, lon, _, _)| (*lat, *lon))
+            .collect()
+    }
+
     /// The corners of a position's ring: the whole ring is split by the line between corners [`DIVIDE`], so each half
     /// is made of real corner fixes only. A sector with too few corners keeps the whole ring.
     pub fn ring_of(&self, position: SectorPosition) -> Vec<(i32, i32)> {

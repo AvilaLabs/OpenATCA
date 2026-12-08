@@ -653,13 +653,14 @@ This check is a library. No product binary runs it yet, and it has been run only
     `crates/oa-relief/src/shell/registry.rs`, `crates/oa-demo-engine/src/core/desk.rs`, `crates/oa-demo-engine/src/shell/desk_tests.rs`
     and `crates/oa-demo-engine/src/core/mod.rs`; the console's `tools/oa-regional-session/tests/operator_signin.rs` is unchanged.
 - **OA-DEMO-014** The status block of the recorded demo says, for every function, whether it runs and, when it does not, why.
-  It runs the conflict alert (its setting) and sign-in and relief (who is signed in at the position worked, or the relief offered while one is). It
-  shows OFF with the reason for terrain warning (the USGS 3DEP tiles of the sector are not in the build: no terrain is baked
-  into the page, and the pilot model has no terrain response), the final monitor (the finals of KDEN are below the 9,000 ft floor
-  of the traffic; over the recorded hour no aircraft of the cut is on one), route conformance and the area nets. A net is
-  never drawn as running when it does not run. The seven rows of the block, the rows of the console band under the scope and the
-  text of the header band meet none of the map, the labels and the traffic, and none meets another: the header and console bands are
-  opaque and above the map, and the rows are spaced by the height of their text. The ORD preview's three lines are unchanged and keep their pinned frame digest.
+  It runs the conflict alert (its setting), the terrain warning (that its altitudes are pressure altitudes with no altimeter
+  setting, that its clearance is a development value) and sign-in and relief (who is signed in at the position worked, or the
+  relief offered while one is). It shows OFF with the reason for the final monitor (the finals of KDEN are below the 9,000 ft floor
+  of the traffic; over the recorded hour no aircraft of the cut is on one), route conformance and the area nets, and for terrain warning
+  in a build that carries no terrain. A net is never drawn as running when it does not run. The seven rows of the block, the rows of
+  the console band under the scope and the text of the header band meet none of the map, the labels and the traffic, and none meets
+  another: the header and console bands are opaque and above the map, and the rows are spaced by the height of their text; the
+  terrain row ends before the readout of the selected aircraft. The ORD preview's three lines are unchanged and keep their pinned frame digest.
   - **Tests.** `crates/oa-demo-engine/src/core/mod.rs` and `crates/oa-demo-engine/src/shell/desk_tests.rs`.
 - **OA-DEMO-015** The web demo's page offers a problem report: the key `?` or a button opens a box for a note, and saving
   downloads one file holding the replayable input log (hex), the note, the SHA-256 of the demo module, the scenario code,
@@ -683,6 +684,22 @@ This check is a library. No product binary runs it yet, and it has been run only
   neighbour half, the handoff points, fixes and airways, in short plain words that do not imply FAA training or
   approval. Positions come from the engine through `ws_guide`.
   - **Tests.** `crates/oa-demo-engine/tests/drills.rs` (with `tests/data/guide-*.txt`) and `tools/test_web_demo_checks.py`.
+- **OA-DEMO-018** The recorded demo runs the product's terrain warning (`oa-msaw`, unchanged) on the tracks of every scan, with
+  floors from a baked terrain asset, and shows what it finds. The asset (OADT1, `validation/demo-cut/denver-terrain-1.oadt`,
+  built by `.github/scripts/demo_terrain.py`) is the highest ground of each 15 arc-second cell over the Denver circle from twelve
+  USGS 3DEP 1 arc-second tiles, in steps of 64 ft rounded up (a floor is never below the data), and the 346 obstacles of the FAA
+  Digital Obstacle File of Colorado (cycle of 27 Sep 2026) at 8,000 ft and above. Its SHA-256 is pinned in `validation/demo-cut/PIN`
+  and the page refuses other bytes. A point looks at every cell its radius touches and every obstacle in that box; a point whose radius
+  leaves the grid has no coverage and is listed as skipped. The terminal area of each airport of the sector asset is the console's
+  development area (5 NM, 3,000 ft above the airport, 200 ft clearance); there are no runway corridors and no minimum vectoring
+  altitudes, so those floors are none. The altitudes are pressure altitudes: the day has no altimeter setting, so a track below FL180 is
+  lowered by 300 ft and flagged `QNH MISSING`, as the console does without a METAR. The clearances are the development values of
+  `tools/oa-msaw/testdata/dev.cfg` and not FAA values. A track more than 12,000 ft above the highest floor of the grid is not given to
+  the cycle: a descent of the look-ahead cannot bring it to a floor. An open alert puts `LA` on the aircraft's block, the briefing says
+  `TERRAIN ALERTS OPEN n`, and the status row says what runs. No terrain alert list is drawn. Over the recorded hour the warning
+  raises seven cautions and no warning; none is shown as a violation of an FAA rule.
+  - **Tests.** `crates/oa-demo-engine/src/core/terrain.rs`, `crates/oa-demo-engine/src/shell/desk_tests.rs`,
+    `crates/oa-demo-engine/tests/web.rs`, `crates/oa-demo-engine/tests/web_replay.rs` and `.github/scripts/test_demo_terrain.py`.
 
 ### Traceability (oa-trace)
 

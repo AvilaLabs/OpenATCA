@@ -17,6 +17,8 @@ use oa_demo_engine::{
 const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
 const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
 const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
+const TERRAIN_PATH: &str = "../../validation/demo-cut/denver-terrain-1.oadt";
+const TERRAIN_SHA256: &str = "ad02addf04f73015402826ba663c84f34f62cd7a1fbc737b6f964c1cae494648";
 const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
 /// The conflict scenario at LOW SE, where the page puts it, and the seconds from its start to an open alert.
 const CODE: u32 = 1 + 2 * 4;
@@ -38,6 +40,7 @@ fn unhex(text: &str) -> [u8; 32] {
 struct Owned {
     cut: Vec<u8>,
     sector: Vec<u8>,
+    terrain: Vec<u8>,
 }
 
 impl Owned {
@@ -45,6 +48,7 @@ impl Owned {
         Self {
             cut: std::fs::read(CUT_PATH).unwrap(),
             sector: std::fs::read(SECTOR_PATH).unwrap(),
+            terrain: std::fs::read(TERRAIN_PATH).unwrap(),
         }
     }
 
@@ -54,6 +58,8 @@ impl Owned {
             cut_sha256: unhex(CUT_SHA256),
             sector: &self.sector,
             sector_sha256: unhex(SECTOR_SHA256),
+            terrain: &self.terrain,
+            terrain_sha256: unhex(TERRAIN_SHA256),
         }
     }
 }
@@ -102,7 +108,7 @@ fn with_room(body: impl FnOnce() + Send + 'static) {
 
 fn session_for(owned: &Owned, code: u32) -> Session {
     let assets = owned.assets();
-    let (engine, _) = from_demo_assets_at(
+    let (mut engine, _) = from_demo_assets_at(
         assets.cut,
         assets.cut_sha256,
         assets.sector,
@@ -110,6 +116,7 @@ fn session_for(owned: &Owned, code: u32) -> Session {
         position_of(code).unwrap(),
     )
     .unwrap();
+    oa_demo_engine::web::enable_terrain(&mut engine, &assets).unwrap();
     Session::new(engine, scenario_of(code).unwrap()).unwrap()
 }
 
@@ -457,7 +464,7 @@ fn session_replay() {
 
 fn session_engine(owned: &Owned, code: u32) -> oa_demo_engine::DemoEngine {
     let assets = owned.assets();
-    from_demo_assets_at(
+    let mut engine = from_demo_assets_at(
         assets.cut,
         assets.cut_sha256,
         assets.sector,
@@ -465,7 +472,10 @@ fn session_engine(owned: &Owned, code: u32) -> oa_demo_engine::DemoEngine {
         position_of(code).unwrap(),
     )
     .unwrap()
-    .0
+    .0;
+    // The page's engine runs the terrain warning.
+    oa_demo_engine::web::enable_terrain(&mut engine, &assets).unwrap();
+    engine
 }
 
 /// One guide line: kind, box, anchor and text.

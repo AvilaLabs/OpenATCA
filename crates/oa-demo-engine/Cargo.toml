@@ -20,6 +20,8 @@ oa-display = { path = "../oa-display" }
 oa-flight = { path = "../oa-flight" }
 oa-geo = { path = "../oa-geo" }
 oa-math = { path = "../oa-math" }
+# The demo runs the product's terrain warning on every scan (OA-DEMO-015).
+oa-msaw = { path = "../oa-msaw" }
 oa-pilot-sim = { path = "../oa-pilot-sim" }
 # The console's own sign-in and relief briefing, for the position desk (OA-DEMO-013).
 oa-relief = { path = "../oa-relief" }

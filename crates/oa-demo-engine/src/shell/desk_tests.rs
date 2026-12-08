@@ -13,6 +13,8 @@ const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oad
 const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
 const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
 const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
+const TERRAIN_PATH: &str = "../../validation/demo-cut/denver-terrain-1.oadt";
+const TERRAIN_SHA256: &str = "ad02addf04f73015402826ba663c84f34f62cd7a1fbc737b6f964c1cae494648";
 
 fn unhex(text: &str) -> [u8; 32] {
     let mut want = [0u8; 32];
@@ -25,7 +27,8 @@ fn unhex(text: &str) -> [u8; 32] {
 fn load(position: SectorPosition) -> DemoEngine {
     let cut = std::fs::read(CUT_PATH).unwrap();
     let sector = std::fs::read(SECTOR_PATH).unwrap();
-    from_demo_assets_at(
+    let terrain = std::fs::read(TERRAIN_PATH).unwrap();
+    let mut engine = from_demo_assets_at(
         &cut,
         unhex(CUT_SHA256),
         &sector,
@@ -33,7 +36,21 @@ fn load(position: SectorPosition) -> DemoEngine {
         position,
     )
     .unwrap()
-    .0
+    .0;
+    // The page's engine runs the terrain warning.
+    crate::web::enable_terrain(
+        &mut engine,
+        &crate::web::Assets {
+            cut: &cut,
+            cut_sha256: unhex(CUT_SHA256),
+            sector: &sector,
+            sector_sha256: unhex(SECTOR_SHA256),
+            terrain: &terrain,
+            terrain_sha256: unhex(TERRAIN_SHA256),
+        },
+    )
+    .unwrap();
+    engine
 }
 
 /// A session of free play at ten minutes into the hour, worked from LOW NW.
@@ -212,11 +229,12 @@ fn a_relief_is_offered_briefed_a_page_at_a_time_and_accepted() {
         text.contains(&format!("[2-2-4c.1(d) TRAFFIC] OWNED {owned} ")),
         "{owned} {text}"
     );
-    // The nets: the conflict alert runs, terrain does not, and the nets that are off say why.
+    // The nets: the conflict alert and the terrain warning run, and the nets that are off say why.
     assert!(text.contains("CONFLICT ALERTS OPEN "), "{text}");
-    assert!(text.contains("TERRAIN ALERTS NOT RUNNING"), "{text}");
+    assert!(text.contains("TERRAIN ALERTS OPEN 0;"), "{text}");
+    assert!(!text.contains("TERRAIN ALERTS NOT RUNNING"), "{text}");
+    assert!(!text.contains("TERRAIN WARNING OFF"), "{text}");
     for off in [
-        "[2-2-4c.1(d)(11)] TERRAIN WARNING OFF - USGS 3DEP NOT IN THIS BUILD",
         "[2-2-4c.1(d)(11)] FINAL MONITOR OFF - KDEN FINALS BELOW THE 9000 FT FLOOR",
         "[2-2-4c.1(d)(11)] ROUTE CONFORMANCE OFF - NO PUBLIC FLIGHT PLANS",
         "[2-2-4c.1(d)(11)] AREA NETS OFF - NO AIRSPACE DATA",
@@ -421,12 +439,20 @@ fn the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_
             .filter(|&n| {
                 let t = text_of(n);
                 t.starts_with("CA DEMO SETTING")
+                    || t.starts_with("TERRAIN WARNING ON")
                     || t.contains(" OFF - ")
                     || t.starts_with("SIGN-IN AND RELIEF ON")
                     || t.starts_with("AIRLINE TRAFFIC AT")
             })
             .collect();
         assert_eq!(status.len(), 7, "{position:?}");
+        // The terrain row says what it is, and ends before the alert list at the right of the scope.
+        assert_eq!(text_of(status[1]), oa_demo_engine_terrain_on());
+        assert!(
+            ctl_text_bounds(list, status[1]).unwrap().x1 <= 630,
+            "{position:?} {:?}",
+            ctl_text_bounds(list, status[1]).unwrap()
+        );
         assert!(
             text_of(status[5]).ends_with(" OFFERED"),
             "{}",
@@ -526,4 +552,8 @@ fn the_status_block_and_the_console_rows_are_clear_of_the_map_and_of_each_other_
             .iter()
             .all(|&n| ctl_text_bounds(list, n).unwrap().y1 <= 720));
     }
+}
+
+fn oa_demo_engine_terrain_on() -> &'static str {
+    crate::core::terrain::TERRAIN_ON
 }

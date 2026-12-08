@@ -8,6 +8,7 @@ pub mod drill;
 pub mod guide;
 pub mod handoff;
 pub mod script;
+pub mod terrain;
 
 extern crate alloc;
 use alloc::string::String;
@@ -617,6 +618,8 @@ pub struct DemoEngine {
     safety_states: StateTable,
     exited_aircraft_mask: u128,
     ca_state: oa_ca::CaState,
+    /// The terrain warning, when the build carries the baked terrain (OA-DEMO-018).
+    terrain: Option<terrain::TerrainWarning>,
     ca_rows: Vec<oa_ca::CaTrack>,
     ca_closed: oa_ca::AlertLog,
     ca_events: oa_ca::EventLog,
@@ -984,6 +987,7 @@ impl DemoEngine {
             safety_states,
             exited_aircraft_mask: 0,
             ca_state: oa_ca::ca_new(&demo_ca_config(&config, cap)).map_err(EngineError::Config)?,
+            terrain: None,
             ca_rows: Vec::with_capacity(cap),
             ca_closed: oa_ca::alert_log_new(cap * (cap - 1) / 2).map_err(EngineError::Config)?,
             ca_events: oa_ca::event_log_new(cap).map_err(EngineError::Config)?,
@@ -1289,12 +1293,17 @@ impl DemoEngine {
         self.counters.label_overlap_pairs = overlaps as u64;
         self.counters.label_overlap_pairs_outside_terminal = outside_overlaps as u64;
         self.counters.label_overlap_pairs_inside_terminal = inside_overlaps as u64;
+        let terrain_line = self.terrain_status_line();
         draw_demo_safety_status(
             &mut self.display_list,
             &self.safety_states,
             &self.safety_inhibits,
             self.current_ns,
-            (self.counters.ca_open_alerts, self.counters.ca_cycles),
+            (
+                self.counters.ca_open_alerts,
+                self.counters.ca_cycles,
+                &terrain_line,
+            ),
             self.config.recorded.then_some((
                 self.config.ca_h_m,
                 self.config.ca_v_ft,
@@ -1355,36 +1364,48 @@ impl DemoEngine {
                 .state,
                 oa_safety::net::NetState::Running | oa_safety::net::NetState::Degraded { .. }
             ),
-            msaw_available: false,
+            msaw_available: self.terrain.is_some(),
         })
     }
 
-    /// The `CA` tag of each aircraft of an open conflict alert, by the address its block carries,
-    /// strictly increasing. An alert is conflict state, so the tag stays until the alert closes.
+    /// The `CA` tag of each aircraft of an open conflict alert and the `LA` tag of each of an open terrain warning,
+    /// by the address its block carries, strictly increasing. An alert is conflict state, so the tag stays until
+    /// the alert closes.
     fn ca_block_marks(&self) -> Vec<oa_display::core::traffic::BlockAlertMark> {
         use oa_display::core::traffic::{AlertState, BlockAlertMark};
-        if !self.ca_running() {
-            return Vec::new();
-        }
-        let mut addresses: Vec<u32> = Vec::new();
-        for alert in oa_ca::ca_open(&self.ca_state) {
-            for key in [alert.addr_a, alert.addr_b] {
-                let shown = key
-                    .checked_sub(SYNTHETIC_ADDRESS_BASE)
-                    .and_then(|n| self.histories.get(usize::try_from(n).ok()?))
-                    .filter(|h| h.present)
-                    .map(|h| h.address);
-                addresses.extend(shown);
+        let shown = |key: u32| {
+            key.checked_sub(SYNTHETIC_ADDRESS_BASE)
+                .and_then(|n| self.histories.get(usize::try_from(n).ok()?))
+                .filter(|h| h.present)
+                .map(|h| h.address)
+        };
+        // Address, whether a conflict alert and whether a terrain warning holds it.
+        let mut marks: Vec<(u32, bool, bool)> = Vec::new();
+        // With the conflict alert unavailable (a drill) no conflict tag is drawn; the terrain warning is its own net.
+        if self.ca_running() {
+            for alert in oa_ca::ca_open(&self.ca_state) {
+                for key in [alert.addr_a, alert.addr_b] {
+                    marks.extend(shown(key).map(|address| (address, true, false)));
+                }
             }
         }
-        addresses.sort_unstable();
-        addresses.dedup();
-        addresses
+        for alert in self.terrain.as_ref().map_or(&[][..], |w| w.open()) {
+            marks.extend(shown(alert.addr).map(|address| (address, false, true)));
+        }
+        let merged = terrain::merge_marks(marks);
+        let state = |held: bool| {
+            if held {
+                AlertState::Unacknowledged
+            } else {
+                AlertState::None
+            }
+        };
+        merged
             .into_iter()
-            .map(|address| BlockAlertMark {
+            .map(|(address, conflict, terrain)| BlockAlertMark {
                 address,
-                conflict: AlertState::Unacknowledged,
-                terrain: AlertState::None,
+                conflict: state(conflict),
+                terrain: state(terrain),
                 altitude: AlertState::None,
                 route: AlertState::None,
             })
@@ -2097,19 +2118,23 @@ impl DemoEngine {
             pointouts: Vec::new(),
             ca_open: u32::try_from(oa_ca::ca_open(&self.ca_state).len()).unwrap_or(u32::MAX),
             ca_running: self.counters.ca_cycles > 0,
-            terrain_open: None,
-            terrain_running: false,
+            terrain_open: self.terrain.as_ref().map(|w| w.open().len() as u32),
+            terrain_running: self.terrain.is_some(),
             holds: Ok(None),
             feeds: vec![(String::from("ADS-B RECORDED HOUR"), String::from("REPLAY"))],
             raw_active: false,
             raw_enters: 0,
             raw_exits: 0,
-            not_shown: vec![
-                String::from(TERRAIN_OFF),
-                final_monitor_off(self.config.floor_ft),
-                String::from(ROUTE_OFF),
-                String::from(AREA_OFF),
-            ],
+            not_shown: {
+                let mut off = Vec::new();
+                if self.terrain.is_none() {
+                    off.push(String::from(TERRAIN_OFF));
+                }
+                off.push(final_monitor_off(self.config.floor_ft));
+                off.push(String::from(ROUTE_OFF));
+                off.push(String::from(AREA_OFF));
+                off
+            },
         })
     }
 
@@ -2398,6 +2423,7 @@ impl DemoEngine {
         self.counters.ca_work_short = self.counters.ca_work_short.saturating_add(out.work_short);
         self.counters.ca_input_short = self.counters.ca_input_short.saturating_add(out.input_short);
         self.counters.ca_open_alerts = oa_ca::ca_open_len(&self.ca_state) as u64;
+        self.run_terrain_scan(at_ns);
     }
 
     fn note_output_overflow(&mut self) {
@@ -2955,7 +2981,7 @@ fn draw_demo_safety_status(
     states: &StateTable,
     inhibits: &InhibitTable,
     now_ns: i64,
-    (alerts, ca_cycles): (u64, u64),
+    (alerts, ca_cycles, terrain_line): (u64, u64, &str),
     recorded_ca: Option<(f64, f64, i64, i32)>,
     desk_line: &str,
 ) -> Result<(), DisplayError> {
@@ -3006,7 +3032,7 @@ fn draw_demo_safety_status(
     let lines: [&str; 7] = if recorded_ca.is_some() {
         [
             oa_display::core::text::text_str(&setting),
-            TERRAIN_OFF,
+            terrain_line,
             final_off.as_deref().unwrap_or_default(),
             ROUTE_OFF,
             AREA_OFF,

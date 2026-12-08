@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-018",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "Engineering safety candidate: a terrain warning in the demo that took its floors from data it did not hold, read a floor lower than the ground, or drew a net as running that did not, would teach a controller a net watches terrain when it does not or when its altitude datum is wrong. The demo runs the product's own warning, its floors come from a hash-pinned asset that rounds the ground up, the altitude datum and the development clearances are on the screen, and the tests pin the asset's reading, the floors at a point and the status and briefing texts."
+}

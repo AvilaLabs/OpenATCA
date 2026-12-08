@@ -135,8 +135,7 @@ Nets that run, and what they use. Conflict alert (`oa-ca`), 60 s look-ahead, one
 named in the CA list at the top right (`CA <n>`, then `<callsign>/<callsign>`, with `OFF MAP` or `NO POSITION` when the
 pair cannot be seen on the scope, those first). Both aircraft of an open pair carry the `CA` tag, in the alert
 colour, on their data blocks; the tag moves with its block and changes no other block's place. Altitude conformance (`oa-track-core`) against
-altitudes the controller or script assigns. Off, and drawn as OFF with the reason: terrain warning (`oa-msaw`; the USGS 3DEP
-tiles of the circle are public but are not on the host that builds the page, see (j)), the final monitor (the finals of KDEN are below the
+altitudes the controller or script assigns. The terrain warning (`oa-msaw`, unchanged) runs on every scan from a baked terrain asset (OA-DEMO-018, see (j)): `LA` on the block of an aircraft it holds. Off, and drawn as OFF with the reason: the final monitor (the finals of KDEN are below the
 floor of the traffic, see (j)), route conformance (no public flight plans) and the area nets (no airspace data). Sign-in and relief of the four
 positions run (OA-DEMO-013). Never shown as running when not run (OA-DEMO-014). No CIFP, MVA or NASR file is read by the traffic cut. The sector and the flight plans (section (i)) are a second asset made from NASR.
 
@@ -344,14 +343,15 @@ last tick (the aircraft the position owns by its ring and band or by handoff, ha
 their reasons. Only the position worked can be briefed: the demo draws one position's traffic and has no handoff book for another.
 Decision: that is a refusal, with its reason, and not a briefing of traffic the demo does not hold.
 
-Terrain warning. Measured: of the data on disk, `raw/terrain/3dep` holds 1 arc-second tiles `n39w084` to `n47w094` and four at n36 and n37 (Great Lakes, Ohio valley and Appalachians), none for
-Colorado. The circle (39.40 N, 104.90 W, 80 NM) needs twelve tiles, `USGS_1_{n39,n40,n41}_{w104,w105,w106,w107}`, that is `n39w104`, `n39w105`, `n39w106`,
-`n39w107`, `n40w104` to `n40w107` and `n41w104` to `n41w107`. The tiles on disk are 41 to 59 MB each, so the twelve are about 0.6 to 0.7 GB (the exact sizes
-are USGS's and were not fetched). Colorado obstacles are on disk (`raw/dof/DOF_260927.zip`, `08-CO.Dat`, 1.6 MB), and no MVA of ZDV or D01 is
-(the MVA is not an alert floor of `oa-msaw` in any case). Terrain therefore stays OFF with its reason on screen. What is left to turn it on, when the tiles
-are fetched: a stdlib script that bakes a 15 arc-second grid of the circle to a hashed asset (about 2 MB raw, to be measured deflated against the 4 MB
-budget; 1.35 MB today), and the wasm seam for `oa-msaw` (b): its 64-bit guard and its `size_of` assertions, `oa-ieee`, `oa-math` and `oa-safety` already build for wasm32. The pilot
-model has no response to a terrain alert, so none is shown; the sign-in briefing already says `TERRAIN ALERTS NOT RUNNING`.
+Terrain warning (OA-DEMO-018). Built. The twelve USGS 3DEP tiles of the circle (`USGS_1_{n39,n40,n41}_{w104,w105,w106,w107}`, 42 MB each, SHA-256 in
+`validation/demo-cut/denver-terrain-1.oadt.json`) and the Colorado obstacles of the FAA Digital Obstacle File of 27 Sep 2026 are baked by `.github/scripts/demo_terrain.py` (stdlib
+only, with its own TIFF LZW and floating-point predictor readers) to a hashed asset of 638,944 bytes (284,349 gzipped): the highest ground of each cell of 1/240 degree (15 arc-seconds) in steps
+of 64 ft rounded up, over 38 to 41 N and 107 to 103 W, and 346 obstacles of 8,000 ft and above. The page's download rose from 0.77 to 1.08 MB gzipped (limit 4 MB); the wasm module is 2.14 MB raw. The engine gives each
+sample point of `oa-msaw` the highest cell its radius touches, the tallest obstacle in its box, and the console's development terminal area (5 NM, 3,000 ft above the airport, 200 ft clearance) around each airport of the sector
+asset. There are no runway corridors and no MVA floors in it: the ZDV and D01 MVA charts are on disk (`raw/mva-zdv`) as PDF and XML but are not turned into floors, and the MVA is not an alert floor of
+`oa-msaw` in any case. The altitudes are pressure altitudes: the day has no altimeter setting, so a track below FL180 is lowered 300 ft and flagged. The clearances (500 ft terrain and obstacle) are development values, not FAA values, and say so on the status row.
+Over the recorded hour the warning raises seven cautions (the hour's arrivals descending toward the foothills at 8,800 to 10,000 ft) and no warning; the pilot model has no response to a terrain alert. The briefing says `TERRAIN ALERTS OPEN n`.
+The terrain alert is a tag on the block, with no list of its own, and the net's unavailability is shown on the status row.
 
 Final monitor. Measured on the committed cut (26,765 reports) against the twelve KDEN landing thresholds of CIFP 29 Oct 2026: the monitor's finals are at
 most 16,000 m (8.6 NM) of extended centreline (`oa_runway::adaptation`), whose 3 degree path is at about 8,200 ft at the far end over a field at 5,434 ft. The cut starts at 9,000 ft.
@@ -376,8 +376,8 @@ and words; OA-DEMO-014 the status block names every function that runs and every
 
 ## Decisions taken (7 Dec 2026)
 
-1. `oa-demo-engine` is the base. The 64-bit seam programme of (b) is not started. It is recorded as the path to
-   terrain warning in the browser: `oa-msaw` is behind the same guard (and `oa-time-window`, `oa-runway`).
+1. `oa-demo-engine` is the base. The 64-bit seam programme of (b) is not started. Terrain warning in the browser
+   needed only the pointer-width guard of `oa-msaw` widened to the audited wasm32 target, as `oa-ca`'s is (OA-DEMO-018).
 2. Alert volume 5 NM and 1000 ft, 60 s look-ahead (see "Look-ahead of the demo setting" below), shown as "DEMO SETTING".
 3. Simulated pilots never bust an assigned level in version 1.
 4. OA-DSP-143 lands from train/r-side-req; Phase B uses it from main.

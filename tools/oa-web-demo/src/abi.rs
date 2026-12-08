@@ -29,13 +29,23 @@ const SECTOR_SHA256: [u8; 32] = [
     0x21, 0xfe, 0xcf, 0xb9, 0x83, 0x78, 0x94, 0x17, 0x9b, 0xad, 0x65, 0xf1, 0x01, 0x50, 0x5b, 0xcf,
 ];
 
-/// The two assets as the engine takes them. A function and not a constant, so that the bytes are not copied into the module a second time.
+// The pinned terrain of the terrain warning: the highest ground of the Denver circle from twelve USGS 3DEP tiles and the
+// Colorado obstacles of the FAA Digital Obstacle File (validation/demo-cut/PIN, `.github/scripts/demo_terrain.py`).
+static TERRAIN: &[u8] = include_bytes!("../../../validation/demo-cut/denver-terrain-1.oadt");
+const TERRAIN_SHA256: [u8; 32] = [
+    0xad, 0x02, 0xad, 0xdf, 0x04, 0xf7, 0x30, 0x15, 0x40, 0x28, 0x26, 0xba, 0x66, 0x3c, 0x84, 0xf3,
+    0x4f, 0x62, 0xcd, 0x7a, 0x1f, 0xbc, 0x73, 0x7b, 0x6f, 0x96, 0x4c, 0x1c, 0xae, 0x49, 0x46, 0x48,
+];
+
+/// The three assets as the engine takes them. A function and not a constant, so that the bytes are not copied into the module a second time.
 fn assets() -> Assets<'static> {
     Assets {
         cut: CUT,
         cut_sha256: CUT_SHA256,
         sector: SECTOR,
         sector_sha256: SECTOR_SHA256,
+        terrain: TERRAIN,
+        terrain_sha256: TERRAIN_SHA256,
     }
 }
 

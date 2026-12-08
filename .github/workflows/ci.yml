@@ -245,6 +245,7 @@ jobs:
           node --test tools/oa-web-demo/ci/test_slides.mjs
           python3 .github/scripts/test_demo_sector.py
           python3 .github/scripts/test_demo_cut.py
+          python3 .github/scripts/test_demo_terrain.py
           python3 .github/scripts/test_demo_types.py
           python3 tools/check_web_demo_parity.py --out "$RUNNER_TEMP/web-demo-parity"
       - name: Native C and Python FFI vectors (x86_64)

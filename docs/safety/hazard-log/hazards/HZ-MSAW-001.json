@@ -61,7 +61,8 @@
     "OA-MSAW-092",
     "OA-MSAW-093",
     "OA-MSAW-206",
-    "OA-MSAW-207"
+    "OA-MSAW-207",
+    "OA-DEMO-018"
   ],
   "source_refs": [
     {
@@ -594,6 +595,81 @@
       "requirement_id": "OA-MSAW-207",
       "file": "crates/oa-msaw/src/rename.rs",
       "test_name": "a_held_open_lost_protection_state_is_kept_with_the_later_time"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "a_cell_is_its_steps_times_the_step_and_outside_the_grid_is_nothing"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "a_wrong_asset_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "the_floor_is_the_highest_cell_the_radius_touches"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "a_point_whose_radius_leaves_the_grid_or_is_not_a_number_has_no_coverage"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "an_obstacle_counts_when_it_is_inside_the_radius_and_the_tallest_wins"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "the_box_of_a_radius_is_its_metres_in_degrees_rounded_up_to_the_unit"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "an_airport_gives_its_terminal_area_with_the_lowest_ceiling"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "the_terminal_area_ends_at_its_radius"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "a_track_is_not_given_to_the_cycle_only_when_it_is_12000_ft_above_the_highest_floor"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "the_conflict_alerts_row_becomes_the_warnings_track_with_the_altitude_lowered_and_the_flags_kept"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "below_the_transition_altitude_the_altitude_is_lowered_and_flagged"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "the_marks_of_one_aircraft_are_one_and_carry_both_alerts"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "the_status_row_says_what_runs_and_the_briefing_says_the_same"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "the_status_row_says_the_net_is_unavailable_only_after_its_cycles_and_when_it_is_down"
+    },
+    {
+      "requirement_id": "OA-DEMO-018",
+      "file": "crates/oa-demo-engine/src/core/terrain.rs",
+      "test_name": "a_descending_arrival_in_the_hour_raises_a_caution_that_the_block_carries"
     }
   ],
   "proof_refs": [
