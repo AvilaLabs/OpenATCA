@@ -19,10 +19,11 @@ use oa_regional_session::scale_run::{
 };
 use oa_regional_session::scale_stages::stage_table;
 use oa_regional_session::stage_clock;
+use oa_regional_session::whole_nas_frames::FramesConfig;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N]] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -69,6 +70,9 @@ struct Args {
     msaw_inputs: Option<PathBuf>,
     /// Keep the scope's cached background in a whole-NAS run.
     keep_background_cache: bool,
+    /// Save the scope's frames into this existing directory, one every `frames_every` updates.
+    frames_dir: Option<PathBuf>,
+    frames_every: Option<u32>,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -109,6 +113,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         gate: false,
         msaw_inputs: None,
         keep_background_cache: false,
+        frames_dir: None,
+        frames_every: None,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -152,6 +158,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--msaw-inputs" => {
                 out.msaw_inputs = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
             }
+            "--frames-dir" => {
+                out.frames_dir = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
+            }
+            "--frames-every" => out.frames_every = Some(number(args.next())?),
             "--phases" => out.phases = true,
             "--scalar-sha256" => out.scalar_sha256 = true,
             "--check-redraws" => out.check_redraws = true,
@@ -175,8 +185,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             keep_background_cache: out.keep_background_cache,
             memory: out.memory,
             out: out.clip.out.is_some(),
+            frames_dir: out.frames_dir.is_some(),
+            frames_every: out.frames_every.is_some(),
         },
     )?;
+    if let Some(dir) = &out.frames_dir {
+        FramesConfig::new(dir, out.frames_every)?;
+    }
     Ok(out)
 }
 
@@ -375,6 +390,16 @@ fn whole_nas(args: &Args) -> ExitCode {
         msaw_inputs: args.msaw_inputs.clone(),
         memory: args.memory,
         keep_background_cache: args.keep_background_cache,
+        frames: match &args.frames_dir {
+            Some(dir) => match FramesConfig::new(dir, args.frames_every) {
+                Ok(frames) => Some(frames),
+                Err(message) => {
+                    eprintln!("{message}");
+                    return ExitCode::from(2);
+                }
+            },
+            None => None,
+        },
     };
     let run = match run_whole_nas_file(&config, clip) {
         Ok(run) => run,
@@ -621,5 +646,32 @@ mod tests {
         assert_eq!(args.clip.size, Some((800, 600)));
         let none = parse(&["--clip", "a.clip"]).unwrap();
         assert!(!none.whole_nas && !none.gate);
+    }
+
+    // REQ: OA-REG-097
+    #[test]
+    fn the_frame_options_are_taken_with_the_whole_nas_run_and_refused_when_they_cannot_work() {
+        let dir = std::env::temp_dir();
+        let dir = dir.to_str().unwrap();
+        let base = ["--whole-nas", "--clip", "a.clip"];
+        let with = |extra: &[&str]| parse(&[&base[..], extra].concat());
+        let args = with(&["--frames-dir", dir, "--frames-every", "5"]).unwrap();
+        assert_eq!(args.frames_dir.as_deref(), Some(std::path::Path::new(dir)));
+        assert_eq!(args.frames_every, Some(5));
+        let args = with(&["--frames-dir", dir]).unwrap();
+        assert_eq!(args.frames_every, None);
+        let zero = with(&["--frames-dir", dir, "--frames-every", "0"]);
+        assert!(zero.err().unwrap().contains("--frames-every 0"));
+        let missing = with(&["--frames-dir", "/no/such/frames/dir"])
+            .err()
+            .unwrap();
+        assert!(missing.contains("create it first (mkdir -p /no/such/frames/dir)"));
+        let alone = with(&["--frames-every", "3"]).err().unwrap();
+        assert!(alone.contains("--frames-every needs --frames-dir"));
+        let without = parse(&["--clip", "a.clip", "--frames-dir", dir])
+            .err()
+            .unwrap();
+        assert!(without.contains("--frames-dir needs --whole-nas"));
+        assert!(parse(&["--whole-nas", "--frames-every"]).is_err());
     }
 }

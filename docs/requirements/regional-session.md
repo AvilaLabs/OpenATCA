@@ -831,6 +831,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     memory.tsv`), and `--gate`, `--msaw-inputs` and `--keep-background-cache` without `--whole-nas` are refused
     (`regional-scale-load: --gate needs --whole-nas`, and alike). `--keep-background-cache` keeps the scope's cached
     background as the console does.
+  - **Frames.** `--frames-dir DIR [--frames-every N]` (DIR must exist; N whole updates, default 2, 0 refused; both need
+    `--whole-nas`, and `--frames-every` needs `--frames-dir`) saves the drawn scope frame after every Nth update as
+    `frame-000000.ppm`, `frame-000001.ppm` and so on (binary P6, 1920 by 1080, 6,220,815 bytes each at the default size,
+    written by the PPM writer of `oa-display`) and `frames.csv` (`frame,update,recording_time_utc,live_tracks,ca_alerts_open`,
+    the time the recording's own, UTC to the second, the last the conflict alerts open at that update). The write comes
+    after the update is measured and before the next feed's clock starts, so no update time holds it; the report adds one
+    line, `frame files:`, with the count and the seconds spent writing. Without the options nothing is written and the
+    report has no such line. `whole_nas_frames.rs`.
   - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries WHOLE-NAS-NO-PLANS,
     WHOLE-NAS-TERRAIN-COVERAGE, WHOLE-NAS-RUNWAY-ADAPTATION, WHOLE-NAS-ONE-HOUR and
     WHOLE-NAS-MEMORY-LIMIT). The probe, route conformance, the Mode

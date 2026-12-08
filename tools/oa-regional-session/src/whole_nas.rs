@@ -40,6 +40,7 @@ use crate::scale_memory::MemorySampler;
 use crate::scale_run::{centre_for, measure_step, peak_rss_kib, percentile, profile_for};
 use crate::session::ReceiptBatch;
 use crate::stage_clock::{self, STAGE_COUNT, STAGE_NAMES};
+use crate::whole_nas_frames::{FrameRow, FrameWriter, FramesConfig, FramesReport};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -311,6 +312,8 @@ pub struct WholeNasConfig {
     pub memory: bool,
     /// Keep the scope's cached background (a second frame of pixels) as the console does.
     pub keep_background_cache: bool,
+    /// Save the scope's frames as the options `--frames-dir` and `--frames-every` ask.
+    pub frames: Option<FramesConfig>,
 }
 
 impl Default for WholeNasConfig {
@@ -323,6 +326,7 @@ impl Default for WholeNasConfig {
             msaw_inputs: None,
             memory: false,
             keep_background_cache: false,
+            frames: None,
         }
     }
 }
@@ -482,6 +486,8 @@ pub struct WholeNasRun {
     pub setup_s: f64,
     /// Peak resident memory of the process at the end, KiB.
     pub peak_rss_kib: u64,
+    /// What `--frames-dir` saved; `None` when it was not given.
+    pub frames: Option<FramesReport>,
 }
 
 struct Stepper<'a> {
@@ -496,6 +502,7 @@ struct Stepper<'a> {
     warnings: std::collections::BTreeMap<String, u64>,
     sampler: Option<MemorySampler>,
     frames_sha256: [u8; 32],
+    frames: Option<FrameWriter>,
     msaw: MsawEvidence,
     first_receipt_ns: Option<i64>,
     /// When the update before finished its bookkeeping: the feed's time is counted from here.
@@ -585,6 +592,16 @@ impl Stepper<'_> {
             );
         }
         self.updates.push(update);
+        // After the update is measured, and before the next feed's clock starts.
+        if let Some(writer) = self.frames.as_mut() {
+            let row = FrameRow {
+                update: index,
+                receipt_ns,
+                live_tracks: update.tracks,
+                ca_alerts_open: frame.surveillance.ca_open.len(),
+            };
+            writer.after_update(runtime, self.updates.len() as u64, &row)?;
+        }
         self.mark = Instant::now();
         Ok(())
     }
@@ -669,6 +686,7 @@ pub fn run_whole_nas_events(
         warnings: std::collections::BTreeMap::new(),
         sampler: None,
         frames_sha256: [0; 32],
+        frames: config.frames.as_ref().map(FrameWriter::new),
         msaw: MsawEvidence::default(),
         first_receipt_ns: None,
         mark: Instant::now(),
@@ -716,6 +734,7 @@ pub fn run_whole_nas_events(
         None => None,
     };
     let mci = regional_mci_totals(runtime).cloned().unwrap_or_default();
+    let frames = stepper.frames.take().map(FrameWriter::finish).transpose()?;
     Ok(WholeNasRun {
         updates: stepper.updates,
         nets: stepper.nets,
@@ -732,6 +751,7 @@ pub fn run_whole_nas_events(
         wall_s: started.elapsed().as_secs_f64(),
         setup_s: stepper.setup_s,
         peak_rss_kib,
+        frames,
     })
 }
 
@@ -1047,6 +1067,15 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
         "frames: SHA-256 chained over the digest of every frame drawn, {}\n",
         hex(&run.frames_sha256)
     ));
+    if let Some(f) = &run.frames {
+        out.push_str(&format!(
+            "frame files: {} written to {}, one every {} updates; time spent writing them {:.3} s, outside every update time above\n",
+            f.written,
+            f.dir.display(),
+            f.every,
+            f.write_ns as f64 / 1.0e9
+        ));
+    }
     out.push_str(&format!(
         "terrain warning decisions: SHA-256 chained over every cycle's report, alerts, skips and counts, {}; cycles {}, tracks evaluated {}, with a point outside coverage {}, track-cycles below the floor {}, alerts opened {}, alerts closed {}\n",
         hex(&run.msaw.sha256),
@@ -1143,6 +1172,8 @@ pub struct OptionsGiven {
     pub keep_background_cache: bool,
     pub memory: bool,
     pub out: bool,
+    pub frames_dir: bool,
+    pub frames_every: bool,
 }
 
 /// The reason an option is refused, or `Ok`: the whole-NAS options mean nothing without
@@ -1153,11 +1184,15 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
             ("--gate", given.gate),
             ("--msaw-inputs", given.msaw_inputs),
             ("--keep-background-cache", given.keep_background_cache),
+            ("--frames-dir", given.frames_dir),
+            ("--frames-every", given.frames_every),
         ] {
             if set {
                 return Err(format!("regional-scale-load: {name} needs --whole-nas"));
             }
         }
+    } else if given.frames_every && !given.frames_dir {
+        return Err("regional-scale-load: --frames-every needs --frames-dir DIR".to_string());
     } else if given.memory && !given.out {
         return Err(
             "regional-scale-load: --whole-nas --memory needs --out DIR, which receives memory.tsv"
@@ -1319,6 +1354,7 @@ mod tests {
             wall_s: 1.0,
             setup_s: 0.1,
             peak_rss_kib: 50_000,
+            frames: None,
         }
     }
 
@@ -1475,6 +1511,56 @@ mod tests {
 
     // REQ: OA-REG-097
     #[test]
+    fn a_run_with_frames_saves_every_second_one_with_its_row_and_changes_nothing_else() {
+        static SECONDS: [u32; 4] = [1, 2, 3, 4];
+        let dir = std::env::temp_dir().join(format!("oa-whole-nas-frames-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let plain =
+            run_whole_nas_events(&WholeNasConfig::default(), feed_seconds(&SECONDS)).unwrap();
+        let config = WholeNasConfig {
+            frames: Some(FramesConfig::new(&dir, None).unwrap()),
+            ..WholeNasConfig::default()
+        };
+        let run = run_whole_nas_events(&config, feed_seconds(&SECONDS)).unwrap();
+        let saved = run.frames.as_ref().unwrap();
+        assert_eq!((saved.written, saved.every), (2, 2));
+        // Saving frames changes no digest and no count, and the report names it on a line of its own.
+        assert_eq!(run.frames_sha256, plain.frames_sha256);
+        assert_eq!(run.nets, plain.nets);
+        assert!(plain.frames.is_none());
+        let limits = Limits::default();
+        assert!(!report(&plain, &limits).contains("frame files"));
+        assert!(report(&run, &limits).contains("frame files: 2 written to "));
+        let header = b"P6\n1920 1080\n255\n";
+        for name in ["frame-000000.ppm", "frame-000001.ppm"] {
+            let bytes = fs::read(dir.join(name)).unwrap();
+            assert!(bytes.starts_with(header));
+            assert_eq!(bytes.len(), header.len() + 1920 * 1080 * 3);
+        }
+        assert!(!dir.join("frame-000002.ppm").exists());
+        let csv = fs::read_to_string(dir.join("frames.csv")).unwrap();
+        let rows: Vec<&str> = csv.lines().collect();
+        assert_eq!(
+            rows[0],
+            "frame,update,recording_time_utc,live_tracks,ca_alerts_open"
+        );
+        assert_eq!(rows.len(), 3);
+        let first: Vec<&str> = rows[1].split(',').collect();
+        let second: Vec<&str> = rows[2].split(',').collect();
+        assert_eq!((first[0], first[1]), ("0", "1"));
+        assert_eq!((second[0], second[1]), ("1", "3"));
+        assert_eq!(first[2], "1970-01-01T00:00:02Z");
+        assert_eq!(second[2], "1970-01-01T00:00:04Z");
+        assert_eq!(first[3].parse::<u32>().unwrap(), run.updates[1].tracks);
+        assert!(first[4].parse::<usize>().is_ok());
+        // A second run into the same directory is refused, not written over.
+        assert!(run_whole_nas_events(&config, feed_seconds(&SECONDS)).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // REQ: OA-REG-097
+    #[test]
     fn a_run_draws_every_update_and_every_net_that_can_look_at_a_track_does() {
         static SECONDS: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
         let run = run_whole_nas_events(&WholeNasConfig::default(), feed_seconds(&SECONDS)).unwrap();
@@ -1513,6 +1599,7 @@ mod tests {
             msaw_inputs: None,
             memory: false,
             keep_background_cache: false,
+            frames: None,
         };
         let run = run_whole_nas_events(&config, feed_seconds(&[1, 2, 3, 4, 5, 6])).unwrap();
         let seconds: Vec<u32> = run.updates.iter().map(|u| u.second).collect();

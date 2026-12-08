@@ -117,6 +117,7 @@ mod sua_tests;
 pub mod surveillance;
 pub mod track_counts;
 pub mod whole_nas;
+pub mod whole_nas_frames;
 
 pub use oa_regional_input::{
     feed_gap, input, recordings, recordings_cli, recordings_reader, recordings_stream, session,
