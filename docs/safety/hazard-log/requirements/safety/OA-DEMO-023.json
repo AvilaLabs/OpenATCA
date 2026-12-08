@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-023",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: a handoff taken or given without the controller being told, or a neighbour's acceptance with no stated delay, would show a controller a state of an aircraft that is not true. The answer states the delay and the neighbour's acceptance is said when it happens."
+}

@@ -731,8 +731,7 @@ This check is a library. No product binary runs it yet, and it has been run only
   - **Sources.** The refusals `FLIGHT NOT OWNED BY THIS POSITION` and `NO HANDOFF TO THIS POSITION` are the workstation's
     (`crates/oa-workstation/src/lib.rs`, `authorize`); `SECTOR 19 HAS CONTROL` and `AC IN HANDOFF` are the legacy messages
     of TC-TN06/04 Table 5. The next-step words are ours.
-  - **Tests.** `crates/oa-demo-engine/tests/select.rs` (`an_entry_on_an_aircraft_the_position_does_not_own_is_refused_with_the_reason_and_the_next_step`,
-    `the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_gives_it`),
+  - **Tests.** `crates/oa-demo-engine/tests/select.rs` (`an_entry_on_an_aircraft_the_position_does_not_own_is_refused_with_the_reason_and_the_next_step`),
     `crates/oa-demo-engine/tests/scenarios.rs` (`a_handoff_entry_out_of_turn_is_refused_by_name`).
 - **OA-DEMO-021** In a scenario the conflict alert banner and list name the scenario's own pair first, then the other open alerts
   as before, and nothing more is marked on the scope for it. Starting a scenario sets the speed to 1x, and when the
@@ -750,6 +749,22 @@ This check is a library. No product binary runs it yet, and it has been run only
   - **Sources.** Ours, unsourced: the product states no overlap figure for the demo; the audit that blocks stay on their aircraft is
     OA-REG-085 (`tools/oa-regional-session`, w2-54). Next: confirm with controller play-tests.
   - **Tests.** `crates/oa-demo-engine/tests/scenario_view.rs` (`the_blocks_of_each_position_overlap_no_more_than_the_ceiling`).
+- **OA-DEMO-023** The handoff scenario is a job of two moves. A simulated neighbour (WEST) offers an inbound aircraft to this
+  position, and entering its flight alone, `ACCEPT`, or `HO_ACCEPT WEST` accepts it. Entering a unit and a flight,
+  `EAST UAL499`, offers it to that neighbour; the answer states the delay, `OFFERED TO EAST. EAST TAKES IT IN 10 S`, and
+  the neighbour says `UAL499 HANDOFF ACCEPTED BY EAST` ten seconds later (`NEIGHBOUR_ACCEPT_MS`). The states and colours are
+  the product's (OFFERED and ACCEPTED, OA-DSP-112). The product draws no late or handoff-needed indication
+  for an offer nobody has taken or an aircraft about to leave the sector; the demo draws none and does not invent one.
+  An entry on a flight a handoff has touched resolves by callsign when its block is off the frame.
+  - **Sources.** `HO_OFFER`, `HO_ACCEPT` and the offered and accepted states are the console's and OA-DSP-112's; the flight alone
+    and `<sector> <flight>` forms are TC-TN06/04 section 3.2.2 (ERAM); the ten-second delay is the demo's own.
+  - **Tests.** `crates/oa-demo-engine/tests/select.rs` (`the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_gives_it`),
+    `crates/oa-demo-engine/tests/scenarios.rs` (`the_handoff_changes_the_ownership_drawn_and_says_so_on_the_response_line`).
+- **OA-DEMO-024** Each scenario is completed by following its own instruction text: a click on the aircraft the text says to
+  select, and the entries it says to enter, typed through the key path and sent. The conflict alert of the scenario's pair
+  ends, the level-off entry is taken, and the handoff is accepted by EAST.
+  - **Sources.** Ours, unsourced: a check that the instruction text and the engine agree.
+  - **Tests.** `crates/oa-demo-engine/tests/scenario_view.rs` (`each_scenario_is_completed_by_following_its_own_instruction_text`).
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
   other attributes.
   - **Fails** when a requirement has no test, proof or data run, or a tag names an unknown

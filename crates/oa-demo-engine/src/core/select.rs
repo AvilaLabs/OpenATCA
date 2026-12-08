@@ -290,6 +290,17 @@ impl DemoEngine {
                 by_id.push(view.address);
             }
         }
+        // A flight a handoff has touched is still this position's to enter when its block is off the frame.
+        if by_id.is_empty() {
+            let held = self.histories.iter().find(|h| {
+                h.present
+                    && self.handoffs.get(h.address).is_some()
+                    && callsign_text(&h.callsign) == word
+            });
+            if let Some(h) = held {
+                return Ok(h.address);
+            }
+        }
         match by_id.as_slice() {
             [] => Err(format!("NO AIRCRAFT {word} ON THE SCOPE")),
             [one] => Ok(*one),

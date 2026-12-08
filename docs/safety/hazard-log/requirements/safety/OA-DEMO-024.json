@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-024",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: an instruction text that does not complete its scenario would have a controller enter what the demo does not take. Each scenario is driven from its own words."
+}

@@ -191,3 +191,136 @@ fn the_blocks_of_each_position_overlap_no_more_than_the_ceiling() {
         }
     });
 }
+
+/// The five aircraft of the scenarios, by callsign.
+fn address_of(callsign: &str) -> u32 {
+    match callsign {
+        "DAL530" => 0xA4_3B91,
+        "UAL1305" => 0xA5_DCDE,
+        "UAL499" => 0xA1_272F,
+        "UAL2050" => 0xA0_B867,
+        "UAL1604" => 0xAD_22E1,
+        other => panic!("no aircraft {other}"),
+    }
+}
+
+/// Types a line and presses Enter, as the page does.
+fn enter(demo: &mut WebDemo, line: &str) {
+    for ch in line.bytes() {
+        let (usage, shift) = match ch {
+            b'A'..=b'Z' => (0x04 + u32::from(ch - b'A'), 0),
+            b'1'..=b'9' => (0x1e + u32::from(ch - b'1'), 0),
+            b'0' => (0x27, 0),
+            b' ' => (0x2c, 0),
+            _ => panic!("no key for {ch}"),
+        };
+        demo.key(usage, shift).unwrap();
+    }
+    demo.submit().unwrap();
+}
+
+/// What a controller does with the words of a brief, in order: the aircraft it says to select, and each entry it says to
+/// enter (the capitals and digits after the word enter, up to the first other word).
+fn follow(brief: &str) -> Vec<(Option<String>, Option<String>)> {
+    let words: Vec<&str> = brief.split_whitespace().collect();
+    let all_caps = |w: &str| {
+        w.chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    };
+    let mut steps = Vec::new();
+    for (n, word) in words.iter().enumerate() {
+        let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if word.eq_ignore_ascii_case("select") && n + 1 < words.len() {
+            let name = words[n + 1].trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            steps.push((Some(name.to_owned()), None));
+        } else if word.eq_ignore_ascii_case("enter") {
+            let mut line = Vec::new();
+            for w in &words[n + 1..] {
+                let bare = w.trim_end_matches(['.', ';', ',']);
+                if !all_caps(bare) {
+                    break;
+                }
+                line.push(bare);
+                if bare.len() != w.len() {
+                    break;
+                }
+            }
+            steps.push((None, Some(line.join(" "))));
+        }
+    }
+    steps
+}
+
+// Each scenario is completed by doing what its own instruction text says, with a click on the aircraft it names and the
+// entries typed through the key path: the conflict clears, the level-off is taken, the handoff is accepted by EAST.
+// REQ: OA-DEMO-024
+#[test]
+fn each_scenario_is_completed_by_following_its_own_instruction_text() {
+    with_room(|| {
+        let owned = Owned::new();
+        for (choice, code) in [(1_u32, 1 + 2 * 4), (2, 2), (3, 3)] {
+            let text = oa_demo_engine::web::brief(choice);
+            let steps = follow(text);
+            let entries: Vec<&String> = steps.iter().filter_map(|s| s.1.as_ref()).collect();
+            assert!(
+                !entries.is_empty() && entries.len() <= 2,
+                "{text}: {steps:?}"
+            );
+            let mut demo = WebDemo::new(&owned.assets(), code).unwrap();
+            let mut said = Vec::new();
+            for (name, line) in steps {
+                if let Some(name) = name {
+                    let address = address_of(&name);
+                    for _ in 0..900 {
+                        step(&mut demo, 1);
+                        demo.render().unwrap();
+                        let found = demo.aircraft_marks().into_iter().find(|m| m.0 == address);
+                        if let Some((_, at, _)) = found {
+                            demo.click(at.0, at.1).unwrap();
+                            break;
+                        }
+                    }
+                    assert_eq!(demo.selected(), Some(address), "{text}: {name}");
+                } else if let Some(line) = line {
+                    let mut taken = false;
+                    for _ in 0..1_200 {
+                        enter(&mut demo, &line);
+                        if demo.response() == "ACCEPTED"
+                            || demo.response().starts_with("OFFERED TO")
+                        {
+                            taken = true;
+                            break;
+                        }
+                        step(&mut demo, 1);
+                    }
+                    assert!(taken, "{text}: {line}: {}", demo.response());
+                    said.push(line);
+                }
+            }
+            let mut last = String::new();
+            // To the end of the scenario, which is not far.
+            while !demo.step().unwrap() {
+                demo.render().unwrap();
+                if demo.response() != "ACCEPTED" && !demo.response().starts_with("OFFERED TO") {
+                    last = demo.response().to_owned();
+                }
+            }
+            match choice {
+                1 => {
+                    // The pair is out of the banner and the list, whatever other alerts the hour has open.
+                    let texts = demo.scope_texts();
+                    let at = texts.iter().position(|t| t == "CONFLICT ALERT");
+                    let names =
+                        at.map_or(&[][..], |at| &texts[at + 1..at + 7.min(texts.len() - at)]);
+                    assert!(
+                        !names.iter().any(|t| t == "DAL530")
+                            || !names.iter().any(|t| t == "UAL1305"),
+                        "{names:?}"
+                    );
+                }
+                2 => assert!(last.ends_with("HANDOFF ACCEPTED BY EAST"), "{last}"),
+                _ => assert_eq!(said, ["ASSIGNED 10000"]),
+            }
+        }
+    });
+}

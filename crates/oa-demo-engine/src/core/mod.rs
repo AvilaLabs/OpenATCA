@@ -2612,7 +2612,13 @@ impl DemoEngine {
         }
         let now_ms = self.current_virtual_ms.unwrap_or(0);
         self.handoffs.offer(address, unit, now_ms)?;
-        Ok("ACCEPTED".into())
+        // The demo's neighbours take a flight a fixed time after the offer; the controller is told how long.
+        Ok(alloc::format!(
+            "OFFERED TO {}. {} TAKES IT IN {} S",
+            unit.name(),
+            unit.name(),
+            handoff::NEIGHBOUR_ACCEPT_MS / 1_000
+        ))
     }
 
     /// `HO_ACCEPT unit`, `ACCEPT`, a flight identifier alone: the handoff a neighbour has offered to this position.
@@ -6630,7 +6636,7 @@ mod tests {
         type_line(&mut engine, "ho_accept north")?;
         assert_eq!(engine.response, "ACCEPTED");
         type_line(&mut engine, "ho_offer south")?;
-        assert_eq!(engine.response, "ACCEPTED");
+        assert_eq!(engine.response, "OFFERED TO SOUTH. SOUTH TAKES IT IN 10 S");
         Ok(())
     }
 
@@ -6682,7 +6688,7 @@ mod tests {
         type_line(&mut engine, "ho_offer east")?;
         assert_eq!(
             (engine.earlier_response(), engine.response()),
-            ("ACCEPTED", "ACCEPTED")
+            ("ACCEPTED", "OFFERED TO EAST. EAST TAKES IT IN 10 S")
         );
         run_to(&mut engine, 61, 65)?;
         // Cleared at 65 s, the pilot acts at 70 s: the same second.

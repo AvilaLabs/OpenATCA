@@ -77,6 +77,10 @@ fn answered(response: &str, line: &str) {
     if line.starts_with("SELECT ") {
         assert!(!response.starts_with("REFUSED"), "{line}: {response}");
         assert!(response.split(' ').count() >= 2, "{line}: {response}");
+    } else if line.contains("EAST") && !line.starts_with("HO_ACCEPT")
+        || line.starts_with("HO_OFFER")
+    {
+        assert_eq!(response, "OFFERED TO EAST. EAST TAKES IT IN 10 S", "{line}");
     } else {
         assert_eq!(response, "ACCEPTED", "{line}");
     }
@@ -255,8 +259,11 @@ fn the_handoff_changes_the_ownership_drawn_and_says_so_on_the_response_line() {
         said,
         [
             (750_000, "UAL499 HANDOFF OFFERED BY WEST".to_owned()),
-            (755_000, "UAL499 349 B38M".to_owned()),
             (758_000, "ACCEPTED".to_owned()),
+            (
+                1_830_000,
+                "OFFERED TO EAST. EAST TAKES IT IN 10 S".to_owned()
+            ),
             (1_840_000, "UAL499 HANDOFF ACCEPTED BY EAST".to_owned()),
         ]
     );
@@ -339,7 +346,10 @@ fn a_handoff_entry_out_of_turn_is_refused_by_name() {
         "REFUSED: NO HANDOFF OFFERED BY THAT UNIT"
     );
     session.enter("HO_OFFER EAST").unwrap();
-    assert_eq!(session.engine().response(), "ACCEPTED");
+    assert_eq!(
+        session.engine().response(),
+        "OFFERED TO EAST. EAST TAKES IT IN 10 S"
+    );
     session.enter("HO_OFFER WEST").unwrap();
     assert_eq!(
         session.engine().response(),

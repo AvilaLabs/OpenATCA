@@ -458,7 +458,7 @@ fn an_entry_on_an_aircraft_the_position_does_not_own_is_refused_with_the_reason_
 
 // The sourced ERAM accept, the flight alone, and the plain ACCEPT take the handoff the neighbour offered; a sector and
 // a flight hand it off, and the refusal of an entry before the handoff says it is the neighbour's and how to take it.
-// REQ: OA-DEMO-020
+// REQ: OA-DEMO-023
 #[test]
 fn the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_gives_it() {
     with_room(|| {
@@ -481,7 +481,12 @@ fn the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_g
             enter(&mut demo, "QZ 340 UAL499");
             assert_eq!(demo.response(), "ACCEPTED");
             enter(&mut demo, "EAST UAL499");
-            assert_eq!(demo.response(), "ACCEPTED");
+            assert_eq!(demo.response(), "OFFERED TO EAST. EAST TAKES IT IN 10 S");
+            // The neighbour takes it after the stated ten seconds, and says so.
+            step(&mut demo, 9);
+            assert_ne!(demo.response(), "UAL499 HANDOFF ACCEPTED BY EAST");
+            step(&mut demo, 2);
+            assert_eq!(demo.response(), "UAL499 HANDOFF ACCEPTED BY EAST");
             // A second offer of what is already offered is refused by the product's own rule.
             enter(&mut demo, "EAST UAL499");
             assert!(
