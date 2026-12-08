@@ -3162,3 +3162,116 @@ fn notice(
         text_str(tb),
     )
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod symbols_image_tests {
+    use super::*;
+    use crate::core::palette::bytes_of;
+    use crate::core::raster::{frame_len, rasterize, FrameSpec};
+
+    const ORD: (i32, i32) = (419_786_000, -879_048_000);
+    /// On the globe and without a place on the plane (see the antipode test in `tests/traffic.rs`).
+    const UNPLACED: (i32, i32) = (-422_586_000, 918_952_000);
+    const RING_PX: i32 = 14;
+
+    fn target(lat: i32, lon: i32, addr: u32) -> Target {
+        Target {
+            lat_e7: lat,
+            lon_e7: lon,
+            track_ddeg: NO_U16,
+            gs_dkt: NO_U16,
+            alt_ft: NO_ALT,
+            addr,
+            ident: NO_IDENT,
+            ident_age_s: u32::MAX,
+            ident_state: IDENT_UNKNOWN,
+            callsign: [0; 8],
+            flags: 0,
+            vrate_fpm: 0,
+            reacq_age_s: NO_REACQ,
+            meas_age_s: 0,
+            r95_m: f32::NAN,
+            trail: [(0, 0); MAX_TRAIL],
+            trail_len: 0,
+        }
+    }
+
+    /// Six targets: two drawn (the first ringed), one off the frame, one with no place on the
+    /// plane, one whose position was spoilt after the push, one whose columns are short.
+    fn set() -> TargetSet {
+        let mut s = targets_new(8).unwrap();
+        for t in [
+            target(ORD.0, ORD.1, 0xA0_0001),
+            target(ORD.0 + 500_000, ORD.1 + 500_000, 0xA0_0002),
+            target(ORD.0 + 50_000_000, ORD.1, 0xA0_0003),
+            target(UNPLACED.0, UNPLACED.1, 0xA0_0004),
+            target(ORD.0, ORD.1, 0xA0_0005),
+            target(ORD.0, ORD.1, 0xA0_0006),
+        ] {
+            targets_push(&mut s, &t).unwrap();
+        }
+        *s.lat_e7.get_mut(4).unwrap() = 900_000_001;
+        s.addr.pop();
+        s
+    }
+
+    fn draw(ringed: &[u32]) -> (DisplayList, TrafficStats, Projection) {
+        let proj = crate::core::project::projection_new(ORD.0, ORD.1, 20.0, 800, 600, 0).unwrap();
+        let mut l = crate::core::list::list_new(traffic_caps(8, &DEFAULT_STYLE).unwrap()).unwrap();
+        let st = build_symbols_not_operational_for_images(
+            &mut l,
+            &proj,
+            &oa_geo::wgs84(),
+            &set(),
+            &DEFAULT_STYLE,
+            ringed,
+            RING_PX,
+        )
+        .unwrap();
+        (l, st, proj)
+    }
+
+    fn alert_pixels(l: &DisplayList, proj: &Projection) -> usize {
+        let spec = FrameSpec {
+            width: proj.width,
+            height: proj.height,
+            stride: proj.width * 4,
+        };
+        let mut buf = vec![0u8; frame_len(&spec)];
+        rasterize(l, &spec, &mut buf).unwrap();
+        let alert = bytes_of(crate::core::palette::ALERT).unwrap();
+        buf.chunks_exact(4).filter(|p| **p == alert).count()
+    }
+
+    // REQ: OA-DSP-046
+    #[test]
+    fn the_symbol_only_build_counts_each_kind_of_target_exactly() {
+        let (_, st, _) = draw(&[0xA0_0001]);
+        assert_eq!(st.drawn, 2);
+        assert_eq!(st.off_screen, 1);
+        assert_eq!(st.unprojectable, 1);
+        assert_eq!(st.invalid_position, 1);
+        assert_eq!(st.inconsistent, 1);
+        assert_eq!((st.refused, st.malformed), (0, 0));
+        assert_eq!(st.alert_tags + st.leader_lines + st.text_clipped, 0);
+    }
+
+    // REQ: OA-DSP-046
+    #[test]
+    fn the_symbol_only_build_draws_a_ring_round_the_listed_target_and_no_text() {
+        let (l, _, proj) = draw(&[0xA0_0001]);
+        let (plain, _, _) = draw(&[]);
+        assert_eq!(l.circles.x.len(), 1);
+        assert_eq!(l.circles.colour, [crate::core::palette::ALERT]);
+        assert_eq!(l.circles.r, [RING_PX * 16]);
+        assert_eq!(plain.circles.x.len(), 0);
+        assert!(l.texts.x.is_empty() && plain.texts.x.is_empty());
+        // Two symbols are drawn in either case, so the lists differ only by the ring.
+        assert_eq!(l.rects.x0.len(), plain.rects.x0.len());
+        assert!(l.rects.x0.len() >= 2);
+        // The ring's pixels are the alert colour, and nothing else in the picture is.
+        assert!(alert_pixels(&l, &proj) >= 40);
+        assert_eq!(alert_pixels(&plain, &proj), 0);
+    }
+}
