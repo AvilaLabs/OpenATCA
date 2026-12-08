@@ -4107,6 +4107,38 @@ mod tests {
         assert_eq!(normalized_flight_operation(input(64)), None);
     }
 
+    // REQ: OA-FLT-072
+    #[test]
+    fn aircraft_type_operation_maps_a_valid_designator_and_refuses_any_other() {
+        use crate::input::FlightOperation;
+        // Expected: a valid designator maps to SetAircraftType with that code and no address; a
+        // lowercase, non-ASCII or unpadded-garbage designator has no meaning and is refused.
+        let input = |aircraft_type| NormalizedFlightOperationInput {
+            kind: OP_TYPE,
+            alt: Alt::default(),
+            plan_id: [0; 12],
+            state: 0,
+            unit_a: [0; 8],
+            unit_b: [0; 8],
+            address: 0,
+            callsign: [0; 8],
+            dep: [0; 12],
+            arr: [0; 12],
+            doubt: 0,
+            aircraft_type,
+        };
+        assert_eq!(
+            normalized_flight_operation(input(*b"B738")),
+            Some((FlightOperation::SetAircraftType { code: *b"B738" }, 0))
+        );
+        assert_eq!(normalized_flight_operation(input(*b"b738")), None);
+        assert_eq!(
+            normalized_flight_operation(input([b'B', 0xC3, b'7', b'3'])),
+            None
+        );
+        assert_eq!(normalized_flight_operation(input([0; 4])), None);
+    }
+
     #[test]
     fn sfdps_short_codes_normalization_preserves_receipts_and_message_groups() {
         let (adapted, receipt_ns) = sfdps_short_codes_adaptation();

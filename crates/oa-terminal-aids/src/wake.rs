@@ -149,6 +149,11 @@ pub fn pair_wake(leader: &[u8; 4], follower: &[u8; 4]) -> PairWake {
     }
 }
 
+/// The decimal digit for the low figure of `v`.
+fn digit(v: u8) -> u8 {
+    b'0' + v % 10
+}
+
 /// The table as text, for the digest a log records so that a replay under another table is refused:
 /// the SHA-256 of the order the types are read from, then one line of the minima for each leader.
 /// A change to any figure or to the edition changes it.
@@ -165,7 +170,7 @@ pub fn table_text(out: &mut [u8]) -> Option<usize> {
     put(b'\n')?;
     for row in &MINIMA_TENTHS_NM {
         for &t in row {
-            for &b in &[b'0' + t / 100, b'0' + (t / 10) % 10, b'0' + t % 10, b' '] {
+            for &b in &[digit(t / 100), digit(t / 10), digit(t), b' '] {
                 put(b)?;
             }
         }

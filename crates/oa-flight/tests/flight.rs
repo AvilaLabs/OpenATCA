@@ -1858,3 +1858,23 @@ fn the_flight_record_is_800_bytes() {
     assert_eq!(std::mem::size_of::<Flight>(), 800);
     assert_eq!(F_COUNT, F_TYPE + 1);
 }
+
+// REQ: OA-FLT-072
+#[test]
+fn the_digest_covers_a_flights_aircraft_type_and_assigned_altitude() {
+    let k = gk(1);
+    let build = |designator: &str, ft: i32| {
+        let mut t = table();
+        live(&mut t, k);
+        assert_eq!(
+            apply(&mut t, &typed(k, 2_000, designator)),
+            Outcome::Applied
+        );
+        assert_eq!(apply(&mut t, &assign(k, 3_000, ft)), Outcome::Applied);
+        t
+    };
+    let base = flights_digest(&build("B738", 30_000));
+    assert_eq!(base, flights_digest(&build("B738", 30_000)));
+    assert_ne!(base, flights_digest(&build("A320", 30_000)));
+    assert_ne!(base, flights_digest(&build("B738", 31_000)));
+}
