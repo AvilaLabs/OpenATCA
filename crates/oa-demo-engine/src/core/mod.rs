@@ -7,6 +7,7 @@ pub mod desk;
 pub mod drill;
 pub mod guide;
 pub mod handoff;
+pub mod jobs;
 pub mod script;
 pub mod select;
 pub mod terrain;
@@ -280,6 +281,8 @@ const AIRWAY_DASHES: usize = 8;
 const DEMO_HEADER_PX: u32 = 120;
 /// The status block's rows start here and are this far apart, pixels: a row of 10 px text takes 16 with the clearance
 /// the label placement keeps, so a row never meets the next.
+/// Where the job's counts start on the position line, pixels from the left.
+const JOB_STATUS_X_PX: i32 = 500;
 const STATUS_ROWS_PX: [i32; 6] = [18, 32, 50, 70, 86, 102];
 /// Where the recorded demo's console band starts: the flight data, the response lines and the entry line, rows kept
 /// clear of the map and of every data block.
@@ -657,6 +660,8 @@ pub struct DemoEngine {
     drawn_aircraft: Vec<select::DrawnAircraft>,
     /// The pair of aircraft of the scenario worked, which the alert list names first.
     priority_pair: Option<(u32, u32)>,
+    /// The job of the worked position in free play.
+    job: jobs::JobState,
     /// The aircraft the pointer is on, and where the last click was (page state, never logged).
     hover: Option<u32>,
     last_click: Option<(i32, i32)>,
@@ -1070,6 +1075,7 @@ impl DemoEngine {
             drawn_aircraft: Vec::with_capacity(cap),
             hover: None,
             priority_pair: None,
+            job: jobs::JobState::default(),
             last_click: None,
             ownership: Vec::with_capacity(handoff::MAX_HANDOFFS),
             last_traffic: TrafficStats::default(),
@@ -1123,6 +1129,7 @@ impl DemoEngine {
         self.counters.reports_processed = self.counters.reports_processed.saturating_add(processed);
         self.current_virtual_ms = Some(virtual_ms);
         self.neighbours_take_due(virtual_ms);
+        self.job_tick(virtual_ms);
         Ok(())
     }
 
@@ -1676,6 +1683,19 @@ impl DemoEngine {
                 palette::DIM_TEXT,
                 15,
                 text,
+            )?;
+        }
+        // What the job has come to, at the right of the position line.
+        let job = self.job_status_text();
+        if !job.is_empty() {
+            push_text(
+                &mut self.display_list,
+                (JOB_STATUS_X_PX * 16, row_y(1)),
+                10,
+                ALIGN_LEFT,
+                palette::DIM_TEXT,
+                15,
+                &job,
             )?;
         }
         // The setting of the conflict alert, as the demo's own, at the right of the dim line.
@@ -2642,6 +2662,7 @@ impl DemoEngine {
         let mut taken = Vec::new();
         self.handoffs.take_due(virtual_ms, &mut taken);
         for (address, unit) in taken {
+            self.job.counts.handoffs_out += 1;
             self.say_about(address, "HANDOFF ACCEPTED BY ", unit);
         }
     }

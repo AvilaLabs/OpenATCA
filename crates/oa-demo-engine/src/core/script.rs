@@ -335,6 +335,7 @@ impl Session {
         session
             .engine
             .set_scenario_pair(scenario.and_then(|s| s.pair));
+        session.engine.set_job_loop(scenario.is_none());
         session.apply_due_events()?;
         let start = scenario.map_or(0, Scenario::start_ms);
         session.run_to(start)?;

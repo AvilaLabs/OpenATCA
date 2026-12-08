@@ -743,22 +743,32 @@ This check is a library. No product binary runs it yet, and it has been run only
 - **OA-DEMO-022** The recorded demo places the alert tag above a data block and the block's fourth row, the destination, with the
   block in the product's placement (`oa-display::block_places` rings), so neither is drawn over another block. Over 60
   frames at 20 s steps of the free-play replay at each of the four positions, pairs of overlapping blocks (rows and tag)
-  and blocks covering another aircraft's symbol do not exceed the ceilings of the test: (66, 58), (68, 58), (12, 6) and
-  (16, 6). They were (113, 68), (95, 76), (69, 25) and (71, 23) before the tag and the row took room. What remains is
+  and blocks covering another aircraft's symbol do not exceed the ceilings of the test: (82, 66), (40, 28), (16, 4) and
+  (14, 9); the aircraft a neighbour offers are drawn before they are in the band, which is why position 1 is higher than with the placement alone. They were (113, 68), (95, 76), (69, 25) and (71, 23) before the tag and the row took room. What remains is
   the traffic around the airport, where the ring places run out.
   - **Sources.** Ours, unsourced: the product states no overlap figure for the demo; the audit that blocks stay on their aircraft is
     OA-REG-085 (`tools/oa-regional-session`, w2-54). Next: confirm with controller play-tests.
   - **Tests.** `crates/oa-demo-engine/tests/scenario_view.rs` (`the_blocks_of_each_position_overlap_no_more_than_the_ceiling`).
-- **OA-DEMO-023** The handoff scenario is a job of two moves. A simulated neighbour (WEST) offers an inbound aircraft to this
-  position, and entering its flight alone, `ACCEPT`, or `HO_ACCEPT WEST` accepts it. Entering a unit and a flight,
-  `EAST UAL499`, offers it to that neighbour; the answer states the delay, `OFFERED TO EAST. EAST TAKES IT IN 10 S`, and
-  the neighbour says `UAL499 HANDOFF ACCEPTED BY EAST` ten seconds later (`NEIGHBOUR_ACCEPT_MS`). The states and colours are
-  the product's (OFFERED and ACCEPTED, OA-DSP-112). The product draws no late or handoff-needed indication
-  for an offer nobody has taken or an aircraft about to leave the sector; the demo draws none and does not invent one.
-  An entry on a flight a handoff has touched resolves by callsign when its block is off the frame.
+- **OA-DEMO-023** In free play the position has a job. Each second the demo carries every aircraft ahead 120 s by its tracker
+  velocity and climb rate. An aircraft that is outside the position's ring and band now and inside it then is offered to the
+  position by the simulated neighbour that holds it (the one on the side of the sector it comes from: WEST, EAST,
+  NORTH or SOUTH), 120 s before the boundary at the latest, and is drawn in the product's offered state. Entering its flight
+  alone, `ACCEPT`, or `HO_ACCEPT unit` accepts it. An aircraft the position owns that will be outside in 120 s is
+  the controller's to hand off: `EAST UAL499` offers it, the answer states the delay, `OFFERED TO EAST. EAST TAKES IT IN
+  10 S`, and the neighbour says `UAL499 HANDOFF ACCEPTED BY EAST` ten seconds later (`NEIGHBOUR_ACCEPT_MS`). An
+  aircraft owned that reaches the boundary with no handoff stays owned, is not handed off for the controller, and is counted
+  on the position line: `OFFERED IN n  HANDED OUT n  LEFT WITH NO HANDOFF n`. The states and colours are the product's
+  (OFFERED and ACCEPTED, OA-DSP-112). The product draws no late or handoff-needed indication, so the demo draws none.
+  The handoff scenario scripts its own neighbours and the job is off in a scenario. Over the hour of free play, the offers in,
+  handoffs out and aircraft left with no handoff are, at positions 1 to 4: with no controller (63, 0, 68), (88, 0, 70),
+  (91, 0, 11) and (84, 0, 10); with a controller who accepts each offer and hands off each aircraft 120 s from leaving
+  (63, 125, 1), (88, 101, 0), (91, 92, 2) and (84, 83, 1). An entry on a flight a handoff has touched resolves by
+  callsign when its block is off the frame.
   - **Sources.** `HO_OFFER`, `HO_ACCEPT` and the offered and accepted states are the console's and OA-DSP-112's; the flight alone
-    and `<sector> <flight>` forms are TC-TN06/04 section 3.2.2 (ERAM); the ten-second delay is the demo's own.
-  - **Tests.** `crates/oa-demo-engine/tests/select.rs` (`the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_gives_it`),
+    and `<sector> <flight>` forms are TC-TN06/04 section 3.2.2 (ERAM). The 120 s lookahead, the ten-second delay, the
+    side rule for the neighbour and the position-line counts are the demo's own. Next: set the lookahead with controller play-tests.
+  - **Tests.** `crates/oa-demo-engine/tests/scenario_view.rs` (`the_job_of_each_position_over_the_hour_is_offers_in_and_handoffs_out`),
+    `crates/oa-demo-engine/tests/select.rs` (`the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_gives_it`),
     `crates/oa-demo-engine/tests/scenarios.rs` (`the_handoff_changes_the_ownership_drawn_and_says_so_on_the_response_line`).
 - **OA-DEMO-024** Each scenario is completed by following its own instruction text: a click on the aircraft the text says to
   select, and the entries it says to enter, typed through the key path and sent. The conflict alert of the scenario's pair

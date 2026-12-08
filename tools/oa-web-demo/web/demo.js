@@ -1,6 +1,6 @@
 // The controller web demo page. It runs in this browser from static files: one module, no server, no
 // network after the module has loaded. The one thing it stores is that the opening slides were shown.
-import {DRILLS, EntryMirror, buildReport, hidOf, load, recordedTime} from './api.js';
+import {DRILLS, EntryMirror, buildReport, hidOf, load, recordedTime, scenarioStart} from './api.js';
 import {Intro, SLIDES, trapFocus} from './slides.js';
 
 const SPEEDS = [0, 1, 2, 4];
@@ -75,10 +75,11 @@ function begin(choice, position = 0) {
   state.dirty = true;
   const now = state.demo.position(code);
   brief.textContent = `${state.demo.title(choice)}. ${state.demo.brief(choice)} You are working the ${now} position.`;
-  // A scenario works from the position that owns its aircraft. The page says when that is not the one you had; the scope does not.
-  positionNote.textContent = position === 0 && choice > 0 && now !== was ? `Position changed from ${was} to ${now}: the aircraft of this scenario are worked from ${now}.` : '';
-  // A scenario starts at normal speed, whatever speed the last one ended at.
-  if (choice > 0) setSpeed(1);
+  // A scenario works from the position that owns its aircraft, and starts at normal speed. The page says when the
+  // position is not the one you had; the scope does not.
+  const start = scenarioStart({choice, position, was, now});
+  positionNote.textContent = start.note;
+  if (start.speed !== null) setSpeed(start.speed);
   for (const button of choices.children) button.setAttribute('aria-pressed', String(Number(button.dataset.choice) === choice));
   syncDrills();
 }

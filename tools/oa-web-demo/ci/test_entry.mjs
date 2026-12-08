@@ -1,7 +1,7 @@
 // REQ: OA-DEMO-009 - the phone's entry input reaches the engine through the keys of the physical keyboard.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {codeOfChar, EntryMirror} from '../web/api.js';
+import {codeOfChar, EntryMirror, scenarioStart} from '../web/api.js';
 
 function mirror() {
   const calls = [];
@@ -45,4 +45,22 @@ test('a character with no key is dropped and reset empties the engine line', () 
   m.reset(3);
   assert.equal(calls.length, 3);
   assert.equal(m.text, '');
+});
+
+// REQ: OA-DEMO-021 - a scenario starts at 1x and the page, not the scope, says the position changed.
+test('a scenario starts at 1x and free play leaves the speed alone', () => {
+  assert.equal(scenarioStart({choice: 1, position: 0, was: 'LOW NW', now: 'LOW SE'}).speed, 1);
+  assert.equal(scenarioStart({choice: 3, position: 0, was: 'LOW NW', now: 'LOW NW'}).speed, 1);
+  assert.equal(scenarioStart({choice: 0, position: 0, was: 'LOW SE', now: 'LOW NW'}).speed, null);
+});
+
+test('the position note names both positions when a scenario changes them and is empty otherwise', () => {
+  assert.equal(
+    scenarioStart({choice: 1, position: 0, was: 'LOW NW', now: 'LOW SE'}).note,
+    'Position changed from LOW NW to LOW SE: the aircraft of this scenario are worked from LOW SE.',
+  );
+  assert.equal(scenarioStart({choice: 3, position: 0, was: 'LOW NW', now: 'LOW NW'}).note, '');
+  // The visitor chose the position: nothing was changed for them.
+  assert.equal(scenarioStart({choice: 1, position: 2, was: 'HIGH NW', now: 'LOW SE'}).note, '');
+  assert.equal(scenarioStart({choice: 0, position: 0, was: 'LOW SE', now: 'LOW NW'}).note, '');
 });

@@ -125,6 +125,11 @@
       "requirement_id": "OA-DEMO-024",
       "file": "crates/oa-demo-engine/tests/scenario_view.rs",
       "test_name": "each_scenario_is_completed_by_following_its_own_instruction_text"
+    },
+    {
+      "requirement_id": "OA-DEMO-023",
+      "file": "crates/oa-demo-engine/tests/scenario_view.rs",
+      "test_name": "the_job_of_each_position_over_the_hour_is_offers_in_and_handoffs_out"
     }
   ],
   "proof_refs": []

@@ -6,6 +6,7 @@
 //! clock.
 
 use crate::core::drill::Drill;
+use crate::core::jobs::JobCounts;
 use crate::core::script::{Input, InputLog, Scenario, Session, SCENARIOS};
 use crate::core::select::AircraftMark;
 use crate::core::{DemoEngine, EngineError, SectorPosition, SCOPE_FRAME_PX, SCOPE_FRAME_STRIDE};
@@ -192,6 +193,22 @@ impl WebDemo {
     pub fn placement_overlaps(&self) -> (u64, u64) {
         let c = self.session.engine().counters();
         (c.label_overlap_pairs, c.labels_placed)
+    }
+
+    /// What the job of the position has come to: offers in, handoffs out, left with no handoff.
+    pub fn job_counts(&self) -> JobCounts {
+        self.session.engine().job_counts()
+    }
+
+    /// The aircraft offered to this position and not yet accepted, and the owned ones about to leave.
+    pub fn job_to_do(&self) -> (Vec<(u32, String)>, Vec<(u32, String)>) {
+        let engine = self.session.engine();
+        let named = |list: Vec<u32>| {
+            list.into_iter()
+                .map(|a| (a, engine.callsign_of(a)))
+                .collect()
+        };
+        (named(engine.offered_to_us()), named(engine.leaving_soon()))
     }
 
     /// Every aircraft under a pixel of the last frame, nearest first.

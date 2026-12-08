@@ -511,6 +511,9 @@ fn free_play_runs_the_whole_hour_takes_entries_and_replays() {
     session.enter("SELECT A43B91").unwrap();
     answered(session.engine().response(), "SELECT A43B91");
     session.run_to(1_000_000).unwrap();
+    // DAL530 is on its way into the sector: the neighbour has offered it, and it is the controller's once accepted.
+    assert!(session.engine().offered_to_us().contains(&0xA4_3B91));
+    session.enter("ACCEPT").unwrap();
     session.enter("HEADING 180").unwrap();
     session.enter("SPEED 250").unwrap();
     session.run_to(3_600_000).unwrap();
@@ -520,7 +523,7 @@ fn free_play_runs_the_whole_hour_takes_entries_and_replays() {
     assert_eq!(counters.tracker_output_overflow, 0);
     let digest = session.frame_digest().unwrap();
     let log = session.log();
-    assert_eq!(log.entries.len(), 3);
+    assert_eq!(log.entries.len(), 4);
     let mut again = Session::replay(load_for(None), None, &log).unwrap();
     assert_eq!(again.frame_digest().unwrap(), digest);
     // Time only runs forward by whole seconds.

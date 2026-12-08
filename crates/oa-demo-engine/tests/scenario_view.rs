@@ -7,6 +7,7 @@
     clippy::indexing_slicing
 )]
 
+use oa_demo_engine::core::jobs::JobCounts;
 use oa_demo_engine::web::Assets;
 use oa_demo_engine::WebDemo;
 
@@ -161,8 +162,8 @@ fn the_blocks_of_each_position_overlap_no_more_than_the_ceiling() {
         let owned = Owned::new();
         // Block pairs and covered symbols, summed over 60 frames a position, with the room measured and a little over.
         // Before the alert tag and the destination row were placed with their blocks the sums were (113, 68), (95, 76),
-        // (69, 25) and (71, 23). What is left is the traffic around the airport, where the ring places run out.
-        let ceilings = [(66, 58), (68, 58), (12, 6), (16, 6)];
+        // (69, 25) and (71, 23), and the aircraft offered by a neighbour are drawn before they are in the band. What is left is the traffic around the airport, where the ring places run out.
+        let ceilings = [(82, 66), (40, 28), (16, 4), (14, 9)];
         for (position, ceiling) in (1..=4_u32).zip(ceilings) {
             let mut demo = WebDemo::new(&owned.assets(), position << 2).unwrap();
             let (mut total, mut frames) = ((0, 0), 0);
@@ -321,6 +322,55 @@ fn each_scenario_is_completed_by_following_its_own_instruction_text() {
                 2 => assert!(last.ends_with("HANDOFF ACCEPTED BY EAST"), "{last}"),
                 _ => assert_eq!(said, ["ASSIGNED 10000"]),
             }
+        }
+    });
+}
+
+/// An hour of free play at a position, with a controller who accepts every offer and hands off every aircraft about to
+/// leave, or with none: what the job came to.
+fn job_hour(
+    owned: &Owned,
+    position: u32,
+    controller: bool,
+) -> oa_demo_engine::core::jobs::JobCounts {
+    let mut demo = WebDemo::new(&owned.assets(), position << 2).unwrap();
+    while !demo.step().unwrap() {
+        if controller {
+            let (offered, leaving) = demo.job_to_do();
+            for (_, name) in offered {
+                enter(&mut demo, &name);
+            }
+            for (_, name) in leaving {
+                enter(&mut demo, &format!("EAST {name}"));
+            }
+        }
+    }
+    demo.job_counts()
+}
+
+// Over the hour, at each position, the neighbours offer the aircraft about to enter, the controller's handoffs are
+// taken by the neighbour, and those who leave with no handoff stay owned and are counted.
+// REQ: OA-DEMO-023
+#[test]
+fn the_job_of_each_position_over_the_hour_is_offers_in_and_handoffs_out() {
+    with_room(|| {
+        let owned = Owned::new();
+        // (offers in, handoffs out, left with no handoff) of an hour with no controller and of one with the
+        // controller who does the whole job.
+        let want = [
+            ((63, 0, 68), (63, 125, 1)),
+            ((88, 0, 70), (88, 101, 0)),
+            ((91, 0, 11), (91, 92, 2)),
+            ((84, 0, 10), (84, 83, 1)),
+        ];
+        for (position, (idle_want, worked_want)) in (1..=4_u32).zip(want) {
+            let as_tuple = |c: JobCounts| (c.offers_in, c.handoffs_out, c.no_handoff);
+            let idle = as_tuple(job_hour(&owned, position, false));
+            let worked = as_tuple(job_hour(&owned, position, true));
+            assert_eq!(idle, idle_want, "position {position} with no controller");
+            assert_eq!(worked, worked_want, "position {position} worked");
+            // Every aircraft that leaves unhanded is counted, and the job done leaves almost none.
+            assert!(idle.2 > worked.2 && worked.2 <= 2);
         }
     });
 }

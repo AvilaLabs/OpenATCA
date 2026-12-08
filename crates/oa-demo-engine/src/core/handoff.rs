@@ -12,7 +12,7 @@ use oa_display::core::traffic::{BlockOwnership, Ownership};
 /// The time a neighbour takes to accept a flight offered to it, milliseconds.
 pub const NEIGHBOUR_ACCEPT_MS: u64 = 10_000;
 /// The most flights the table holds.
-pub const MAX_HANDOFFS: usize = 256;
+pub const MAX_HANDOFFS: usize = 1_024;
 
 /// The refusal for a flight no neighbour has offered.
 pub const NOT_OFFERED: &str = "NO HANDOFF OFFERED BY THAT UNIT";
@@ -281,10 +281,10 @@ mod tests {
         for address in 0..MAX_HANDOFFS as u32 {
             t.hold(address + 1, DemoUnit::West).unwrap();
         }
-        assert_eq!(t.hold(1_000, DemoUnit::West), Err(TABLE_FULL));
+        assert_eq!(t.hold(100_000, DemoUnit::West), Err(TABLE_FULL));
         // An offer never adds a row: a flight with no entry is refused as not held, full or not.
-        assert_eq!(t.offer(1_000, DemoUnit::East, 0), Err(NOT_HELD));
-        assert_eq!(t.get(1_000), None);
+        assert_eq!(t.offer(100_000, DemoUnit::East, 0), Err(NOT_HELD));
+        assert_eq!(t.get(100_000), None);
         assert_eq!(t.hold(1, DemoUnit::East), Ok(()));
         assert_eq!(t.get(1), Some(Handoff::Held(DemoUnit::East)));
         assert_eq!(

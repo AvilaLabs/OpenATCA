@@ -260,6 +260,17 @@ export function parseGuide(text) {
 const SESSION_START_UTC_S = Date.UTC(2026, 10, 17, 21, 0, 0) / 1000;
 
 // The recorded time of a second of the session, as ISO 8601 UTC.
+// What starting a choice does to the page: a scenario (choice above 0) starts at 1x, whatever speed the last one
+// ended at, and says in the panel, not on the scope, when it is worked from another position than the page had.
+export function scenarioStart({choice, position, was, now}) {
+  const scenario = choice > 0;
+  const moved = scenario && position === 0 && now !== was;
+  return {
+    speed: scenario ? 1 : null,
+    note: moved ? `Position changed from ${was} to ${now}: the aircraft of this scenario are worked from ${now}.` : '',
+  };
+}
+
 export function recordedTime(seconds) {
   return new Date((SESSION_START_UTC_S + seconds) * 1000).toISOString().replace('.000Z', 'Z');
 }
