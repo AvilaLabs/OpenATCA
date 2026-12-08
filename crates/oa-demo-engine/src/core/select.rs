@@ -120,6 +120,11 @@ impl DemoEngine {
             .collect()
     }
 
+    /// The room the frame's display list was made with.
+    pub fn list_caps(&self) -> oa_display::core::list::ListCaps {
+        self.display_list.caps
+    }
+
     /// The selected aircraft, if there is one.
     pub fn selected_address(&self) -> Option<u32> {
         interaction::selected_address(&self.interaction)
@@ -139,7 +144,7 @@ impl DemoEngine {
         });
         self.last_click = Some((x, y));
         let selected = interaction::selected_address(&self.interaction);
-        if same_spot && found.len() > 1 {
+        if same_spot {
             if let Some(at) = found.iter().position(|&(_, a)| Some(a) == selected) {
                 return found.get((at + 1) % found.len()).map(|&(_, a)| a);
             }

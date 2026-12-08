@@ -1503,9 +1503,7 @@ impl DemoEngine {
         let Some((a, b)) = self.priority_pair else {
             return false;
         };
-        let (a, b) = (self.name_of(a), self.name_of(b));
-        row.split_once('/')
-            .is_some_and(|(x, y)| (x == a && y == b) || (x == b && y == a))
+        is_pair_row(row, &self.name_of(a), &self.name_of(b))
     }
 
     /// The pair of aircraft a scenario is about, by their addresses, or none in free play.
@@ -1570,9 +1568,7 @@ impl DemoEngine {
         }
         // Stable: pairs that cannot be seen first, each group in alert order.
         let mut order: Vec<&(String, CaPair)> = pairs.iter().collect();
-        order.sort_by_key(|(row, state)| {
-            (!self.is_scenario_pair(row), matches!(state, CaPair::Drawn))
-        });
+        order.sort_by_key(|(_, state)| matches!(state, CaPair::Drawn));
         let listed = order.len().min(CA_LIST_ROWS);
         let mut lines = Vec::with_capacity(1 + listed);
         let mut heading = String::from("CA ");
@@ -3285,6 +3281,12 @@ fn unit_of(word: &str) -> Option<DemoUnit> {
     .find(|unit| unit.name() == word)
 }
 
+/// Whether a row of the alert list, `CALLSIGN/CALLSIGN`, names exactly this pair, in either order.
+fn is_pair_row(row: &str, a: &str, b: &str) -> bool {
+    row.split_once('/')
+        .is_some_and(|(x, y)| (x == a && y == b) || (x == b && y == a))
+}
+
 /// A word that may be a flight identifier: a callsign or a computer ID, letters and digits.
 fn is_flid(word: &str) -> bool {
     (1..=8).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -4841,6 +4843,92 @@ mod tests {
         let (outer, place) = choose(&ring);
         assert!(place >= 8 && ring.iter().all(|&b| super::overlap_area(outer, b) == 0));
         Ok(())
+    }
+    // The placement moves a block's rows and the alert tag above them together and no others: four rows of the ERAM look,
+    // three of the product's preview, and a fifth text at the same place stays where it was. REQ: OA-DEMO-022
+    #[test]
+    fn the_placement_moves_four_rows_of_a_recorded_block_and_three_of_the_preview(
+    ) -> Result<(), super::DisplayError> {
+        let projection = super::projection_new(419_800_000, -878_000_000, 80.0, 1280, 720, 104)?;
+        let (cx, cy) = super::project(&projection, 419_800_000, -878_000_000).expect("the centre");
+        for (ord, moved) in [(false, 4), (true, 3)] {
+            let mut list = super::list_new(super::ListCaps {
+                lines: 16,
+                rects: 0,
+                circles: 0,
+                polylines: 0,
+                poly_vertices: 0,
+                texts: 8,
+                text_bytes: 128,
+            })?;
+            // An alert tag above the rows, as a conflict puts one, then the rows.
+            super::push_text(
+                &mut list,
+                (cx + 14 * 16, cy - 30 * 16 - 14 * 16),
+                10,
+                0,
+                1,
+                10,
+                "CA",
+            )?;
+            for row in 0..5 {
+                super::push_text(
+                    &mut list,
+                    (cx + 14 * 16, cy - 30 * 16 + row * 14 * 16),
+                    10,
+                    0,
+                    1,
+                    10,
+                    "ROW",
+                )?;
+            }
+            let before = list.texts.y.clone();
+            let mut drawn = Vec::new();
+            let counts = super::declutter_labels(
+                &mut list,
+                &projection,
+                &[(419_800_000, -878_000_000)],
+                &[*b"ABC1\0\0\0\0"],
+                ord,
+                &mut drawn,
+            )?;
+            assert_eq!(counts.0, 1);
+            // The first rows moved by one step together, and the rest did not move.
+            let step: Vec<i32> = list
+                .texts
+                .y
+                .iter()
+                .zip(&before)
+                .map(|(a, b)| a - b)
+                .collect();
+            assert!(
+                step[0] != 0,
+                "the block is placed away from the symbol: {step:?}"
+            );
+            assert!(
+                step[..=moved].iter().all(|&d| d == step[0]),
+                "{ord}: {step:?}"
+            );
+            assert!(step[moved + 1..].iter().all(|&d| d == 0), "{ord}: {step:?}");
+            // And the box it reports is that of the rows it moved.
+            assert_eq!(drawn.len(), 1);
+            let rows = super::text_bounds(&list, 0, moved + 1);
+            assert_eq!(drawn[0].1, rows);
+            // It is the tag and the rows: the tag's top is the box's top.
+            assert_eq!(drawn[0].1.y0, super::text_bounds(&list, 0, 1).y0);
+        }
+        Ok(())
+    }
+    // The row of the scenario's pair is the two callsigns in either order, and a row with one of them is not.
+    // REQ: OA-DEMO-021
+    #[test]
+    fn a_row_is_the_scenarios_pair_only_when_it_names_both() {
+        assert!(super::is_pair_row("DAL530/UAL1305", "DAL530", "UAL1305"));
+        assert!(super::is_pair_row("UAL1305/DAL530", "DAL530", "UAL1305"));
+        assert!(!super::is_pair_row("DAL530/UAL1", "DAL530", "UAL1305"));
+        assert!(!super::is_pair_row("XYZ1/UAL1305", "DAL530", "UAL1305"));
+        assert!(!super::is_pair_row("DAL530/DAL530", "DAL530", "UAL1305"));
+        assert!(!super::is_pair_row("DAL530UAL1305", "DAL530", "UAL1305"));
     }
     // A place whose leader line would run through another block is not taken while another is
     // free. REQ: OA-DSP-149

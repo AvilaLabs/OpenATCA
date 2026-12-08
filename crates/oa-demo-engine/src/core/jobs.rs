@@ -45,7 +45,7 @@ pub(super) struct JobState {
     pub counts: JobCounts,
     /// Whether each aircraft was inside the airspace a second ago, by address.
     inside: BTreeMap<u32, bool>,
-    last_second: Option<u64>,
+    last_ms: Option<u64>,
 }
 
 impl DemoEngine {
@@ -104,9 +104,12 @@ impl DemoEngine {
     /// [`LOOKAHEAD_S`] seconds on, carried by its velocity and climb rate.
     fn forecast(&self, ix: usize) -> Option<Forecast> {
         let history = self.histories.get(ix)?;
+        if !history.present {
+            return None;
+        }
         let key = synthetic_address(u16::try_from(ix).ok()?);
         let (row, _, _) = tracker_predict(&self.tracker, key, self.current_ns)?;
-        if !history.present || !row.alt_ft.is_finite() {
+        if !row.alt_ft.is_finite() {
             return None;
         }
         let now = self.in_airspace(row.lat_e7, row.lon_e7, row.alt_ft);
@@ -155,11 +158,15 @@ impl DemoEngine {
         if !self.job.on || self.sector_ring.is_empty() {
             return;
         }
-        let second = virtual_ms / 1_000;
-        if self.job.last_second == Some(second) {
+        // Once a second of session time, however often the engine is advanced.
+        if self
+            .job
+            .last_ms
+            .is_some_and(|last| virtual_ms < last + 1_000)
+        {
             return;
         }
-        self.job.last_second = Some(second);
+        self.job.last_ms = Some(virtual_ms);
         for ix in 0..self.histories.len() {
             let Some((address, row, now, soon)) = self.forecast(ix) else {
                 continue;

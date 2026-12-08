@@ -374,3 +374,80 @@ fn the_job_of_each_position_over_the_hour_is_offers_in_and_handoffs_out() {
         }
     });
 }
+
+// The room of the recorded demo's frame is what the placement, the marks and the banner need: pinned so that a change to
+// any of its parts is a decision. REQ: OA-DSP-160
+#[test]
+fn the_list_of_the_recorded_demo_has_the_room_its_parts_add_up_to() {
+    with_room(|| {
+        let owned = Owned::new();
+        let demo = WebDemo::new(&owned.assets(), 4).unwrap();
+        assert_eq!(demo.list_caps(), [3178, 2180, 289, 0, 0, 1025, 20907]);
+    });
+}
+
+// The position line carries the job's counts in free play, as they are, and a scenario has no such line.
+// REQ: OA-DEMO-023
+#[test]
+fn the_position_line_says_the_counts_of_the_job_in_free_play_and_not_in_a_scenario() {
+    with_room(|| {
+        let owned = Owned::new();
+        let mut free = WebDemo::new(&owned.assets(), 4).unwrap();
+        step(&mut free, 400);
+        free.render().unwrap();
+        let c = free.job_counts();
+        assert!(c.offers_in > 0 && c.no_handoff > 0);
+        let want = format!(
+            "IN {}  OUT {}  LEFT UNHANDED {}",
+            c.offers_in, c.handoffs_out, c.no_handoff
+        );
+        assert_eq!(
+            free.scope_texts().iter().filter(|t| **t == want).count(),
+            1,
+            "{want}"
+        );
+        let at = free.scope_texts().iter().position(|t| *t == want).unwrap();
+        assert_eq!(free.scope_text_places()[at], (500, 32));
+        let mut scenario = scenario(&owned, 2, 30);
+        scenario.render().unwrap();
+        assert!(!scenario
+            .scope_texts()
+            .iter()
+            .any(|t| t.starts_with("IN ") && t.contains("LEFT UNHANDED")));
+        assert_eq!(scenario.job_counts(), JobCounts::default());
+    });
+}
+
+// The neighbour that offers an aircraft is the one on the side of the sector it comes from: over the hour the offers at
+// each position by WEST, EAST, NORTH and SOUTH are these.
+// REQ: OA-DEMO-023
+#[test]
+fn the_neighbour_that_offers_is_the_one_on_the_side_the_aircraft_comes_from() {
+    with_room(|| {
+        let owned = Owned::new();
+        let want = [
+            [8, 32, 14, 9],
+            [28, 8, 48, 4],
+            [32, 27, 9, 23],
+            [36, 13, 22, 13],
+        ];
+        for position in 1..=4_u32 {
+            let mut demo = WebDemo::new(&owned.assets(), position << 2).unwrap();
+            let mut seen = std::collections::BTreeMap::new();
+            while !demo.step().unwrap() {
+                for (address, _) in demo.job_to_do().0 {
+                    if let Some(unit) = demo.offered_by(address) {
+                        seen.entry(address).or_insert(unit);
+                    }
+                }
+            }
+            let count = |unit: &str| seen.values().filter(|u| **u == unit).count();
+            let got = [count("WEST"), count("EAST"), count("NORTH"), count("SOUTH")];
+            assert_eq!(
+                got,
+                want[position as usize - 1],
+                "position {position}: WEST, EAST, NORTH, SOUTH"
+            );
+        }
+    });
+}

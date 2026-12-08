@@ -487,6 +487,12 @@ fn the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_g
             assert_ne!(demo.response(), "UAL499 HANDOFF ACCEPTED BY EAST");
             step(&mut demo, 2);
             assert_eq!(demo.response(), "UAL499 HANDOFF ACCEPTED BY EAST");
+            // Once the neighbour has it, an entry on it is refused and says who has it.
+            enter(&mut demo, "QZ 340 UAL499");
+            assert_eq!(
+                demo.response(),
+                "REFUSED: UAL499 NOT OWNED BY THIS POSITION. EAST HAS IT NOW"
+            );
             // A second offer of what is already offered is refused by the product's own rule.
             enter(&mut demo, "EAST UAL499");
             assert!(
@@ -496,5 +502,53 @@ fn the_flight_alone_or_accept_takes_an_offered_handoff_and_a_unit_and_a_flight_g
             );
         }
         let _ = UAL499;
+    });
+}
+
+// A word that is not a flight identifier (a character that is not a letter or digit, or longer than eight) is not looked
+// up as one, and the entry is refused as the line it is.
+// REQ: OA-DEMO-019
+#[test]
+fn a_word_that_cannot_be_a_flight_identifier_is_not_looked_up_as_one() {
+    with_room(|| {
+        let owned = Owned::new();
+        let mut demo = scenario(&owned, 1 + 2 * 4, 181);
+        let unknown = "REFUSED: UNKNOWN OR MALFORMED CONSOLE ACTION";
+        // Not an identifier: refused as a line, not looked up.
+        for line in ["UAL_1", "ABCDEFGHI", "B_"] {
+            enter(&mut demo, line);
+            assert_eq!(demo.response(), unknown, "{line}");
+        }
+        // One to eight letters and digits are, and are looked up and refused by name when no aircraft has them.
+        for line in ["A", "ABCDEFGH", "ZZ9"] {
+            enter(&mut demo, line);
+            assert_eq!(
+                demo.response(),
+                format!("REFUSED: UNKNOWN ENTRY, AND NO AIRCRAFT {line} ON THE SCOPE"),
+                "{line}"
+            );
+        }
+    });
+}
+
+// `HO EAST` hands off the selected aircraft, as `HO_OFFER EAST` does, and `HO EAST DAL530` names it.
+// REQ: OA-DEMO-019
+#[test]
+fn the_ho_form_offers_the_selected_or_the_named_aircraft() {
+    with_room(|| {
+        let owned = Owned::new();
+        let mut demo = scenario(&owned, 1 + 2 * 4, 181);
+        enter(&mut demo, "SELECT DAL530");
+        enter(&mut demo, "HO EAST");
+        assert_eq!(demo.response(), "OFFERED TO EAST. EAST TAKES IT IN 10 S");
+        let mut other = scenario(&owned, 1 + 2 * 4, 181);
+        enter(&mut other, "HO WEST DAL530");
+        assert_eq!(other.response(), "OFFERED TO WEST. WEST TAKES IT IN 10 S");
+        enter(&mut other, "HO SOMEWHERE DAL530");
+        assert!(
+            other.response().starts_with("REFUSED:"),
+            "{}",
+            other.response()
+        );
     });
 }

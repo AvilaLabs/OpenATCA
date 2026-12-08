@@ -130,6 +130,31 @@
       "requirement_id": "OA-DEMO-023",
       "file": "crates/oa-demo-engine/tests/scenario_view.rs",
       "test_name": "the_job_of_each_position_over_the_hour_is_offers_in_and_handoffs_out"
+    },
+    {
+      "requirement_id": "OA-DSP-160",
+      "file": "crates/oa-demo-engine/tests/select_geometry.rs",
+      "test_name": "the_pick_radius_is_twelve_pixels_and_round"
+    },
+    {
+      "requirement_id": "OA-DSP-160",
+      "file": "crates/oa-demo-engine/tests/select_geometry.rs",
+      "test_name": "aircraft_under_a_pixel_come_nearest_first_by_the_middle_of_what_was_hit"
+    },
+    {
+      "requirement_id": "OA-DSP-160",
+      "file": "crates/oa-demo-engine/tests/select_geometry.rs",
+      "test_name": "a_click_two_pixels_away_is_the_same_spot_and_three_pixels_away_is_not"
+    },
+    {
+      "requirement_id": "OA-DSP-160",
+      "file": "crates/oa-demo-engine/tests/select_geometry.rs",
+      "test_name": "the_hover_box_is_drawn_exactly_about_the_symbol_and_the_block"
+    },
+    {
+      "requirement_id": "OA-DEMO-023",
+      "file": "crates/oa-demo-engine/tests/scenario_view.rs",
+      "test_name": "the_neighbour_that_offers_is_the_one_on_the_side_the_aircraft_comes_from"
     }
   ],
   "proof_refs": []

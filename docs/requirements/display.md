@@ -1964,7 +1964,10 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     `a_click_anywhere_on_a_block_selects_it_unless_another_is_there_too`,
     `with_two_aircraft_under_the_cursor_the_nearer_is_picked_and_a_second_click_takes_the_other`,
     `the_selection_says_callsign_altitude_and_type_and_never_the_address`,
-    `a_block_does_not_move_or_change_when_its_aircraft_is_selected`, `the_hover_marks_the_aircraft_and_is_not_logged`).
+    `a_block_does_not_move_or_change_when_its_aircraft_is_selected`, `the_hover_marks_the_aircraft_and_is_not_logged`),
+    `crates/oa-demo-engine/tests/select_geometry.rs` (`the_pick_radius_is_twelve_pixels_and_round`,
+    `aircraft_under_a_pixel_come_nearest_first_by_the_middle_of_what_was_hit`,
+    `a_click_two_pixels_away_is_the_same_spot_and_three_pixels_away_is_not`, `the_hover_box_is_drawn_exactly_about_the_symbol_and_the_block`).
 
 ## Raw scope replay restart witness (oa-scope-replay)
 

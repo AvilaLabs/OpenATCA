@@ -198,6 +198,28 @@ impl WebDemo {
         (c.label_overlap_pairs, c.labels_placed)
     }
 
+    /// The room the frame's display list was made with: lines, rects, circles, polylines, vertices, texts, text bytes.
+    pub fn list_caps(&self) -> [usize; 7] {
+        let c = self.session.engine().list_caps();
+        [
+            c.lines,
+            c.rects,
+            c.circles,
+            c.polylines,
+            c.poly_vertices,
+            c.texts,
+            c.text_bytes,
+        ]
+    }
+
+    /// The neighbour that has offered this aircraft to the position and not been answered, by name.
+    pub fn offered_by(&self, address: u32) -> Option<&'static str> {
+        match self.session.engine().handoff_of(address) {
+            Some(crate::Handoff::OfferedToUs(unit)) => Some(unit.name()),
+            _ => None,
+        }
+    }
+
     /// What the job of the position has come to: offers in, handoffs out, left with no handoff.
     pub fn job_counts(&self) -> JobCounts {
         self.session.engine().job_counts()
