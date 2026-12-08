@@ -918,6 +918,34 @@ pub fn run_clip_report(
     clippy::indexing_slicing
 )]
 mod tests {
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_drill_flags_set_their_own_drill() {
+        use crate::scale_drill::{Drill, DrillKind};
+        for (flag, value, kind) in [
+            ("--inject-tracker-failure", "3,9", DrillKind::Nothing),
+            (
+                "--inject-tracker-drop",
+                "3,9,7",
+                DrillKind::Drop { every: 7 },
+            ),
+            ("--inject-output-failure", "3,9", DrillKind::Output),
+        ] {
+            let mut args = ClipArgs::default();
+            let mut rest = vec![value.to_owned()].into_iter();
+            assert_eq!(args.accept(flag, &mut rest), Ok(true), "{flag}");
+            assert_eq!(
+                args.drill,
+                Some(Drill {
+                    from_s: 3,
+                    to_s: 9,
+                    kind
+                }),
+                "{flag}"
+            );
+        }
+    }
+
     use super::*;
     use crate::scale_load::ScaleLoad;
     use crate::scale_run::Counters;

@@ -221,11 +221,13 @@ pub fn verdict(frames: &[DrillFrame], drill: &Drill) -> Result<String, String> {
     let withheld = frames.iter().map(|f| f.withheld_alerts).max().unwrap_or(0);
     let mut text = format!(
         "DRILL {} in seconds {} to {} (exclusive); recovery after {} healthy frames\n\
+         DRILL frames checked {}\n\
          DRILL first raw frame {} ({} s after the fault began); tracks back at {}; raw frames {}; frames with no target drawn {}; fewest drawn in a frame {}; most alerts withheld and counted in a frame {}\n",
         drill.describe(),
         drill.from_s,
         drill.to_s,
         RECOVERY_FRAMES,
+        frames.len(),
         first_raw.map_or("none".to_owned(), |s| s.to_string()),
         first_raw.map_or("none".to_owned(), |s| (s - drill.from_s).to_string()),
         back.map_or("none".to_owned(), |s| s.to_string()),
@@ -475,6 +477,11 @@ mod tests {
         assert!(text.contains("DRILL PASS"), "{text}");
         assert!(text.contains("1 to raw, 1 back"), "{text}");
         assert!(text.contains("first raw frame 14 (2 s after"), "{text}");
+        assert!(text.contains("DRILL frames checked 40\n"), "{text}");
+        assert!(
+            text.contains("DRILL tracker silently drops one report in 4 in seconds 12 to 18"),
+            "{text}"
+        );
         assert!(text.contains("ReportsDropped"), "{text}");
     }
 
@@ -490,6 +497,10 @@ mod tests {
         let text = run_synthetic(&small_config(), &drill).unwrap_or_else(|e| panic!("{e}"));
         assert!(text.contains("DRILL PASS"), "{text}");
         assert!(text.contains("first raw frame 12 (0 s after"), "{text}");
+        assert!(
+            text.contains("DRILL tracker output cannot be built in seconds 12 to 18"),
+            "{text}"
+        );
         assert!(text.contains("OutputUnbuildable"), "{text}");
         assert!(
             text.contains("frames whose output could not be built 6"),
@@ -531,6 +542,24 @@ mod tests {
         assert!(verdict(&run, &drill).is_ok());
     }
 
+    // The alert check reads the last frame of tracks and the first raw one only: alerts shown in
+    // frames that are both tracks, or both raw, ask nothing of the next frame.
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_alert_check_asks_only_of_the_first_raw_frame_after_tracks() {
+        let drill = Drill {
+            from_s: 5,
+            to_s: 8,
+            kind: DrillKind::Nothing,
+        };
+        let back = 8 + i64::from(RECOVERY_FRAMES) - 1;
+        let mut run = frames(5, back, 30);
+        // Tracks to tracks, and raw to raw: nothing asked.
+        run[1].alerts_shown = 3;
+        run[5].alerts_shown = 3;
+        assert!(verdict(&run, &drill).is_ok());
+    }
+
     // REQ: OA-DSP-146
     #[test]
     fn the_new_flags_read_their_windows_and_refuse_the_rest() {
@@ -561,6 +590,10 @@ mod tests {
             assert!(Drill::parse_drop(bad).is_err(), "{bad}");
         }
         assert!(Drill::parse_output("30,20").is_err());
+        // The window starts at 0 or later and ends after it starts.
+        assert_eq!(Drill::parse("0,1").map(|d| (d.from_s, d.to_s)), Ok((0, 1)));
+        assert!(Drill::parse("-1,5").is_err());
+        assert!(Drill::parse("5,5").is_err());
     }
 
     // In normal running no report is left unexplained: the tracker takes it or counts a reason, on

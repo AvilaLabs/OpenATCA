@@ -774,3 +774,111 @@ fn an_unbuilt_frame_keeps_the_callsigns_of_the_tracks() {
     assert_eq!(s.raw.counts().build_faults, 1);
     assert_eq!(s.track_callsigns.len(), 1);
 }
+
+// The diagnostic names exactly the other counters that moved: one flag per counter, in the order of
+// the names, and none for a disposition counter or the offers.
+// REQ: OA-DSP-146
+#[test]
+fn the_diagnostic_flags_exactly_the_other_counters_that_moved() {
+    let before = TrackerStats::default();
+    assert!(other_counters_moved(&before, &before).iter().all(|&m| !m));
+    for (at, name) in OTHER_COUNTER_NAMES.iter().enumerate() {
+        let mut after = before;
+        match *name {
+            "ticks" => after.ticks += 1,
+            "confirmed" => after.confirmed += 1,
+            "moves_peak_active" => after.moves_peak_active += 1,
+            "ended" => after.ended[0] += 1,
+            "nis_n" => after.nis_n += 1,
+            _ => continue,
+        }
+        let moved = other_counters_moved(&before, &after);
+        let flagged: Vec<usize> = (0..moved.len()).filter(|&i| moved[i]).collect();
+        assert_eq!(flagged, [at], "{name}");
+    }
+    let mut after = before;
+    after.applied += 1;
+    after.offered += 1;
+    assert!(other_counters_moved(&before, &after).iter().all(|&m| !m));
+}
+
+// A report no disposition counter explained is reported with the other counters that moved for it,
+// and a run with none says nothing; a silent drop of the drill is counted apart.
+// REQ: OA-DSP-146
+#[test]
+fn the_report_names_the_counters_that_moved_for_the_unexplained_reports() {
+    let raw = answered((false, true), None, &moved(|s| s.ticks += 1), false);
+    assert_eq!(
+        crate::scale_drill::unexplained_moved_line(&raw),
+        "RAW FALLBACK unexplained reports moved these other counters: ticks 1\n"
+    );
+    let raw = answered(
+        (false, true),
+        None,
+        &moved(|s| {
+            s.confirmed += 1;
+            s.ticks += 1;
+        }),
+        false,
+    );
+    assert_eq!(
+        crate::scale_drill::unexplained_moved_line(&raw),
+        "RAW FALLBACK unexplained reports moved these other counters: confirmed 1; ticks 1\n"
+    );
+    let raw = answered((false, true), None, &moved(|s| s.applied += 1), false);
+    assert_eq!(crate::scale_drill::unexplained_moved_line(&raw), "");
+    let raw = answered((true, true), None, &TrackerStats::default(), true);
+    assert_eq!(crate::scale_drill::unexplained_moved_line(&raw), "");
+    assert_eq!(raw.counts().dropped_silently, 1);
+}
+
+// The drill drops one report in N, counted exactly: 30 reports a frame, one in 2.
+// REQ: OA-DSP-146
+#[test]
+fn the_partial_drill_counts_each_report_it_drops() {
+    let mut s = session();
+    surveillance_inject_partial_failure(&mut s, 2);
+    for t in 1..=3 {
+        drilled_frame(&mut s, t, 29);
+    }
+    let c = s.raw.counts();
+    assert_eq!(c.dropped_silently, 45);
+    assert_eq!(c.unexplained, 45);
+}
+
+// A frame the mode withheld whose output cannot be built holds the alerts as the raw picture does:
+// the open conflict alert is neither closed nor lost.
+// REQ: OA-DSP-146
+#[test]
+fn a_withheld_frame_that_cannot_be_built_holds_the_open_alerts() {
+    let mut s = session();
+    for t in 1..=6 {
+        conflict_frame(&mut s, t, false);
+    }
+    assert_eq!(oa_ca::ca_open(&s.ca).len(), 1);
+    surveillance_inject_output_failure(&mut s, true);
+    for t in 7..=9 {
+        let time = t * SECOND_NS;
+        surveillance_begin(&mut s, time).expect("begin");
+        for (k, address) in [A, A + 1].into_iter().enumerate() {
+            let mut event = position(
+                time,
+                time,
+                address,
+                u64::try_from(t).unwrap() * 10 + k as u64,
+            );
+            event.identity.flight_gufi = u128::from(address);
+            surveillance_event(&mut s, &event).expect("event");
+        }
+        surveillance_evaluate_tracking(&mut s, time, false);
+        surveillance_finish_with_visibility(
+            &mut s,
+            None,
+            false,
+            Some(ProductUnavailableReason::OperatorSelectedFlightDataOnly),
+        )
+        .expect("finish");
+        assert_eq!(oa_ca::ca_open(&s.ca).len(), 1, "second {t}");
+    }
+    assert_eq!(s.raw.counts().build_faults, 3);
+}

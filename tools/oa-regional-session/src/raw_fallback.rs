@@ -11,9 +11,9 @@ use oa_scope_replay::raw::RAW_STALE_CUTOFF_NS;
 /// counts moved), at least which, make the frame short. OUR CHOICE: five, as [`FAIL_MIN_OFFERED`].
 /// Measured on the real hour and the synthetic loads, a frame has none (OA-DSP-146).
 pub(crate) const PARTIAL_MIN_UNEXPLAINED: u32 = 5;
-/// A short frame also has at least this many percent of its offers unexplained. OUR CHOICE: 1%,
-/// which is 13 of the real hour's 1,250 a frame, with 0 measured in normal running.
-pub(crate) const PARTIAL_MIN_PERCENT: u64 = 1;
+/// A short frame also has at least this many thousandths of its offers unexplained. OUR CHOICE: 10,
+/// which is 1%, or 13 of the real hour's 1,250 a frame, with 0 measured in normal running.
+pub(crate) const PARTIAL_MIN_PERMILLE: u64 = 10;
 /// The frames the shortfall is judged over, and the short frames among them that are a failure: the
 /// shortfall is held, not a single frame's, and a frame that is not short in between does not hide
 /// it. OUR CHOICE: 3 of the last 5 frames, 5 s at the 1 s frame; the 3rd short frame of 5 trips it
@@ -65,7 +65,7 @@ pub enum RawFallbackCause {
     TrackerFault,
     /// The tracker took some reports and silently dropped others: [`PARTIAL_HOLD_FRAMES`] of the
     /// last [`PARTIAL_WINDOW_FRAMES`] frames each had [`PARTIAL_MIN_UNEXPLAINED`] or more reports,
-    /// and [`PARTIAL_MIN_PERCENT`] percent or more of its offers, that it neither took nor counted
+    /// and [`PARTIAL_MIN_PERMILLE`] thousandths or more of its offers, that it neither took nor counted
     /// a reason for.
     ReportsDropped,
     /// The tracker's output for the frame could not be built for want of room (lost work, a full
@@ -169,8 +169,10 @@ pub struct RawFallback {
     /// reason for.
     frame_offered: u32,
     frame_unexplained: u32,
-    /// The last [`PARTIAL_WINDOW_FRAMES`] frames, newest in the low bit: set when the frame was short.
-    short_recent: u8,
+    /// The last [`PARTIAL_WINDOW_FRAMES`] frames, each place the frame that is that many frames old
+    /// at the next one: set when the frame was short.
+    short_ring: [bool; PARTIAL_WINDOW_FRAMES as usize],
+    short_at: usize,
     /// This frame was short.
     frame_short: bool,
     /// The first build error of the picture in force, for the log.
@@ -369,11 +371,14 @@ impl RawFallback {
         self.unexplained += u64::from(self.frame_unexplained);
         self.max_frame_unexplained = self.max_frame_unexplained.max(self.frame_unexplained);
         let short = self.frame_unexplained >= PARTIAL_MIN_UNEXPLAINED
-            && u64::from(self.frame_unexplained) * 100
-                >= u64::from(self.frame_offered) * PARTIAL_MIN_PERCENT;
+            && u64::from(self.frame_unexplained) * 1000
+                >= u64::from(self.frame_offered) * PARTIAL_MIN_PERMILLE;
         self.frame_short = short;
-        let window = (1u8 << PARTIAL_WINDOW_FRAMES) - 1;
-        self.short_recent = ((self.short_recent << 1) | u8::from(short)) & window;
+        let at = self.short_at % self.short_ring.len();
+        if let Some(slot) = self.short_ring.get_mut(at) {
+            *slot = short;
+        }
+        self.short_at = self.short_at.wrapping_add(1);
     }
 
     /// Notes which other counters the unexplained report just noted moved.
@@ -519,7 +524,7 @@ impl RawFallback {
 
     /// Whether [`PARTIAL_HOLD_FRAMES`] of the last [`PARTIAL_WINDOW_FRAMES`] frames were short.
     fn shortfall_held(&self) -> bool {
-        self.short_recent.count_ones() >= PARTIAL_HOLD_FRAMES
+        self.short_ring.iter().filter(|&&short| short).count() >= PARTIAL_HOLD_FRAMES as usize
     }
 
     fn output_is_stale(&self, time_ns: i64) -> bool {
@@ -815,7 +820,7 @@ mod tests {
     }
 
     // A frame is short at exactly PARTIAL_MIN_UNEXPLAINED unexplained reports and not at one fewer,
-    // and at exactly PARTIAL_MIN_PERCENT percent of its offers and not under.
+    // and at exactly PARTIAL_MIN_PERMILLE thousandths of its offers and not under.
     // REQ: OA-DSP-146
     #[test]
     fn a_frame_is_short_at_the_stated_count_and_percent_and_not_one_under_either() {
@@ -826,10 +831,12 @@ mod tests {
         };
         assert!(run(100, PARTIAL_MIN_UNEXPLAINED));
         assert!(!run(100, PARTIAL_MIN_UNEXPLAINED - 1));
-        // 5 reports in 500 are exactly 1%; in 501 they are under it.
-        assert_eq!(PARTIAL_MIN_PERCENT, 1);
+        // 5 reports in 500 are exactly 1%; in 501 they are under it. Of 1,250 offers, 13 are short and 12 are not.
+        assert_eq!(PARTIAL_MIN_PERMILLE, 10);
         assert!(run(500, 5));
         assert!(!run(501, 5));
+        assert!(run(1250, 13));
+        assert!(!run(1250, 12));
         assert!(run(600, 6));
         assert!(!run(601, 6));
     }
