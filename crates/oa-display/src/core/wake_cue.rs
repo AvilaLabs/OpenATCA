@@ -957,6 +957,17 @@ mod tests {
         assert!(!segment_hits((0, 0), (400, 400), [200, 0, 260, 60], 0));
         assert!(!segment_hits((0, 0), (400, 400), [0, 200, 60, 260], 0));
         assert!(segment_hits((0, 0), (400, 400), [190, 190, 260, 260], 0));
+        // A box whose only contact is one corner on the line, on either side of it.
+        assert!(segment_hits((0, 0), (400, 400), [200, 100, 300, 200], 0));
+        assert!(segment_hits((0, 0), (400, 400), [100, 200, 200, 300], 0));
+        // The pad reaches the same distance on every side.
+        assert!(segment_hits((-16, 0), (-16, 160), r, 16));
+        assert!(segment_hits((176, 0), (176, 160), r, 16));
+        assert!(segment_hits((0, -16), (160, -16), r, 16));
+        assert!(segment_hits((0, 176), (160, 176), r, 16));
+        assert!(!segment_hits((-17, 0), (-17, 160), r, 16));
+        assert!(!segment_hits((0, -17), (160, -17), r, 16));
+        assert!(!segment_hits((0, 177), (160, 177), r, 16));
     }
 
     // Whole-pixel boxes become sixteenths, each side by its own factor; boxes sharing only an
