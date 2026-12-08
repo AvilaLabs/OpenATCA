@@ -27,8 +27,9 @@ pub const FREE_BRIEF: &str =
 
 /// A page choice is a code: the low two bits are the choice (0 is free play, 1 to 3 the scenarios in order) and the
 /// next three the position of our own sector (0 the choice's own, 1 to 4 as [`SectorPosition`] in the order LOW NW,
-/// LOW SE, HIGH NW, HIGH SE). Free play is LOW NW by default. The conflict and level-off
-/// scenarios, whose aircraft are at 9,000 to 12,000 ft over the south-east half, are LOW SE; the handoff scenario's
+/// LOW SE, HIGH NW, HIGH SE). Free play is LOW NW by default. The conflict
+/// scenario, whose aircraft are at 9,000 to 12,000 ft over the south-east half, is LOW SE; the level-off clears UAL2050,
+/// which LOW NW owns, and watches UAL1604, which LOW SE owns, so it is LOW NW; the handoff scenario's
 /// aircraft is at FL350 and enters over the north-west half, where WEST offers it, so it is HIGH NW.
 pub const POSITION_SHIFT: u32 = 2;
 
@@ -50,7 +51,7 @@ pub fn scenario_of(code: u32) -> Result<Option<&'static Scenario>, EngineError> 
 pub fn position_of(code: u32) -> Result<SectorPosition, EngineError> {
     match (code >> POSITION_SHIFT) & 7 {
         0 => Ok(match code & 3 {
-            0 => SectorPosition::LowNw,
+            0 | 3 => SectorPosition::LowNw,
             2 => SectorPosition::HighNw,
             _ => SectorPosition::LowSe,
         }),

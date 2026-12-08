@@ -458,7 +458,7 @@ impl Session {
     /// already typed stays in the entry line. A click on nothing does nothing.
     pub fn click(&mut self, x: i32, y: i32) -> Result<(), EngineError> {
         self.engine.render_frame()?;
-        let Some(address) = self.engine.pick_address(x, y) else {
+        let Some(address) = self.engine.pick_for_click(x, y) else {
             return Ok(());
         };
         let typed = String::from(self.engine.entry_text());

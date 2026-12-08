@@ -8,6 +8,7 @@ pub mod drill;
 pub mod guide;
 pub mod handoff;
 pub mod script;
+pub mod select;
 pub mod terrain;
 
 extern crate alloc;
@@ -652,6 +653,11 @@ pub struct DemoEngine {
     earlier_response: String,
     /// Who holds each flight a handoff has touched (recorded traffic only, OA-DEMO-009).
     handoffs: HandoffTable,
+    /// Where each aircraft and its block was drawn in the last frame, for a click and the marks.
+    drawn_aircraft: Vec<select::DrawnAircraft>,
+    /// The aircraft the pointer is on, and where the last click was (page state, never logged).
+    hover: Option<u32>,
+    last_click: Option<(i32, i32)>,
     /// The owner of each such flight in address order, rebuilt for each frame.
     ownership: Vec<BlockOwnership>,
     /// What the last frame drew of the traffic: its ownership counts are public.
@@ -919,13 +925,15 @@ impl DemoEngine {
             &safety,
             &ListCaps {
                 // The conflict-alert list: a heading and its rows.
-                texts: (if config.recorded { 24 } else { 5 })
+                texts: (if config.recorded { 26 } else { 5 })
                     + CA_LIST_TEXTS
                     + eram::banner_caps(eram::BANNER_ROWS).texts,
-                text_bytes: (if config.recorded { 2048 } else { 512 })
+                text_bytes: (if config.recorded { 2048 + select::SELECTION_TEXT_BYTES } else { 512 })
                     + CA_LIST_TEXT_BYTES
                     + eram::banner_caps(eram::BANNER_ROWS).text_bytes,
-                lines: cap + eram::banner_caps(eram::BANNER_ROWS).lines,
+                lines: cap
+                    + eram::banner_caps(eram::BANNER_ROWS).lines
+                    + if config.recorded { select::MARK_LINES } else { 0 },
                 // The recorded demo draws the header band, the console band and the banner as rectangles.
                 rects: if config.recorded { 3 } else { 0 },
                 circles: 0,
@@ -1050,6 +1058,9 @@ impl DemoEngine {
             response: String::new(),
             earlier_response: String::new(),
             handoffs: HandoffTable::new(),
+            drawn_aircraft: Vec::with_capacity(cap),
+            hover: None,
+            last_click: None,
             ownership: Vec::with_capacity(handoff::MAX_HANDOFFS),
             last_traffic: TrafficStats::default(),
             current_virtual_ms: None,
@@ -1278,12 +1289,6 @@ impl DemoEngine {
         best.map(|(_, ix)| ix)
     }
 
-    /// The address of the aircraft a click at this pixel would select, if there is one.
-    pub fn pick_address(&self, x: i32, y: i32) -> Option<u32> {
-        let ix = self.pick_index(x, y)?;
-        self.target_views.get(ix).map(|view| view.address)
-    }
-
     /// Turns the hash of each drawn frame on or off. It is on in a new engine; off, a frame's
     /// `pixel_digest` is all zero and its pixels are the same.
     pub fn set_frame_digests(&mut self, on: bool) {
@@ -1338,13 +1343,16 @@ impl DemoEngine {
         if self.config.recorded {
             lift_interaction_text(&mut self.display_list);
         }
+        let mut block_boxes = Vec::with_capacity(self.target_positions.len());
         let (labels, overlaps, outside_overlaps, inside_overlaps) = declutter_labels(
             &mut self.display_list,
             &self.projection,
             &self.target_positions,
             oa_display::core::traffic::targets_columns(&self.target_set).callsign,
             !self.config.recorded,
+            &mut block_boxes,
         )?;
+        self.note_drawn(&block_boxes);
         self.counters.labels_placed = labels as u64;
         self.counters.label_overlap_pairs = overlaps as u64;
         self.counters.label_overlap_pairs_outside_terminal = outside_overlaps as u64;
@@ -1383,6 +1391,8 @@ impl DemoEngine {
         }
         if self.config.recorded {
             self.draw_entry_lines()?;
+            self.retitle_selection()?;
+            self.draw_selection_marks()?;
         }
         self.digest = if self.frame_digests {
             render_in(
@@ -1886,24 +1896,21 @@ impl DemoEngine {
 
     /// Aircraft that no handoff has touched are owned when they are inside our own sector, its ring and its altitude
     /// band, and not owned outside it, so the product draws the full block for ours and the limited, other-position
-    /// block for the rest. The selected aircraft keeps a full block: with no entry it is of unknown ownership, drawn
-    /// green with a full block, which claims nothing.
+    /// block for the rest. A selected aircraft keeps the block it had, so that a click moves nothing.
     fn own_sector_blocks(&mut self) {
         if self.sector_ring.is_empty() {
             return;
         }
-        let selected = interaction::selected_address(&self.interaction);
         for ((view, &(lat, lon)), &alt) in self
             .target_views
             .iter()
             .zip(&self.target_positions)
             .zip(&self.target_alts)
         {
-            if Some(view.address) == selected
-                || self
-                    .ownership
-                    .iter()
-                    .any(|entry| entry.address == view.address)
+            if self
+                .ownership
+                .iter()
+                .any(|entry| entry.address == view.address)
             {
                 continue;
             }
@@ -2221,8 +2228,6 @@ impl DemoEngine {
     }
 
     fn apply_recorded_entry(&mut self, line: &str) -> Result<String, String> {
-        use oa_display::core::console::{parse_demo, ConsoleAction, DemoAction, PilotEntry};
-        use oa_display::core::interaction::Intent;
         let words: Vec<&str> = line.split_ascii_whitespace().collect();
         if let Some(parsed) =
             oa_relief::core::signin::parse_signin_for(&words, SectorPosition::ALL.len())
@@ -2232,22 +2237,127 @@ impl DemoEngine {
         if words.first() == Some(&"FILTER") {
             return self.apply_filter_entry(line.trim());
         }
-        let clearance = match parse_demo(line.trim())? {
-            DemoAction::Handoff(entry) => return self.apply_handoff(entry),
-            DemoAction::Pilot(PilotEntry::Heading(d)) => Clearance::Heading(d),
-            DemoAction::Pilot(PilotEntry::Speed(kt)) => Clearance::Speed(kt),
-            DemoAction::Pilot(PilotEntry::Resume) => Clearance::Resume,
-            DemoAction::Console(ConsoleAction::Intent(Intent::SetAssignedAltitude(ft))) => {
-                Clearance::Altitude(ft)
+        let entry = self.read_entry(&words)?;
+        match entry.what {
+            What::SelectAddress(address) => return self.select_by_address(address),
+            What::Select => {
+                let flid = entry.flid.ok_or("SELECT AN AIRCRAFT FIRST")?;
+                let address = self.resolve_flid(flid)?;
+                return self.select_by_address(address);
             }
-            DemoAction::Console(ConsoleAction::Select(address)) => {
-                return self.select_by_address(address)
+            What::Bare => {
+                // A flight identifier alone: it accepts the handoff offered to this position, and when none is
+                // offered it selects, as a click on the aircraft does (TC-TN06/04 3.2.2.1).
+                let flid = entry.flid.ok_or("SELECT AN AIRCRAFT FIRST")?;
+                let address = self
+                    .resolve_flid(flid)
+                    .map_err(|named| alloc::format!("UNKNOWN ENTRY, AND {named}"))?;
+                return match self.handoffs.get(address) {
+                    Some(Handoff::OfferedToUs(_)) => self.accept_handoff(address, None),
+                    _ => self.select_by_address(address),
+                };
             }
-            DemoAction::Console(_) => return Err("NOT IN THIS DEMO BUILD YET".into()),
+            _ => {}
+        }
+        // The aircraft the entry is about: the one it names, or else the selected one.
+        let address = match entry.flid {
+            Some(flid) => self.resolve_flid(flid)?,
+            None => interaction::selected_address(&self.interaction).ok_or("SELECT AN AIRCRAFT FIRST")?,
         };
-        let selected = interaction::selected_address(&self.interaction)
-            .and_then(|addr| self.index_of_address(addr))
-            .ok_or("SELECT AN AIRCRAFT FIRST")?;
+        match entry.what {
+            What::Accept(unit) => self.accept_handoff(address, unit),
+            What::Offer(unit) => {
+                self.require_owned(address)?;
+                self.offer_handoff(address, unit)
+            }
+            What::Clearance(clearance) => {
+                self.require_owned(address)?;
+                self.clear_aircraft(address, clearance)
+            }
+            What::SelectAddress(_) | What::Select | What::Bare => Err(String::new()),
+        }
+    }
+
+    /// Reads an entry that is not a sign-in or a filter: the product's words (`parse_demo`), and the forms that name
+    /// the aircraft. A flight identifier is a callsign or the computer ID of the block, and follows the entry as
+    /// ERAM's does: `QZ 110 UAL2064` (the assigned altitude in hundreds of feet), `WEST UAL2064` (a handoff to
+    /// WEST), `UAL2064` alone (accept), and the product's `ASSIGNED 11000 UAL2064`, `HEADING`, `SPEED`, `RESUME`,
+    /// `HO_OFFER` and `HO_ACCEPT` with the identifier last. Without one the entry is about the selected aircraft.
+    fn read_entry<'a>(&self, words: &[&'a str]) -> Result<Entry<'a>, String> {
+        use oa_display::core::console::{parse_demo, ConsoleAction, DemoAction, PilotEntry};
+        use oa_display::core::interaction::Intent;
+        let unit_word = unit_of;
+        // How many words follow the verb before the identifier.
+        let arity = |verb: &str| match verb {
+            "ASSIGNED" | "QZ" | "HEADING" | "SPEED" | "HO_OFFER" | "HO_ACCEPT" | "HO" => Some(1),
+            "RESUME" | "ACCEPT" => Some(0),
+            _ => None,
+        };
+        let (head, flid): (&[&str], Option<&'a str>) = match words {
+            [verb, rest @ ..] if arity(verb).is_some_and(|n| rest.len() == n + 1) => {
+                (&words[..words.len() - 1], words.last().copied())
+            }
+            _ => (words, None),
+        };
+        match head {
+            ["SELECT", word] => {
+                return Ok(match self.resolve_flid(word) {
+                    Ok(_) => Entry::new(What::Select, words.get(1).copied()),
+                    Err(named) => Entry::new(hex_select(word).map_err(|_| named)?, None),
+                });
+            }
+            ["QZ", n] => {
+                let hundreds = n
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|h| n.bytes().all(|b| b.is_ascii_digit()) && (10..=450).contains(h))
+                    .ok_or("QZ TAKES 10 TO 450, HUNDREDS OF FEET")?;
+                return Ok(Entry::new(What::Clearance(Clearance::Altitude(hundreds as i32 * 100)), flid));
+            }
+            ["HO", unit] => {
+                let unit = unit_word(unit).ok_or(oa_display::core::console::HANDOFF_UNIT_REFUSAL)?;
+                return Ok(Entry::new(What::Offer(unit), flid));
+            }
+            ["ACCEPT"] => return Ok(Entry::new(What::Accept(None), flid)),
+            [unit, name] if unit_word(unit).is_some() && flid.is_none() => {
+                return Ok(Entry::new(What::Offer(unit_of(unit).ok_or("")?), Some(name)));
+            }
+            _ => {}
+        }
+        match parse_demo(&head.join(" ")) {
+            Ok(DemoAction::Handoff(HandoffEntry::Offer(unit))) => Ok(Entry::new(What::Offer(unit), flid)),
+            Ok(DemoAction::Handoff(HandoffEntry::Accept(unit))) => {
+                Ok(Entry::new(What::Accept(Some(unit)), flid))
+            }
+            Ok(DemoAction::Pilot(PilotEntry::Heading(d))) => {
+                Ok(Entry::new(What::Clearance(Clearance::Heading(d)), flid))
+            }
+            Ok(DemoAction::Pilot(PilotEntry::Speed(kt))) => {
+                Ok(Entry::new(What::Clearance(Clearance::Speed(kt)), flid))
+            }
+            Ok(DemoAction::Pilot(PilotEntry::Resume)) => {
+                Ok(Entry::new(What::Clearance(Clearance::Resume), flid))
+            }
+            Ok(DemoAction::Console(ConsoleAction::Intent(Intent::SetAssignedAltitude(ft)))) => {
+                Ok(Entry::new(What::Clearance(Clearance::Altitude(ft)), flid))
+            }
+            Ok(DemoAction::Console(ConsoleAction::Select(address))) => {
+                Ok(Entry::new(What::SelectAddress(address), None))
+            }
+            Ok(DemoAction::Console(_)) => Err("NOT IN THIS DEMO BUILD YET".into()),
+            // A word that is no entry may be an aircraft: its identifier alone.
+            Err(_) if words.len() == 1 && words.first().is_some_and(|w| is_flid(w)) => {
+                Ok(Entry::new(What::Bare, words.first().copied()))
+            }
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    /// Flies a clearance with the simulated pilot of an aircraft.
+    fn clear_aircraft(&mut self, address: u32, clearance: Clearance) -> Result<String, String> {
+        let selected = self
+            .index_of_address(address)
+            .ok_or("NO SUCH AIRCRAFT ON THE SCOPE")?;
         let tick_ms = i64::div_euclid(self.last_tick_ns - self.config.epoch_unix_ns, 1_000_000);
         // A refused clearance leaves the aircraft on its recording: the pilot is kept only once the
         // clearance has been taken.
@@ -2451,17 +2561,31 @@ impl DemoEngine {
         })
     }
 
-    /// `HO_OFFER unit` and `HO_ACCEPT unit` on the selected aircraft (OA-DEMO-009).
-    fn apply_handoff(&mut self, entry: HandoffEntry) -> Result<String, String> {
-        let address =
-            interaction::selected_address(&self.interaction).ok_or("SELECT AN AIRCRAFT FIRST")?;
-        match entry {
-            HandoffEntry::Offer(unit) => {
-                let now_ms = self.current_virtual_ms.unwrap_or(0);
-                self.handoffs.offer(address, unit, now_ms)?;
-            }
-            HandoffEntry::Accept(unit) => self.handoffs.accept(address, unit)?,
+    /// `HO_OFFER unit`, `unit flight`: this position offers an aircraft it owns to a neighbour (OA-DEMO-009). An
+    /// aircraft that no handoff has touched and is in our own sector is ours by the sector, and is entered in the
+    /// table as ours before it is offered.
+    fn offer_handoff(&mut self, address: u32, unit: DemoUnit) -> Result<String, String> {
+        if self.handoffs.get(address).is_none() && !self.sector_ring.is_empty() {
+            self.handoffs.claim(address)?;
         }
+        let now_ms = self.current_virtual_ms.unwrap_or(0);
+        self.handoffs.offer(address, unit, now_ms)?;
+        Ok("ACCEPTED".into())
+    }
+
+    /// `HO_ACCEPT unit`, `ACCEPT`, a flight identifier alone: the handoff a neighbour has offered to this position.
+    /// With no unit named, the one that offered it.
+    fn accept_handoff(&mut self, address: u32, unit: Option<DemoUnit>) -> Result<String, String> {
+        let offered = match self.handoffs.get(address) {
+            Some(Handoff::OfferedToUs(from)) => Some(from),
+            _ => None,
+        };
+        let from = unit.or(offered).ok_or_else(|| {
+            let mut text = String::from("NO HANDOFF IS OFFERED FOR ");
+            text.push_str(&self.name_of(address));
+            text
+        })?;
+        self.handoffs.accept(address, from)?;
         Ok("ACCEPTED".into())
     }
 
@@ -2575,7 +2699,7 @@ impl DemoEngine {
         {
             self.coordination.id = h.callsign;
         }
-        Ok("ACCEPTED".into())
+        Ok(self.selection_text(address))
     }
 
     fn virtual_to_unix_ns(&self, virtual_ms: i64) -> Result<i64, EngineError> {
@@ -3055,6 +3179,48 @@ fn final_monitor_off(floor_ft: i32) -> String {
 }
 
 /// A callsign as text: the bytes up to the first padding.
+/// What an entry of the recorded demo asks for.
+enum What {
+    /// `SELECT` with a flight identifier.
+    Select,
+    /// `SELECT` with a hexadecimal address, the form the input log and the scenarios keep.
+    SelectAddress(u32),
+    /// A flight identifier alone.
+    Bare,
+    Clearance(Clearance),
+    Offer(DemoUnit),
+    Accept(Option<DemoUnit>),
+}
+
+/// An entry read: what it asks and the flight identifier it names, if it names one.
+struct Entry<'a> {
+    what: What,
+    flid: Option<&'a str>,
+}
+
+impl<'a> Entry<'a> {
+    const fn new(what: What, flid: Option<&'a str>) -> Self {
+        Self { what, flid }
+    }
+}
+
+/// The neighbour a word names.
+fn unit_of(word: &str) -> Option<DemoUnit> {
+    [DemoUnit::West, DemoUnit::East, DemoUnit::North, DemoUnit::South]
+        .into_iter()
+        .find(|unit| unit.name() == word)
+}
+
+/// A word that may be a flight identifier: a callsign or a computer ID, letters and digits.
+fn is_flid(word: &str) -> bool {
+    (1..=8).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// `SELECT` with a hexadecimal address.
+fn hex_select(word: &str) -> Result<What, String> {
+    oa_display::core::console::parse_address(word, "SELECT").map(What::SelectAddress)
+}
+
 fn callsign_text(callsign: &[u8; 8]) -> String {
     callsign
         .iter()
@@ -3550,7 +3716,11 @@ fn declutter_labels(
     positions: &[(i32, i32)],
     callsigns: &[[u8; 8]],
     ord: bool,
+    drawn: &mut Vec<(usize, LabelBounds)>,
 ) -> Result<(usize, usize, usize, usize), DisplayError> {
+    // The block of the ERAM look has a fourth row, the destination; the preview's has three.
+    let max_rows = if ord { 3 } else { 4 };
+    let mut origin = [0usize; ENGINE_CAPACITY];
     let mut targets = [(0, 0); ENGINE_CAPACITY];
     let mut keys = [[0u8; 8]; ENGINE_CAPACITY];
     let mut near_airport = [false; ENGINE_CAPACITY];
@@ -3563,6 +3733,9 @@ fn declutter_labels(
                 keys.get_mut(count),
                 near_airport.get_mut(count),
             ) {
+                if let Some(o) = origin.get_mut(count) {
+                    *o = source;
+                }
                 *slot = at;
                 *key = callsigns.get(source).copied().unwrap_or([0; 8]);
                 *near = ord && ord_distance_m(lat, lon).is_some_and(|d| d <= 5.0 * 1852.0);
@@ -3589,7 +3762,7 @@ fn declutter_labels(
             continue;
         };
         let mut end = start;
-        while end < start + 3
+        while end < start + max_rows
             && list.texts.layer.get(end) == Some(&10)
             && list.texts.x.get(end) == Some(&old_x)
             && list
@@ -3721,6 +3894,18 @@ fn declutter_labels(
                 *y += (bounds.y0 - old.y0) * 16;
             }
         }
+        // Where a click on the block lands: its rows and the alert tag above them.
+        let mut hit = text_bounds(list, start, end);
+        if let Some(t) = tag {
+            let tag_box = text_bounds(list, t, t + 1);
+            hit = LabelBounds {
+                x0: hit.x0.min(tag_box.x0),
+                y0: hit.y0.min(tag_box.y0),
+                x1: hit.x1.max(tag_box.x1),
+                y1: hit.y1.max(tag_box.y1),
+            };
+        }
+        drawn.push((origin.get(source).copied().unwrap_or(0), hit));
         if let (Some(slot), Some(near)) = (
             placed.get_mut(placed_count),
             placed_near.get_mut(placed_count),
@@ -5486,7 +5671,7 @@ mod tests {
         run_to(&mut engine, 1, 65)?;
         engine.render_frame()?;
         type_line(&mut engine, "select a30001")?;
-        assert_eq!(engine.response(), "ACCEPTED");
+        assert_eq!(engine.response(), "DAL530 120");
         type_line(&mut engine, "heading 180")?;
         assert_eq!(engine.response(), "ACCEPTED");
         run_to(&mut engine, 66, 69)?;
@@ -6115,7 +6300,7 @@ mod tests {
     ) -> Result<(), super::EngineError> {
         let mut engine = cleared_engine()?;
         type_line(&mut engine, "select a30001")?;
-        assert_eq!(engine.response, "ACCEPTED");
+        assert_eq!(engine.response, "DAL530 120");
         type_line(&mut engine, "assigned 11000")?;
         assert_eq!(engine.response, "ACCEPTED");
         assert_eq!(engine.counters.pilot_clearances, 1);
@@ -6167,15 +6352,16 @@ mod tests {
             ("assigned 45001", "REFUSED: ALTITUDE OUTSIDE THE SECTOR"),
             ("heading 361", "REFUSED: HEADING REQUIRES 1 TO 360 DEGREES"),
             ("speed 99", "REFUSED: SPEED REQUIRES 100 TO 500 KNOTS"),
-            ("resume now", "REFUSED: RESUME TAKES NO ARGUMENT"),
-            ("fly", "REFUSED: UNKNOWN OR MALFORMED CONSOLE ACTION"),
+            ("resume now", "REFUSED: NO AIRCRAFT NOW ON THE SCOPE"),
+            ("fly", "REFUSED: UNKNOWN ENTRY, AND NO AIRCRAFT FLY ON THE SCOPE"),
+            ("fly 1 2", "REFUSED: UNKNOWN OR MALFORMED CONSOLE ACTION"),
             ("ho_offer 1", "REFUSED: NOT IN THIS DEMO BUILD YET"),
         ] {
             type_line(&mut engine, line)?;
             assert_eq!(engine.response, said, "{line}");
         }
         assert_eq!(engine.counters.pilot_clearances, 0);
-        assert_eq!(engine.counters.input_command_refused, 9);
+        assert_eq!(engine.counters.input_command_refused, 10);
         assert!(
             engine.pilots.first().is_some_and(Option::is_none),
             "a refused entry does not take the aircraft off its recording"
@@ -6205,7 +6391,10 @@ mod tests {
             .map(|n| super::text_at(&engine.display_list, n))
             .collect();
         assert!(texts.contains(&"> HEA|"), "{texts:?}");
-        assert!(texts.contains(&"ACCEPTED"), "{texts:?}");
+        // The answer to the selection is the callsign, the altitude and no hex address, and the header says it too.
+        assert!(texts.contains(&"DAL530 120"), "{texts:?}");
+        assert!(texts.contains(&"SELECT DAL530 120"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("SELECT FLT")), "{texts:?}");
         Ok(())
     }
 
@@ -6282,7 +6471,7 @@ mod tests {
     ) -> Result<(), super::EngineError> {
         let mut session = session_on_one_flight()?;
         session.enter("select a30001")?;
-        assert_eq!(session.engine().response, "ACCEPTED");
+        assert_eq!(session.engine().response, "DAL530 120");
         let before = session.engine().counters;
         for line in [
             "assigned 11000.",
@@ -6299,7 +6488,7 @@ mod tests {
             assert_eq!(engine.input_len, 0, "{line}");
             assert!(engine.input.iter().all(|&b| b == 0), "{line}");
             assert_eq!(engine.counters, before, "{line}");
-            assert_eq!(engine.response, "ACCEPTED", "{line}");
+            assert_eq!(engine.response, "DAL530 120", "{line}");
             assert_eq!(session.log().entries.len(), 1, "{line}");
         }
         session.enter("assigned 11000")?;
@@ -6370,7 +6559,10 @@ mod tests {
         engine.script_hold(0xA3_0001, super::DemoUnit::North)?;
         engine.script_offer(0xA3_0001)?;
         type_line(&mut engine, "ho_offer south")?;
-        assert_eq!(engine.response, "REFUSED: YOU DO NOT HOLD THAT FLIGHT");
+        assert_eq!(
+            engine.response,
+            "REFUSED: DAL530 IS NOT OWNED BY THIS POSITION. NORTH HAS OFFERED IT. ENTER DAL530 TO ACCEPT THE HANDOFF"
+        );
         type_line(&mut engine, "ho_accept north")?;
         assert_eq!(engine.response, "ACCEPTED");
         type_line(&mut engine, "ho_offer south")?;
@@ -6447,9 +6639,9 @@ mod tests {
         );
         assert!(texts.contains(&"DAL530 HEADING 180"), "{texts:?}");
         // Another line moves them up by one: the readback goes.
-        type_line(&mut engine, "resume")?;
+        type_line(&mut engine, "select a30001")?;
         assert_eq!(engine.earlier_response(), "DAL530 HANDOFF ACCEPTED BY EAST");
-        assert_eq!(engine.response(), "ACCEPTED");
+        assert_eq!(engine.response(), "DAL530 120");
         Ok(())
     }
 

@@ -201,11 +201,11 @@ fn a_plan_reaches_the_flight_table_and_the_flight_data_reads_it_from_there() {
 
 // REQ: OA-DEMO-012
 #[test]
-fn a_selected_aircraft_shows_its_flight_data_and_the_response_stays_accepted() {
+fn a_selected_aircraft_shows_its_flight_data_and_the_response_says_it_without_an_address() {
     let mut session = Session::new(engine(), None).unwrap();
     session.run_to(1_000_000).unwrap();
     session.enter("SELECT A5DCDE").unwrap();
-    assert_eq!(session.engine().response(), "ACCEPTED");
+    assert_eq!(session.engine().response(), "UAL1305 101 A320");
     let first = session.engine().flight_data(UAL1305).unwrap();
     assert!(first[2].contains("NOT FILED"));
 }
@@ -274,12 +274,12 @@ fn print_the_aircraft_each_position_works_over_the_hour() {
 #[test]
 fn a_page_choice_names_its_position_and_the_scenarios_pick_the_one_with_their_pair() {
     use oa_demo_engine::web::{position_name, position_of, scenario_of};
-    // Free play is LOW NW; the conflict and the level-off are LOW SE; the handoff, at FL350, is HIGH NW.
+    // Free play is LOW NW; the conflict is LOW SE and the level-off, which clears UAL2050 of LOW NW, is LOW NW; the handoff, at FL350, is HIGH NW.
     for (code, name) in [
         (0, "LOW NW"),
         (1, "LOW SE"),
         (2, "HIGH NW"),
-        (3, "LOW SE"),
+        (3, "LOW NW"),
         (4, "LOW NW"),
         (8, "LOW SE"),
         (12, "HIGH NW"),

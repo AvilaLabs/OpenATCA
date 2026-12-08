@@ -106,6 +106,15 @@ impl HandoffTable {
         }
     }
 
+    /// A flight this position holds by its sector, which no handoff has touched, is entered as ours so that it can
+    /// be offered.
+    pub fn claim(&mut self, address: u32) -> Result<(), &'static str> {
+        match self.get(address) {
+            None => self.set(address, Handoff::Ours),
+            Some(_) => Ok(()),
+        }
+    }
+
     /// `HO_ACCEPT unit`: the controller accepts a flight that `unit` offered.
     pub fn accept(&mut self, address: u32, unit: DemoUnit) -> Result<(), &'static str> {
         match self.get(address) {

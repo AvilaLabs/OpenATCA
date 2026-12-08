@@ -30,20 +30,33 @@ const UAL499: u32 = 0xA1_272F;
 const UAL2050: u32 = 0xA0_B867;
 const UAL1604: u32 = 0xAD_22E1;
 
-fn load() -> DemoEngine {
-    let bytes = std::fs::read(CUT_PATH).unwrap();
-    let mut want = [0u8; 32];
-    for (n, b) in want.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&CUT_SHA256[n * 2..n * 2 + 2], 16).unwrap();
-    }
+/// The engine of a page choice, at the position the page works it from: the scenarios' own positions, LOW SE for the
+/// conflict, LOW NW for the level-off, which clears UAL2050 and watches the other position's UAL1604, and HIGH NW for
+/// the handoff, and LOW SE for free play, where the aircraft the entries of
+/// these tests are about are.
+fn load_at(position: SectorPosition) -> DemoEngine {
+    let cut = std::fs::read(CUT_PATH).unwrap();
     let sector = std::fs::read(SECTOR_PATH).unwrap();
-    let mut sector_sha = [0u8; 32];
-    for (n, b) in sector_sha.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&SECTOR_SHA256[n * 2..n * 2 + 2], 16).unwrap();
-    }
-    from_demo_assets(&bytes, want, &sector, sector_sha)
+    let unhex = |text: &str| {
+        let mut want = [0u8; 32];
+        for (n, b) in want.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&text[n * 2..n * 2 + 2], 16).unwrap();
+        }
+        want
+    };
+    from_demo_assets_at(&cut, unhex(CUT_SHA256), &sector, unhex(SECTOR_SHA256), position)
         .unwrap()
         .0
+}
+
+fn load_for(scenario: Option<&Scenario>) -> DemoEngine {
+    load_at(scenario.map_or(SectorPosition::LowSe, |sc| {
+        match SCENARIOS.iter().position(|s| s.id == sc.id) {
+            Some(1) => SectorPosition::HighNw,
+            Some(2) => SectorPosition::LowNw,
+            _ => SectorPosition::LowSe,
+        }
+    }))
 }
 
 fn ms_of(start_ns: i64) -> u64 {
@@ -52,6 +65,17 @@ fn ms_of(start_ns: i64) -> u64 {
 
 /// Steps a session one second at a time to `to_ms`, making the reference entries when their time
 /// comes, and calls `each` after every step.
+/// What the engine said to an entry that was taken: a selection says the aircraft (its callsign, altitude and type, no
+/// address), any other entry says ACCEPTED.
+fn answered(response: &str, line: &str) {
+    if line.starts_with("SELECT ") {
+        assert!(!response.starts_with("REFUSED"), "{line}: {response}");
+        assert!(response.split(' ').count() >= 2, "{line}: {response}");
+    } else {
+        assert_eq!(response, "ACCEPTED", "{line}");
+    }
+}
+
 fn drive(
     session: &mut Session,
     inputs: &[Input],
@@ -64,7 +88,7 @@ fn drive(
         session.run_to(t).unwrap();
         while let Some(input) = inputs.get(next).filter(|i| i.at_ms <= t) {
             session.enter(input.line).unwrap();
-            assert_eq!(session.engine().response(), "ACCEPTED", "{}", input.line);
+            answered(session.engine().response(), input.line);
             next += 1;
         }
         each(session, t);
@@ -100,7 +124,7 @@ fn each_scenario_starts_three_minutes_before_its_first_event_and_ends_two_after_
         assert!(sc.first_event_ms <= sc.last_event_ms, "{}", sc.id);
         assert!(sc.end_ms() <= 3_600_000, "{}", sc.id);
         assert!(!sc.brief.is_empty() && !sc.title.is_empty());
-        let session = Session::new(load(), Some(sc)).unwrap();
+        let session = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
         assert_eq!(session.now_ms(), sc.start_ms(), "{}", sc.id);
         assert!(sc.events.windows(2).all(|w| w[0].at_ms <= w[1].at_ms));
         assert!(sc.solution.windows(2).all(|w| w[0].at_ms <= w[1].at_ms));
@@ -124,7 +148,7 @@ fn each_scenario_starts_three_minutes_before_its_first_event_and_ends_two_after_
 // REQ: OA-DEMO-009
 #[test]
 fn the_alert_onsets_are_the_ones_the_product_measures() {
-    let mut session = Session::new(load(), None).unwrap();
+    let mut session = Session::new(load_for(None), None).unwrap();
     let mut onsets: Vec<(&str, u64)> = Vec::new();
     let mut seen: BTreeSet<(&str, i64)> = BTreeSet::new();
     drive(&mut session, &[], 1_900_000, |s, _| {
@@ -159,7 +183,7 @@ fn the_alert_onsets_are_the_ones_the_product_measures() {
 fn the_conflict_alert_ends_within_the_delay_and_the_hysteresis_and_does_not_return() {
     let sc = &SCENARIOS[0];
     // Without the entry the alert is open at every step to 1,320 s and has ended at 1,321 s.
-    let mut free = Session::new(load(), Some(sc)).unwrap();
+    let mut free = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
     let mut open_until = 0;
     drive(&mut free, &[], 1_400_000, |s, t| {
         if s.engine().pair_alert(DAL530, UAL1305).is_some() {
@@ -168,7 +192,7 @@ fn the_conflict_alert_ends_within_the_delay_and_the_hysteresis_and_does_not_retu
     });
     assert_eq!(open_until, 1_320_000);
     // With it the alert opens at the stated time and has ended within 5 s of the pilot acting.
-    let mut session = Session::new(load(), Some(sc)).unwrap();
+    let mut session = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
     let entry_ms = sc.solution[1].at_ms;
     let mut onset = None;
     let mut ended = None;
@@ -200,7 +224,7 @@ fn the_conflict_alert_ends_within_the_delay_and_the_hysteresis_and_does_not_retu
 #[test]
 fn the_handoff_changes_the_ownership_drawn_and_says_so_on_the_response_line() {
     let sc = &SCENARIOS[1];
-    let mut session = Session::new(load(), Some(sc)).unwrap();
+    let mut session = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
     let mut said: Vec<(u64, String)> = Vec::new();
     let mut states: Vec<Step> = Vec::new();
     let mut last = String::new();
@@ -225,7 +249,8 @@ fn the_handoff_changes_the_ownership_drawn_and_says_so_on_the_response_line() {
         said,
         [
             (750_000, "UAL499 HANDOFF OFFERED BY WEST".to_owned()),
-            (755_000, "ACCEPTED".to_owned()),
+            (755_000, "UAL499 349 B38M".to_owned()),
+            (758_000, "ACCEPTED".to_owned()),
             (1_840_000, "UAL499 HANDOFF ACCEPTED BY EAST".to_owned()),
         ]
     );
@@ -264,20 +289,25 @@ use oa_display::core::console::DemoUnit;
 #[test]
 fn a_handoff_entry_out_of_turn_is_refused_by_name() {
     let sc = &SCENARIOS[1];
-    let mut session = Session::new(load(), Some(sc)).unwrap();
-    session.run_to(745_000).unwrap();
-    // A flight no handoff has touched has no entry and is not held by this position: it is not offered.
-    session.enter("SELECT A43B91").unwrap();
-    assert_eq!(session.engine().response(), "ACCEPTED");
-    assert_eq!(session.engine().handoff_of(DAL530), None);
-    session.enter("HO_OFFER EAST").unwrap();
-    assert_eq!(
-        session.engine().response(),
-        "REFUSED: YOU DO NOT HOLD THAT FLIGHT"
+    // A flight of the other half, which no handoff has touched, is not held by this position: it is not offered, and
+    // the refusal says whose it is not, why and what to do, in the product's words for it.
+    let mut north_west = Session::new(load_at(SectorPosition::LowNw), None).unwrap();
+    north_west.run_to(1_184_000).unwrap();
+    north_west.enter("SELECT A43B91").unwrap();
+    answered(north_west.engine().response(), "SELECT A43B91");
+    north_west.enter("HO_OFFER EAST").unwrap();
+    assert!(
+        north_west.engine().response().starts_with(
+            "REFUSED: DAL530 IS NOT OWNED BY THIS POSITION. ANOTHER POSITION WORKS IT. POINT IT OUT"
+        ),
+        "{}",
+        north_west.engine().response()
     );
-    assert_eq!(session.engine().handoff_of(DAL530), None);
+    assert_eq!(north_west.engine().handoff_of(DAL530), None);
+    let mut session = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
+    session.run_to(745_000).unwrap();
     session.enter("SELECT A1272F").unwrap();
-    assert_eq!(session.engine().response(), "ACCEPTED");
+    answered(session.engine().response(), "SELECT A1272F");
     // Not offered yet; the neighbour that holds it is not the one named; this position does not hold it.
     session.enter("HO_ACCEPT WEST").unwrap();
     assert_eq!(
@@ -287,7 +317,7 @@ fn a_handoff_entry_out_of_turn_is_refused_by_name() {
     session.enter("HO_OFFER EAST").unwrap();
     assert_eq!(
         session.engine().response(),
-        "REFUSED: YOU DO NOT HOLD THAT FLIGHT"
+        "REFUSED: UAL499 IS NOT OWNED BY THIS POSITION. WEST HOLDS IT. IT IS YOURS WHEN THEY OFFER IT AND YOU ACCEPT"
     );
     session.run_to(751_000).unwrap();
     session.enter("HO_ACCEPT EAST").unwrap();
@@ -315,7 +345,7 @@ fn a_handoff_entry_out_of_turn_is_refused_by_name() {
 #[test]
 fn the_level_off_ends_on_ten_thousand_and_the_second_alert_comes_from_ual1604() {
     let sc = &SCENARIOS[2];
-    let mut session = Session::new(load(), Some(sc)).unwrap();
+    let mut session = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
     let entry_ms = sc.solution[1].at_ms;
     let mut level_at = None;
     let mut alerts: Vec<(u64, u64)> = Vec::new();
@@ -348,6 +378,7 @@ fn the_level_off_ends_on_ten_thousand_and_the_second_alert_comes_from_ual1604() 
         said,
         [
             "",
+            "UAL2050 106",
             "ACCEPTED",
             "UAL2050 DESCENDING 10000",
             "UAL2050 LEVEL 10000"
@@ -377,7 +408,7 @@ fn the_level_off_ends_on_ten_thousand_and_the_second_alert_comes_from_ual1604() 
 #[test]
 fn a_session_replays_from_its_input_log_to_the_same_frames() {
     for sc in &SCENARIOS {
-        let mut session = Session::new(load(), Some(sc)).unwrap();
+        let mut session = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
         drive(&mut session, sc.solution, sc.end_ms(), |_, _| {});
         let digest = session.frame_digest().unwrap();
         let log = session.log();
@@ -387,7 +418,7 @@ fn a_session_replays_from_its_input_log_to_the_same_frames() {
         let bytes = log.encode().unwrap();
         let decoded = InputLog::decode(&bytes).unwrap();
         assert_eq!(decoded, log);
-        let mut again = Session::replay(load(), Some(sc), &decoded).unwrap();
+        let mut again = Session::replay(load_for(Some(sc)), Some(sc), &decoded).unwrap();
         assert_eq!(again.frame_digest().unwrap(), digest, "{}", sc.id);
         assert_eq!(again.log(), log);
         assert_eq!(again.engine().response(), session.engine().response());
@@ -399,15 +430,15 @@ fn a_session_replays_from_its_input_log_to_the_same_frames() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_different_entry_gives_a_different_frame() {
-    let others = ["SELECT A5DCDE", "SELECT A43B91", "SELECT AD22E1"];
+    let others = ["SELECT A5DCDE", "SELECT UAL1981", "SELECT AD22E1"];
     for (sc, other) in SCENARIOS.iter().zip(others) {
         let first = sc.solution[0];
         assert_ne!(first.line, other, "{}", sc.id);
         let end_with = |line: &str| {
-            let mut s = Session::new(load(), Some(sc)).unwrap();
+            let mut s = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
             s.run_to(first.at_ms).unwrap();
             s.enter(line).unwrap();
-            assert_eq!(s.engine().response(), "ACCEPTED", "{} {line}", sc.id);
+            answered(s.engine().response(), line);
             assert_eq!(s.log().entries.len(), 1);
             s.run_to(sc.end_ms()).unwrap();
             s.frame_digest().unwrap()
@@ -423,7 +454,7 @@ fn a_different_entry_gives_a_different_frame() {
 fn a_session_drawing_every_second_replays_to_the_frames_of_one_drawing_only_at_entries() {
     for sc in &SCENARIOS {
         let checkpoints = |t: u64| t % 60_000 == 0 || t == sc.end_ms();
-        let mut every = Session::new(load(), Some(sc)).unwrap();
+        let mut every = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
         let mut seen: Vec<(u64, [u8; 32])> = Vec::new();
         drive(&mut every, sc.solution, sc.end_ms(), |s, t| {
             let digest = s.frame_digest().unwrap();
@@ -433,7 +464,7 @@ fn a_session_drawing_every_second_replays_to_the_frames_of_one_drawing_only_at_e
         });
         let log = every.log();
         // Drawing only at the entries (the entry itself draws) and at the checkpoints.
-        let mut sparse = Session::new(load(), Some(sc)).unwrap();
+        let mut sparse = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
         let mut again: Vec<(u64, [u8; 32])> = Vec::new();
         drive(&mut sparse, sc.solution, sc.end_ms(), |s, t| {
             if checkpoints(t) {
@@ -444,7 +475,7 @@ fn a_session_drawing_every_second_replays_to_the_frames_of_one_drawing_only_at_e
         assert_eq!(seen, again, "{}", sc.id);
         assert_eq!(sparse.log(), log);
         // And the replay of the log, which draws only at the entries.
-        let mut replayed = Session::replay(load(), Some(sc), &log).unwrap();
+        let mut replayed = Session::replay(load_for(Some(sc)), Some(sc), &log).unwrap();
         assert_eq!(
             replayed.frame_digest().unwrap(),
             seen.last().unwrap().1,
@@ -457,11 +488,11 @@ fn a_session_drawing_every_second_replays_to_the_frames_of_one_drawing_only_at_e
 // REQ: OA-DEMO-009
 #[test]
 fn free_play_runs_the_whole_hour_takes_entries_and_replays() {
-    let mut session = Session::new(load(), None).unwrap();
+    let mut session = Session::new(load_for(None), None).unwrap();
     assert_eq!(session.now_ms(), 0);
     session.run_to(600_000).unwrap();
     session.enter("SELECT A43B91").unwrap();
-    assert_eq!(session.engine().response(), "ACCEPTED");
+    answered(session.engine().response(), "SELECT A43B91");
     session.run_to(1_000_000).unwrap();
     session.enter("HEADING 180").unwrap();
     session.enter("SPEED 250").unwrap();
@@ -473,11 +504,11 @@ fn free_play_runs_the_whole_hour_takes_entries_and_replays() {
     let digest = session.frame_digest().unwrap();
     let log = session.log();
     assert_eq!(log.entries.len(), 3);
-    let mut again = Session::replay(load(), None, &log).unwrap();
+    let mut again = Session::replay(load_for(None), None, &log).unwrap();
     assert_eq!(again.frame_digest().unwrap(), digest);
     // Time only runs forward by whole seconds.
     assert!(session.run_to(3_599_000).is_err());
-    let mut s = Session::new(load(), None).unwrap();
+    let mut s = Session::new(load_for(None), None).unwrap();
     assert!(s.run_to(1_500).is_err());
     assert!(s.enter(&"A".repeat(97)).is_err());
     assert!(s.enter("HEADING 361").is_ok());
@@ -493,7 +524,7 @@ fn free_play_runs_the_whole_hour_takes_entries_and_replays() {
 // REQ: OA-DEMO-009
 #[test]
 fn the_alert_volume_of_the_hour_and_of_each_window_is_measured() {
-    let mut session = Session::new(load(), None).unwrap();
+    let mut session = Session::new(load_for(None), None).unwrap();
     let mut records = Records::new();
     let mut concurrent = [0u32; 64];
     drive(&mut session, &[], 3_600_000, |s, _| {
@@ -517,7 +548,7 @@ fn the_alert_volume_of_the_hour_and_of_each_window_is_measured() {
     let solved: Vec<usize> = SCENARIOS
         .iter()
         .map(|sc| {
-            let mut s = Session::new(load(), Some(sc)).unwrap();
+            let mut s = Session::new(load_for(Some(sc)), Some(sc)).unwrap();
             let mut r = Records::new();
             note(&mut r, &s);
             drive(&mut s, sc.solution, sc.end_ms(), |s, _| note(&mut r, s));
