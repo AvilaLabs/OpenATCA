@@ -34,6 +34,9 @@ pub struct JobCounts {
     pub no_handoff: u64,
 }
 
+/// An aircraft's address and track row, whether it is in the airspace now, and whether it will be in 120 s.
+type Forecast = (u32, oa_track_core::types::OutRow, bool, bool);
+
 /// The state the job keeps between seconds.
 #[derive(Clone, Debug, Default)]
 // A7.2: cold struct, one per engine.
@@ -99,7 +102,7 @@ impl DemoEngine {
 
     /// An aircraft's address and track row, whether it is in the airspace now, and whether it will be
     /// [`LOOKAHEAD_S`] seconds on, carried by its velocity and climb rate.
-    fn forecast(&self, ix: usize) -> Option<(u32, oa_track_core::types::OutRow, bool, bool)> {
+    fn forecast(&self, ix: usize) -> Option<Forecast> {
         let history = self.histories.get(ix)?;
         let key = synthetic_address(u16::try_from(ix).ok()?);
         let (row, _, _) = tracker_predict(&self.tracker, key, self.current_ns)?;

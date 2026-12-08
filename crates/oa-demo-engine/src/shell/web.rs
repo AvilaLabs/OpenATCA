@@ -15,6 +15,9 @@ use crate::shell::sector::parse_demo_sector;
 use std::string::String;
 use std::vec::Vec;
 
+/// Aircraft with their callsigns: the ones offered to this position, and the ones about to leave it.
+pub type JobToDo = (Vec<(u32, String)>, Vec<(u32, String)>);
+
 /// The end of free play: the recorded hour.
 pub const FREE_END_MS: u64 = 3_600_000;
 /// Where the reference log of free play stops: past the reference entries of the first scenario.
@@ -201,7 +204,7 @@ impl WebDemo {
     }
 
     /// The aircraft offered to this position and not yet accepted, and the owned ones about to leave.
-    pub fn job_to_do(&self) -> (Vec<(u32, String)>, Vec<(u32, String)>) {
+    pub fn job_to_do(&self) -> JobToDo {
         let engine = self.session.engine();
         let named = |list: Vec<u32>| {
             list.into_iter()
