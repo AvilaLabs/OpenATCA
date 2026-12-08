@@ -8,7 +8,8 @@
 # alerts, judges routes and runways, reads inputs and draws the scope; a survivor there stops a
 # landing. `follow-up` is the session crate and the replay tool; they are mutated after landing by
 # mutants-follow-up.yml, and a survivor there is listed and fixed as its own work
-# (docs/assurance/SOFTWARE_VERIFICATION_PLAN.md, section 4).
+# (docs/assurance/SOFTWARE_VERIFICATION_PLAN.md, section 4). `demo` is the browser demo's engine and
+# wasm shell, run by hand from mutants-lane.yml on a demo branch; no landing or after-land job runs it.
 set -euo pipefail
 mode="${1:?mode: list | shard K N}"
 if [[ -z "${BASE_OVERRIDE:-}" ]]; then
@@ -64,6 +65,9 @@ case "${MUTANTS_SET:-blocking}" in
     ;;
   follow-up)
     packages=(--package oa-regional-session --package oa-scope-replay)
+    ;;
+  demo)
+    packages=(--package oa-demo-engine --package oa-web-demo)
     ;;
   *)
     echo "unknown MUTANTS_SET: $MUTANTS_SET" >&2

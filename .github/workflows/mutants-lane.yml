@@ -12,9 +12,9 @@ on:
         description: Full commit SHA to compare with (the main commit the lane is on)
         required: true
       set:
-        description: Packages to mutate (blocking = the landing-blocking crates; follow-up = session crate and replay tool)
+        description: Packages to mutate (blocking = the landing-blocking crates; follow-up = session crate and replay tool; demo = the browser demo's engine and wasm shell)
         type: choice
-        options: [blocking, follow-up]
+        options: [blocking, follow-up, demo]
         default: blocking
 permissions:
   contents: read
