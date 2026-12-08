@@ -15095,11 +15095,35 @@ mod tests {
         assert_eq!(s.measurement_rejections, 0);
     }
 
+    // REQ: OA-DSP-146
+    #[test]
+    fn an_output_that_cannot_be_built_is_the_raw_picture_and_the_session_goes_on() {
+        let mut s = new_surveillance();
+        surveillance_begin(&mut s, SECOND_NS).expect("begin first frame");
+        s.drain.overflow = 1;
+        // The finish does not fail: the frame is the raw picture, counted and logged, and the
+        // session takes events and the next frame.
+        let frame = surveillance_finish(&mut s, None).expect("a frame, drawn raw");
+        assert_eq!(
+            frame.track_product,
+            ProductAvailability::Withheld(ProductUnavailableReason::TrackingFailed)
+        );
+        assert!(!s.failed);
+        assert_eq!(s.raw.counts().build_faults, 1);
+        assert!(surveillance_pixels(&s).is_ok());
+        s.drain.overflow = 0;
+        surveillance_begin(&mut s, 2 * SECOND_NS).expect("next frame");
+        surveillance_event(&mut s, &position(2 * SECOND_NS, 2 * SECOND_NS, 0x123456, 1))
+            .expect("event");
+    }
+
+    // A finish that fails after the frame's rows are built still poisons the session: nothing more
+    // is taken, and the frame is not retried or drawn.
     #[test]
     fn failed_finish_poison_blocks_new_events_retries_and_pixels() {
         let mut s = new_surveillance();
         surveillance_begin(&mut s, SECOND_NS).expect("begin first frame");
-        s.drain.overflow = 1;
+        s.failed = true;
         assert!(surveillance_finish(&mut s, None).is_err());
         assert!(surveillance_event(&mut s, &position(SECOND_NS, SECOND_NS, 0x123456, 1)).is_err());
         assert!(surveillance_finish(&mut s, None).is_err());
@@ -22470,8 +22494,8 @@ mod tests {
 
     // Derivation: a gap of 60 s drains a tick row a second from each of 4 live tracks, 60 * 4 =
     // 240 rows (`GAP_TICK_ROWS` each); with one update of each track at the cutoff, 4 more:
-    // 244. A table of exactly that many rows takes the frame; one fewer is refused with the
-    // output table's own loud error, never half applied. The sizing function adds the update
+    // 244. A table of exactly that many rows takes the frame; one fewer is drawn as the raw
+    // picture, with the output lost counted, never half applied. The sizing function adds the update
     // rows a cutoff can carry (8,192), above both.
     // Mutation killed: `>` to `>=` in the output-lost test, a tick count other than 60.
     // REQ: OA-REG-061
@@ -22480,10 +22504,10 @@ mod tests {
         for (reports, rows) in [(0u32, 240usize), (1, 244)] {
             assert_eq!(rows_of_the_gap_frame(4096, reports), Ok(rows));
             assert_eq!(rows_of_the_gap_frame(rows, reports), Ok(rows));
-            assert_eq!(
-                rows_of_the_gap_frame(rows - 1, reports),
-                Err("tracker output lost work".to_owned())
-            );
+            // One row fewer than the frame needs: the output cannot be built, and the frame is the
+            // raw picture (OA-DSP-146), not the end of the session.
+            let (_, text) = gap_frame(rows - 1, reports, true).expect("a frame, drawn raw");
+            assert!(text.contains("Withheld(TrackingFailed)"), "{text}");
             assert!(rows <= gap_drain_rows(4));
         }
         assert_eq!(GAP_TICK_ROWS, 60);
