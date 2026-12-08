@@ -11,20 +11,26 @@
 <header>
 <p class="banner">OPENATCA R-SIDE PROTOTYPE - NOT ERAM</p>
 <h1>OpenATCA controller demo</h1>
+<p class="short">One sector over recorded real traffic, in this browser. Select an aircraft, type an entry, and watch the pilot and the safety nets answer.</p>
+<details>
+<summary>About this demo</summary>
 <p>One sector over recorded real traffic, in this browser. Choose a position of our own sector, LOW (9,000 ft to below FL240) or HIGH (FL240 to FL450), north-west or south-east of a dividing line, select an aircraft, type an entry, and watch the simulated pilot and the safety nets answer. Airline traffic at 9,000 ft and above, from public ADS-B.</p>
+</details>
 </header>
 <main>
 <p id="error" role="alert"></p>
 <noscript><p>This demo needs JavaScript and WebAssembly.</p></noscript>
-<p id="brief"></p>
-<div id="choices" class="row" role="group" aria-label="Scenario"></div>
-<div id="positions" class="row" role="group" aria-label="Position of our own sector"></div>
+<div class="stage">
 <canvas id="scope" width="1280" height="720" tabindex="0" aria-label="Controller scope"></canvas>
-<div class="row">
+<div class="bar">
+<div id="choices" class="col" role="group" aria-label="Scenario"></div>
+<div id="positions" class="grid" role="group" aria-label="Position of our own sector"></div>
 <div id="speeds" role="group" aria-label="Speed"></div>
 <span id="clock"></span>
 <button id="save-log" type="button">Save input log</button>
 </div>
+</div>
+<p id="brief"></p>
 <p class="help">Click an aircraft to select it. Type an entry such as <code>ASSIGNED 11000</code> and press Enter. The minus and equals keys, the arrow keys and Home change the range and the view; the mouse wheel never moves the scope.</p>
 </main>
 <footer>

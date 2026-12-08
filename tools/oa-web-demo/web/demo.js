@@ -68,20 +68,20 @@ function wire() {
     const button = document.createElement('button');
     button.dataset.choice = String(choice);
     button.textContent = state.demo.title(choice);
-    button.addEventListener('click', () => begin(choice));
+    button.addEventListener('click', () => { begin(choice); canvas.focus(); });
     choices.append(button);
   }
   POSITIONS.forEach((name, n) => {
     const button = document.createElement('button');
     button.textContent = name;
-    button.addEventListener('click', () => begin(state.choice, n + 1));
+    button.addEventListener('click', () => { begin(state.choice, n + 1); canvas.focus(); });
     positions.append(button);
   });
   for (const speed of SPEEDS) {
     const button = document.createElement('button');
     button.dataset.speed = String(speed);
     button.textContent = speed === 0 ? 'Pause' : `${speed}x`;
-    button.addEventListener('click', () => setSpeed(speed));
+    button.addEventListener('click', () => { setSpeed(speed); canvas.focus(); });
     speeds.append(button);
   }
   canvas.addEventListener('pointerdown', (event) => {
@@ -120,6 +120,7 @@ try {
   begin(0);
   document.getElementById('licence').textContent = state.demo.licence();
   setSpeed(1);
+  canvas.focus({preventScroll: true});
   requestAnimationFrame(frame);
 } catch (error) {
   document.getElementById('error').textContent = `The demo did not start: ${error.message}`;
