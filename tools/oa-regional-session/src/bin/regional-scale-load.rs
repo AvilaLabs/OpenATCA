@@ -60,7 +60,8 @@ struct Args {
     scalar_sha256: bool,
     /// Compare every redraw with a draw of the whole list and fail on a difference.
     check_redraws: bool,
-    /// With `--input-response`: leave the commands' frame digests off the response path.
+    /// With `--input-response`: the commands' frame digests are taken after the frame is shown, as
+    /// the console takes them (`--digests-at-once` takes them on the response path instead).
     digests_after: bool,
     /// Every net that runs without flight plans, the scope drawn, per-update times (OA-REG-097).
     whole_nas: bool,
@@ -110,7 +111,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         default_profile: false,
         scalar_sha256: false,
         check_redraws: false,
-        digests_after: false,
+        digests_after: true,
         whole_nas: false,
         gate: false,
         msaw_inputs: None,
@@ -174,6 +175,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--scalar-sha256" => out.scalar_sha256 = true,
             "--check-redraws" => out.check_redraws = true,
             "--digests-after" => out.digests_after = true,
+            "--digests-at-once" => out.digests_after = false,
             "--stages" => {
                 out.stages = true;
                 out.ca_reference = true;
@@ -627,6 +629,19 @@ mod tests {
         );
         let none = parse(&[]).unwrap();
         assert!(none.input_response.is_none());
+        // The digests are taken after the frame is shown, as the console takes them, unless asked.
+        assert!(none.digests_after);
+        assert!(parse(&["--digests-after"]).unwrap().digests_after);
+        assert!(!parse(&["--digests-at-once"]).unwrap().digests_after);
+        // `both` is the two variants, a name is one.
+        assert_eq!(
+            parse(&["--variant", "both"]).unwrap().variants,
+            vec![LoadVariant::Conus, LoadVariant::Dense]
+        );
+        assert_eq!(
+            parse(&["--variant", "dense"]).unwrap().variants,
+            vec![LoadVariant::Dense]
+        );
         assert_eq!(none.period_ms, 1000);
         assert_eq!(parse(&["--period-ms"]).err(), Some(USAGE.to_string()));
     }

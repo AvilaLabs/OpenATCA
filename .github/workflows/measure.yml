@@ -80,8 +80,8 @@ on:
         description: With response_limit, also run each report with --stages and print where the display-only time went
         required: false
         default: 'false'
-      response_digests_after:
-        description: With response_limit, take the commands' frame digests after the frame is shown, not before it (the evidence is the same bytes, and each digest settles at the next present)
+      response_digests_at_once:
+        description: With response_limit, take the commands' frame digests before the frame is shown, on the response path, not after it as the console takes them (the evidence is the same bytes)
         required: false
         default: 'false'
       view_ranges:
@@ -311,7 +311,7 @@ jobs:
                 # The hold limits are the console's inputs and do not change what is timed.
                 target/release/regional-scale-load --variant conus --aircraft "$aircraft" --warmup 30 --seconds 240 \
                   --input-response "$RUNNER_TEMP/response-dir-$size-$aircraft-$run" "${size_args[@]}" \
-                  --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 ${{ inputs.response_stages == 'true' && '--stages' || '' }} ${{ inputs.response_digests_after == 'true' && '--digests-after' || '' }} > "$out" || status=1
+                  --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 ${{ inputs.response_stages == 'true' && '--stages' || '' }} ${{ inputs.response_digests_at_once == 'true' && '--digests-at-once' || '' }} > "$out" || status=1
                 { echo "### $size, $aircraft aircraft, run $run"; echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
                 echo "== $size $aircraft run $run"; grep -E '^(kind|query|refused|display-only|audited)[[:space:]]' "$out" || true
                 grep -E '^(setup_median_ms|late_cutoffs|redraws|settled_after_the_flip)' "$out" || true

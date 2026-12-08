@@ -598,3 +598,89 @@ fn the_copy_into_the_native_frame_is_the_consoles_own_and_a_native_frame_that_is
     let mut small = vec![0u8; 700 * 500 * 4];
     assert!(crate::operator::centre_into_native(&frame, (800, 600), &mut small, 700, 500).is_err());
 }
+
+// Derivation: the first slot is one period after the instant it is taken from, and slot `k` is `k`
+// periods after the first.
+// REQ: OA-REG-080
+#[test]
+fn the_slots_are_one_period_after_the_start_and_a_period_apart() {
+    let now = Instant::now();
+    let period = Duration::from_millis(250);
+    let first = first_slot(now, period);
+    assert_eq!(first - now, period);
+    assert_eq!(slot_at(first, period, 0), first);
+    assert_eq!(
+        slot_at(first, period, 3) - first,
+        Duration::from_millis(750)
+    );
+}
+
+// Derivation: with a 1 ms interval the cutoff step of a 20 aircraft scope outlasts a tenth of it, so
+// every cutoff after the first begins late and is counted.
+// REQ: OA-REG-080
+#[test]
+fn a_cutoff_that_begins_over_a_tenth_of_the_period_late_is_counted() {
+    let dir = scratch("late");
+    let report = measure(&config(20, 4, 1), &dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(report.late_cutoffs >= 1, "{}", report.late_cutoffs);
+    assert!(report.late_cutoffs <= 4);
+}
+
+// Derivation: the setup clears the tools before a display-only command only, and writes the
+// "READY" row before each command; each redraw is counted once, as a band but the first draw. The
+// cutoff steps and the commands redraw: of 8 intervals, a step in each, a setup row in each, a clear
+// in the 2 display-only ones, and the commands' own: a row each, and the tool entry's own redraw
+// in the 2 display-only ones, which is 28; the 3 warmup steps and the session's first draw make 32.
+// REQ: OA-REG-080
+#[test]
+fn the_setup_clears_the_tools_before_a_display_only_command_only() {
+    let dir = scratch("setup");
+    let report = measure(&config(20, 8, 40), &dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let (bands, wholes) = report.redraws;
+    assert_eq!(wholes, 1);
+    assert_eq!(bands + wholes, 32, "{bands}");
+}
+
+// Derivation: with the digests left to after the flip and every one made to fail, each frame a
+// command held is counted failed: a row each for the 6 commands that are not tool entries and two
+// frames each for the 2 that are.
+// REQ: OA-DSP-142
+#[test]
+fn every_digest_that_fails_after_the_flip_is_counted() {
+    let dir = scratch("fail");
+    let mut cfg = config(20, 8, 40);
+    cfg.digests_after = true;
+    let report = measure_with(&cfg, &dir, Fault::DigestsFail).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(report.digest_failures, 10);
+    assert_eq!(report.settles.len(), 8);
+}
+
+// Derivation: a tool entry draws to the aircraft on the scope and needs one; every other kind
+// types its own line, which a fault for that kind alone replaces.
+// REQ: OA-REG-080
+#[test]
+fn the_line_of_a_kind_names_the_scope_aircraft_for_a_tool_and_a_fault_replaces_its_kind_only() {
+    let line = |kind, fault, target| command_line(kind, fault, target, (0x1A, 0x2B));
+    assert_eq!(
+        line(Kind::DisplayOnly, Fault::None, Some(0xABC)).unwrap(),
+        "RBL ABC 42.0,-86.0"
+    );
+    assert!(line(Kind::DisplayOnly, Fault::None, None).is_err());
+    assert_eq!(line(Kind::Query, Fault::None, None).unwrap(), "HOLDS");
+    assert_eq!(line(Kind::Refused, Fault::None, None).unwrap(), "ACTOR 7");
+    assert_eq!(
+        line(Kind::Audited, Fault::None, Some(1)).unwrap(),
+        "CA_SUPPRESS 2B"
+    );
+    let fault = Fault::Line(Kind::Query, "ACTOR 7");
+    assert_eq!(line(Kind::Query, fault, None).unwrap(), "ACTOR 7");
+    assert_eq!(line(Kind::Refused, fault, None).unwrap(), "ACTOR 7");
+    assert_eq!(line(Kind::Audited, fault, None).unwrap(), "CA_SUPPRESS 2B");
+    assert_eq!(
+        line(Kind::DisplayOnly, fault, Some(0xABC)).unwrap(),
+        "RBL ABC 42.0,-86.0"
+    );
+}

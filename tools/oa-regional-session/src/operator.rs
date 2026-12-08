@@ -3814,7 +3814,8 @@ pub fn run_script_session_with_files(
 
 /// Clears `buffer` (a native frame of `width` by `height` pixels) and copies the regional frame,
 /// `scope` pixels wide and high, into its centre, as the console does before every present. A
-/// scope of the display's own size is copied whole.
+/// scope of the display's own size is copied whole. Only the bytes outside the copied rows are
+/// cleared, so a frame of the display's own size is written once.
 pub(crate) fn centre_into_native(
     pixels: &[u8],
     scope: (u32, u32),
@@ -3842,7 +3843,6 @@ pub(crate) fn centre_into_native(
     if pixels.len() != expected {
         return Err("regional pixel buffer has unexpected size; REPORT TO TECHNICIAN".into());
     }
-    buffer.fill(0);
     let x = usize::try_from(
         width
             .checked_sub(scope_width)
@@ -3859,6 +3859,9 @@ pub(crate) fn centre_into_native(
             / 2,
     )
     .map_err(|_| "native y offset")?;
+    // The bytes before each copied row, from the end of the one before, are cleared as the rows
+    // are copied, and the bytes after the last.
+    let mut cleared_to = 0usize;
     for row in 0..rows {
         let src_start = row
             .checked_mul(row_bytes)
@@ -3870,11 +3873,20 @@ pub(crate) fn centre_into_native(
         let src = pixels
             .get(src_start..src_start + row_bytes)
             .ok_or("source row outside frame; REPORT TO TECHNICIAN")?;
+        buffer
+            .get_mut(cleared_to..dst_start)
+            .ok_or("native row outside buffer; REPORT TO TECHNICIAN")?
+            .fill(0);
         let dst = buffer
             .get_mut(dst_start..dst_start + row_bytes)
             .ok_or("native row outside buffer; REPORT TO TECHNICIAN")?;
         dst.copy_from_slice(src);
+        cleared_to = dst_start + row_bytes;
     }
+    buffer
+        .get_mut(cleared_to..)
+        .ok_or("native row outside buffer; REPORT TO TECHNICIAN")?
+        .fill(0);
     Ok(())
 }
 
@@ -5109,6 +5121,26 @@ mod entry_console_tests {
                 };
                 assert_eq!(wide[at..at + 4], expected[..], "({x},{y})");
             }
+        }
+        // A buffer longer than the frame has its tail cleared, the frame written once before it.
+        let mut long = vec![9u8; 8 * 6 * 4 + 5];
+        centre_into_native(&pixels, (8, 6), &mut long, 8, 6).unwrap();
+        assert_eq!(long[..8 * 6 * 4], pixels[..]);
+        assert_eq!(long[8 * 6 * 4..], [0; 5]);
+        // A scope of the display's width and less height clears the rows above and below it, and
+        // a scope of its height and less width the bytes at both sides of every row.
+        let mut tall = vec![9u8; 8 * 10 * 4];
+        centre_into_native(&pixels, (8, 6), &mut tall, 8, 10).unwrap();
+        assert_eq!(tall[..2 * 8 * 4], [0; 2 * 8 * 4]);
+        assert_eq!(tall[2 * 8 * 4..8 * 8 * 4], pixels[..]);
+        assert_eq!(tall[8 * 8 * 4..], [0; 2 * 8 * 4]);
+        let mut slim = vec![9u8; 12 * 6 * 4];
+        centre_into_native(&pixels, (8, 6), &mut slim, 12, 6).unwrap();
+        for row in 0..6usize {
+            let line = &slim[row * 12 * 4..(row + 1) * 12 * 4];
+            assert_eq!(line[..2 * 4], [0; 8], "row {row}");
+            assert_eq!(line[2 * 4..10 * 4], pixels[row * 8 * 4..(row + 1) * 8 * 4]);
+            assert_eq!(line[10 * 4..], [0; 8], "row {row}");
         }
         // An odd margin puts the extra pixel after the scope: the offset is half, rounded down.
         let mut odd = vec![9u8; 9 * 7 * 4];

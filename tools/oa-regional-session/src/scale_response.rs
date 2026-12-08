@@ -553,6 +553,8 @@ pub enum Fault {
     ToolNotApplied,
     /// The line for this kind is replaced by another.
     Line(Kind, &'static str),
+    /// The digest of every frame a command holds fails to be taken.
+    DigestsFail,
 }
 
 impl Console {
@@ -750,42 +752,28 @@ pub fn measure_with(
     let native_len = native_size.0 as usize * native_size.1 as usize * 4;
     let mut native = vec![0u8; native_len];
     let mut back = vec![0u8; native_len];
-    let start = Instant::now() + period;
+    let start = first_slot(Instant::now(), period);
     for k in 0..run.seconds {
-        let slot = start + period * k;
+        let slot = slot_at(start, period, k);
+        let kind = KINDS
+            .get(k as usize % KINDS.len())
+            .copied()
+            .ok_or("no kind")?;
+        let fixture_ns = prepare(&mut console, kind, k)?;
         sleep_until(slot);
         if is_late(Instant::now().saturating_duration_since(slot), period) {
             late += 1;
         }
         steps.push(step(&mut console, run.warmup_s + 1 + k)?);
-        let kind = KINDS
-            .get(k as usize % KINDS.len())
-            .copied()
-            .ok_or("no kind")?;
-        let before_setup = Instant::now();
-        // Setup, outside the command: a row no command shows, no tool left from the last one,
-        // and the pixels as they stand.
-        if kind == Kind::DisplayOnly {
-            console.tool(oa_display::core::ctl_tools::CtlCommand::Clear(
-                oa_display::core::ctl_tools::CtlKind::All,
-            ))?;
-        }
-        console.row(&format!("READY {k}"))?;
+        // The pixels as they stand after the cutoff step. Kept in the buffer of the last
+        // interval: a new one is a fresh frame's worth of page faults before the copy.
+        let before_baseline = Instant::now();
+        let pixels = regional_pixels(&console.runtime)?;
         console.baseline.clear();
-        let pixels = regional_pixels(&console.runtime)?.to_vec();
-        console.baseline = pixels;
-        setups.push(elapsed_ns(before_setup, Instant::now()));
+        console.baseline.extend_from_slice(pixels);
+        setups.push(fixture_ns.saturating_add(elapsed_ns(before_baseline, Instant::now())));
         let delivered = delivered_at(slot, draw.offset_ns(period_ns));
-        let line = match fault {
-            Fault::Line(faulty, text) if faulty == kind => text.to_owned(),
-            _ if kind == Kind::DisplayOnly => kind.line(
-                console
-                    .target
-                    .ok_or("no aircraft on the scope to draw to")?,
-                other,
-            ),
-            _ => kind.line(first, other),
-        };
+        let line = command_line(kind, fault, console.target, (first, other))?;
         let expected = expected_text(kind, first, other);
         let console = &mut console;
         console.tool_drawn = None;
@@ -794,6 +782,9 @@ pub fn measure_with(
         console
             .log
             .defer_digests(&mut console.runtime, config.digests_after)?;
+        if fault == Fault::DigestsFail {
+            crate::runtime::regional_fail_held_digests(&mut console.runtime, true);
+        }
         let sample = time_command(kind, &expected, delivered, || {
             let shown = console.take(&line, first)?;
             let row_changed = regional_pixels(&console.runtime)
@@ -889,6 +880,49 @@ fn time_present(
 /// of 3 bytes before it and 10 bytes kept free after it.
 fn fits_list_row(shown: usize, text: usize) -> bool {
     shown + 3 + text + 10 <= ROW_BYTES
+}
+
+/// Setup, outside the command and before the slot, so the thread is not busy with it when a
+/// command is delivered: a row no command shows and no tool left from the last one. Returns its
+/// wall time.
+fn prepare(console: &mut Console, kind: Kind, k: u32) -> Result<u64, String> {
+    let began = Instant::now();
+    if kind == Kind::DisplayOnly {
+        console.tool(oa_display::core::ctl_tools::CtlCommand::Clear(
+            oa_display::core::ctl_tools::CtlKind::All,
+        ))?;
+    }
+    console.row(&format!("READY {k}"))?;
+    Ok(elapsed_ns(began, Instant::now()))
+}
+
+/// The line typed for `kind`: a tool entry draws to `target`, the aircraft on the newest frame's
+/// scope; the others name the load's `first` and `other` aircraft. A fault for this kind
+/// replaces it.
+fn command_line(
+    kind: Kind,
+    fault: Fault,
+    target: Option<u32>,
+    (first, other): (u32, u32),
+) -> Result<String, String> {
+    let subject = match kind {
+        Kind::DisplayOnly => target.ok_or("no aircraft on the scope to draw to")?,
+        _ => first,
+    };
+    Ok(match fault {
+        Fault::Line(faulty, text) if faulty == kind => text.to_owned(),
+        _ => kind.line(subject, other),
+    })
+}
+
+/// The slot of the first cutoff: one period after `now`.
+fn first_slot(now: Instant, period: Duration) -> Instant {
+    now + period
+}
+
+/// The slot of cutoff `k`, `k` periods after the first.
+fn slot_at(first: Instant, period: Duration, k: u32) -> Instant {
+    first + period * k
 }
 
 /// A cutoff is late when it began over a tenth of the period after its slot.

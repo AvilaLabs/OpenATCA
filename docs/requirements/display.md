@@ -1569,7 +1569,7 @@ frame of their feed has been fed (as the ADS-B table is).
   A check mode (`--check-redraws`) draws and hashes the whole list beside each redraw and fails the frame on a
   differing byte or digest; the tests run it over a scale load, every cutoff step and command.
   The digest of a control redraw may be taken after the frame is shown (`FileLog::defer_digests`, the
-  `--digests-after` option of the response measure): the redraw holds its frame, a later band redraw first saves the
+  response measure, which takes them so by default and takes them on the response path with `--digests-at-once`): the redraw holds its frame, a later band redraw first saves the
   rows it is about to overwrite (up to an eighth of the frame's rows, else the frame is hashed then), and the digest is
   that of the buffer with the saved rows put back, which is the frame as it was shown. Two frames can be held; a
   third, a whole draw, or any input that is not a control redraw takes the held digests first. The evidence file is
