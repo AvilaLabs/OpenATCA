@@ -2763,18 +2763,21 @@ fn check_inner(
     }
     // Even lightweight fixture checks enforce the WASM boundary when a fixture contains that
     // package. Otherwise its positive/negative A0 regressions silently exercise no checker path.
-    let wasm_abi_members: Vec<&Member> = members
-        .iter()
-        .filter(|member| member.name == WASM_ABI_PACKAGE || member.rel_dir == WASM_ABI_DIR)
-        .collect();
-    if enforce_product_exceptions || !wasm_abi_members.is_empty() {
-        if wasm_abi_members.len() != 1 {
-            rep.failures.push(format!(
-                "A0: expected exactly one `{WASM_ABI_PACKAGE}` shell package at `{WASM_ABI_DIR}`"
-            ));
-        }
-        for member in wasm_abi_members {
-            check_wasm_abi_member(root, member, &mut rep.failures);
+    for spec in [&WASM_ABI_SPEC, &WEB_ABI_SPEC] {
+        let abi_members: Vec<&Member> = members
+            .iter()
+            .filter(|member| member.name == spec.package || member.rel_dir == spec.dir)
+            .collect();
+        if enforce_product_exceptions || !abi_members.is_empty() {
+            if abi_members.len() != 1 {
+                rep.failures.push(format!(
+                    "A0: expected exactly one `{}` shell package at `{}`",
+                    spec.package, spec.dir
+                ));
+            }
+            for member in abi_members {
+                check_wasm_abi_member(root, member, spec, &mut rep.failures);
+            }
         }
     }
     if allow_ok {
@@ -3749,44 +3752,110 @@ compile_error!("oa-demo-wasm supports only 64-bit native hosts and wasm32-unknow
 mod abi;
 "#;
 
+/// One reviewed browser ABI package: where it is, its exact manifest, the Rust files it may hold and
+/// the source snapshots of its lib, its ABI and (when it has one) its build script.
+struct AbiSpec {
+    package: &'static str,
+    dir: &'static str,
+    manifest: &'static [&'static str],
+    deps: usize,
+    files: &'static [&'static str],
+    lib: &'static str,
+    abi: &'static str,
+    build: Option<&'static str>,
+}
+
+const WASM_ABI_MANIFEST: [&str; 26] = [
+    "[package]",
+    "name = \"oa-demo-wasm\"",
+    "version.workspace = true",
+    "edition.workspace = true",
+    "license.workspace = true",
+    "rust-version.workspace = true",
+    "authors.workspace = true",
+    "publish = false",
+    "build = \"build.rs\"",
+    "[package.metadata.openatca]",
+    "class = \"shell\"",
+    "[lib]",
+    "crate-type = [\"cdylib\"]",
+    "[dependencies]",
+    "oa-demo-engine = { path = \"../../crates/oa-demo-engine\" }",
+    "[build-dependencies]",
+    "# F1: build-time only guarded input access; no oa-sealed dependency enters the WASM/runtime graph.",
+    "oa-sealed = { path = \"../../crates/oa-sealed\" }",
+    "oa-sha256 = { path = \"../../crates/oa-sha256\" }",
+    "[lints.rust]",
+    "unsafe_code = \"deny\"",
+    "[lints.clippy]",
+    "unwrap_used = \"deny\"",
+    "expect_used = \"deny\"",
+    "panic = \"deny\"",
+    "indexing_slicing = \"deny\"",
+];
+
+const WEB_ABI_PACKAGE: &str = "oa-web-demo";
+const WEB_ABI_DIR: &str = "tools/oa-web-demo";
+const WEB_ABI_MANIFEST: [&str; 21] = [
+    "[package]",
+    "name = \"oa-web-demo\"",
+    "version.workspace = true",
+    "edition.workspace = true",
+    "license.workspace = true",
+    "rust-version.workspace = true",
+    "authors.workspace = true",
+    "publish = false",
+    "[package.metadata.openatca]",
+    "class = \"shell\"",
+    "[lib]",
+    "crate-type = [\"cdylib\"]",
+    "[dependencies]",
+    "oa-demo-engine = { path = \"../../crates/oa-demo-engine\" }",
+    "[lints.rust]",
+    "unsafe_code = \"deny\"",
+    "[lints.clippy]",
+    "unwrap_used = \"deny\"",
+    "expect_used = \"deny\"",
+    "panic = \"deny\"",
+    "indexing_slicing = \"deny\"",
+];
+const EXPECTED_WEB_ABI_SOURCE: &str = include_str!("classcheck/oa_web_demo_abi.expected");
+const EXPECTED_WEB_ABI_LIB: &str = include_str!("classcheck/oa_web_demo_lib.expected");
+
+const WASM_ABI_SPEC: AbiSpec = AbiSpec {
+    package: WASM_ABI_PACKAGE,
+    dir: WASM_ABI_DIR,
+    manifest: &WASM_ABI_MANIFEST,
+    deps: 3,
+    files: &["build.rs", "src/abi.rs", "src/lib.rs"],
+    lib: EXPECTED_WASM_ABI_LIB,
+    abi: EXPECTED_WASM_ABI_SOURCE,
+    build: Some(EXPECTED_WASM_BUILD),
+};
+
+const WEB_ABI_SPEC: AbiSpec = AbiSpec {
+    package: WEB_ABI_PACKAGE,
+    dir: WEB_ABI_DIR,
+    manifest: &WEB_ABI_MANIFEST,
+    deps: 1,
+    files: &["src/abi.rs", "src/lib.rs"],
+    lib: EXPECTED_WEB_ABI_LIB,
+    abi: EXPECTED_WEB_ABI_SOURCE,
+    build: None,
+};
+
 /// The fixed A0 exception for the browser's scalar-only ABI. Any source or manifest expansion
 /// requires a corresponding review of this inventory and the RULESET exception.
-fn check_wasm_abi_member(root: &Path, member: &Member, fails: &mut Vec<String>) {
+fn check_wasm_abi_member(root: &Path, member: &Member, spec: &AbiSpec, fails: &mut Vec<String>) {
     let name = &member.name;
-    if name != WASM_ABI_PACKAGE || member.rel_dir != WASM_ABI_DIR || member.class != Class::Shell {
+    let (package, dir) = (spec.package, spec.dir);
+    if name != package || member.rel_dir != dir || member.class != Class::Shell {
         fails.push(format!(
-            "{name}: A0: the oa-demo-wasm ABI exception is only `{WASM_ABI_PACKAGE}` at `{WASM_ABI_DIR}` classified as shell"
+            "{name}: A0: the {package} ABI exception is only `{package}` at `{dir}` classified as shell"
         ));
     }
 
-    let expected_manifest = [
-        "[package]",
-        "name = \"oa-demo-wasm\"",
-        "version.workspace = true",
-        "edition.workspace = true",
-        "license.workspace = true",
-        "rust-version.workspace = true",
-        "authors.workspace = true",
-        "publish = false",
-        "build = \"build.rs\"",
-        "[package.metadata.openatca]",
-        "class = \"shell\"",
-        "[lib]",
-        "crate-type = [\"cdylib\"]",
-        "[dependencies]",
-        "oa-demo-engine = { path = \"../../crates/oa-demo-engine\" }",
-        "[build-dependencies]",
-        "# F1: build-time only guarded input access; no oa-sealed dependency enters the WASM/runtime graph.",
-        "oa-sealed = { path = \"../../crates/oa-sealed\" }",
-        "oa-sha256 = { path = \"../../crates/oa-sha256\" }",
-        "[lints.rust]",
-        "unsafe_code = \"deny\"",
-        "[lints.clippy]",
-        "unwrap_used = \"deny\"",
-        "expect_used = \"deny\"",
-        "panic = \"deny\"",
-        "indexing_slicing = \"deny\"",
-    ];
+    let expected_manifest = spec.manifest;
     let manifest_path = member.dir.join("Cargo.toml");
     match fs::read_to_string(&manifest_path) {
         Ok(text) => {
@@ -3795,16 +3864,16 @@ fn check_wasm_abi_member(root: &Path, member: &Member, fails: &mut Vec<String>) 
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
                 .collect();
-            if lines.as_slice() != expected_manifest.as_slice() {
+            if lines.as_slice() != expected_manifest {
                 fails.push(format!(
                     "{name}: A0: Cargo.toml differs from the exact reviewed manifest/dependency/lint inventory"
                 ));
             }
             let parsed = parse_manifest(&text);
-            if parsed.name.as_deref() != Some(WASM_ABI_PACKAGE)
+            if parsed.name.as_deref() != Some(package)
                 || parsed.class.as_deref() != Some("shell")
                 || parsed.lints_workspace
-                || parsed.deps.len() != 3
+                || parsed.deps.len() != spec.deps
             {
                 fails.push(format!(
                     "{name}: A0: package class, local lint policy, or dependency count changed"
@@ -3823,15 +3892,15 @@ fn check_wasm_abi_member(root: &Path, member: &Member, fails: &mut Vec<String>) 
     fails.extend(walk_failures);
     let mut inventory: Vec<String> = rust_files.iter().map(|path| rel(root, path)).collect();
     inventory.sort();
-    let mut expected_inventory = vec![
-        format!("{WASM_ABI_DIR}/build.rs"),
-        format!("{WASM_ABI_DIR}/src/abi.rs"),
-        format!("{WASM_ABI_DIR}/src/lib.rs"),
-    ];
+    let mut expected_inventory: Vec<String> = spec
+        .files
+        .iter()
+        .map(|file| format!("{dir}/{file}"))
+        .collect();
     expected_inventory.sort();
     if inventory != expected_inventory {
         fails.push(format!(
-            "{name}: A0: Rust source inventory must be exactly `{WASM_ABI_DIR}/src/lib.rs` and `{WASM_ABI_DIR}/src/abi.rs`"
+            "{name}: A0: Rust source inventory must be exactly `{dir}/src/lib.rs` and `{dir}/src/abi.rs`"
         ));
     }
 
@@ -3840,34 +3909,36 @@ fn check_wasm_abi_member(root: &Path, member: &Member, fails: &mut Vec<String>) 
     let build_path = member.dir.join("build.rs");
     let lib = fs::read_to_string(&lib_path);
     let abi = fs::read_to_string(&abi_path);
-    let build = fs::read_to_string(&build_path);
-    match (&lib, &abi, &build) {
-        (Ok(lib), Ok(abi), Ok(build)) => {
-            if lib != EXPECTED_WASM_ABI_LIB {
-                fails.push(format!(
-                    "{name}: A0/B10: lib.rs differs from the exact native64/wasm32-unknown-unknown guard and private-module declaration"
-                ));
-            }
-            if abi != EXPECTED_WASM_ABI_SOURCE {
-                fails.push(format!(
-                    "{name}: A0: abi.rs differs from the reviewed fixed scalar ABI source snapshot"
-                ));
-            }
-            if build != EXPECTED_WASM_BUILD {
-                fails.push(format!(
-                    "{name}: A0: build.rs differs from the reviewed guarded two-output source snapshot"
-                ));
-            }
+    // A package with no build script has none to read.
+    let build = spec.build.map(|_| fs::read_to_string(&build_path));
+    if let (Ok(lib), Ok(abi)) = (&lib, &abi) {
+        if lib != spec.lib {
+            fails.push(format!(
+                "{name}: A0/B10: lib.rs differs from the exact native64/wasm32-unknown-unknown guard and private-module declaration"
+            ));
         }
-        _ => {
-            for (path, result) in [(&lib_path, &lib), (&abi_path, &abi), (&build_path, &build)] {
-                if let Err(error) = result {
-                    fails.push(format!(
-                        "{name}: A0: cannot read `{}`: {error}",
-                        rel(root, path)
-                    ));
-                }
-            }
+        if abi != spec.abi {
+            fails.push(format!(
+                "{name}: A0: abi.rs differs from the reviewed fixed scalar ABI source snapshot"
+            ));
+        }
+    }
+    match (spec.build, &build) {
+        (Some(expected), Some(Ok(text))) if text != expected => fails.push(format!(
+            "{name}: A0: build.rs differs from the reviewed guarded two-output source snapshot"
+        )),
+        _ => {}
+    }
+    let mut unreadable = vec![(&lib_path, &lib), (&abi_path, &abi)];
+    if let Some(build) = &build {
+        unreadable.push((&build_path, build));
+    }
+    for (path, result) in unreadable {
+        if let Err(error) = result {
+            fails.push(format!(
+                "{name}: A0: cannot read `{}`: {error}",
+                rel(root, path)
+            ));
         }
     }
 }

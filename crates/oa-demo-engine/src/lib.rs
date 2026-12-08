@@ -28,3 +28,4 @@ pub use crate::core::{
 };
 pub use crate::shell::cut::{denver_map, from_demo_cut, CutInfo};
 pub use crate::shell::from_oasd;
+pub use crate::shell::web::{self, WebDemo};

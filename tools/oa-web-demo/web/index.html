@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenATCA controller demo</title>
+<link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<header>
+<p class="banner">OPENATCA R-SIDE PROTOTYPE - NOT ERAM</p>
+<h1>OpenATCA controller demo</h1>
+<p>One sector over recorded real traffic, in this browser. Select an aircraft, type an entry, and watch the simulated pilot and the safety nets answer. Airline traffic at 9,000 ft and above, from public ADS-B.</p>
+</header>
+<main>
+<p id="error" role="alert"></p>
+<noscript><p>This demo needs JavaScript and WebAssembly.</p></noscript>
+<p id="brief"></p>
+<div id="choices" class="row" role="group" aria-label="Scenario"></div>
+<canvas id="scope" width="1280" height="720" tabindex="0" aria-label="Controller scope"></canvas>
+<div class="row">
+<div id="speeds" role="group" aria-label="Speed"></div>
+<span id="clock"></span>
+<button id="save-log" type="button">Save input log</button>
+</div>
+<p class="help">Click an aircraft to select it. Type an entry such as <code>ASSIGNED 11000</code> and press Enter. The minus and equals keys, the arrow keys and Home change the range and the view; the mouse wheel never moves the scope.</p>
+</main>
+<footer>
+<p>Airline traffic at 9,000 ft and above, from public ADS-B: the Denver evaluation sector of one recorded hour, 17 November 2026, 21:00 to 22:00 UTC. The sector is evaluation geometry drawn by Avila Labs, not an FAA sector.</p>
+<p id="licence"></p>
+<p>This demo is a prototype and makes no ERAM or STARS claim. It runs entirely in your browser and sends nothing anywhere.</p>
+</footer>
+<script type="module" src="demo.js"></script>
+</body>
+</html>

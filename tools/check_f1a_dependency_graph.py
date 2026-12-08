@@ -35,6 +35,7 @@ PRODUCT_ROOT_PACKAGES = {
     "oa-regional-session",
     "oa-scope-replay",
     "oa-trace",
+    "oa-web-demo",
     "openatca-core",
     "openatca-core-ffi",
 }

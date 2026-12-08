@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Tests of web_demo_checks.py: the limits of the web demo, the shipped set, and the strip."""
+import copy
+import unittest
+
+import web_demo_checks as w
+
+GOOD = {
+    'index.html': (
+        b'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'
+        b'<link rel="stylesheet" href="demo.css"><script type="module" src="demo.js"></script>'
+    ),
+    'demo.js': b"import {load} from './api.js';\nawait load('demo.wasm');\n",
+    'api.js': b"export async function load(url) { return fetch(url); }\n",
+    'demo.css': b'body { margin: 0; }\n',
+    'demo.wasm': b'\x00asm\x01\x00\x00\x00',
+}
+
+MEASURED = {key: value for key, value in w.LIMITS.items()}
+
+
+def leb(n):
+    out = bytearray()
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        out.append(byte | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+class Checks(unittest.TestCase):
+    # REQ: OA-DEMO-010
+    def test_the_limits_are_those_of_the_design(self):
+        self.assertEqual(w.LIMITS['total_gzip_bytes'], 4_000_000)
+        self.assertEqual(w.LIMITS['wasm_gzip_bytes'], 2_500_000)
+        self.assertEqual(w.LIMITS['page_gzip_bytes'], 50_000)
+        self.assertEqual(w.LIMITS['memory_peak_bytes'], 64_000_000)
+        self.assertEqual(w.LIMITS['memory_hard_cap_bytes'], 128_000_000)
+        self.assertEqual(w.LIMITS['tick_p95_ms'], 8.0)
+        self.assertEqual(w.LIMITS['frame_p95_ms'], 16.0)
+        self.assertEqual(w.LIMITS['input_to_frame_ms'], 100.0)
+
+    # REQ: OA-DEMO-010
+    def test_a_value_at_its_limit_holds_and_one_above_it_fails_each_limit_alone(self):
+        self.assertEqual(w.evaluate(MEASURED), [])
+        for key, limit in w.LIMITS.items():
+            over = dict(MEASURED, **{key: limit + (1 if isinstance(limit, int) else 0.001)})
+            failures = w.evaluate(over)
+            self.assertEqual(len(failures), 1, key)
+            self.assertTrue(failures[0].startswith(f'{key}: '), failures)
+            under = dict(MEASURED, **{key: 0})
+            self.assertEqual(w.evaluate(under), [], key)
+
+    # REQ: OA-DEMO-010
+    def test_a_limit_that_was_not_measured_fails(self):
+        for key in w.LIMITS:
+            missing = {k: v for k, v in MEASURED.items() if k != key}
+            self.assertEqual(w.evaluate(missing), [f'{key}: not measured'])
+
+    # REQ: OA-DEMO-010
+    def test_the_percentile_is_the_nearest_rank(self):
+        values = list(range(1, 101))
+        self.assertEqual(w.percentile(values, 0.95), 95)
+        self.assertEqual(w.percentile(values[::-1], 0.95), 95)
+        self.assertEqual(w.percentile(list(range(1, 21)), 0.95), 19)
+        self.assertEqual(w.percentile(list(range(1, 22)), 0.95), 20)
+        self.assertEqual(w.percentile([7], 0.95), 7)
+        self.assertEqual(w.percentile([3, 9], 0.0), 3)
+        self.assertEqual(w.percentile([3, 9], 1.0), 9)
+        with self.assertRaises(ValueError):
+            w.percentile([], 0.95)
+
+    # REQ: OA-DEMO-010
+    def test_the_sizes_are_gzip_of_each_file_and_sum_by_the_names_of_the_limits(self):
+        files = {name: name.encode() * 50 for name in w.SHIPPED}
+        got = w.sizes(files)
+        for name, data in files.items():
+            self.assertEqual(got['files'][name], w.gzip_size(data))
+        self.assertEqual(got['total_gzip_bytes'], sum(got['files'].values()))
+        self.assertEqual(got['wasm_gzip_bytes'], got['files']['demo.wasm'])
+        self.assertEqual(
+            got['page_gzip_bytes'],
+            sum(got['files'][n] for n in ('index.html', 'demo.js', 'api.js', 'demo.css')),
+        )
+        self.assertEqual(w.gzip_size(b'a' * 1000), w.gzip_size(b'a' * 1000))
+        self.assertLess(w.gzip_size(b'a' * 1000), 100)
+
+    # REQ: OA-DEMO-011
+    def test_the_good_set_has_no_problem(self):
+        self.assertEqual(w.static_problems(GOOD), [])
+
+    # REQ: OA-DEMO-011
+    def test_a_file_too_many_or_too_few_is_a_problem(self):
+        extra = dict(GOOD, **{'tracker.js': b''})
+        self.assertIn('extra', w.static_problems(extra)[0])
+        short = {k: v for k, v in GOOD.items() if k != 'demo.css'}
+        self.assertTrue(any('missing' in p for p in w.static_problems(short)))
+
+    # REQ: OA-DEMO-011
+    def test_an_outside_address_a_storage_or_a_second_fetch_is_a_problem(self):
+        def with_(name, edit):
+            files = copy.deepcopy(GOOD)
+            files[name] = edit(files[name])
+            return w.static_problems(files)
+
+        self.assertTrue(with_('index.html', lambda b: b + b'<a href="https://example.org/">x</a>'))
+        self.assertTrue(with_('index.html', lambda b: b + b'<script src="https://cdn.example/x.js"></script>'))
+        self.assertTrue(with_('index.html', lambda b: b + b'<img src="x.png">'))
+        self.assertTrue(with_('index.html', lambda b: b.replace(b"default-src 'none'", b'')))
+        self.assertTrue(with_('demo.css', lambda b: b + b'a { background: url(x.png) }'))
+        for token in w.FORBIDDEN_JS:
+            self.assertTrue(with_('demo.js', lambda b, t=token: b + t.encode()), token)
+        self.assertTrue(with_('api.js', lambda b: b + b'fetch("/x");'))
+        self.assertTrue(with_('demo.js', lambda b: b + b"import x from 'https-free';"))
+        self.assertTrue(with_('demo.js', lambda b: b.replace(b'demo.wasm', b'other.wasm')))
+        self.assertEqual(with_('api.js', lambda b: b.replace(b'fetch(url)', b'url')), ['the page has 0 fetch calls, not one'])
+
+    # REQ: OA-DEMO-010
+    def test_the_strip_keeps_every_section_but_the_custom_ones(self):
+        head = b'\x00asm\x01\x00\x00\x00'
+        type_section = b'\x01' + leb(4) + b'\x01\x60\x00\x00'
+        custom = b'\x00' + leb(6) + b'\x04name\x01'
+        wide = b'\x00' + leb(200) + b'\x05debug' + b'x' * 194
+        code = b'\x0a' + leb(1) + b'\x00'
+        module = head + custom + type_section + wide + code + custom
+        self.assertEqual(w.strip_custom_sections(module), head + type_section + code)
+        self.assertEqual(w.strip_custom_sections(head), head)
+        with self.assertRaises(ValueError):
+            w.strip_custom_sections(b'not wasm')
+        with self.assertRaises(ValueError):
+            w.strip_custom_sections(head + b'\x01' + leb(50) + b'\x00')
+
+
+if __name__ == '__main__':
+    unittest.main()

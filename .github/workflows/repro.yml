@@ -84,7 +84,11 @@ jobs:
             OA_F2_SOURCE_COMMIT="$(git rev-parse HEAD)" \
             cargo +1.89.0 build --release --locked --offline -p oa-demo-wasm --target wasm32-unknown-unknown
           cp target/wasm32-unknown-unknown/release/oa_demo_wasm.wasm "$out/oa-demo-wasm"
-          extra=(--extra "oa-demo-wasm=$out/oa-demo-wasm")
+          # The web demo's browser module, built with the stack size of tools/build_web_demo.py.
+          RUSTFLAGS="$remap -C link-arg=-zstack-size=4194304" \
+            cargo +1.89.0 build --release --locked --offline -p oa-web-demo --lib --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/oa_web_demo.wasm "$out/oa-web-demo"
+          extra=(--extra "oa-demo-wasm=$out/oa-demo-wasm" --extra "oa-web-demo=$out/oa-web-demo")
           python3 .github/scripts/repro_xhost.py hash --release-dir "$out" --out "$out/hashes.json" "${extra[@]}" | tee "$out/hashes.txt"
       # Every file of the shipped artifact (each binary and the wasm demo), whole, so every section and
       # the debug info, is searched for the absolute directories of the build. Workspace-relative paths

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-010",
+  "function": "workspace_static_boundary_verification",
+  "rationale": "Download size, memory and timing budgets of the demo page are checked in CI against the design limits; a missed limit fails the run and is reported, not loosened. They bound the cost of the page and decide no alert or track.",
+  "register_clause": "The web demo's gzip sizes, wasm memory peak and tick, frame and input times are held to the limits of docs/design/WEB_DEMO.md (g) in CI on every build; a missed limit fails and a figure that was not measured fails."
+}

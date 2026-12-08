@@ -662,6 +662,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-web-demo"
+version = "0.0.1"
+dependencies = [
+ "oa-demo-engine",
+]
+
+[[package]]
 name = "oa-workstation"
 version = "0.0.1"
 dependencies = [

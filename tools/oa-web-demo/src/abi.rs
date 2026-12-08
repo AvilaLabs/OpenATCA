@@ -1,0 +1,258 @@
+//! Bounded scalar-only FFI exports for the web demo. This is the sole source file of the crate
+//! permitted to contain C ABI export attributes; it uses no unsafe operation or pointer
+//! dereference. Pointers leave only as integers packed with a length, and nothing enters as one:
+//! the page types, clicks and feeds a replay log byte by byte.
+#![allow(unsafe_code)] // RULESET A0: only the fixed ws_* extern names below use ABI export attributes.
+
+use core::cell::RefCell;
+use oa_demo_engine::web::{self, WebDemo};
+use oa_demo_engine::{EngineError, InputLog};
+
+const ABI_INPUT_ERROR: i32 = -10;
+const ABI_STATE_ERROR: i32 = -127;
+const FRAME_WIDTH: i32 = 1280;
+const FRAME_HEIGHT: i32 = 720;
+
+// The pinned public traffic cut of the Denver evaluation sector (validation/demo-cut/PIN); the engine
+// refuses any other bytes, so a changed file fails the first start.
+static CUT: &[u8] = include_bytes!("../../../validation/demo-cut/denver-evaluation-sector-1.oadc");
+const CUT_SHA256: [u8; 32] = [
+    0x5b, 0x30, 0x0d, 0x10, 0xea, 0xae, 0x2a, 0xbf, 0xd7, 0x2f, 0x51, 0x70, 0x64, 0x2c, 0x8e, 0x13,
+    0x06, 0xe6, 0xa1, 0xa9, 0x9b, 0xc4, 0x4d, 0x31, 0xc9, 0xfd, 0x1a, 0x7d, 0xf8, 0xf7, 0x62, 0x09,
+];
+
+struct State {
+    demo: Option<Box<WebDemo>>,
+    log_bytes: Vec<u8>,
+    replay_bytes: Vec<u8>,
+    digests: Vec<[u8; 32]>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = const {
+        RefCell::new(State {
+            demo: None,
+            log_bytes: Vec::new(),
+            replay_bytes: Vec::new(),
+            digests: Vec::new(),
+        })
+    };
+}
+
+fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
+    STATE.with(|cell| cell.try_borrow_mut().ok().map(|mut state| f(&mut state)))
+}
+
+fn status(result: Result<(), EngineError>) -> i32 {
+    result.map_or_else(|error| error.status_code(), |()| 0)
+}
+
+fn with_demo(f: impl FnOnce(&mut WebDemo) -> Result<(), EngineError>) -> i32 {
+    with_state(|state| {
+        state
+            .demo
+            .as_mut()
+            .map_or(ABI_STATE_ERROR, |demo| status(f(demo)))
+    })
+    .unwrap_or(ABI_STATE_ERROR)
+}
+
+/// A linear-memory offset and a length in one value; zero when either does not fit in 32 bits.
+fn packed(ptr: usize, len: usize) -> u64 {
+    match (u32::try_from(ptr), u32::try_from(len)) {
+        (Ok(offset), Ok(length)) => (u64::from(offset) << 32) | u64::from(length),
+        _ => 0,
+    }
+}
+
+fn packed_str(text: &str) -> u64 {
+    packed(text.as_ptr() as usize, text.len())
+}
+
+fn seconds(ms: u64) -> u32 {
+    u32::try_from(ms / 1000).unwrap_or(u32::MAX)
+}
+
+/// Starts a choice (0 free play, 1 to 3 the scenarios), replacing the one running.
+#[no_mangle]
+pub extern "C" fn ws_start(choice: u32) -> i32 {
+    with_state(|state| {
+        state.demo = None;
+        match WebDemo::new(CUT, CUT_SHA256, choice) {
+            Ok(demo) => {
+                state.demo = Some(Box::new(demo));
+                0
+            }
+            Err(error) => error.status_code(),
+        }
+    })
+    .unwrap_or(ABI_STATE_ERROR)
+}
+
+/// Runs one second of session time: 0, or 1 when the choice has ended.
+#[no_mangle]
+pub extern "C" fn ws_step() -> i32 {
+    with_state(|state| match state.demo.as_mut().map(|demo| demo.step()) {
+        Some(Ok(ended)) => i32::from(ended),
+        Some(Err(error)) => error.status_code(),
+        None => ABI_STATE_ERROR,
+    })
+    .unwrap_or(ABI_STATE_ERROR)
+}
+
+/// One key of the entry line or a view key; `shift` is 0 or 1.
+#[no_mangle]
+pub extern "C" fn ws_key(hid_usage: u32, shift: u32) -> i32 {
+    if shift > 1 {
+        return ABI_INPUT_ERROR;
+    }
+    with_demo(|demo| demo.key(hid_usage, shift))
+}
+
+/// Enter on the entry line.
+#[no_mangle]
+pub extern "C" fn ws_submit() -> i32 {
+    with_demo(WebDemo::submit)
+}
+
+/// A click at a pixel of the 1280 by 720 frame.
+#[no_mangle]
+pub extern "C" fn ws_click(x: i32, y: i32) -> i32 {
+    if !(0..FRAME_WIDTH).contains(&x) || !(0..FRAME_HEIGHT).contains(&y) {
+        return ABI_INPUT_ERROR;
+    }
+    with_demo(|demo| demo.click(x, y))
+}
+
+/// Draws the scope; the RGBA pixels as a packed offset and length, or zero.
+#[no_mangle]
+pub extern "C" fn ws_render() -> u64 {
+    with_state(|state| {
+        let demo = state.demo.as_mut()?;
+        let pixels = demo.render().ok()?;
+        Some(packed(pixels.as_ptr() as usize, pixels.len()))
+    })
+    .flatten()
+    .unwrap_or(0)
+}
+
+/// Session seconds reached.
+#[no_mangle]
+pub extern "C" fn ws_now_s() -> u32 {
+    with_state(|state| state.demo.as_ref().map_or(0, |demo| seconds(demo.now_ms()))).unwrap_or(0)
+}
+
+/// Session seconds at which the choice ends.
+#[no_mangle]
+pub extern "C" fn ws_end_s() -> u32 {
+    with_state(|state| state.demo.as_ref().map_or(0, |demo| seconds(demo.end_ms()))).unwrap_or(0)
+}
+
+/// The cut's licence line, as text at a packed offset and length.
+#[no_mangle]
+pub extern "C" fn ws_licence() -> u64 {
+    with_state(|state| {
+        state
+            .demo
+            .as_ref()
+            .map_or(0, |demo| packed_str(demo.licence()))
+    })
+    .unwrap_or(0)
+}
+
+/// The title (kind 0) or the brief (kind 1) of a choice, as text at a packed offset and length.
+#[no_mangle]
+pub extern "C" fn ws_text(kind: u32, choice: u32) -> u64 {
+    match kind {
+        0 => packed_str(web::title(choice)),
+        1 => packed_str(web::brief(choice)),
+        _ => 0,
+    }
+}
+
+/// The input log of the running session, encoded, at a packed offset and length.
+#[no_mangle]
+pub extern "C" fn ws_log() -> u64 {
+    with_state(|state| {
+        let log = state.demo.as_ref()?.log().encode().ok()?;
+        state.log_bytes = log;
+        Some(packed(
+            state.log_bytes.as_ptr() as usize,
+            state.log_bytes.len(),
+        ))
+    })
+    .flatten()
+    .unwrap_or(0)
+}
+
+/// The reference controller's log for a choice, encoded, at a packed offset and length.
+#[no_mangle]
+pub extern "C" fn ws_reference_log(choice: u32) -> u64 {
+    let Ok(log) = web::reference_log(CUT, CUT_SHA256, choice) else {
+        return 0;
+    };
+    let Ok(bytes) = log.encode() else {
+        return 0;
+    };
+    with_state(|state| {
+        state.log_bytes = bytes;
+        packed(state.log_bytes.as_ptr() as usize, state.log_bytes.len())
+    })
+    .unwrap_or(0)
+}
+
+/// Empties the replay buffer and the digests.
+#[no_mangle]
+pub extern "C" fn ws_replay_reset() -> i32 {
+    with_state(|state| {
+        state.replay_bytes.clear();
+        state.digests.clear();
+        0
+    })
+    .unwrap_or(ABI_STATE_ERROR)
+}
+
+/// Adds one byte of an encoded input log to the replay buffer.
+#[no_mangle]
+pub extern "C" fn ws_replay_byte(byte: u32) -> i32 {
+    let Ok(byte) = u8::try_from(byte) else {
+        return ABI_INPUT_ERROR;
+    };
+    with_state(|state| {
+        state.replay_bytes.push(byte);
+        0
+    })
+    .unwrap_or(ABI_STATE_ERROR)
+}
+
+/// Replays the buffered log on a fresh engine and keeps the frame digests; their count, or a
+/// negative status.
+#[no_mangle]
+pub extern "C" fn ws_replay_run(choice: u32, interval_ms: u32) -> i32 {
+    with_state(|state| {
+        let Ok(log) = InputLog::decode(&state.replay_bytes) else {
+            return ABI_INPUT_ERROR;
+        };
+        match web::replay_digests(CUT, CUT_SHA256, choice, &log, u64::from(interval_ms)) {
+            Ok(digests) => {
+                state.digests = digests;
+                i32::try_from(state.digests.len()).unwrap_or(ABI_STATE_ERROR)
+            }
+            Err(error) => error.status_code(),
+        }
+    })
+    .unwrap_or(ABI_STATE_ERROR)
+}
+
+/// Word `word` (0 to 3, big-endian) of digest `index`.
+#[no_mangle]
+pub extern "C" fn ws_digest_word(index: u32, word: u32) -> u64 {
+    with_state(|state| {
+        let digest = state.digests.get(usize::try_from(index).ok()?)?;
+        let start = usize::try_from(word).ok()?.checked_mul(8)?;
+        let bytes = digest.get(start..start.checked_add(8)?)?;
+        Some(u64::from_be_bytes(bytes.try_into().ok()?))
+    })
+    .flatten()
+    .unwrap_or(0)
+}

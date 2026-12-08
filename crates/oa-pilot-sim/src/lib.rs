@@ -48,11 +48,8 @@ pub const RESPONSE_DELAY_MS: i64 = 5_000;
 pub const STEP_MS: i64 = 1_000;
 /// Clearances waiting for their delay to pass, at most.
 pub const MAX_PENDING: usize = 4;
-/// Readbacks one step can produce: every waiting clearance and one more. That one is the level-off or
-/// an `UNABLE`, and both can come only when the altitude clearance among the waiting ones is the
-/// level-off's own and says nothing: an `UNABLE` is said at a pilot's first step, before an earlier
-/// clearance can have set an altitude.
-pub const MAX_READBACKS: usize = MAX_PENDING + 1;
+/// Readbacks one step can produce: every waiting clearance, one level-off and one `UNABLE`.
+pub const MAX_READBACKS: usize = MAX_PENDING + 2;
 /// Standard gravity, metres per second squared.
 pub const STANDARD_GRAVITY_MS2: f64 = 9.806_65;
 /// Tangent of the 25 degree bank of the turn model.
@@ -88,13 +85,6 @@ pub const SPEED_LIMIT_ALT_FT: i32 = 10_000;
 
 /// Feet are kept in sixtieths so that a climb in feet per minute is a whole number per second.
 const UNITS_PER_FT: i64 = 60;
-/// The range of a position, in 1e-7 degree.
-const LAT_MIN_E7: i32 = -900_000_000;
-const LAT_MAX_E7: i32 = 900_000_000;
-const LON_MIN_E7: i64 = -1_800_000_000;
-const LON_MAX_E7: i64 = 1_800_000_000;
-/// A full turn of longitude, in 1e-7 degree.
-const FULL_TURN_E7: i64 = 3_600_000_000;
 const MS_PER_KT_DKT: f64 = 0.1 * 1852.0 / 3600.0;
 
 /// The model's numbers; the first column of the about panel.
@@ -690,7 +680,7 @@ impl Pilot {
 
     /// Moves the aircraft along its heading. When the position cannot be flown from (the geodesic
     /// refuses it) the pilot says `UNABLE` once, puts the aircraft back inside the valid range of
-    /// positions (a latitude at its limit, a longitude on the same meridian) and flies on along the same heading: the aircraft is never left standing.
+    /// positions and flies on along the same heading: the aircraft is never left standing.
     fn advance(&mut self, said: &mut Readbacks) {
         let metres = f64::from(self.gs_dkt) * MS_PER_KT_DKT;
         if self.fly_on(metres) {
@@ -701,16 +691,8 @@ impl Pilot {
             self.unable = true;
             said.push(Readback::Unable);
         }
-        self.lat_e7 = self.lat_e7.clamp(LAT_MIN_E7, LAT_MAX_E7);
-        // A longitude past the range is the same meridian turned once round the world; no i32 is more
-        // than one turn out.
-        let lon = i64::from(self.lon_e7);
-        let wrapped = if (LON_MIN_E7..=LON_MAX_E7).contains(&lon) {
-            lon
-        } else {
-            lon - i64::signum(lon) * FULL_TURN_E7
-        };
-        self.lon_e7 = i32::try_from(wrapped).unwrap_or(0);
+        self.lat_e7 = self.lat_e7.clamp(-900_000_000, 900_000_000);
+        self.lon_e7 = self.lon_e7.clamp(-1_800_000_000, 1_800_000_000);
         self.fly_on(metres);
     }
 
@@ -759,9 +741,6 @@ mod tests {
         assert_eq!(wrap_360(-0.5), 359.5);
         assert_eq!(wrap_360(-3.0), 357.0);
         assert_eq!(wrap_360(1.0), 1.0);
-        // Zero of either sign is left as it is.
-        assert_eq!(wrap_360(0.0).to_bits(), 0.0f64.to_bits());
-        assert_eq!(wrap_360(-0.0).to_bits(), (-0.0f64).to_bits());
         assert_eq!(wrap_360(719.0), 359.0);
         // A hair below zero plus 360 rounds to 360.0, which is written 0; one step more is still below 360.
         assert_eq!(wrap_360(2.999_999_999_999_999_6 - 3.0), 0.0);

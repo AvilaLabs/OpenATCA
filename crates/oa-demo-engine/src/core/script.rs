@@ -7,6 +7,7 @@
 
 extern crate alloc;
 use super::{DemoEngine, EngineError};
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use oa_display::core::console::DemoUnit;
@@ -409,6 +410,66 @@ impl Session {
         for _ in 0..n {
             self.entries.push((self.now_ms, String::new()));
         }
+    }
+
+    /// Presses one key of the entry line, or a view key, as the page does. Nothing is logged until
+    /// the line is entered with [`Session::submit_typed`].
+    pub fn type_key(&mut self, usage: u32, modifiers: u32) -> Result<(), EngineError> {
+        self.engine.handle_key(usage, modifiers, true, false)
+    }
+
+    /// Enters what has been typed: the line is emptied and then entered as [`Session::enter`] does,
+    /// in capitals, so that it is logged and replays. An empty line does nothing.
+    pub fn submit_typed(&mut self) -> Result<(), EngineError> {
+        let line = self.engine.entry_text().to_ascii_uppercase();
+        self.engine.clear_entry();
+        if line.is_empty() {
+            return Ok(());
+        }
+        self.enter(&line)
+    }
+
+    /// A click selects the aircraft under it as `SELECT address`, which is logged and replays; text
+    /// already typed stays in the entry line. A click on nothing does nothing.
+    pub fn click(&mut self, x: i32, y: i32) -> Result<(), EngineError> {
+        self.engine.render_frame()?;
+        let Some(address) = self.engine.pick_address(x, y) else {
+            return Ok(());
+        };
+        let typed = String::from(self.engine.entry_text());
+        self.engine.clear_entry();
+        let done = self.enter(&format!("SELECT {address:06X}"));
+        self.engine.clear_entry();
+        for (usage, modifiers) in typed.bytes().filter_map(key_of) {
+            self.engine.handle_key(usage, modifiers, true, false)?;
+        }
+        done
+    }
+
+    /// Turns the hash of each drawn frame on or off, see [`DemoEngine::set_frame_digests`].
+    pub fn set_frame_digests(&mut self, on: bool) {
+        self.engine.set_frame_digests(on);
+    }
+
+    /// Draws the scope into `out` as RGBA, opaque, one pass over the engine's BGRX pixels. `out` is
+    /// exactly one frame long.
+    pub fn render_rgba(&mut self, out: &mut [u8]) -> Result<(), EngineError> {
+        let frame = self.engine.render_frame()?;
+        if out.len() != frame.pixels.len() {
+            return Err(EngineError::Scenario("the output is not one frame long"));
+        }
+        // A whole pixel at a time: the engine's little-endian word is 0xXXRRGGBB, the page's is
+        // 0xFFBBGGRR, so red and blue swap and alpha is set. Four byte moves a pixel took most of a
+        // frame's time in the browser.
+        for (to, from) in out.chunks_exact_mut(4).zip(frame.pixels.chunks_exact(4)) {
+            if let (Ok(to), Ok(from)) = (<&mut [u8; 4]>::try_from(to), <[u8; 4]>::try_from(from)) {
+                let word = u32::from_le_bytes(from);
+                let swapped =
+                    (word & 0x0000_ff00) | (word << 16 & 0x00ff_0000) | (word >> 16 & 0x0000_00ff);
+                *to = (swapped | 0xff00_0000).to_le_bytes();
+            }
+        }
+        Ok(())
     }
 
     /// Draws the scope and returns the digest of its pixels.

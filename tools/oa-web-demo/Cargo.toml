@@ -1,0 +1,26 @@
+[package]
+name = "oa-web-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish = false
+
+[package.metadata.openatca]
+class = "shell"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oa-demo-engine = { path = "../../crates/oa-demo-engine" }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"

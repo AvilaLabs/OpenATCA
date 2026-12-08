@@ -19,7 +19,7 @@ use oa_display::core::{
         ListCaps, ALIGN_LEFT,
     },
     project::{project, projection_new, Projection},
-    raster::{frame_len, render, FrameSpec, RenderError},
+    raster::{frame_len, rasterize, render, FrameSpec, RenderError},
     traffic::{
         caps_add, targets_clear, targets_new, targets_push, traffic_caps, BlockOwnership, Target,
         TargetSet, TrafficError, TrafficStats, DEFAULT_STYLE, IDENT_UNKNOWN, MAX_TRAIL, NO_ALT,
@@ -409,6 +409,8 @@ pub struct DemoEngine {
     frame_spec: FrameSpec,
     pixels: Vec<u8>,
     digest: [u8; 32],
+    /// Whether a drawn frame is hashed: the page has no use for the hash, a replay check does.
+    frame_digests: bool,
     histories: Vec<AircraftHistory>,
     cap: usize,
     identities: Vec<SlotIdentity>,
@@ -760,6 +762,7 @@ impl DemoEngine {
             frame_spec,
             pixels,
             digest: [0; 32],
+            frame_digests: true,
             histories,
             cap,
             identities,
@@ -940,32 +943,8 @@ impl DemoEngine {
         if kind != POINTER_DOWN || buttons & 1 == 0 {
             return Ok(());
         }
-        let mut best: Option<(i64, usize)> = None;
-        for (ix, (_view, position)) in self
-            .target_views
-            .iter()
-            .zip(&self.target_positions)
-            .enumerate()
-        {
-            let Some((x16, y16)) = project(&self.projection, position.0, position.1) else {
-                continue;
-            };
-            let dx = i64::from(x) - i64::from(x16 / 16);
-            let dy = i64::from(y) - i64::from(y16 / 16);
-            let radius = i64::from(TARGET_PICK_RADIUS_PX);
-            // E8: widened i32 deltas are safe; bound both axes before squaring input values.
-            // A point beyond either radius cannot hit, and the remaining squares sum to <=288.
-            if dx < -radius || dx > radius || dy < -radius || dy > radius {
-                continue;
-            }
-            let d2 = dx * dx + dy * dy;
-            if d2 <= i64::from(TARGET_PICK_RADIUS_PX * TARGET_PICK_RADIUS_PX)
-                && best.is_none_or(|(old, _)| d2 < old)
-            {
-                best = Some((d2, ix));
-            }
-        }
-        let Some((_, best_ix)) = best else {
+        let best = self.pick_index(x, y);
+        let Some(best_ix) = best else {
             self.counters.pointer_misses = self.counters.pointer_misses.saturating_add(1);
             interaction::clear_selection(&mut self.interaction);
             self.coordination = oa_workstation::EMPTY_COORDINATION;
@@ -996,6 +975,59 @@ impl DemoEngine {
             }
         }
         Ok(())
+    }
+
+    /// The index of the drawn target nearest to a pixel, within the pick radius.
+    fn pick_index(&self, x: i32, y: i32) -> Option<usize> {
+        let mut best: Option<(i64, usize)> = None;
+        for (ix, (_view, position)) in self
+            .target_views
+            .iter()
+            .zip(&self.target_positions)
+            .enumerate()
+        {
+            let Some((x16, y16)) = project(&self.projection, position.0, position.1) else {
+                continue;
+            };
+            let dx = i64::from(x) - i64::from(x16 / 16);
+            let dy = i64::from(y) - i64::from(y16 / 16);
+            let radius = i64::from(TARGET_PICK_RADIUS_PX);
+            // E8: widened i32 deltas are safe; bound both axes before squaring input values.
+            // A point beyond either radius cannot hit, and the remaining squares sum to <=288.
+            if dx < -radius || dx > radius || dy < -radius || dy > radius {
+                continue;
+            }
+            let d2 = dx * dx + dy * dy;
+            if d2 <= i64::from(TARGET_PICK_RADIUS_PX * TARGET_PICK_RADIUS_PX)
+                && best.is_none_or(|(old, _)| d2 < old)
+            {
+                best = Some((d2, ix));
+            }
+        }
+        best.map(|(_, ix)| ix)
+    }
+
+    /// The address of the aircraft a click at this pixel would select, if there is one.
+    pub fn pick_address(&self, x: i32, y: i32) -> Option<u32> {
+        let ix = self.pick_index(x, y)?;
+        self.target_views.get(ix).map(|view| view.address)
+    }
+
+    /// Turns the hash of each drawn frame on or off. It is on in a new engine; off, a frame's
+    /// `pixel_digest` is all zero and its pixels are the same.
+    pub fn set_frame_digests(&mut self, on: bool) {
+        self.frame_digests = on;
+    }
+
+    /// What has been typed in the entry line and not yet entered.
+    pub fn entry_text(&self) -> &str {
+        ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default()).unwrap_or("")
+    }
+
+    /// Empties the entry line.
+    pub fn clear_entry(&mut self) {
+        self.input.fill(0);
+        self.input_len = 0;
     }
 
     /// Builds the workstation frame with the actual CA state and explicit unconfigured nets.
@@ -1071,7 +1103,12 @@ impl DemoEngine {
         if self.config.recorded {
             self.draw_entry_lines()?;
         }
-        self.digest = render(&self.display_list, &self.frame_spec, &mut self.pixels)?;
+        self.digest = if self.frame_digests {
+            render(&self.display_list, &self.frame_spec, &mut self.pixels)?
+        } else {
+            rasterize(&self.display_list, &self.frame_spec, &mut self.pixels)?;
+            [0; 32]
+        };
         self.counters.frames_rendered = self.counters.frames_rendered.saturating_add(1);
         self.view_sequence = self
             .view_sequence

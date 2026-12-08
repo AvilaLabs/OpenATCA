@@ -1,0 +1,12 @@
+body { margin: 0 auto; max-width: 1320px; padding: 0 20px; background: #101418; color: #d8dee4; font: 16px/1.45 system-ui, sans-serif; }
+h1 { margin: 0.2em 0; font-size: 1.5em; }
+.banner { margin: 0; padding: 8px 0 0; color: #e8c15a; font-family: ui-monospace, monospace; letter-spacing: 0.04em; }
+canvas { display: block; width: 100%; height: auto; background: #000; border: 1px solid #39424c; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+button { padding: 6px 12px; border: 1px solid #5b6772; border-radius: 4px; background: #1b2229; color: inherit; font: inherit; cursor: pointer; }
+button[aria-pressed="true"] { background: #2d4a63; border-color: #8fb4d6; }
+#speeds { display: flex; gap: 6px; }
+#clock { margin-left: auto; font-family: ui-monospace, monospace; }
+#error { color: #ff8f8f; }
+code { padding: 1px 4px; background: #1b2229; border-radius: 3px; }
+footer { margin: 20px 0; color: #9aa6b1; font-size: 0.9em; }

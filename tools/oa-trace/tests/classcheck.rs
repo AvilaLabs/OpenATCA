@@ -646,6 +646,28 @@ impl Ws {
         ws
     }
 
+    fn web_abi(tag: &str, manifest: &str, abi: &str, extra: &[(&str, &str)]) -> Ws {
+        let ws = Ws::named(tag, "oa-web-demo", "shell", &[]);
+        ws.put(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"tools/oa-web-demo\", \"crates/oa-demo-engine\"]\nexclude = [\"crates/fx-a\", \"crates/fx-b\"]\n",
+        );
+        ws.put(
+            "crates/oa-demo-engine/Cargo.toml",
+            "[package]\nname = \"oa-demo-engine\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n",
+        );
+        ws.put("tools/oa-web-demo/Cargo.toml", manifest);
+        ws.put(
+            "tools/oa-web-demo/src/lib.rs",
+            include_str!("../../oa-web-demo/src/lib.rs"),
+        );
+        ws.put("tools/oa-web-demo/src/abi.rs", abi);
+        for (path, text) in extra {
+            ws.put(&format!("tools/oa-web-demo/{path}"), text);
+        }
+        ws
+    }
+
     fn put(&self, rel: &str, content: &str) {
         let p = self.root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -705,6 +727,60 @@ fn wasm_build_script_rejects_unreviewed_filesystem_and_process_effects() {
     assert!(has(
         &Ws::wasm_abi("wasm-build-process", &subprocess).failures(),
         "A0: build.rs"
+    ));
+}
+
+// REQ: OA-TRC-270
+#[test]
+fn the_web_demo_abi_exception_is_exact() {
+    let manifest = include_str!("../../oa-web-demo/Cargo.toml");
+    let abi = include_str!("../../oa-web-demo/src/abi.rs");
+    let approved = Ws::web_abi("web-abi-approved", manifest, abi, &[]).failures();
+    assert!(approved.is_empty(), "{approved:#?}");
+
+    let unsafe_abi = abi.replace(
+        "pub extern \"C\" fn ws_start",
+        "pub unsafe extern \"C\" fn ws_start",
+    );
+    assert_ne!(unsafe_abi, abi, "unsafe ABI mutation did not apply");
+    assert!(has(
+        &Ws::web_abi("web-abi-unsafe", manifest, &unsafe_abi, &[]).failures(),
+        "A0: abi.rs"
+    ));
+
+    let added = format!("{abi}\n#[no_mangle]\npub extern \"C\" fn ws_extra() -> i32 {{ 0 }}\n");
+    assert!(has(
+        &Ws::web_abi("web-abi-export", manifest, &added, &[]).failures(),
+        "A0: abi.rs"
+    ));
+
+    let loosened = manifest.replace("unsafe_code = \"deny\"", "unsafe_code = \"allow\"");
+    assert_ne!(loosened, manifest, "manifest mutation did not apply");
+    assert!(has(
+        &Ws::web_abi("web-abi-lint", &loosened, abi, &[]).failures(),
+        "A0: Cargo.toml"
+    ));
+
+    let more = format!("{manifest}\noa-sealed = {{ path = \"../../crates/oa-sealed\" }}\n");
+    assert!(has(
+        &Ws::web_abi("web-abi-dep", &more, abi, &[]).failures(),
+        "A0: Cargo.toml"
+    ));
+
+    // A build script or a further source file is not part of the reviewed inventory.
+    assert!(has(
+        &Ws::web_abi(
+            "web-abi-build",
+            manifest,
+            abi,
+            &[("build.rs", "fn main() {}\n")]
+        )
+        .failures(),
+        "Rust source inventory"
+    ));
+    assert!(has(
+        &Ws::web_abi("web-abi-file", manifest, abi, &[("src/extra.rs", "\n")]).failures(),
+        "Rust source inventory"
     ));
 }
 

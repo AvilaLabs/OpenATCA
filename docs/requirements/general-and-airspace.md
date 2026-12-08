@@ -564,8 +564,7 @@ This check is a library. No product binary runs it yet, and it has been run only
   "demo assumption" (`PARAMETERS`). The model has no wind and no type performance.
   - **Tests.** `crates/oa-pilot-sim/tests/model.rs` and `crates/oa-demo-engine/src/core/mod.rs`.
 - **OA-DEMO-009** The demo has three scripted scenarios and free play, each a session that steps the engine one second
-  at a time and keeps every entry in a log that replays to the same frames (`oa_demo_engine::Session`, `InputLog`,
-  native only; the wasm half is not yet built). A scenario starts 3 minutes before its first event and ends 2 minutes
+  at a time and keeps every entry in a log that replays to the same frames (`oa_demo_engine::Session`, `InputLog`). A scenario starts 3 minutes before its first event and ends 2 minutes
   after its last. Its times are measured on the committed cut: the product's own conflict alert opens DAL530 and UAL1305
   for good at 1,178 s (after a one-scan alert at 1,124 s), and with `SELECT A43B91` at 1,181 s and `ASSIGNED 11000` at
   1,184 s it ends at 1,193 s, within the 5 s response delay and the 5 s hysteresis of the entry, and does not return. In
@@ -584,9 +583,33 @@ This check is a library. No product binary runs it yet, and it has been run only
   draws. The alert volume of the demo setting (5 NM, 1,000 ft, 120 s) is measured and reported, not changed: 401 alert
   records in the hour, an alert open in 3,383 of its 3,600 s, at most 14 open at once, and 43, 241 and 93 records in the
   three windows (42, 241 and 88 with the reference entries).
-  - **Tests.** `crates/oa-demo-engine/tests/scenarios.rs`, `crates/oa-demo-engine/src/core/script.rs`,
+  The browser build drives the same session: free play and the three scenarios by one page choice, keys typed into
+  the entry line (logged when Enter enters the line, in capitals), a click that selects the aircraft under it as a
+  logged `SELECT address` entry (a click on nothing logs nothing and text already typed stays in the line), and the
+  scope as opaque RGBA. A log replays to the same frame digests natively (`crates/oa-demo-engine/tests/web_replay.rs`) and in the wasm module
+  (`tools/oa-web-demo`), which CI compares for each page choice; a session typed key by key logs the bytes of the
+  reference controller's log. Range and view keys are not in the log. The shell takes no pointer from the page.
+  - **Tests.** `crates/oa-demo-engine/tests/web.rs`, `crates/oa-demo-engine/tests/web_replay.rs`,
+    `tools/oa-web-demo/check_parity.mjs` (CI),
+    `crates/oa-demo-engine/tests/scenarios.rs`, `crates/oa-demo-engine/src/core/script.rs`,
     `crates/oa-demo-engine/src/core/handoff.rs`, `crates/oa-display/src/core/console.rs` and
     `crates/oa-display/tests/workstation.rs`.
+- **OA-DEMO-010** The web demo's download, memory and time budgets of `docs/design/WEB_DEMO.md` (g) hold in CI on
+  every build: the gzip size (level 9) of the shipped files is at most 4,000,000 bytes in all, 2,500,000 for the wasm
+  module (the traffic cut is inside it) and 50,000 for the page files; in a headless browser playing the three
+  scenarios with the reference controller typing, and 300 s of free play, the wasm linear memory is at most 64,000,000
+  bytes (hard cap 128,000,000), the tick (one second of session time) is at most 8 ms and the frame (draw and paint)
+  at most 16 ms at the 95th percentile, and the longest of a key, Enter or click to its redrawn scope is at most
+  100 ms. Megabytes are decimal. A limit that is missed fails the run and is reported, not loosened; a figure that
+  was not measured fails.
+  - **Tests.** `tools/test_web_demo_checks.py` (the limits, their boundaries and the percentile),
+    `tools/oa-web-demo/ci/measure.js` and `tools/check_web_demo_budgets.py` (CI).
+- **OA-DEMO-011** The web demo is static files that name nothing outside themselves: `index.html`, `demo.js`,
+  `api.js`, `demo.css` and `demo.wasm`; one script, one style sheet, a content policy of `default-src 'none'`, no
+  outside address, no font, image, frame or form, no cookie or storage, and one network call, the fetch of the wasm
+  module at load. CI refuses any other file and any other call. The page shows the banner `OPENATCA R-SIDE PROTOTYPE -
+  NOT ERAM`, the line "Airline traffic at 9,000 ft and above, from public ADS-B" and the cut's ODbL line.
+  - **Tests.** `tools/test_web_demo_checks.py` and `tools/check_web_demo_budgets.py` (CI).
 
 ### Traceability (oa-trace)
 
@@ -844,6 +867,11 @@ This check is a library. No product binary runs it yet, and it has been run only
   PASS sections.
 - **OA-TRC-269** Every `uses:` in a workflow names a 40-character commit SHA or a local action; a
   tag or branch fails, naming the line.
+- **OA-TRC-270** `oa-web-demo`, the browser shell of the web demo, is the second reviewed scalar ABI package:
+  exactly `tools/oa-web-demo`, classified shell, with the reviewed manifest and lint inventory (one dependency,
+  `oa-demo-engine`, no build script), exactly the Rust files `src/lib.rs` and `src/abi.rs`, and those two files
+  equal to their pinned snapshots. An unsafe operation, a further export, a loosened lint, another dependency, a
+  build script or another source file fails.
 
 ### Hashing (oa-sha256)
 

@@ -99,7 +99,7 @@ jobs:
           rustup target add wasm32-unknown-unknown --toolchain 1.89.0
           export OA_DEMO_SCENARIO_ASSET="$GITHUB_WORKSPACE/crates/oa-demo-scenario/tests/data/ord-normal-push-v1.oasd"
           export OA_DEMO_SCENARIO_ASSET_SHA256=487157be621d883bb381fc30e809e1e1a507cf92f98f3b01606831554f8a216f OA_F2_SOURCE_COMMIT="$GITHUB_SHA"
-          cargo +1.89.0 clippy --target wasm32-unknown-unknown --package oa-demo-wasm --lib --locked --message-format=json -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::too_many_arguments > "$wasm_diagnostics" || { cat "$wasm_diagnostics"; exit 1; }
+          cargo +1.89.0 clippy --target wasm32-unknown-unknown --package oa-demo-wasm --package oa-web-demo --lib --locked --message-format=json -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::too_many_arguments > "$wasm_diagnostics" || { cat "$wasm_diagnostics"; exit 1; }
           python3 - "$diagnostics" "$wasm_diagnostics" "$metadata" .github/quality/clippy-b6-baseline.json "$base_baseline" "$GITHUB_STEP_SUMMARY" <<'PY'
           import json, subprocess, sys, tomllib
           from pathlib import Path
@@ -133,7 +133,7 @@ jobs:
                       seen.add((package, code, span["file_name"], *location))
               for package, code, *_ in seen: counts[package][code] += 1
               return counts
-          counts, wasm_counts = count(diagnostics, names.values()), count(wasm, {"oa-demo-wasm"})
+          counts, wasm_counts = count(diagnostics, names.values()), count(wasm, {"oa-demo-wasm", "oa-web-demo"})
           baseline = json.loads(baseline_path.read_text())
           def valid(row):
               return isinstance(row, dict) and set(row) == set(codes) and all(type(row[c]) is int and row[c] >= 0 for c in codes)
@@ -147,7 +147,7 @@ jobs:
                   raise SystemExit("B6 baseline totals differ from crate counts")
               return crates, wasm_rows
           expected, wasm_expected = validate(baseline)
-          if set(expected) != set(counts) or set(wasm_expected) != {"oa-demo-wasm"}: raise SystemExit("B6 baseline crate inventory differs")
+          if set(expected) != set(counts) or set(wasm_expected) != {"oa-demo-wasm", "oa-web-demo"}: raise SystemExit("B6 baseline crate inventory differs")
           source = baseline.get("measured_source_commit", "")
           if len(source) != 40 or any(c not in "0123456789abcdef" for c in source) or subprocess.run(["git", "merge-base", "--is-ancestor", source, "HEAD"]).returncode:
               raise SystemExit("B6 baseline is not bound to this source history")
@@ -237,6 +237,11 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown --toolchain 1.89.0
           python3 tools/check_demo_wasm_parity.py --out "$RUNNER_TEMP/openatca-private/f2-wasm-parity"
+      - name: Web demo checks and wasm replay parity
+        run: |
+          set -euo pipefail
+          python3 tools/test_web_demo_checks.py
+          python3 tools/check_web_demo_parity.py --out "$RUNNER_TEMP/web-demo-parity"
       - name: Native C and Python FFI vectors (x86_64)
         run: |
           set -euo pipefail
@@ -393,6 +398,16 @@ jobs:
           path: ${{ runner.temp }}/supply-chain-evidence/
           if-no-files-found: warn
           retention-days: 90
+      # Last in the job so that a missed limit stops no other step: the limits are enforced, not loosened.
+      - name: Web demo budgets (sizes, memory, tick, frame and input times in headless Chrome)
+        run: python3 tools/check_web_demo_budgets.py --site "$RUNNER_TEMP/web-demo-parity/site" --out "$RUNNER_TEMP/web-demo-budgets" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Attach web demo budget figures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-demo-budgets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/web-demo-budgets/budgets.json
+          if-no-files-found: warn
   # The release-profile workspace tests, in their own job so the longest step of `check` does not set
   # how long a landing waits. Two legs run in parallel: the slowest packages, and every other package
   # (.github/scripts/test_shard.py holds the one list; its test proves the legs cover the workspace).

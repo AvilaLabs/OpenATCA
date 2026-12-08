@@ -228,7 +228,7 @@ Measured in step (e) on the committed cut, with the product's own `oa-ca` (OA-DE
 
 Alert volume of the demo setting (5 NM, 1,000 ft, 120 s): 401 alert records in the hour, an alert open in 3,383 of the 3,600 s, at most 14 open at once; 43, 241 and 93 records start inside the three windows (42, 241 and 88 with the reference entries). The setting is not changed.
 
-## (g) Budgets (to be measured in Phase B, enforced in CI)
+## (g) Budgets (enforced in CI)
 
 | Budget | Limit | Basis |
 |---|---|---|
@@ -239,7 +239,26 @@ Alert volume of the demo setting (5 NM, 1,000 ft, 120 s): 401 alert records in t
 | Input to frame | 100 ms from key or click to the redrawn entry line | |
 | Reproducibility | wasm hash stable across the two CI hosts, as for `oa-demo-wasm` | `repro.yml` |
 
-No number above is a measurement of a browser run; they are limits to be shown met or revised.
+Measured by `tools/check_web_demo_budgets.py`, which serves the built site to headless Chrome and plays free play for
+300 s and the three scenarios with the reference controller typing each entry key by key; the page posts the time of every
+tick, frame (render in the module, then paint to the canvas) and input. A missed limit fails the build and is reported,
+not loosened. Measured on a laptop that was also running other builds (load average 8 to 11), Chrome for Testing 151:
+
+| Figure | Limit | Measured |
+|---|---|---|
+| Transferred, gzip | 4 MB | 0.71 MB (wasm 0.70 MB, page 4.8 kB) |
+| Wasm linear memory, peak | 64 MB | 26.5 MB (4.9 MB at load) |
+| Tick p95 | 8 ms | 0.8 to 0.9 ms |
+| Frame p95 | 16 ms | 6.8 to 8.8 ms (three runs); p50 5.4 to 5.9 ms, of which render 4.6 to 5.0 ms and paint 0.8 to 0.9 ms |
+| Input to frame, worst | 100 ms | 13 to 21 ms |
+
+Where a frame's time goes, from the same code run natively in release mode (600 frames of free play): list build about
+0.8 ms (label placement 0.6 ms of it), raster of the list 0.8 ms, and the copy of the engine's BGRX pixels to the page's RGBA about 1 ms
+(3.7 MB a frame). The copy moves a whole pixel as one 32-bit word instead of four byte moves, which took the frame p50
+from 6.0 to 5.4 to 5.9 ms and the p95 from 7.4 ms to the range above; the drawn picture and every frame digest are
+unchanged. Compiling the module with `simd128` made no measurable difference and is not used. A run of 24.3 ms p95
+reported when this step was first parked was not reproduced on this laptop with either build; the single worst frames
+(14 to 26 ms) were not traced to a cause; they are rare and do not move the p95.
 
 ## (h) Out of scope
 
@@ -256,9 +275,9 @@ and `RESUME`; OA-DEMO-005 the shipped traffic is the public cut of the pinned ho
 pinned and nothing FAA-derived; OA-DEMO-006 the engine takes 128 tracks, reports of any cadence, a caller's map and an
 alert volume of its own, refuses what the screen would misstate, and keeps the ORD digest; OA-DEMO-007 the console's
 entry grammar is read by one function for the console and the demo; OA-DEMO-008 the pilot model follows the
-table in (e) and is deterministic. To come: OA-DEMO-009 each of the three scenarios reaches its stated outcome and a session
+table in (e) and is deterministic. Done: OA-DEMO-009 each of the three scenarios reaches its stated outcome and a session
 replays from its input log to the same frame digests natively and in wasm; OA-DEMO-010 the download, memory and time
-budgets of (g) hold in CI.
+budgets of (g) hold in CI; OA-DEMO-011 the page is static files with one network call, the fetch of the wasm module.
 
 ## Decisions taken (7 Dec 2026)
 
@@ -276,5 +295,5 @@ budgets of (g) hold in CI.
 (a) grammar move into `oa-workstation`; (b) generalise `oa-demo-engine` (128 tracks, any cadence, non-CIFP map,
 demo alert volume, ORD scenario and parity check byte-identical); (c) the sector cut as a scenario asset built by
 a script from the pinned hour, hash pinned; (d) pilot model; (e) the three scenarios with alert onset confirmed by
-`oa-ca`, and free play; (f) wasm build with size and headless browser timing in CI against (g). Each step is its
+`oa-ca`, and free play; (f) wasm build with size and headless browser timing in CI against (g) (built: `tools/oa-web-demo`, `tools/check_web_demo_parity.py`, `tools/check_web_demo_budgets.py`). Each step is its
 own commit with tests; OA-DEMO-004 to 010 enter `docs/requirements` as each gets its test.

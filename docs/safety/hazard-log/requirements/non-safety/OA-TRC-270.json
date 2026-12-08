@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRC-270",
+  "function": "workspace_static_boundary_verification",
+  "rationale": "This pins the source of the second browser shell package at build time; it does not alter runtime behavior. A further export, an unsafe operation or a loosened lint fails the check.",
+  "register_clause": "`oa-web-demo`, the browser shell of the web demo, is the second reviewed scalar ABI package with its exact manifest, its two Rust files and their pinned snapshots; an unsafe operation, a further export, a loosened lint, another dependency, a build script or another source file fails."
+}

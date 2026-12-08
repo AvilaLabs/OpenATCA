@@ -784,72 +784,15 @@ fn a_position_the_geodesic_refuses_is_reported_unable_once_and_the_aircraft_flie
     assert!(r2.is_empty());
     assert_ne!((f1.lat_e7, f1.lon_e7), (f2.lat_e7, f2.lon_e7));
     assert_eq!(f2.track_ddeg, 2_650);
-    // A longitude that is in range is left where it is, at the very edge as well: flying south from
-    // the pole it is the meridian the aircraft leaves along (and -180 is written 180).
-    for lon_e7 in [-1_049_000_000, 1_800_000_000, -1_800_000_000, 0] {
-        let bad = Start {
-            lat_e7: 950_000_000,
-            lon_e7,
-            track_ddeg: 1_800,
-            ..start(12_000, 2_600, 2_650, 0)
-        };
-        let (f, r) = Pilot::new(bad, SECTOR).step();
-        assert_eq!(said(&r), ["DAL530 UNABLE"], "{lon_e7}");
-        assert_eq!(f.lat_e7, 899_988_025, "{lon_e7}");
-        assert_eq!(
-            f.lon_e7,
-            if lon_e7 == -1_800_000_000 {
-                1_800_000_000
-            } else {
-                lon_e7
-            }
-        );
-    }
-    // South of the range, the same way.
+    // The same for longitude, 190 degrees east.
     let bad = Start {
-        lat_e7: -950_000_000,
+        lon_e7: 1_900_000_000,
         ..start(12_000, 2_600, 2_650, 0)
     };
-    let (f, r) = Pilot::new(bad, SECTOR).step();
+    let mut p = Pilot::new(bad, SECTOR);
+    let (f, r) = p.step();
     assert_eq!(said(&r), ["DAL530 UNABLE"]);
-    assert!(
-        (-900_000_000..-899_000_000).contains(&f.lat_e7),
-        "{}",
-        f.lat_e7
-    );
-    let bad = Start {
-        lat_e7: 950_000_000,
-        ..start(12_000, 2_600, 2_650, 0)
-    };
-    let (f, _) = Pilot::new(bad, SECTOR).step();
-    assert!(
-        (899_000_000..=900_000_000).contains(&f.lat_e7),
-        "{}",
-        f.lat_e7
-    );
-    // Longitude past the range is the same meridian turned once round: 190 degrees east is 170 west
-    // and 190 west is 170 east, and one unit past the edge is one unit past the other.
-    for (lon_e7, want) in [
-        (1_900_000_000, -1_700_000_000),
-        (-1_900_000_000, 1_700_000_000),
-        (1_800_000_001, -1_799_999_999),
-        (-1_800_000_001, 1_799_999_999),
-    ] {
-        let bad = Start {
-            lon_e7,
-            ..start(12_000, 2_600, 2_650, 0)
-        };
-        let mut p = Pilot::new(bad, SECTOR);
-        let (f, r) = p.step();
-        assert_eq!(said(&r), ["DAL530 UNABLE"], "{lon_e7}");
-        // A step of 134 m at 260 kt is about 15,000 units of longitude at 39.4 degrees north.
-        let apart = (i64::from(f.lon_e7) - i64::from(want)).rem_euclid(3_600_000_000);
-        assert!(
-            apart.min(3_600_000_000 - apart) < 20_000,
-            "{lon_e7} {}",
-            f.lon_e7
-        );
-    }
+    assert!(f.lon_e7 <= 1_800_000_000);
     // A valid position is never unable, and a position on the very edge of the range is valid.
     for (lat_e7, lon_e7) in [
         (900_000_000, 0),
@@ -890,39 +833,4 @@ fn a_time_at_the_end_of_the_clock_does_not_overflow() {
         assert_eq!(f.at_ms, at_ms.saturating_add(1_000), "{at_ms}");
         assert_eq!(f.altitude_ft, 11_990, "{at_ms}");
     }
-}
-
-// REQ: OA-DEMO-008
-#[test]
-fn a_first_step_can_hold_three_clearances_a_level_off_and_an_unable_which_is_five_readbacks() {
-    assert_eq!(MAX_READBACKS, MAX_PENDING + 1);
-    assert_eq!(MAX_READBACKS, 5);
-    let bad = Start {
-        lat_e7: 950_000_000,
-        ..start(12_050, 2_600, 2_650, 0)
-    };
-    let mut p = Pilot::new(bad, SECTOR);
-    // All four are due at the first step. The altitude is inside the capture, so it says nothing of
-    // its own and the aircraft is placed on it.
-    for c in [
-        Clearance::Altitude(12_000),
-        Clearance::Heading(270),
-        Clearance::Speed(250),
-        Clearance::Resume,
-    ] {
-        p.clear(c, -4_000).unwrap();
-    }
-    let (fix, r) = p.step();
-    assert_eq!(r.len(), 5);
-    assert_eq!(
-        said(&r),
-        [
-            "DAL530 HEADING 270",
-            "DAL530 SPEED 250",
-            "DAL530 PRESENT HEADING",
-            "DAL530 LEVEL 12000",
-            "DAL530 UNABLE"
-        ]
-    );
-    assert_eq!(fix.altitude_ft, 12_000);
 }

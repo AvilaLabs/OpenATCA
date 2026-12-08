@@ -13,6 +13,7 @@ import tomllib
 HARNESS = Path("validation/oa-alloc-check")
 PRESENTATION = Path("crates/oa-display-present")
 WASM_ABI = Path("tools/oa-demo-wasm")
+WEB_ABI = Path("tools/oa-web-demo")
 PRESENTATION_SOURCES = {"src/lib.rs", "src/linux.rs"}
 SHA_NI = Path("crates/oa-sha256-ni")
 SHA_NI_SOURCES = {"src/lib.rs", "src/shani.rs"}
@@ -715,16 +716,17 @@ def _core_ffi_exception_errors(root: Path, members: list[Path]) -> list[str]:
     return errors
 
 
-def _wasm_abi_exception_errors(root: Path, members: list[Path]) -> list[str]:
-    """Mirror only the reviewed shell lint exception for the fixed scalar WASM ABI package."""
+def _wasm_abi_exception_errors(root: Path, members: list[Path], abi: Path = WASM_ABI,
+                               package_name: str = "oa-demo-wasm") -> list[str]:
+    """Mirror only the reviewed shell lint exception for a fixed scalar WASM ABI package."""
     errors: list[str] = []
-    declared_dir = root / WASM_ABI
+    declared_dir = root / abi
     expected_dir = declared_dir.resolve()
     declared_manifest = declared_dir / "Cargo.toml"
     expected_manifest = declared_manifest.resolve()
     if (declared_dir.is_symlink() or expected_dir != declared_dir
             or not _inside(expected_dir, root) or declared_manifest.is_symlink()):
-        errors.append("oa-demo-wasm package path may not use symlinks")
+        errors.append(f"{package_name} package path may not use symlinks")
         return errors
 
     named_members: list[Path] = []
@@ -733,47 +735,47 @@ def _wasm_abi_exception_errors(root: Path, members: list[Path]) -> list[str]:
         if problem:
             continue
         package = data.get("package", {})
-        if isinstance(package, dict) and package.get("name") == "oa-demo-wasm":
+        if isinstance(package, dict) and package.get("name") == package_name:
             named_members.append(manifest)
     if not expected_manifest.exists():
         if named_members:
-            errors.append("oa-demo-wasm may exist only at tools/oa-demo-wasm/Cargo.toml")
+            errors.append(f"{package_name} may exist only at {abi}/Cargo.toml")
         return errors
     if expected_manifest not in members:
-        errors.append("tools/oa-demo-wasm must be an explicit product workspace member")
+        errors.append(f"{abi} must be an explicit product workspace member")
     if any(manifest != expected_manifest for manifest in named_members):
-        errors.append("oa-demo-wasm may exist only at tools/oa-demo-wasm/Cargo.toml")
+        errors.append(f"{package_name} may exist only at {abi}/Cargo.toml")
 
     data, problem = _read_toml(expected_manifest)
     if problem:
         return errors + [problem]
     package = data.get("package", {})
-    if not isinstance(package, dict) or package.get("name") != "oa-demo-wasm":
-        errors.append("the exact WASM ABI path must declare name = oa-demo-wasm")
+    if not isinstance(package, dict) or package.get("name") != package_name:
+        errors.append(f"the exact WASM ABI path must declare name = {package_name}")
         package = {}
     for key in ("version", "edition", "license", "rust-version", "authors"):
         package_value = package.get(key)
         if not isinstance(package_value, dict) or package_value.get("workspace") is not True:
-            errors.append(f"oa-demo-wasm package.{key} must inherit workspace.package")
+            errors.append(f"{package_name} package.{key} must inherit workspace.package")
     metadata = package.get("metadata", {}) if isinstance(package, dict) else {}
     openatca = metadata.get("openatca", {}) if isinstance(metadata, dict) else {}
     if not isinstance(openatca, dict) or openatca.get("class") != "shell":
-        errors.append("oa-demo-wasm must have package.metadata.openatca.class = shell")
+        errors.append(f"{package_name} must have package.metadata.openatca.class = shell")
 
     lint_tables = data.get("lints", {})
     if not isinstance(lint_tables, dict):
         lint_tables = {}
     if lint_tables.get("workspace") is True:
-        errors.append("oa-demo-wasm must not inherit workspace lints (its exact ABI exception is locally denied)")
+        errors.append(f"{package_name} must not inherit workspace lints (its exact ABI exception is locally denied)")
     rust_lints = lint_tables.get("rust", {})
     if (not isinstance(rust_lints, dict) or set(rust_lints) != {"unsafe_code"}
             or rust_lints.get("unsafe_code") != "deny"):
-        errors.append("oa-demo-wasm must locally deny only the unsafe_code Rust lint")
+        errors.append(f"{package_name} must locally deny only the unsafe_code Rust lint")
     clippy_lints = lint_tables.get("clippy", {})
     if (not isinstance(clippy_lints, dict)
             or set(clippy_lints) != set(STRICT_RUNTIME_CLIPPY_LINTS)
             or any(clippy_lints.get(name) != "deny" for name in STRICT_RUNTIME_CLIPPY_LINTS)):
-        errors.append("oa-demo-wasm must locally deny exactly the four strict workspace Clippy lints")
+        errors.append(f"{package_name} must locally deny exactly the four strict workspace Clippy lints")
     return errors
 
 
@@ -993,10 +995,12 @@ def allocation_layout_errors(repo: Path) -> list[str]:
     errors.extend(_core_ffi_exception_errors(root, members))
     errors.extend(_wasm_abi_exception_errors(root, members))
     errors.extend(_sha_ni_exception_errors(root, members))
+    errors.extend(_wasm_abi_exception_errors(root, members, WEB_ABI, "oa-web-demo"))
     presentation_manifest = (root / PRESENTATION / "Cargo.toml").resolve()
     core_ffi_manifest = (root / CORE_FFI / "Cargo.toml").resolve()
     wasm_abi_manifest = (root / WASM_ABI / "Cargo.toml").resolve()
     sha_ni_manifest = (root / SHA_NI / "Cargo.toml").resolve()
+    web_abi_manifest = (root / WEB_ABI / "Cargo.toml").resolve()
     for member in members:
         if not _inside(member, root):
             errors.append(f"workspace member manifest escapes repository: {member}")
@@ -1004,7 +1008,7 @@ def allocation_layout_errors(repo: Path) -> list[str]:
         member_data, member_problem = _read_toml(member)
         if member_problem:
             errors.append(member_problem)
-        elif member not in {presentation_manifest, core_ffi_manifest, wasm_abi_manifest, sha_ni_manifest} and member_data.get("lints", {}).get("workspace") is not True:
+        elif member not in {presentation_manifest, core_ffi_manifest, wasm_abi_manifest, sha_ni_manifest, web_abi_manifest} and member_data.get("lints", {}).get("workspace") is not True:
             errors.append(f"product workspace member must inherit workspace lints: {member}")
     harness_dir = (root / HARNESS).resolve()
     if not _inside(harness_dir, root):

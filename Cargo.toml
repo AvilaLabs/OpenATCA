@@ -50,6 +50,7 @@ members = [
     "crates/oa-demo-scenario",
     "crates/oa-track",
     "tools/oa-demo-wasm",
+    "tools/oa-web-demo",
     "crates/openatca-core",
     "crates/openatca-core-ffi",
     "crates/oa-flight",

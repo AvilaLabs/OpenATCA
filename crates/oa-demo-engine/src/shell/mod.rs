@@ -2,6 +2,7 @@
 //! pure engine state. File reads belong to the native runner binary; this API accepts bounded bytes.
 
 pub mod cut;
+pub mod web;
 
 use crate::core::{DemoEngine, DemoEngineConfig, EngineError, NORMAL_SAMPLE_INTERVAL_MS};
 use oa_demo_scenario::core::{SyntheticReport, NORMAL_ORD_DURATION_MS, NORMAL_ORD_SEED};

@@ -1,0 +1,18 @@
+# `oa-web-demo`
+
+The browser build of the controller web demo (row w6-11, `docs/design/WEB_DEMO.md`). It is a scalar-only
+wasm shell over `oa_demo_engine::web`: the page asks for a choice (free play, or one of the three scenarios),
+steps the session one second at a time, types keys into the entry line, clicks, and reads back the scope as
+RGBA pixels. No pointer enters the ABI. The traffic cut (`validation/demo-cut`) is embedded in the module and
+the engine refuses any bytes but the pinned ones. The exported names are the `ws_*` functions of `src/abi.rs`,
+the only file allowed to carry them (`OA-TRC-270`).
+
+Static files, in `web/`: `index.html`, `demo.js` (the page), `api.js` (the wasm calls), `demo.css`. The page
+fetches `demo.wasm` once and then makes no network call, uses no storage and loads nothing from outside
+(`OA-DEMO-011`).
+
+Build the site: `python3 tools/build_web_demo.py --out DIR` (release wasm with a 4 MiB stack, custom sections
+stripped, page files copied). CI runs `tools/check_web_demo_parity.py` (the native session of `crates/oa-demo-engine/tests/web_replay.rs` and the wasm module give the
+same reference logs and frame digests, `check_parity.mjs`) and `tools/check_web_demo_budgets.py` (gzip sizes, and
+memory, tick, frame and input times in the runner's headless Chrome through `ci/measure.js`, against the limits of
+section (g) of the design, `OA-DEMO-010`).

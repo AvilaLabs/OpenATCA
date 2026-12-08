@@ -113,7 +113,7 @@ The rules are in [docs/RULESET.md](docs/RULESET.md).
 | Foundations | `oa-math`, `oa-geo`, `oa-ieee`, `oa-sha256`, `oa-deflate`, `oa-zip`, `oa-tar`, `oa-csv`, `oa-json`, `oa-time-window` |
 | Offline replay and measurement | `oa-replay`, `oa-tfms`, `oa-tbfm`, `oa-notam` |
 | Libraries not on a live product path | `oa-runway`, `oa-asterix`, `oa-iwxxm`, `oa-stdds`, `oa-grib2`, `oa-j2k` |
-| Simulation and demonstration | `oa-sensorsim` (tests only), `oa-demo-engine`, `oa-demo-scenario`, `tools/oa-demo-wasm` |
+| Simulation and demonstration | `oa-sensorsim` (tests only), `oa-demo-engine`, `oa-demo-scenario`, `tools/oa-demo-wasm`, `tools/oa-web-demo` (the controller web demo's browser build) |
 | Assurance | `tools/oa-trace`, the Kani proof registry, fuzz targets |
 | Developer libraries | [`openatca-core`](crates/openatca-core/README.md): offline ADS-B replay through the tracker; `openatca-core-ffi`: the C ABI and the Python wrapper |
 
