@@ -43,8 +43,8 @@ use crate::stage_clock::{self, STAGE_COUNT, STAGE_NAMES};
 use crate::surveillance::SurveillanceConfig;
 use crate::whole_nas_frames::{FrameRow, FrameWriter, FramesConfig, FramesReport};
 use crate::whole_nas_pace::{
-    final_text, hour_line, load_model, parallel_pairs, refused_pair, report_lines,
-    sample_margin_ns, Pacer, RealAdaptation, HOUR_HEADER, HOUR_UPDATES,
+    final_text, hour_line, load_model, margins_rows, parallel_pairs, refused_pair, report_lines,
+    sample_margin_ns, Pacer, RealAdaptation, HOUR_HEADER, HOUR_UPDATES, MARGINS_HEADER,
 };
 
 use std::fs;
@@ -396,8 +396,10 @@ pub struct WholeNasConfig {
     pub real: Option<RealAdaptation>,
     /// Wait for each update's second on the wall clock: a one-times replay (row w2-66).
     pub pace: bool,
-    /// Append one line per hour of updates to this file as the run goes (a paced run's record).
-    pub hourly: Option<PathBuf>,
+    /// A run's record directory (it exists): `hourly.tsv`, `updates.csv` and, when paced,
+    /// `margins.csv` are appended to as the run goes, each hour of updates and the rest at the
+    /// end, so a stopped run loses at most an hour.
+    pub record: Option<PathBuf>,
 }
 
 impl Default for WholeNasConfig {
@@ -413,7 +415,7 @@ impl Default for WholeNasConfig {
             frames: None,
             real: None,
             pace: false,
-            hourly: None,
+            record: None,
         }
     }
 }
@@ -611,14 +613,15 @@ struct Stepper<'a> {
 }
 
 impl Stepper<'_> {
-    /// Appends the record line of every full hour of updates not yet written, and with `last`
-    /// the rest. The file starts with its header, written with the first line.
+    /// Appends the record of every full hour of updates not yet written, and with `last` the
+    /// rest: a line of `hourly.tsv`, and the rows of `updates.csv` and (paced) `margins.csv`.
+    /// Each file starts with its header, written with its first rows.
     fn write_hourly(&mut self, last: bool) -> Result<(), String> {
         let config = self.config;
-        let Some(path) = config.hourly.as_deref() else {
+        let Some(dir) = config.record.as_deref() else {
             return Ok(());
         };
-        let mut text = String::new();
+        let mut hourly = String::new();
         let mut written = self.hourly_written;
         while let Some(chunk) = self.updates.get(written..) {
             let n = if chunk.len() >= HOUR_UPDATES {
@@ -628,19 +631,35 @@ impl Stepper<'_> {
             } else {
                 break;
             };
-            text.push_str(&hour_line(
+            hourly.push_str(&hour_line(
                 u32::try_from(written).unwrap_or(u32::MAX),
                 chunk.get(..n).unwrap_or(chunk),
             ));
             written += n;
         }
-        if text.is_empty() {
+        if hourly.is_empty() {
             return Ok(());
         }
-        if self.hourly_written == 0 {
-            text.insert_str(0, HOUR_HEADER);
+        let fresh = self.hourly_written == 0;
+        let rows = self
+            .updates
+            .get(self.hourly_written..written)
+            .unwrap_or(&[]);
+        let mut files = vec![
+            ("hourly.tsv", HOUR_HEADER, hourly),
+            ("updates.csv", UPDATES_HEADER, updates_rows(rows)),
+        ];
+        if config.pace {
+            files.push(("margins.csv", MARGINS_HEADER, margins_rows(rows)));
         }
-        append_record(path, &text)?;
+        for (name, header, body) in files {
+            let text = if fresh {
+                format!("{header}{body}")
+            } else {
+                body
+            };
+            append_record(&dir.join(name), &text)?;
+        }
         self.hourly_written = written;
         Ok(())
     }
@@ -1356,7 +1375,15 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
 
 /// One row per update.
 pub fn updates_csv(updates: &[UpdateSample]) -> String {
-    let mut text = String::from("second,reports,tracks,update_ms,feed_ms,step_ms,peak_rss_kib\n");
+    format!("{UPDATES_HEADER}{}", updates_rows(updates))
+}
+
+/// The header of `updates.csv`.
+pub const UPDATES_HEADER: &str = "second,reports,tracks,update_ms,feed_ms,step_ms,peak_rss_kib\n";
+
+/// The rows of `updates.csv`, without its header.
+pub fn updates_rows(updates: &[UpdateSample]) -> String {
+    let mut text = String::new();
     for x in updates {
         text.push_str(&format!(
             "{},{},{},{},{},{},{}\n",
@@ -1386,7 +1413,7 @@ pub struct OptionsGiven {
     pub frames_view: bool,
     pub pace: bool,
     pub snapshot: bool,
-    pub hourly: bool,
+    pub record: bool,
 }
 
 /// The reason an option is refused, or `Ok`: the whole-NAS options mean nothing without
@@ -1402,7 +1429,7 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
             ("--frames-view", given.frames_view),
             ("--pace", given.pace),
             ("--snapshot", given.snapshot),
-            ("--hourly", given.hourly),
+            ("--record", given.record),
         ] {
             if set {
                 return Err(format!("regional-scale-load: {name} needs --whole-nas"));
@@ -1595,6 +1622,47 @@ mod tests {
             snapshot: None,
             real_pairs: 0,
         }
+    }
+
+    // REQ: OA-REG-097
+    #[test]
+    fn the_daily_mode_names_each_net_not_run_with_its_reason_and_fails_only_on_deadline_or_scope() {
+        use crate::whole_nas_pace::{daily_failed, not_run, not_run_text};
+        let run = fake(vec![update(100), update(200)], passing_nets(2));
+        // With a snapshot-less fake: terrain (synthetic, none local), the development settings,
+        // and every net that needs flight plans; the final monitor saw tracks, so it ran.
+        assert_eq!(
+            not_run(&run),
+            vec![
+                ("terrain warning (MSAW)", "no terrain for the area"),
+                ("conflict alert", "development CA settings"),
+                ("conflict probe", "no flight plans"),
+                ("Mode C intruder alert", "no flight plans"),
+                ("route conformance", "no flight plans"),
+                ("level bust", "no flight plans"),
+            ]
+        );
+        assert!(not_run_text(&run).ends_with("nets not run 6\n"));
+        assert!(not_run_text(&run)
+            .starts_with("NOT RUN\tterrain warning (MSAW)\tno terrain for the area\n"));
+        assert!(!daily_failed(&run), "nets not run do not fail the day");
+        // A final monitor with no track on a final, or a scope not drawn, is also listed.
+        let mut quiet = passing_nets(2);
+        quiet.final_tracks = 0;
+        quiet.scope_frames = 1;
+        let names: Vec<_> = not_run(&fake(vec![update(1), update(1)], quiet))
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(names.contains(&"final approach monitor") && names.contains(&"scope drawn"));
+        // The scope not drawn on every update, a missed deadline, or no update fails the day.
+        let mut undrawn = passing_nets(2);
+        undrawn.scope_frames = 1;
+        assert!(daily_failed(&fake(vec![update(1), update(1)], undrawn)));
+        let mut late = update(1);
+        late.late_ns = 1_000_000_000;
+        assert!(daily_failed(&fake(vec![late], passing_nets(1))));
+        assert!(daily_failed(&fake(Vec::new(), passing_nets(0))));
     }
 
     // REQ: OA-REG-097
@@ -1913,7 +1981,7 @@ mod tests {
             frames: None,
             real: None,
             pace: false,
-            hourly: None,
+            record: None,
         };
         let run = run_whole_nas_events(&config, feed_seconds(&[1, 2, 3, 4, 5, 6])).unwrap();
         let seconds: Vec<u32> = run.updates.iter().map(|u| u.second).collect();

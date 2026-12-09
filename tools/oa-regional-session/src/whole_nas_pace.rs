@@ -14,7 +14,7 @@
 //! to the updates before it) and its step; a negative margin is a missed deadline. The feed's
 //! read of the next second happens after the update and counts in the next update's lateness.
 
-use crate::whole_nas::{ms, spread, UpdateSample};
+use crate::whole_nas::{ms, spread, UpdateSample, WholeNasRun};
 use oa_airspace::model::{point_kind, str_or_empty, Model};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -161,9 +161,13 @@ pub fn sample_margin_ns(sample: &UpdateSample) -> i64 {
     margin_ns(sample.late_ns, sample.step_ns)
 }
 
-/// `margins.csv` of a paced run: for every update how late its step began and its margin.
-pub fn margins_csv(updates: &[UpdateSample]) -> String {
-    let mut text = String::from("second,late_ms,margin_ms\n");
+/// The header of `margins.csv`.
+pub const MARGINS_HEADER: &str = "second,late_ms,margin_ms\n";
+
+/// The rows of `margins.csv` of a paced run, without its header: for every update how late its
+/// step began and its margin.
+pub fn margins_rows(updates: &[UpdateSample]) -> String {
+    let mut text = String::new();
     for x in updates {
         text.push_str(&format!(
             "{},{},{}\n",
@@ -175,13 +179,56 @@ pub fn margins_csv(updates: &[UpdateSample]) -> String {
     text
 }
 
-/// Writes `margins.csv` into the existing directory `dir`.
-pub fn write_margins_csv(dir: &Path, updates: &[UpdateSample]) -> Result<PathBuf, String> {
-    let path = dir.join("margins.csv");
-    oa_sealed::refuse(&path).map_err(|e| format!("guarded output: {e}"))?;
-    // seal-allow: the guard refused this output name on the line above; the file is only written
-    std::fs::write(&path, margins_csv(updates)).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path)
+/// The nets of a run that did not do their work, each with the reason: the daily report mode
+/// writes these as `NOT RUN` where `--gate` would fail them. Each is a difference to resolve.
+pub fn not_run(run: &WholeNasRun) -> Vec<(&'static str, &'static str)> {
+    let n = &run.nets;
+    let mut out = Vec::new();
+    if n.msaw_evaluated.saturating_sub(n.msaw_no_coverage) == 0 || run.local_msaw.is_none() {
+        out.push(("terrain warning (MSAW)", "no terrain for the area"));
+    }
+    out.push(("conflict alert", "development CA settings"));
+    if n.probe_probed == 0 {
+        out.push(("conflict probe", "no flight plans"));
+    }
+    if run.mci.controlled.total() == 0 {
+        out.push(("Mode C intruder alert", "no flight plans"));
+    }
+    if n.route_judged == 0 {
+        out.push(("route conformance", "no flight plans"));
+    }
+    if n.level_bust_tracks == 0 {
+        out.push(("level bust", "no flight plans"));
+    }
+    if n.final_tracks == 0 {
+        out.push((
+            "final approach monitor",
+            "no aircraft on a final segment of an accepted pair",
+        ));
+    }
+    if n.scope_frames != run.updates.len() as u64 {
+        out.push(("scope drawn", "not drawn on every update"));
+    }
+    out
+}
+
+/// The `NOT RUN` lines of a run, one per net, and a count line.
+pub fn not_run_text(run: &WholeNasRun) -> String {
+    let nets = not_run(run);
+    let mut text = String::new();
+    for (name, reason) in &nets {
+        text.push_str(&format!("NOT RUN\t{name}\t{reason}\n"));
+    }
+    text.push_str(&format!("nets not run {}\n", nets.len()));
+    text
+}
+
+/// Whether a daily run failed: an update missed its deadline or the scope was not drawn on every
+/// update. A net not run does not fail it.
+pub fn daily_failed(run: &WholeNasRun) -> bool {
+    run.updates.is_empty()
+        || run.nets.scope_frames != run.updates.len() as u64
+        || run.updates.iter().any(|u| sample_margin_ns(u) < 0)
 }
 
 /// The header of the hourly record.
@@ -290,7 +337,7 @@ mod tests {
     fn the_margins_file_has_a_row_per_update_with_lateness_and_signed_margin() {
         let updates = [sample(100, 0), sample(900, 200)];
         assert_eq!(
-            margins_csv(&updates),
+            format!("{MARGINS_HEADER}{}", margins_rows(&updates)),
             "second,late_ms,margin_ms\n0,0.00,900.00\n0,200.00,-100.00\n"
         );
     }

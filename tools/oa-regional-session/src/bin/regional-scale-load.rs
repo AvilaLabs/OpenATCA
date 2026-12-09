@@ -24,7 +24,7 @@ use oa_regional_session::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--hourly FILE] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -81,8 +81,10 @@ struct Args {
     pace: bool,
     /// A whole-NAS run on this adaptation snapshot, scope on the Jacksonville Center view.
     snapshot: Option<PathBuf>,
-    /// A whole-NAS run appends one line per hour of updates to this file.
-    hourly: Option<PathBuf>,
+    /// A whole-NAS run appends its record (hourly.tsv, updates.csv, margins.csv) to this existing directory as it goes.
+    record: Option<PathBuf>,
+    /// The daily report mode: nets with nothing to evaluate are written NOT RUN, not failed.
+    daily: bool,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -128,7 +130,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         frames_view: None,
         pace: false,
         snapshot: None,
-        hourly: None,
+        record: None,
+        daily: false,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -185,8 +188,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--snapshot" => {
                 out.snapshot = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
             }
-            "--hourly" => {
-                out.hourly = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
+            "--daily" => out.daily = true,
+            "--record" => {
+                out.record = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
             }
             "--phases" => out.phases = true,
             "--scalar-sha256" => out.scalar_sha256 = true,
@@ -217,7 +221,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             frames_view: out.frames_view.is_some(),
             pace: out.pace,
             snapshot: out.snapshot.is_some(),
-            hourly: out.hourly.is_some(),
+            record: out.record.is_some(),
         },
     )?;
     if let Some(dir) = &out.frames_dir {
@@ -413,13 +417,19 @@ fn whole_nas(args: &Args) -> ExitCode {
         eprintln!("regional-scale-load: --whole-nas needs --clip FILE");
         return ExitCode::from(2);
     };
+    if let Some(dir) = &args.record {
+        if !dir.is_dir() {
+            eprintln!("regional-scale-load: --record needs an existing directory");
+            return ExitCode::from(2);
+        }
+    }
     let config = WholeNasConfig {
         real: args.snapshot.as_ref().map(|snapshot| RealAdaptation {
             snapshot: snapshot.clone(),
             view: ZJX_VIEW,
         }),
         pace: args.pace,
-        hourly: args.hourly.clone(),
+        record: args.record.clone(),
         from_s: args.clip.from_s,
         to_s: args.clip.to_s,
         size: args.clip.size.unwrap_or(FRAME_SIZE),
@@ -450,14 +460,9 @@ fn whole_nas(args: &Args) -> ExitCode {
         }
     };
     if let Some(dir) = &args.clip.out {
-        if let Err(message) = write_updates_csv(dir, &run.updates) {
-            eprintln!("run failed: {message}");
-            return ExitCode::from(1);
-        }
-        if run.paced {
-            if let Err(message) =
-                oa_regional_session::whole_nas_pace::write_margins_csv(dir, &run.updates)
-            {
+        // A run with a record directory has appended updates.csv as it went.
+        if args.record.is_none() {
+            if let Err(message) = write_updates_csv(dir, &run.updates) {
                 eprintln!("run failed: {message}");
                 return ExitCode::from(1);
             }
@@ -471,6 +476,21 @@ fn whole_nas(args: &Args) -> ExitCode {
     }
     let limits = Limits::default();
     println!("{}", report(&run, &limits));
+    if args.daily {
+        // The daily report mode: nets with nothing to evaluate are written NOT RUN with their
+        // reason and the run completes; only a missed deadline or an undrawn scope fails it.
+        let text = oa_regional_session::whole_nas_pace::not_run_text(&run);
+        println!("{text}");
+        if let Some(dir) = &args.record {
+            if let Err(message) = std::fs::write(dir.join("not-run.txt"), &text) {
+                eprintln!("run failed: {message}");
+                return ExitCode::from(1);
+            }
+        }
+        return ExitCode::from(u8::from(oa_regional_session::whole_nas_pace::daily_failed(
+            &run,
+        )));
+    }
     ExitCode::from(u8::from(args.gate && !failures(&run, &limits).is_empty()))
 }
 

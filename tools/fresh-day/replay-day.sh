@@ -6,10 +6,11 @@
 # usage: replay-day.sh --day YYYY.MM.DD [--seconds N] [--root DIR] [--snapshot FILE] [--bin FILE]
 #
 # Reads <root>/raw/adsblol/<day>/zjx-<day>.oaf (made by fetch-adsblol-day.sh) and writes a new
-# folder <root>/derived/fresh-day/<day>[-<n> seconds] holding the binary's SHA-256, the
-# snapshot's, updates.csv (every update: feed, step, lateness), hourly.tsv (one line per hour,
-# written as the run goes), report.txt and run.log. Refuses a folder that exists. Exit code is the
-# run's: 0 passed the gate, 1 failed it or failed to run, 2 usage.
+# folder <root>/derived/fresh-day/<day>[-<n>s] holding the binary's SHA-256, the snapshot's,
+# updates.csv, margins.csv and hourly.tsv (appended as the run goes, flushed each hour),
+# report.txt, not-run.txt (the nets that did not do their work, with the reason) and run.log.
+# Refuses a folder that exists. A run that fails, or cannot start, leaves SKIPPED with the cause.
+# Exit code: 0 finished with every deadline met, 1 a deadline missed or the run failed, 2 usage.
 set -euo pipefail
 
 root=${OA_DATA:-$HOME/Documents/Avila-Labs/openatca-data}
@@ -31,14 +32,17 @@ done
 case $day in [0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]) ;; *) echo "replay-day: --day YYYY.MM.DD" >&2; exit 2 ;; esac
 [ -z "$snapshot" ] && snapshot=$root/derived/airspace/zjx-2026-10-29.v3.snap
 clip=$root/raw/adsblol/$day/zjx-$day.oaf
-[ -f "$root/raw/adsblol/$day/CUT_COMPLETE" ] && [ -f "$clip" ] || { echo "replay-day: no finished cut for $day" >&2; exit 1; }
-[ -f "$snapshot" ] || { echo "replay-day: no snapshot $snapshot" >&2; exit 1; }
-[ -x "$bin" ] || { echo "replay-day: no binary $bin" >&2; exit 1; }
-
 name=$day${seconds:+-${seconds}s}
 out=$root/derived/fresh-day/$name
 mkdir -p "$root/derived/fresh-day"
 mkdir "$out"   # a folder that exists is refused
+
+# A day that cannot be replayed is skipped, and the skip is written in its folder with the cause;
+# grading counts it as a missing day.
+skip() { echo "$*" > "$out/SKIPPED"; echo "replay-day: skipped: $*" >&2; exit 1; }
+[ -f "$root/raw/adsblol/$day/CUT_COMPLETE" ] && [ -f "$clip" ] || skip "no finished cut for $day"
+[ -f "$snapshot" ] || skip "no snapshot $snapshot"
+[ -x "$bin" ] || skip "no binary $bin"
 
 # An installed copy, so the hashed binary is the one that ran.
 cp "$bin" "$out/regional-scale-load"
@@ -48,8 +52,9 @@ git -C "$repo" rev-parse HEAD > "$out/source-commit.txt" 2>/dev/null || true
 
 export OPENATCA_DATA=$root
 status=0
-"$out/regional-scale-load" --whole-nas --gate --pace --progress \
+"$out/regional-scale-load" --whole-nas --daily --pace --progress \
     --clip "$clip" --snapshot "$snapshot" ${seconds:+--to "$seconds"} \
-    --out "$out" --hourly "$out/hourly.tsv" > "$out/report.txt" 2> "$out/run.log" || status=$?
+    --record "$out" > "$out/report.txt" 2> "$out/run.log" || status=$?
 echo "$status" > "$out/exit-status"
+[ "$status" = 0 ] || echo "the run exited $status: $(tail -n 3 "$out/run.log" | tr '\n' ' ')" > "$out/SKIPPED"
 exit "$status"
