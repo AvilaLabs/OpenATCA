@@ -345,3 +345,77 @@ fn the_start_up_window_lifts_the_pool_but_not_the_reserve() {
     assert_eq!(tracker_source_pool(&u, 1), 256);
     assert_eq!(u.stats.pool_refused, 744);
 }
+
+// Derivation: a table under 256 places has no reserve, so an unbacked track in the last free place
+// is confirmed on its second report and the table fills with confirmed tracks (a reserve of 0 is
+// never "reached").
+// REQ: OA-TRK-450
+#[test]
+fn a_toy_table_confirms_its_last_free_place() {
+    let mut t = tracker_new(&config(8)).unwrap();
+    past_the_start(&mut t);
+    for k in 0..8 {
+        offer(&mut t, &report(0x100000 + k, 1, LATE));
+    }
+    assert_eq!(t.free.len(), 0);
+    for k in 0..8 {
+        offer(&mut t, &report(0x100000 + k, 1, LATE + 1.0));
+    }
+    assert_eq!(tracker_stats(&t).confirmed, 8);
+    assert_eq!(tracker_stats(&t).flood_held, 0);
+}
+
+// A track held for the reserve counts once and carries the held mark; confirming it later clears the
+// mark, and ending a track leaves no mark of backing or holding on its place.
+// REQ: OA-TRK-450
+#[test]
+fn the_held_and_backed_marks_are_cleared_when_a_track_confirms_or_ends() {
+    let mut t = tracker_new(&config(256)).unwrap();
+    past_the_start(&mut t);
+    // 223 backed aircraft leave 32 free places, the reserve.
+    for k in 0..223 {
+        offer(&mut t, &backed(report(0x200000 + k, 2, LATE)));
+    }
+    assert_eq!(t.free.len(), 33);
+    offer(&mut t, &report(0x100000, 1, LATE));
+    assert_eq!(t.free.len(), 32);
+    let slot = lookup(&t, 0x100000).unwrap();
+    offer(&mut t, &report(0x100000, 1, LATE + 1.0));
+    assert_eq!(tracker_stats(&t).flood_held, 1);
+    assert_eq!(col(&t.code_conflict, slot, 0) & MARK_HELD, MARK_HELD);
+    // Backed places are given up: ending 8 backed tracks frees places above the reserve, and the held
+    // track confirms on its next report with its held mark cleared.
+    for k in 0..8 {
+        let s = lookup(&t, 0x200000 + k).unwrap();
+        end_track(&mut t, s, END_DROPPED);
+    }
+    offer(&mut t, &report(0x100000, 1, LATE + 2.0));
+    assert_eq!(col(&t.code_conflict, slot, 0) & MARK_HELD, 0);
+    assert_eq!(tracker_stats(&t).confirmed, 1);
+    // Ending a backed, held track leaves neither mark behind.
+    let backed_slot = lookup(&t, 0x200010).unwrap();
+    put(
+        &mut t.code_conflict,
+        backed_slot,
+        MARK_CORROBORATED | MARK_HELD,
+    );
+    end_track(&mut t, backed_slot, END_DROPPED);
+    assert_eq!(
+        col(&t.code_conflict, backed_slot, 0) & (MARK_CORROBORATED | MARK_HELD),
+        0
+    );
+}
+
+// Rolling back a track that was not in a pool (it was backed) does not put it in one.
+// REQ: OA-TRK-450
+#[test]
+fn rolling_back_a_backed_track_does_not_enter_a_pool() {
+    let mut t = tracker_new(&config(256)).unwrap();
+    offer(&mut t, &backed(report(0x100000, 1, 0.0)));
+    let slot = lookup(&t, 0x100000).unwrap();
+    let transaction = track_txn(&t, slot);
+    offer(&mut t, &backed(report(0x100000, 1, 1.0)));
+    restore_track_txn(&mut t, slot, transaction);
+    assert_eq!(tracker_source_pool(&t, 1), 0);
+    assert_eq!(col(&t.code_conflict, slot, 0) & MARK_POOLED, 0);
+}

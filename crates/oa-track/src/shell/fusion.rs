@@ -9447,6 +9447,109 @@ mod tests {
         }
     }
 
+    /// One trial of the radar backing rule (OA-TRK-450) on a table of 256 places, past the first 120 s,
+    /// with the pool of the ADS-B source full of addresses nothing backs. The target address reports at
+    /// the fix of [`adsb_fix`], and a radar plot of `plot_addr` lies `(dx, dy)` metres east and north of
+    /// it, at the report's altitude. Returns whether the target was taken (a refusal of it is counted
+    /// in `pool_refused`). `report_flags` and `report_alt_ft` set what the report carries itself.
+    fn radar_backing_trial(
+        plot_addr: u32,
+        dx: f64,
+        dy: f64,
+        report_flags: u8,
+        report_alt_ft: i32,
+    ) -> bool {
+        let mut f = make_fusion(|c| c.tracker.max_tracks = 256);
+        let mut out = output_new(1 << 18);
+        let filler = |k: u32, t: i64| Measurement {
+            flags: crate::types::M_HAS_VEL,
+            ..adsb_fix(0xB00000 + k, t)
+        };
+        // The first report starts the tracker's 120 s; the target comes after them.
+        fusion_adsb(&mut f, &filler(0, 0));
+        fusion_advance(&mut f, 0, &mut out);
+        for k in 1..=140 {
+            fusion_adsb(&mut f, &filler(k, 130 * NS_PER_S));
+        }
+        fusion_advance(&mut f, 136 * NS_PER_S, &mut out);
+        let before = tracker_stats(fusion_tracker(&f)).pool_refused;
+        assert!(before >= 12, "the pool of 128 is full: {before}");
+        let mut target = adsb_fix(0xA10000, 140 * NS_PER_S);
+        target.flags = crate::types::M_HAS_VEL | report_flags;
+        target.alt_ft = report_alt_ft;
+        let site_geom = radar_geom(&SITE);
+        let frame = oa_geo::aeqd::frame_new(
+            f64::from(target.lat_e7) / 1e7,
+            f64::from(target.lon_e7) / 1e7,
+        );
+        let (lat, lon) = oa_geo::aeqd::unproject(&frame, dx, dy).unwrap();
+        let (rho, az) = polar_of(&site_geom, lat, lon, 20_000.0 * FT_M);
+        let plot = RadarPlot {
+            time_ns: 140 * NS_PER_S,
+            range_m: rho,
+            az_deg: az,
+            alt_ft: 20_000,
+            addr: plot_addr,
+            label: plot_addr,
+            mode_a: NONE_CODE,
+        };
+        fusion_plots(&mut f, 0, &[plot]);
+        fusion_adsb(&mut f, &target);
+        fusion_advance(&mut f, 141 * NS_PER_S, &mut out);
+        fusion_finish(&mut f, 150 * NS_PER_S, &mut out);
+        tracker_stats(fusion_tracker(&f)).pool_refused == before
+    }
+
+    // Derivation: 3 NM is 5,556 m. A plot of the report's own address 2.95 NM (5,463 m) from it, north,
+    // south, east, west or on a diagonal, backs it; one 3.05 NM (5,649 m) away, in the same
+    // directions, does not; a plot of another address on the report's own spot does not; and a report
+    // without an altitude is backed by a plot that has one. Taken or refused is read from
+    // `pool_refused` with the pool full. The diagonal cases are 3,863 m and 3,995 m on each axis.
+    // REQ: OA-TRK-450
+    #[test]
+    fn a_radar_plot_of_the_same_address_within_three_nm_backs_a_report_and_no_other_does() {
+        const ADDR: u32 = 0xA10000;
+        let h = 3_863.0;
+        let g = 3_994.6;
+        for (dx, dy) in [
+            (0.0, 5_463.0),
+            (0.0, -5_463.0),
+            (5_463.0, 0.0),
+            (-5_463.0, 0.0),
+            (h, h),
+            (-h, -h),
+        ] {
+            assert!(
+                radar_backing_trial(ADDR, dx, dy, 0, 20_000),
+                "inside at {dx} {dy}"
+            );
+        }
+        for (dx, dy) in [
+            (0.0, 5_649.0),
+            (0.0, -5_649.0),
+            (5_649.0, 0.0),
+            (-5_649.0, 0.0),
+            (g, g),
+            (-g, -g),
+        ] {
+            assert!(
+                !radar_backing_trial(ADDR, dx, dy, 0, 20_000),
+                "outside at {dx} {dy}"
+            );
+        }
+        // Another address on the spot backs nothing; a report with no altitude is still backed.
+        assert!(!radar_backing_trial(0xA10001, 0.0, 0.0, 0, 20_000));
+        assert!(radar_backing_trial(ADDR, 100.0, 100.0, 0, NONE_I32));
+        // A report already marked keeps its mark when a plot backs it (the mark is set, not toggled).
+        assert!(radar_backing_trial(
+            ADDR,
+            100.0,
+            100.0,
+            crate::types::M_CORROBORATED,
+            20_000
+        ));
+    }
+
     // REQ: OA-TRK-172
     #[test]
     fn a_plot_time_outside_the_trackers_limit_is_refused_and_counted_without_a_panic() {

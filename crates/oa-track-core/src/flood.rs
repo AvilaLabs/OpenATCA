@@ -73,7 +73,8 @@ const UNUSED: Budget = Budget {
     id: 0,
     used: false,
     pooled: 0,
-    tokens_milli: CONFIRM_BURST as u64 * MILLI,
+    // Not read: the first `take_token` of a source fills its bucket (`at_ns` is still unset).
+    tokens_milli: 0,
     at_ns: i64::MIN,
 };
 
@@ -275,5 +276,37 @@ mod tests {
         // Past the table the last entry carries the surplus; nothing panics or grows.
         assert!(f.budgets.iter().all(|b| b.used));
         assert!(f.pooled(10 + SOURCES as u16 - 3) > 0);
+    }
+
+    // Derivation: the window is [first report, first report + 120 s): the last nanosecond inside it is
+    // in, 120 s after is out, and before any report there is no window.
+    // REQ: OA-TRK-450
+    #[test]
+    fn the_start_up_window_is_exactly_120_seconds_from_the_first_report() {
+        let mut f = FloodState::new();
+        assert!(!f.in_bypass(0));
+        f.note_time(1_000);
+        assert!(f.in_bypass(1_000));
+        assert!(f.in_bypass(1_000 + BYPASS_NS - 1));
+        assert!(!f.in_bypass(1_000 + BYPASS_NS));
+        f.note_time(5_000);
+        assert!(!f.in_bypass(1_000 + BYPASS_NS));
+    }
+
+    // Derivation: 64 sources have entries of their own; the 65th and later share the last one, so the
+    // 65th takes from the bucket of the 64th, which holds 128 tokens in all.
+    // REQ: OA-TRK-450
+    #[test]
+    fn sources_past_the_table_share_the_last_bucket() {
+        let mut f = FloodState::new();
+        for id in 0..SOURCES as u16 {
+            assert!(f.take_token(id, 0));
+        }
+        // 127 tokens are left in the last bucket (one was taken above).
+        for _ in 0..CONFIRM_BURST - 1 {
+            assert!(f.take_token(SOURCES as u16, 0));
+        }
+        assert!(!f.take_token(SOURCES as u16 + 1, 0));
+        assert!(!f.take_token(SOURCES as u16 - 1, 0));
     }
 }
