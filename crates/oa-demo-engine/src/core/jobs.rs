@@ -22,6 +22,23 @@ const M_PER_DEG: f64 = 111_320.0;
 /// The cosine of the latitude of the demo's airspace (about 39.8 degrees north), for east-west distances.
 const COS_LAT: f64 = 0.768;
 
+/// The neighbour on the side an offset from the middle of the sector is on, `north` and `east` in the same units: the
+/// larger of the two decides, east or west by the sign of `east`, north or south by the sign of `north`. An aircraft
+/// at the middle itself is the southern neighbour's.
+fn side_of_offset(north: f64, east: f64) -> DemoUnit {
+    if east.abs() > north.abs() {
+        if east > 0.0 {
+            DemoUnit::East
+        } else {
+            DemoUnit::West
+        }
+    } else if north > 0.0 {
+        DemoUnit::North
+    } else {
+        DemoUnit::South
+    }
+}
+
 /// What the job of a position has come to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 // A7.2: cold struct, one per engine.
@@ -45,7 +62,6 @@ pub(super) struct JobState {
     pub counts: JobCounts,
     /// Whether each aircraft was inside the airspace a second ago, by address.
     inside: BTreeMap<u32, bool>,
-    last_ms: Option<u64>,
 }
 
 impl DemoEngine {
@@ -87,17 +103,7 @@ impl DemoEngine {
         });
         let north = f64::from(lat_e7) - (la / n) as f64;
         let east = (f64::from(lon_e7) - (lo / n) as f64) * COS_LAT;
-        if east.abs() > north.abs() {
-            if east > 0.0 {
-                DemoUnit::East
-            } else {
-                DemoUnit::West
-            }
-        } else if north > 0.0 {
-            DemoUnit::North
-        } else {
-            DemoUnit::South
-        }
+        side_of_offset(north, east)
     }
 
     /// An aircraft's address and track row, whether it is in the airspace now, and whether it will be
@@ -158,15 +164,11 @@ impl DemoEngine {
         if !self.job.on || self.sector_ring.is_empty() {
             return;
         }
-        // Once a second of session time, however often the engine is advanced.
-        if self
-            .job
-            .last_ms
-            .is_some_and(|last| virtual_ms < last + 1_000)
-        {
+        // Once a second of session time: the engine is advanced by whole seconds, and an entry's own advance
+        // between them reads the same tracks.
+        if virtual_ms % 1_000 != 0 {
             return;
         }
-        self.job.last_ms = Some(virtual_ms);
         for ix in 0..self.histories.len() {
             let Some((address, row, now, soon)) = self.forecast(ix) else {
                 continue;
@@ -190,5 +192,28 @@ impl DemoEngine {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The side of the sector an aircraft is on: the larger offset decides, the sign picks the neighbour, and the middle
+    // itself is the southern one's. REQ: OA-DEMO-023
+    #[test]
+    fn the_larger_offset_picks_the_side_and_its_sign_the_neighbour() {
+        assert_eq!(side_of_offset(0.0, 1.0), DemoUnit::East);
+        assert_eq!(side_of_offset(0.0, -1.0), DemoUnit::West);
+        assert_eq!(side_of_offset(1.0, 0.0), DemoUnit::North);
+        assert_eq!(side_of_offset(-1.0, 0.0), DemoUnit::South);
+        assert_eq!(side_of_offset(1.0, -2.0), DemoUnit::West);
+        assert_eq!(side_of_offset(1.0, 2.0), DemoUnit::East);
+        assert_eq!(side_of_offset(2.0, 1.0), DemoUnit::North);
+        assert_eq!(side_of_offset(-2.0, -1.0), DemoUnit::South);
+        // Equal offsets: north or south decides.
+        assert_eq!(side_of_offset(1.0, 1.0), DemoUnit::North);
+        assert_eq!(side_of_offset(-1.0, 1.0), DemoUnit::South);
+        assert_eq!(side_of_offset(0.0, 0.0), DemoUnit::South);
     }
 }
