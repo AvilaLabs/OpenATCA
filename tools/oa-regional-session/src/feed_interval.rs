@@ -265,6 +265,12 @@ mod tests {
         fed(&mut w, 0, S, MIN_GAPS);
         w.advance(S);
         assert_eq!((w.interval_ns(), w.clamped()), (S, 0));
+        // Exactly 15 s is the lower edge of its bin: read as 15 s, not held.
+        let mut w = FeedInterval::default();
+        fed(&mut w, 0, 15 * S, MIN_GAPS);
+        w.advance(S);
+        assert_eq!((w.interval_ns(), w.clamped()), (MAX_INTERVAL_NS, 0));
+        assert_eq!(w.hold_counts(), (0, 0, 1));
     }
 
     // REQ: OA-TRK-012

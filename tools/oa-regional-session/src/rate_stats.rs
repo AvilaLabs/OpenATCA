@@ -228,6 +228,12 @@ mod tests {
         assert_eq!(r.class_pairs(0), 1);
         assert_eq!(r.class_pairs(2), 1);
         assert_eq!(r.class_pairs(3), 1);
+        // A class with no pair is zero, a class that does not exist is zero, and a second pair of
+        // a class makes two.
+        assert_eq!(r.class_pairs(1), 0);
+        assert_eq!(r.class_pairs(usize::MAX), 0);
+        r.note_pair(0, Some(0), S, Some(70));
+        assert_eq!(r.class_pairs(0), 2);
         assert_eq!(r.largest_fpm_s(), 7_000);
         // 7,000 is past the last step: the quantile reads the edge of the last bin.
         assert_eq!(
