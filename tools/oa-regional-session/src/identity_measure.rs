@@ -63,9 +63,15 @@ pub struct Measured {
     pub shared_callsign_distinct: u64,
 }
 
+/// Births are not counted this long after the first event, ns: an hour's first minute holds every
+/// aircraft already in the air, which are not births.
+pub const WARMUP_NS: i64 = 60 * SECOND_NS;
+
 /// The measurement in progress.
 #[derive(Default)]
 pub struct Measure {
+    start_ns: Option<i64>,
+    warmup_ns: i64,
     air: BTreeMap<u32, Aircraft>,
     births: BTreeMap<i64, u64>,
     holders: BTreeMap<[u8; 8], BTreeMap<u32, i64>>,
@@ -84,6 +90,15 @@ fn distance_m(a: (i32, i32), b: (i32, i32)) -> f64 {
 }
 
 impl Measure {
+    /// A measurement that leaves the first [`WARMUP_NS`] out of the births.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            warmup_ns: WARMUP_NS,
+            ..Self::default()
+        }
+    }
+
     /// Takes one event; only positions count.
     pub fn push(&mut self, event: &NormalizedEvent) {
         let EventKind::Position {
@@ -98,10 +113,14 @@ impl Measure {
         let address = event.identity.aircraft_address;
         let at = event.source_ns;
         self.out.reports += 1;
+        self.start_ns.get_or_insert(at);
         let known = self.air.contains_key(&address);
         if !known {
             self.out.addresses += 1;
-            *self.births.entry(at.div_euclid(SECOND_NS)).or_default() += 1;
+            let start = *self.start_ns.get_or_insert(at);
+            if at - start >= self.warmup_ns {
+                *self.births.entry(at.div_euclid(SECOND_NS)).or_default() += 1;
+            }
             self.air.insert(
                 address,
                 Aircraft {
@@ -278,7 +297,10 @@ mod tests {
     // reach (the edge is inclusive), and a lone address is counted as never given a second.
     #[test]
     fn a_gap_is_in_the_first_bin_whose_edge_it_does_not_pass() {
-        let mut m = Measure::default();
+        let mut m = Measure {
+            warmup_ns: 0,
+            ..Measure::default()
+        };
         for (i, gap) in [20, 21, 30, 31, 45, 46, 60, 61].into_iter().enumerate() {
             let a = 0xA0_0000 + i as u32;
             m.push(&ev(a, 100, 400_000_000, -880_000_000, None));
@@ -293,12 +315,27 @@ mod tests {
         assert_eq!(out.peak_births_5s, 9);
     }
 
+    // Derivation: the first event is at 100 s; an address first heard at 159 s is inside the 60 s
+    // warm-up and is not a birth, one at 160 s is.
+    #[test]
+    fn births_start_after_the_warm_up_minute() {
+        let mut m = Measure::new();
+        m.push(&ev(1, 100, 0, 0, None));
+        m.push(&ev(2, 159, 0, 0, None));
+        m.push(&ev(3, 160, 0, 0, None));
+        let out = m.finish();
+        assert_eq!((out.addresses, out.births_per_second), (3, vec![1]));
+    }
+
     // Derivation: 1 degree of latitude is 111.2 km. A jump of 0.5 degree in 1 s is 55.6 km at
     // 55,600 m/s, over both limits; back to the start 20 s later is an out-and-back. A 0.0001 degree
     // step is 11 m and no jump. Back after 31 s is a second jump, not an out-and-back.
     #[test]
     fn an_out_and_back_is_a_jump_and_a_jump_back_within_30_s() {
-        let mut m = Measure::default();
+        let mut m = Measure {
+            warmup_ns: 0,
+            ..Measure::default()
+        };
         let (a, b) = (0i32, 5_000_000);
         for (t, lat) in [(0, a), (1, b), (21, a), (22, a + 1_000)] {
             m.push(&ev(0xA0_0001, t, lat, 0, None));
@@ -316,7 +353,10 @@ mod tests {
     #[test]
     fn a_callsign_that_changes_back_and_one_shared_by_two_addresses_are_counted() {
         let (u3, u4, u9) = (b"UAL123\0\0", b"UAL124\0\0", b"UAL999\0\0");
-        let mut m = Measure::default();
+        let mut m = Measure {
+            warmup_ns: 0,
+            ..Measure::default()
+        };
         m.push(&ev(1, 0, 0, 0, Some(u3)));
         m.push(&ev(1, 10, 0, 0, Some(u4)));
         m.push(&ev(1, 20, 0, 0, Some(u3)));

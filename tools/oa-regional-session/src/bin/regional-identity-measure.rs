@@ -18,7 +18,7 @@ fn main() {
         source: RecordingSource::Adsb,
         path: PathBuf::from(clip),
     }];
-    let mut measure = Measure::default();
+    let mut measure = Measure::new();
     let run = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
         measure.push(&event);
         Ok(())
