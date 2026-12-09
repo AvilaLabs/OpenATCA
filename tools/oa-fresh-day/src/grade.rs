@@ -136,6 +136,9 @@ struct Pair {
     next: Own,
 }
 
+/// A listed gross difference: record time (ms), address, track number, independent, the difference.
+pub type Listed = (i64, Option<u32>, Option<u32>, bool, Diff);
+
 /// The totals of a grading. A7.2: cold struct.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Totals {
@@ -157,7 +160,7 @@ pub struct Totals {
     pub ind_track_deg: Vec<f64>,
     pub ind_altitude_ft: Vec<f64>,
     /// The gross differences, up to a list limit: time, address, track number, independent, diff.
-    pub differences: Vec<(i64, Option<u32>, Option<u32>, bool, Diff)>,
+    pub differences: Vec<Listed>,
 }
 
 /// The most gross differences kept in the list.
