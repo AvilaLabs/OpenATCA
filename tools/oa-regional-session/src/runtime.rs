@@ -8862,7 +8862,7 @@ mod memory_guard_tests {
         // larger (768 to 800).
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_614_432, 64, 8_614_368)
+            (8_616_352, 64, 8_616_288)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -8898,11 +8898,12 @@ mod memory_guard_tests {
         before.surveillance.max_open_alerts = 196_608;
         let before = reserved(before);
         println!("scale profile reserved bytes: before {before}, after {after}");
-        // Candidate pairs 112 MiB, sort keys 72 MiB (capped at 4,194,304 before), the open
-        // alerts and the closed-alert log 15 MiB each.
+        // Candidate pairs 189 MiB (24 bytes each, 8,248,608 fewer), sort keys 124 MiB (32 bytes
+        // each, 4,054,304 fewer; capped at 4,194,304 before), the open alerts and the closed-alert
+        // log 15 MiB each.
         assert_eq!(
             before - after,
-            (7_340_032 * 16) + (3_145_728 * 24) + 2 * (163_840 * 96)
+            (8_248_608 * 24) + (4_054_304 * 32) + 2 * (163_840 * 96)
         );
         // The scale profile does not prefault; a profile that does writes at most what it reserves.
         assert!(!RegionalRunProfile::scale_tracks().prefault_at_start);
@@ -8918,7 +8919,7 @@ mod memory_guard_tests {
         let reserved = reserved_bytes(&mut on) + reserved_bytes(&mut *probe);
         let prefaulted =
             prefault_all(&mut on).prefaulted_bytes + prefault_all(&mut *probe).prefaulted_bytes;
-        assert_eq!((reserved, prefaulted), (9_064_864, 9_064_800));
+        assert_eq!((reserved, prefaulted), (9_066_784, 9_066_720));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="
