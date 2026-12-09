@@ -5,6 +5,7 @@
 use crate::core::font::{text_block_bounds_px, text_width_units, TextBounds, CAP_HEIGHT};
 use crate::core::list::{push_text, DisplayError, DisplayList, ALIGN_LEFT};
 use crate::core::palette;
+use crate::core::profile::follow_size;
 use crate::core::project::Projection;
 use crate::core::text::{text_new, text_push_dec, text_push_hex, text_push_str, text_str};
 
@@ -827,15 +828,21 @@ pub fn preflight_oldest(
     InteractionResult::Applied
 }
 
-fn text_width16(content: &str) -> i64 {
-    i64::from(text_width_units(content.chars().count())) * i64::from(TEXT_SIZE) * 16
+fn text_width16(content: &str, size: u8) -> i64 {
+    i64::from(text_width_units(content.chars().count())) * i64::from(size) * 16
         / i64::from(CAP_HEIGHT)
+}
+
+/// The line pitch of the status text at `size`: [`TEXT_PITCH_PX`] at [`TEXT_SIZE`], growing by
+/// [`follow_size`] above it.
+fn text_pitch(size: u8) -> i64 {
+    follow_size(TEXT_PITCH_PX as u32, TEXT_SIZE, size).map_or(TEXT_PITCH_PX, i64::from)
 }
 
 /// Minimum canvas height that fits the padded two-line selection block below a reserved strip
 /// and above the bottom notice reserve. The bottom candidate determines the earliest fit.
 pub fn minimum_frame_height_with_selection(top_inset_px: u32) -> Result<u32, DisplayError> {
-    let bounds = interaction_text_bounds(0, 0, 22, 2)?;
+    let bounds = interaction_text_bounds(0, 0, 22, 2, TEXT_SIZE)?;
     let block_height = bounds
         .y1
         .checked_sub(bounds.y0)
@@ -856,6 +863,7 @@ fn interaction_text_bounds(
     y_px: i64,
     chars: usize,
     lines: u32,
+    size: u8,
 ) -> Result<TextBounds, DisplayError> {
     let x16 = i32::try_from(
         x_px.checked_mul(16)
@@ -869,11 +877,11 @@ fn interaction_text_bounds(
     .map_err(|_| DisplayError::BadView("interaction position is unrepresentable"))?;
     Ok(text_block_bounds_px(
         (x16, y16),
-        TEXT_SIZE,
+        size,
         ALIGN_LEFT,
         chars,
         lines,
-        TEXT_PITCH_PX as u32,
+        text_pitch(size) as u32,
     ))
 }
 
@@ -1028,6 +1036,18 @@ pub fn present_interaction(
     list: &mut DisplayList,
     projection: &Projection,
 ) -> Result<(), DisplayError> {
+    present_interaction_sized(state, list, projection, TEXT_SIZE)
+}
+
+/// [`present_interaction`] with the text at `size` pixels and its line pitch following it. A size
+/// above [`TEXT_SIZE`] is cut down, never below [`TEXT_SIZE`], to the largest at which the widest
+/// row fits the frame, where today's size is refused when its rows do not fit.
+pub fn present_interaction_sized(
+    state: &InteractionState,
+    list: &mut DisplayList,
+    projection: &Projection,
+    size: u8,
+) -> Result<(), DisplayError> {
     if state.selection_kind == SelectionKind::None
         && state.queue_len == 0
         && state.last_refusal == 0
@@ -1079,10 +1099,21 @@ pub fn present_interaction(
         palette::TEXT
     };
     let rows = usize::from(selection.is_some()) + 1;
+    let widest_chars = selection_width_chars(&selection, status);
+    let size = if size > TEXT_SIZE {
+        // Width of n characters at size s is (6n - 2) * s / 6 pixels, inside the margins each side.
+        let room = i64::from(projection.width) - TEXT_MARGIN_PX * 2;
+        let units = i64::from(text_width_units(widest_chars)).max(1);
+        let fit = room * i64::from(CAP_HEIGHT) / units;
+        size.min(u8::try_from(fit.clamp(0, 255)).unwrap_or(255))
+            .max(TEXT_SIZE)
+    } else {
+        size
+    };
     let selection_width16 = selection
         .as_ref()
-        .map_or(0, |line| text_width16(text_str(line)));
-    let text_width16 = selection_width16.max(text_width16(status));
+        .map_or(0, |line| text_width16(text_str(line), size));
+    let text_width16 = selection_width16.max(text_width16(status, size));
     let frame_width16 = i64::from(projection.width) * 16;
     if text_width16 + TEXT_MARGIN_PX * 2 * 16 > frame_width16 {
         return Err(DisplayError::BadView(
@@ -1092,7 +1123,7 @@ pub fn present_interaction(
 
     let line_count = if selection.is_some() { 2 } else { 1 };
     let row_chars = selection_width_chars(&selection, status);
-    let relative = interaction_text_bounds(0, 0, row_chars, line_count)?;
+    let relative = interaction_text_bounds(0, 0, row_chars, line_count, size)?;
     let left_px = TEXT_MARGIN_PX;
     let right_px = i64::from(projection.width) - TEXT_MARGIN_PX - i64::from(relative.x1);
     let bottom_px =
@@ -1109,7 +1140,7 @@ pub fn present_interaction(
     ];
     let mut placed = None;
     for &(x_px, y_px) in &candidates {
-        let bounds = interaction_text_bounds(x_px, y_px, row_chars, line_count)?;
+        let bounds = interaction_text_bounds(x_px, y_px, row_chars, line_count, size)?;
         if bounds.x0 < 0
             || bounds.y0 < projection.top_inset as i32
             || bounds.y1 > projection.height as i32 - BOTTOM_NOTICE_RESERVE_PX as i32
@@ -1136,7 +1167,7 @@ pub fn present_interaction(
     };
     let y16 = i32::try_from(y16)
         .map_err(|_| DisplayError::BadView("interaction position is not representable"))?;
-    let second_y16 = i32::try_from(i64::from(y16) + TEXT_PITCH_PX * 16)
+    let second_y16 = i32::try_from(i64::from(y16) + text_pitch(size) * 16)
         .map_err(|_| DisplayError::BadView("interaction position is not representable"))?;
     let x16 = i32::try_from(x16)
         .map_err(|_| DisplayError::BadView("interaction position is not representable"))?;
@@ -1155,7 +1186,7 @@ pub fn present_interaction(
         push_text(
             list,
             (x16, y16),
-            TEXT_SIZE,
+            size,
             ALIGN_LEFT,
             palette::TEXT,
             LAYER_INTERACTION,
@@ -1165,7 +1196,7 @@ pub fn present_interaction(
     push_text(
         list,
         (x16, if selection.is_some() { second_y16 } else { y16 }),
-        TEXT_SIZE,
+        size,
         ALIGN_LEFT,
         status_colour,
         LAYER_INTERACTION,

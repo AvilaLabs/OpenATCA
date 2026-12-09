@@ -32,6 +32,9 @@ const consoleEl = document.querySelector('.console');
 const scopeArea = document.getElementById('scope-area');
 const panelToggle = document.getElementById('panel-toggle');
 const fullscreenButton = document.getElementById('fullscreen');
+const textSmaller = document.getElementById('text-smaller');
+const textLarger = document.getElementById('text-larger');
+const textValue = document.getElementById('text-value');
 const responseEl = document.getElementById('response');
 const entryTextEl = document.getElementById('entry-text');
 const flightEl = document.getElementById('flight-lines');
@@ -106,6 +109,49 @@ function setPanel(folded) {
   }
 }
 
+// The text size of the scope, one of the engine's steps in percent of the sizes it draws at 100 (OA-DEMO-031). The
+// console beside the scope is the page's own and keeps its type. Until a button is pressed the page chooses the size:
+// the smallest step at which the data block's cap height, 10 px in the 960 px frame, shows at TEXT_MIN_CSS_PX or more
+// at the width the scope has, never above 200, and it chooses again only on load and when full screen is entered or left.
+// The size is page state: nothing is stored, and a new choice of scenario starts the engine at 100 and is set again.
+const TEXT_STEPS = [100, 125, 150, 175, 200];
+const TEXT_BLOCK_PX = 10;
+const TEXT_MIN_CSS_PX = 9;
+const scopeText = {percent: 100, chosen: false, recheck: false};
+
+function showTextSize() {
+  const at = TEXT_STEPS.indexOf(scopeText.percent);
+  textValue.textContent = `${scopeText.percent}%`;
+  canvas.dataset.textPercent = String(scopeText.percent);
+  textSmaller.disabled = at <= 0;
+  textLarger.disabled = at >= TEXT_STEPS.length - 1;
+}
+
+// Sets one step; false, and nothing changed, where the engine refuses it.
+function setText(percent) {
+  if (!state.demo.setTextPercent(percent)) return false;
+  scopeText.percent = percent;
+  showTextSize();
+  state.dirty = true;
+  return true;
+}
+
+// A button moves to the next step the engine takes in its direction; a step it refuses is skipped.
+function stepText(direction) {
+  scopeText.chosen = true;
+  for (let at = TEXT_STEPS.indexOf(scopeText.percent) + direction; at >= 0 && at < TEXT_STEPS.length; at += direction) {
+    if (setText(TEXT_STEPS[at])) return;
+  }
+}
+
+function autoText() {
+  if (scopeText.chosen) return;
+  const shown = (step) => (TEXT_BLOCK_PX * step / 100) * (canvas.clientWidth / FRAME_WIDTH);
+  const first = TEXT_STEPS.find((step) => shown(step) >= TEXT_MIN_CSS_PX) ?? TEXT_STEPS[TEXT_STEPS.length - 1];
+  for (const step of TEXT_STEPS.filter((s) => s >= first)) if (setText(step)) return;
+  setText(100);
+}
+
 // Full screen is for the scope area, the scope and its entry line; a browser without the call has no button.
 function wireFullscreen() {
   if (!document.fullscreenEnabled || !scopeArea.requestFullscreen) return;
@@ -118,6 +164,9 @@ function wireFullscreen() {
   document.addEventListener('fullscreenchange', () => {
     fullscreenButton.textContent = document.fullscreenElement === scopeArea ? 'Exit full screen' : 'Full screen';
     fitScope();
+    // The scope has a new width, so the page chooses again, once more when the window has settled into it.
+    scopeText.recheck = true;
+    autoText();
     state.dirty = true;
   });
 }
@@ -134,6 +183,9 @@ function begin(choice, position = 0) {
   const code = choice + position * 4;
   const was = state.demo.position(state.code);
   state.demo.start(code);
+  // A new session starts at 100 percent; the size the page had is set again.
+  if (scopeText.percent !== 100 && !state.demo.setTextPercent(scopeText.percent)) scopeText.percent = 100;
+  showTextSize();
   state.choice = choice;
   state.position = position;
   state.code = code;
@@ -426,7 +478,16 @@ function wire() {
   reportBox.addEventListener('close', () => { hold('report', false); canvas.focus(); });
   window.addEventListener('resize', () => { fitScope(); state.dirty = true; });
   // The scope area changes size without the window doing so when the panel folds or the area goes full screen.
-  new ResizeObserver(() => { fitScope(); state.dirty = true; }).observe(scopeArea);
+  new ResizeObserver(() => {
+    fitScope();
+    if (scopeText.recheck) {
+      scopeText.recheck = false;
+      autoText();
+    }
+    state.dirty = true;
+  }).observe(scopeArea);
+  textSmaller.addEventListener('click', () => { stepText(-1); canvas.focus(); });
+  textLarger.addEventListener('click', () => { stepText(1); canvas.focus(); });
   panelToggle.addEventListener('click', () => { setPanel(!consoleEl.classList.contains('folded')); canvas.focus(); });
   wireFullscreen();
   // On a phone a tap on the console's entry line opens the keyboard through the page's real input, as a tap on the
@@ -638,6 +699,7 @@ try {
   document.getElementById('licence').textContent = state.demo.licence();
   setSpeed(1);
   fitScope();
+  autoText();
   // The first frame is drawn now, not on the next animation frame, so the scope is never seen black once the module is in.
   state.demo.draw(context);
   syncEntry();

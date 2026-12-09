@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod script;
 pub mod select;
 pub mod terrain;
+pub mod textsize;
 
 extern crate alloc;
 use alloc::string::String;
@@ -39,6 +40,7 @@ use oa_display::core::{
 
 use handoff::{Handoff, HandoffTable};
 use oa_display::core::console::{DemoUnit, HandoffEntry};
+use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_flight::{
     flight_get, flights_apply, flights_new, key_gufi, op_new, Alt, FlightConfig, FlightKey,
     FlightTable, Outcome, ALT_SIMPLE, OP_ADDRESS, OP_IDENTITY, OP_REQUEST, OP_SET_PLAN, ST_ACTIVE,
@@ -640,6 +642,13 @@ pub struct DemoEngine {
     input_len: usize,
     /// How the position draws: the ERAM look for the recorded demo, whose sector is in an en route centre.
     look: Look,
+    /// The scope's text size, percent of today's (OA-DEMO-031), and every size it draws at.
+    text_percent: u16,
+    sizes: TextSizes,
+    /// The room of the display list at 100 percent; larger text adds [`HEADER_LINES_MAX`] lines of header text to it.
+    base_caps: ListCaps,
+    /// The height of the header band in the last frame, pixels.
+    header_height: u32,
     /// The destination each aircraft's full block names, in address order, from the flight plans.
     destinations: Vec<BlockDestination>,
     /// The view that fits the position worked: the centre of its ring and the range that holds it.
@@ -923,6 +932,7 @@ impl DemoEngine {
             fit_centre.0,
             fit_centre.1,
             f64::from(position.range_nm),
+            DEMO_HEADER_PX,
         )?;
         let style = DEMO_STYLE;
         let t_caps = traffic_caps(cap, &style)?;
@@ -970,10 +980,8 @@ impl DemoEngine {
             }
             MapKind::Custom(data) => data.caps(),
         };
-        let display_list = list_new(caps_add(
-            &caps_add(&caps, &map_caps)?,
-            &drill::notice_caps(),
-        )?)?;
+        let list_caps = caps_add(&caps_add(&caps, &map_caps)?, &drill::notice_caps())?;
+        let display_list = list_new(list_caps)?;
         let target_set = targets_new(cap)?;
         let target_views = Vec::with_capacity(cap);
         let target_positions = Vec::with_capacity(cap);
@@ -1064,6 +1072,10 @@ impl DemoEngine {
             } else {
                 Look::Product
             },
+            text_percent: 100,
+            sizes: TEXT_SIZES_TODAY,
+            base_caps: list_caps,
+            header_height: DEMO_HEADER_PX,
             destinations: Vec::new(),
             fit_centre,
             fit_range_nm,
@@ -1323,6 +1335,14 @@ impl DemoEngine {
         self.input_len = 0;
     }
 
+    /// The traffic style of the scope at the text size chosen: the demo's own, with the data block at its size.
+    pub(super) fn demo_style(&self) -> oa_display::core::traffic::TrafficStyle {
+        oa_display::core::traffic::TrafficStyle {
+            block_px: self.sizes.block,
+            ..DEMO_STYLE
+        }
+    }
+
     /// Builds the workstation frame with the actual CA state and explicit unconfigured nets.
     pub fn render_frame(&mut self) -> Result<FrameView<'_>, EngineError> {
         // Who is handed what comes first: the altitude filter always draws those aircraft.
@@ -1330,14 +1350,26 @@ impl DemoEngine {
         self.rebuild_targets()?;
         self.own_sector_blocks();
         list_clear(&mut self.display_list);
+        // Above 100 percent the header band takes the height its rows need; at 100 it is today's constant.
+        let plan = (self.config.recorded && self.text_percent > 100)
+            .then(|| self.header_plan(self.text_percent, &self.sizes));
+        let header_px = plan.as_ref().map_or(DEMO_HEADER_PX, |p| p.height);
+        self.header_height = header_px;
         self.projection = demo_projection(
             self.config.recorded,
             self.view_centre_lat_e7,
             self.view_centre_lon_e7,
             f64::from(self.position.range_nm),
+            header_px,
         )?;
-        draw_map(&mut self.display_list, &self.projection, &self.map)?;
+        draw_map(
+            &mut self.display_list,
+            &self.projection,
+            &self.map,
+            self.text_percent,
+        )?;
         let alert_marks = self.ca_block_marks();
+        let demo_style = self.demo_style();
         let interaction_frame = &self.interaction;
         let drawn = build_r_side(
             &mut self.display_list,
@@ -1346,18 +1378,21 @@ impl DemoEngine {
                 ellipsoid: &self.ellipsoid,
                 position: &self.position,
                 targets: &self.target_set,
-                traffic_style: &DEMO_STYLE,
+                traffic_style: &demo_style,
                 interaction: interaction_frame,
                 entry_receipt: self.receipt.as_ref(),
                 ownership: &self.ownership,
                 alerts: &alert_marks,
                 look: self.look,
                 destinations: &self.destinations,
+                text_percent: self.text_percent,
             },
         )?;
         self.last_traffic = drawn.traffic;
         self.draw_raw_picture()?;
-        if self.config.recorded {
+        if let Some(plan) = &plan {
+            textsize::place_interaction_rows(&mut self.display_list, plan);
+        } else if self.config.recorded {
             lift_interaction_text(&mut self.display_list);
         }
         let mut block_boxes = Vec::with_capacity(self.target_positions.len());
@@ -1367,6 +1402,7 @@ impl DemoEngine {
             &self.target_positions,
             oa_display::core::traffic::targets_columns(&self.target_set).callsign,
             !self.config.recorded,
+            self.sizes.block,
             &mut block_boxes,
         )?;
         self.note_drawn(&block_boxes);
@@ -1374,7 +1410,9 @@ impl DemoEngine {
         self.counters.label_overlap_pairs = overlaps as u64;
         self.counters.label_overlap_pairs_outside_terminal = outside_overlaps as u64;
         self.counters.label_overlap_pairs_inside_terminal = inside_overlaps as u64;
-        if self.config.recorded {
+        if let Some(plan) = &plan {
+            self.draw_status_rows_scaled(plan)?;
+        } else if self.config.recorded {
             self.draw_recorded_status()?;
         } else {
             draw_demo_safety_status(
@@ -1383,6 +1421,7 @@ impl DemoEngine {
                 &self.safety_inhibits,
                 self.current_ns,
                 (self.counters.ca_open_alerts, self.counters.ca_cycles),
+                &self.sizes,
             )?;
         }
         self.draw_drill_notices()?;
@@ -1399,7 +1438,7 @@ impl DemoEngine {
             push_text(
                 &mut self.display_list,
                 (900 * 16, 28 * 16),
-                12,
+                self.sizes.legend,
                 ALIGN_LEFT,
                 oa_display::core::palette::DIM_TEXT,
                 15,
@@ -1532,7 +1571,7 @@ impl DemoEngine {
         };
         let (w, h) = (self.frame_spec.width as i32, self.frame_spec.height as i32);
         let top = if self.config.recorded {
-            DEMO_HEADER_PX as i32
+            self.header_px() as i32
         } else {
             SCOPE_TOP_PX
         };
@@ -1588,15 +1627,21 @@ impl DemoEngine {
             });
             lines.push(line);
         }
-        let pitch =
-            i32::try_from(alert_list::pitch_px(alert_list::SIZE).unwrap_or(16)).unwrap_or(16);
+        let size = self.sizes.alert_list;
+        let pitch = i32::try_from(alert_list::pitch_px(size).unwrap_or(16)).unwrap_or(16);
         let x = (self.frame_spec.width as i32 - alert_list::MARGIN_PX) * 16;
+        // Under the header band when the text is larger, which grows; at 100 percent where it always stood.
+        let top = if self.text_percent > 100 && self.config.recorded {
+            self.header_px() as i32 + 8
+        } else {
+            CA_LIST_TOP_PX
+        };
         for (n, line) in lines.iter().enumerate() {
-            let y = (CA_LIST_TOP_PX + n as i32 * pitch) * 16;
+            let y = (top + n as i32 * pitch) * 16;
             push_text(
                 &mut self.display_list,
                 (x, y),
-                alert_list::SIZE,
+                size,
                 ALIGN_RIGHT,
                 palette::ALERT,
                 oa_display::core::safety::LAYER_BANNER,
@@ -1620,13 +1665,14 @@ impl DemoEngine {
             .map(|(row, _)| row.split_once('/').unwrap_or((row.as_str(), "")))
             .collect();
         let more = order.len().saturating_sub(rows.len());
-        let origin = (BANNER_LEFT_PX, DEMO_HEADER_PX as i32 + BANNER_GAP_PX);
-        self.banner_box = Some(eram::push_conflict_banner(
+        let origin = (BANNER_LEFT_PX, self.header_px() as i32 + BANNER_GAP_PX);
+        self.banner_box = Some(eram::push_conflict_banner_at(
             &mut self.display_list,
             origin,
             &rows,
             more,
             oa_display::core::safety::LAYER_BANNER_BG - 1,
+            self.sizes.banner,
         )?);
         Ok(())
     }
@@ -1777,13 +1823,11 @@ impl DemoEngine {
         )?;
         // The header band is opaque and above the map, as the console band is below it: the status rows and the
         // readout stand on it, and no map line that runs out of the map area is seen through them.
+        let header_bottom = self.header_px() as i32 * 16;
         push_rect(
             &mut self.display_list,
             (0, 0),
-            (
-                self.frame_spec.width as i32 * 16,
-                DEMO_HEADER_PX as i32 * 16,
-            ),
+            (self.frame_spec.width as i32 * 16, header_bottom),
             palette::BACKGROUND,
             14,
         )?;
@@ -3521,6 +3565,7 @@ fn draw_demo_safety_status(
     inhibits: &InhibitTable,
     now_ns: i64,
     (alerts, ca_cycles): (u64, u64),
+    sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
     use oa_display::core::palette;
     // Before the first scan the net has not reported, and that is a start, not a fault.
@@ -3538,16 +3583,24 @@ fn draw_demo_safety_status(
             }
         );
     if starting {
-        oa_display::core::safety::build_ca_starting(list, (8 * 16, 50 * 16), ALIGN_LEFT)?;
+        oa_display::core::safety::build_ca_starting_with(
+            list,
+            (8 * 16, 50 * 16),
+            ALIGN_LEFT,
+            sizes,
+        )?;
     } else {
-        oa_display::core::safety::build_ca_status(
+        oa_display::core::safety::build_ca_status_with(
             list,
             states,
             inhibits,
             now_ns,
             alerts,
-            (8 * 16, 50 * 16),
-            ALIGN_LEFT,
+            oa_display::core::safety::CaStatusPlace {
+                at: (8 * 16, 50 * 16),
+                align: ALIGN_LEFT,
+            },
+            sizes,
         )?;
     }
     let lines = [
@@ -3559,7 +3612,7 @@ fn draw_demo_safety_status(
         push_text(
             list,
             (8 * 16, (68 + n as i32 * 14) * 16),
-            10,
+            sizes.status_area,
             ALIGN_LEFT,
             palette::DIM_TEXT,
             15,
@@ -3609,7 +3662,7 @@ fn text_bounds(list: &DisplayList, start: usize, end: usize) -> LabelBounds {
         chars,
         (end - start) as u32,
         if end - start > 1 {
-            14
+            oa_display::core::traffic::block_pitch(size) as u32
         } else {
             u32::from(size) + 2
         },
@@ -3805,8 +3858,15 @@ fn declutter_labels(
     positions: &[(i32, i32)],
     callsigns: &[[u8; 8]],
     ord: bool,
+    block_px: u8,
     drawn: &mut Vec<(usize, LabelBounds)>,
 ) -> Result<(usize, usize, usize, usize), DisplayError> {
+    // A block hangs 14 px right of its symbol and half its nominal height (30 px at size 10) above it, its rows a pitch
+    // apart; the height and the pitch grow with the text.
+    let (above, pitch) = (
+        30 * i32::from(block_px) / i32::from(oa_display::core::traffic::BLOCK_SIZE),
+        oa_display::core::traffic::block_pitch(block_px),
+    );
     // The block of the ERAM look has a fourth row, the destination; the preview's has three.
     let max_rows = if ord { 3 } else { 4 };
     let mut origin = [0usize; ENGINE_CAPACITY];
@@ -3842,7 +3902,7 @@ fn declutter_labels(
     let mut block_count = 0;
     for (source, &center) in targets.iter().enumerate() {
         let old_x = center.0 + 14 * 16;
-        let old_y = center.1 - 30 * 16;
+        let old_y = center.1 - above * 16;
         let Some(start) = (cursor..list.texts.x.len()).find(|&n| {
             list.texts.layer.get(n) == Some(&10)
                 && list.texts.x.get(n) == Some(&old_x)
@@ -3858,7 +3918,7 @@ fn declutter_labels(
                 .texts
                 .y
                 .get(end)
-                .is_some_and(|&y| y == old_y + (end - start) as i32 * 14 * 16)
+                .is_some_and(|&y| y == old_y + (end - start) as i32 * pitch * 16)
         {
             end += 1;
         }
@@ -4110,7 +4170,7 @@ fn fit_ring(ring: &[(i32, i32)], lat: i32, lon: i32) -> ((i32, i32), u16) {
         ((i64::from(lo0) + i64::from(lo1)) / 2) as i32,
     );
     const PROBE_NM: f64 = 100.0;
-    let Ok(probe) = demo_projection(true, centre.0, centre.1, PROBE_NM) else {
+    let Ok(probe) = demo_projection(true, centre.0, centre.1, PROBE_NM, DEMO_HEADER_PX) else {
         return fallback;
     };
     let (cx, cy) = (probe.cx16, probe.cy16);
@@ -4153,6 +4213,7 @@ fn demo_projection(
     lat_e7: i32,
     lon_e7: i32,
     range_nm: f64,
+    header_px: u32,
 ) -> Result<Projection, DisplayError> {
     if recorded {
         projection_new(
@@ -4161,7 +4222,7 @@ fn demo_projection(
             range_nm,
             SCOPE_FRAME_PX,
             DEMO_CONSOLE_TOP_PX,
-            DEMO_HEADER_PX,
+            header_px,
         )
     } else {
         projection_new(
@@ -4295,7 +4356,9 @@ fn draw_sector_overlay(
     list: &mut DisplayList,
     projection: &Projection,
     data: &MapData,
+    percent: u16,
 ) -> Result<(), DisplayError> {
+    let label_px = textsize::scaled(percent, 9);
     use oa_display::core::palette;
     for line in &data.airways {
         let mut previous = None;
@@ -4319,7 +4382,7 @@ fn draw_sector_overlay(
             push_text(
                 list,
                 (at.0 + if west { -9 * 16 } else { 9 * 16 }, at.1 - 4 * 16),
-                9,
+                label_px,
                 if west { ALIGN_RIGHT } else { ALIGN_LEFT },
                 colour,
                 6,
@@ -4334,7 +4397,7 @@ fn draw_sector_overlay(
             push_text(
                 list,
                 at,
-                9,
+                label_px,
                 if west { ALIGN_RIGHT } else { ALIGN_LEFT },
                 palette::NEIGHBOUR_HIGH,
                 7,
@@ -4357,10 +4420,12 @@ fn draw_map(
     list: &mut DisplayList,
     projection: &Projection,
     map: &MapKind,
+    percent: u16,
 ) -> Result<(), DisplayError> {
     use oa_display::core::palette;
+    let label_px = textsize::scaled(percent, 9);
     match map {
-        MapKind::Ord => draw_public_map(list, projection),
+        MapKind::Ord => draw_public_map(list, projection, percent),
         MapKind::Custom(data) => {
             for line in &data.polylines {
                 let mut previous = None;
@@ -4372,7 +4437,7 @@ fn draw_map(
                     previous = at;
                 }
             }
-            draw_sector_overlay(list, projection, data)?;
+            draw_sector_overlay(list, projection, data, percent)?;
             let mut ring = None;
             for &(lat, lon) in &data.sector {
                 let at = project(projection, lat, lon);
@@ -4387,7 +4452,7 @@ fn draw_map(
                     push_text(
                         list,
                         (at.0 + 5 * 16, at.1 + 5 * 16),
-                        9,
+                        label_px,
                         ALIGN_LEFT,
                         palette::DIM_TEXT,
                         6,
@@ -4397,10 +4462,10 @@ fn draw_map(
             }
             for (lat, lon, name) in &data.notes {
                 if let Some(at) = project(projection, *lat, *lon) {
-                    push_text(list, at, 9, ALIGN_LEFT, palette::DIM_TEXT, 6, name)?;
+                    push_text(list, at, label_px, ALIGN_LEFT, palette::DIM_TEXT, 6, name)?;
                 }
             }
-            if let Some(label) = &data.label {
+            if let Some(label) = data.label.as_ref().filter(|_| percent == 100) {
                 // Two rows: whose the sector is, and the position and the centre it is inside.
                 let (whose, position) = label.split_once("  POSITION ").unwrap_or((label, ""));
                 let mut rows = [(whose, 0_usize), ("", 1)];
@@ -4417,7 +4482,7 @@ fn draw_map(
                     push_text(
                         list,
                         (8 * 16, STATUS_ROWS_PX.get(n).copied().unwrap_or(0) * 16),
-                        9,
+                        label_px,
                         ALIGN_LEFT,
                         palette::DIM_TEXT,
                         15,
@@ -4431,7 +4496,7 @@ fn draw_map(
                     push_text(
                         list,
                         (at.0 + 6 * 16, at.1 + 6 * 16),
-                        9,
+                        label_px,
                         ALIGN_LEFT,
                         palette::AIRPORT,
                         6,
@@ -4445,8 +4510,13 @@ fn draw_map(
 }
 
 /// Fixed map primitives use only the source-pinned public CIFP constant table.
-fn draw_public_map(list: &mut DisplayList, projection: &Projection) -> Result<(), DisplayError> {
+fn draw_public_map(
+    list: &mut DisplayList,
+    projection: &Projection,
+    percent: u16,
+) -> Result<(), DisplayError> {
     use oa_display::core::palette;
+    let (small, kord) = (textsize::scaled(percent, 9), textsize::scaled(percent, 10));
     for route in ord_map::ROUTES {
         let mut previous = None;
         for &(lat, lon, name, synthetic_direct) in *route {
@@ -4479,7 +4549,7 @@ fn draw_public_map(list: &mut DisplayList, projection: &Projection) -> Result<()
                     push_text(
                         list,
                         (at.0 + 4 * 16, at.1 + 4 * 16),
-                        9,
+                        small,
                         ALIGN_LEFT,
                         palette::DIM_TEXT,
                         4,
@@ -4502,7 +4572,7 @@ fn draw_public_map(list: &mut DisplayList, projection: &Projection) -> Result<()
                 push_text(
                     list,
                     (a.0 + 4 * 16, a.1 - 14 * 16),
-                    9,
+                    small,
                     ALIGN_LEFT,
                     palette::AIRPORT,
                     6,
@@ -4516,7 +4586,7 @@ fn draw_public_map(list: &mut DisplayList, projection: &Projection) -> Result<()
         push_text(
             list,
             (at.0 + 7 * 16, at.1 + 7 * 16),
-            10,
+            kord,
             ALIGN_LEFT,
             palette::AIRPORT,
             6,
@@ -4886,6 +4956,7 @@ mod tests {
                 &[(419_800_000, -878_000_000)],
                 &[*b"ABC1\0\0\0\0"],
                 ord,
+                10,
                 &mut drawn,
             )?;
             assert_eq!(counts.0, 1);

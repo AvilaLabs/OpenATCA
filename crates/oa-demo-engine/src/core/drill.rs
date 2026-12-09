@@ -385,12 +385,13 @@ impl DemoEngine {
         let columns = oa_display::core::traffic::targets_columns(&self.drill.raw_set);
         let policies: Vec<TrafficBlockPolicy> =
             columns.addr.iter().map(|&a| symbol_only(a)).collect();
+        let style = self.demo_style();
         build_traffic_with_policy(
             &mut self.display_list,
             &self.projection,
             &self.ellipsoid,
             &self.drill.raw_set,
-            &super::DEMO_STYLE,
+            &style,
             Some(&policies),
         )?;
         Ok(())
@@ -400,13 +401,17 @@ impl DemoEngine {
     /// picture's, in the alert colour at the top of the map, each under the one before.
     pub(super) fn draw_drill_notices(&mut self) -> Result<(), DisplayError> {
         let now = self.current_ns;
+        let percent = self.text_percent;
         let mut lines: Vec<(String, u8)> = Vec::new();
         if self.drill.raw_active {
             let newest = self.drill.raw_seen_ns.iter().flatten().max().copied();
-            lines.push((String::from(RAW_FAILURE_BANNER), NOTICE_SIZE));
+            lines.push((
+                String::from(RAW_FAILURE_BANNER),
+                super::textsize::scaled(percent, NOTICE_SIZE),
+            ));
             lines.push((
                 raw_age_line(newest.and_then(|t| now.checked_sub(t))),
-                NOTICE_LINE_SIZE,
+                super::textsize::scaled(percent, NOTICE_LINE_SIZE),
             ));
         }
         if self.drill.on(Drill::Feed) {
@@ -423,15 +428,27 @@ impl DemoEngine {
                 },
             );
             if !text_str(&text).is_empty() {
-                lines.push((String::from(text_str(&text)), NOTICE_LINE_SIZE));
+                lines.push((
+                    String::from(text_str(&text)),
+                    super::textsize::scaled(percent, NOTICE_LINE_SIZE),
+                ));
             }
             if age.is_none_or(|a| a >= FROZEN_LIMIT_NS) {
                 frozen_line(&mut text, age);
-                lines.push((String::from(text_str(&text)), NOTICE_LINE_SIZE));
+                lines.push((
+                    String::from(text_str(&text)),
+                    super::textsize::scaled(percent, NOTICE_LINE_SIZE),
+                ));
             }
         }
-        let mut y = NOTICE_TOP_PX;
+        // Under the conflict alert banner when the text is larger and the header band and the banner have grown.
+        let mut y = if percent > 100 && self.config.recorded {
+            self.conflict_alerts_bottom_px() + NOTICE_GAP_PX
+        } else {
+            NOTICE_TOP_PX
+        };
         for (text, size) in lines {
+            let row = self.display_list.texts.x.len();
             push_text(
                 &mut self.display_list,
                 (
@@ -444,6 +461,9 @@ impl DemoEngine {
                 LAYER_BANNER,
                 &text,
             )?;
+            // A notice is drawn whole, so a wide one is made smaller and not cut.
+            let width = i32::try_from(self.frame_spec.width).unwrap_or(0) - 16;
+            super::textsize::fit_row_width(&mut self.display_list, row, width, NOTICE_LINE_SIZE);
             y += i32::from(size) + NOTICE_GAP_PX;
         }
         Ok(())

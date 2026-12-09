@@ -110,7 +110,7 @@ export function progressLine(received, total) {
 export const REQUIRED_EXPORTS = [
   'memory', 'ws_click', 'ws_digest_word', 'ws_drill', 'ws_drills', 'ws_end_s', 'ws_entry_len', 'ws_guide', 'ws_hover', 'ws_key',
   'ws_licence', 'ws_log', 'ws_now_s', 'ws_reference_log', 'ws_render', 'ws_replay_byte', 'ws_replay_reset', 'ws_replay_run',
-  'ws_start', 'ws_step', 'ws_submit', 'ws_text',
+  'ws_set_text_percent', 'ws_start', 'ws_step', 'ws_submit', 'ws_text', 'ws_text_percent',
 ];
 
 // The body as bytes, read in pieces so that `onProgress(received, total)` can say how far it is. A body that
@@ -216,6 +216,17 @@ export class Demo {
   // The pointer is over a pixel of the frame, or off it (-1, -1). Nothing is logged.
   hover(x, y) {
     this.ok(this.x.ws_hover(x, y), 'hover');
+  }
+
+  // Sets the scope's text size, percent of today's (100, 125, 150, 175 or 200). True when set; false when the engine
+  // refuses the step because its layout does not fit the frame. Page state: nothing is logged.
+  setTextPercent(percent) {
+    return this.x.ws_set_text_percent(percent) === 0;
+  }
+
+  // The scope's text size, percent of today's.
+  textPercent() {
+    return this.x.ws_text_percent();
   }
 
   // Switches a failure drill on or off; it is logged as an entry, so a log replays it.

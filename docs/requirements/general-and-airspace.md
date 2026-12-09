@@ -822,6 +822,21 @@ This check is a library. No product binary runs it yet, and it has been run only
     screen. The frame's console band is drawn at the frame's scale, about 6 px high on a 1366 by 768 laptop.
   - **Tests.** `tools/oa-web-demo/ci/test_layout.mjs` (the size at 1366 and at 1920, the order of the lines, the edges, typed
     text, an answer and a selected aircraft's flight data from the engine, the console under the scope on a narrow window).
+- **OA-DEMO-031** The text on the web demo's scope has five sizes, 100, 125, 150, 175 and 200 percent of the sizes the scope
+  draws at 100, set by two buttons "A-" and "A+" beside the Full screen button and shown as a percentage. At each step every
+  scope text is drawn at the size the display crate's scaling gives (a data block at 10, 13, 15, 18 and 20 px), each size
+  rounded to the nearest pixel and never below today's, with the line pitches and anchors following the size, and a click on a
+  data block's text selects its aircraft at every size. The frame's console band keeps its size at every step, as the page's
+  console shows its lines in large type of its own. Until a button is pressed the page chooses the smallest step at which a
+  data block's cap height shows at 9 CSS px or more at the scope's shown width, and at most 200, on load and when full screen is
+  entered or left only. A value that is not a step is refused, and so is a step whose layout does not fit the frame (the status
+  rows and the conflict alert banner or list reaching one another, or the console band, or the header band leaving the map less
+  than 420 px); the page skips a step the engine refuses. At 100 percent the frame is exactly the frame without the control.
+  The size is page state: nothing is logged or stored (OA-DEMO-011).
+  - **Sources.** Ours, unsourced: Connor's play test of 9 Dec; stands in for the R-side's own text size settings.
+  - **Tests.** `crates/oa-demo-engine/tests/text_size.rs` (the sizes at each step, a click on a block at 200, the console band
+    at 100 and 200, the refused steps, the way back to 100, the header rows apart), `crates/oa-display/tests/profile.rs` (the
+    scaling), `tools/oa-web-demo/ci/test_layout.mjs` (the automatic size at 1366 by 650, the buttons and their ends, nothing stored).
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
   other attributes.
   - **Fails** when a requirement has no test, proof or data run, or a tag names an unknown

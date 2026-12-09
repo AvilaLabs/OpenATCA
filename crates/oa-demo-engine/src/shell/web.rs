@@ -187,6 +187,17 @@ impl WebDemo {
         self.session.hover(x, y);
     }
 
+    /// Sets the scope's text size, percent of today's (100, 125, 150, 175 or 200); a step that does not fit the frame is
+    /// refused. Page state: nothing is logged and the session's log replays at any size.
+    pub fn set_text_percent(&mut self, percent: u16) -> Result<(), EngineError> {
+        self.session.set_text_percent(percent)
+    }
+
+    /// The scope's text size, percent of today's.
+    pub const fn text_percent(&self) -> u16 {
+        self.session.text_percent()
+    }
+
     /// Where each aircraft of the last frame was drawn, for the tests of the clicks: address, symbol, block box.
     pub fn aircraft_marks(&self) -> Vec<AircraftMark> {
         self.session.engine().drawn_aircraft()
@@ -306,6 +317,11 @@ impl WebDemo {
     /// The pixel place of each text of the last frame drawn, in the order of `scope_texts`.
     pub fn scope_text_places(&self) -> Vec<(i32, i32)> {
         self.session.engine().frame_text_places()
+    }
+
+    /// The size of each text of the last frame drawn, pixels, in the order of `scope_texts`.
+    pub fn scope_text_sizes(&self) -> Vec<u8> {
+        self.session.engine().frame_text_sizes()
     }
 
     /// Where each part of the scope is in the last frame drawn, for the page's guide layer.

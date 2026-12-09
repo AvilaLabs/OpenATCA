@@ -4,6 +4,8 @@
 // and is not shown where the browser has none.
 // REQ: OA-DEMO-030 - the console shows the flight data, the two latest answers and the entry line, in that order, at 16 px
 // or more and growing with the window, clear of the edges; beside the scope, or under it with less than 300 px to spare.
+// REQ: OA-DEMO-031 - the scope's text has five sizes from 100 to 200 percent, set by A- and A+ beside the Full screen button; until a
+// button is pressed the page chooses the smallest at which a data block's cap height shows at 9 CSS px or more; nothing is stored.
 // Chrome over its DevTools protocol on a site built from the real module (OA_WEB_SITE); skipped without one.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -193,6 +195,80 @@ real('the web demo layout', () => {
       }
     });
   }
+
+  const textState = (page) => page.eval(`(() => {
+    const canvas = document.getElementById('scope');
+    const percent = Number(canvas.dataset.textPercent);
+    return {
+      percent,
+      label: document.getElementById('text-value').textContent,
+      smallerOff: document.getElementById('text-smaller').disabled,
+      largerOff: document.getElementById('text-larger').disabled,
+      block: 10 * percent / 100 * canvas.clientWidth / 960,
+    };
+  })()`);
+
+  test('the page picks a text size where data blocks read, A+ and A- step it through the five sizes, and nothing is stored', async () => {
+    const page = await open(1366, 650);
+    try {
+      const auto = await textState(page);
+      assert.ok(auto.percent >= 150, `the page chose ${auto.percent}`);
+      assert.ok(auto.block >= 9, `a data block's cap height shows at ${auto.block} CSS px`);
+      assert.equal(auto.label, `${auto.percent}%`);
+      // The control stands in the console section beside the Full screen button, the buttons named for a screen reader.
+      assert.equal(await page.eval(`document.getElementById('text-smaller').getAttribute('aria-label')`), 'Smaller scope text');
+      assert.equal(await page.eval(`document.getElementById('text-larger').getAttribute('aria-label')`), 'Larger scope text');
+      assert.equal(await page.eval(`document.getElementById('text-larger').closest('.entry-area') !== null && document.getElementById('text-larger').parentElement.parentElement === document.getElementById('fullscreen').parentElement`), true);
+      // A- to the smallest size, with its button off, then A+ through each step to the largest.
+      const seen = [];
+      for (let n = 0; n < 8 && !(await textState(page)).smallerOff; n += 1) await page.eval(`document.getElementById('text-smaller').click()`);
+      let now = await textState(page);
+      assert.equal(now.percent, 100);
+      assert.equal(now.label, '100%');
+      assert.equal(now.largerOff, false);
+      seen.push(now.percent);
+      for (let n = 0; n < 8 && !(await textState(page)).largerOff; n += 1) {
+        await page.eval(`document.getElementById('text-larger').click()`);
+        now = await textState(page);
+        assert.equal(now.label, `${now.percent}%`);
+        seen.push(now.percent);
+      }
+      assert.deepEqual(seen, [100, 125, 150, 175, 200]);
+      assert.equal(now.largerOff, true);
+      assert.equal(now.smallerOff, false);
+      // The size is the engine's: the frame was drawn again and the buttons go on past the end without moving it.
+      await page.eval(`document.getElementById('text-larger').click()`);
+      assert.equal((await textState(page)).percent, 200);
+      await page.eval(`document.getElementById('text-smaller').click()`);
+      assert.equal((await textState(page)).percent, 175);
+      // Once a button has been pressed the page does not choose again, however the window changes.
+      await page.call('Emulation.setDeviceMetricsOverride', {width: 1920, height: 1000, deviceScaleFactor: 1, mobile: false});
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal((await textState(page)).percent, 175);
+      // The page stores nothing but the intro flag (OA-DEMO-011).
+      assert.deepEqual(await page.eval(`Object.keys(localStorage).filter((k) => k !== 'openatca-demo-intro-v1')`), []);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('a larger window gets a smaller automatic text size, and a reload chooses again', async () => {
+    const small = await open(1366, 650);
+    const large = await open(1920, 1000);
+    try {
+      const a = await textState(small);
+      const b = await textState(large);
+      assert.ok(b.percent <= a.percent, `${b.percent} at 1920 by 1000 and ${a.percent} at 1366 by 650`);
+      assert.ok(b.block >= 9 || b.percent === 200, `${b.block}`);
+      await small.eval(`document.getElementById('text-smaller').click()`);
+      await small.goto(web.origin);
+      await small.waitFor(`document.getElementById('startup').hidden`, 'the scope after a reload', 60000);
+      assert.equal((await textState(small)).percent, a.percent);
+    } finally {
+      await small.close();
+      await large.close();
+    }
+  });
 
   test('a phone keeps its real entry input, the panel below the scope and no fold button', async () => {
     const page = await open(390, 844, {mobile: true});

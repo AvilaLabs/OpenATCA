@@ -154,6 +154,11 @@ impl DemoEngine {
             .collect()
     }
 
+    /// The size of each text of the last frame drawn, pixels, in the order they were drawn.
+    pub fn frame_text_sizes(&self) -> Vec<u8> {
+        self.display_list.texts.size.clone()
+    }
+
     /// The status block, the alert list and the entry line.
     fn guide_screen(&self, list: &DisplayList, out: &mut String) {
         let rows_where = |keep: &dyn Fn(i32, i32, i32) -> bool| -> Vec<LabelBounds> {
@@ -170,8 +175,10 @@ impl DemoEngine {
                 .map(|n| text_bounds(list, n, n + 1))
                 .collect()
         };
+        // The status rows stand in the header band, which grows with the text size.
+        let status_bottom = STATUS_BOTTOM_PX.max(i32::try_from(self.header_px()).unwrap_or(0));
         let left =
-            |x: i32, y: i32, _| x == STATUS_X_PX && (STATUS_TOP_PX..=STATUS_BOTTOM_PX).contains(&y);
+            |x: i32, y: i32, _| x == STATUS_X_PX && (STATUS_TOP_PX..=status_bottom).contains(&y);
         if let Some(b) = bounds_of(&rows_where(&left)) {
             out.push_str(&mark("status", b, (b.x1, (b.y0 + b.y1) / 2), ""));
         }
@@ -180,7 +187,7 @@ impl DemoEngine {
             let b = self.banner_box.map_or(
                 (
                     super::BANNER_LEFT_PX,
-                    super::DEMO_HEADER_PX as i32 + super::BANNER_GAP_PX,
+                    self.header_px() as i32 + super::BANNER_GAP_PX,
                 ),
                 |b| (b[0], b[1]),
             );

@@ -937,3 +937,71 @@ fn the_coast_list_follows_the_profile_like_the_data_blocks() {
         (Some(14), Some(17), Some(22))
     );
 }
+
+// ---- Scaled text sizes (OA-DEMO-031) -----------------------------------------------------------
+
+fn size_list(t: &TextSizes) -> [u8; 20] {
+    [
+        t.block,
+        t.traffic_notice,
+        t.banner,
+        t.safety_label,
+        t.note,
+        t.strip_note,
+        t.surveillance_lost,
+        t.ca_status,
+        t.map_label,
+        t.legend,
+        t.hidden_legend,
+        t.ownership,
+        t.status_area,
+        t.strip_mode,
+        t.strip_alert,
+        t.strip_safety,
+        t.strip_notice,
+        t.alert_list,
+        t.pair_label,
+        t.coast_list,
+    ]
+}
+
+#[test]
+fn scaling_by_one_hundred_percent_is_today_exactly() {
+    assert_eq!(text_sizes_scaled(100).unwrap(), TEXT_SIZES_TODAY);
+}
+
+#[test]
+fn scaled_sizes_round_to_nearest_and_never_shrink_or_fall_with_the_percent() {
+    let today = size_list(&TEXT_SIZES_TODAY);
+    let mut before = today;
+    for percent in 100..=250u16 {
+        let now = size_list(&text_sizes_scaled(percent).unwrap());
+        for i in 0..now.len() {
+            assert!(now[i] >= today[i], "size {i} at {percent}");
+            assert!(now[i] >= before[i], "size {i} fell at {percent}");
+            let exact = u32::from(today[i]) * u32::from(percent);
+            assert_eq!(u32::from(now[i]), (exact + 50) / 100);
+        }
+        before = now;
+    }
+    assert_eq!(text_sizes_scaled(150).unwrap().block, 15);
+    assert_eq!(text_sizes_scaled(200).unwrap().block, 20);
+}
+
+#[test]
+fn a_text_scale_outside_100_to_250_is_refused() {
+    assert_eq!(
+        text_sizes_scaled(99),
+        Err(ProfileError::TextPercentOutOfRange(99))
+    );
+    assert_eq!(
+        text_sizes_scaled(251),
+        Err(ProfileError::TextPercentOutOfRange(251))
+    );
+    assert_eq!(
+        text_sizes_scaled(0),
+        Err(ProfileError::TextPercentOutOfRange(0))
+    );
+    assert!(text_sizes_scaled(250).is_ok());
+    assert!(text_sizes_scaled(100).is_ok());
+}

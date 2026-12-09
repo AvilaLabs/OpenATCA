@@ -481,6 +481,16 @@ impl Session {
         self.engine.set_hover(x, y);
     }
 
+    /// The scope's text size, see [`DemoEngine::set_text_percent`]. It is page state, never logged.
+    pub fn set_text_percent(&mut self, percent: u16) -> Result<(), EngineError> {
+        self.engine.set_text_percent(percent)
+    }
+
+    /// The scope's text size, percent of today's.
+    pub const fn text_percent(&self) -> u16 {
+        self.engine.text_percent()
+    }
+
     /// Turns the hash of each drawn frame on or off, see [`DemoEngine::set_frame_digests`].
     pub fn set_frame_digests(&mut self, on: bool) {
         self.engine.set_frame_digests(on);

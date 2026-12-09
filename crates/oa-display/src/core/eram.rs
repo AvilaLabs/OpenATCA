@@ -17,6 +17,7 @@ use crate::core::list::{
     push_line, push_rect, push_text, DisplayError, DisplayList, ListCaps, ALIGN_CENTRE, ALIGN_LEFT,
 };
 use crate::core::palette::{self, PALETTE, PALETTE_LEN};
+use crate::core::profile::follow_size;
 use crate::core::text::{
     text_new, text_push_char, text_push_dec, text_push_str, text_str, TextBuf,
 };
@@ -164,7 +165,20 @@ const BANNER_PAD_PX: i32 = 8;
 
 /// Width of the banner, pixels: the two identity columns, a gap of three characters and the padding.
 pub const fn banner_width_px() -> i32 {
-    (2 * BANNER_ID_CHARS + 3) * BANNER_SIZE as i32 + 2 * BANNER_PAD_PX
+    banner_width_px_at(BANNER_SIZE)
+}
+
+/// [`banner_width_px`] for rows of text size `size`.
+pub const fn banner_width_px_at(size: u8) -> i32 {
+    (2 * BANNER_ID_CHARS + 3) * size as i32 + 2 * BANNER_PAD_PX
+}
+
+/// The row pitch of a banner of text size `size`: [`BANNER_PITCH_PX`] at [`BANNER_SIZE`], growing by
+/// [`follow_size`] above it.
+pub fn banner_pitch_px_at(size: u8) -> i32 {
+    follow_size(BANNER_PITCH_PX as u32, BANNER_SIZE, size)
+        .and_then(|v| i32::try_from(v).ok())
+        .unwrap_or(BANNER_PITCH_PX)
 }
 
 /// Height of the banner for `rows` pair rows and `more` pairs not listed, pixels: the title row, a row for each pair
@@ -172,6 +186,12 @@ pub const fn banner_width_px() -> i32 {
 pub const fn banner_height_px(rows: usize, more: usize) -> i32 {
     let lines = 1 + rows + if more > 0 { 1 } else { 0 };
     lines as i32 * BANNER_PITCH_PX + 2 * 4
+}
+
+/// [`banner_height_px`] for rows of text size `size`.
+pub fn banner_height_px_at(rows: usize, more: usize, size: u8) -> i32 {
+    let lines = 1 + rows + if more > 0 { 1 } else { 0 };
+    lines as i32 * banner_pitch_px_at(size) + 2 * 4
 }
 
 /// What a banner of `rows` pair rows adds to a list.
@@ -202,11 +222,24 @@ pub fn push_conflict_banner(
     more: usize,
     layer: u8,
 ) -> Result<[i32; 4], DisplayError> {
+    push_conflict_banner_at(list, origin, pairs, more, layer, BANNER_SIZE)
+}
+
+/// [`push_conflict_banner`] with the rows at text size `size` and the pitch and width following it.
+pub fn push_conflict_banner_at(
+    list: &mut DisplayList,
+    origin: (i32, i32),
+    pairs: &[(&str, &str)],
+    more: usize,
+    layer: u8,
+    size: u8,
+) -> Result<[i32; 4], DisplayError> {
+    let pitch = banner_pitch_px_at(size);
     let rows = pairs.len().min(BANNER_ROWS);
     let more = more + pairs.len() - rows;
     let (x0, y0) = origin;
-    let x1 = x0 + banner_width_px();
-    let y1 = y0 + banner_height_px(rows, more);
+    let x1 = x0 + banner_width_px_at(size);
+    let y1 = y0 + banner_height_px_at(rows, more, size);
     let ink = palette::TEXT;
     push_rect(
         list,
@@ -223,7 +256,7 @@ pub fn push_conflict_banner(
     ] {
         push_line(list, (a.0 * 16, a.1 * 16), (b.0 * 16, b.1 * 16), ink, layer)?;
     }
-    let title_h = BANNER_PITCH_PX + 4;
+    let title_h = pitch + 4;
     push_line(
         list,
         (x0 * 16, (y0 + title_h) * 16),
@@ -234,19 +267,19 @@ pub fn push_conflict_banner(
     push_text(
         list,
         (((x0 + x1) / 2) * 16, (y0 + 4) * 16),
-        BANNER_SIZE,
+        size,
         ALIGN_CENTRE,
         ink,
         layer,
         "CONFLICT ALERT",
     )?;
-    let col = BANNER_ID_CHARS * i32::from(BANNER_SIZE) + 3 * i32::from(BANNER_SIZE);
+    let col = BANNER_ID_CHARS * i32::from(size) + 3 * i32::from(size);
     for (n, (a, b)) in pairs.iter().take(rows).enumerate() {
-        let y = y0 + title_h + 4 + n as i32 * BANNER_PITCH_PX;
+        let y = y0 + title_h + 4 + n as i32 * pitch;
         push_text(
             list,
             ((x0 + BANNER_PAD_PX) * 16, y * 16),
-            BANNER_SIZE,
+            size,
             ALIGN_LEFT,
             ink,
             layer,
@@ -255,7 +288,7 @@ pub fn push_conflict_banner(
         push_text(
             list,
             ((x0 + BANNER_PAD_PX + col) * 16, y * 16),
-            BANNER_SIZE,
+            size,
             ALIGN_LEFT,
             ink,
             layer,
@@ -271,9 +304,9 @@ pub fn push_conflict_banner(
             list,
             (
                 (x0 + BANNER_PAD_PX) * 16,
-                (y0 + title_h + 4 + rows as i32 * BANNER_PITCH_PX) * 16,
+                (y0 + title_h + 4 + rows as i32 * pitch) * 16,
             ),
-            BANNER_SIZE,
+            size,
             ALIGN_LEFT,
             ink,
             layer,

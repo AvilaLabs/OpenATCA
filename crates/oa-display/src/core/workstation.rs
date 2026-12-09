@@ -5,7 +5,7 @@
 //! which real-world task or display requirement motivated each group; they do not establish field
 //! layout, command grammar, colors, or response parity.
 
-use crate::core::interaction::{present_interaction, InteractionState};
+use crate::core::interaction::InteractionState;
 use crate::core::list::{push_rect, push_text, DisplayError, DisplayList, ListCaps, ALIGN_LEFT};
 use crate::core::palette;
 use crate::core::project::Projection;
@@ -271,6 +271,9 @@ pub struct RSideFrame<'a> {
     pub look: crate::core::eram::Look,
     /// The destination of each aircraft, strictly increasing by address, for the ERAM look's last block line.
     pub destinations: &'a [crate::core::traffic::BlockDestination],
+    /// The scope's text scale, percent: 100 draws today's sizes. The banner, the entry receipt, the
+    /// interaction status and the traffic notices follow it.
+    pub text_percent: u16,
 }
 
 /// Summary of what this demonstration frame appended.
@@ -279,6 +282,12 @@ pub struct RSideFrame<'a> {
 pub struct RSideFrameReport {
     pub traffic: TrafficStats,
     pub trace_count: u8,
+}
+
+/// `base` pixels at the frame's text scale.
+fn sized(percent: u16, base: u8) -> Result<u8, DisplayError> {
+    crate::core::profile::scaled_px(percent, base)
+        .map_err(|_| DisplayError::BadView("R-side text scale is out of range"))
 }
 
 /// Appends the existing OpenATCA traffic and command-status views plus an explicit fidelity banner.
@@ -308,6 +317,10 @@ pub fn build_r_side(
             alerts: frame.alerts,
             look: frame.look,
             destinations: frame.destinations,
+            notice_px: Some(sized(
+                frame.text_percent,
+                crate::core::traffic::NOTICE_SIZE,
+            )?),
         },
     )?;
     let width = i32::try_from(frame.projection.width)
@@ -319,7 +332,7 @@ pub fn build_r_side(
         push_text(
             list,
             (8 * 16, 4 * 16),
-            10,
+            sized(frame.text_percent, 10)?,
             ALIGN_LEFT,
             palette::DIM_TEXT,
             BANNER_LAYER,
@@ -336,7 +349,7 @@ pub fn build_r_side(
         push_text(
             list,
             (8 * 16, 5 * 16),
-            12,
+            sized(frame.text_percent, 12)?,
             ALIGN_LEFT,
             palette::DIM_TEXT,
             BANNER_LAYER,
@@ -351,15 +364,20 @@ pub fn build_r_side(
         };
         push_text(
             list,
-            (8 * 16, 27 * 16),
-            11,
+            (8 * 16, i32::from(frame.text_percent) * 27 * 16 / 100),
+            sized(frame.text_percent, 11)?,
             ALIGN_LEFT,
             colour,
             BANNER_LAYER,
             text,
         )?;
     }
-    present_interaction(frame.interaction, list, frame.projection)?;
+    crate::core::interaction::present_interaction_sized(
+        frame.interaction,
+        list,
+        frame.projection,
+        sized(frame.text_percent, 12)?,
+    )?;
     let trace_count = u8::try_from(R_SIDE_TRACES.len())
         .map_err(|_| DisplayError::BadView("R-side trace count exceeds its report field"))?;
     Ok(RSideFrameReport {

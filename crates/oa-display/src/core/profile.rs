@@ -42,6 +42,8 @@ pub struct PositionProfile {
 // A7.2: cold, errors are rare.
 pub enum ProfileError {
     PitchOutOfRange(u16),
+    /// A text scale outside 100 to 250 percent.
+    TextPercentOutOfRange(u16),
     DistanceOutOfRange(u16),
     /// The size that meets the minimum does not fit a text size (1 to 255 pixels).
     TextTooLarge {
@@ -219,6 +221,51 @@ pub fn text_sizes(profile: Option<&PositionProfile>) -> Result<TextSizes, Profil
         alert_list: size(q, crate::core::alert_list::SIZE)?,
         pair_label: size(q, crate::core::alert_list::PAIR_LABEL_SIZE)?,
         coast_list: size(q, crate::core::coast_list::COAST_LIST_SIZE)?,
+    })
+}
+
+/// Lowest and highest text scale [`text_sizes_scaled`] accepts, percent.
+pub const TEXT_PERCENT_MIN: u16 = 100;
+pub const TEXT_PERCENT_MAX: u16 = 250;
+
+/// `base` pixels scaled by `percent / 100`, rounded to the nearest pixel and never below `base`.
+/// Refused when the result does not fit a byte.
+pub fn scaled_px(percent: u16, base: u8) -> Result<u8, ProfileError> {
+    let scaled = (u32::from(base) * u32::from(percent) + 50) / 100;
+    let px = scaled.max(u32::from(base));
+    u8::try_from(px).map_err(|_| ProfileError::TextTooLarge { needed_px: px })
+}
+
+/// Every size of [`TEXT_SIZES_TODAY`] scaled by `percent / 100`, rounded to the nearest pixel and
+/// never below today's size. Refused for a percent outside 100 to 250, and for a size that does
+/// not fit a byte (255 pixels).
+pub fn text_sizes_scaled(percent: u16) -> Result<TextSizes, ProfileError> {
+    if !(TEXT_PERCENT_MIN..=TEXT_PERCENT_MAX).contains(&percent) {
+        return Err(ProfileError::TextPercentOutOfRange(percent));
+    }
+    let t = TEXT_SIZES_TODAY;
+    let scale = |base: u8| scaled_px(percent, base);
+    Ok(TextSizes {
+        block: scale(t.block)?,
+        traffic_notice: scale(t.traffic_notice)?,
+        banner: scale(t.banner)?,
+        safety_label: scale(t.safety_label)?,
+        note: scale(t.note)?,
+        strip_note: scale(t.strip_note)?,
+        surveillance_lost: scale(t.surveillance_lost)?,
+        ca_status: scale(t.ca_status)?,
+        map_label: scale(t.map_label)?,
+        legend: scale(t.legend)?,
+        hidden_legend: scale(t.hidden_legend)?,
+        ownership: scale(t.ownership)?,
+        status_area: scale(t.status_area)?,
+        strip_mode: scale(t.strip_mode)?,
+        strip_alert: scale(t.strip_alert)?,
+        strip_safety: scale(t.strip_safety)?,
+        strip_notice: scale(t.strip_notice)?,
+        alert_list: scale(t.alert_list)?,
+        pair_label: scale(t.pair_label)?,
+        coast_list: scale(t.coast_list)?,
     })
 }
 
