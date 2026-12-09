@@ -1186,6 +1186,21 @@ fn refused_list(names: &[String]) -> String {
     out
 }
 
+/// The report lines of a one-times or real-adaptation run; none for a plain run.
+fn paced_lines(run: &WholeNasRun) -> String {
+    let mut out = String::new();
+    if run.paced {
+        out.push_str(&report_lines(&run.updates));
+    }
+    if let Some(snapshot) = &run.snapshot {
+        out.push_str(&format!(
+            "adaptation snapshot: {} (the real area; the parallel pairs come from its thresholds, with development pair values)\n",
+            snapshot.display()
+        ));
+    }
+    out
+}
+
 /// The report of a run: header, the time table, the nets table, the memory and the verdict.
 pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
     let u = &run.updates;
@@ -1240,15 +1255,7 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
         "  step, not in any stage",
         u.iter().map(UpdateSample::outside_stages_ns).collect(),
     );
-    if run.paced {
-        out.push_str(&report_lines(u));
-    }
-    if let Some(snapshot) = &run.snapshot {
-        out.push_str(&format!(
-            "adaptation snapshot: {} (the real area; the parallel pairs come from its thresholds, with development pair values)\n",
-            snapshot.display()
-        ));
-    }
+    out.push_str(&paced_lines(run));
     out.push_str("# nets: what each evaluated over the run, and what it ran on\nnet\tevaluations\tgated\tran on\tdetail\tnot possible in this run\n");
     for net in net_rows(run) {
         out.push_str(&format!(
@@ -1904,6 +1911,9 @@ mod tests {
             memory: false,
             keep_background_cache: false,
             frames: None,
+            real: None,
+            pace: false,
+            hourly: None,
         };
         let run = run_whole_nas_events(&config, feed_seconds(&[1, 2, 3, 4, 5, 6])).unwrap();
         let seconds: Vec<u32> = run.updates.iter().map(|u| u.second).collect();

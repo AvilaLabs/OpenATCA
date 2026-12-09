@@ -161,6 +161,29 @@ pub fn sample_margin_ns(sample: &UpdateSample) -> i64 {
     margin_ns(sample.late_ns, sample.step_ns)
 }
 
+/// `margins.csv` of a paced run: for every update how late its step began and its margin.
+pub fn margins_csv(updates: &[UpdateSample]) -> String {
+    let mut text = String::from("second,late_ms,margin_ms\n");
+    for x in updates {
+        text.push_str(&format!(
+            "{},{},{}\n",
+            x.second,
+            ms(x.late_ns),
+            signed_ms(sample_margin_ns(x))
+        ));
+    }
+    text
+}
+
+/// Writes `margins.csv` into the existing directory `dir`.
+pub fn write_margins_csv(dir: &Path, updates: &[UpdateSample]) -> Result<PathBuf, String> {
+    let path = dir.join("margins.csv");
+    oa_sealed::refuse(&path).map_err(|e| format!("guarded output: {e}"))?;
+    // seal-allow: the guard refused this output name on the line above; the file is only written
+    std::fs::write(&path, margins_csv(updates)).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
 /// The header of the hourly record.
 pub const HOUR_HEADER: &str = "first_update\tupdates\ttracks_max\tstep_p50_ms\tstep_p99_ms\tstep_max_ms\tmargin_min_ms\tlate_max_ms\tmissed\tpeak_rss_mib\n";
 
@@ -260,6 +283,16 @@ mod tests {
             "3600\t3\t7\t100.00\t900.00\t900.00\t-100.00\t200.00\t1\t2\n"
         );
         assert!(report_lines(&updates).contains("missed deadlines 1, margin min -100.00"));
+    }
+
+    // REQ: OA-REG-097
+    #[test]
+    fn the_margins_file_has_a_row_per_update_with_lateness_and_signed_margin() {
+        let updates = [sample(100, 0), sample(900, 200)];
+        assert_eq!(
+            margins_csv(&updates),
+            "second,late_ms,margin_ms\n0,0.00,900.00\n0,200.00,-100.00\n"
+        );
     }
 
     // REQ: OA-REG-097

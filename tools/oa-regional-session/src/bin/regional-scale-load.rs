@@ -454,6 +454,14 @@ fn whole_nas(args: &Args) -> ExitCode {
             eprintln!("run failed: {message}");
             return ExitCode::from(1);
         }
+        if run.paced {
+            if let Err(message) =
+                oa_regional_session::whole_nas_pace::write_margins_csv(dir, &run.updates)
+            {
+                eprintln!("run failed: {message}");
+                return ExitCode::from(1);
+            }
+        }
         if let Some(table) = &run.memory_tsv {
             if let Err(message) = write_memory_tsv(dir, table) {
                 eprintln!("run failed: {message}");
