@@ -12,7 +12,7 @@ use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use crate::raw_fallback::{Offer, RawFrameStats};
 use crate::stage_clock::{self, Stage};
 use crate::track_counts::{
-    alert_track_lost_text, tracker_stats_delta, tracks_not_shown_text, LostAlertTrack,
+    alert_track_lost_text, tracker_stats_delta, tracks_not_shown_breakdown_text, LostAlertTrack,
     TrackLossFrame, TrackLossState,
 };
 use oa_airspace::core::model::Model;
@@ -50,9 +50,9 @@ use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_last_update_ns,
     tracker_live_iter, tracker_new, tracker_newest_update_ns, tracker_stats, tracker_update,
-    Measurement, OutRow, TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_HAS_VEL,
-    M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
-    O_UNCERTAIN,
+    Measurement, OutRow, TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_CORROBORATED,
+    M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
+    O_LOW_QUALITY, O_UNCERTAIN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
@@ -552,6 +552,9 @@ pub struct Surveillance {
     loss: TrackLossState,
     /// The not-shown count and the lost alerting tracks the current frame's strip carries.
     notice_tracks_not_shown: u32,
+    /// Of the frame's events, the addresses refused for a full table and those refused or held by
+    /// the flood rule (OA-TRK-450), for the breakdown of the notice.
+    notice_flood: (u32, u32),
     /// Tracks marked ISR in the last finished frame (OA-DSP-140), drawn on the track-loss row.
     notice_isr: u32,
     /// The session's record of radar plots and the 3 NM eligibility verdicts (OA-CA-070).
@@ -1130,6 +1133,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             .transpose()?,
         loss: source.loss.clone(),
         notice_tracks_not_shown: source.notice_tracks_not_shown,
+        notice_flood: source.notice_flood,
         notice_isr: source.notice_isr,
         separation: source.separation.checkpoint_clone()?,
         notice_lost_tracks: source.notice_lost_tracks.clone(),
@@ -2497,6 +2501,7 @@ pub fn surveillance_new_with_profile_and_ca(
         ca_onsets: None,
         loss: TrackLossState::default(),
         notice_tracks_not_shown: 0,
+        notice_flood: (0, 0),
         notice_isr: 0,
         separation: crate::separation_mode::SeparationMode::new(&ca_config, profile.max_tracks),
         notice_lost_tracks: Vec::new(),
@@ -3464,6 +3469,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.map_labels_yielded = 0;
     s.data_blocks_not_placed = 0;
     s.notice_tracks_not_shown = 0;
+    s.notice_flood = (0, 0);
     s.notice_isr = 0;
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
@@ -3741,6 +3747,7 @@ fn counters_unmoved(before: &TrackerStats, after: &TrackerStats) -> bool {
         && after.jump_rejected == before.jump_rejected
         && after.numerical_refused == before.numerical_refused
         && after.capacity_refused == before.capacity_refused
+        && after.pool_refused == before.pool_refused
         && after.moves_internal_refused == before.moves_internal_refused
         && after.moves_decision_rejected == before.moves_decision_rejected
 }
@@ -3791,6 +3798,8 @@ macro_rules! other_counters {
             moves_internal_refused,
             moves_peak_active,
             nis_n,
+            flood_held,
+            flood_bypassed,
             ended,
         )
     };
@@ -3804,7 +3813,7 @@ macro_rules! other_counter_names {
 
 /// Names of the tracker counters other than the disposition ones, in the order
 /// [`other_counters_moved`] reports them.
-pub(crate) const OTHER_COUNTER_NAMES: [&str; 41] = other_counters!(other_counter_names);
+pub(crate) const OTHER_COUNTER_NAMES: [&str; 43] = other_counters!(other_counter_names);
 
 /// Which of [`OTHER_COUNTER_NAMES`] moved between `before` and `after`.
 fn other_counters_moved(
@@ -3913,6 +3922,16 @@ fn note_shadow_scans(tracker: &oa_track::Tracker, before: (u64, u64)) {
 }
 
 pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(), String> {
+    surveillance_event_backed(s, event, false)
+}
+
+/// As [`surveillance_event`], with whether a flight plan held for the report's address backs it: a
+/// track the report begins is then in no source's pool and needs no token (OA-TRK-450).
+pub fn surveillance_event_backed(
+    s: &mut Surveillance,
+    event: &NormalizedEvent,
+    flight_backed: bool,
+) -> Result<(), String> {
     surveillance_stage_event(s, event).map_err(|error| error.message().to_owned())?;
     match event.kind {
         EventKind::FeedState { available, .. } => {
@@ -3948,6 +3967,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             let pos_var = (pos_sigma_m * pos_sigma_m) as f32;
             let vel_var = (vel_sigma_mps * vel_sigma_mps) as f32;
             let measurement_flags = (if accuracy.has_velocity { M_HAS_VEL } else { 0 })
+                | (if flight_backed { M_CORROBORATED } else { 0 })
                 | (if accuracy.low_quality {
                     M_LOW_QUALITY
                 } else {
@@ -6504,7 +6524,11 @@ fn strip_notice_parts(s: &Surveillance) -> Result<(Option<String>, Vec<String>),
         loss.push(text.clone());
     }
     if s.notice_tracks_not_shown > 0 {
-        loss.push(tracks_not_shown_text(s.notice_tracks_not_shown));
+        loss.push(tracks_not_shown_breakdown_text(
+            s.notice_tracks_not_shown,
+            s.notice_flood.0,
+            s.notice_flood.1,
+        ));
     }
     if let Some(text) = alert_track_lost_text(&s.notice_lost_tracks) {
         loss.push(text);
@@ -7723,6 +7747,10 @@ fn account_frame_loss(
     let alert_track_lost = s.loss.shown_lost(time_ns);
     if include_surveillance {
         s.notice_tracks_not_shown = tracks_not_shown;
+        s.notice_flood = (
+            u32::try_from(delta.capacity_refused).unwrap_or(u32::MAX),
+            u32::try_from(delta.pool_refused.saturating_add(delta.flood_held)).unwrap_or(u32::MAX),
+        );
         s.notice_lost_tracks = alert_track_lost.clone();
     }
     FrameLoss {
@@ -11192,6 +11220,7 @@ mod tests {
     };
     use crate::track_counts::NotShownBasis;
 
+    mod flood_notice_tests;
     mod frame_index_tests;
     mod furniture_tests;
     mod identity_claims_tests;

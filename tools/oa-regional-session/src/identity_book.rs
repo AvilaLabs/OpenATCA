@@ -293,6 +293,7 @@ mod tests {
     // jump of it in 1 s is 55,600 m/s over both limits. Out at 1 s and back at 21 s (20 s later,
     // inside 30 s) is the claim, held to 81 s: the last second at 81 s shows it, 81 s + 1 ns does
     // not. Back at 32 s (31 s after the jump) is a second jump, not the claim.
+    // REQ: OA-TRK-448
     #[test]
     fn an_address_claim_is_a_jump_and_a_jump_back_within_30_s_and_lasts_60_s() {
         let mut b = IdentityBook::new(8);
@@ -321,6 +322,7 @@ mod tests {
     // Derivation: 1 nm is 1,852 m; 0.0167 degree of latitude is 1,857 m (over) and 0.0166 degree is
     // 1,846 m (under). At 1 s apart both are far over 514 m/s only for the 1,857 m step if the time
     // is short enough: 1,857 m in 3 s is 619 m/s (jump) and in 4 s is 464 m/s (not a jump).
+    // REQ: OA-TRK-448
     #[test]
     fn a_jump_needs_over_a_nautical_mile_and_over_1000_knots() {
         let run = |dlat: i32, dt: i64| {
@@ -338,6 +340,7 @@ mod tests {
 
     // Derivation: UAL123, UAL124, UAL123 is a change back after 20 s, inside 60 s; the same after 61 s
     // is not; one change alone is not.
+    // REQ: OA-TRK-448
     #[test]
     fn a_callsign_that_changes_back_within_60_s_is_a_claim_for_60_s() {
         let u4 = *b"UAL124\0\0";
@@ -365,6 +368,7 @@ mod tests {
     // (address 1 last at 0 s: to 60 s; address 2 last at 10 s: to 70 s), so at 60 s both do and at
     // 61 s only address 2... which then has no live partner and shows nothing. A callsign of no
     // usable shape and a military pair within 5 nm show nothing; the pair at 5 nm + 1 m shows.
+    // REQ: OA-TRK-448
     #[test]
     fn two_live_addresses_with_one_usable_callsign_show_cs2_unless_a_formation() {
         let mut b = IdentityBook::new(8);
@@ -392,6 +396,7 @@ mod tests {
         assert_eq!(mil(834_000), CLAIM_CALLSIGN);
     }
 
+    // REQ: OA-TRK-448
     #[test]
     fn a_full_book_counts_the_address_it_cannot_keep_and_prune_frees_the_quiet() {
         let mut b = IdentityBook::new(2);

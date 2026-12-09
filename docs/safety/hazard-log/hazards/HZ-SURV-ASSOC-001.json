@@ -76,17 +76,12 @@
     "OA-TRK-437",
     "OA-TRK-438",
     "OA-TRK-439",
-    "OA-TRK-440",
     "OA-TRK-419",
     "OA-TRK-420",
     "OA-DSP-119",
-    "OA-TRK-429",
     "OA-DSP-131",
-    "OA-TRK-431",
     "OA-TRK-443",
-    "OA-TRK-445",
-    "OA-TRK-448",
-    "OA-TRK-449"
+    "OA-TRK-445"
   ],
   "source_refs": [
     {
@@ -591,26 +586,6 @@
       "test_name": "a_track_that_misses_three_scans_and_resumes_on_its_path_is_the_same_track"
     },
     {
-      "requirement_id": "OA-TRK-440",
-      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
-      "test_name": "an_address_track_is_unconfirmed_from_fifteen_seconds_without_ads_b_and_confirmed_again_by_a_report"
-    },
-    {
-      "requirement_id": "OA-TRK-440",
-      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
-      "test_name": "an_address_track_silent_for_fifteen_seconds_ends_on_the_second_off_path_plot_of_another_code"
-    },
-    {
-      "requirement_id": "OA-TRK-440",
-      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
-      "test_name": "a_landing_aircrafts_address_track_does_not_take_the_next_aircrafts_plots_or_code"
-    },
-    {
-      "requirement_id": "OA-TRK-440",
-      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
-      "test_name": "a_code_change_on_a_continuous_position_is_taken_by_the_address_track"
-    },
-    {
       "requirement_id": "OA-TRK-419",
       "file": "crates/oa-track/tests/network_scale.rs",
       "test_name": "one_track_per_aircraft_across_unit_boundaries_at_120_sites"
@@ -691,26 +666,6 @@
       "test_name": "two_tracks_on_one_discrete_code_both_carry_dup_and_are_counted"
     },
     {
-      "requirement_id": "OA-TRK-429",
-      "file": "crates/oa-track/src/core/code_conflict.rs",
-      "test_name": "discrete_codes_are_the_ones_not_ending_in_00"
-    },
-    {
-      "requirement_id": "OA-TRK-429",
-      "file": "crates/oa-track/src/core/code_conflict.rs",
-      "test_name": "raised_when_the_runs_have_overlapped_for_two_scans_exactly"
-    },
-    {
-      "requirement_id": "OA-TRK-429",
-      "file": "crates/oa-track/src/core/code_conflict.rs",
-      "test_name": "the_overlap_boundary_is_the_sum_of_the_two_periods"
-    },
-    {
-      "requirement_id": "OA-TRK-429",
-      "file": "crates/oa-track/tests/network_capacity.rs",
-      "test_name": "hidden_close_pair_with_different_discrete_codes_raises_the_flag_on_the_surviving_key"
-    },
-    {
       "requirement_id": "OA-DSP-131",
       "file": "crates/oa-display/tests/traffic.rs",
       "test_name": "two_aircraft_is_a_tag_after_id_and_never_red"
@@ -729,36 +684,6 @@
       "requirement_id": "OA-DSP-131",
       "file": "tools/oa-regional-session/src/surveillance.rs",
       "test_name": "a_code_conflict_row_shows_the_two_aircraft_tag_on_the_session_scope"
-    },
-    {
-      "requirement_id": "OA-TRK-431",
-      "file": "crates/oa-track/src/core/radar_split.rs",
-      "test_name": "two_radars_on_one_path_never_raise"
-    },
-    {
-      "requirement_id": "OA-TRK-431",
-      "file": "crates/oa-track/src/core/radar_split.rs",
-      "test_name": "two_radars_on_paths_900_m_apart_raise_after_three_observations"
-    },
-    {
-      "requirement_id": "OA-TRK-431",
-      "file": "crates/oa-track/src/core/radar_split.rs",
-      "test_name": "the_bias_term_is_by_range_and_azimuth_and_not_divided_by_the_plot_count"
-    },
-    {
-      "requirement_id": "OA-TRK-431",
-      "file": "crates/oa-track/src/core/radar_split.rs",
-      "test_name": "a_turn_seen_by_both_radars_is_one_curve_and_raises_nothing"
-    },
-    {
-      "requirement_id": "OA-TRK-431",
-      "file": "crates/oa-track/tests/radar_split.rs",
-      "test_name": "the_detector_off_and_on_give_the_same_rows_but_for_its_flag"
-    },
-    {
-      "requirement_id": "OA-TRK-431",
-      "file": "crates/oa-track/tests/radar_split.rs",
-      "test_name": "a_single_aircraft_without_bias_raises_no_flag"
     },
     {
       "requirement_id": "OA-TRK-443",
@@ -894,46 +819,6 @@
       "requirement_id": "OA-TRK-445",
       "file": "crates/oa-scope-replay/tests/outage_drill.rs",
       "test_name": "a_radar_whose_registration_is_not_converging_appears_on_a_fresh_scope_with_its_count"
-    },
-    {
-      "requirement_id": "OA-TRK-448",
-      "file": "tools/oa-regional-session/src/identity_book.rs",
-      "test_name": "an_address_claim_is_a_jump_and_a_jump_back_within_30_s_and_lasts_60_s"
-    },
-    {
-      "requirement_id": "OA-TRK-448",
-      "file": "tools/oa-regional-session/src/identity_book.rs",
-      "test_name": "a_jump_needs_over_a_nautical_mile_and_over_1000_knots"
-    },
-    {
-      "requirement_id": "OA-TRK-448",
-      "file": "tools/oa-regional-session/src/identity_book.rs",
-      "test_name": "a_callsign_that_changes_back_within_60_s_is_a_claim_for_60_s"
-    },
-    {
-      "requirement_id": "OA-TRK-448",
-      "file": "tools/oa-regional-session/src/identity_book.rs",
-      "test_name": "two_live_addresses_with_one_usable_callsign_show_cs2_unless_a_formation"
-    },
-    {
-      "requirement_id": "OA-TRK-448",
-      "file": "tools/oa-regional-session/src/identity_book.rs",
-      "test_name": "a_full_book_counts_the_address_it_cannot_keep_and_prune_frees_the_quiet"
-    },
-    {
-      "requirement_id": "OA-TRK-448",
-      "file": "tools/oa-regional-session/src/identity_claims.rs",
-      "test_name": "the_callsign_shapes_are_accepted_at_their_edges_and_refused_outside_them"
-    },
-    {
-      "requirement_id": "OA-TRK-448",
-      "file": "tools/oa-regional-session/src/identity_claims.rs",
-      "test_name": "a_formation_is_two_military_addresses_within_five_nautical_miles"
-    },
-    {
-      "requirement_id": "OA-TRK-449",
-      "file": "crates/oa-track-core/src/types.rs",
-      "test_name": "the_icao_window_is_the_drop_age_of_sixty_seconds_and_the_live_window_twenty"
     }
   ],
   "proof_refs": [

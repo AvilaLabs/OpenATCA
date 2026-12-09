@@ -1,0 +1,306 @@
+{
+  "id": "HZ-SURV-IDENT-001",
+  "function": "plot_to_track_association_and_identity",
+  "cause": "Two sources claim one Mode S address or one callsign, a flood of forged addresses or of confirmed forged tracks fills the track table so that real aircraft are refused, or one input path takes the whole of a shared limit so that the others are starved.",
+  "effect": "A doubtful or forged identity is read as one sound aircraft, or real aircraft are not shown, so the controller works with a picture that is wrong or missing aircraft.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A wrong or missing aircraft in the picture can mislead separation decisions; engineering severity is a candidate only.",
+  "mitigation_requirement_ids": [
+    "OA-DSP-173",
+    "OA-TRK-429",
+    "OA-TRK-431",
+    "OA-TRK-440",
+    "OA-TRK-448",
+    "OA-TRK-449",
+    "OA-TRK-450"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/tracking.md",
+      "locator": "OA-TRK-429, OA-TRK-431, OA-TRK-440, OA-TRK-448 to OA-TRK-451"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DSP-131, OA-DSP-173"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-DSP-173",
+      "file": "crates/oa-display/tests/traffic.rs",
+      "test_name": "a_callsign_that_changed_back_raises_the_conflict_bit_through_the_policy"
+    },
+    {
+      "requirement_id": "OA-DSP-173",
+      "file": "crates/oa-display/tests/traffic.rs",
+      "test_name": "the_policy_raises_adr_and_cs2_at_every_block_level_after_the_flag_tags"
+    },
+    {
+      "requirement_id": "OA-DSP-173",
+      "file": "tools/oa-regional-session/src/surveillance/tests/identity_claims_tests.rs",
+      "test_name": "the_claims_reach_the_drawn_blocks_of_the_aircraft_that_make_them_and_no_other"
+    },
+    {
+      "requirement_id": "OA-TRK-429",
+      "file": "crates/oa-track/src/core/code_conflict.rs",
+      "test_name": "discrete_codes_are_the_ones_not_ending_in_00"
+    },
+    {
+      "requirement_id": "OA-TRK-429",
+      "file": "crates/oa-track/src/core/code_conflict.rs",
+      "test_name": "raised_when_the_runs_have_overlapped_for_two_scans_exactly"
+    },
+    {
+      "requirement_id": "OA-TRK-429",
+      "file": "crates/oa-track/src/core/code_conflict.rs",
+      "test_name": "the_overlap_boundary_is_the_sum_of_the_two_periods"
+    },
+    {
+      "requirement_id": "OA-TRK-429",
+      "file": "crates/oa-track/tests/network_capacity.rs",
+      "test_name": "hidden_close_pair_with_different_discrete_codes_raises_the_flag_on_the_surviving_key"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_turn_seen_by_both_radars_is_one_curve_and_raises_nothing"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "the_bias_term_is_by_range_and_azimuth_and_not_divided_by_the_plot_count"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "two_radars_on_one_path_never_raise"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "two_radars_on_paths_900_m_apart_raise_after_three_observations"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/tests/radar_split.rs",
+      "test_name": "a_single_aircraft_without_bias_raises_no_flag"
+    },
+    {
+      "requirement_id": "OA-TRK-431",
+      "file": "crates/oa-track/tests/radar_split.rs",
+      "test_name": "the_detector_off_and_on_give_the_same_rows_but_for_its_flag"
+    },
+    {
+      "requirement_id": "OA-TRK-440",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "a_code_change_on_a_continuous_position_is_taken_by_the_address_track"
+    },
+    {
+      "requirement_id": "OA-TRK-440",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "a_landing_aircrafts_address_track_does_not_take_the_next_aircrafts_plots_or_code"
+    },
+    {
+      "requirement_id": "OA-TRK-440",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "an_address_track_is_unconfirmed_from_fifteen_seconds_without_ads_b_and_confirmed_again_by_a_report"
+    },
+    {
+      "requirement_id": "OA-TRK-440",
+      "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+      "test_name": "an_address_track_silent_for_fifteen_seconds_ends_on_the_second_off_path_plot_of_another_code"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "crates/oa-flight/tests/flight.rs",
+      "test_name": "flights_sharing_a_tfms_key_count_the_other_live_holders"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_book.rs",
+      "test_name": "a_callsign_that_changes_back_within_60_s_is_a_claim_for_60_s"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_book.rs",
+      "test_name": "a_full_book_counts_the_address_it_cannot_keep_and_prune_frees_the_quiet"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_book.rs",
+      "test_name": "a_jump_needs_over_a_nautical_mile_and_over_1000_knots"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_book.rs",
+      "test_name": "an_address_claim_is_a_jump_and_a_jump_back_within_30_s_and_lasts_60_s"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_book.rs",
+      "test_name": "two_live_addresses_with_one_usable_callsign_show_cs2_unless_a_formation"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_claims.rs",
+      "test_name": "a_formation_is_two_military_addresses_within_five_nautical_miles"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_claims.rs",
+      "test_name": "the_callsign_shapes_are_accepted_at_their_edges_and_refused_outside_them"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/flight_doubt_tests.rs",
+      "test_name": "a_plan_key_held_by_two_live_flights_shows_fp_and_a_different_key_does_not"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/surveillance/tests/identity_claims_tests.rs",
+      "test_name": "the_claims_reach_the_drawn_blocks_of_the_aircraft_that_make_them_and_no_other"
+    },
+    {
+      "requirement_id": "OA-TRK-449",
+      "file": "crates/oa-track-core/src/types.rs",
+      "test_name": "the_icao_window_is_the_drop_age_of_sixty_seconds_and_the_live_window_twenty"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/flood.rs",
+      "test_name": "a_bucket_asked_very_often_still_refills_at_32_a_second"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/flood.rs",
+      "test_name": "a_long_wait_saves_only_the_burst_and_time_going_back_gives_nothing"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/flood.rs",
+      "test_name": "sources_have_budgets_of_their_own_and_the_table_is_bounded"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/flood.rs",
+      "test_name": "the_bucket_holds_the_burst_and_refills_one_token_in_31_250_000_ns"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "a_checkpoint_carries_the_pools_and_the_buckets"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "a_confirmed_track_leaves_the_pool_and_makes_room_for_the_next_newcomer"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "a_full_table_is_counted_as_a_full_table_not_as_a_pool"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "a_later_backed_report_takes_a_pooled_track_out_of_the_pool"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "a_rolled_back_confirmation_returns_the_track_to_its_pool"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "a_source_confirms_a_burst_of_128_then_32_a_second_and_the_rest_wait_tentative"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "a_source_holds_a_quarter_of_the_table_in_uncorroborated_tentative_tracks_and_no_more"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "an_expired_tentative_track_gives_its_place_in_the_pool_back"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "an_unbacked_track_is_not_confirmed_while_the_free_places_are_at_the_reserve"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "backed_tracks_and_other_sources_need_no_token_of_a_source_that_has_none"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "the_first_120_seconds_confirm_without_a_token_and_count_it"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "the_start_up_window_does_not_lift_the_pool_or_the_reserve"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "unbacked_addresses_stop_at_the_reserve_and_backed_ones_use_it_to_the_last_place"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/tests/flood_bound.rs",
+      "test_name": "a_fast_flood_of_pairs_is_stopped_by_the_pool_before_the_bucket"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/tests/flood_bound.rs",
+      "test_name": "a_flood_of_lone_forged_addresses_fills_the_pool_and_refuses_no_backed_newcomer"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/tests/flood_bound.rs",
+      "test_name": "a_flood_that_begins_with_the_tracker_cannot_pass_the_reserve"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/tests/flood_bound.rs",
+      "test_name": "backed_newcomers_are_never_refused_by_any_flood_on_either_table"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/tests/flood_bound.rs",
+      "test_name": "confirmed_forged_tracks_are_held_to_the_bucket_times_the_drop_age"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/tests/flood_bound.rs",
+      "test_name": "without_an_attack_every_newcomer_confirms_on_its_second_report"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track/tests/security_findings.rs",
+      "test_name": "forged_addresses_cannot_lock_a_real_aircraft_out_of_the_table"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "tools/oa-regional-session/src/surveillance/tests/flood_notice_tests.rs",
+      "test_name": "a_frame_with_both_kinds_of_refusal_names_each_count"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "tools/oa-regional-session/src/surveillance/tests/flood_notice_tests.rs",
+      "test_name": "addresses_refused_for_the_pool_are_named_as_flood_held_not_as_a_full_table"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "tools/oa-regional-session/src/surveillance/tests/flood_notice_tests.rs",
+      "test_name": "the_breakdown_text_is_exact"
+    }
+  ],
+  "proof_refs": []
+}

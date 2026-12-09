@@ -89,6 +89,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   covariance, and tentative tracks whose confirmation window expired, are counted per frame as
   distinct aircraft (or events, marked as such, when an event names none). Any count above zero shows
   `TRACKS NOT SHOWN <n>` and degrades conflict alert and MSAW for that frame as input missing.
+  Aircraft that nothing backs and the tracker refused or held to keep its table for others (the pool of
+  their source was full, or the free places were down to the reserve; OA-TRK-450) are counted in the
+  same figure, and when there are any the notice reads `TRACKS NOT SHOWN <n> TABLE FULL <a> FLOOD HELD <b>`,
+  with `a` the aircraft refused for a full table and `b` those refused or held by the flood rule; with none
+  held the wording is the one above. Tests: `flood_notice_tests.rs`.
 - **OA-REG-038** Each frame, every live confirmed track without a row for the nets is counted as
   `live_without_row` and joins the count of OA-REG-037.
 - **OA-REG-039** A track dropped at its coast limit is counted as `tracks_dropped`. One that was in an
@@ -594,7 +599,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 
     | Table | Capacity | When full | Count read |
     | --- | --- | --- | --- |
-    | Track table | the profile's tracks (12,288) | the report is refused | `capacity_refused` |
+    | Track table | the profile's tracks (12,288) | the report is refused; a source's aircraft that nothing backs are refused earlier (OA-TRK-450) | `capacity_refused`, `pool_refused`, `flood_held` |
     | Conflict alert candidate pairs | the profile's pairs | the nearest are kept, the rest dropped | `candidates_dropped` |
     | Conflict alert open alerts | 32,768 | the alert is not opened | `open_dropped` |
     | Conflict alert log, altitude-loss log | open alerts, tracks | the entry is dropped | `overflow` |

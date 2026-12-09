@@ -4086,7 +4086,11 @@ fn execute(
                 );
             }
             route::route_event(&mut runtime.routes, &runtime.model, event)?;
-            surveillance::surveillance_event(&mut runtime.surveillance, event)?;
+            let backed = flight::address_has_flying_flight(
+                &runtime.flights,
+                event.identity.aircraft_address,
+            );
+            surveillance::surveillance_event_backed(&mut runtime.surveillance, event, backed)?;
             flight::flight_commit_order(&mut order_cursor, event);
             continue;
         }
@@ -4200,7 +4204,10 @@ fn execute(
         // recheck because surveillance_event is also a standalone public boundary; preflight
         // classification must not weaken validation at the state mutation point.
         let commit_mark = stage_clock::enter(Stage::SurveillanceEvents);
-        let committed = surveillance::surveillance_event(&mut runtime.surveillance, event);
+        let backed =
+            flight::address_has_flying_flight(&runtime.flights, event.identity.aircraft_address);
+        let committed =
+            surveillance::surveillance_event_backed(&mut runtime.surveillance, event, backed);
         stage_clock::leave(commit_mark);
         committed.map_err(|error| format!("accepted surveillance commit invariant: {error}"))?;
         flight::flight_commit_order(&mut order_cursor, event);

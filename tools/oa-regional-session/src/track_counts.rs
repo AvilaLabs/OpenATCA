@@ -80,6 +80,9 @@ pub fn tracker_counters(stats: &TrackerStats) -> Vec<(String, String)> {
         moves_internal_refused,
         moves_peak_active,
         nis_n,
+        pool_refused,
+        flood_held,
+        flood_bypassed,
     } = *stats;
     let scalars: Vec<(&str, u64)> = vec![
         ("offered", offered),
@@ -135,6 +138,9 @@ pub fn tracker_counters(stats: &TrackerStats) -> Vec<(String, String)> {
         ("moves_internal_refused", moves_internal_refused),
         ("moves_peak_active", moves_peak_active),
         ("nis_n", nis_n),
+        ("pool_refused", pool_refused),
+        ("flood_held", flood_held),
+        ("flood_bypassed", flood_bypassed),
     ];
     let mut out: Vec<(String, String)> = Vec::with_capacity(scalars.len() + 12);
     for (name, value) in scalars {
@@ -245,6 +251,9 @@ pub fn tracker_stats_delta(now: &TrackerStats, prev: &TrackerStats) -> TrackerSt
             .saturating_sub(prev.moves_internal_refused),
         moves_peak_active: now.moves_peak_active.saturating_sub(prev.moves_peak_active),
         nis_n: now.nis_n.saturating_sub(prev.nis_n),
+        pool_refused: now.pool_refused.saturating_sub(prev.pool_refused),
+        flood_held: now.flood_held.saturating_sub(prev.flood_held),
+        flood_bypassed: now.flood_bypassed.saturating_sub(prev.flood_bypassed),
     }
 }
 
@@ -327,6 +336,8 @@ pub fn not_shown_events(stats: &TrackerStats) -> u64 {
         .saturating_add(stats.numerical_refused)
         .saturating_add(stats.nan_covariance)
         .saturating_add(stats.init_window_expired)
+        .saturating_add(stats.pool_refused)
+        .saturating_add(stats.flood_held)
 }
 
 /// The per-session memory behind [`TrackLossFrame`].
@@ -505,6 +516,18 @@ pub fn tracks_not_shown_text(n: u32) -> String {
     format!("TRACKS NOT SHOWN {n}")
 }
 
+/// The strip text with the reason of a flood: `TRACKS NOT SHOWN <n> TABLE FULL <a> FLOOD HELD <b>`
+/// when the tracker held or refused addresses to keep its table (`b` over 0), else
+/// [`tracks_not_shown_text`]. `a` and `b` are the frame's events: addresses refused for a full
+/// table, and addresses refused for a full pool of their source plus tracks held for want of a
+/// token (OA-TRK-450).
+pub fn tracks_not_shown_breakdown_text(n: u32, table_full: u32, flood_held: u32) -> String {
+    if flood_held == 0 {
+        return tracks_not_shown_text(n);
+    }
+    format!("TRACKS NOT SHOWN {n} TABLE FULL {table_full} FLOOD HELD {flood_held}")
+}
+
 /// The strip text `ALERT TRACK LOST <label>`, with `+<k>` for k further lost tracks.
 pub fn alert_track_lost_text(lost: &[LostAlertTrack]) -> Option<String> {
     let first = lost.first()?;
@@ -583,21 +606,24 @@ mod tests {
             moves_peak_active: 62,
             nis_sum: 63.5,
             nis_n: 64,
+            pool_refused: 65,
+            flood_held: 66,
+            flood_bypassed: 67,
         }
     }
 
-    // Derivation: `numbered` gives the 64 values 1 to 64 (the 3 array fields give 10 of them, and
-    // the float 63.5). Every value must be a published column: 64 cumulative columns, whose values
-    // are those numbers, then the same 64 as `<name>_delta`; the delta of a stats value against
+    // Derivation: `numbered` gives the 67 values 1 to 67 (the 3 array fields give 10 of them, and
+    // the float 63.5). Every value must be a published column: 67 cumulative columns, whose values
+    // are those numbers, then the same 67 as `<name>_delta`; the delta of a stats value against
     // itself reads 0 for each counter, and against the all-zero default reads the values.
     // REQ: OA-REG-036
     #[test]
     fn every_tracker_counter_is_published_cumulative_and_as_a_delta() {
         let stats = numbered();
         let columns = tracker_count_columns(&stats, &stats);
-        assert_eq!(columns.len(), 2 * 64);
-        let published: Vec<&str> = columns.iter().take(64).map(|(_, v)| v.as_str()).collect();
-        for expected in (1..=64).map(|v| {
+        assert_eq!(columns.len(), 2 * 67);
+        let published: Vec<&str> = columns.iter().take(67).map(|(_, v)| v.as_str()).collect();
+        for expected in (1..=67).map(|v| {
             if v == 63 {
                 "63.5".to_owned()
             } else {

@@ -17,27 +17,28 @@ OUT = ROOT / "docs/safety/generated"
 # Current register profile: 1,695,053 bytes, depth 6, 32,489 JSON nodes,
 # 1,417,703 bytes of text (largest cell 12,243 bytes), 20 coarse hazards,
 # 1,094 requirements/assessments, 1,184 references and 1,094 mitigation links.
-# Caps provide 20-24% growth in bytes/nodes/requirements, 20% more hazards,
+# Caps provide 20-24% growth in bytes/nodes/requirements, 12% more hazards than the 25 of 9 Dec 2026,
 # 35% more references and 34% more bytes per cell. Depth 16 allows ten further
 # nesting levels. Parsing stays within 2 MiB input, 40k nodes, 1.75 MiB text.
 # References are bounded per hazard: oa-trace refuses more than 160 verification
 # references on one hazard (MAX_VERIFICATION_REFS_PER_HAZARD), and proof references
 # are allowed 16 per hazard, so the register limit follows from MAX_HAZARDS and
 # never needs raising by hand as lanes add test links. The work formula below is
-# 27,648 units at all collection caps; a 28k ceiling leaves a small explicit margin. Output is
+# 30,496 units at all collection caps (28 hazards, from 24 when the register reached 24 hazards
+# with HZ-SURV-IDENT-001 on 9 Dec 2026); a 31k ceiling leaves a small explicit margin. Output is
 # conservatively estimated before rendering and capped at 2 MiB.
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_JSON_DEPTH = 16
 MAX_JSON_NODES = 40_000
 MAX_TEXT_CELL_BYTES = 16 * 1024
 MAX_TOTAL_TEXT_BYTES = 1_792 * 1024
-MAX_HAZARDS = 24
+MAX_HAZARDS = 28
 MAX_REQUIREMENTS = 1_320
 MAX_VERIFICATION_REFS_PER_HAZARD = 160
 MAX_PROOF_REFS_PER_HAZARD = 16
 MAX_REFERENCES = MAX_HAZARDS * (MAX_VERIFICATION_REFS_PER_HAZARD + MAX_PROOF_REFS_PER_HAZARD)
 MAX_MITIGATIONS = 1_320
-MAX_WORK_UNITS = 28_000
+MAX_WORK_UNITS = 31_000
 # The output limit follows from the collection caps, like the reference limit above,
 # so it never needs raising by hand as requirements are added. On 7 Dec 2026, with
 # 22 hazards and 1,166 requirement rows, the conservative estimate (worst-case CSV

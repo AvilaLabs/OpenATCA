@@ -275,6 +275,9 @@ fn arbitrary_stats() -> TrackerStats {
         moves_peak_active: kani::any(),
         nis_sum: kani::any(),
         nis_n: kani::any(),
+        pool_refused: kani::any(),
+        flood_held: kani::any(),
+        flood_bypassed: kani::any(),
     }
 }
 
@@ -480,6 +483,9 @@ fn assert_stats_eq(a: &TrackerStats, b: &TrackerStats) {
     same &= a.moves_peak_active == b.moves_peak_active;
     same &= f64_bits_same(a.nis_sum, b.nis_sum);
     same &= a.nis_n == b.nis_n;
+    same &= a.pool_refused == b.pool_refused;
+    same &= a.flood_held == b.flood_held;
+    same &= a.flood_bypassed == b.flood_bypassed;
     assert!(same);
 }
 

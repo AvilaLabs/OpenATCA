@@ -125,8 +125,8 @@ use crate::shell::tracker::{
 use crate::shell::tracker::{tracker_latch_radar_for_test, tracker_predict_if_altitude};
 use crate::types::{
     output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
-    TrackOutput, TrackerConfig, TrackerStats, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT,
-    TIME_LIMIT_NS,
+    TrackOutput, TrackerConfig, TrackerStats, M_CORROBORATED, NONE_I32, NO_ADDR, NO_IDENT,
+    NO_IDENT_NS, O_HAS_ALT, TIME_LIMIT_NS,
 };
 
 /// Association rule of the run: exact global nearest neighbour, or the plain nearest neighbour
@@ -1966,6 +1966,52 @@ pub fn fusion_take_radar_tracks(f: &mut Fusion) -> Vec<RadarTrackRec> {
 /// `(keys remembered for registration, radar-only track records held)`, for a test or a report.
 pub fn fusion_bookkeeping_len(f: &Fusion) -> (usize, usize) {
     (f.keyinfo.len(), f.tracks.len())
+}
+
+/// The most plots of one radar's bucket looked at for one report when asking whether a radar backs
+/// it: the work of a flood of forged addresses is bounded by this, and a plot past it backs nothing.
+const CORROBORATE_SCAN_MAX: usize = 64;
+
+/// Whether a radar plot of the report's own address, taken in this bucket, lies within
+/// [`EVIDENCE_NEAR_M`] (3 NM, ours: the distance the radar-split evidence already calls near) of the
+/// report's position, so something other than the report says the aircraft is there
+/// (OA-TRK-450). Asked only for an address with no confirmed track, and only of the plots whose
+/// address is the report's; a plot that cannot be converted (no height from the plot or the report)
+/// backs nothing. At most [`CORROBORATE_SCAN_MAX`] plots of each radar are looked at.
+fn radar_backs_report(f: &Fusion, m: &Measurement) -> bool {
+    if m.addr == NO_ADDR || tracker_is_confirmed(&f.tracker, m.addr) {
+        return false;
+    }
+    let height = (m.alt_ft != NONE_I32).then(|| (f64::from(m.alt_ft) * FT_M, 30.0 * FT_M));
+    let frame = frame_new(f64::from(m.lat_e7) / 1e7, f64::from(m.lon_e7) / 1e7);
+    for (radar, span) in f.spans.iter().enumerate() {
+        let (Some(g), Some(s)) = (f.geoms.get(radar), f.sites.get(radar)) else {
+            continue;
+        };
+        let bias = if f.cfg.registration {
+            f.reg.get(radar).map_or(NO_BIAS, reg_bias)
+        } else {
+            NO_BIAS
+        };
+        let (plots, _) = source_lists(span, &f.bucket_plots, &f.bucket_dec);
+        for p in plots.iter().take(CORROBORATE_SCAN_MAX) {
+            if p.addr != m.addr {
+                continue;
+            }
+            let Ok(c) = plot_convert(g, s, p, &bias, height, p.addr) else {
+                continue;
+            };
+            let (x, y) = project(
+                &frame,
+                f64::from(c.m.lat_e7) / 1e7,
+                f64::from(c.m.lon_e7) / 1e7,
+            );
+            if oa_ieee::sqrt(x * x + y * y) <= EVIDENCE_NEAR_M {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Offers an ADS-B (or any addressed) measurement. It is applied when its bucket completes.
@@ -4609,6 +4655,12 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                     f.stats.adsb_drill_dropped += 1;
                     continue;
                 }
+                let backed = radar_backs_report(f, m);
+                let backed_m = Measurement {
+                    flags: m.flags | M_CORROBORATED,
+                    ..*m
+                };
+                let m = if backed { &backed_m } else { m };
                 let mark = tracker_report_mark(tracker_stats(&f.tracker));
                 let before = tracker_stats(&f.tracker).applied;
                 addr_adopt::apply_report(f, m, out);
@@ -9387,7 +9439,9 @@ mod tests {
             alt_quant_ft: 25,
             sensor: 7,
             ident: crate::types::NO_IDENT,
-            flags: crate::types::M_HAS_VEL,
+            // Backed, so the tests that fill tables are not held to the pool of a source
+            // (OA-TRK-450 has its own tests).
+            flags: crate::types::M_HAS_VEL | crate::types::M_CORROBORATED,
             category: 0,
             vel_lag_s: 0.0,
         }

@@ -1,0 +1,33 @@
+name: flood measure
+# Row w2-63: what a flood of forged addresses costs real newcomers (OA-TRK-450), on the tracker with
+# synthetic reports only. Runs when a push to wip/identity-floods changes this file (edit the run
+# number below to run it again).
+# run 1
+on:
+  push:
+    branches: ['wip/identity-floods']
+    paths: ['.github/workflows/flood-measure.yml']
+permissions:
+  contents: read
+jobs:
+  flood-measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-flood-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Measure
+        run: |
+          set -euo pipefail
+          cargo +1.89.0 test --release --locked -p oa-track-core --test flood_bound -- --ignored --nocapture measure 2>&1 | tee "$RUNNER_TEMP/flood.out"
+          { echo '```'; grep -E '^(==|cold|none|lone|pairs|both)' "$RUNNER_TEMP/flood.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

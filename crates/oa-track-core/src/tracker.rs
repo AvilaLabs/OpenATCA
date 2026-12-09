@@ -68,6 +68,7 @@ use crate::filter::{
     filter_plausible_after_last, filter_replay, filter_restart, filter_row_distance_m, Applied,
     Filter,
 };
+use crate::flood::{FloodState, POOL_DIVISOR, POOL_FLOOR, RESERVE, RESERVE_FROM, TOY_TABLE};
 use crate::hfilter::{h_combine, HFilter};
 use crate::params::{
     CHI2_2_95, FAIL_CLOSED_R95_M, NS_PER_S, PLAUSIBLE_SLACK_M, RESYNC_AFTER, RING_DEPTH,
@@ -80,11 +81,11 @@ use crate::time_gate::{
 use crate::types::{
     check_config, ident_conflict_level, log_new, output_push_meas, Measurement, OutRow,
     PredictError, TrackError, TrackLog, TrackOutput, TrackerConfig, TrackerStats, END_DROPPED,
-    END_FLUSHED, END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, M_RADAR_PLOT, NONE_I32, NO_ADDR,
-    NO_IDENT, NO_IDENT_NS, O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
-    O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN,
-    RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV,
-    REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
+    END_FLUSHED, END_TENTATIVE, M_CORROBORATED, M_HAS_VEL, M_LOW_QUALITY, M_RADAR_PLOT, NONE_I32,
+    NO_ADDR, NO_IDENT, NO_IDENT_NS, O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED,
+    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK,
+    O_UNCERTAIN, RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION,
+    REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -97,6 +98,12 @@ const EMPTY: u32 = u32::MAX;
 const MARK_CODE: u8 = 1;
 const MARK_SPLIT: u8 = 2;
 const MARK_ADSB_SILENT: u8 = 4;
+/// Bits of the same column kept for a tentative track (OA-TRK-450): it is in the pool of the source
+/// that began it (the source is in `mv_first_sens`, which a tentative track has no move to use),
+/// a report corroborated it, or it was held for want of a token (counted once).
+const MARK_POOLED: u8 = 8;
+const MARK_CORROBORATED: u8 = 16;
+const MARK_HELD: u8 = 32;
 const MPS_PER_KT: f64 = 0.514_444_444_444;
 
 /// The tracker. A subsystem (D5): its fields are private to this module and its interface is
@@ -111,6 +118,8 @@ pub struct Tracker {
     clock_ns: i64,
     /// The clock decision: runs of far-ahead and of late measurements, the sensor table.
     gate: GateState,
+    /// The pools and token buckets of the sources ([`crate::flood`]).
+    flood: FloodState,
     /// The far-ahead measurements of the run being confirmed, oldest first (the last `RUN_BUF`),
     /// and how many: applied when the run confirms, discarded when it is refuted.
     held: Vec<Measurement>,
@@ -220,6 +229,7 @@ pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
         log: crate::types::log_checkpoint(&t.log)?,
         clock_ns: t.clock_ns,
         gate: t.gate,
+        flood: t.flood,
         held: crate::checkpoint_vec(&t.held, t.held.len())?,
         held_n: t.held_n,
         newest_update_ns: t.newest_update_ns,
@@ -343,6 +353,7 @@ pub fn tracker_new(cfg: &TrackerConfig) -> Result<Tracker, TrackError> {
         log: log_new(cfg.log_capacity),
         clock_ns: i64::MIN,
         gate: gate_new(),
+        flood: FloodState::new(),
         held: vec![blank_measurement(); RUN_BUF],
         held_n: 0,
         newest_update_ns: i64::MIN,
@@ -397,6 +408,12 @@ pub fn tracker_new(cfg: &TrackerConfig) -> Result<Tracker, TrackError> {
 /// The counters.
 pub fn tracker_stats(t: &Tracker) -> &TrackerStats {
     &t.stats
+}
+
+/// Uncorroborated tentative tracks of `source` now: the count its pool is held to a quarter of the
+/// table by (OA-TRK-450).
+pub fn tracker_source_pool(t: &Tracker, source: u16) -> u32 {
+    t.flood.pooled(source)
 }
 
 /// The log of ended tracks.
@@ -912,6 +929,13 @@ fn end_track(t: &mut Tracker, slot: usize, reason: u8) {
     if let Some(p) = find_pos(t, addr) {
         index_remove(t, p);
     }
+    pool_leave(t, slot);
+    let marks = col(&t.code_conflict, slot, 0);
+    put(
+        &mut t.code_conflict,
+        slot,
+        marks & !(MARK_CORROBORATED | MARK_HELD),
+    );
     set_state(t, slot, FREE);
     put(&mut t.key, slot, NO_ADDR);
     end_move(t, slot, MoveEnd::Ended);
@@ -1148,15 +1172,94 @@ fn track_begin(t: &mut Tracker, slot: usize, m: &Measurement) -> bool {
     put(&mut t.hits, slot, 1);
     put(&mut t.confirmed_ns, slot, i64::MIN);
     put(&mut t.disagree_until_ns, slot, i64::MIN);
+    // A restart leaves the pool of the track it replaces (only now it has not been refused) and
+    // takes a place for the new one.
+    pool_leave(t, slot);
     put(&mut t.code_conflict, slot, 0);
     put(&mut t.expected_ns, slot, 0);
+    if m.flags & M_CORROBORATED != 0 {
+        put(&mut t.code_conflict, slot, MARK_CORROBORATED);
+    } else {
+        t.flood.pool_add(m.sensor);
+        put(&mut t.mv_first_sens, slot, m.sensor);
+        put(&mut t.code_conflict, slot, MARK_POOLED);
+    }
     set_state(t, slot, TENTATIVE);
     maybe_confirm(t, slot, m.toa_ns);
     true
 }
 
+/// The most uncorroborated tentative tracks one source may hold: a quarter of the table, and at
+/// least [`POOL_FLOOR`]; the whole table for one of under [`TOY_TABLE`] places.
+fn pool_cap(t: &Tracker) -> usize {
+    if t.cfg.max_tracks < TOY_TABLE {
+        return t.cfg.max_tracks;
+    }
+    (t.cfg.max_tracks / POOL_DIVISOR).max(POOL_FLOOR)
+}
+
+/// The places kept for backed newcomers: [`RESERVE`], or an eighth of a table under
+/// [`RESERVE_FROM`], and none for a table of under [`TOY_TABLE`] places.
+fn reserve(t: &Tracker) -> usize {
+    if t.cfg.max_tracks >= RESERVE_FROM {
+        RESERVE
+    } else if t.cfg.max_tracks >= TOY_TABLE {
+        t.cfg.max_tracks / 8
+    } else {
+        0
+    }
+}
+
+/// Whether the free places are down to the reserve, so that no unbacked address is taken or
+/// confirmed.
+fn reserve_reached(t: &Tracker) -> bool {
+    let kept = reserve(t);
+    kept > 0 && t.free.len() <= kept
+}
+
+/// Takes the track out of the pool of its source, if it is in one.
+fn pool_leave(t: &mut Tracker, slot: usize) {
+    let marks = col(&t.code_conflict, slot, 0);
+    if marks & MARK_POOLED != 0 {
+        t.flood.pool_release(col(&t.mv_first_sens, slot, 0));
+        put(&mut t.code_conflict, slot, marks & !MARK_POOLED);
+    }
+}
+
+/// A report that something backs reaches a track already begun: it leaves the pool and needs no
+/// token (OA-TRK-450).
+fn corroborate(t: &mut Tracker, slot: usize) {
+    pool_leave(t, slot);
+    let marks = col(&t.code_conflict, slot, 0);
+    put(&mut t.code_conflict, slot, marks | MARK_CORROBORATED);
+}
+
 fn maybe_confirm(t: &mut Tracker, slot: usize, at_ns: i64) {
     if col(&t.state, slot, FREE) == TENTATIVE && col(&t.hits, slot, 0) >= t.cfg.init_m {
+        let marks = col(&t.code_conflict, slot, 0);
+        if marks & MARK_POOLED != 0 {
+            // An uncorroborated track is confirmed with a token of its source's bucket (none is
+            // asked in the first 120 s after the start, which is counted) and only while the free
+            // places are above the reserve; otherwise it stays tentative, counted once.
+            let allowed = if reserve_reached(t) {
+                false
+            } else if t.flood.in_bypass(at_ns) {
+                t.stats.flood_bypassed += 1;
+                true
+            } else {
+                t.flood.take_token(col(&t.mv_first_sens, slot, 0), at_ns)
+            };
+            if !allowed {
+                if marks & MARK_HELD == 0 {
+                    put(&mut t.code_conflict, slot, marks | MARK_HELD);
+                    t.stats.flood_held += 1;
+                }
+                return;
+            }
+            pool_leave(t, slot);
+        }
+        let marks = col(&t.code_conflict, slot, 0);
+        put(&mut t.code_conflict, slot, marks & !MARK_HELD);
         set_state(t, slot, CONFIRMED);
         put(&mut t.confirmed_ns, slot, at_ns);
         t.stats.confirmed += 1;
@@ -1581,14 +1684,20 @@ struct TrackTxn {
     /// The code-conflict mark ([`O_CODE_CONFLICT`]): a restart inside the update clears it, so a
     /// refused update must put it back.
     code_conflict: u8,
+    /// The source whose pool the track was in (`mv_first_sens` of a tentative track): the pool
+    /// counts are put back to the track's marks by a rollback (OA-TRK-450).
+    pool_src: u16,
 }
 // Budget: two 664-byte filters, twelve 72-byte measurements, 488-byte statistics (328 before
 // the eighteen large-move counters of RT-239), six 8-byte times, 8-byte category, 4-byte update
 // count and four byte fields.
 // A7.1: +16 bytes carry a source Mode 3/A range-refusal counter and same-time conflict counter.
 // +8 bytes (one byte and its padding) carry the code-conflict mark.
+// +24 bytes carry the three flood counters of OA-TRK-450 (`pool_refused`, `flood_held`,
+// `flood_bypassed`); the pool
+// source (2 bytes) fits the padding.
 // One bounded stack checkpoint; no track key changes during an update or its replay.
-const _: () = assert!(core::mem::size_of::<TrackTxn>() == 2776);
+const _: () = assert!(core::mem::size_of::<TrackTxn>() == 2800);
 
 /// The pool entry of a move with no snapshot.
 const NO_SNAP: u32 = u32::MAX;
@@ -1843,6 +1952,7 @@ fn track_txn(t: &Tracker, slot: usize) -> TrackTxn {
         ring,
         newest_update_ns: t.newest_update_ns,
         stats: t.stats,
+        pool_src: col(&t.mv_first_sens, slot, 0),
     }
 }
 
@@ -1854,7 +1964,14 @@ fn restore_track_columns(t: &mut Tracker, slot: usize, snapshot: &TrackTxn) {
     put(&mut t.confirmed_ns, slot, snapshot.confirmed_ns);
     put(&mut t.last_ns, slot, snapshot.last_ns);
     put(&mut t.disagree_until_ns, slot, snapshot.disagree_until_ns);
+    // The pool counts follow the marks: the pool the track is in now is left, the one it was in
+    // is taken again (a token spent inside the rolled-back update is not given back).
+    pool_leave(t, slot);
     put(&mut t.code_conflict, slot, snapshot.code_conflict);
+    if snapshot.code_conflict & MARK_POOLED != 0 {
+        t.flood.pool_add(snapshot.pool_src);
+        put(&mut t.mv_first_sens, slot, snapshot.pool_src);
+    }
     put(&mut t.expected_ns, slot, snapshot.expected_ns);
     put(&mut t.updates, slot, snapshot.updates);
     put(&mut t.hits, slot, snapshot.hits);
@@ -2689,6 +2806,8 @@ fn update_late_marked(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut T
     }
 }
 
+#[cfg(test)]
+mod flood_tests;
 #[cfg(kani)]
 mod proofs;
 #[cfg(test)]
@@ -2838,8 +2957,22 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
         emit_ticks(t, toa - 1, out);
         t.clock_ns = toa;
     }
+    t.flood.note_time(toa);
     match lookup(t, m.addr) {
         None => {
+            if t.free.is_empty() {
+                t.stats.capacity_refused += 1;
+                return;
+            }
+            // An address nothing backs takes a place in its source's pool, or is refused when the
+            // source already holds a quarter of the table or the free places are down to the
+            // reserve for backed ones (no track is ended for it).
+            if m.flags & M_CORROBORATED == 0
+                && (reserve_reached(t) || !t.flood.pool_has_room(m.sensor, pool_cap(t)))
+            {
+                t.stats.pool_refused += 1;
+                return;
+            }
             let Some(slot) = t.free.pop() else {
                 t.stats.capacity_refused += 1;
                 return;
@@ -2858,6 +2991,9 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
             emit_if_confirmed(t, slot, out);
         }
         Some(slot) => {
+            if m.flags & M_CORROBORATED != 0 {
+                corroborate(t, slot);
+            }
             let applied = t.stats.applied;
             let last = col(&t.last_ns, slot, 0);
             if toa > last {
@@ -3229,6 +3365,9 @@ mod tests {
             lon_e7,
             addr: ADDR,
             sensor: 1,
+            // The tests of the track maths fill tables far past a pool; the flood rule has its own
+            // tests, which clear this bit.
+            flags: M_CORROBORATED,
             ..blank_measurement()
         }
     }
@@ -3498,7 +3637,7 @@ mod tests {
         let marks = |t: &Tracker| {
             slots
                 .iter()
-                .map(|&s| t.code_conflict[s])
+                .map(|&s| t.code_conflict[s] & !MARK_CORROBORATED)
                 .collect::<Vec<_>>()
         };
         assert_eq!(marks(&t), [3, 2, 1]);
@@ -3521,7 +3660,7 @@ mod tests {
             // A restart inside an update clears the mark; a refusal must undo that.
             put(&mut t.code_conflict, 0, 1 - before);
             assert!(track_begin(&mut t, 0, &at(100, 0, 100.0)));
-            assert_eq!(col(&t.code_conflict, 0, 9), 0);
+            assert_eq!(col(&t.code_conflict, 0, 9), MARK_CORROBORATED);
             restore_track_txn(&mut t, 0, transaction);
             assert_eq!(col(&t.code_conflict, 0, 9), before);
         }
@@ -3579,7 +3718,7 @@ mod tests {
         let mut now = first.toa_ns;
         let both = O_CODE_CONFLICT | O_RADARS_SPLIT;
         let mut check = |t: &mut Tracker, byte: u8, flags: u16| {
-            assert_eq!(t.code_conflict[slot], byte);
+            assert_eq!(t.code_conflict[slot] & !MARK_CORROBORATED, byte);
             now += S;
             crate::types::output_clear(&mut out);
             tracker_advance(t, now, &mut out);

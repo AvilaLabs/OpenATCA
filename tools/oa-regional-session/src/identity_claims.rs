@@ -86,6 +86,7 @@ mod tests {
     // 7 characters; the US registration is N, 1 to 9, up to 4 more, so 2 to 6; five letters is a
     // foreign registration; the tactical form is 4 to 6 letters then 1 to 3 digits in at most 7
     // characters, so 5 to 7. Each edge is tried once inside and once outside.
+    // REQ: OA-TRK-448
     #[test]
     fn the_callsign_shapes_are_accepted_at_their_edges_and_refused_outside_them() {
         for good in [
@@ -113,6 +114,7 @@ mod tests {
 
     // Derivation: 0xAE0000 and 0xAFFFFF are the first and last military addresses; one either side
     // is not. 5 nm is 9,260 m: a pair at 9,260 m is a formation and one at 9,260.001 m is not.
+    // REQ: OA-TRK-448
     #[test]
     fn a_formation_is_two_military_addresses_within_five_nautical_miles() {
         assert!(is_us_military(0xAE_0000) && is_us_military(0xAF_FFFF));

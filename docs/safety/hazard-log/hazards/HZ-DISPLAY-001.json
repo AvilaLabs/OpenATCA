@@ -117,8 +117,7 @@
     "OA-DSP-114",
     "OA-DSP-115",
     "OA-DSP-116",
-    "OA-DSP-117",
-    "OA-DSP-173"
+    "OA-DSP-117"
   ],
   "source_refs": [
     {
@@ -926,16 +925,6 @@
       "requirement_id": "OA-DSP-116",
       "file": "tools/oa-regional-session/src/runtime.rs",
       "test_name": "a_flight_outside_the_home_centre_gets_a_full_block_only_under_quick_look"
-    },
-    {
-      "requirement_id": "OA-DSP-173",
-      "file": "crates/oa-display/tests/traffic.rs",
-      "test_name": "the_policy_raises_adr_and_cs2_at_every_block_level_after_the_flag_tags"
-    },
-    {
-      "requirement_id": "OA-DSP-173",
-      "file": "crates/oa-display/tests/traffic.rs",
-      "test_name": "a_callsign_that_changed_back_raises_the_conflict_bit_through_the_policy"
     }
   ],
   "proof_refs": []

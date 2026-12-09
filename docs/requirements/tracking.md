@@ -63,11 +63,9 @@
   capacity are refused and counted one by one, output rows past the table capacity are counted, and track
   log entries past the log capacity are counted. A full table refuses new tracks and counts them, and the
   condition is visible to the controller (OA-REG-037: `TRACKS NOT SHOWN <n>` in every frame that has a
-  refusal). Limit: a flood of fresh forged addresses can hold every free slot for up to the confirmation
-  window (60 s for an ICAO address), and real newcomers are refused and counted meanwhile. Ending a
-  tentative track for room does not fix this, since it also ends tracks of real aircraft that could still
-  confirm (measured on the sparse ghost scenario of the ICAO window scoring test). A fix needs a way to
-  tell real newcomers from forged ones at admission, which is open.
+  refusal). A flood of fresh forged addresses is bounded by OA-TRK-450: each source's aircraft that
+  nothing backs are held to a pool and a reserve of places is kept for aircraft that something backs. The
+  limit that remains is stated there.
 - **OA-TRK-016** Two aircraft crossing 120 m apart keep their own addresses and each stays within 50 m
   of its own truth: identity is the address, never the kinematics.
 - **OA-TRK-017** After the tracker is built, every tracker-owned vector keeps its capacity through a run with
@@ -215,6 +213,72 @@
   - **Limit.** The same 60 s is how long a lone forged address holds a slot (OA-TRK-015, OA-TRK-450).
   - **Test.** `crates/oa-track-core/src/types.rs`
     `the_icao_window_is_the_drop_age_of_sixty_seconds_and_the_live_window_twenty` holds both values.
+- **OA-TRK-450** A flood of fresh forged addresses, or of forged tracks that confirm, cannot fill the track table
+  so that real aircraft are refused: aircraft that a flight plan or a radar plot backs are never refused for it, and
+  what is refused is counted and said on the scope. An aircraft is backed (corroborated, `M_CORROBORATED` on the
+  measurement) when the session holds a flight plan for its address that is flying, or when a radar plot of the same
+  address lies within 3 nm (`EVIDENCE_NEAR_M`) of the report in the same bucket; a later backed report of a track
+  already begun backs it from then on. Everything else is unbacked.
+  - **Pool.** A source's unbacked tentative tracks are held to a pool of a quarter of the table (at least 128; a table
+    of under 256 places is a test or a toy and has no pool limit and no reserve). A new unbacked address over the pool
+    is refused and counted (`pool_refused`); a track leaves the pool when it confirms, is backed or ends. The table
+    being full is counted apart (`capacity_refused`) and is checked first. No track is ever ended to make room.
+  - **Reserve.** No unbacked address is taken, and no unbacked tentative track is confirmed, while the free places are
+    512 or fewer (an eighth of the table for a table under 2,048). A source's pool is therefore the smaller of a
+    quarter of the table and the free places above the reserve. Backed aircraft use the reserve and are refused only
+    when the table is genuinely full. A refusal for the reserve is counted in `pool_refused`; a track held tentative
+    for it is counted once in `flood_held`.
+  - **Confirmation bucket.** An unbacked tentative track that has its reports is confirmed with a token of its
+    source's bucket: 32 a second, at most 128 saved (kept in thousandths, refilled by whole thousandths so that
+    asking often loses no time). Without a token it stays tentative and is counted once in `flood_held`. Backed
+    tracks need no token.
+  - **Start-up.** The buckets are not asked in the first 120 s after the tracker's first report, because a tracker
+    that restarts mid-traffic is a failover and an aircraft nothing backs must not wait for its track; each
+    confirmation made so is counted (`flood_bypassed`). The pool and the reserve still apply.
+  - **Figures and their sources.** All ours; no standard sets an admission quota for a tracker. 32 a second and 128:
+    the births of the real 17 Nov 2026 hour after its first minute were p50 2, p95 5, p99 7, max 10 a second and at most
+    36 in any 5 s (OA-TRK-449), so 32 is 3.2 times the peak second and 128 is 3.5 times the peak 5 s. 512 places: 60 s of
+    the p99 of 7 births a second is about 420, rounded up. A quarter of the table: the share one source may hold of what
+    it can offer. 120 s: twice the 60 s drop age (OA-TRK-012), long enough that every track a restart finds in the air has
+    reported twice.
+  - **What it bounds.** After the first 120 s a source holds at most 32 x 60 + 128 = 2,048 confirmed forged tracks (they
+    live 60 s after their last report), plus its pool of 3,072 of the 12,288 of the session profile, 5,120 in all. That
+    leaves 7,168 for real traffic, 210 fewer than the 7,378 live tracks of the busiest real hour. A flood sustained from
+    one source at that instant could therefore cost aircraft that nothing backs up to about 210 places, and never a
+    backed aircraft one. On the 4,096 table (the default) the same sum does not hold, and only the reserve protects
+    backed aircraft there.
+  - **Honest limit.** Under a flood that lasts, an aircraft nothing backs (a VFR aircraft with no plan and no radar
+    plot) shares its source's pool with the forged addresses and can be refused for as long as the flood lasts. The
+    bound offered is for backed aircraft, and for unbacked ones only the share of the pool.
+  - **Measured** (`crates/oa-track-core/tests/flood_bound.rs`, `measure`, release build, synthetic reports; newcomers
+    arrive one a second for 300 s of attack, half backed; delays are seconds from first report to confirmed).
+    On the 12,288 table with 7,300 real aircraft and on the 4,096 table with 3,000, at lone forged addresses and at
+    forged addresses with two reports each, 100, 1,000 and 10,000 a second, and both at 1,000: backed newcomers
+    were confirmed on their second report, 0.5 s, p50 to max, never 0 not confirmed, 0 refused for capacity, in every
+    run. Unbacked newcomers, 12,288 table: lone 100/s p50 0.5 s, max 29.0 s, 4 of 150 never; lone 1,000/s 73 never;
+    lone 10,000/s 138 never; pairs 100/s 6 never; pairs 1,000/s 103; pairs 10,000/s 138. Unbacked on the 4,096 table:
+    72, 138, 139 never at lone 100, 1,000 and 10,000/s, and 136 to 139 never at pairs. Confirmed forged tracks, most
+    live: 12,288 table 1,497 (pairs 100/s), 227 (pairs 1,000/s), 132 (pairs 10,000/s), 172 (both 1,000/s); 4,096
+    table 268, 0, 0, 0 (the reserve stops their confirmation). A flood that begins with the tracker, inside the
+    first 120 s: backed 0.5 s and never 0 in every run on both tables, capacity refused 0, forged confirmed 722 on the
+    4,096 table at most and 4,400 on the 12,288 table (pairs 100/s). Cold start, every aircraft reporting from the
+    first second, nothing backing any: p50 to max 1.0 s (1,000 aircraft, 4,096 table), 2.0 to 3.0 s (3,000 aircraft,
+    4,096 table; 7,300 aircraft, 12,288 table), never 0; backed 1.0 s. Without the start-up window the same cold
+    start took up to 91 s (3,000) and 225 s (7,300).
+  - **Not measured.** The share of the real hour's aircraft that a plan or a plot backs, so how many real aircraft
+    meet the pool and the bucket in service is not known; the figures above take background traffic as backed.
+  - **Counters and notice.** `pool_refused`, `flood_held` and `flood_bypassed` are published with the tracker's
+    other counters; the strip says `TRACKS NOT SHOWN <n> TABLE FULL <a> FLOOD HELD <b>` (OA-REG-037).
+  - **Known gaps.** A token spent in an update that is rolled back is not returned. Backing by address can be earned by
+    an address that holds a flight plan. A pool refusal falls into the same `Offer::Refused` as a full table, so a flood
+    can bring the raw fallback picture.
+  - **Tests.** `oa-track-core/src/flood.rs` (the bucket at its edge, 31,250,000 ns per thousandth of a token) and
+    `tracker/flood_tests.rs` (the pool at its cap and one over, full table apart, leaving the pool, the burst of 128 then
+    32 a second, backed and other sources, the reserve at its edge and to the last place, the 120 s edge, the pool and
+    reserve during start-up, rollback, checkpoint); `tests/flood_bound.rs` (no attack, lone flood, confirmed forged
+    bound 1,900 to 2,080, pool before bucket, flood from the start, backed never refused on both tables);
+    `oa-track/tests/security_findings.rs` (forged addresses cannot lock a real aircraft out);
+    `surveillance/tests/flood_notice_tests.rs` (the notice).
 - **OA-TRK-434** The guard of OA-TRK-418 gives the same answer, and finds the same confirmed track,
   as predicting every confirmed track, while it predicts only those that could be within 926 m.
   - **Bound.** A confirmed track is passed over only when the report lies farther than 926 m plus

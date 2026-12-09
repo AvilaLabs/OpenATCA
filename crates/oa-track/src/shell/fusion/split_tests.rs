@@ -351,6 +351,8 @@ fn marks(f: &Fusion) -> u8 {
         .first()
         .copied()
         .unwrap()
+        // The low bits are the fusion's marks; the tracker keeps its own above them (OA-TRK-450).
+        & 3
 }
 
 fn applied(f: &Fusion) -> u64 {
@@ -706,8 +708,11 @@ fn a_restored_fusion_has_no_radars_split_mark_and_keeps_the_code_conflict_mark()
     // The checkpoint holds both marks.
     let checkpoint = crate::tracker_checkpoint(fusion_tracker(&f)).unwrap();
     assert_eq!(
-        crate::tracker_buffers(&checkpoint).code_conflict.first(),
-        Some(&3)
+        crate::tracker_buffers(&checkpoint)
+            .code_conflict
+            .first()
+            .map(|marks| marks & 3),
+        Some(3)
     );
     // A new fusion with freeing on takes it: the split mark is cleared, the code mark is not, and
     // the detector's table is new.

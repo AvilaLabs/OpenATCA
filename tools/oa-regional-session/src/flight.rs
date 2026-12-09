@@ -1399,6 +1399,18 @@ pub fn flight_plan_key_shared(driver: &FlightDriver, gufi: u128) -> bool {
         .is_some_and(|flight| flights_sharing_tfms(&driver.table, &flight) > 0)
 }
 
+/// Whether a flight plan is held for the address: a flight with it that is proposed, active or
+/// departed (not ended). The session takes it as backing for a report of the address that begins a
+/// track (OA-TRK-450). An address that is zero or anonymous is backed by nothing.
+#[must_use]
+pub fn address_has_flying_flight(driver: &FlightDriver, address: u32) -> bool {
+    if address == 0 || address > ICAO_ADDRESS_MAX {
+        return false;
+    }
+    let mut none = Vec::new();
+    flights_claiming_address(&driver.table, address, &mut none, 0).flying > 0
+}
+
 /// The most flights the table holds, which bounds [`controlled_addresses`].
 pub fn controlled_capacity(driver: &FlightDriver) -> usize {
     driver.capacity
