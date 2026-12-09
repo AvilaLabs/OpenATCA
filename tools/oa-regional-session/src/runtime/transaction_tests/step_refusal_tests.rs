@@ -530,13 +530,76 @@ fn the_receipt_group_boundary_admits_exactly_its_limit_of_critical_items() {
     assert_eq!(frame.input.input_events as u64, limit);
     assert_eq!(frame.cutoff_audit.non_applicable_phase_events, 300);
 
+    // One position over the limit is that source's own excess: 256 are taken, one is refused, and the
+    // feed says so (OA-TRK-451).
     let mut engine = runtime();
     let events = (1..=limit + 1)
         .map(|sequence| position(1, sequence, 0xabc))
         .collect();
+    let frame = regional_step(&mut engine, &batch(1, events)).unwrap();
+    assert_eq!(frame.input.input_events as u64, limit);
     assert_eq!(
-        regional_step(&mut engine, &batch(1, events)).unwrap_err(),
-        "cutoff accounting: ReceiptGroupFull"
+        track_feed(&frame),
+        oa_display::core::safety::FeedState::RejectedInput { count: 1 }
+    );
+}
+
+fn track_feed(frame: &RegionalFrame) -> oa_display::core::safety::FeedState {
+    frame
+        .surveillance
+        .feeds
+        .iter()
+        .find(|feed| feed.name == *b"TRACK\0\0\0")
+        .unwrap()
+        .state
+}
+
+// Derivation: 5,000 positions and one route item in one cutoff of limit 256. The route item asks for 1
+// and the positions get what is left, 255; the route item is not refused for the flood and its feed is
+// not marked. The positions' feed is, with the 4,745 refused. A second cutoff within the limit takes
+// everything, and the feed returns to live after 10 s.
+// REQ: OA-TRK-451
+#[test]
+fn a_flooding_source_loses_only_its_own_excess_and_the_others_are_taken() {
+    let mut engine = runtime();
+    let mut events: Vec<NormalizedEvent> = (1..=5_000u64)
+        .map(|sequence| position(1, sequence, 0xabc))
+        .collect();
+    events.push(filed_route(1, 1, 7));
+    let frame = regional_step(&mut engine, &batch(1, events)).unwrap();
+    assert_eq!(frame.input.source_events, [255, 0, 1, 0, 0]);
+    assert_eq!(
+        track_feed(&frame),
+        oa_display::core::safety::FeedState::RejectedInput { count: 4_745 }
+    );
+    let route_feed = frame
+        .surveillance
+        .feeds
+        .iter()
+        .find(|feed| feed.name == *b"ROUTE\0\0\0")
+        .unwrap();
+    assert!(!matches!(
+        route_feed.state,
+        oa_display::core::safety::FeedState::RejectedInput { .. }
+    ));
+    // Within the limit nothing is refused; the notice stays for ten seconds and then goes.
+    let again = regional_step(&mut engine, &batch(2, vec![position(2, 5_001, 0xabc)])).unwrap();
+    assert_eq!(again.input.input_events, 1);
+    assert_eq!(
+        track_feed(&again),
+        oa_display::core::safety::FeedState::RejectedInput { count: 4_745 }
+    );
+    for second in 3..=12 {
+        regional_step(
+            &mut engine,
+            &batch(second, vec![position(second, 5_000 + second as u64, 0xabc)]),
+        )
+        .unwrap();
+    }
+    let later = regional_step(&mut engine, &batch(13, vec![position(13, 6_000, 0xabc)])).unwrap();
+    assert_eq!(
+        track_feed(&later),
+        oa_display::core::safety::FeedState::Live
     );
 }
 

@@ -343,6 +343,10 @@ pub const DEFAULT_SURVEILLANCE_PROFILE: SurveillanceProfile = SurveillanceProfil
     distance_mm: None,
     brightness_pct: None,
 };
+/// How long after a cutoff that refused a source's excess the feed shows it (OA-TRK-451). Ours: a
+/// controller must have time to read it; ten seconds is five of the feed's own two-second slow ages.
+const INPUT_REFUSED_SHOWN_NS: i64 = 10 * SECOND_NS;
+
 const FEED_NAMES: [[u8; 8]; 5] = [
     *b"TRACK\0\0\0",
     *b"FLIGHT\0\0",
@@ -406,6 +410,9 @@ pub struct Surveillance {
     alert_policy: oa_safety::inhibit::InhibitConfig,
     seen: [Option<i64>; 5],
     down: [bool; 5],
+    /// Per input source: events refused over its share of a cutoff since the start, and the receipt
+    /// time of the last such cutoff (OA-TRK-451). The feed shows REJECTED for a while after.
+    input_refused: [(u64, i64); 5],
     track_down: bool,
     track_measurement_seen_ns: Option<i64>,
     /// The raw picture's table and the step-down decision (OA-DSP-146).
@@ -1043,6 +1050,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         alert_policy: source.alert_policy,
         seen: source.seen,
         down: source.down,
+        input_refused: source.input_refused,
         track_down: source.track_down,
         track_measurement_seen_ns: source.track_measurement_seen_ns,
         raw: source.raw.clone(),
@@ -2451,6 +2459,7 @@ pub fn surveillance_new_with_profile_and_ca(
         alert_policy: crate::alert_control::policy_from_preset(preset.map(|(p, _)| p)),
         seen: [None; 5],
         down: [false; 5],
+        input_refused: [(0, 0); 5],
         track_down: false,
         msaw: None,
         msaw_marker_budget: 0,
@@ -10152,6 +10161,16 @@ fn declutter_blocks(
     Ok(yielded)
 }
 
+/// Notes the events a cutoff refused over a source's share, per source, at the cutoff's receipt time.
+pub(crate) fn surveillance_note_input_refused(s: &mut Surveillance, refused: [u64; 5], at_ns: i64) {
+    for (slot, &n) in s.input_refused.iter_mut().zip(&refused) {
+        if n > 0 {
+            slot.0 = slot.0.saturating_add(n);
+            slot.1 = at_ns;
+        }
+    }
+}
+
 pub(crate) fn feed_statuses_with_track_period(
     s: &Surveillance,
     time_ns: i64,
@@ -10211,6 +10230,17 @@ pub(crate) fn feed_statuses_with_track_period(
                     FeedState::Live
                 }
             }
+        };
+        // A source that sent more than its share of a cutoff is shown as rejected for a while after,
+        // with the count of what was refused; a worse state (slow, lost) keeps its own words.
+        let (refused, last_ns) = required(&s.input_refused, i)?;
+        let state = if refused > 0
+            && time_ns.saturating_sub(last_ns) < INPUT_REFUSED_SHOWN_NS
+            && matches!(state, FeedState::Live)
+        {
+            FeedState::RejectedInput { count: refused }
+        } else {
+            state
         };
         feeds.push(FeedStatus { name, state });
     }

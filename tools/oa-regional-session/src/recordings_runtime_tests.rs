@@ -467,12 +467,8 @@ fn imported_refused_position_cutoff_does_not_hide_later_ground_unknown_ca_clear(
         .ca_open
         .iter()
         .all(|alert| { (alert.addr_a, alert.addr_b) != (pair[0], pair[1]) }));
-    assert!(refused_receipts.iter().any(|(receipt_ns, error)| {
-        *receipt_ns == blocked_receipt && error.contains("ReceiptGroupFull")
-    }));
-    assert!(refused_receipts
-        .iter()
-        .all(|(receipt_ns, _)| *receipt_ns == blocked_receipt));
+    // The cutoff one past the limit is trimmed, not refused (OA-TRK-451).
+    assert!(refused_receipts.is_empty());
     assert!(replay.iter().any(|frame| {
         frame.input.receipt_ns == clear_receipt
             && frame

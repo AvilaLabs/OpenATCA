@@ -36,6 +36,46 @@ impl CutoffBudget {
     }
 }
 
+/// How many of its critical events each source may have in one cutoff (OA-TRK-451). Every source is
+/// guaranteed an equal share of the limit; what the sources under their share leave unused is lent to
+/// the sources over it, level by level (max-min fairness), so a source is refused only for demand that
+/// no other source can be refused for instead. A cutoff within the limit refuses nothing. The result
+/// depends only on the demands, never on the order the events arrived in.
+pub fn cutoff_allowance(demand: [usize; 5], limit: usize) -> [usize; 5] {
+    let mut allowed = [0usize; 5];
+    let mut left = limit;
+    let mut open = [true; 5];
+    loop {
+        let wanting = (0..5).filter(|&i| open[i]).count();
+        if wanting == 0 || left == 0 {
+            return allowed;
+        }
+        let level = left / wanting;
+        // Sources that want no more than the level are satisfied and give back what they leave.
+        let mut settled = false;
+        for i in 0..5 {
+            if open[i] && demand[i] - allowed[i] <= level {
+                left -= demand[i] - allowed[i];
+                allowed[i] = demand[i];
+                open[i] = false;
+                settled = true;
+            }
+        }
+        if !settled {
+            // Everyone left wants more than the level: each gets it, and the remainder, less than one
+            // place a source, goes to the lowest-numbered sources still open.
+            let mut extra = left - level * wanting;
+            for i in 0..5 {
+                if open[i] {
+                    allowed[i] += level + usize::from(extra > 0);
+                    extra = extra.saturating_sub(1);
+                }
+            }
+            return allowed;
+        }
+    }
+}
+
 /// Final consumer classification for one cutoff event. Only the runtime can decide whether a
 /// phase candidate changes live-track causality.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,7 +328,8 @@ pub fn session_total_events(cursor: &SessionCursor) -> u64 {
     cursor.total_events
 }
 
-fn source_index(source: SourceKind) -> usize {
+/// The place of a source in the five-wide per-source tables.
+pub fn source_index(source: SourceKind) -> usize {
     match source {
         SourceKind::Surveillance => 0,
         SourceKind::Flight => 1,
@@ -483,6 +524,60 @@ pub fn summarize_input_batch_with_budget(
 
 #[cfg(test)]
 mod profile_limit_tests {
+    // Derivation: limit 256, five sources, a guaranteed share of 51 each (256 / 5, with a remainder of
+    // 1). A flood of 10,000 against four sources of 1 leaves 252 for the flood. Two floods share the
+    // 253 left level by level, 126 each and the odd place to the first. Five floods get 51 each and
+    // the odd place to the first. Nothing is refused at or under the limit.
+    // REQ: OA-TRK-451
+    #[test]
+    fn the_cutoff_allowance_guarantees_a_share_and_lends_the_rest() {
+        use super::cutoff_allowance as a;
+        assert_eq!(a([100, 50, 0, 0, 6], 256), [100, 50, 0, 0, 6]);
+        assert_eq!(a([256, 0, 0, 0, 0], 256), [256, 0, 0, 0, 0]);
+        assert_eq!(a([257, 0, 0, 0, 0], 256), [256, 0, 0, 0, 0]);
+        assert_eq!(a([10_000, 1, 1, 1, 1], 256), [252, 1, 1, 1, 1]);
+        assert_eq!(a([1, 10_000, 1, 1, 1], 256), [1, 252, 1, 1, 1]);
+        assert_eq!(a([10_000, 10_000, 1, 1, 1], 256), [127, 126, 1, 1, 1]);
+        assert_eq!(a([1_000; 5], 256), [52, 51, 51, 51, 51]);
+        assert_eq!(a([51, 51, 51, 51, 52], 256), [51, 51, 51, 51, 52]);
+        assert_eq!(a([60, 60, 60, 60, 60], 256), [52, 51, 51, 51, 51]);
+        assert_eq!(a([5_000, 40, 0, 0, 0], 8_192), [5_000, 40, 0, 0, 0]);
+        assert_eq!(a([20_000, 40, 0, 0, 0], 8_192), [8_152, 40, 0, 0, 0]);
+        assert_eq!(a([9, 9, 9, 9, 9], 0), [0; 5]);
+    }
+
+    // The properties over many demands: never more than the limit in all, never more than a source
+    // asked for, a source within its share is never refused, and a cutoff that does not fill the
+    // limit is taken whole, one that does fills it exactly.
+    // REQ: OA-TRK-451
+    #[test]
+    fn the_cutoff_allowance_holds_its_properties_over_many_demands() {
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        for _ in 0..20_000 {
+            let mut demand = [0usize; 5];
+            for d in &mut demand {
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                *d = match (x >> 60) % 3 {
+                    0 => 0,
+                    1 => ((x >> 33) % 120) as usize,
+                    _ => ((x >> 33) % 20_000) as usize,
+                };
+            }
+            for limit in [256usize, 8_192] {
+                let got = super::cutoff_allowance(demand, limit);
+                let total: usize = demand.iter().sum();
+                assert!(got.iter().sum::<usize>() <= limit);
+                assert_eq!(got.iter().sum::<usize>(), total.min(limit));
+                for i in 0..5 {
+                    assert!(got[i] <= demand[i]);
+                    if demand[i] <= limit / 5 {
+                        assert_eq!(got[i], demand[i], "{demand:?} {limit}");
+                    }
+                }
+            }
+        }
+    }
+
     use super::{
         flush_receipt_group, push_event, session_cursor_new, session_cursor_new_with_limit,
         session_cursor_new_with_profile_limits, session_total_events, SessionError,

@@ -4927,10 +4927,23 @@ fn regional_step_inner(
     if runtime.failed {
         return Err("session failed; reconstruct from the admitted input prefix".into());
     }
+    // A source over its share of the cutoff loses only its own excess (OA-TRK-451).
+    let trimmed = trim_to_source_shares(runtime, batch);
+    let (batch, refused) = match &trimmed {
+        Some((kept, refused)) => (kept, Some(*refused)),
+        None => (batch, None),
+    };
     let plan_mark = stage_clock::enter(Stage::Plan);
     let plan = refuse_before_mutation(runtime, batch, performance);
     stage_clock::leave(plan_mark);
     let plan = plan?;
+    if let Some(refused) = refused {
+        surveillance::surveillance_note_input_refused(
+            &mut runtime.surveillance,
+            refused,
+            batch.receipt_ns,
+        );
+    }
     // From here the step applies its items in place. Any `Err` is an invariant failure after the
     // first item: the session is failed, never served partly applied (OA-REG-018).
     let result = apply_cutoff(runtime, batch, performance, plan);
@@ -4938,6 +4951,57 @@ fn regional_step_inner(
         runtime.failed = true;
     }
     result
+}
+
+/// The cutoff without the events of the sources that sent more than their share, and how many of
+/// each source were left out; none when the cutoff is within the limit, which is every cutoff of
+/// the recorded replays. Each source keeps its first events up to its allowance
+/// (`session::cutoff_allowance`); phase candidates are not counted, as the limit never counted them.
+/// This is the overload path and allocates a new batch; the whole-receipt refusal of the pre-pass
+/// stays behind it as the backstop if this accounting ever lets too many through.
+fn trim_to_source_shares(
+    runtime: &RegionalRuntime,
+    batch: &ReceiptBatch,
+) -> Option<(ReceiptBatch, [u64; 5])> {
+    let limit = runtime.cutoff_budget.limit();
+    let mut demand = [0usize; 5];
+    for event in batch.events.iter().filter(|e| !is_phase_candidate(e)) {
+        let slot = demand.get_mut(crate::session::source_index(event.source))?;
+        *slot += 1;
+    }
+    if demand.iter().sum::<usize>() <= limit {
+        return None;
+    }
+    let allowed = crate::session::cutoff_allowance(demand, limit);
+    let mut kept_per = [0usize; 5];
+    let mut refused = [0u64; 5];
+    let mut events = Vec::with_capacity(batch.events.len());
+    for event in &batch.events {
+        if is_phase_candidate(event) {
+            events.push(*event);
+            continue;
+        }
+        let ix = crate::session::source_index(event.source);
+        let (Some(kept), Some(allow), Some(refuse)) =
+            (kept_per.get_mut(ix), allowed.get(ix), refused.get_mut(ix))
+        else {
+            return None;
+        };
+        if *kept < *allow {
+            *kept += 1;
+            events.push(*event);
+        } else {
+            *refuse += 1;
+        }
+    }
+    Some((
+        ReceiptBatch {
+            receipt_ns: batch.receipt_ns,
+            source_clock_regressions: batch.source_clock_regressions,
+            events,
+        },
+        refused,
+    ))
 }
 
 fn apply_cutoff(
@@ -7393,12 +7457,12 @@ mod transaction_tests {
             surveillance::tracker_drop_after_ns(&legacy.surveillance),
             oa_track::DEFAULT_CONFIG.drop_after_ns
         );
-        assert!(regional_step(&mut legacy, &batch).is_err());
-        assert!(
-            !legacy.failed,
-            "rejected cutoff must leave original runtime usable"
-        );
-        assert_eq!(legacy.frame_sequence, legacy_sequence_before);
+        // The one position past the legacy limit is the source's own excess (OA-TRK-451): the cutoff
+        // is taken with 256 and the session is usable.
+        let taken = regional_step(&mut legacy, &batch).unwrap();
+        assert_eq!(taken.input.input_events, 256);
+        assert!(!legacy.failed);
+        assert_eq!(legacy.frame_sequence, legacy_sequence_before + 1);
         assert_eq!(
             regional_step(
                 &mut legacy,
@@ -7410,8 +7474,8 @@ mod transaction_tests {
             )
             .unwrap()
             .sequence,
-            legacy_sequence_before + 1,
-            "valid continuation after rejection must use the untouched frame sequence"
+            legacy_sequence_before + 2,
+            "the next cutoff follows the trimmed one"
         );
 
         let mut hour = regional_new_with_profile(
