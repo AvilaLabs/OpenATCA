@@ -93,7 +93,9 @@ impl RateStats {
             return;
         }
         self.pairs += 1;
-        let bin = usize::try_from(gap / SECOND_NS).unwrap_or(0).min(GAP_BINS - 1);
+        let bin = usize::try_from(gap / SECOND_NS)
+            .unwrap_or(0)
+            .min(GAP_BINS - 1);
         if let Some(n) = self.gaps.get_mut(bin) {
             *n += 1;
         }

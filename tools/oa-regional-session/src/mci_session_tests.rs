@@ -1524,7 +1524,11 @@ fn the_totals_add_the_over_cap_and_skipped_neighbour_counts_of_every_frame() {
     for _ in 0..2 {
         let f = run(&mut s, &wide, &[0, 0], &[1]);
         assert_eq!(
-            (f.over_cap_judged, f.over_cap_alerts, f.over_cap_extra_alerts),
+            (
+                f.over_cap_judged,
+                f.over_cap_alerts,
+                f.over_cap_extra_alerts
+            ),
             (1, 1, 1)
         );
         let f = run(&mut s, &skipped, &[O_RADAR_DISAGREES, 0], &[1]);

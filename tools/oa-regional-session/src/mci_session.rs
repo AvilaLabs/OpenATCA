@@ -1161,6 +1161,7 @@ fn outranks(a: &Alert, b: &Alert) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::indexing_slicing)]
     use super::*;
 
     // REQ: OA-DSP-134
@@ -1201,6 +1202,9 @@ mod tests {
         assert_eq!(east_scale_floor(87.0, 0.5 * M_PER_DEG), MIN_EAST_SCALE);
         // Just over the floor it is the cosine: 87.1 degrees is 0.0506.
         let got = east_scale_floor(87.0, 0.1 * M_PER_DEG);
-        assert!((got - cos_deg(87.1)).abs() < 1e-12 && got > MIN_EAST_SCALE, "{got}");
+        assert!(
+            (got - cos_deg(87.1)).abs() < 1e-12 && got > MIN_EAST_SCALE,
+            "{got}"
+        );
     }
 }
