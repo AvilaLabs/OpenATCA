@@ -7099,6 +7099,19 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-531"
+text = "caution_margin_m {value} is under the release margin; give {MIN_MARGIN_M} to {MAX_MARGIN_M}"
+condition = "the wake config's caution margin is under the release margin of the held cue state"
+next_action = "give a caution margin of 186 to 20000 metres"
+source = "tools/oa-regional-session/src/wake_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "crates/oa-display/src/core/interaction.rs"
 text = "NOT SENDABLE: "

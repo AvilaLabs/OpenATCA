@@ -49,6 +49,10 @@ pub const MAX_MARGIN_M: u32 = 20_000;
 /// figure the cue shows (OA-DSP-157), so a state is never given up before the figure has moved by
 /// one step. Our own choice, not an FAA value.
 pub const RELEASE_M: f64 = 185.2;
+/// The least caution margin a config may state, metres: the least whole number not under
+/// [`RELEASE_M`], so that an alert is never left for normal without passing caution (OA-DSP-170).
+pub const MIN_MARGIN_M: u32 = 186;
+const _: () = assert!(MIN_MARGIN_M as f64 >= RELEASE_M && ((MIN_MARGIN_M - 1) as f64) < RELEASE_M);
 
 /// The config file, read and checked. Fixed capacity, so the option is plain `Copy` data in the
 /// session options and costs nothing when absent.
@@ -79,7 +83,7 @@ impl WakeConfig {
 }
 
 /// Reads a wake config. Blank lines and lines starting `#` are skipped. The first line is
-/// `caution_margin_m N` (1 to [`MAX_MARGIN_M`]) and each later line is
+/// `caution_margin_m N` ([`MIN_MARGIN_M`] to [`MAX_MARGIN_M`]) and each later line is
 /// `final NAME lat_e7=N lon_e7=N course_mdeg=N length_m=N half_width_m=N floor_ft=N ceiling_ft=N`,
 /// as the CRDA config's approach (the course in thousandths of a degree TRUE; the floor and
 /// ceiling in feet of the frame's own pressure altitude). A repeated, missing, unknown or out of
@@ -136,6 +140,11 @@ pub fn parse_config(bytes: &[u8]) -> Result<WakeConfig, String> {
                             clip(metres)
                         ))
                     })?;
+                if value < MIN_MARGIN_M {
+                    return Err(fail(format!(
+                        "caution_margin_m {value} is under the release margin; give {MIN_MARGIN_M} to {MAX_MARGIN_M}"
+                    )));
+                }
                 margin = Some(value);
             }
             ["final", ..] => {
@@ -565,13 +574,20 @@ impl OpenAlertForTests {
     }
 }
 
-/// A pair holding an alert or a caution on the last scan.
+/// A pair with a cue on the last scan, with its state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HeldPair {
     final_index: u8,
     follower: u32,
     leader: u32,
     state: CueState,
+}
+
+/// The leader a follower was held to on the last scan, if it had a cue.
+fn held_leader(held: &[HeldPair], final_index: u8, follower: u32) -> Option<u32> {
+    held.iter()
+        .find(|h| (h.final_index, h.follower) == (final_index, follower))
+        .map(|h| h.leader)
 }
 
 /// The state a pair held on the last scan: normal for a pair that held none, which includes one
@@ -683,7 +699,7 @@ pub struct WakeSession {
     names: Vec<[u8; 8]>,
     finals: Vec<FinalGeometry>,
     frame: WakeFrame,
-    /// The pairs holding an alert or a caution after the last frame, reserved at [`MAX_CUES`].
+    /// The pairs with a cue after the last frame, reserved at [`MAX_CUES`].
     held: Vec<HeldPair>,
     open: Vec<OpenAlert>,
     scratch: Vec<OpenAlert>,
@@ -875,18 +891,12 @@ impl WakeSession {
         }
         // A pair with no cue this scan has dissolved and holds nothing on the next.
         self.held.clear();
-        self.held.extend(
-            self.frame
-                .cues
-                .iter()
-                .filter(|cue| cue.state != CueState::Normal)
-                .map(|cue| HeldPair {
-                    final_index: cue.final_index,
-                    follower: cue.follower,
-                    leader: cue.leader,
-                    state: cue.state,
-                }),
-        );
+        self.held.extend(self.frame.cues.iter().map(|cue| HeldPair {
+            final_index: cue.final_index,
+            follower: cue.follower,
+            leader: cue.leader,
+            state: cue.state,
+        }));
         self.update_log(time_ns);
     }
 
@@ -1112,17 +1122,21 @@ pub(crate) struct Binding {
 /// in the members from nearest the threshold to nearest the follower (OA-DSP-156). An aircraft
 /// ahead is a candidate when the pair can be checked (the adjacent one only when `adjacent_ok`)
 /// and its minimum is a distance the check takes. The largest shortfall, the minimum less the gap,
-/// binds; on a tie the nearer leader, then the lower address. `None` when no aircraft ahead is a
-/// candidate.
+/// binds; on a tie the nearer leader, then the lower address. The leader the follower was held to
+/// on the last scan (`held`, an address) stays binding while it is a candidate, unless another
+/// leader's shortfall is at least [`RELEASE_M`] more than its own (OA-DSP-170). `None` when no
+/// aircraft ahead is a candidate.
 pub(crate) fn binding_leader(
     members: &[Member],
     required: &Required,
     ahead: &[usize],
     follower: usize,
     adjacent_ok: bool,
+    held: Option<u32>,
 ) -> Option<Binding> {
     let f = members.get(follower)?;
     let mut best: Option<(Binding, f64)> = None;
+    let mut kept: Option<(Binding, f64)> = None;
     for (place, &index) in ahead.iter().rev().enumerate() {
         let adjacent = place == 0;
         let l = members.get(index)?;
@@ -1139,6 +1153,15 @@ pub(crate) fn binding_leader(
         }
         let gap_m = f.distance_m - l.distance_m;
         let shortfall = required_m - gap_m;
+        let this = Binding {
+            leader: index,
+            gap_m,
+            required_m,
+            adjacent,
+        };
+        if kept.is_none() && held == Some(l.address) {
+            kept = Some((this, shortfall));
+        }
         let takes = best.is_none_or(|(b, short)| {
             let held = members.get(b.leader);
             shortfall > short
@@ -1146,18 +1169,17 @@ pub(crate) fn binding_leader(
                     && held.is_some_and(|h| h.distance_m == l.distance_m && l.address < h.address))
         });
         if takes {
-            best = Some((
-                Binding {
-                    leader: index,
-                    gap_m,
-                    required_m,
-                    adjacent,
-                },
-                shortfall,
-            ));
+            best = Some((this, shortfall));
         }
     }
-    best.map(|(b, _)| b)
+    match (best, kept) {
+        (Some((b, short)), Some((k, held_short)))
+            if b.leader != k.leader && short < held_short + RELEASE_M =>
+        {
+            Some(k)
+        }
+        (b, _) => b.map(|(b, _)| b),
+    }
 }
 
 fn evaluate_final(
@@ -1224,10 +1246,12 @@ fn evaluate_final(
                 false
             }
         };
-        let Some(bound) = order
-            .get(..=rank)
-            .and_then(|ahead| binding_leader(members, &required, ahead, row.follower, adjacent_ok))
-        else {
+        let before = u8::try_from(index)
+            .ok()
+            .and_then(|final_index| held_leader(held, final_index, follower.address));
+        let Some(bound) = order.get(..=rank).and_then(|ahead| {
+            binding_leader(members, &required, ahead, row.follower, adjacent_ok, before)
+        }) else {
             continue;
         };
         let Some(leader) = members.get(bound.leader) else {

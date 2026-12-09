@@ -10,7 +10,7 @@ use crate::wake_session::{
     binding_leader, cue_state, cue_state_held, not_checked_name, parse_config, push_log,
     tenths_nm_floor, tenths_nm_round, trail_refusal_name, Binding, EndReason, Member, NotChecked,
     OpenAlertForTests, WakeConfig, WakeCue, WakeEvent, WakeFrame, WakeLogEntry, WakeSession,
-    EMPTY_MEMBER, MAX_CUES, MAX_FINALS, MAX_LOG, NOT_CHECKED, RELEASE_M,
+    EMPTY_MEMBER, MAX_CUES, MAX_FINALS, MAX_LOG, MIN_MARGIN_M, NOT_CHECKED, RELEASE_M,
 };
 use oa_display::core::wake_cue::CueState;
 use oa_runway::plane::{plane_new, to_geo, to_local, Geo, Local};
@@ -171,11 +171,11 @@ const A: &str = "final A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m
 #[test]
 fn every_kind_of_bad_line_is_refused_with_its_number() {
     let cases: Vec<(String, &str)> = vec![
-        (format!("caution_margin_m 9\n{A}\nrunway 5\n"), "wake config line 3: not caution_margin_m"),
+        (format!("caution_margin_m 200\n{A}\nrunway 5\n"), "wake config line 3: not caution_margin_m"),
         (format!("{A}\n"), "wake config line 1: final before caution_margin_m; give the margin first"),
-        (format!("caution_margin_m 9\ncaution_margin_m 9\n{A}\n"), "wake config line 2: caution_margin_m is repeated; give it once"),
-        (format!("caution_margin_m 9\n{A}\ncaution_margin_m 9\n"), "wake config line 3: caution_margin_m is repeated; give it once"),
-        (format!("caution_margin_m 9\n{A}\n{A}\n"), "wake config line 3: final A is repeated; name each final once"),
+        (format!("caution_margin_m 200\ncaution_margin_m 200\n{A}\n"), "wake config line 2: caution_margin_m is repeated; give it once"),
+        (format!("caution_margin_m 200\n{A}\ncaution_margin_m 200\n"), "wake config line 3: caution_margin_m is repeated; give it once"),
+        (format!("caution_margin_m 200\n{A}\n{A}\n"), "wake config line 3: final A is repeated; name each final once"),
         ("caution_margin_m\n".to_owned(), "wake config line 1: not caution_margin_m"),
         ("caution_margin_m 9 9\n".to_owned(), "wake config line 1: not caution_margin_m"),
         (format!("caution_margin_m 0\n{A}\n"), "wake config line 1: caution_margin_m 0 is not a whole number of metres from 1 to 20000"),
@@ -183,26 +183,26 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
         (format!("caution_margin_m +9\n{A}\n"), "wake config line 1: caution_margin_m +9 is not a whole number"),
         (format!("caution_margin_m 9.5\n{A}\n"), "wake config line 1: caution_margin_m 9.5 is not a whole number"),
         (format!("caution_margin_m -9\n{A}\n"), "wake config line 1: caution_margin_m -9 is not a whole number"),
-        ("caution_margin_m 9\nfinal\n".to_owned(), "wake config line 2: approach has no name"),
-        ("caution_margin_m 9\nfinal a\n".to_owned(), "wake config line 2: a is not one to eight capital"),
-        ("caution_margin_m 9\nfinal A\n".to_owned(), "wake config line 2: lat_e7= is missing"),
-        ("caution_margin_m 9\nfinal A lon_e7=2\n".to_owned(), "wake config line 2: expected lat_e7=NUMBER, found lon_e7=2"),
-        ("caution_margin_m 9\nfinal A lat_e7=1 lon_e7=2 course_mdeg=360000 length_m=4 half_width_m=5 floor_ft=0 ceiling_ft=9\n".to_owned(), "wake config line 2: course_mdeg=360000 is outside 0 to 359999"),
-        ("caution_margin_m 9\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=20001 half_width_m=5 floor_ft=0 ceiling_ft=9\n".to_owned(), "wake config line 2: length_m=20001 is outside 1 to 20000"),
-        ("caution_margin_m 9\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=0 floor_ft=0 ceiling_ft=9\n".to_owned(), "wake config line 2: half_width_m=0 is outside 1 to 20000"),
-        ("caution_margin_m 9\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=100 ceiling_ft=100\n".to_owned(), "wake config line 2: floor_ft=100 is not below ceiling_ft=100; give a floor below the ceiling"),
-        (format!("caution_margin_m 9\n{A} extra=1\n"), "wake config line 2: approach has more than"),
-        ("caution_margin_m 9\n".to_owned(), "wake config names no final; add a final and start again"),
+        ("caution_margin_m 200\nfinal\n".to_owned(), "wake config line 2: approach has no name"),
+        ("caution_margin_m 200\nfinal a\n".to_owned(), "wake config line 2: a is not one to eight capital"),
+        ("caution_margin_m 200\nfinal A\n".to_owned(), "wake config line 2: lat_e7= is missing"),
+        ("caution_margin_m 200\nfinal A lon_e7=2\n".to_owned(), "wake config line 2: expected lat_e7=NUMBER, found lon_e7=2"),
+        ("caution_margin_m 200\nfinal A lat_e7=1 lon_e7=2 course_mdeg=360000 length_m=4 half_width_m=5 floor_ft=0 ceiling_ft=9\n".to_owned(), "wake config line 2: course_mdeg=360000 is outside 0 to 359999"),
+        ("caution_margin_m 200\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=20001 half_width_m=5 floor_ft=0 ceiling_ft=9\n".to_owned(), "wake config line 2: length_m=20001 is outside 1 to 20000"),
+        ("caution_margin_m 200\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=0 floor_ft=0 ceiling_ft=9\n".to_owned(), "wake config line 2: half_width_m=0 is outside 1 to 20000"),
+        ("caution_margin_m 200\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=100 ceiling_ft=100\n".to_owned(), "wake config line 2: floor_ft=100 is not below ceiling_ft=100; give a floor below the ceiling"),
+        (format!("caution_margin_m 200\n{A} extra=1\n"), "wake config line 2: approach has more than"),
+        ("caution_margin_m 200\n".to_owned(), "wake config names no final; add a final and start again"),
         ("# nothing\n\n".to_owned(), "wake config has no caution_margin_m; add it and start again"),
         (String::new(), "wake config has no caution_margin_m; add it and start again"),
-        ("caution_margin_m 9\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=0 ceiling_ft=9\nmode tie\n".to_owned(), "wake config line 3: not caution_margin_m"),
+        ("caution_margin_m 200\nfinal A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=0 ceiling_ft=9\nmode tie\n".to_owned(), "wake config line 3: not caution_margin_m"),
     ];
     for (text, want) in &cases {
         let got = refusal(text);
         assert!(got.contains(want), "{text:?}: got {got:?}, want {want:?}");
     }
     // Not UTF-8: the line of the bad byte.
-    let mut bytes = b"caution_margin_m 9\n".to_vec();
+    let mut bytes = b"caution_margin_m 200\n".to_vec();
     bytes.extend_from_slice(b"final \xff\n");
     assert_eq!(
         parse_config(&bytes).unwrap_err(),
@@ -210,12 +210,12 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
     );
     // The size limit is the CRDA config's: 4096 bytes are read, 4097 refused.
     let pad = |n: usize| format!("{A}\n# {}\n", "x".repeat(n));
-    let base = format!("caution_margin_m 9\n{}", pad(0));
+    let base = format!("caution_margin_m 200\n{}", pad(0));
     let fill = 4096 - base.len();
-    let at_limit = format!("caution_margin_m 9\n{}", pad(fill));
+    let at_limit = format!("caution_margin_m 200\n{}", pad(fill));
     assert_eq!(at_limit.len(), 4096);
     assert!(parse_config(at_limit.as_bytes()).is_ok());
-    let over = format!("caution_margin_m 9\n{}", pad(fill + 1));
+    let over = format!("caution_margin_m 200\n{}", pad(fill + 1));
     assert_eq!(
         refusal(&over),
         "wake config is 4097 bytes, over the 4096 allowed; shorten the file and start again"
@@ -226,7 +226,7 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
 #[test]
 fn eight_finals_are_read_and_a_ninth_is_refused_and_the_margin_bounds_are_inclusive() {
     let finals = |n: usize| {
-        let mut text = String::from("caution_margin_m 1\n");
+        let mut text = String::from("caution_margin_m 200\n");
         for i in 0..n {
             text.push_str(&format!("final F{i} lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=0 ceiling_ft=9\n"));
         }
@@ -247,14 +247,27 @@ fn eight_finals_are_read_and_a_ninth_is_refused_and_the_margin_bounds_are_inclus
             .margin_m(),
         20_000
     );
+    // The least a config may state is the least whole number of metres not under the release
+    // margin (185.2 m): 186 is read, 185 is refused, so that an alert is never left for normal.
+    assert_eq!(MIN_MARGIN_M, 186);
+    assert!(f64::from(MIN_MARGIN_M) >= RELEASE_M && f64::from(MIN_MARGIN_M - 1) < RELEASE_M);
     assert_eq!(
-        parse_config(format!("caution_margin_m 1\n{A}\n").as_bytes())
+        parse_config(format!("caution_margin_m 186\n{A}\n").as_bytes())
             .unwrap()
             .margin_m(),
-        1
+        186
     );
+    let under = refusal(&format!("caution_margin_m 185\n{A}\n"));
+    assert_eq!(
+        under,
+        "wake config line 1: caution_margin_m 185 is under the release margin; give 186 to 20000"
+    );
+    for margin in [1, 100, 184] {
+        assert!(refusal(&format!("caution_margin_m {margin}\n{A}\n"))
+            .contains("is under the release margin; give 186 to 20000"));
+    }
     // A comment line and blank lines are skipped, and the numbers of later lines count them.
-    let text = format!("# one\n\ncaution_margin_m 5\n\n# two\n{A}\nbad\n");
+    let text = format!("# one\n\ncaution_margin_m 200\n\n# two\n{A}\nbad\n");
     assert!(refusal(&text).contains("wake config line 7:"));
 }
 
@@ -1851,7 +1864,7 @@ fn the_binding_leader_is_the_largest_shortfall_then_the_nearer_then_the_lower_ad
         ]
     };
     let pick = |m: &[Member], r: &oa_terminal_aids::in_trail::Required, ok: bool| {
-        binding_leader(m, r, &[0, 1], 2, ok)
+        binding_leader(m, r, &[0, 1], 2, ok, None)
     };
     // Gaps 3,000 (leader 0) and 2,000 (leader 1). Minima 5,000 and 4,000: shortfalls 2,000 and
     // 2,000, a tie: the nearer, leader 1.
@@ -1941,7 +1954,7 @@ fn the_binding_leader_is_the_largest_shortfall_then_the_nearer_then_the_lower_ad
     // Both clear by their whole gap; the smaller gap is the larger shortfall.
     assert_eq!((b.leader, b.required_m), (1, 0.0));
     // Nothing ahead.
-    assert_eq!(binding_leader(&m, &r, &[], 2, true), None);
+    assert_eq!(binding_leader(&m, &r, &[], 2, true, None), None);
 }
 
 // The state a pair holds: entered at its bound, left past the bound plus the release margin, and
@@ -2222,4 +2235,157 @@ fn a_synthetic_final_counts_the_cues_not_bound_by_the_aircraft_next_ahead() {
     let two = scene(2, 3_000.0);
     assert_eq!(two.non_adjacent, 0);
     assert!(!two.status_text().contains("BINDING"));
+}
+
+/// The least required distance, metres, whose shortfall at `gap_m` is at least `bound`.
+fn least_required(gap_m: f64, bound: f64) -> f64 {
+    let mut r = gap_m + bound;
+    while r - gap_m < bound {
+        r = above(r);
+    }
+    while below(r) - gap_m >= bound {
+        r = below(r);
+    }
+    r
+}
+
+// The leader a follower was held to stays binding until another's shortfall is at least the
+// release margin more than its own, or it is no longer a candidate.
+// REQ: OA-DSP-170
+#[test]
+fn a_held_leader_stays_binding_until_another_exceeds_it_by_the_release_margin() {
+    // Leaders 10 at 0 m (gap 3,000) and 11 at 1,000 m (gap 2,000) of follower 12 at 3,000 m.
+    let m = [
+        member(10, 0.0, A388),
+        member(11, 1_000.0, B744),
+        member(12, 3_000.0, B738),
+    ];
+    let pick = |r: &oa_terminal_aids::in_trail::Required, held: Option<u32>| {
+        binding_leader(&m, r, &[0, 1], 2, true, held)
+            .unwrap()
+            .leader
+    };
+    // Held to the adjacent 11 (shortfall 2,000 against the far one's).
+    let exact = least_required(3_000.0, 2_000.0 + RELEASE_M);
+    for (far, want_far) in [
+        (exact, true),
+        (below(exact), false),
+        (3_000.0 + 2_000.0 + 100.0, false),
+        (3_000.0 + 2_000.0 + RELEASE_M - 0.5, false),
+        (3_000.0 + 2_000.0 + RELEASE_M + 0.5, true),
+        (3_000.0 + 2_000.0 + 1.0, false),
+        (3_000.0 + 2_000.0 - 50.0, false),
+    ] {
+        let r = required_of(&[(0, 2, far), (1, 2, 4_000.0)]);
+        assert_eq!(pick(&r, Some(11)) == 0, want_far, "{far}");
+        // With no leader held the larger shortfall binds as before.
+        assert_eq!(pick(&r, None) == 0, far > 5_000.0, "{far}");
+    }
+    // Held to the far one (shortfall 2,000), the adjacent one must exceed it by the same margin.
+    let exact = least_required(2_000.0, 2_000.0 + RELEASE_M);
+    for (near, want_near) in [
+        (exact, true),
+        (below(exact), false),
+        (2_000.0 + 2_000.0 + 100.0, false),
+        (2_000.0 + 2_000.0 + RELEASE_M + 0.5, true),
+    ] {
+        let r = required_of(&[(0, 2, 5_000.0), (1, 2, near)]);
+        assert_eq!(pick(&r, Some(10)) == 1, want_near, "{near}");
+    }
+    // A held address that is not a candidate (not ahead, no type, no minimum) is no hold.
+    let r = required_of(&[(0, 2, 9_000.0), (1, 2, 4_000.0)]);
+    assert_eq!(pick(&r, Some(99)), 0);
+    assert_eq!(pick(&r, Some(12)), 0);
+    let mut gone = m;
+    gone[1].ty = NONE;
+    assert_eq!(
+        binding_leader(&gone, &r, &[0, 1], 2, true, Some(11))
+            .unwrap()
+            .leader,
+        0
+    );
+    let mut troubled = m;
+    troubled[0].trouble = Some(NotChecked::Coasting);
+    let r = required_of(&[(0, 2, 5_000.0), (1, 2, 1.0)]);
+    assert_eq!(
+        binding_leader(&troubled, &r, &[0, 1], 2, true, Some(10))
+            .unwrap()
+            .leader,
+        1
+    );
+}
+
+fn three_scan(s: &mut WakeSession, t: i64, g12: f64) -> (u32, usize) {
+    let f = run(
+        s,
+        t,
+        &[
+            track(3, 0, 500.0 + g12 + 7_000.0, 3_000),
+            track(2, 0, 500.0 + g12, 3_000),
+            track(1, 0, 500.0, 3_000),
+        ],
+        &[(1, A388), (2, B738), (3, C172)],
+    );
+    let cue = f.cues.iter().find(|c| c.follower == 3).unwrap();
+    assert_eq!(cue.state, CueState::Alert);
+    let logged = s.log().iter().filter(|e| e.follower == 3).count();
+    (cue.leader, logged)
+}
+
+// Two leaders whose shortfalls trade places by less than the release margin do not swap the
+// cue, and the log holds one start; a swap past it is one end and one start.
+// REQ: OA-DSP-170
+#[test]
+fn leaders_trading_the_largest_shortfall_do_not_swap_the_cue_or_the_log() {
+    // The B738 g12 behind the A388 and the C172 7,000 m behind it. The A388 binds by 14,816 -
+    // (g12 + 7,000) and the B738 by 7,408 - 7,000 = 408: equal at g12 = 7,408.
+    let mut s = session();
+    let mut t = 0;
+    let mut go = |s: &mut WakeSession, g12: f64| {
+        t += 1;
+        three_scan(s, t, g12)
+    };
+    // The first scan chooses the A388 (50 m more), then 50 m either side of equal: no swap.
+    assert_eq!(go(&mut s, 7_358.0), (1, 1));
+    for i in 0..10 {
+        let g12 = if i % 2 == 0 { 7_458.0 } else { 7_358.0 };
+        assert_eq!(go(&mut s, g12), (1, 1), "{i}");
+    }
+    // 184.7 m more for the B738: held. 185.5 m more: it binds, the A388's alert ends and the
+    // B738's starts.
+    assert_eq!(go(&mut s, 7_408.0 + 184.7), (1, 1));
+    assert_eq!(go(&mut s, 7_408.0 + 185.5), (2, 3));
+    let tail: Vec<_> = s
+        .log()
+        .iter()
+        .filter(|e| e.follower == 3)
+        .map(|e| (e.leader, e.event))
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            (1, WakeEvent::Start),
+            (1, WakeEvent::End(EndReason::Cleared)),
+            (2, WakeEvent::Start)
+        ]
+    );
+    // Now held to the B738: oscillating around equal does not swap back, and the A388 binds again
+    // only 185.5 m past it.
+    for i in 0..10 {
+        let g12 = if i % 2 == 0 { 7_358.0 } else { 7_458.0 };
+        assert_eq!(go(&mut s, g12), (2, 3), "{i}");
+    }
+    assert_eq!(go(&mut s, 7_408.0 - 184.7), (2, 3));
+    assert_eq!(go(&mut s, 7_408.0 - 185.5), (1, 5));
+    // A held leader that leaves the final gives its place to the one that is left.
+    let f = run(
+        &mut s,
+        99,
+        &[
+            track(3, 0, 500.0 + 14_400.0, 3_000),
+            track(1, 0, 500.0, 3_000),
+        ],
+        &[(1, A388), (3, C172)],
+    );
+    assert_eq!((f.cues[0].leader, f.cues[0].follower), (1, 3));
 }
