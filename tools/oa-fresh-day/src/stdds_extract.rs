@@ -135,10 +135,12 @@ pub struct Counts {
 /// The `.oaf.gz` files of `dir/rec`, by name.
 pub fn source_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let rec = dir.join("rec");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&rec)
-        .map_err(|e| format!("{}: {e}", rec.display()))?
-        .flatten()
-        .map(|e| e.path())
+    // The guard's walk: a sealed capture directory is refused, a sealed file inside is skipped.
+    let walk = oa_sealed::walk_unsealed(&rec).map_err(|e| format!("{}: {e}", rec.display()))?;
+    let mut files: Vec<PathBuf> = walk
+        .files
+        .into_iter()
+        .filter(|p| p.parent() == Some(rec.as_path()))
         .filter(|p| p.to_string_lossy().ends_with(".oaf.gz"))
         .collect();
     files.sort();
@@ -391,6 +393,7 @@ pub fn extract(input: &Path, out: &Path) -> Result<Counts, String> {
 /// with that hash. Returns the lines that say what was checked.
 pub fn check(input: &Path, out: &Path) -> Result<Vec<String>, String> {
     let files = source_files(input)?;
+    // seal-allow: reads back the extract.meta this run wrote in its own output directory
     let meta = std::fs::read_to_string(out.join("extract.meta"))
         .map_err(|e| format!("extract.meta: {e}"))?;
     let now = meta_text(&files, &run(&files, &mut |_| Ok(()))?)?;

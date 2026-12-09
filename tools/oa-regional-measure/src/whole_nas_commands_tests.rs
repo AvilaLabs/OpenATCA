@@ -65,6 +65,7 @@ fn the_grade_files_hold_a_block_per_update_with_every_live_track_and_change_no_d
     .unwrap();
     assert_eq!(with.safety_sha256, plain.safety_sha256);
     assert!(with.track_bytes > 0);
+    // seal-allow: test reads the track file it wrote in its temp dir
     let bytes = std::fs::read(dir.join("tracks-0000.bin.gz")).unwrap();
     let mut reader = GzipReader::new(InflateLimits {
         max_output: 1 << 30,
@@ -95,6 +96,7 @@ fn the_grade_files_hold_a_block_per_update_with_every_live_track_and_change_no_d
     // The records of the updates are in updates.csv, written as the run went (the run keeps none).
     assert_eq!(blocks as u64, with.stats.count());
     assert!(with.updates.is_empty());
+    // seal-allow: test reads the updates file it wrote in its temp dir
     let csv = std::fs::read_to_string(dir.join("updates.csv")).unwrap();
     let rows: Vec<Vec<&str>> = csv
         .lines()
@@ -105,6 +107,7 @@ fn the_grade_files_hold_a_block_per_update_with_every_live_track_and_change_no_d
     assert_eq!(tracks, live);
     let seconds: Vec<u32> = rows.iter().map(|r| r[0].parse().unwrap()).collect();
     assert_eq!(indexes, seconds);
+    // seal-allow: test reads the alerts file it wrote in its temp dir
     let alerts = std::fs::read_to_string(dir.join("alerts.tsv")).unwrap();
     assert!(alerts.starts_with("state\taddr_a\taddr_b"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -144,6 +147,7 @@ fn the_memory_series_itemises_the_run_and_the_two_display_buffers_and_changes_no
     )
     .unwrap();
     assert_eq!(with.safety_sha256, plain.safety_sha256);
+    // seal-allow: test reads the memory series it wrote in its temp dir
     let text = std::fs::read_to_string(dir.join("memory-series.tsv")).unwrap();
     let mut lines = text.lines();
     assert_eq!(

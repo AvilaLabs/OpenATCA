@@ -15,10 +15,12 @@ pub struct Frames {
 
 /// Opens the track files in `dir`, by hour.
 pub fn read_frames(dir: &Path) -> Result<Frames, String> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .flatten()
-        .map(|e| e.path())
+    // The guard's walk: a sealed tracks directory is refused, a sealed file inside is skipped.
+    let walk = oa_sealed::walk_unsealed(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut files: Vec<PathBuf> = walk
+        .files
+        .into_iter()
+        .filter(|p| p.parent() == Some(dir))
         .filter(|p| {
             p.file_name().is_some_and(|n| {
                 n.to_string_lossy().starts_with("tracks-")

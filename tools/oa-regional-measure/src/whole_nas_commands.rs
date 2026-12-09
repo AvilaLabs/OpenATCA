@@ -497,12 +497,14 @@ impl Commands {
 
     /// The entry audit chain's size now, bytes.
     pub fn audit_bytes(&self) -> u64 {
+        // seal-allow: sizes the audit chain this run wrote in its own record directory
         std::fs::metadata(self.config.dir.join(crate::scale_response::AUDIT_FILE))
             .map_or(0, |m| m.len())
     }
 
     /// The chunks on disk now and their bytes.
     pub fn window(&self) -> (u64, u64) {
+        // seal-allow: lists the chunks this run wrote in its own record directory
         let Ok(dir) = std::fs::read_dir(&self.config.dir) else {
             return (0, 0);
         };

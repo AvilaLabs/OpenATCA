@@ -15,6 +15,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 }
 
 fn inflate(path: &std::path::Path) -> Vec<u8> {
+    // seal-allow: test reads back a chunk it wrote in its temp dir
     let bytes = std::fs::read(path).unwrap();
     let mut reader = GzipReader::new(InflateLimits {
         max_output: 1 << 30,
@@ -51,6 +52,7 @@ fn the_rolling_log_keeps_only_the_newest_chunks_and_each_inflates_to_what_was_wr
     }
     // Nine cutoffs in chunks of two: chunks 0..=3 are closed, the fifth is open with one cutoff;
     // three stay, the one being written included.
+    // seal-allow: test lists the chunks it wrote in its temp dir
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
         .flatten()
@@ -71,6 +73,7 @@ fn the_rolling_log_keeps_only_the_newest_chunks_and_each_inflates_to_what_was_wr
     // Deleted chunks still count in the bytes written; the window is smaller.
     let on_disk: u64 = names
         .iter()
+        // seal-allow: test reads the chunk sizes it wrote in its temp dir
         .map(|n| std::fs::metadata(dir.join(n)).unwrap().len())
         .sum();
     assert!(sink.written.load(Ordering::Relaxed) > on_disk);
