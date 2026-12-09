@@ -261,6 +261,7 @@ version = "0.0.1"
 dependencies = [
  "oa-deflate",
  "oa-feed",
+ "oa-math",
  "oa-sealed",
  "oa-sha256",
  "oa-stdds",

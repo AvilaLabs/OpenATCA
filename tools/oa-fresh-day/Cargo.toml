@@ -18,6 +18,7 @@ oa-zip = { path = "../../crates/oa-zip" }
 oa-deflate = { path = "../../crates/oa-deflate" }
 oa-sealed = { path = "../../crates/oa-sealed" }
 oa-sha256 = { path = "../../crates/oa-sha256" }
+oa-math = { path = "../../crates/oa-math" }
 
 [package.metadata.openatca]
 class = "shell"

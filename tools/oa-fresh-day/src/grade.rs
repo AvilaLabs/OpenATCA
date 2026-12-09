@@ -228,7 +228,7 @@ fn grade_one(totals: &mut Totals, r: &Track, t_ns: i64, live: &HashMap<u32, Pair
                     )
                 })
                 .filter(|(d, _)| *d <= GATE_NM)
-                .min_by(|a, b| a.0.total_cmp(&b.0));
+                .min_by(|a, b| oa_math::cmp_canon_f64(a.0, b.0));
             (near.map(|n| n.1), false)
         }
     };
@@ -301,7 +301,7 @@ pub fn report(t: &mut Totals) -> String {
         ),
     ];
     for (set, values, name) in sets {
-        values.sort_unstable_by(f64::total_cmp);
+        values.sort_unstable_by(oa_math::cmp_canon_f64);
         out.push_str(&format!(
             "{set}\t{name}\t{}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\n",
             values.len(),
