@@ -234,7 +234,8 @@
     tracks need no token.
   - **Start-up.** The buckets are not asked in the first 120 s after the tracker's first report, because a tracker
     that restarts mid-traffic is a failover and an aircraft nothing backs must not wait for its track; each
-    confirmation made so is counted (`flood_bypassed`). The pool and the reserve still apply.
+    confirmation made so is counted (`flood_bypassed`). The pool and the reserve still apply, so a flood that
+    begins with the tracker can confirm forged tracks only as far as the reserve: the table less 512 places.
   - **Figures and their sources.** All ours; no standard sets an admission quota for a tracker. 32 a second and 128:
     the births of the real 17 Nov 2026 hour after its first minute were p50 2, p95 5, p99 7, max 10 a second and at most
     36 in any 5 s (OA-TRK-449), so 32 is 3.2 times the peak second and 128 is 3.5 times the peak 5 s. 512 places: 60 s of

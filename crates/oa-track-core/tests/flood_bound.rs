@@ -148,12 +148,12 @@ fn run_from(table: usize, background: u32, attack: Attack, attack_s: i64, from_s
         }
         for (i, w) in watch.iter().enumerate() {
             let since = at - w.1;
-            if since >= -S && since < NEWCOMER_SECONDS * S {
+            if (-S..NEWCOMER_SECONDS * S).contains(&since) {
                 // Reports every half second from its first at `w.1`.
                 for half in 0..2 {
                     let when = at + half * S / 2;
                     let age = when - w.1;
-                    if age >= 0 && age < NEWCOMER_SECONDS * S {
+                    if (0..NEWCOMER_SECONDS * S).contains(&age) {
                         events.push((when, report(w.0, when, w.2), Some(i)));
                     }
                 }

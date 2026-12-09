@@ -41,9 +41,9 @@ fn displaced(m: &Measurement, d_lat_deg: f64) -> Measurement {
 }
 
 /// Finding F2, closed by OA-TRK-450: forged addresses (nothing backs them) cannot fill the table.
-/// 4,096 forged addresses with two reports each are offered; the source's pool holds a quarter of the
-/// table, the rest are refused and counted, and a real aircraft that a flight plan backs is taken
-/// and confirmed. An unbacked real newcomer shares the pool with the forged ones; that limit is
+/// 4,096 forged addresses with two reports each are offered; they take the table down to the reserve
+/// of 512 places, the rest are refused and counted, and a real aircraft that a flight plan backs is
+/// taken and confirmed. An unbacked real newcomer shares the pool with the forged ones; that limit is
 /// measured in `crates/oa-track-core/tests/flood_bound.rs`.
 // REQ: OA-TRK-015, OA-TRK-450
 #[test]
@@ -64,8 +64,10 @@ fn forged_addresses_cannot_lock_a_real_aircraft_out_of_the_table() {
         }
     }
     let st = tracker_stats(&t);
+    // The tracker is new, so the 120 s without a bucket apply and forged pairs confirm: they stop at
+    // the reserve of 512 places that only backed aircraft may use.
     assert!(
-        tracker_live(&t).len() + 1_024 <= cfg.max_tracks,
+        tracker_live(&t).len() + 512 <= cfg.max_tracks,
         "{} forged tracks held",
         tracker_live(&t).len()
     );
