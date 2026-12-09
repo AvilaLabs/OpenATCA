@@ -269,6 +269,8 @@ const MAX_CLOSED_ALERTS_PER_CYCLE: usize = MAX_PAIRS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurveillanceProfile {
     pub max_tracks: usize,
+    /// The newest frames the console keeps as files (the ring); the session itself has no
+    /// frame limit.
     pub max_frames: usize,
     pub max_drain_rows: usize,
     pub max_baro_evidence: usize,
@@ -1851,7 +1853,7 @@ pub enum ProductAvailability {
     NotConfigured,
     Withheld(ProductUnavailableReason),
 }
-// A7.2: cold owned frame evidence, retained at most MAX_FRAMES times.
+// A7.2: cold owned frame evidence, the newest MAX_FRAMES kept; older frames go to the log.
 
 fn err(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
@@ -3585,9 +3587,9 @@ pub(crate) fn surveillance_begin_refusal(s: &Surveillance, time_ns: i64) -> Resu
     if oa_sealed::in_sealed_window(time_ns) {
         return Err("sealed frame receipt timestamp refused".into());
     }
-    if s.frames >= s.profile.max_frames {
-        return Err("regional frame capacity exhausted before application".into());
-    }
+    // No stop on the frame count (row w2-66): the session keeps nothing per frame, so the count
+    // is a position, not a use of room. `max_frames` is the length of the ring of newest frames
+    // the console keeps as files.
     if let Some(previous) = s.previous_ns {
         let gap = time_ns
             .checked_sub(previous)
@@ -3625,7 +3627,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.ground_transitions_stale = 0;
     s.raw.begin_frame(time_ns);
     s.previous_ns = Some(time_ns);
-    s.frames += 1; // bounded above before the operation
+    s.frames = s.frames.saturating_add(1); // a 64-bit count at one frame a second
     s.presentation.advance_to(s.frames as u64);
     s.completed = false;
     s.overlay_base = None;

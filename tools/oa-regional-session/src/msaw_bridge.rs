@@ -159,6 +159,7 @@ pub struct RegionalMsaw {
     last_ns: Option<i64>,
     max_rows: usize,
     max_points: usize,
+    /// The profile's frame ring length, reported; the service has no cycle stop.
     max_cycles: usize,
     cycles: usize,
     failed: bool,
@@ -303,8 +304,6 @@ pub(crate) fn regional_msaw_alert_limit(service: &RegionalMsaw) -> usize {
 pub enum CycleErrorKind {
     /// The cycle time was not positive and increasing.
     Time,
-    /// The selected profile's cycle limit was reached.
-    CycleLimit,
     /// The input set was admitted after this frame's cutoff.
     Admission,
     /// More rows than the service holds, or more path points than its budget.
@@ -751,12 +750,7 @@ fn evaluate_cycle(
             "MSAW cycle time must be positive and increase".into(),
         ));
     }
-    if service.cycles >= service.max_cycles {
-        return Err((
-            CycleErrorKind::CycleLimit,
-            "MSAW selected-profile cycle limit exceeded before evaluation".into(),
-        ));
-    }
+    // No stop on the cycle count (row w2-66): the service keeps nothing per cycle.
     if time_ns / 1_000_000 < service.admitted_cutoff_ms {
         return Err((
             CycleErrorKind::Admission,
@@ -780,7 +774,7 @@ fn evaluate_cycle(
         ));
     }
     service.last_ns = Some(time_ns);
-    service.cycles += 1;
+    service.cycles = service.cycles.saturating_add(1);
     service.rows.clear();
     service.samples.clear();
     alert_log_clear(&mut service.alerts);
