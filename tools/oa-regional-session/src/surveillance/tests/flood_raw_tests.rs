@@ -116,10 +116,14 @@ fn full_profile_session() -> Surveillance {
 fn full_profile_flood(frames: i64, pairs: u32) -> i64 {
     let mut s = full_profile_session();
     let mut raw_frames = 0;
+    let started = std::time::Instant::now();
     for t in 1..=frames {
         let first = u32::try_from(t).unwrap() * pairs;
         if flood_frame(&mut s, t, true, pairs, first) {
             raw_frames += 1;
+        }
+        if t % 25 == 0 {
+            eprintln!("frame {t} after {:.0} s", started.elapsed().as_secs_f64());
         }
     }
     assert!(!surveillance_raw_fallback(&s).is_active());
