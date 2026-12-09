@@ -274,6 +274,8 @@ pub struct RSideFrame<'a> {
     /// The scope's text scale, percent: 100 draws today's sizes. The banner, the entry receipt, the
     /// interaction status and the traffic notices follow it.
     pub text_percent: u16,
+    /// The text scale of the header rows, percent: the workstation's mark, the entry receipt and the interaction status.
+    pub status_percent: u16,
 }
 
 /// Summary of what this demonstration frame appended.
@@ -332,7 +334,7 @@ pub fn build_r_side(
         push_text(
             list,
             (8 * 16, 4 * 16),
-            sized(frame.text_percent, 10)?,
+            sized(frame.status_percent, 10)?,
             ALIGN_LEFT,
             palette::DIM_TEXT,
             BANNER_LAYER,
@@ -349,7 +351,7 @@ pub fn build_r_side(
         push_text(
             list,
             (8 * 16, 5 * 16),
-            sized(frame.text_percent, 12)?,
+            sized(frame.status_percent, 12)?,
             ALIGN_LEFT,
             palette::DIM_TEXT,
             BANNER_LAYER,
@@ -364,8 +366,8 @@ pub fn build_r_side(
         };
         push_text(
             list,
-            (8 * 16, i32::from(frame.text_percent) * 27 * 16 / 100),
-            sized(frame.text_percent, 11)?,
+            (8 * 16, i32::from(frame.status_percent) * 27 * 16 / 100),
+            sized(frame.status_percent, 11)?,
             ALIGN_LEFT,
             colour,
             BANNER_LAYER,
@@ -376,7 +378,7 @@ pub fn build_r_side(
         frame.interaction,
         list,
         frame.projection,
-        sized(frame.text_percent, 12)?,
+        sized(frame.status_percent, 12)?,
     )?;
     let trace_count = u8::try_from(R_SIDE_TRACES.len())
         .map_err(|_| DisplayError::BadView("R-side trace count exceeds its report field"))?;

@@ -76,6 +76,9 @@ fn scenario(owned: &Owned, choice: u32, seconds: usize) -> WebDemo {
     demo
 }
 
+// A header text: its words, its place and its size.
+type HeaderText = (String, (i32, i32), u8);
+
 const SIDE: i32 = 960;
 const CONSOLE_TOP: usize = 842;
 const FRAME_ROW_BYTES: usize = SIDE as usize * 4;
@@ -222,38 +225,46 @@ fn back_at_100_percent_the_frame_is_a_fresh_engines() {
     });
 }
 
-// The rows of the header stand one under another at every step: no two of them meet, none runs off the frame, and the
-// header leaves the map its room.
+// The header band scales to 125 percent and stops: its rows are the same at 150, 175 and 200 as at 125. At each step no two
+// of its texts meet and none runs off the frame.
 // REQ: OA-DEMO-031
 #[test]
-fn the_header_rows_do_not_meet_at_any_step() {
+fn the_header_stops_at_125_percent_and_its_rows_do_not_meet() {
     with_room(|| {
         let owned = Owned::new();
         let mut demo = scenario(&owned, 4, 600);
+        let mut first: Option<Vec<HeaderText>> = None;
         for percent in [125_u16, 150, 175, 200] {
             demo.set_text_percent(percent).unwrap();
             demo.render().unwrap();
             let texts = demo.scope_texts();
             let places = demo.scope_text_places();
             let sizes = demo.scope_text_sizes();
-            // The rows at the left edge, where the status text is anchored, above the lowest of them.
+            let aligns = demo.scope_text_aligns();
+            // The workstation's mark stands under the opaque band at every size and is not seen.
             let rows: Vec<usize> = (0..texts.len())
-                // The workstation's mark stands under the opaque band at every size and is not seen.
                 .filter(|&n| {
-                    places[n].0 == 8
-                        && places[n].1 < 440
+                    places[n].1 < 140
                         && !texts[n].is_empty()
                         && !texts[n].starts_with("OPENATCA R-SIDE")
                 })
                 .collect();
             assert!(rows.len() >= 6, "{percent}: {} rows", rows.len());
+            let header: Vec<_> = rows
+                .iter()
+                .map(|&n| (texts[n].clone(), places[n], sizes[n]))
+                .collect();
+            match &first {
+                None => first = Some(header),
+                Some(want) => assert_eq!(&header, want, "{percent}"),
+            }
             let bounds: Vec<_> = rows
                 .iter()
                 .map(|&n| {
                     oa_display::font::text_block_bounds_px(
                         (places[n].0 * 16, places[n].1 * 16),
                         sizes[n],
-                        0,
+                        aligns[n],
                         texts[n].chars().count(),
                         1,
                         u32::from(sizes[n]) + 2,
@@ -261,7 +272,11 @@ fn the_header_rows_do_not_meet_at_any_step() {
                 })
                 .collect();
             for (a, &i) in rows.iter().enumerate() {
-                assert!(bounds[a].x1 <= SIDE, "{percent}: {:?} runs off", texts[i]);
+                assert!(
+                    bounds[a].x0 >= 0 && bounds[a].x1 <= SIDE,
+                    "{percent}: {:?} runs off",
+                    texts[i]
+                );
                 for (b, &j) in rows.iter().enumerate().skip(a + 1) {
                     // The bounds carry two pixels of clearance a side; it is the ink that must not meet.
                     let apart = bounds[a].y1 - 2 <= bounds[b].y0 + 2
@@ -272,5 +287,45 @@ fn the_header_rows_do_not_meet_at_any_step() {
                 }
             }
         }
+    });
+}
+
+// Above 100 percent the conflict alert banner stands in the corner of the map area that hides the least of the sector, and
+// the area it covers is counted; with the conflict scenario open it is printed for each step.
+// REQ: OA-DEMO-031
+#[test]
+fn the_banner_stands_where_it_hides_the_least_of_the_sector() {
+    with_room(|| {
+        let owned = Owned::new();
+        // The conflict scenario, run until its alert is open.
+        let mut demo = scenario(&owned, 9, 0);
+        for _ in 0..1_200 {
+            if demo.scope_texts().iter().any(|t| t == "CONFLICT ALERT") {
+                break;
+            }
+            step(&mut demo, 1);
+            demo.render().unwrap();
+        }
+        assert!(demo.scope_texts().iter().any(|t| t == "CONFLICT ALERT"));
+        let mut covered = Vec::new();
+        for percent in [100_u16, 125, 150, 175, 200] {
+            demo.set_text_percent(percent).unwrap();
+            demo.render().unwrap();
+            println!(
+                "banner at {percent}: covers {} px of the sector",
+                demo.banner_cover_px()
+            );
+            assert!(
+                demo.scope_texts().iter().any(|t| t == "CONFLICT ALERT"),
+                "{percent}"
+            );
+            covered.push(demo.banner_cover_px());
+        }
+        assert_eq!(
+            covered[0], 0,
+            "the banner of 100 percent is not placed by the rule"
+        );
+        // Another corner is no worse than the top left: the rule never covers more than the top left would.
+        assert!(covered.iter().all(|&c| c < 20_000), "{covered:?}");
     });
 }

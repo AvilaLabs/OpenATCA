@@ -647,6 +647,8 @@ pub struct DemoEngine {
     sizes: TextSizes,
     /// The room of the display list at 100 percent; larger text adds [`HEADER_LINES_MAX`] lines of header text to it.
     base_caps: ListCaps,
+    /// The area of the sector's interior the conflict alert banner covered in the last frame, pixels.
+    banner_cover: u32,
     /// The height of the header band in the last frame, pixels.
     header_height: u32,
     /// The destination each aircraft's full block names, in address order, from the flight plans.
@@ -1075,6 +1077,7 @@ impl DemoEngine {
             text_percent: 100,
             sizes: TEXT_SIZES_TODAY,
             base_caps: list_caps,
+            banner_cover: 0,
             header_height: DEMO_HEADER_PX,
             destinations: Vec::new(),
             fit_centre,
@@ -1352,7 +1355,7 @@ impl DemoEngine {
         list_clear(&mut self.display_list);
         // Above 100 percent the header band takes the height its rows need; at 100 it is today's constant.
         let plan = (self.config.recorded && self.text_percent > 100)
-            .then(|| self.header_plan(self.text_percent, &self.sizes));
+            .then(|| self.header_plan(self.text_percent));
         let header_px = plan.as_ref().map_or(DEMO_HEADER_PX, |p| p.height);
         self.header_height = header_px;
         self.projection = demo_projection(
@@ -1386,6 +1389,7 @@ impl DemoEngine {
                 look: self.look,
                 destinations: &self.destinations,
                 text_percent: self.text_percent,
+                status_percent: self.text_percent.min(textsize::HEADER_CAP_PERCENT),
             },
         )?;
         self.last_traffic = drawn.traffic;
@@ -1665,7 +1669,13 @@ impl DemoEngine {
             .map(|(row, _)| row.split_once('/').unwrap_or((row.as_str(), "")))
             .collect();
         let more = order.len().saturating_sub(rows.len());
-        let origin = (BANNER_LEFT_PX, self.header_px() as i32 + BANNER_GAP_PX);
+        let mut origin = (BANNER_LEFT_PX, self.header_px() as i32 + BANNER_GAP_PX);
+        self.banner_cover = 0;
+        if self.text_percent > 100 && self.config.recorded {
+            let (spot, cover) = self.banner_spot(rows.len(), more);
+            origin = spot;
+            self.banner_cover = cover;
+        }
         self.banner_box = Some(eram::push_conflict_banner_at(
             &mut self.display_list,
             origin,

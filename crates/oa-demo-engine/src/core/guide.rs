@@ -154,6 +154,11 @@ impl DemoEngine {
             .collect()
     }
 
+    /// The alignment of each text of the last frame drawn (0 left, 1 centre, 2 right), in the order they were drawn.
+    pub fn frame_text_aligns(&self) -> Vec<u8> {
+        self.display_list.texts.align.clone()
+    }
+
     /// The size of each text of the last frame drawn, pixels, in the order they were drawn.
     pub fn frame_text_sizes(&self) -> Vec<u8> {
         self.display_list.texts.size.clone()

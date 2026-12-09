@@ -486,6 +486,11 @@ impl Session {
         self.engine.set_text_percent(percent)
     }
 
+    /// The area of the sector's interior the conflict alert banner covered in the last frame, pixels.
+    pub const fn banner_cover_px(&self) -> u32 {
+        self.engine.banner_cover_px()
+    }
+
     /// The scope's text size, percent of today's.
     pub const fn text_percent(&self) -> u16 {
         self.engine.text_percent()

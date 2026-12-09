@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-030",
+  "function": "demonstration_page_layout_and_text_size",
+  "rationale": "Page layout and text size of a public demonstration prototype, not an operational display; it has no effect on the tracker, the alerts or any safety output, and the frame at 100 percent is byte-identical to the frame without it.",
+  "register_clause": "The page shows the lines of the frame's console band in a console of its own, in the scope's monospace and colours at 16 px or more, growing with the window."
+}

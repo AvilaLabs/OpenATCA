@@ -193,6 +193,11 @@ impl WebDemo {
         self.session.set_text_percent(percent)
     }
 
+    /// The area of the sector's interior the conflict alert banner covered in the last frame, pixels.
+    pub const fn banner_cover_px(&self) -> u32 {
+        self.session.banner_cover_px()
+    }
+
     /// The scope's text size, percent of today's.
     pub const fn text_percent(&self) -> u16 {
         self.session.text_percent()
@@ -317,6 +322,11 @@ impl WebDemo {
     /// The pixel place of each text of the last frame drawn, in the order of `scope_texts`.
     pub fn scope_text_places(&self) -> Vec<(i32, i32)> {
         self.session.engine().frame_text_places()
+    }
+
+    /// The alignment of each text of the last frame drawn (0 left, 1 centre, 2 right), in the order of `scope_texts`.
+    pub fn scope_text_aligns(&self) -> Vec<u8> {
+        self.session.engine().frame_text_aligns()
     }
 
     /// The size of each text of the last frame drawn, pixels, in the order of `scope_texts`.

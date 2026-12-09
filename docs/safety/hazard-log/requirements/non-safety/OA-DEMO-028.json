@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-028",
+  "function": "demonstration_page_layout_and_text_size",
+  "rationale": "Page layout and text size of a public demonstration prototype, not an operational display; it has no effect on the tracker, the alerts or any safety output, and the frame at 100 percent is byte-identical to the frame without it.",
+  "register_clause": "On a desktop window the panel of the web demo is a column of at most 300 px, and the scope area takes the rest of the width; the scope in it is as large as the area allows at the frame's square shape, beside its console (OA-DEMO-030), and is never stretched."
+}

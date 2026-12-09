@@ -1028,6 +1028,31 @@ pub(crate) fn preflight_text_room(
     Ok(())
 }
 
+/// What [`present_interaction`] would draw for `state`: its rows (the selection row, when there is one, and the status
+/// row) and the characters of the widest. `None` when it draws nothing.
+pub fn interaction_extent(state: &InteractionState) -> Option<(usize, usize)> {
+    if state.selection_kind == SelectionKind::None
+        && state.queue_len == 0
+        && state.last_refusal == 0
+    {
+        return None;
+    }
+    let status = last_refusal(state).map_or_else(
+        || match state.last_outcome {
+            CommandOutcome::None => "CMD NONE",
+            CommandOutcome::Pending => "CMD PENDING",
+            CommandOutcome::Accepted => "CMD ACCEPTED",
+            CommandOutcome::Refused => "CMD REFUSED - SEE CONSOLE",
+            CommandOutcome::Stale => "CMD STALE - SELECT AGAIN",
+        },
+        refusal_text,
+    );
+    let selected = state.selection_kind != SelectionKind::None;
+    // "SELECT FLT " or "SELECT RAW " and six hex digits.
+    let widest = status.chars().count().max(if selected { 17 } else { 0 });
+    Some((1 + usize::from(selected), widest))
+}
+
 /// Append selected-target and command status text to the display list (core presentation only).
 /// The caller supplies the active projection so the text is placed below its reserved legend
 /// strip and clear of higher-priority filled rectangles, or refused before list mutation.

@@ -823,10 +823,13 @@ This check is a library. No product binary runs it yet, and it has been run only
   - **Tests.** `tools/oa-web-demo/ci/test_layout.mjs` (the size at 1366 and at 1920, the order of the lines, the edges, typed
     text, an answer and a selected aircraft's flight data from the engine, the console under the scope on a narrow window).
 - **OA-DEMO-031** The text on the web demo's scope has five sizes, 100, 125, 150, 175 and 200 percent of the sizes the scope
-  draws at 100, set by two buttons "A-" and "A+" beside the Full screen button and shown as a percentage. At each step every
-  scope text is drawn at the size the display crate's scaling gives (a data block at 10, 13, 15, 18 and 20 px), each size
-  rounded to the nearest pixel and never below today's, with the line pitches and anchors following the size, and a click on a
-  data block's text selects its aircraft at every size. The frame's console band keeps its size at every step, as the page's
+  draws at 100, set by two buttons "A-" and "A+" beside the Full screen button and shown as a percentage. At each step the
+  data blocks, the conflict alert text, the map names and the drill notices are drawn at the size the display crate's scaling
+  gives (a data block at 10, 13, 15, 18 and 20 px), each size rounded to the nearest pixel and never below today's, with the
+  line pitches and anchors following the size, and a click on a data block's text selects its aircraft at every size. The
+  header band (the readout, the sector's labels, the status lines and the interaction status) scales to 125 percent and no
+  further, with its rows where they are at 100 percent and a text that does not fit beside another on a line of its own. Above
+  100 percent the conflict alert banner stands in the corner of the map area that covers the least of the sector's interior. The frame's console band keeps its size at every step, as the page's
   console shows its lines in large type of its own. Until a button is pressed the page chooses the smallest step at which a
   data block's cap height shows at 9 CSS px or more at the scope's shown width, and at most 200, on load and when full screen is
   entered or left only. A value that is not a step is refused, and so is a step whose layout does not fit the frame (the status

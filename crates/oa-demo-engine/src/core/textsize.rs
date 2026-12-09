@@ -13,7 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use oa_display::core::alert_list;
 use oa_display::core::eram;
-use oa_display::core::list::{DisplayList, ALIGN_LEFT};
+use oa_display::core::list::{DisplayList, ALIGN_LEFT, ALIGN_RIGHT};
 use oa_display::core::palette;
 use oa_display::core::profile::{follow_size, scaled_px, text_sizes_scaled, TextSizes};
 use oa_display::core::traffic::caps_add;
@@ -21,9 +21,6 @@ use oa_display::core::traffic::caps_add;
 /// The steps the page offers, percent of today's sizes.
 pub const TEXT_STEPS: [u16; 5] = [100, 125, 150, 175, 200];
 
-/// Where the header's first row starts and how far its last row's text is from the band's bottom, pixels.
-const HEADER_TOP_PX: i32 = 4;
-const HEADER_BOTTOM_PX: i32 = 4;
 /// The left edge of the header's rows, and the widest a line of them may be, pixels.
 const HEADER_LEFT_PX: i32 = 8;
 const HEADER_LINE_PX: i32 = SCOPE_FRAME_PX as i32 - 2 * HEADER_LEFT_PX;
@@ -33,8 +30,9 @@ const MIN_MAP_PX: u32 = 420;
 const BANNER_GAP_PX: i32 = 8;
 /// The smallest size a status line is cut down to when it is too wide: today's.
 const STATUS_FLOOR_PX: u8 = 12;
-/// The rows of the interaction status the header holds: the selection and the command status.
-const INTERACTION_ROWS: i32 = 2;
+/// The scale the header's rows stop at, percent: above it the data blocks, the alert text, the map names and the notices
+/// go on growing and the header does not.
+pub(super) const HEADER_CAP_PERCENT: u16 = 125;
 /// Lines the header band holds at most above 100 percent, and the bytes each takes in the display list.
 const HEADER_LINES_MAX: usize = 24;
 const HEADER_LINE_BYTES: usize = 96;
@@ -48,15 +46,26 @@ pub(super) struct HeaderLine {
     pub text: String,
 }
 
-/// The header band at a text size above 100 percent.
+/// Where the interaction status stands in the header: right-aligned at `right_edge` beside the first rows when its text
+/// fits there, else at the left under them. `y` is the top of its first row, `size` the largest it is drawn at.
+pub(super) struct InteractionSpot {
+    pub right_edge: Option<i32>,
+    pub y: i32,
+    pub size: u8,
+}
+
+/// The header band at a text size above 100 percent: today's rows at the capped size, each pair of left and right
+/// texts side by side where they fit and the right one on a line of its own where they do not.
 pub(super) struct HeaderPlan {
     /// The lines the engine draws: the readout, the map label, the terrain, desk and job lines, and what the demo lacks.
     pub lines: Vec<HeaderLine>,
     /// The band's height, pixels.
     pub height: u32,
-    /// The top of the first row of the interaction status, and of the conflict alert status line.
-    pub interaction_y: i32,
+    /// Where the interaction status goes, when there is one.
+    pub interaction: Option<InteractionSpot>,
+    /// The top and the size of the conflict alert status line.
     pub ca_status_y: i32,
+    pub ca_size: u8,
 }
 
 /// `base` at `percent`, the scope's own rounding; `base` where the percent is refused.
@@ -136,8 +145,11 @@ pub(super) fn fit_row_width(list: &mut DisplayList, n: usize, max_px: i32, floor
 }
 
 /// Moves the rows of the selection and command status to their place in the header, a row under the one before, each at
-/// the size the display crate drew it.
+/// the size the display crate drew it or the spot's, whichever is smaller.
 pub(super) fn place_interaction_rows(list: &mut DisplayList, plan: &HeaderPlan) {
+    let Some(spot) = &plan.interaction else {
+        return;
+    };
     let mut rows: Vec<usize> = (0..list.texts.y.len())
         .filter(|&n| {
             list.texts.layer.get(n) == Some(&oa_display::core::interaction::LAYER_INTERACTION)
@@ -147,20 +159,43 @@ pub(super) fn place_interaction_rows(list: &mut DisplayList, plan: &HeaderPlan) 
         })
         .collect();
     rows.sort_by_key(|&n| list.texts.y.get(n).copied().unwrap_or(0));
-    let mut y = plan.interaction_y;
+    let mut y = spot.y;
     for n in rows {
-        let size = list.texts.size.get(n).copied().unwrap_or(12);
+        let size = list.texts.size.get(n).copied().unwrap_or(12).min(spot.size);
+        let chars = list.texts.len.get(n).copied().unwrap_or(0) as usize;
+        if let Some(slot) = list.texts.size.get_mut(n) {
+            *slot = size;
+        }
         if let Some(slot) = list.texts.y.get_mut(n) {
             *slot = y * 16;
         }
+        let x = spot
+            .right_edge
+            .map_or(HEADER_LEFT_PX, |edge| edge - text_width_px(chars, size));
         if let Some(slot) = list.texts.x.get_mut(n) {
-            *slot = HEADER_LEFT_PX * 16;
+            *slot = x.max(HEADER_LEFT_PX) * 16;
         }
         y += row_pitch(size);
     }
 }
 
+/// The width of `chars` characters of `size` text, pixels.
+pub(super) fn text_width_px(chars: usize, size: u8) -> i32 {
+    if chars == 0 {
+        return 0;
+    }
+    let units = i32::try_from(6 * chars)
+        .unwrap_or(i32::MAX)
+        .saturating_sub(2);
+    units.saturating_mul(i32::from(size)) / 6
+}
+
 impl DemoEngine {
+    /// The area of the sector's interior the conflict alert banner covered in the last frame, pixels.
+    pub const fn banner_cover_px(&self) -> u32 {
+        self.banner_cover
+    }
+
     /// The text size of the scope, percent of today's: one of [`TEXT_STEPS`].
     pub const fn text_percent(&self) -> u16 {
         self.text_percent
@@ -189,7 +224,7 @@ impl DemoEngine {
         self.header_height = if percent == 100 {
             DEMO_HEADER_PX
         } else {
-            self.header_plan(percent, &sizes).height
+            self.header_plan(percent).height
         };
         // The list has the room of 100 percent, and above it the room for the header's lines cut at the frame's width.
         let extra = oa_display::core::list::ListCaps {
@@ -219,7 +254,7 @@ impl DemoEngine {
     /// Whether the scope's layout at `percent` fits the frame: the band of the header, the banner under it and the list.
     fn text_layout_fits(&self, percent: u16, sizes: &TextSizes) -> Result<(), EngineError> {
         let refuse = |why: &'static str| Err(EngineError::Workstation(why));
-        let plan = self.header_plan(percent, sizes);
+        let plan = self.header_plan(percent);
         let console = i32::try_from(DEMO_CONSOLE_TOP_PX).unwrap_or(i32::MAX);
         if DEMO_CONSOLE_TOP_PX.saturating_sub(plan.height) < MIN_MAP_PX {
             return refuse("the header at this text size leaves the map too little room");
@@ -294,60 +329,147 @@ impl DemoEngine {
         String::from(text_str(&setting))
     }
 
-    /// The rows of the header at `percent` above 100: one column at the left, each row cut into lines of the frame's
-    /// width, the readout first and the interaction status held two rows; the workstation's own mark is under the opaque
-    /// band, as at 100 percent, and takes no row. No row shares a line with
-    /// another, so the band is as high as its lines.
-    pub(super) fn header_plan(&self, percent: u16, sizes: &TextSizes) -> HeaderPlan {
-        let (small, dim) = (scaled(percent, 9), scaled(percent, 10));
+    /// The rows of the header at `percent` above 100. The header scales to [`HEADER_CAP_PERCENT`] at most, and its rows
+    /// stand where they stand at 100 percent, scaled: the readout right-aligned at the top, the sector's two label rows,
+    /// the conflict alert status, the terrain and sign-in lines and what the demo lacks. A text that shares a row with
+    /// another at 100 percent does so while the two fit the frame, and goes on a line of its own where they do not.
+    pub(super) fn header_plan(&self, percent: u16) -> HeaderPlan {
+        let hp = percent.min(HEADER_CAP_PERCENT);
+        let (small, dim, ca) = (scaled(hp, 9), scaled(hp, 10), scaled(hp, 12));
+        let sy = |v: i32| (v * i32::from(hp) + 50) / 100;
         let mut lines: Vec<HeaderLine> = Vec::new();
-        let mut y = HEADER_TOP_PX;
-        fn put(lines: &mut Vec<HeaderLine>, y: &mut i32, text: &str, size: u8) {
-            for line in wrap_words(text, size, HEADER_LINE_PX) {
+        let mut off = 0_i32;
+        let right_edge = SCOPE_FRAME_PX as i32 - HEADER_LEFT_PX;
+        lines.push(HeaderLine {
+            x: right_edge,
+            y: sy(4),
+            size: dim,
+            align: ALIGN_RIGHT,
+            text: self.readout_text(),
+        });
+        // A left text wrapped to the frame at the row `base` (plus what the rows above added), and a right text beside
+        // its first line when both fit, else on a line of its own under it. Returns the first line's width.
+        let put = |lines: &mut Vec<HeaderLine>,
+                   off: &mut i32,
+                   base: i32,
+                   left: &str,
+                   size: u8,
+                   right: Option<(&str, u8)>| {
+            let wrapped = if left.is_empty() {
+                Vec::new()
+            } else {
+                wrap_words(left, size, HEADER_LINE_PX)
+            };
+            let first = wrapped
+                .first()
+                .map_or(0, |l| text_width_px(l.chars().count(), size));
+            let y0 = base + *off;
+            let rows = i32::try_from(wrapped.len()).unwrap_or(1);
+            for (k, line) in wrapped.into_iter().enumerate() {
                 lines.push(HeaderLine {
                     x: HEADER_LEFT_PX,
-                    y: *y,
+                    y: y0 + i32::try_from(k).unwrap_or(0) * row_pitch(size),
                     size,
                     align: ALIGN_LEFT,
                     text: line,
                 });
-                *y += row_pitch(size);
             }
-        }
-        put(&mut lines, &mut y, &self.readout_text(), dim);
-        let interaction_y = y;
-        y += INTERACTION_ROWS * row_pitch(scaled(percent, 12));
+            let mut extra = (rows - 1).max(0) * row_pitch(size);
+            if let Some((text, rsize)) = right.filter(|(t, _)| !t.is_empty()) {
+                let w = text_width_px(text.chars().count(), rsize);
+                let ry = if first + w + 2 * HEADER_LEFT_PX <= HEADER_LINE_PX {
+                    y0
+                } else {
+                    extra += row_pitch(rsize);
+                    y0 + rows.max(1) * row_pitch(size)
+                };
+                lines.push(HeaderLine {
+                    x: right_edge,
+                    y: ry,
+                    size: rsize,
+                    align: ALIGN_RIGHT,
+                    text: String::from(text),
+                });
+            }
+            *off += extra;
+            first
+        };
+        let (mut whose, mut position) = (String::new(), String::new());
         if let super::MapKind::Custom(data) = &self.map {
             if let Some(label) = &data.label {
-                let (whose, position) = label.split_once("  POSITION ").unwrap_or((label, ""));
-                put(&mut lines, &mut y, whose, small);
-                if !position.is_empty() {
-                    let mut rest = String::from("POSITION ");
-                    rest.push_str(position);
-                    put(&mut lines, &mut y, &rest, small);
+                let (w, p) = label.split_once("  POSITION ").unwrap_or((label, ""));
+                whose.push_str(w);
+                if !p.is_empty() {
+                    position.push_str("POSITION ");
+                    position.push_str(p);
                 }
             }
         }
-        let ca_status_y = y;
-        y += row_pitch(sizes.ca_status);
-        let terrain = self.terrain_status_line();
+        let wl0 = put(&mut lines, &mut off, sy(18), &whose, small, None);
+        let wl1 = put(&mut lines, &mut off, sy(32), &position, small, None);
+        // The interaction status: beside the label rows when its widest row fits there at a size from the scaled 12 px
+        // down to 12, else at the left under them, which makes the band as many rows taller as it has.
+        let mut interaction = None;
+        if let Some((rows, chars)) =
+            oa_display::core::interaction::interaction_extent(&self.interaction)
+        {
+            let big = scaled(hp, 12);
+            let room = HEADER_LINE_PX - wl0.max(wl1) - 2 * HEADER_LEFT_PX;
+            let fit = (12..=big).rev().find(|&s| text_width_px(chars, s) <= room);
+            interaction = Some(match fit {
+                Some(size) => InteractionSpot {
+                    right_edge: Some(right_edge),
+                    y: sy(22),
+                    size,
+                },
+                None => {
+                    let y = sy(32) + off + row_pitch(small);
+                    off += i32::try_from(rows).unwrap_or(2) * row_pitch(big);
+                    InteractionSpot {
+                        right_edge: None,
+                        y,
+                        size: big,
+                    }
+                }
+            });
+        }
+        let ca_status_y = sy(50) + off;
+        let job = self.job_status_text();
+        put(
+            &mut lines,
+            &mut off,
+            sy(70),
+            &self.terrain_status_line(),
+            dim,
+            None,
+        );
         let desk = self
             .desk
             .status_text(self.sector_position, self.last_tick_ns);
-        put(&mut lines, &mut y, &terrain, dim);
-        put(&mut lines, &mut y, &desk, dim);
-        let job = self.job_status_text();
-        if !job.is_empty() {
-            put(&mut lines, &mut y, &job, dim);
-        }
-        put(&mut lines, &mut y, NOT_IN_DEMO, small);
-        put(&mut lines, &mut y, &self.setting_text(), small);
-        let height = u32::try_from(y + HEADER_BOTTOM_PX).unwrap_or(DEMO_HEADER_PX);
+        put(
+            &mut lines,
+            &mut off,
+            sy(86),
+            &desk,
+            dim,
+            Some((job.as_str(), dim)),
+        );
+        let setting = self.setting_text();
+        put(
+            &mut lines,
+            &mut off,
+            sy(102),
+            NOT_IN_DEMO,
+            small,
+            Some((setting.as_str(), small)),
+        );
+        let height = u32::try_from(sy(120) + off).unwrap_or(DEMO_HEADER_PX);
         HeaderPlan {
             lines,
             height,
-            interaction_y,
+            interaction,
             ca_status_y,
+            ca_size: ca,
         }
     }
 
@@ -358,6 +480,10 @@ impl DemoEngine {
     ) -> Result<(), oa_display::core::list::DisplayError> {
         use oa_display::core::list::push_text;
         let starting = self.ca_starting();
+        let ca_sizes = TextSizes {
+            ca_status: plan.ca_size,
+            ..self.sizes
+        };
         let at = (HEADER_LEFT_PX * 16, plan.ca_status_y * 16);
         let before = self.display_list.texts.x.len();
         if starting {
@@ -365,7 +491,7 @@ impl DemoEngine {
                 &mut self.display_list,
                 at,
                 ALIGN_LEFT,
-                &self.sizes,
+                &ca_sizes,
             )?;
         } else {
             oa_display::core::safety::build_ca_status_with(
@@ -378,7 +504,7 @@ impl DemoEngine {
                     at,
                     align: ALIGN_LEFT,
                 },
-                &self.sizes,
+                &ca_sizes,
             )?;
         }
         // The line is drawn whole by the display crate, so a long one is made smaller and not cut.
@@ -402,17 +528,63 @@ impl DemoEngine {
         Ok(())
     }
 
-    /// The bottom of the conflict alert banner or list in its largest form at the current size, pixels: where the drill
-    /// notices start under them.
+    /// Where the conflict alert banner of `rows` rows and `more` unlisted pairs stands above 100 percent, and the area of
+    /// the sector's interior it covers there, pixels: the corner of the map area, of the four, that hides the least of the
+    /// ring, the top left on a tie. The area is counted on a grid of 4 px.
+    pub(super) fn banner_spot(&self, rows: usize, more: usize) -> ((i32, i32), u32) {
+        let size = self.sizes.banner;
+        let (w, h) = (
+            eram::banner_width_px_at(size),
+            eram::banner_height_px_at(rows, more, size),
+        );
+        let frame = i32::try_from(SCOPE_FRAME_PX).unwrap_or(960);
+        let top = i32::try_from(self.header_px()).unwrap_or(0) + BANNER_GAP_PX;
+        let bottom = i32::try_from(DEMO_CONSOLE_TOP_PX).unwrap_or(842) - BANNER_GAP_PX - h;
+        let ring: Vec<(i32, i32)> = match &self.map {
+            super::MapKind::Custom(data) => data
+                .sector
+                .iter()
+                .filter_map(|&(lat, lon)| super::project(&self.projection, lat, lon))
+                .collect(),
+            super::MapKind::Ord => Vec::new(),
+        };
+        let inside = |x: i32, y: i32| {
+            let (px, py) = (i64::from(x) * 16, i64::from(y) * 16);
+            let mut yes = false;
+            for pair in ring.windows(2) {
+                if let [(x1, y1), (x2, y2)] = *pair {
+                    let (x1, y1, x2, y2) =
+                        (i64::from(x1), i64::from(y1), i64::from(x2), i64::from(y2));
+                    if (y1 > py) != (y2 > py) && px < x1 + (py - y1) * (x2 - x1) / (y2 - y1) {
+                        yes = !yes;
+                    }
+                }
+            }
+            yes
+        };
+        let mut best = ((HEADER_LEFT_PX, top), u32::MAX);
+        for (x, y) in [
+            (HEADER_LEFT_PX, top),
+            (frame - HEADER_LEFT_PX - w, top),
+            (HEADER_LEFT_PX, bottom),
+            (frame - HEADER_LEFT_PX - w, bottom),
+        ] {
+            let mut count = 0_u32;
+            for sy in (y..y + h).step_by(4) {
+                for sx in (x..x + w).step_by(4) {
+                    count += u32::from(inside(sx, sy));
+                }
+            }
+            if count * 16 < best.1 {
+                best = ((x, y), count * 16);
+            }
+        }
+        best
+    }
+
+    /// The top of the map area, pixels: where the drill notices start, under the header band.
     pub(super) fn conflict_alerts_bottom_px(&self) -> i32 {
-        let top = i32::try_from(self.header_px())
-            .unwrap_or(0)
-            .saturating_add(BANNER_GAP_PX);
-        top.saturating_add(eram::banner_height_px_at(
-            eram::BANNER_ROWS,
-            1,
-            self.sizes.banner,
-        ))
+        i32::try_from(self.header_px()).unwrap_or(0)
     }
 
     /// Whether the conflict alert has not yet reported: its net is running and its first scan has not completed.
