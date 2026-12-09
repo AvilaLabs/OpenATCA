@@ -830,7 +830,7 @@ fn the_reserved_limit_check_fails_over_the_limit_and_passes_at_and_under_it() {
         )
     );
     // The measured figure of the design row is inside it with headroom.
-    assert_eq!(check_reserved_limit(67_334_701, limit), Ok(()));
+    assert_eq!(check_reserved_limit(67_334_861, limit), Ok(()));
 }
 
 // The radar memory row (OA-REG-098): the fusion over the 543 sites of the synthetic CONUS grid

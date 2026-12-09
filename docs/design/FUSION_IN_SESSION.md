@@ -148,7 +148,7 @@ log is replayed through the library; that is recorded as a hole in OA-REG-098.
 
 Measured at 543 sites (`the_543_site_fusion_reserves_a_bounded_amount_once`). The registration history and the
 registration reference slots are reserved only when registration is on. With registration off, the default, the
-fusion shell reserves 67,334,701 bytes at attach; with registration on it reserves 432,035,221 bytes. Two sites
+fusion shell reserves 67,334,861 bytes at attach; with registration on it reserves 432,035,381 bytes. Two sites
 reserve 35,658,345 bytes off and 37,001,625 on. The default reservation is 0.67 times the 100 MB the 0.1.0 memory
 target allows for a whole session. It was 204,794,073 (2.0 times) before the cut of row w2-47 memory: the plots and
 decisions of a bucket lie in one pool of at most 16,384 (the pending plots) shared by all sources, the other lists of an
