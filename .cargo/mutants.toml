@@ -43,6 +43,12 @@ exclude_re = [
   # are saved, so the room guard is never reached and `<` and `<=` save the same states. (`==` and the
   # other mutants of the line stay and are killed.)
   '^crates/oa-display/src/core/raster_inc\.rs:\d+:\d+: replace < with <= in frame_digest_incremental$',
+  # `mod abi` is compiled only for wasm32, and the oa-trace classcheck pins it exactly, so a native
+  # `cargo test` never builds `ws_hover` and its return-value mutants can only be reported as missed.
+  # It only forwards to `WebDemo::hover` in oa-demo-engine, which is mutated and tested natively
+  # (tests/select.rs, tests/select_geometry.rs), and returns `with_demo`'s status. The wasm parity
+  # check (tools/oa-web-demo/check_parity.mjs) calls it in the browser build.
+  '^tools/oa-web-demo/src/abi\.rs:\d+:\d+: replace ws_hover -> i32 with (-1|0|1)$',
 ]
 # The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
 # that the input crate itself compiles only under `cfg(test)`; their own tests judge them.
