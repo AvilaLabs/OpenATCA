@@ -897,6 +897,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     altitude in feet, east and north velocity in millimetres a second, the tracker's flags), and `alerts.tsv`, a line
     for each conflict-alert episode the session closed and, at the end, each still open. Terrain, final-monitor and
     Mode C alerts are not in it yet. It changes no output of the run, which a test checks by the safety digest.
+  - **Memory series (row w2-66).** `--memory-series` (needs `--record DIR`) appends to `memory-series.tsv`, once every 60
+    updates, one line for the process (`VmRSS`, `VmHWM`) and one for each structure the session itemises: the runtime's
+    tables as `--memory` reads them, and what the run holds beside them (the per-update records, the command runner's
+    display buffers and samples, the input log's compressors and digests, the grader files' buffers). The file is
+    written as the run goes and nothing in the run grows with it. It changes no output of the run, which a test
+    checks by the safety digest. A validation tool, `validation/oa-whole-memory-check`, links a counting allocator
+    that adds the live heap to each sample and names the big buffers alive at the last one; it is a separate
+    program, so the product binary carries no allocator hook.
   - **Without flight plans.** Flight plans do not exist in this phase, so the conflict probe runs its cycle over no
     flights and probes no pair, route conformance counts every track as having no flight, the Mode C alert has no
     controlled track and forms no pair, and the level bust alert has no assigned altitude to hold a track to and looks

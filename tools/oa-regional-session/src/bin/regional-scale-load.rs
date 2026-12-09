@@ -25,7 +25,7 @@ use oa_regional_session::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--memory-series] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -91,6 +91,7 @@ struct Args {
     command_seed: u64,
     safety_digest: bool,
     grade_files: bool,
+    memory_series: bool,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -141,6 +142,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         commands: None,
         command_seed: 1,
         safety_digest: false,
+        memory_series: false,
         grade_files: false,
     };
     while let Some(flag) = args.next() {
@@ -205,6 +207,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--command-seed" => out.command_seed = number(args.next())?,
             "--safety-digest" => out.safety_digest = true,
             "--grade-files" => out.grade_files = true,
+            "--memory-series" => out.memory_series = true,
             "--record" => {
                 out.record = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
             }
@@ -241,6 +244,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             commands: out.commands.is_some(),
             safety_digest: out.safety_digest,
             grade_files: out.grade_files,
+            memory_series: out.memory_series,
         },
     )?;
     if let Some(dir) = &out.frames_dir {
@@ -462,6 +466,7 @@ fn whole_nas(args: &Args) -> ExitCode {
         }),
         safety_digest: args.safety_digest,
         grade_files: args.grade_files,
+        memory_series: args.memory_series,
         from_s: args.clip.from_s,
         to_s: args.clip.to_s,
         size: args.clip.size.unwrap_or(FRAME_SIZE),

@@ -4,6 +4,7 @@
 # fresh-day-replay.service.example.
 #
 # usage: replay-day.sh --day YYYY.MM.DD [--seconds N] [--root DIR] [--snapshot FILE] [--bin FILE] [--no-commands]
+#                      [--memory-series] [--sampler]
 #
 # Reads <root>/raw/adsblol/<day>/zjx-<day>.oaf (made by fetch-adsblol-day.sh) and writes a new
 # folder <root>/derived/fresh-day/<day>[-<n>s] holding the binary's SHA-256, the snapshot's,
@@ -19,6 +20,8 @@ bin=$repo/target/release/regional-scale-load
 snapshot=""
 day=""
 commands=1
+memory_series=0
+sampler=0
 seconds=""
 while [ $# -gt 0 ]; do
     case $1 in
@@ -28,6 +31,8 @@ while [ $# -gt 0 ]; do
         --snapshot) snapshot=${2:?--snapshot needs a value}; shift 2 ;;
         --bin) bin=${2:?--bin needs a value}; shift 2 ;;
         --no-commands) commands=0; shift ;;
+        --memory-series) memory_series=1; shift ;;
+        --sampler) sampler=1; shift ;;
         *) echo "replay-day: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -56,11 +61,15 @@ export OPENATCA_DATA=$root
 status=0
 # One command every ten seconds, with the input log kept as a rolling two-hour window (row w2-66).
 cmd_args=()
+mem_args=()
+if [ "$memory_series" = 1 ]; then mem_args=(--memory-series); fi
 if [ "$commands" = 1 ]; then mkdir "$out/input-log"; cmd_args=(--commands "$out/input-log"); fi
 "$out/regional-scale-load" --whole-nas --daily --pace --progress \
     --clip "$clip" --snapshot "$snapshot" ${seconds:+--to "$seconds"} \
-    --record "$out" --grade-files "${cmd_args[@]}" > "$out/report.txt" 2> "$out/run.log" &
+    --record "$out" --grade-files "${mem_args[@]}" "${cmd_args[@]}" > "$out/report.txt" 2> "$out/run.log" &
 child=$!
+# The load that is not the run's own, a line a second, until the run ends (pressure-sample.sh).
+if [ "$sampler" = 1 ]; then "$(dirname "$0")/pressure-sample.sh" "$out/pressure.tsv" "$child" & fi
 # The unit's stop reaches this shell only: pass it on, so the replay is not left running.
 trap 'kill "$child" 2>/dev/null || true' TERM INT
 wait "$child" || status=$?

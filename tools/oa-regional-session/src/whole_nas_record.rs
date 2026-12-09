@@ -16,6 +16,7 @@
 //! terrain warning without terrain, and the others have no real adaptation values.
 
 use crate::runtime::RegionalFrame;
+use crate::scale_memory::{Bytes, Rows};
 use oa_deflate::GzipWriter;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -35,6 +36,34 @@ pub struct DayRecorder {
     /// Compressed bytes written to the track files.
     pub track_bytes: u64,
     last_open: Vec<oa_ca::Alert>,
+}
+
+impl DayRecorder {
+    /// The recorder's buffers, for the memory series.
+    pub fn memory_rows(&self, rows: &mut Rows) {
+        rows.vec(
+            "run",
+            "recorder block buffer (DayRecorder.block)",
+            &self.block,
+        );
+        rows.vec(
+            "run",
+            "recorder open alerts (DayRecorder.last_open)",
+            &self.last_open,
+        );
+        let gz = self
+            .gz
+            .as_ref()
+            .map_or(0, |(gz, _, _)| gz.reserved_bytes() as u64);
+        rows.counted(
+            "run",
+            "recorder track compressor (GzipWriter, fixed)",
+            Bytes {
+                reserved: gz,
+                used: gz,
+            },
+        );
+    }
 }
 
 fn create(path: &Path) -> Result<File, String> {

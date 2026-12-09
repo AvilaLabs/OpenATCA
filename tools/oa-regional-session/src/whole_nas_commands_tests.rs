@@ -169,3 +169,72 @@ fn the_grade_files_hold_a_block_per_update_with_every_live_track_and_change_no_d
     assert!(alerts.starts_with("state\taddr_a\taddr_b"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// REQ: OA-REG-097
+#[test]
+fn the_memory_series_itemises_the_run_and_the_two_display_buffers_and_changes_no_digest() {
+    let dir = std::env::temp_dir().join(format!("oa-memory-series-{}", std::process::id()));
+    let log = dir.join("input-log");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&log).unwrap();
+    let plain = run(None);
+    let config = WholeNasConfig {
+        pace: true,
+        safety_digest: true,
+        grade_files: true,
+        memory_series: true,
+        record: Some(dir.clone()),
+        commands: Some(CommandConfig {
+            dir: log,
+            seed: 3,
+            every_s: 1,
+        }),
+        ..WholeNasConfig::default()
+    };
+    let with = run_whole_nas_events(
+        &config,
+        |sink| -> Result<Option<NormalizedStreamSummary>, String> {
+            for second in 1..=12 {
+                for event in events_at(second) {
+                    sink(event)?;
+                }
+            }
+            Ok(None)
+        },
+    )
+    .unwrap();
+    assert_eq!(with.safety_sha256, plain.safety_sha256);
+    let text = std::fs::read_to_string(dir.join("memory-series.tsv")).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "second\tholder\tstructure\treserved_bytes\tused_bytes\tlen_bytes"
+    );
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
+    assert!(rows.iter().all(|r| r.len() == 6 && r[0] == "0"));
+    let find = |name: &str| rows.iter().find(|r| r[2] == name).map(|r| r[3]);
+    // Two native frames of 1920 x 1080 x 4 bytes, the display's and its second buffer.
+    assert_eq!(
+        find("command display native frame (Commands.native)"),
+        Some("8294400")
+    );
+    assert_eq!(
+        find("command display second buffer (Commands.back)"),
+        Some("8294400")
+    );
+    for name in [
+        "per-update records (Stepper.updates)",
+        "recorder block buffer (DayRecorder.block)",
+        "recorder track compressor (GzipWriter, fixed)",
+        "input log compressor (GzipWriter, fixed)",
+        "input log evidence compressor (GzipWriter, fixed)",
+        "command samples (Commands.samples)",
+    ] {
+        assert!(find(name).is_some(), "{name}");
+    }
+    assert!(rows
+        .iter()
+        .any(|r| r[1] == "process" && r[2] == "VmRSS KiB"));
+    assert!(rows.iter().any(|r| r[1] == "runtime"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

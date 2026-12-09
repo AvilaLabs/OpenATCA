@@ -242,6 +242,18 @@ impl Compressor {
         self.level
     }
 
+    /// Bytes the compressor holds for its whole life: the struct and its buffers. Fixed at
+    /// creation, whatever is written.
+    pub fn reserved_bytes(&self) -> usize {
+        core::mem::size_of::<Self>()
+            + self.buf.len()
+            + self.head.len() * core::mem::size_of::<u32>()
+            + self.prev.len() * core::mem::size_of::<u32>()
+            + self.tok_dist.len() * core::mem::size_of::<u16>()
+            + self.tok_val.len() * core::mem::size_of::<u16>()
+            + self.ob.len()
+    }
+
     /// Forget all input and start a new stream. Does not allocate.
     pub fn reset(&mut self) {
         self.head.fill(NIL);

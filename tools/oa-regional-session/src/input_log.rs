@@ -629,6 +629,11 @@ pub struct InputLogWriter<W: Write> {
 }
 
 impl<W: Write> InputLogWriter<W> {
+    /// The sink the records are written to.
+    pub fn sink(&self) -> &W {
+        &self.sink
+    }
+
     /// Writes the header for `adaptation` and starts the chain.
     pub fn new(
         mut sink: W,
@@ -1574,6 +1579,11 @@ pub struct LogStop {
 }
 
 impl<W: Write> SessionLog<W> {
+    /// The sink of the log, for what it holds in memory.
+    pub fn sink(&self) -> &W {
+        self.log.sink()
+    }
+
     /// A log with no durability step (a memory or test sink).
     pub fn new(
         adaptation: [u8; 32],

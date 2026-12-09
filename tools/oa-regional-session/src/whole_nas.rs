@@ -26,6 +26,7 @@
 //! frame, a hash or a decision (RULESET B6).
 
 use crate::input::NormalizedEvent;
+use crate::memory_series::Series;
 use crate::recordings_reader::RecordingSource;
 use crate::recordings_stream::{stream_normalized_events, NormalizedStreamSummary, StreamInput};
 use crate::runtime::{
@@ -36,7 +37,7 @@ use crate::runtime::{
 };
 use crate::scale_clip::Ticker;
 use crate::scale_load::LoadVariant;
-use crate::scale_memory::MemorySampler;
+use crate::scale_memory::{Bytes, MemorySampler, Rows};
 use crate::scale_run::{
     centre_for, measure_step, measure_step_with, peak_rss_kib, percentile, profile_for,
 };
@@ -411,6 +412,9 @@ pub struct WholeNasConfig {
     pub safety_digest: bool,
     /// Write `tracks-HHHH.bin.gz` and `alerts.tsv` to `record` for the grader.
     pub grade_files: bool,
+    /// Write `memory-series.tsv` to `record`: the process and every itemised structure once a
+    /// minute of updates.
+    pub memory_series: bool,
 }
 
 impl Default for WholeNasConfig {
@@ -430,6 +434,7 @@ impl Default for WholeNasConfig {
             commands: None,
             safety_digest: false,
             grade_files: false,
+            memory_series: false,
         }
     }
 }
@@ -607,6 +612,9 @@ pub struct WholeNasRun {
     pub track_bytes: u64,
 }
 
+/// The holder of the rows of what a whole-NAS run keeps beside the runtime, in the memory series.
+const RUN_HOLDER: &str = "run";
+
 struct Stepper<'a> {
     config: &'a WholeNasConfig,
     /// Built at the first cutoff of the clip, which admits the manifest's weather.
@@ -627,6 +635,7 @@ struct Stepper<'a> {
     real_pairs: usize,
     commands: Option<Commands>,
     recorder: Option<DayRecorder>,
+    series: Option<Series>,
     safety: [u8; 32],
     /// Updates already written to the hourly record.
     hourly_written: usize,
@@ -636,6 +645,37 @@ struct Stepper<'a> {
 }
 
 impl Stepper<'_> {
+    /// Appends the memory sample of update `second` to `memory-series.tsv`: the runtime's tables
+    /// and what this run holds beside it, each by name.
+    fn write_series(&mut self, second: u32) -> Result<(), String> {
+        let (Some(series), Some(runtime)) = (self.series.as_mut(), self.runtime.as_ref()) else {
+            return Ok(());
+        };
+        let mut rows = Rows::default();
+        runtime.memory_rows(&mut rows);
+        rows.vec(
+            RUN_HOLDER,
+            "per-update records (Stepper.updates)",
+            &self.updates,
+        );
+        let kinds = self.warnings.len() as u64;
+        rows.counted(
+            RUN_HOLDER,
+            "scope warning kinds (Stepper.warnings, entries)",
+            Bytes {
+                reserved: kinds,
+                used: kinds,
+            },
+        );
+        if let Some(commands) = &self.commands {
+            commands.memory_rows(&mut rows);
+        }
+        if let Some(recorder) = &self.recorder {
+            recorder.memory_rows(&mut rows);
+        }
+        series.write(second, &rows)
+    }
+
     /// Appends the record of every full hour of updates not yet written, and with `last` the
     /// rest: a line of `hourly.tsv`, and the rows of `updates.csv` and (paced) `margins.csv`.
     /// Each file starts with its header, written with its first rows.
@@ -725,6 +765,9 @@ impl Stepper<'_> {
         }
         if let (true, Some(dir)) = (self.config.grade_files, self.config.record.as_deref()) {
             self.recorder = Some(DayRecorder::start(dir)?);
+        }
+        if let (true, Some(dir)) = (self.config.memory_series, self.config.record.as_deref()) {
+            self.series = Some(Series::create(dir)?);
         }
         if let Some(config) = &self.config.commands {
             self.commands = Some(Commands::start(config, &mut runtime, self.config.size)?);
@@ -843,6 +886,9 @@ impl Stepper<'_> {
             };
             writer.after_update(runtime, self.updates.len() as u64, &row)?;
         }
+        if Series::due(index) {
+            self.write_series(index)?;
+        }
         self.write_hourly(false)?;
         self.mark = Instant::now();
         Ok(())
@@ -938,6 +984,7 @@ pub fn run_whole_nas_events(
         real_pairs: 0,
         commands: None,
         recorder: None,
+        series: None,
         safety: [0; 32],
         hourly_written: 0,
         mark: Instant::now(),
@@ -1507,6 +1554,7 @@ pub struct OptionsGiven {
     pub commands: bool,
     pub safety_digest: bool,
     pub grade_files: bool,
+    pub memory_series: bool,
 }
 
 /// The reason an option is refused, or `Ok`: the whole-NAS options mean nothing without
@@ -1526,6 +1574,7 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
             ("--commands", given.commands),
             ("--safety-digest", given.safety_digest),
             ("--grade-files", given.grade_files),
+            ("--memory-series", given.memory_series),
         ] {
             if set {
                 return Err(format!("regional-scale-load: {name} needs --whole-nas"));
@@ -1535,6 +1584,8 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
         return Err("regional-scale-load: --commands needs --pace and --record DIR".to_string());
     } else if given.grade_files && !given.record {
         return Err("regional-scale-load: --grade-files needs --record DIR".to_string());
+    } else if given.memory_series && !given.record {
+        return Err("regional-scale-load: --memory-series needs --record DIR".to_string());
     } else if given.frames_every && !given.frames_dir {
         return Err("regional-scale-load: --frames-every needs --frames-dir DIR".to_string());
     } else if given.frames_view && !given.frames_dir {
@@ -2088,6 +2139,7 @@ mod tests {
             commands: None,
             safety_digest: false,
             grade_files: false,
+            memory_series: false,
         };
         let run = run_whole_nas_events(&config, feed_seconds(&[1, 2, 3, 4, 5, 6])).unwrap();
         let seconds: Vec<u32> = run.updates.iter().map(|u| u.second).collect();
@@ -2426,6 +2478,35 @@ mod tests {
             refuse_options(&OptionsGiven {
                 memory: true,
                 out: true,
+                ..whole
+            }),
+            Ok(())
+        );
+    }
+
+    // REQ: OA-REG-097
+    #[test]
+    fn the_memory_series_needs_the_whole_nas_and_a_record_directory() {
+        let none = OptionsGiven::default();
+        let given = OptionsGiven {
+            memory_series: true,
+            ..none
+        };
+        assert_eq!(
+            refuse_options(&given),
+            Err("regional-scale-load: --memory-series needs --whole-nas".to_string())
+        );
+        let whole = OptionsGiven {
+            whole_nas: true,
+            ..given
+        };
+        assert_eq!(
+            refuse_options(&whole),
+            Err("regional-scale-load: --memory-series needs --record DIR".to_string())
+        );
+        assert_eq!(
+            refuse_options(&OptionsGiven {
+                record: true,
                 ..whole
             }),
             Ok(())

@@ -649,3 +649,17 @@ fn damaged_streams_never_panic_and_streaming_is_chunking_independent() {
         let _ = read_gz(&noise, chunk, InflateLimits::output_only(1 << 24));
     }
 }
+
+#[test]
+fn a_writer_holds_the_same_bytes_whatever_it_has_written() {
+    let mut writer = GzipWriter::new(1);
+    let fresh = writer.reserved_bytes();
+    // The window, the hash tables and the token and output buffers of the compressor, and no more.
+    assert!(fresh > 512 * 1024, "{fresh}");
+    let mut sink = |_: &[u8]| -> Result<(), Infallible> { Ok(()) };
+    let input: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    writer.write(&input, &mut sink).unwrap();
+    writer.finish(&mut sink).unwrap();
+    assert_eq!(writer.reserved_bytes(), fresh);
+    assert!(GzipWriter::new(9).reserved_bytes() == fresh);
+}

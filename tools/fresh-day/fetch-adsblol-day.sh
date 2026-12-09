@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Fetch one adsb.lol day archive, cut it to the ZJX + F11 area and keep only the cut (row w2-66).
 #
-# usage: fetch-adsblol-day.sh [--day YYYY.MM.DD] [--root DIR] [--arb-seg FILE] [--clip BIN]
-#                             [--margin DEG] [--resume]
+# usage: fetch-adsblol-day.sh [--day YYYY.MM.DD] [--root DIR] [--arb-seg FILE | --box LAT0,LAT1,LON0,LON1]
+#                             [--clip BIN] [--margin DEG] [--resume] [--pin FILE]
 #
 # The day defaults to the previous UTC day. The archive is the GitHub release
 # adsblol/globe_history_2026 `v<day>-planes-readsb-prod-0`, two split tar parts (.aa, .ab),
@@ -15,6 +15,10 @@
 # LOCATION_ID ZJX, both altitude structures) widened by --margin degrees (default 0.5). The
 # Orlando TRACON (F11) lies inside that box (NASR has no separate F11 boundary).
 #
+# With --box the area is given and no NASR file is read (a CI job has none). With --pin FILE the SHA-256
+# of the two tar parts must be the ones in FILE (the lines of a SHA256SUMS.tars) or the cut is not made.
+# The sealed-window guard of the clip must report 0 rows dropped, or the day is refused.
+#
 # Exit: 0 done; 2 the release is not published yet (retry later); 1 any other failure.
 # Needs only bash, curl, awk, sha256sum, date and stat.
 set -euo pipefail
@@ -25,6 +29,8 @@ data=${OA_DATA:-$HOME/Documents/Avila-Labs/openatca-data}
 day=$(date -u -d yesterday +%Y.%m.%d)
 root=$data/raw/adsblol
 arb=""
+box=""
+pin=""
 clip=$repo/target/release/oa-adsb-clip
 # The clip tool refuses every path until it knows the data root (sealed-window guard).
 export OPENATCA_DATA=$data
@@ -36,6 +42,8 @@ while [ $# -gt 0 ]; do
         --day) day=${2:?--day needs a value}; shift 2 ;;
         --root) root=${2:?--root needs a value}; shift 2 ;;
         --arb-seg) arb=${2:?--arb-seg needs a value}; shift 2 ;;
+        --box) box=${2:?--box needs a value}; shift 2 ;;
+        --pin) pin=${2:?--pin needs a value}; shift 2 ;;
         --clip) clip=${2:?--clip needs a value}; shift 2 ;;
         --margin) margin=${2:?--margin needs a value}; shift 2 ;;
         --resume) resume=1; shift ;;
@@ -51,11 +59,12 @@ case $day in [0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]) ;; *) die "bad --day $d
 case $margin in ''|*[!0-9.]*) die "bad --margin $margin" ;; esac
 [ -x "$clip" ] || die "no clip binary at $clip (cargo build --release -p oa-adsb --bin oa-adsb-clip)"
 
-# Latest NASR cycle on disk unless one is named.
-if [ -z "$arb" ]; then
+# Latest NASR cycle on disk unless one is named, or the box is given.
+if [ -z "$box" ] && [ -z "$arb" ]; then
     arb=$(ls -d "$data"/raw/nasr-*/x/ARB_SEG.csv 2>/dev/null | sort | tail -n 1 || true)
 fi
-[ -f "$arb" ] || die "no ARB_SEG.csv (give --arb-seg)"
+[ -n "$box" ] || [ -f "$arb" ] || die "no ARB_SEG.csv (give --arb-seg or --box)"
+[ -z "$pin" ] || [ -f "$pin" ] || die "no pin file $pin"
 
 # The UTC day as Unix seconds, for the cut window [from, to).
 ymd=${day//./-}
@@ -63,7 +72,7 @@ from=$(date -u -d "$ymd 00:00:00" +%s) || die "bad day $day"
 to=$((from + 86400))
 
 # ZJX box from the NASR boundary points: LAT_DECIMAL is column 12, LONG_DECIMAL column 17.
-box=$(awk -F, -v m="$margin" '
+[ -n "$box" ] || box=$(awk -F, -v m="$margin" '
     { id = $3; gsub(/"/, "", id) }
     id == "ZJX" {
         la = $12 + 0; lo = $17 + 0
@@ -74,6 +83,7 @@ box=$(awk -F, -v m="$margin" '
     }
     END { if (n) printf "%.4f,%.4f,%.4f,%.4f", a - m, b + m, c - m, d + m }' "$arb")
 [ -n "$box" ] || die "no ZJX boundary points in $arb"
+case $box in *[!0-9.,-]*) die "bad --box $box" ;; esac
 
 out=$root/$day
 if [ -e "$out" ] && [ "$resume" = 0 ]; then die "$out exists (use --resume to continue it)"; fi
@@ -82,7 +92,7 @@ mkdir -p "$out"
 
 base=https://github.com/adsblol/globe_history_2026/releases/download/v$day-planes-readsb-prod-0
 name=v$day-planes-readsb-prod-0.tar
-log "day $day box $box window $from..$to arb $arb"
+log "day $day box $box window $from..$to arb ${arb:-none}"
 
 # Remote sizes first; 404 means the release is not published yet.
 declare -A want
@@ -112,11 +122,17 @@ done
 
 ( cd "$out" && sha256sum "$name.aa" "$name.ab" > SHA256SUMS.tars )
 log "tars hashed: $(tr '\n' ' ' < "$out/SHA256SUMS.tars")"
+if [ -n "$pin" ] && ! cmp -s "$out/SHA256SUMS.tars" "$pin"; then
+    die "the tars' SHA-256 are not the pinned ones in $pin (the tars are kept)"
+fi
 
 cut=$out/zjx-$day.oaf
 rm -f "$cut" "$cut.source"
 "$clip" --out "$cut" --box "$box" --from "$from" --to "$to" "$out/$name.aa" "$out/$name.ab" \
     2> "$out/clip.log" || { cat "$out/clip.log" >&2; die "oa-adsb-clip failed (the tars are kept)"; }
+
+# The sealed-window guard of the clip tool: a day that loses rows to it is not usable here.
+grep -q '^sealed-window rows dropped: 0$' "$out/clip.log" || die "the sealed-window guard did not report 0 rows dropped (the tars are kept)"
 
 # Check the cut before the tars go: the tool exited 0 (a short archive exits 3), the cut and its
 # sidecar exist and are not empty, rows were kept, and the cut's hash is recorded.

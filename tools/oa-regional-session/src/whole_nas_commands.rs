@@ -33,6 +33,7 @@ use crate::runtime::{
     regional_adaptation_sha256, regional_enable_holds, regional_pixels, RegionalFrame,
     RegionalRuntime,
 };
+use crate::scale_memory::Rows;
 use crate::scale_response::{
     expected_text, prepare, stats, time_command, time_present, Console, Draw, Fault, Kind,
     KindStats, Observed, Sample, KINDS, LIMIT_P95_NS, NATIVE_HEIGHT, NATIVE_WIDTH,
@@ -153,6 +154,32 @@ impl Commands {
             delivered_ns: Vec::new(),
             rows_written: 0,
         })
+    }
+
+    /// The command runner's buffers and its log's, for the memory series.
+    pub fn memory_rows(&self, rows: &mut Rows) {
+        rows.vec(
+            "run",
+            "command display native frame (Commands.native)",
+            &self.native,
+        );
+        rows.vec(
+            "run",
+            "command display second buffer (Commands.back)",
+            &self.back,
+        );
+        rows.vec(
+            "run",
+            "command baseline frame (Commands.baseline)",
+            &self.baseline,
+        );
+        rows.vec("run", "command samples (Commands.samples)", &self.samples);
+        rows.vec(
+            "run",
+            "command delivery offsets (Commands.delivered_ns)",
+            &self.delivered_ns,
+        );
+        self.log.memory_rows(rows);
     }
 
     /// The cutoff of `second` through the log, as the console applies it; the frame it gives.

@@ -10,6 +10,7 @@ use crate::input_log::{
 use crate::runtime::{
     regional_defer_digests, regional_held_digests, regional_take_held_digests, RegionalRuntime,
 };
+use crate::scale_memory::{Bytes, Rows};
 use oa_display::core::raster_inc::HELD_MAX;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -335,6 +336,56 @@ pub struct FileLog {
 }
 
 impl FileLog {
+    /// The bytes the log's and the evidence's compressors hold; 0 for a plain log.
+    fn compressor_bytes(&self) -> (u64, u64) {
+        let log = match self.session.sink() {
+            Sink::Rolling(rolling) => rolling.gz.reserved_bytes() as u64,
+            Sink::Plain(_) => 0,
+        };
+        let evidence = match self.evidence.get_ref() {
+            EvidenceSink::Rolling(rolling) => rolling.gz.reserved_bytes() as u64,
+            EvidenceSink::Plain(_) => 0,
+        };
+        (log, evidence)
+    }
+
+    /// What the log holds beside its files, for the memory series: the settled digests, the
+    /// evidence writer's buffer and the two compressors of a rolling log. The session log's own
+    /// buffers (`SessionLog`) are not itemised.
+    pub fn memory_rows(&self, rows: &mut Rows) {
+        rows.vec(
+            "run",
+            "input log settled digests (FileLog.settled)",
+            &self.settled,
+        );
+        let evidence = self.evidence.capacity() as u64;
+        rows.counted(
+            "run",
+            "input log evidence writer buffer (BufWriter)",
+            Bytes {
+                reserved: evidence,
+                used: evidence,
+            },
+        );
+        let (log_gz, evidence_gz) = self.compressor_bytes();
+        for (name, bytes) in [
+            ("input log compressor (GzipWriter, fixed)", log_gz),
+            (
+                "input log evidence compressor (GzipWriter, fixed)",
+                evidence_gz,
+            ),
+        ] {
+            rows.counted(
+                "run",
+                name,
+                Bytes {
+                    reserved: bytes,
+                    used: bytes,
+                },
+            );
+        }
+    }
+
     /// Creates `path` and `<path>.evidence`, both new, and writes the header. A log that cannot
     /// be created refuses the run before it starts; once it runs, nothing the log does stops it.
     pub fn create(path: &Path, adaptation: [u8; 32]) -> Result<Self, String> {
