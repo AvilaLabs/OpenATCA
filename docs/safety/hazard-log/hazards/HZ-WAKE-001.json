@@ -14,7 +14,9 @@
     "OA-DSP-156",
     "OA-DSP-157",
     "OA-DSP-158",
-    "OA-DSP-170"
+    "OA-DSP-170",
+    "OA-DSP-171",
+    "OA-DSP-172"
   ],
   "source_refs": [
     {
@@ -31,7 +33,7 @@
     },
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DSP-155 to OA-DSP-158, OA-DSP-170"
+      "locator": "OA-DSP-155 to OA-DSP-158, OA-DSP-170 to OA-DSP-172"
     },
     {
       "document": "docs/UNKNOWNS.md",
@@ -427,6 +429,51 @@
       "requirement_id": "OA-DSP-156",
       "file": "tools/oa-regional-session/src/wake_session_tests.rs",
       "test_name": "a_candidate_past_the_next_with_a_minimum_the_check_cannot_take_is_counted"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_gap_at_the_crossing_is_predicted_and_each_refusal_is_its_own"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_predicted_alert_is_entered_at_the_minimum_held_to_the_release_and_never_lowers_the_gap_now"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_gap_that_will_be_short_at_the_crossing_is_an_alert_on_the_prediction_and_logged_so"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_prediction_never_drops_an_alert_on_the_gap_now"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_predicted_alert_is_held_and_the_log_holds_it_once"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_crossing_not_predicted_is_counted_by_reason_and_said_on_the_row"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_gate_refuses_at_762_m_and_at_1000_ft_below_and_500_for_category_e"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_gate_counts_each_refused_pair_once_and_only_a_pair_that_could_be_checked"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "aircraft_on_parallel_lines_in_one_region_are_paired_only_inside_the_gate"
     }
   ],
   "proof_refs": []

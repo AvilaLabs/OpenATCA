@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-171",
+  "function": "terminal_wake_spacing_cue",
+  "hazard_id": "HZ-WAKE-001",
+  "rationale": "A crossing predicted wrongly, or a prediction that lowers the cue from the gap now, could hide a pair that will be inside its wake separation when the leader crosses the threshold, or show an alert that is not there; the prediction therefore only raises an alert, never lowers one, is refused where the speeds are not to be trusted, and says each refusal."
+}
