@@ -141,7 +141,8 @@ impl Rolling {
     /// Ends the chunk, starts the next, and deletes the one that has left the window.
     fn roll(&mut self) -> std::io::Result<()> {
         let (file, written) = (&mut self.file, &self.written);
-        self.gz.finish(&mut |bytes| Self::emit(file, written, bytes))?;
+        self.gz
+            .finish(&mut |bytes| Self::emit(file, written, bytes))?;
         self.file.sync_data()?;
         self.index += 1;
         self.syncs = 0;
@@ -162,7 +163,8 @@ fn chunk_path(dir: &Path, index: u32) -> PathBuf {
 impl Write for Rolling {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let (file, written) = (&mut self.file, &self.written);
-        self.gz.write(buf, &mut |bytes| Self::emit(file, written, bytes))?;
+        self.gz
+            .write(buf, &mut |bytes| Self::emit(file, written, bytes))?;
         Ok(buf.len())
     }
 
@@ -175,7 +177,8 @@ impl Write for Rolling {
 impl Durable for Rolling {
     fn make_durable(&mut self) -> std::io::Result<()> {
         let (file, written) = (&mut self.file, &self.written);
-        self.gz.flush(&mut |bytes| Self::emit(file, written, bytes))?;
+        self.gz
+            .flush(&mut |bytes| Self::emit(file, written, bytes))?;
         self.file.sync_data()?;
         self.syncs += 1;
         if self.syncs >= self.config.chunk_syncs {
@@ -243,7 +246,12 @@ impl FileLog {
         let log = create_new(path)?;
         let evidence = create_new(&evidence_path(path))?;
         let (max_records, max_bytes) = limits();
-        Self::with_sink(Sink::Plain(log), evidence, adaptation, (max_records, max_bytes))
+        Self::with_sink(
+            Sink::Plain(log),
+            evidence,
+            adaptation,
+            (max_records, max_bytes),
+        )
     }
 
     /// As [`FileLog::create`], but the log is written compressed in chunks of

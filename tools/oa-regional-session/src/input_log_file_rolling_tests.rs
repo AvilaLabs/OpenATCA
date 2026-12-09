@@ -58,8 +58,14 @@ fn the_rolling_log_keeps_only_the_newest_chunks_and_each_inflates_to_what_was_wr
         .collect();
     names.sort();
     assert_eq!(names, ["log-000002.gz", "log-000003.gz", "log-000004.gz"]);
-    assert_eq!(inflate(&dir.join("log-000002.gz")), [written[4].clone(), written[5].clone()].concat());
-    assert_eq!(inflate(&dir.join("log-000003.gz")), [written[6].clone(), written[7].clone()].concat());
+    assert_eq!(
+        inflate(&dir.join("log-000002.gz")),
+        [written[4].clone(), written[5].clone()].concat()
+    );
+    assert_eq!(
+        inflate(&dir.join("log-000003.gz")),
+        [written[6].clone(), written[7].clone()].concat()
+    );
     // The open chunk is sync-flushed at every cutoff, so what was written is readable now.
     assert_eq!(inflate(&dir.join("log-000004.gz")), written[8]);
     // Deleted chunks still count in the bytes written; the window is smaller.

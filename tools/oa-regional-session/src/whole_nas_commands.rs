@@ -34,8 +34,8 @@ use crate::runtime::{
     RegionalRuntime,
 };
 use crate::scale_response::{
-    expected_text, prepare, stats, time_command, time_present, Console, Draw, Fault,
-    Kind, KindStats, Observed, Sample, KINDS, LIMIT_P95_NS, NATIVE_HEIGHT, NATIVE_WIDTH,
+    expected_text, prepare, stats, time_command, time_present, Console, Draw, Fault, Kind,
+    KindStats, Observed, Sample, KINDS, LIMIT_P95_NS, NATIVE_HEIGHT, NATIVE_WIDTH,
 };
 use crate::session::ReceiptBatch;
 use std::path::PathBuf;
@@ -263,8 +263,7 @@ impl Commands {
         self.baseline = std::mem::take(&mut console.baseline);
         let zero = self.zero.ok_or("no zero")?;
         self.delivered_ns.push(
-            u64::try_from(delivered.saturating_duration_since(zero).as_nanos())
-                .unwrap_or(u64::MAX),
+            u64::try_from(delivered.saturating_duration_since(zero).as_nanos()).unwrap_or(u64::MAX),
         );
         self.samples.push(sample);
         Ok(())

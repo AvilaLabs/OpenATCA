@@ -24,14 +24,17 @@ fn run(commands: Option<CommandConfig>) -> WholeNasRun {
         commands,
         ..WholeNasConfig::default()
     };
-    run_whole_nas_events(&config, |sink| -> Result<Option<NormalizedStreamSummary>, String> {
-        for second in 1..=12 {
-            for event in events_at(second) {
-                sink(event)?;
+    run_whole_nas_events(
+        &config,
+        |sink| -> Result<Option<NormalizedStreamSummary>, String> {
+            for second in 1..=12 {
+                for event in events_at(second) {
+                    sink(event)?;
+                }
             }
-        }
-        Ok(None)
-    })
+            Ok(None)
+        },
+    )
     .unwrap()
 }
 
@@ -55,7 +58,11 @@ fn commands_every_second_leave_every_track_and_alert_and_every_net_count_unchang
     // The commands ran, and every kind of them was seen.
     let commands = with.commands.as_ref().unwrap();
     assert!(commands.samples.len() >= 4, "{}", commands.samples.len());
-    assert!(commands.samples.iter().all(|s| s.seen), "{:?}", commands.samples);
+    assert!(
+        commands.samples.iter().all(|s| s.seen),
+        "{:?}",
+        commands.samples
+    );
     for kind in KINDS {
         assert!(commands.samples.iter().any(|s| s.kind == kind));
     }
@@ -63,7 +70,10 @@ fn commands_every_second_leave_every_track_and_alert_and_every_net_count_unchang
     assert_eq!(commands.delivered_ns.len(), commands.samples.len());
     let text = report_lines(commands);
     assert!(text.contains("response\tPASS"), "{text}");
-    assert!(text.contains("not measured\taccepted audited commands"), "{text}");
+    assert!(
+        text.contains("not measured\taccepted audited commands"),
+        "{text}"
+    );
     // The log kept its chunks and the audit chain has the audited entries.
     assert!(dir.join("log-000000.gz").is_file());
     assert!(dir.join(crate::scale_response::AUDIT_FILE).is_file());

@@ -122,8 +122,8 @@ pub mod wake_session;
 #[cfg(test)]
 mod wake_session_tests;
 pub mod whole_nas;
-pub mod whole_nas_frames;
 pub mod whole_nas_commands;
+pub mod whole_nas_frames;
 pub mod whole_nas_pace;
 
 pub use oa_regional_input::{

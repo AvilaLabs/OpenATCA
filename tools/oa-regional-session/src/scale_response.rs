@@ -563,7 +563,7 @@ impl Console<'_> {
         use crate::stage_clock::{self, stage_index, Stage};
         stage_clock::begin_step();
         let began = Instant::now();
-        let applied = self.log.apply(&mut self.runtime, input);
+        let applied = self.log.apply(self.runtime, input);
         let total_ns = elapsed_ns(began, Instant::now());
         let stages = stage_clock::take();
         let at = |stage: Stage| stages.get(stage_index(stage)).copied().unwrap_or(0);
@@ -589,7 +589,10 @@ impl Console<'_> {
     }
 
     /// A tool entry: the row says what it did, or why it was refused.
-    pub(crate) fn tool(&mut self, command: oa_display::core::ctl_tools::CtlCommand) -> Result<String, String> {
+    pub(crate) fn tool(
+        &mut self,
+        command: oa_display::core::ctl_tools::CtlCommand,
+    ) -> Result<String, String> {
         let applied = if self.fault == Fault::ToolNotApplied {
             Evidence::Control([0; 32])
         } else {
@@ -598,7 +601,7 @@ impl Console<'_> {
         match applied {
             Evidence::Control(_) => {
                 self.tool_drawn = Some(
-                    regional_pixels(&self.runtime).is_ok_and(|p| p != self.baseline.as_slice()),
+                    regional_pixels(self.runtime).is_ok_and(|p| p != self.baseline.as_slice()),
                 );
                 self.row(&ctl_label(command))
             }
@@ -615,7 +618,7 @@ impl Console<'_> {
         };
         match action {
             Action::Hold(crate::hold_console::HoldAction::List) => {
-                let list = regional_hold_list(&self.runtime, self.time_ns)?
+                let list = regional_hold_list(self.runtime, self.time_ns)?
                     .ok_or("the session has no table of holds")?;
                 let mut shown = list.row().unwrap_or_else(|| "HOLDS 0".to_owned());
                 for text in &list.lines {
@@ -720,22 +723,23 @@ pub fn measure_with(
         fault,
         trace: Vec::new(),
     };
-    let step = |console: &mut Console<'_>, second: u32| -> Result<(u64, [u64; STAGE_COUNT]), String> {
-        let stamp = crate::scale_recovery::second_stamp(second);
-        let batch = load.batch(second)?;
-        crate::stage_clock::begin_step();
-        let began = Instant::now();
-        let applied = console
-            .log
-            .apply_strict(&mut console.runtime, &LogInput::Step { batch, stamp })?;
-        let took = elapsed_ns(began, Instant::now());
-        let stages = crate::stage_clock::take();
-        if let Some(frame) = applied.frame {
-            console.time_ns = frame.surveillance.time_ns;
-            console.target = frame.surveillance.tracks.first().map(|t| t.address);
-        }
-        Ok((took, stages))
-    };
+    let step =
+        |console: &mut Console<'_>, second: u32| -> Result<(u64, [u64; STAGE_COUNT]), String> {
+            let stamp = crate::scale_recovery::second_stamp(second);
+            let batch = load.batch(second)?;
+            crate::stage_clock::begin_step();
+            let began = Instant::now();
+            let applied = console
+                .log
+                .apply_strict(console.runtime, &LogInput::Step { batch, stamp })?;
+            let took = elapsed_ns(began, Instant::now());
+            let stages = crate::stage_clock::take();
+            if let Some(frame) = applied.frame {
+                console.time_ns = frame.surveillance.time_ns;
+                console.target = frame.surveillance.tracks.first().map(|t| t.address);
+            }
+            Ok((took, stages))
+        };
     for second in 1..=run.warmup_s {
         step(&mut console, second)?;
     }
@@ -768,7 +772,7 @@ pub fn measure_with(
         // The pixels as they stand after the cutoff step. Kept in the buffer of the last
         // interval: a new one is a fresh frame's worth of page faults before the copy.
         let before_baseline = Instant::now();
-        let pixels = regional_pixels(&console.runtime)?;
+        let pixels = regional_pixels(console.runtime)?;
         console.baseline.clear();
         console.baseline.extend_from_slice(pixels);
         setups.push(fixture_ns.saturating_add(elapsed_ns(before_baseline, Instant::now())));
@@ -781,13 +785,13 @@ pub fn measure_with(
         // The command's redraws are hashed after the frame is shown, when asked for.
         console
             .log
-            .defer_digests(&mut console.runtime, config.digests_after)?;
+            .defer_digests(console.runtime, config.digests_after)?;
         if fault == Fault::DigestsFail {
-            crate::runtime::regional_fail_held_digests(&mut console.runtime, true);
+            crate::runtime::regional_fail_held_digests(console.runtime, true);
         }
         let sample = time_command(kind, &expected, delivered, || {
             let shown = console.take(&line, first)?;
-            let row_changed = regional_pixels(&console.runtime)
+            let row_changed = regional_pixels(console.runtime)
                 .is_ok_and(|now| now != console.baseline.as_slice());
             Ok(Observed {
                 shown,
@@ -799,15 +803,15 @@ pub fn measure_with(
         sample.inputs = std::mem::take(&mut console.trace);
         if sample.seen {
             sample.present_ns =
-                time_present(&console.runtime, scope, &mut native, native_size, &mut back)?;
+                time_present(console.runtime, scope, &mut native, native_size, &mut back)?;
         }
         if config.digests_after {
             // The frame is shown: the digests of the command's redraws are taken now, and their
             // evidence lines written, before the next input is logged.
             let began = Instant::now();
-            digest_failures += console.log.settle(&mut console.runtime) as u64;
+            digest_failures += console.log.settle(console.runtime) as u64;
             settles.push(elapsed_ns(began, Instant::now()));
-            console.log.defer_digests(&mut console.runtime, false)?;
+            console.log.defer_digests(console.runtime, false)?;
         }
         samples.push(sample);
     }

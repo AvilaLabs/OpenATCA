@@ -40,10 +40,10 @@ use crate::scale_memory::MemorySampler;
 use crate::scale_run::{
     centre_for, measure_step, measure_step_with, peak_rss_kib, percentile, profile_for,
 };
-use crate::whole_nas_commands::{chain_safety, CommandConfig, Commands, CommandsRun};
 use crate::session::ReceiptBatch;
 use crate::stage_clock::{self, STAGE_COUNT, STAGE_NAMES};
 use crate::surveillance::SurveillanceConfig;
+use crate::whole_nas_commands::{chain_safety, CommandConfig, Commands, CommandsRun};
 use crate::whole_nas_frames::{FrameRow, FrameWriter, FramesConfig, FramesReport};
 use crate::whole_nas_pace::{
     final_text, hour_line, load_model, margins_rows, parallel_pairs, refused_pair, report_lines,
