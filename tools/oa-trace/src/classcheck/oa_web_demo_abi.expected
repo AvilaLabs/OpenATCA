@@ -207,9 +207,10 @@ pub extern "C" fn ws_set_text_percent(percent: u32) -> u32 {
         return 1;
     };
     with_state(|state| {
-        state.demo.as_mut().map_or(2, |demo| {
-            u32::from(demo.set_text_percent(percent).is_err())
-        })
+        state
+            .demo
+            .as_mut()
+            .map_or(2, |demo| u32::from(demo.set_text_percent(percent).is_err()))
     })
     .unwrap_or(2)
 }
@@ -286,11 +287,33 @@ pub extern "C" fn ws_text(kind: u32, choice: u32) -> u64 {
         0 => packed_str(web::title(choice)),
         1 => packed_str(web::brief(choice)),
         2 => packed_str(web::position_name(choice)),
-        3 => with_state(|state| state.demo.as_ref().map_or(0, |demo| packed_str(demo.entry_text()))).unwrap_or(0),
-        4 => with_state(|state| state.demo.as_ref().map_or(0, |demo| packed_str(demo.response()))).unwrap_or(0),
-        5 => with_state(|state| state.demo.as_ref().map_or(0, |demo| packed_str(demo.earlier_response()))).unwrap_or(0),
+        3 => with_state(|state| {
+            state
+                .demo
+                .as_ref()
+                .map_or(0, |demo| packed_str(demo.entry_text()))
+        })
+        .unwrap_or(0),
+        4 => with_state(|state| {
+            state
+                .demo
+                .as_ref()
+                .map_or(0, |demo| packed_str(demo.response()))
+        })
+        .unwrap_or(0),
+        5 => with_state(|state| {
+            state
+                .demo
+                .as_ref()
+                .map_or(0, |demo| packed_str(demo.earlier_response()))
+        })
+        .unwrap_or(0),
         6 => with_state(|state| {
-            state.flight_text = state.demo.as_ref().map(|demo| demo.flight_lines()).unwrap_or_default();
+            state.flight_text = state
+                .demo
+                .as_ref()
+                .map(|demo| demo.flight_lines())
+                .unwrap_or_default();
             packed_str(&state.flight_text)
         })
         .unwrap_or(0),
