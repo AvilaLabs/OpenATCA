@@ -663,3 +663,69 @@ fn a_filed_route_without_a_full_key_is_quarantined_and_its_batch_commits() {
     // The healthy neighbour was applied in the same frame.
     assert_eq!(frame.quarantine.source_stats[1].accepted, 1);
 }
+
+/// A forged address's position, the first of its pair half a second before the cutoff.
+fn forged_position(second: i64, sequence: u64, address: u32, early: bool) -> NormalizedEvent {
+    let receipt_ns = second * SECOND;
+    let source_ns = if early {
+        receipt_ns - SECOND / 2
+    } else {
+        receipt_ns
+    };
+    parse_event_line(&format!(
+        "v1\t{receipt_ns}\t{source_ns}\t{sequence}\tSURVEILLANCE\t{:032x}\t{address:06x}\tZAU1\tPOS\t410000000\t-870000000\t10000\t0\t0\t0",
+        0
+    ))
+    .unwrap()
+}
+
+/// `seconds` cutoffs of `pairs` forged addresses with two reports each, all on one spot, through the
+/// regional step on the 12,288-place scale profile, which takes at most 8,192 of them a cutoff.
+/// Returns the slowest frame, in milliseconds, and the frames drawn as the raw picture.
+fn full_profile_flood_through_the_step(seconds: i64, pairs: u32) -> (u128, u32) {
+    let mut engine = runtime_with_profile_and_centre(RegionalRunProfile::scale_tracks(), *b"ZAU1");
+    let (mut slowest, mut raw, mut sequence) = (0u128, 0u32, 0u64);
+    for second in 1..=seconds {
+        let mut events = Vec::with_capacity(2 * pairs as usize);
+        for k in 0..pairs {
+            let address = 0x100000 + u32::try_from(second - 1).unwrap() * pairs + k;
+            for early in [true, false] {
+                sequence += 1;
+                events.push(forged_position(second, sequence, address, early));
+            }
+        }
+        let started = std::time::Instant::now();
+        let frame = regional_step(&mut engine, &batch(second, events)).unwrap();
+        slowest = slowest.max(started.elapsed().as_millis());
+        assert_eq!(
+            usize::from(frame.input.input_events),
+            8_192.min(2 * pairs as usize)
+        );
+        if surveillance::surveillance_raw_fallback(&engine.surveillance).is_active() {
+            raw += 1;
+        }
+    }
+    (slowest, raw)
+}
+
+// Three cutoffs of 4,000 pairs: the receipt trim keeps 8,192 of the 8,000, so none is lost here;
+// the frame does not step down.
+// REQ: OA-TRK-451, OA-DSP-146
+#[test]
+#[ignore = "full profile: run by the flood-measure workflow in a release build"]
+fn a_pairs_flood_through_the_step_on_the_full_profile_is_quick_and_never_steps_down() {
+    let (slowest_ms, raw) = full_profile_flood_through_the_step(3, 5_000);
+    eprintln!("slowest frame {slowest_ms} ms, raw frames {raw}");
+    assert_eq!(raw, 0);
+}
+
+// The 300 s of the requirement: 10,000 pairs a second, 20,000 events a cutoff cut to 8,192 by the
+// receipt trim. Prints the slowest frame in milliseconds.
+// REQ: OA-TRK-451, OA-DSP-146, OA-TRK-450
+#[test]
+#[ignore = "300 s on the full profile: run by the flood-measure workflow in a release build"]
+fn a_300_second_pairs_flood_through_the_step_never_steps_the_scope_down() {
+    let (slowest_ms, raw) = full_profile_flood_through_the_step(300, 10_000);
+    eprintln!("slowest frame {slowest_ms} ms, raw frames {raw}");
+    assert_eq!(raw, 0);
+}

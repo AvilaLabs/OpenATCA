@@ -3,7 +3,7 @@ name: flood measure
 # synthetic reports only, and the same flood through the regional session on the 12,288 profile for 300 s
 # (no step-down to the raw picture). Runs when a push to wip/identity-floods changes this file (edit the run
 # number below to run it again).
-# run 4
+# run 5
 on:
   push:
     branches: ['wip/identity-floods']
@@ -34,8 +34,8 @@ jobs:
           set -euo pipefail
           cargo +1.89.0 test --release --locked -p oa-track-core --test flood_bound -- --ignored --nocapture measure 2>&1 | tee "$RUNNER_TEMP/flood.out"
           { echo '```'; grep -E '^(==|cold|none|lone|pairs|both)' "$RUNNER_TEMP/flood.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Flood through the session, 12,288 profile, 300 s
+      - name: Flood through the regional step, 12,288 profile, 300 s
         run: |
           set -euo pipefail
-          cargo +1.89.0 test --release --locked -p oa-regional-session --lib -- --ignored --nocapture a_pairs_flood_on_the_full_profile 2>&1 | tee "$RUNNER_TEMP/session.out"
-          { echo '```'; grep -E '^(test |running)' "$RUNNER_TEMP/session.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cargo +1.89.0 test --release --locked -p oa-regional-session --lib -- --ignored --nocapture a_300_second_pairs_flood_through_the_step 2>&1 | tee "$RUNNER_TEMP/session.out"
+          { echo '```'; grep -E '^(test |running|slowest)' "$RUNNER_TEMP/session.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

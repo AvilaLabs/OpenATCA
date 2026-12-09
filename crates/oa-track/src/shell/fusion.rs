@@ -9552,7 +9552,9 @@ mod tests {
         ));
         // A plot with no altitude is placed at the report's: backed when near, not when far.
         assert!(radar_backing_trial(ADDR, 0.0, 5_463.0, 0, 20_000, NONE_ALT));
-        assert!(!radar_backing_trial(ADDR, 0.0, 5_649.0, 0, 20_000, NONE_ALT));
+        assert!(!radar_backing_trial(
+            ADDR, 0.0, 5_649.0, 0, 20_000, NONE_ALT
+        ));
     }
 
     // REQ: OA-TRK-172

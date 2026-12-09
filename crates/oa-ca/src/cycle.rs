@@ -658,7 +658,13 @@ fn control_suppressed(
     control_work_budget: u32,
 ) -> bool {
     let key = pair_key(oi.addr, oj.addr);
-    let existing = st.open.iter().find(|a| pair_key(a.addr_a, a.addr_b) == key);
+    // `open` is kept sorted by pair key (see `record`), so the alert of the pair is found by search:
+    // a scan of every open alert for every pair in conflict was quadratic in a frame of conflicts.
+    let existing = st
+        .open
+        .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
+        .ok()
+        .and_then(|at| st.open.get(at));
     let alert_start_ns = existing.map_or(seen.t_ns, |a| a.start_ns);
     let overflow_before = oa_safety::inhibit::suppressed_overflow(table);
     let altitude = alt_known.then_some(oa_ieee::round(seen.alt_ft) as i32);

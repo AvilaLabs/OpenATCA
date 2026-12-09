@@ -140,14 +140,3 @@ fn full_profile_flood(frames: i64, pairs: u32) -> i64 {
 fn a_pairs_flood_on_the_full_profile_does_not_step_the_scope_down_in_its_first_frames() {
     assert_eq!(full_profile_flood(2, 500), 0);
 }
-
-// Derivation: 10,000 pairs a second for 300 s through the session on the 12,288-place profile (the
-// tracker's own bound is measured in `oa-track-core` `flood_bound`): no frame is drawn as the raw
-// picture, no step-down is logged, no address is refused for a full table. Run by the flood-measure
-// workflow in a release build.
-// REQ: OA-DSP-146, OA-TRK-450
-#[test]
-#[ignore = "300 s of 10,000 pairs a second: run in a release build by the flood-measure workflow"]
-fn a_pairs_flood_on_the_full_profile_never_steps_the_scope_down_for_300_s() {
-    assert_eq!(full_profile_flood(300, 10_000), 0);
-}
