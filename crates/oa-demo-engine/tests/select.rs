@@ -293,7 +293,10 @@ fn the_console_lines_are_the_selected_flight_data_and_the_two_latest_answers() {
         assert_eq!(rows.len(), 4, "{lines}");
         assert!(rows[0].starts_with("DAL530  FROM "), "{lines}");
         assert!(rows[1].starts_with("ROUTE "), "{lines}");
-        assert!(rows[2].starts_with("SYNTHETIC PLAN, NOT FILED: "), "{lines}");
+        assert!(
+            rows[2].starts_with("SYNTHETIC PLAN, NOT FILED: "),
+            "{lines}"
+        );
         assert_eq!(demo.response(), "DAL530 110 A321");
         enter(&mut demo, "ASSIGNED 11000");
         assert_eq!(demo.earlier_response(), "DAL530 110 A321");
