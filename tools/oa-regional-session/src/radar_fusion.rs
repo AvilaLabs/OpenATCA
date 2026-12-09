@@ -326,9 +326,7 @@ impl SessionRadar {
             adsb_offered: st.adsb_in,
             plots_offered: st.plots_in,
             adsb_unexplained: st.adsb_unexplained + fusion_adsb_unaccounted(&self.fusion),
-            plots_unexplained: st.plots_apply_unexplained
-                + st.plots_decided_unknown
-                + fusion_plots_unaccounted(&self.fusion),
+            plots_unexplained: plots_unexplained(st, fusion_plots_unaccounted(&self.fusion)),
             plots_applied: st.plots_applied,
             drill_dropped: st.adsb_drill_dropped + st.plots_drill_dropped,
         }
@@ -389,5 +387,29 @@ impl crate::memory_guard::Prefault for FusionTable<'_> {
             pages: spare_bytes.div_ceil(crate::memory_guard::PAGE_BYTES),
             writes,
         }
+    }
+}
+
+/// Plots the fusion took in that have no counted ending: the applied ones nothing counted, those
+/// decided to no known kind, and those in no ending at all (`unaccounted`).
+fn plots_unexplained(st: &oa_track::fusion::FusionStats, unaccounted: u64) -> u64 {
+    st.plots_apply_unexplained + st.plots_decided_unknown + unaccounted
+}
+
+#[cfg(test)]
+mod ledger_sum_tests {
+    use super::*;
+
+    // Each of the three parts adds, once.
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_unexplained_plots_are_the_sum_of_their_three_parts() {
+        let st = oa_track::fusion::FusionStats {
+            plots_apply_unexplained: 3,
+            plots_decided_unknown: 5,
+            ..oa_track::fusion::FusionStats::default()
+        };
+        assert_eq!(plots_unexplained(&st, 11), 19);
+        assert_eq!(plots_unexplained(&st, 0), 8);
     }
 }
