@@ -73,7 +73,7 @@ fn soak(hours: u32) -> (String, bool) {
     let _ = std::fs::remove_dir_all(&dir);
     (
         report,
-        rss_grew <= RSS_LIMIT_KIB && rows_grew <= ROWS_LIMIT_BYTES,
+        rss_grew <= RSS_LIMIT_KIB && rows_grew == ROWS_LIMIT_BYTES,
     )
 }
 

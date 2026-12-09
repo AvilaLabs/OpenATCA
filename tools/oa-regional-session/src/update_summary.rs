@@ -351,6 +351,7 @@ impl UpdateSummary {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
     use crate::whole_nas::spread;
@@ -392,7 +393,7 @@ mod tests {
         }
         let p50 = h.percentile(50);
         assert!(
-            p50 <= 3_000_000_000 && p50 >= 3_000_000_000 - 3_000_000_000 / 64,
+            (3_000_000_000 - 3_000_000_000 / 64..=3_000_000_000).contains(&p50),
             "{p50}"
         );
         assert_eq!(h.max(), 7_654_321_987);
