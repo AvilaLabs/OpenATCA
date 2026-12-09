@@ -17,6 +17,20 @@ const CELL_E7: i32 = 1_000_000;
 /// A bounding box is widened by this, 1e-7 degree (22 m), which covers the rounding of the
 /// corner positions and of a point's coordinates.
 const MARGIN_E7: f64 = 2_000.0;
+/// The cells of a whole turn of longitude.
+const RING_CELLS: i32 = (3_600_000_000_i64 / CELL_E7 as i64) as i32;
+
+/// A column carried across the antimeridian onto the ring of columns `-RING_CELLS / 2` to
+/// `RING_CELLS / 2 - 1` (OA-MSAW-093): east of 180 is west of -180. A column inside is unchanged.
+fn fold_col(col: i32) -> i32 {
+    let half = RING_CELLS / 2;
+    (col + half).rem_euclid(RING_CELLS) - half
+}
+
+/// The last of `RING_CELLS` columns from `first`: a span past a whole turn is the whole ring.
+fn last_col(first: i32, last: i32) -> i32 {
+    last.min(first.saturating_add(RING_CELLS - 1))
+}
 
 /// The entries of the index: (cell latitude, cell longitude, corridor number), sorted.
 // A7.2: cold struct (one per run), size guard waived
@@ -146,7 +160,10 @@ pub fn corridor_index_new(cfg: &MsawConfig) -> Result<CorridorIndex, &'static st
     let mut n = 0u64;
     for c in cfg.corridors.iter() {
         let (a0, a1, b0, b1) = cells_of(c);
-        let (h, w) = (i64::from(a1 - a0) + 1, i64::from(b1 - b0) + 1);
+        let (h, w) = (
+            i64::from(a1 - a0) + 1,
+            i64::from(last_col(b0, b1) - b0) + 1,
+        );
         n = n.saturating_add(h.saturating_mul(w).unsigned_abs());
     }
     let mut entries: Vec<(i32, i32, u16)> = Vec::new();
@@ -157,8 +174,8 @@ pub fn corridor_index_new(cfg: &MsawConfig) -> Result<CorridorIndex, &'static st
         let (a0, a1, b0, b1) = cells_of(c);
         let k = u16::try_from(k).map_err(|_| "corridors")?;
         for a in a0..=a1 {
-            for b in b0..=b1 {
-                entries.push((a, b, k));
+            for b in b0..=last_col(b0, b1) {
+                entries.push((a, fold_col(b), k));
             }
         }
     }
@@ -220,7 +237,8 @@ impl CorridorIndex {
         }
         let generation = scratch.generation;
         for a in a0..=a1 {
-            for b in b0..=b1 {
+            for b in b0..=last_col(b0, b1) {
+                let b = fold_col(b);
                 let from = self.entries.partition_point(|&(x, y, _)| (x, y) < (a, b));
                 for &(x, y, k) in self.entries.get(from..).unwrap_or(&[]) {
                     if (x, y) != (a, b) {
