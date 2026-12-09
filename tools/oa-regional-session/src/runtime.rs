@@ -625,6 +625,17 @@ impl RegionalRuntime {
         surveillance::rate_disagrees(&self.surveillance)
     }
 
+    /// The seconds in which the hold raised the feed's expected interval to 1 s, lowered it to
+    /// 15 s, and in which a figure was read at all (row w2-62).
+    pub fn feed_hold_counts(&self) -> (u64, u64, u64) {
+        surveillance::feed_hold_counts(&self.surveillance)
+    }
+
+    /// The histograms of the change of a reported rate and of the gap between reports (row w2-62).
+    pub fn rate_stats(&self) -> &crate::rate_stats::RateStats {
+        surveillance::rate_stats(&self.surveillance)
+    }
+
     /// The expected report interval of the surveillance feed now, nanoseconds (zero while the
     /// configured one stands), and the seconds in which the hold to 1 to 15 s changed it
     /// (row w2-62).

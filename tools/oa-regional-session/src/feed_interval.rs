@@ -37,7 +37,9 @@ pub struct FeedInterval {
     /// The second (receipt time) of the slot being filled; `i64::MIN` before the first gap.
     second: i64,
     interval_ns: i64,
-    clamped: u64,
+    held_low: u64,
+    held_high: u64,
+    reads: u64,
     gaps: u64,
 }
 
@@ -48,7 +50,9 @@ impl Default for FeedInterval {
             total: [0; BINS],
             second: i64::MIN,
             interval_ns: 0,
-            clamped: 0,
+            held_low: 0,
+            held_high: 0,
+            reads: 0,
             gaps: 0,
         }
     }
@@ -67,7 +71,13 @@ impl FeedInterval {
 
     /// The seconds in which the hold to 1 to 15 s changed the figure.
     pub fn clamped(&self) -> u64 {
-        self.clamped
+        self.held_low + self.held_high
+    }
+
+    /// The seconds in which the figure was raised to the least interval, the seconds in which it
+    /// was lowered to the greatest, and the seconds in which a figure was read at all.
+    pub fn hold_counts(&self) -> (u64, u64, u64) {
+        (self.held_low, self.held_high, self.reads)
     }
 
     /// The gaps taken since the start.
@@ -147,7 +157,9 @@ impl FeedInterval {
             median_bin as i64 * BIN_NS + BIN_NS / 2
         };
         let held = raw.clamp(MIN_INTERVAL_NS, MAX_INTERVAL_NS);
-        self.clamped += u64::from(held != raw);
+        self.held_low += u64::from(raw < MIN_INTERVAL_NS);
+        self.held_high += u64::from(raw > MAX_INTERVAL_NS);
+        self.reads += 1;
         self.interval_ns = held;
     }
 }
@@ -177,6 +189,7 @@ mod tests {
         assert_eq!(w.interval_ns(), 5_125_000_000);
         assert_eq!(w.gaps(), u64::from(MIN_GAPS));
         assert_eq!(w.clamped(), 0);
+        assert_eq!(w.hold_counts(), (0, 0, 1));
     }
 
     // REQ: OA-TRK-012
@@ -201,6 +214,7 @@ mod tests {
         fed(&mut w, 0, 100_000_000, MIN_GAPS);
         w.advance(S);
         assert_eq!((w.interval_ns(), w.clamped()), (MIN_INTERVAL_NS, 1));
+        assert_eq!(w.hold_counts(), (1, 0, 1));
         w.advance(2 * S);
         assert_eq!(
             w.clamped(),
@@ -211,6 +225,11 @@ mod tests {
         fed(&mut w, 0, 40 * S, MIN_GAPS);
         w.advance(S);
         assert_eq!((w.interval_ns(), w.clamped()), (MAX_INTERVAL_NS, 1));
+        assert_eq!(
+            w.hold_counts(),
+            (0, 1, 1),
+            "the long hold is counted apart from the short"
+        );
         // Exactly 1 s is in bin 4 (1.0 to 1.25 s), whose middle is 1.125 s: not held.
         let mut w = FeedInterval::default();
         fed(&mut w, 0, S, MIN_GAPS);

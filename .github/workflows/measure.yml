@@ -664,13 +664,18 @@ jobs:
           REFERENCE: '59000'
         run: |
           set -euo pipefail
-          # The bounds to compare, one line of ft/min in .github/data/nuisance-sweep.txt (none: no sweep).
+          # The runs to compare, one line in .github/data/nuisance-sweep.txt (none: no sweep): a bound
+          # in ft/min, and with the suffix -feed the same bound with the feed's expected interval on.
+          # The reference and the others without the suffix are run without it.
           [ -s .github/data/nuisance-sweep.txt ] || exit 0
           BOUNDS=$(head -n 1 .github/data/nuisance-sweep.txt)
-          for bound in $REFERENCE $BOUNDS; do
-            target/release/regional-nuisance --clip "$CLIP" --msaw --no-feed-interval --vrate-bound "$bound" \
-              --events "sweep-$bound-events.tsv" > "sweep-$bound-report.txt"
-            sed -n '/^== nuisance measurement/,$p' "sweep-$bound-report.txt" > "sweep-$bound-table.txt"
+          for run in $REFERENCE $BOUNDS; do
+            bound=${run%-feed}
+            extra=(--no-feed-interval)
+            [[ "$run" == *-feed ]] && extra=()
+            target/release/regional-nuisance --clip "$CLIP" --msaw "${extra[@]}" --vrate-bound "$bound" \
+              --events "sweep-$run-events.tsv" > "sweep-$run-report.txt"
+            sed -n '/^== nuisance measurement/,$p' "sweep-$run-report.txt" > "sweep-$run-table.txt"
           done
           {
             echo '```'

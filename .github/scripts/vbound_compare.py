@@ -4,8 +4,9 @@ rate (row w2-62, OA-CA-064): alerts, nuisance, alerts with the recorded altitude
 apart, loss events with an alert open at onset that the reference run had and this run has not, and
 the lead on one pair. Standard library only.
 
-usage: vbound_compare.py DIR REFERENCE_BOUND PAIR_A PAIR_B BOUND...
-reads DIR/sweep-BOUND-report.txt and DIR/sweep-BOUND-events.tsv for each bound.
+usage: vbound_compare.py DIR REFERENCE PAIR_A PAIR_B RUN...
+reads DIR/sweep-RUN-report.txt and DIR/sweep-RUN-events.tsv for the reference and each run; the
+reference is printed as the first row.
 """
 import re
 import sys
@@ -24,7 +25,9 @@ def parse_report(text):
                 break
             if cells[0] in ("6,000 to under 12,000", "12,000 and over"):
                 far += int(cells[1])
+    coasting = re.search(r"coasting \d+ \(([\d.]+)%\)", text)
     return {
+        "coasting": coasting.group(1) if coasting else "n/a",
         "alerts": int(alerts.group(1)) if alerts else None,
         "nuisance": int(nuisance.group(1)) if nuisance else None,
         "far_apart": far,
@@ -72,16 +75,17 @@ def main(argv):
         return {"report": parse_report(report), "events": parse_events(events)}
 
     reference = load(ref_bound)
-    runs = [(bound, load(bound)) for bound in bounds]
+    # The reference is the first row: its own lead on the pair is what the others are read against.
+    runs = [(ref_bound, reference)] + [(bound, load(bound)) for bound in bounds]
     print(
         f"reference bound {ref_bound} ft/min; events with an alert open at onset in it: "
         f"{sum(1 for v in reference['events'].values() if v[0])}"
     )
-    print("bound\talerts\tnuisance\tfar apart\tonset alerts of the reference\tlost\tlead on " + pair_a + "/" + pair_b)
+    print("run\talerts\tnuisance\tfar apart\tcoasting %\tonset alerts of the reference\tlost\tlead on " + pair_a + "/" + pair_b)
     for bound, report, wanted, lost, keys, lead in compare(reference, runs, (pair_a, pair_b)):
         print(
             f"{bound}\t{report['alerts']}\t{report['nuisance']}\t{report['far_apart']}\t"
-            f"{wanted}\t{lost}\t{','.join(lead) or 'none'}"
+            f"{report['coasting']}\t{wanted}\t{lost}\t{','.join(lead) or 'none'}"
         )
         for key in keys[:20]:
             print(f"  lost: {key[0]} {key[1]} onset {key[2]}")

@@ -152,7 +152,12 @@ pub fn run_clip_probed(
         index += 1;
         peak_tracks = peak_tracks.max(sample.tracks);
         let s = &frame.surveillance;
-        nuisance.note_tracks(&s.flags, s.ca_rate_unknown_rows, &s.ca_rate_unknown_causes);
+        nuisance.note_tracks(
+            &s.flags,
+            s.ca_rate_unknown_rows,
+            &s.ca_rate_unknown_causes,
+            &s.ca_rate_outcomes,
+        );
         nuisance.probe_frame(receipt_ns, &s.tracks, &s.flags, &s.ca_open);
         nuisance.scan_losses(receipt_ns);
         nuisance.observe(
@@ -180,11 +185,16 @@ pub fn run_clip_probed(
         runtime.rate_disagrees()
     ));
     let (feed_ns, feed_clamps) = runtime.feed_expected_interval();
+    let (held_low, held_high, reads) = runtime.feed_hold_counts();
     report.push_str(&format!(
-        "expected report interval of the feed at the end of the run {} ms (0: the configured interval stands), seconds in which the 1 to 15 s hold changed it {}\n",
+        "expected report interval of the feed at the end of the run {} ms (0: the configured interval stands), seconds in which the 1 to 15 s hold changed it {} (raised to 1 s {}, lowered to 15 s {}, of {} seconds with a figure)\n",
         feed_ns / 1_000_000,
-        feed_clamps
+        feed_clamps,
+        held_low,
+        held_high,
+        reads
     ));
+    report.push_str(&rate_stats_text(runtime.rate_stats()));
     nuisance.scan_losses(nuisance.last_ns + JUDGE_LAG_NS + SECOND_NS);
     Ok((
         report,
@@ -192,6 +202,59 @@ pub fn run_clip_probed(
         nuisance.probe_text().to_string(),
         nuisance.loss_events(),
     ))
+}
+
+/// How the reported rate of an aircraft ages in the feed, from its consecutive reports (row w2-62,
+/// [`crate::rate_stats`]): the change of the rate per second, over all gaps and by the class of the
+/// gap, and the gap between reports.
+fn rate_stats_text(r: &crate::rate_stats::RateStats) -> String {
+    let (pairs, rate_pairs) = r.pairs();
+    let q = |class: Option<usize>, num: u64, den: u64| {
+        r.change_quantile(class, num, den)
+            .map_or("none".to_string(), |v| v.to_string())
+    };
+    let g = |num: u64, den: u64| {
+        r.gap_quantile_s(num, den)
+            .map_or("none".to_string(), |v| v.to_string())
+    };
+    let mut out = format!(
+        "reported vertical rate of consecutive reports: {pairs} pairs of reports of one aircraft, {rate_pairs} with a rate in both and a gap of at least 1 s\n"
+    );
+    out.push_str("change of the reported rate, ft/min per s (upper edge of a 10 ft/min per s bin)\tpairs\tp50\tp99\tp99.9\tp99.99\tmax\n");
+    let classes = [
+        (None, "all gaps".to_string()),
+        (Some(0), "gap up to 2 s".to_string()),
+        (Some(1), "gap over 2 s to 6 s".to_string()),
+        (Some(2), "gap over 6 s to 12 s".to_string()),
+        (Some(3), "gap over 12 s".to_string()),
+    ];
+    for (class, label) in classes {
+        let n = class.map_or(rate_pairs, |c| r.class_pairs(c));
+        let max = if class.is_none() {
+            r.largest_fpm_s().to_string()
+        } else {
+            "-".to_string()
+        };
+        out.push_str(&format!(
+            "{label}\t{n}\t{}\t{}\t{}\t{}\t{max}\n",
+            q(class, 50, 100),
+            q(class, 99, 100),
+            q(class, 999, 1000),
+            q(class, 9999, 10000),
+        ));
+    }
+    out.push_str(&format!(
+        "gap between consecutive reports of one aircraft, s (upper edge of a 1 s bin): p50 {} p90 {} p99 {} p99.9 {} p99.99 {}; over 12 s {}, over 25 s {}, over 60 s {} of {pairs}\n",
+        g(50, 100),
+        g(90, 100),
+        g(99, 100),
+        g(999, 1000),
+        g(9999, 10000),
+        r.gaps_over_s(12),
+        r.gaps_over_s(25),
+        r.gaps_over_s(60),
+    ));
+    out
 }
 
 /// The vertical-rate tables of a clip alone (the reported rate and the rate of altitude change
@@ -514,6 +577,9 @@ pub struct Nuisance {
     /// The conflict alert rows with the vertical rate unknown, by cause
     /// ([`crate::surveillance::rate_cause_name`]).
     rate_causes: [u64; crate::surveillance::RATE_CAUSES],
+    /// The same rows by what was made of the aircraft's own report
+    /// ([`crate::surveillance::rate_outcome_name`]).
+    rate_outcomes: [u64; crate::surveillance::RATE_OUTCOMES],
     /// Time between consecutive reports of an aircraft, each gap held to 60 s: the total, the part
     /// past 3 s (the tracker coasts after 3 expected 1 s intervals) and the part past 21 s (where
     /// a rate reported with a 2 ft/s sigma has grown to the 5 ft/s bound at 1 ft^2/s^3).
@@ -557,6 +623,7 @@ impl Nuisance {
             squawks: BTreeMap::new(),
             track_frames: [0; 4],
             rate_causes: [0; crate::surveillance::RATE_CAUSES],
+            rate_outcomes: [0; crate::surveillance::RATE_OUTCOMES],
             gap_time_ns: [0; 3],
             first_ns: None,
             last_ns: 0,
@@ -620,8 +687,12 @@ impl Nuisance {
         flags: &[u16],
         rate_unknown_rows: u32,
         causes: &[u32; crate::surveillance::RATE_CAUSES],
+        outcomes: &[u32; crate::surveillance::RATE_OUTCOMES],
     ) {
         for (total, n) in self.rate_causes.iter_mut().zip(causes) {
+            *total += u64::from(*n);
+        }
+        for (total, n) in self.rate_outcomes.iter_mut().zip(outcomes) {
             *total += u64::from(*n);
         }
         let add = |slot: &mut u64, n: usize| *slot += n as u64;
@@ -1346,6 +1417,21 @@ impl Nuisance {
             out.push_str(&format!(
                 "{}\t{}\t{}\t{}\n",
                 crate::surveillance::rate_cause_name(cause),
+                rows,
+                pct(*rows, tf(3)),
+                pct(*rows, tf(0))
+            ));
+        }
+        out.push_str("the same rows by what was made of the aircraft's own reported rate\trows\tshare of the unknown\tshare of track-frames\n");
+        for (outcome, rows) in self
+            .rate_outcomes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| **n > 0)
+        {
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                crate::surveillance::rate_outcome_name(outcome),
                 rows,
                 pct(*rows, tf(3)),
                 pct(*rows, tf(0))

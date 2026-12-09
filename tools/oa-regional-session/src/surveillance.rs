@@ -470,6 +470,9 @@ pub struct Surveillance {
     /// The expected report interval of the surveillance feed, from the gaps of all its aircraft
     /// (row w2-62), boxed: the window is 20 KiB.
     feed_interval: Box<crate::feed_interval::FeedInterval>,
+    /// How reported rates and the gaps between reports run in the feed (row w2-62), measured only,
+    /// boxed: the histograms are 10 KiB.
+    rate_stats: Box<crate::rate_stats::RateStats>,
     altitude_out_of_range: u64,
     vertical_rate_out_of_range: u64,
     /// Addresses live when a declared outage's gap was accepted, until the resuming frame counts
@@ -727,6 +730,11 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         RUNTIME,
         "feed expected-interval window (boxed)",
         &*s.feed_interval,
+    );
+    rows.fixed(
+        RUNTIME,
+        "reported-rate and report-gap histograms (boxed)",
+        &*s.rate_stats,
     );
     rows.lower_bound(
         RUNTIME,
@@ -1084,6 +1092,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         baro_seen: source.baro_seen.clone(),
         fast_rates: source.fast_rates.clone(),
         feed_interval: source.feed_interval.clone(),
+        rate_stats: source.rate_stats.clone(),
         altitude_out_of_range: source.altitude_out_of_range,
         vertical_rate_out_of_range: source.vertical_rate_out_of_range,
         outage_tracks: source.outage_tracks.clone(),
@@ -1659,6 +1668,7 @@ struct PreparedFrameRows {
     ca_rate_unknown_rows: u32,
     /// The same rows by what the session knew of the aircraft's rate reports ([`rate_cause_name`]).
     ca_rate_unknown_causes: [u32; RATE_CAUSES],
+    ca_rate_outcomes: [u32; RATE_OUTCOMES],
     /// Rows sent to the terrain warning with an unknown vertical rate.
     msaw_rate_unknown_rows: u32,
     duplicate_rows_replaced: u32,
@@ -1757,6 +1767,9 @@ pub struct SurveillanceFrame {
     pub ca_rate_unknown_rows: u32,
     /// [`SurveillanceFrame::ca_rate_unknown_rows`] by cause ([`rate_cause_name`]).
     pub ca_rate_unknown_causes: [u32; RATE_CAUSES],
+    /// [`SurveillanceFrame::ca_rate_unknown_rows`] by what [`reported_rate_outcome`] made of the aircraft's
+    /// own report ([`rate_outcome_name`]).
+    pub ca_rate_outcomes: [u32; RATE_OUTCOMES],
     pub msaw_rate_unknown_rows: u32,
     pub ca_stats: oa_ca::CycleStats,
     pub ca_work_short: u64,
@@ -1914,31 +1927,56 @@ const REPORT_RATE_GIVEN_NS: i64 = 25_000_000_000;
 /// since the report.
 const REPORT_RATE_GROWTH_FPM_PER_S: i64 = 500;
 
+/// What [`reported_rate_outcome`] made of the aircraft's own report, as it is counted for the rows
+/// of an unknown rate ([`rate_outcome_name`]): the rate is given, the aircraft has no evidence, no
+/// report of the newest carried a rate within [`REPORT_RATE_GIVEN_NS`], the altitudes disagree with
+/// it, it is a fast rate that is not trusted, or the bound of the row was widened on a fast rate
+/// instead (counted by the caller).
+pub const RATE_OUTCOMES: usize = 6;
+
 /// The newest vertical rate `address` reported, in steps of 4 ft/min ([`oa_ca::NO_REPORT_RATE`]
-/// for none), and the growth of its margin for its age, feet per minute (OA-CA-065). It is the
-/// aircraft's own rate of the same evidence MSAW reads (`OwnRate`), given while its newest report is
-/// at most [`oa_msaw::OWN_RATE_FRESH_NS`] before `time_ns` (inclusive), and only if the altitudes
-/// do not disagree with it, and it is not a rate that [`widened_bound_fpm`] puts above the default
-/// bound, whether or not it was confirmed: one fast report is not trusted to narrow the range.
-fn reported_rate(s: &Surveillance, address: u32, time_ns: i64) -> (i16, u16) {
+/// for none), and the growth of its margin for its age, feet per minute (OA-CA-065), with the index
+/// of what was made of the report (into [`RATE_OUTCOMES`]). It is the aircraft's own rate of the
+/// same evidence MSAW reads (`OwnRate`), given while its newest report is at most
+/// [`REPORT_RATE_GIVEN_NS`] before `time_ns` (inclusive), and only if the altitudes do not disagree
+/// with it, and it is not a rate that [`widened_bound_fpm`] puts above the default bound, whether
+/// or not it was confirmed: one fast report is not trusted to narrow the range.
+fn reported_rate_outcome(s: &Surveillance, address: u32, time_ns: i64) -> ((i16, u16), usize) {
     const NONE: (i16, u16) = (oa_ca::NO_REPORT_RATE, 0);
     let Some(known) = s.baro_seen.get(&address) else {
-        return NONE;
+        return (NONE, 1);
     };
     let Some(rate_fpm) = known.own.rate_fpm_within(time_ns, REPORT_RATE_GIVEN_NS) else {
-        return NONE;
+        return (NONE, 2);
     };
-    if known.rate_agrees() == Some(false)
-        || widened_bound_fpm(rate_fpm) as f64 > ca_vrate_bound_fpm()
-    {
-        return NONE;
+    if known.rate_agrees() == Some(false) {
+        return (NONE, 3);
+    }
+    if widened_bound_fpm(rate_fpm) as f64 > ca_vrate_bound_fpm() {
+        return (NONE, 4);
     }
     let age = time_ns.saturating_sub(known.source_ns());
     let growth = (REPORT_RATE_GROWTH_FPM_PER_S * age + 999_999_999) / 1_000_000_000;
     (
-        rate_to_q4(rate_fpm),
-        u16::try_from(growth).unwrap_or(u16::MAX),
+        (
+            rate_to_q4(rate_fpm),
+            u16::try_from(growth).unwrap_or(u16::MAX),
+        ),
+        0,
     )
+}
+
+/// The words for an outcome index of [`reported_rate_outcome`].
+pub fn rate_outcome_name(outcome: usize) -> &'static str {
+    match outcome {
+        0 => "the aircraft's own rate is given, with the margin of its age",
+        1 => "no altitude evidence of the aircraft",
+        2 => "no rate in the newest report, or the report too old",
+        3 => "the altitudes disagree with the reported rate",
+        4 => "a fast reported rate, not trusted to narrow the range",
+        5 => "the bound is widened on a fast reported rate",
+        _ => "",
+    }
 }
 
 /// Keeps the newest measured altitude of `address`, and the vertical rate its report carried (if
@@ -1953,6 +1991,10 @@ fn note_baro_evidence(
 ) {
     if let Some(known) = s.baro_seen.get_mut(&address) {
         if source_ns > known.source_ns() {
+            let before = known.own.newest_ns();
+            let before_fpm = known.own.reported_fpm_within(before, 0);
+            s.rate_stats
+                .note_pair(before, before_fpm, source_ns, reported_rate_fpm);
             known.own.note(source_ns, alt_ft, reported_rate_fpm);
             if known.rate_agrees() == Some(false) {
                 s.rate_disagrees = s.rate_disagrees.saturating_add(1);
@@ -2457,6 +2499,7 @@ pub fn surveillance_new_with_profile_and_ca(
         baro_seen: BTreeMap::new(),
         fast_rates: BTreeMap::new(),
         feed_interval: Box::default(),
+        rate_stats: Box::default(),
         altitude_out_of_range: 0,
         vertical_rate_out_of_range: 0,
         outage_tracks: None,
@@ -4152,6 +4195,17 @@ fn note_feed_gap(
     }
 }
 
+/// The seconds in which the hold to 1 to 15 s raised the feed's figure, lowered it, and the seconds
+/// in which a figure was read at all (row w2-62; session counters, not fields of the frame).
+pub fn feed_hold_counts(s: &Surveillance) -> (u64, u64, u64) {
+    s.feed_interval.hold_counts()
+}
+
+/// The histograms of the change of a reported rate and of the gap between reports (row w2-62).
+pub fn rate_stats(s: &Surveillance) -> &crate::rate_stats::RateStats {
+    &s.rate_stats
+}
+
 /// The expected report interval of the surveillance feed now, nanoseconds (zero while the window
 /// holds too few gaps and the configured interval stands), and the seconds in which the hold to 1 to
 /// 15 s changed it (row w2-62). Counters read from the session, not fields of the frame, whose
@@ -5077,6 +5131,7 @@ fn build_current_frame_rows(
         msaw_altitude_source_unknown: 0,
         ca_rate_unknown_rows: 0,
         ca_rate_unknown_causes: [0; RATE_CAUSES],
+        ca_rate_outcomes: [0; RATE_OUTCOMES],
         msaw_rate_unknown_rows: 0,
         duplicate_rows_replaced,
     };
@@ -5172,6 +5227,7 @@ fn unbuilt_rows(s: &mut Surveillance) -> PreparedFrameRows {
         msaw_altitude_source_unknown: 0,
         ca_rate_unknown_rows: 0,
         ca_rate_unknown_causes: [0; RATE_CAUSES],
+        ca_rate_outcomes: [0; RATE_OUTCOMES],
         msaw_rate_unknown_rows: 0,
         duplicate_rows_replaced: 0,
         live_without_row,
@@ -5266,11 +5322,16 @@ fn append_current_track_row(
             *n = n.saturating_add(1);
         }
     }
-    let reported = if ca_rate.is_nan() && own_bound == 0 {
-        reported_rate(s, address, time_ns)
+    let (reported, outcome) = if ca_rate.is_nan() && own_bound == 0 {
+        reported_rate_outcome(s, address, time_ns)
     } else {
-        (oa_ca::NO_REPORT_RATE, 0)
+        ((oa_ca::NO_REPORT_RATE, 0), 5)
     };
+    if ca_rate.is_nan() {
+        if let Some(n) = prepared.ca_rate_outcomes.get_mut(outcome) {
+            *n = n.saturating_add(1);
+        }
+    }
     prepared.ca_rows.push(CaTrack {
         lat_deg: f64::from(row.lat_e7) / 1e7,
         lon_deg: f64::from(row.lon_e7) / 1e7,
@@ -7650,6 +7711,7 @@ fn surveillance_finish_with_policy(
         msaw_altitude_source_unknown,
         ca_rate_unknown_rows,
         ca_rate_unknown_causes,
+        ca_rate_outcomes,
         msaw_rate_unknown_rows,
         duplicate_rows_replaced,
         live_without_row,
@@ -7792,6 +7854,7 @@ fn surveillance_finish_with_policy(
         msaw_altitude_source_unknown,
         ca_rate_unknown_rows,
         ca_rate_unknown_causes,
+        ca_rate_outcomes,
         msaw_rate_unknown_rows,
         ca_stats,
         ca_work_short,
@@ -11596,6 +11659,7 @@ mod tests {
                 msaw_altitude_source_unknown: 0,
                 ca_rate_unknown_rows: 0,
                 ca_rate_unknown_causes: [0; RATE_CAUSES],
+                ca_rate_outcomes: [0; RATE_OUTCOMES],
                 msaw_rate_unknown_rows: 0,
                 duplicate_rows_replaced: 0,
                 live_without_row: Vec::new(),
@@ -11645,6 +11709,7 @@ mod tests {
                 msaw_altitude_source_unknown: 0,
                 ca_rate_unknown_rows: 0,
                 ca_rate_unknown_causes: [0; RATE_CAUSES],
+                ca_rate_outcomes: [0; RATE_OUTCOMES],
                 msaw_rate_unknown_rows: 0,
                 duplicate_rows_replaced: 0,
                 live_without_row: Vec::new(),
@@ -11783,6 +11848,33 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    // REQ: OA-CA-065
+    #[test]
+    fn what_is_made_of_the_aircrafts_own_report_is_named_and_the_pairs_of_reports_are_measured(
+    ) -> Result<(), String> {
+        assert!((0..RATE_OUTCOMES).all(|k| !rate_outcome_name(k).is_empty()));
+        assert!(rate_outcome_name(RATE_OUTCOMES).is_empty());
+        let mut s = surveillance_new(test_model(), test_config(100.0))?;
+        let t0 = 1_000 * SECOND_NS;
+        // No evidence.
+        assert_eq!(reported_rate_outcome(&s, 5, t0).1, 1);
+        // A report that carried no rate (the altitudes are too close to give one).
+        note_baro_evidence(&mut s, 5, t0 - 2 * SECOND_NS, 5_000, None);
+        assert_eq!(reported_rate_outcome(&s, 5, t0).1, 2);
+        // A newer report with a rate, 1 s old: given, with 500 ft/min of growth for the second.
+        note_baro_evidence(&mut s, 5, t0 - SECOND_NS, 5_000, Some(100));
+        assert_eq!(reported_rate_outcome(&s, 5, t0).0 .1, 500);
+        assert_eq!(reported_rate_outcome(&s, 5, t0).1, 0);
+        // A fast rate is not given.
+        note_baro_evidence(&mut s, 6, t0 - SECOND_NS, 9_000, Some(-9_500));
+        assert_eq!(reported_rate_outcome(&s, 6, t0).1, 4);
+        // Every pair of consecutive reports of an address was measured: address 5 has one pair,
+        // and the first of its two reports carried no rate, so no change of rate was taken.
+        let (pairs, rate_pairs) = s.rate_stats.pairs();
+        assert_eq!((pairs, rate_pairs), (1, 0));
         Ok(())
     }
 
@@ -12031,6 +12123,7 @@ mod tests {
             msaw_altitude_source_unknown: 0,
             ca_rate_unknown_rows: 0,
             ca_rate_unknown_causes: [0; RATE_CAUSES],
+            ca_rate_outcomes: [0; RATE_OUTCOMES],
             msaw_rate_unknown_rows: 0,
             duplicate_rows_replaced: 0,
             live_without_row: Vec::new(),
@@ -12061,6 +12154,7 @@ mod tests {
             msaw_altitude_source_unknown: 0,
             ca_rate_unknown_rows: 0,
             ca_rate_unknown_causes: [0; RATE_CAUSES],
+            ca_rate_outcomes: [0; RATE_OUTCOMES],
             msaw_rate_unknown_rows: 0,
             duplicate_rows_replaced: 0,
             live_without_row: Vec::new(),
@@ -12091,6 +12185,7 @@ mod tests {
             msaw_altitude_source_unknown: 0,
             ca_rate_unknown_rows: 0,
             ca_rate_unknown_causes: [0; RATE_CAUSES],
+            ca_rate_outcomes: [0; RATE_OUTCOMES],
             msaw_rate_unknown_rows: 0,
             duplicate_rows_replaced: 0,
             live_without_row: Vec::new(),
@@ -12170,6 +12265,7 @@ mod tests {
                 msaw_altitude_source_unknown: 0,
                 ca_rate_unknown_rows: 0,
                 ca_rate_unknown_causes: [0; RATE_CAUSES],
+                ca_rate_outcomes: [0; RATE_OUTCOMES],
                 msaw_rate_unknown_rows: 0,
                 duplicate_rows_replaced: 0,
                 live_without_row: Vec::new(),
@@ -15282,7 +15378,7 @@ mod tests {
     }
 
     fn reported_rate_q4(s: &Surveillance, address: u32, time_ns: i64) -> i16 {
-        reported_rate(s, address, time_ns).0
+        reported_rate_outcome(s, address, time_ns).0 .0
     }
 
     /// Two reports of `address`, 6 s apart, the second at `at_ns` at 5,000 ft with `rate_fpm` and
@@ -15303,7 +15399,7 @@ mod tests {
         let at = |s: &Surveillance, offset_ns: i64| reported_rate_q4(s, 7, base + offset_ns);
         assert_eq!(at(&s, 0), -1_000);
         // The margin grows 500 ft/min for each second of the age of the report, rounded up.
-        let growth = |offset_ns: i64| reported_rate(&s, 7, base + offset_ns).1;
+        let growth = |offset_ns: i64| reported_rate_outcome(&s, 7, base + offset_ns).0 .1;
         assert_eq!(growth(0), 0);
         assert_eq!(growth(1), 1);
         assert_eq!(growth(SECOND_NS), 500);
@@ -15437,6 +15533,7 @@ mod tests {
                 msaw_altitude_source_unknown: 0,
                 ca_rate_unknown_rows: 0,
                 ca_rate_unknown_causes: [0; RATE_CAUSES],
+                ca_rate_outcomes: [0; RATE_OUTCOMES],
                 msaw_rate_unknown_rows: 0,
                 duplicate_rows_replaced: 0,
                 live_without_row: Vec::new(),
@@ -15545,6 +15642,7 @@ mod tests {
             msaw_altitude_source_unknown: 0,
             ca_rate_unknown_rows: 0,
             ca_rate_unknown_causes: [0; RATE_CAUSES],
+            ca_rate_outcomes: [0; RATE_OUTCOMES],
             msaw_rate_unknown_rows: 0,
             duplicate_rows_replaced: 0,
             live_without_row: Vec::new(),

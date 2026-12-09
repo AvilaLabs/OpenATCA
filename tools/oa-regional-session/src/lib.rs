@@ -80,6 +80,7 @@ pub mod processor_inventory;
 pub mod radar_fusion;
 pub mod radar_input;
 pub mod radar_merge;
+pub mod rate_stats;
 pub mod raw_fallback;
 pub mod relief_brief;
 pub mod route;

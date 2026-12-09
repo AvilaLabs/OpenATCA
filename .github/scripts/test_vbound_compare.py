@@ -27,7 +27,12 @@ def event(a, b, onset, open_at, lead):
 class Compare(unittest.TestCase):
     def test_the_report_is_read(self):
         self.assertEqual(
-            v.parse_report(REPORT), {"alerts": 1000, "nuisance": 600, "far_apart": 100}
+            v.parse_report(REPORT),
+            {"coasting": "n/a", "alerts": 1000, "nuisance": 600, "far_apart": 100},
+        )
+        self.assertEqual(
+            v.parse_report("track-frames 10: coasting 5 (28.94%), without altitude 1\n" + REPORT)["coasting"],
+            "28.94",
         )
 
     def test_a_lost_onset_alert_and_the_lead_are_found(self):
@@ -54,7 +59,8 @@ class Compare(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 code = v.main(["x", d, "59000", "a1", "a2", "10000"])
         self.assertEqual(code, 0)
-        self.assertIn("10000\t1000\t600\t100\t1\t0\t6", out.getvalue())
+        self.assertIn("10000\t1000\t600\t100\tn/a\t1\t0\t6", out.getvalue())
+        self.assertIn("59000\t1000\t600\t100\tn/a\t1\t0\t6", out.getvalue())
 
 
 if __name__ == "__main__":
