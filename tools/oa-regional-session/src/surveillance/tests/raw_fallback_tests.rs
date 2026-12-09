@@ -976,3 +976,40 @@ fn an_unbuilt_withheld_mode_frame_reports_the_nets_and_counts_the_withheld_alert
     assert!(frame.ca_closed.is_empty());
     assert_eq!(oa_ca::ca_open(&s.ca).len(), 1);
 }
+
+// The live-identity budget of the ground evidence: with the ground table full, a live set of exactly
+// the budget prunes the table and takes the address, and one track more is the budget exceeded, a
+// failure of room.
+// REQ: OA-DSP-146
+#[test]
+fn the_ground_evidence_budget_is_exceeded_one_live_track_over_it_and_not_at_it() {
+    let order = CausalOrder {
+        source_ns: SECOND_NS,
+        sequence: 1,
+    };
+    for (budget, over) in [(3, false), (2, true)] {
+        let mut s = session();
+        for t in 1..=5 {
+            frame(&mut s, t, &[(A + 1, t), (A + 2, t)]);
+        }
+        assert_eq!(tracker_live_iter(s.trk()).count(), 3);
+        s.profile.max_tracks = budget;
+        // The table is full of addresses that are not live.
+        s.ground_transitions.clear();
+        for address in 0..budget {
+            s.ground_transitions.insert(
+                9_000 + u32::try_from(address).unwrap(),
+                GroundCausality::default(),
+            );
+        }
+        let result = update_position_causality(&mut s, A, order);
+        if over {
+            assert_eq!(result.err().as_deref(), Some(ERR_IDENTITY_BUDGET));
+            assert_eq!(s.ground_transitions.len(), budget);
+        } else {
+            assert_eq!(result, Ok(()));
+            assert!(s.ground_transitions.contains_key(&A));
+            assert_eq!(s.ground_transitions.len(), 1);
+        }
+    }
+}
