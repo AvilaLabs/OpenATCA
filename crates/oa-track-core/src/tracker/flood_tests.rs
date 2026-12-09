@@ -67,25 +67,26 @@ fn offer(t: &mut Tracker, m: &Measurement) {
 #[test]
 fn a_source_holds_a_quarter_of_the_table_in_uncorroborated_tentative_tracks_and_no_more() {
     let mut t = tracker_new(&config(256)).unwrap();
+    past_the_start(&mut t);
     for k in 0..128 {
-        offer(&mut t, &report(0x100000 + k, 1, 0.0));
+        offer(&mut t, &report(0x100000 + k, 1, LATE));
     }
     assert_eq!(tracker_source_pool(&t, 1), 128);
-    assert_eq!((t.stats.started, t.stats.pool_refused), (128, 0));
-    offer(&mut t, &report(0x101000, 1, 0.0));
-    assert_eq!((t.stats.started, t.stats.pool_refused), (128, 1));
+    assert_eq!((t.stats.started, t.stats.pool_refused), (129, 0));
+    offer(&mut t, &report(0x101000, 1, LATE));
+    assert_eq!((t.stats.started, t.stats.pool_refused), (129, 1));
     assert_eq!(t.stats.capacity_refused, 0);
     assert!(!tracker_has_key(&t, 0x101000));
     // A backed report is in no pool.
-    offer(&mut t, &backed(report(0x100101, 1, 0.0)));
-    assert_eq!((t.stats.started, tracker_source_pool(&t, 1)), (129, 128));
+    offer(&mut t, &backed(report(0x100101, 1, LATE)));
+    assert_eq!((t.stats.started, tracker_source_pool(&t, 1)), (130, 128));
     // Another source's pool is its own.
     for k in 0..64 {
-        offer(&mut t, &report(0x200000 + k, 2, 0.0));
+        offer(&mut t, &report(0x200000 + k, 2, LATE));
     }
     assert_eq!((tracker_source_pool(&t, 2), t.stats.pool_refused), (64, 1));
-    // Nothing was ended for any of them.
-    assert_eq!(t.stats.ended.iter().sum::<u64>(), 0);
+    // Nothing was ended for any of them (the one track ended is the priming report, 130 s old).
+    assert_eq!(t.stats.ended.iter().sum::<u64>(), 1);
 }
 
 // A full table is still a full table, counted as before: with every slot taken by backed tracks,
@@ -109,15 +110,16 @@ fn a_full_table_is_counted_as_a_full_table_not_as_a_pool() {
 #[test]
 fn a_confirmed_track_leaves_the_pool_and_makes_room_for_the_next_newcomer() {
     let mut t = tracker_new(&config(256)).unwrap();
+    past_the_start(&mut t);
     for k in 0..128 {
-        offer(&mut t, &report(0x100000 + k, 1, 0.0));
+        offer(&mut t, &report(0x100000 + k, 1, LATE));
     }
-    offer(&mut t, &report(0x101000, 1, 0.0));
+    offer(&mut t, &report(0x101000, 1, LATE));
     assert_eq!(t.stats.pool_refused, 1);
-    offer(&mut t, &report(0x100000, 1, 1.0));
+    offer(&mut t, &report(0x100000, 1, LATE + 1.0));
     assert!(tracker_is_confirmed(&t, 0x100000));
     assert_eq!((t.stats.confirmed, tracker_source_pool(&t, 1)), (1, 127));
-    offer(&mut t, &report(0x101000, 1, 1.0));
+    offer(&mut t, &report(0x101000, 1, LATE + 1.0));
     assert!(tracker_has_key(&t, 0x101000));
     assert_eq!((t.stats.pool_refused, tracker_source_pool(&t, 1)), (1, 128));
 }
@@ -227,12 +229,13 @@ fn a_rolled_back_confirmation_returns_the_track_to_its_pool() {
 #[test]
 fn a_checkpoint_carries_the_pools_and_the_buckets() {
     let mut t = tracker_new(&config(256)).unwrap();
+    past_the_start(&mut t);
     for k in 0..128 {
-        offer(&mut t, &report(0x100000 + k, 1, 0.0));
+        offer(&mut t, &report(0x100000 + k, 1, LATE));
     }
     let mut copy = tracker_checkpoint(&t).unwrap();
     assert_eq!(tracker_source_pool(&copy, 1), 128);
-    offer(&mut copy, &report(0x101000, 1, 0.0));
+    offer(&mut copy, &report(0x101000, 1, LATE));
     assert_eq!(tracker_stats(&copy).pool_refused, 1);
 }
 
@@ -317,25 +320,28 @@ fn the_first_120_seconds_confirm_without_a_token_and_count_it() {
     assert_eq!((t.stats.flood_bypassed, t.stats.confirmed), (201, 202));
 }
 
-// The pool and the reserve still apply in the first 120 s: a flood that starts with the tracker is
-// held to the pool of its source, and to the places above the reserve.
+// Derivation: a table of 1,024 keeps a reserve of 128. In the first 120 s the pool limit (256) is lifted
+// with the bucket, so one source's 1,000 lone addresses take every place above the reserve, 896, and the
+// other 104 are refused for the reserve; the table is never full. Past 120 s the pool limit is back: a
+// second tracker's source is held to 256 again.
 // REQ: OA-TRK-450
 #[test]
-fn the_start_up_window_does_not_lift_the_pool_or_the_reserve() {
+fn the_start_up_window_lifts_the_pool_but_not_the_reserve() {
     let mut t = tracker_new(&config(1_024)).unwrap();
     for k in 0..1_000 {
         offer(&mut t, &report(0x100000 + k, 1, 0.0));
     }
-    assert_eq!((t.stats.started, tracker_source_pool(&t, 1)), (256, 256));
-    assert_eq!(t.stats.pool_refused, 744);
+    assert_eq!((t.stats.started, tracker_source_pool(&t, 1)), (896, 896));
+    assert_eq!(t.stats.pool_refused, 104);
+    assert_eq!((t.free.len(), t.stats.capacity_refused), (128, 0));
+    // A backed address still takes the reserve.
+    offer(&mut t, &backed(report(0x500000, 2, 0.0)));
+    assert_eq!(t.free.len(), 127);
+    let mut u = tracker_new(&config(1_024)).unwrap();
+    offer(&mut u, &backed(report(0x7F0000, 9, 0.0)));
     for k in 0..1_000 {
-        offer(&mut t, &report(0x200000 + k, 2, 0.0));
-        offer(&mut t, &report(0x300000 + k, 3, 0.0));
+        offer(&mut u, &report(0x100000 + k, 1, 121.0));
     }
-    // 768 taken by three pools, 256 free, over the reserve of 128; the fourth source takes 128.
-    for k in 0..1_000 {
-        offer(&mut t, &report(0x400000 + k, 4, 0.0));
-    }
-    assert_eq!(t.free.len(), 128);
-    assert_eq!(t.stats.capacity_refused, 0);
+    assert_eq!(tracker_source_pool(&u, 1), 256);
+    assert_eq!(u.stats.pool_refused, 744);
 }

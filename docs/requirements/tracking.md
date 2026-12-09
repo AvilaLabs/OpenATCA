@@ -232,10 +232,17 @@
     source's bucket: 32 a second, at most 128 saved (kept in thousandths, refilled by whole thousandths so that
     asking often loses no time). Without a token it stays tentative and is counted once in `flood_held`. Backed
     tracks need no token.
-  - **Start-up.** The buckets are not asked in the first 120 s after the tracker's first report, because a tracker
-    that restarts mid-traffic is a failover and an aircraft nothing backs must not wait for its track; each
-    confirmation made so is counted (`flood_bypassed`). The pool and the reserve still apply, so a flood that
-    begins with the tracker can confirm forged tracks only as far as the reserve: the table less 512 places.
+  - **Start-up.** In the first 120 s after the tracker's first report the buckets are not asked and the pool limit is
+    lifted, because a tracker that restarts mid-traffic is a failover and an aircraft nothing backs must not wait for
+    its track: a source's pool is then the free places above the reserve, and a tentative track already holding its
+    place is confirmed on its reports without the reserve test (confirming takes no place). Each confirmation made so
+    is counted (`flood_bypassed`). The reserve still holds at admission, so a flood that begins with the tracker can
+    hold forged tracks only as far as the reserve: the table less 512 places (an eighth under 2,048).
+  - **Table sizing.** A table of N places holds at most N - R aircraft that nothing backs (R as above), however few the
+    sources: table >= peak + R. The scale profile's 12,288 places hold the 7,300 aircraft of the busiest hour with
+    4,988 to spare; a table of exactly the peak refuses the last R aircraft that nothing backs and says so (FLOOD HELD,
+    OA-REG-037). Past the first 120 s a single source is held to its pool, so more than a quarter of the table
+    unbacked needs several sources or a backing plan or plot.
   - **Figures and their sources.** All ours; no standard sets an admission quota for a tracker. 32 a second and 128:
     the births of the real 17 Nov 2026 hour after its first minute were p50 2, p95 5, p99 7, max 10 a second and at most
     36 in any 5 s (OA-TRK-449), so 32 is 3.2 times the peak second and 128 is 3.5 times the peak 5 s. 512 places: 60 s of

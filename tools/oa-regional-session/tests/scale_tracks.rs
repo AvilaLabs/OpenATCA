@@ -304,9 +304,11 @@ fn a_gap_of_any_length_is_taken_on_a_table_of_one_cutoff() {
     // 30 s gap of 300 aircraft gives about 9,000 tick rows, and a table of exactly the tracks
     // (one tick row each at the cutoff) takes it. Every aircraft is still tracked (coasting, not
     // dropped: the tracker drops one only after 60 s without an update).
+    // 300 aircraft that nothing backs need a table of 300 plus its reserve (OA-TRK-450): 342 places
+    // keep a reserve of 42 (an eighth), so 342 - 42 = 300 unbacked aircraft are tracked.
     let mut small = RegionalRunProfile::scale_tracks();
-    small.surveillance.max_tracks = 300;
-    small.surveillance.max_drain_rows = 300;
+    small.surveillance.max_tracks = 342;
+    small.surveillance.max_drain_rows = 342;
     let taken = gap_probe(&small_gap_config(), small, 30).unwrap();
     assert_eq!(taken.refusal, None);
     assert_eq!(taken.tracks_before, 300);

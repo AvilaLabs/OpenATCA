@@ -14,15 +14,24 @@ fn session(max_tracks: usize) -> Surveillance {
     surveillance_new_with_profile(test_model(), test_config(100.0), profile).expect("session")
 }
 
-/// A frame at second 1 in which each address of `reports` reports once, backed or not, 1 km apart.
+/// A frame at second 131 in which each address of `reports` reports once, backed or not, 1 km apart.
+/// The first address is seen at second 1 before, so the tracker's first 120 s (OA-TRK-450) are over
+/// and its first track has ended; the frame is judged by the rules of a running tracker.
 fn frame(s: &mut Surveillance, reports: &[(u32, bool)]) {
-    let time = SECOND_NS;
+    frame_at(s, SECOND_NS, &reports[..1], 1);
+    // A frame carries a gap of at most 60 s, so two empty frames cross the minutes.
+    frame_at(s, 61 * SECOND_NS, &[], 0);
+    frame_at(s, 121 * SECOND_NS, &[], 0);
+    frame_at(s, 131 * SECOND_NS, reports, 1_000);
+}
+
+fn frame_at(s: &mut Surveillance, time: i64, reports: &[(u32, bool)], first_seq: u64) {
     surveillance_begin(s, time).expect("frame begins");
     for (k, &(address, backed)) in reports.iter().enumerate() {
         let event = position_with(
             time,
             address,
-            u64::try_from(k).unwrap() + 1,
+            first_seq + u64::try_from(k).unwrap(),
             -870_000_000 + 100_000 * i32::try_from(k).unwrap(),
             0,
             Some(20_000),
@@ -134,4 +143,24 @@ fn the_identity_book_row_counts_128_bytes_an_address() {
         .expect("the book is a row");
     assert_eq!(row.elem_bytes, 128);
     assert_eq!(row.reserved_bytes, 3 * 128);
+}
+
+// Derivation: the contract of OA-TRK-450 for table sizing. A table of N places keeps a reserve of N/8
+// below 2,048 (512 above) for aircraft something backs, so N aircraft that nothing backs, arriving
+// as the tracker starts (the first 120 s lift the pool limit), are tracked to N - R and no further:
+// N = 512 gives R = 64 and 448 tracked, and the other 64 are refused for the reserve (counted as
+// `pool_refused`, with none refused for a full table). The strip says all 64 are FLOOD HELD. A table
+// must therefore hold the peak plus R.
+// REQ: OA-TRK-450, OA-REG-037
+#[test]
+fn a_table_of_n_tracks_exactly_n_minus_the_reserve_unbacked_aircraft_and_says_so() {
+    let mut s = session(512);
+    let reports: Vec<(u32, bool)> = (0..512).map(|k| (0x600000 + k, false)).collect();
+    frame_at(&mut s, SECOND_NS, &reports, 1);
+    let stats = tracker_stats(s.trk());
+    assert_eq!((stats.started, stats.pool_refused), (448, 64));
+    assert_eq!(stats.capacity_refused, 0);
+    assert!(rows(&s)
+        .iter()
+        .any(|row| row == "TRACKS NOT SHOWN 64 TABLE FULL 0 FLOOD HELD 64"));
 }

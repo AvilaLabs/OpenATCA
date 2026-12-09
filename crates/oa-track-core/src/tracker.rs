@@ -1238,14 +1238,17 @@ fn maybe_confirm(t: &mut Tracker, slot: usize, at_ns: i64) {
     if col(&t.state, slot, FREE) == TENTATIVE && col(&t.hits, slot, 0) >= t.cfg.init_m {
         let marks = col(&t.code_conflict, slot, 0);
         if marks & MARK_POOLED != 0 {
-            // An uncorroborated track is confirmed with a token of its source's bucket (none is
-            // asked in the first 120 s after the start, which is counted) and only while the free
-            // places are above the reserve; otherwise it stays tentative, counted once.
-            let allowed = if reserve_reached(t) {
-                false
-            } else if t.flood.in_bypass(at_ns) {
+            // An uncorroborated track is confirmed with a token of its source's bucket and only
+            // while the free places are above the reserve (neither is asked in the first 120 s
+            // after the start, which is counted); otherwise it stays tentative, counted once.
+            // In the first 120 s the track already holds its place, admitted above the reserve, so
+            // confirming it takes nothing from the reserve and the places the pool lift gave out
+            // are not left tentative (a table of N holds N - R aircraft, all confirmed).
+            let allowed = if t.flood.in_bypass(at_ns) {
                 t.stats.flood_bypassed += 1;
                 true
+            } else if reserve_reached(t) {
+                false
             } else {
                 t.flood.take_token(col(&t.mv_first_sens, slot, 0), at_ns)
             };
@@ -2967,8 +2970,11 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
             // An address nothing backs takes a place in its source's pool, or is refused when the
             // source already holds a quarter of the table or the free places are down to the
             // reserve for backed ones (no track is ended for it).
+            // In the first 120 s after the start the pool limit is lifted with the bucket: the pool is
+            // the free places above the reserve (a failover must not cost real aircraft minutes).
             if m.flags & M_CORROBORATED == 0
-                && (reserve_reached(t) || !t.flood.pool_has_room(m.sensor, pool_cap(t)))
+                && (reserve_reached(t)
+                    || (!t.flood.in_bypass(toa) && !t.flood.pool_has_room(m.sensor, pool_cap(t))))
             {
                 t.stats.pool_refused += 1;
                 return;

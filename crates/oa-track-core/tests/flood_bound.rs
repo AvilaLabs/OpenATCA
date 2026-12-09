@@ -96,6 +96,8 @@ fn run_from(table: usize, background: u32, attack: Attack, attack_s: i64, from_s
         log_capacity: 1 << 12,
         init_m: 2,
         init_n: 3,
+        // The live ADS-B window of the session profile (readsb's coverage gap).
+        init_confirm_window_ns: oa_track_core::params::ADSB_CONFIRM_WINDOW_NS,
         ..DEFAULT_CONFIG
     };
     let mut t: Tracker = tracker_new(&cfg).unwrap();
@@ -385,13 +387,15 @@ fn backed_newcomers_are_never_refused_by_any_flood_on_either_table() {
 /// A tracker that starts, or has its feed back after a gap, with `aircraft` real aircraft each
 /// reporting once a second from the first second, none backed (or all backed): the seconds from an
 /// aircraft's first report to its track being confirmed.
-fn cold_start(table: usize, aircraft: u32, backed: bool, seconds: i64) -> Delays {
+fn cold_start(table: usize, aircraft: u32, backed: bool, seconds: i64, interval_s: u32) -> Delays {
     let cfg = TrackerConfig {
         max_tracks: table,
         out_capacity: 1 << 17,
         log_capacity: 1 << 12,
         init_m: 2,
         init_n: 3,
+        // The live ADS-B window of the session profile (readsb's coverage gap).
+        init_confirm_window_ns: oa_track_core::params::ADSB_CONFIRM_WINDOW_NS,
         ..DEFAULT_CONFIG
     };
     let mut t: Tracker = tracker_new(&cfg).unwrap();
@@ -399,9 +403,12 @@ fn cold_start(table: usize, aircraft: u32, backed: bool, seconds: i64) -> Delays
     let base = 1_000 * S;
     let mut first: Vec<Option<i64>> = vec![None; aircraft as usize];
     let mut confirmed: Vec<Option<i64>> = vec![None; aircraft as usize];
+    let per_second = aircraft.div_ceil(interval_s).max(1);
     for sec in 0..seconds {
-        for k in 0..aircraft {
-            let when = base + sec * S + i64::from(k) * S / i64::from(aircraft.max(1));
+        // Aircraft k reports every `interval_s` seconds, in second `k % interval_s` of each interval.
+        for k in (0..aircraft).filter(|k| i64::from(k % interval_s) == sec % i64::from(interval_s))
+        {
+            let when = base + sec * S + i64::from(k / interval_s) * S / i64::from(per_second);
             tracker_update(&mut t, &report(0x400000 + k, when, backed), &mut out);
             let i = k as usize;
             if first[i].is_none() {
@@ -423,18 +430,51 @@ fn cold_start(table: usize, aircraft: u32, backed: bool, seconds: i64) -> Delays
     d
 }
 
+// Derivation: a tracker that starts mid-traffic, 7,300 aircraft that nothing backs on the 12,288 table,
+// each reporting every 1, 5 or 12 s from the first second. The pool limit and the bucket are off for
+// 120 s, so every aircraft is admitted on its first report, confirmed on its second, one interval
+// later: the delay is the interval, and no aircraft is untracked. The bar is every aircraft tracked
+// within 3 of its own intervals.
+// REQ: OA-TRK-450
+#[test]
+fn a_restart_tracks_every_unbacked_aircraft_within_three_of_its_report_intervals() {
+    for interval in [1u32, 5, 12] {
+        let d = cold_start(12_288, 7_300, false, 60, interval);
+        assert_eq!(d.never, 0, "{interval} s: {}", fmt_q(&d));
+        let max = d.quantile(1.0).unwrap();
+        assert!(
+            max <= f64::from(3 * interval),
+            "{interval} s: {}",
+            fmt_q(&d)
+        );
+    }
+}
+
+fn print_cold_starts() {
+    for (table, aircraft) in [(4096usize, 3_000u32), (12_288, 7_300)] {
+        for interval in [1u32, 5, 12] {
+            for backed in [false, true] {
+                eprintln!(
+                    "cold start, table {table}, {aircraft} aircraft every {interval} s from second 0, backed {backed}, 300 s: {}",
+                    fmt_q(&cold_start(table, aircraft, backed, 300, interval))
+                );
+            }
+        }
+    }
+}
+
+// The cold-start figures alone (to compare two builds).
+#[test]
+#[ignore = "measurement, run by the flood-measure workflow"]
+fn measure_cold_start() {
+    print_cold_starts();
+}
+
 // The measured report: figures printed for the requirement. Run with `-- --ignored --nocapture`.
 #[test]
 #[ignore = "measurement, run by the flood-measure workflow"]
 fn measure() {
-    for (table, aircraft) in [(4096usize, 1_000u32), (4096, 3_000), (12_288, 7_300)] {
-        for backed in [false, true] {
-            eprintln!(
-                "cold start, table {table}, {aircraft} aircraft reporting from second 0, backed {backed}, 300 s: {}",
-                fmt_q(&cold_start(table, aircraft, backed, 300))
-            );
-        }
-    }
+    print_cold_starts();
     for (table, background) in [(4096usize, 3000u32), (12_288, 7_300)] {
         for (label, a) in [
             (
