@@ -1,0 +1,344 @@
+//! What a recorded hour says about first reports, births and identity claims (row w2-63, OA-TRK-448
+//! to 451). Shell (B1, B3, B7); measurement only: it reads the normalized events and changes no
+//! tracker, frame or pin.
+//!
+//! Per address it keeps the time of the first report with a position and the gap to the second, so
+//! the 60 s first-report expiry can be judged against what real aircraft did; per second the
+//! addresses first heard (births); per address the callsign changes and out-and-back jumps; and the
+//! callsigns that two live addresses carry at once. Every table is bounded by the addresses in the
+//! hour, which a 24-bit address space caps at 2^25 entries.
+
+use crate::input::{EventKind, NormalizedEvent};
+use std::collections::BTreeMap;
+
+const SECOND_NS: i64 = 1_000_000_000;
+/// A callsign or an out-and-back counts only inside this window, ns: the drop age (OA-TRK-012).
+pub const CLAIM_WINDOW_NS: i64 = 60 * SECOND_NS;
+/// An out-and-back jump pair counts only inside this window, ns (OA-TRK-448, ours).
+pub const OUT_AND_BACK_NS: i64 = 30 * SECOND_NS;
+/// A jump needs more than this speed, m/s: 1,000 kt.
+pub const JUMP_SPEED_MPS: f64 = 1_000.0 * 0.514_444_444_444;
+/// A jump needs more than this distance, m: 1 nm.
+pub const JUMP_MIN_M: f64 = 1_852.0;
+/// Upper edges of the gap bins, seconds: a gap is in the first bin whose edge it does not pass.
+pub const GAP_EDGES_S: [i64; 5] = [20, 30, 45, 60, i64::MAX];
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Aircraft {
+    first_ns: i64,
+    second_seen: bool,
+    last_ns: i64,
+    last_lat_e7: i32,
+    last_lon_e7: i32,
+    /// The position before the last jump and when the jump happened; `i64::MIN` for none.
+    jumped_from: (i32, i32),
+    jumped_at_ns: i64,
+    callsign: Option<[u8; 8]>,
+    callsign_at_ns: i64,
+    /// The callsign before the last change and when it changed; `i64::MIN` for none.
+    prior_callsign: Option<[u8; 8]>,
+    changed_at_ns: i64,
+}
+
+/// What the hour showed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Measured {
+    pub reports: u64,
+    pub addresses: u64,
+    /// Addresses by gap from the first report to the second, per [`GAP_EDGES_S`].
+    pub gap_bins: [u64; 5],
+    /// Addresses with one report and no second.
+    pub never_second: u64,
+    /// Births in each second of source time that had any, unsorted.
+    pub births_per_second: Vec<u64>,
+    pub peak_births_5s: u64,
+    pub callsign_changes: u64,
+    /// A callsign that changed back to the one before it within the window.
+    pub callsign_change_backs: u64,
+    pub impossible_jumps: u64,
+    /// A jump followed by a jump back within [`OUT_AND_BACK_NS`].
+    pub out_and_backs: u64,
+    /// Times a report gave a callsign another live address (heard within the window) already had.
+    pub shared_callsign_reports: u64,
+    pub shared_callsign_distinct: u64,
+}
+
+/// The measurement in progress.
+#[derive(Default)]
+pub struct Measure {
+    air: BTreeMap<u32, Aircraft>,
+    births: BTreeMap<i64, u64>,
+    holders: BTreeMap<[u8; 8], BTreeMap<u32, i64>>,
+    shared: BTreeMap<[u8; 8], ()>,
+    out: Measured,
+}
+
+/// Great-circle distance, metres, of two points in 1e-7 degrees (a measurement, not a track
+/// computation: the spherical radius is enough at the 1 nm and 1,000 kt edges used here).
+fn distance_m(a: (i32, i32), b: (i32, i32)) -> f64 {
+    let rad = |e7: i32| f64::from(e7) * 1.0e-7_f64.to_radians();
+    let (la, lb) = (rad(a.0), rad(b.0));
+    let dl = rad(b.1) - rad(a.1);
+    let h = ((lb - la) / 2.0).sin().powi(2) + la.cos() * lb.cos() * (dl / 2.0).sin().powi(2);
+    2.0 * 6_371_000.0 * h.sqrt().min(1.0).asin()
+}
+
+impl Measure {
+    /// Takes one event; only positions count.
+    pub fn push(&mut self, event: &NormalizedEvent) {
+        let EventKind::Position {
+            latitude_e7,
+            longitude_e7,
+            track_callsign,
+            ..
+        } = event.kind
+        else {
+            return;
+        };
+        let address = event.identity.aircraft_address;
+        let at = event.source_ns;
+        self.out.reports += 1;
+        let known = self.air.contains_key(&address);
+        if !known {
+            self.out.addresses += 1;
+            *self.births.entry(at.div_euclid(SECOND_NS)).or_default() += 1;
+            self.air.insert(
+                address,
+                Aircraft {
+                    first_ns: at,
+                    last_ns: at,
+                    last_lat_e7: latitude_e7,
+                    last_lon_e7: longitude_e7,
+                    jumped_at_ns: i64::MIN,
+                    changed_at_ns: i64::MIN,
+                    callsign_at_ns: i64::MIN,
+                    ..Aircraft::default()
+                },
+            );
+        }
+        let Some(a) = self.air.get_mut(&address) else {
+            return;
+        };
+        if known {
+            if !a.second_seen {
+                a.second_seen = true;
+                let gap_s = (at - a.first_ns).max(0) / SECOND_NS;
+                let bin = GAP_EDGES_S.iter().position(|&e| gap_s <= e).unwrap_or(4);
+                if let Some(n) = self.out.gap_bins.get_mut(bin) {
+                    *n += 1;
+                }
+            }
+            let dt = (at - a.last_ns).max(1) as f64 / SECOND_NS as f64;
+            let d = distance_m(
+                (a.last_lat_e7, a.last_lon_e7),
+                (latitude_e7, longitude_e7),
+            );
+            if at > a.last_ns && d > JUMP_MIN_M && d / dt > JUMP_SPEED_MPS {
+                self.out.impossible_jumps += 1;
+                let back = a.jumped_at_ns != i64::MIN
+                    && at - a.jumped_at_ns <= OUT_AND_BACK_NS
+                    && distance_m(a.jumped_from, (latitude_e7, longitude_e7)) <= JUMP_MIN_M;
+                if back {
+                    self.out.out_and_backs += 1;
+                    a.jumped_at_ns = i64::MIN;
+                } else {
+                    a.jumped_from = (a.last_lat_e7, a.last_lon_e7);
+                    a.jumped_at_ns = at;
+                }
+            }
+            if at > a.last_ns {
+                a.last_ns = at;
+                a.last_lat_e7 = latitude_e7;
+                a.last_lon_e7 = longitude_e7;
+            }
+        }
+        if let Some(call) = track_callsign {
+            if a.callsign.is_some_and(|held| held != call) {
+                self.out.callsign_changes += 1;
+                if a.prior_callsign == Some(call) && at - a.changed_at_ns <= CLAIM_WINDOW_NS {
+                    self.out.callsign_change_backs += 1;
+                }
+                a.prior_callsign = a.callsign;
+                a.changed_at_ns = at;
+                if let Some(old) = a.callsign {
+                    if let Some(h) = self.holders.get_mut(&old) {
+                        h.remove(&address);
+                    }
+                }
+            }
+            a.callsign = Some(call);
+            a.callsign_at_ns = at;
+            let h = self.holders.entry(call).or_default();
+            let others = h
+                .iter()
+                .any(|(&o, &t)| o != address && at - t <= CLAIM_WINDOW_NS);
+            h.insert(address, at);
+            if others {
+                self.out.shared_callsign_reports += 1;
+                self.shared.insert(call, ());
+            }
+        }
+    }
+
+    /// The figures of the hour.
+    pub fn finish(mut self) -> Measured {
+        self.out.never_second = self.air.values().filter(|a| !a.second_seen).count() as u64;
+        self.out.births_per_second = self.births.values().copied().collect();
+        let mut peak = 0;
+        for (&s, _) in &self.births {
+            let sum: u64 = self.births.range(s..s + 5).map(|(_, &n)| n).sum();
+            peak = peak.max(sum);
+        }
+        self.out.peak_births_5s = peak;
+        self.out.shared_callsign_distinct = self.shared.len() as u64;
+        self.out
+    }
+}
+
+/// `p50`, `p95`, `p99`, `max` of the values (nearest rank).
+#[must_use]
+pub fn quantiles(values: &[u64]) -> [u64; 4] {
+    let mut v = values.to_vec();
+    v.sort_unstable();
+    let at = |p: usize| {
+        let n = v.len();
+        (n > 0)
+            .then(|| v[(((n * p).div_ceil(100)).max(1) - 1).min(n - 1)])
+            .unwrap_or(0)
+    };
+    [at(50), at(95), at(99), v.last().copied().unwrap_or(0)]
+}
+
+/// The report text.
+#[must_use]
+pub fn report(m: &Measured) -> String {
+    let q = quantiles(&m.births_per_second);
+    let names = ["<=20 s", "20-30 s", "30-45 s", "45-60 s", ">60 s"];
+    let mut s = format!(
+        "identity-measure reports {} addresses {}\n",
+        m.reports, m.addresses
+    );
+    for (n, c) in names.iter().zip(m.gap_bins) {
+        s.push_str(&format!("first-to-second gap {n} {c}\n"));
+    }
+    s.push_str(&format!("never a second report {}\n", m.never_second));
+    s.push_str(&format!(
+        "births per second (seconds with any) p50 {} p95 {} p99 {} max {}; peak in 5 s {}\n",
+        q[0], q[1], q[2], q[3], m.peak_births_5s
+    ));
+    s.push_str(&format!(
+        "callsign changes {} changed back within 60 s {}\n",
+        m.callsign_changes, m.callsign_change_backs
+    ));
+    s.push_str(&format!(
+        "impossible jumps {} out-and-back within 30 s {}\n",
+        m.impossible_jumps, m.out_and_backs
+    ));
+    s.push_str(&format!(
+        "reports of a callsign another live address held {} ({} callsigns)\n",
+        m.shared_callsign_reports, m.shared_callsign_distinct
+    ));
+    s
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::input::{Identity, PositionAccuracy, SourceKind};
+
+    fn ev(addr: u32, s: i64, lat: i32, lon: i32, call: Option<&[u8; 8]>) -> NormalizedEvent {
+        NormalizedEvent {
+            input_receipt_ns: s * SECOND_NS,
+            receipt_ns: s * SECOND_NS,
+            source_ns: s * SECOND_NS,
+            sequence: 0,
+            source_message_id: None,
+            source: SourceKind::Surveillance,
+            identity: Identity {
+                flight_gufi: 0,
+                aircraft_address: addr,
+            },
+            centre: *b"ZAU1",
+            kind: EventKind::Position {
+                latitude_e7: lat,
+                longitude_e7: lon,
+                altitude_ft: None,
+                east_mmps: 0,
+                north_mmps: 0,
+                vertical_rate_fpm: None,
+                track_callsign: call.copied(),
+                accuracy: PositionAccuracy::UNKNOWN,
+                squawk: None,
+            },
+        }
+    }
+
+    // Derivation: gaps of 20, 21, 30, 31, 45, 46, 60, 61 s fall in the bins whose upper edge they
+    // reach (the edge is inclusive), and a lone address is counted as never given a second.
+    #[test]
+    fn a_gap_is_in_the_first_bin_whose_edge_it_does_not_pass() {
+        let mut m = Measure::default();
+        for (i, gap) in [20, 21, 30, 31, 45, 46, 60, 61].into_iter().enumerate() {
+            let a = 0xA0_0000 + i as u32;
+            m.push(&ev(a, 100, 400_000_000, -880_000_000, None));
+            m.push(&ev(a, 100 + gap, 400_000_000, -880_000_000, None));
+        }
+        m.push(&ev(0xA1_0000, 100, 400_000_000, -880_000_000, None));
+        let out = m.finish();
+        assert_eq!(out.gap_bins, [1, 2, 2, 2, 1]);
+        assert_eq!(out.never_second, 1);
+        assert_eq!(out.addresses, 9);
+        assert_eq!(out.births_per_second, vec![9]);
+        assert_eq!(out.peak_births_5s, 9);
+    }
+
+    // Derivation: 1 degree of latitude is 111.2 km. A jump of 0.5 degree in 1 s is 55.6 km at
+    // 55,600 m/s, over both limits; back to the start 20 s later is an out-and-back. A 0.0001 degree
+    // step is 11 m and no jump. Back after 31 s is a second jump, not an out-and-back.
+    #[test]
+    fn an_out_and_back_is_a_jump_and_a_jump_back_within_30_s() {
+        let mut m = Measure::default();
+        let (a, b) = (0i32, 5_000_000);
+        for (t, lat) in [(0, a), (1, b), (21, a), (22, a + 1_000)] {
+            m.push(&ev(0xA0_0001, t, lat, 0, None));
+        }
+        for (t, lat) in [(0, a), (1, b), (32, a)] {
+            m.push(&ev(0xA0_0002, t, lat, 0, None));
+        }
+        let out = m.finish();
+        assert_eq!(out.impossible_jumps, 4);
+        assert_eq!(out.out_and_backs, 1);
+    }
+
+    // Derivation: UAL123 then UAL124 then UAL123 again 20 s later is two changes and one change
+    // back; a single change is not one. Two addresses with UAL999 within 60 s count one callsign.
+    #[test]
+    fn a_callsign_that_changes_back_and_one_shared_by_two_addresses_are_counted() {
+        let (u3, u4, u9) = (b"UAL123\0\0", b"UAL124\0\0", b"UAL999\0\0");
+        let mut m = Measure::default();
+        m.push(&ev(1, 0, 0, 0, Some(u3)));
+        m.push(&ev(1, 10, 0, 0, Some(u4)));
+        m.push(&ev(1, 20, 0, 0, Some(u3)));
+        m.push(&ev(2, 0, 0, 0, Some(u3)));
+        m.push(&ev(3, 0, 0, 0, Some(u9)));
+        m.push(&ev(3, 10, 0, 0, Some(u4)));
+        m.push(&ev(4, 0, 100_000_000, 0, Some(u9)));
+        m.push(&ev(4, 59, 100_000_000, 0, Some(u9)));
+        let out = m.finish();
+        assert_eq!(out.callsign_changes, 3);
+        assert_eq!(out.callsign_change_backs, 1);
+        // Address 2 took UAL123 while address 1 held it; address 4's UAL999 had no live holder
+        // (address 3 had changed away from it first).
+        assert_eq!(out.shared_callsign_reports, 1);
+        assert_eq!(out.shared_callsign_distinct, 1);
+    }
+
+    #[test]
+    fn quantiles_use_nearest_rank() {
+        assert_eq!(quantiles(&[]), [0; 4]);
+        assert_eq!(quantiles(&[5]), [5; 4]);
+        let v: Vec<u64> = (1..=100).collect();
+        assert_eq!(quantiles(&v), [50, 95, 99, 100]);
+    }
+}
