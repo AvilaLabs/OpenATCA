@@ -9,7 +9,7 @@
 //! hour, which a 24-bit address space caps at 2^25 entries.
 
 use crate::input::{EventKind, NormalizedEvent};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SECOND_NS: i64 = 1_000_000_000;
 /// A callsign or an out-and-back counts only inside this window, ns: the drop age (OA-TRK-012).
@@ -41,7 +41,7 @@ struct Aircraft {
 }
 
 /// What the hour showed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Measured {
     pub reports: u64,
     pub addresses: u64,
@@ -61,6 +61,14 @@ pub struct Measured {
     /// Times a report gave a callsign another live address (heard within the window) already had.
     pub shared_callsign_reports: u64,
     pub shared_callsign_distinct: u64,
+    /// Seconds in which each tag would show, summed over tracks, and the tracks that showed it.
+    pub adr_track_seconds: u64,
+    pub adr_tracks: u64,
+    pub cs2_track_seconds: u64,
+    pub cs2_tracks: u64,
+    pub back_track_seconds: u64,
+    pub back_tracks: u64,
+    pub examples: Vec<([u8; 8], Example)>,
 }
 
 /// Births are not counted this long after the first event, ns: an hour's first minute holds every
@@ -76,7 +84,28 @@ pub struct Measure {
     births: BTreeMap<i64, u64>,
     holders: BTreeMap<[u8; 8], BTreeMap<u32, i64>>,
     shared: BTreeMap<[u8; 8], ()>,
+    /// The second of source time last evaluated for the tags.
+    second: i64,
+    /// When each address's `ADR?` tag would end (60 s after its out-and-back).
+    adr_until: BTreeMap<u32, i64>,
+    adr_tracks: BTreeSet<u32>,
+    /// When each address's `CS?` tag for a callsign that changed back would end.
+    back_until: BTreeMap<u32, i64>,
+    back_tracks: BTreeSet<u32>,
+    cs2_tracks: BTreeSet<u32>,
+    examples: BTreeMap<[u8; 8], Example>,
     out: Measured,
+}
+
+/// A callsign two live addresses held at once, as first found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Example {
+    pub addresses: Vec<u32>,
+    pub first_ns: i64,
+    pub last_ns: i64,
+    /// Distance between the two aircraft when found, metres.
+    pub apart_m: f64,
+    pub reports: u64,
 }
 
 /// Great-circle distance, metres, of two points in 1e-7 degrees (a measurement, not a track
@@ -114,6 +143,7 @@ impl Measure {
         let at = event.source_ns;
         self.out.reports += 1;
         self.start_ns.get_or_insert(at);
+        self.tick(at.div_euclid(SECOND_NS));
         let known = self.air.contains_key(&address);
         if !known {
             self.out.addresses += 1;
@@ -160,6 +190,12 @@ impl Measure {
                 if back {
                     self.out.out_and_backs += 1;
                     a.jumped_at_ns = i64::MIN;
+                    let until = self.adr_until.get(&address).copied().unwrap_or(i64::MIN);
+                    let from = at.max(until);
+                    self.out.adr_track_seconds +=
+                        u64::try_from((at + CLAIM_WINDOW_NS - from) / SECOND_NS).unwrap_or(0);
+                    self.adr_until.insert(address, at + CLAIM_WINDOW_NS);
+                    self.adr_tracks.insert(address);
                 } else {
                     a.jumped_from = (a.last_lat_e7, a.last_lon_e7);
                     a.jumped_at_ns = at;
@@ -176,6 +212,12 @@ impl Measure {
                 self.out.callsign_changes += 1;
                 if a.prior_callsign == Some(call) && at - a.changed_at_ns <= CLAIM_WINDOW_NS {
                     self.out.callsign_change_backs += 1;
+                    let until = self.back_until.get(&address).copied().unwrap_or(i64::MIN);
+                    let from = at.max(until);
+                    self.out.back_track_seconds +=
+                        u64::try_from((at + CLAIM_WINDOW_NS - from) / SECOND_NS).unwrap_or(0);
+                    self.back_until.insert(address, at + CLAIM_WINDOW_NS);
+                    self.back_tracks.insert(address);
                 }
                 a.prior_callsign = a.callsign;
                 a.changed_at_ns = at;
@@ -188,19 +230,66 @@ impl Measure {
             a.callsign = Some(call);
             a.callsign_at_ns = at;
             let h = self.holders.entry(call).or_default();
-            let others = h
+            let other = h
                 .iter()
-                .any(|(&o, &t)| o != address && at - t <= CLAIM_WINDOW_NS);
+                .find(|(&o, &t)| o != address && at - t <= CLAIM_WINDOW_NS)
+                .map(|(&o, _)| o);
             h.insert(address, at);
-            if others {
+            if let Some(o) = other {
                 self.out.shared_callsign_reports += 1;
                 self.shared.insert(call, ());
+                let apart = self.air.get(&o).map_or(f64::NAN, |b| {
+                    distance_m((b.last_lat_e7, b.last_lon_e7), (latitude_e7, longitude_e7))
+                });
+                let e = self.examples.entry(call).or_insert(Example {
+                    addresses: vec![o, address],
+                    first_ns: at,
+                    last_ns: at,
+                    apart_m: apart,
+                    reports: 0,
+                });
+                e.last_ns = e.last_ns.max(at);
+                e.reports += 1;
+                if !e.addresses.contains(&address) && e.addresses.len() < 4 {
+                    e.addresses.push(address);
+                }
+            }
+        }
+    }
+
+    /// Counts, for each second since the last one seen, the addresses that would show `CS2?`:
+    /// those whose callsign another address also reported within the last 60 s.
+    fn tick(&mut self, sec: i64) {
+        if self.second == 0 {
+            self.second = sec;
+        }
+        let from = self.second.saturating_add(1);
+        self.second = self.second.max(sec);
+        for now in from..=sec.min(from.saturating_add(120)) {
+            let now_ns = now.saturating_mul(SECOND_NS);
+            for call in self.shared.keys() {
+                let Some(h) = self.holders.get(call) else {
+                    continue;
+                };
+                let live: Vec<u32> = h
+                    .iter()
+                    .filter(|(_, &t)| t <= now_ns && now_ns - t <= CLAIM_WINDOW_NS)
+                    .map(|(&a, _)| a)
+                    .collect();
+                if live.len() >= 2 {
+                    self.out.cs2_track_seconds += live.len() as u64;
+                    self.cs2_tracks.extend(live);
+                }
             }
         }
     }
 
     /// The figures of the hour.
     pub fn finish(mut self) -> Measured {
+        self.out.adr_tracks = self.adr_tracks.len() as u64;
+        self.out.cs2_tracks = self.cs2_tracks.len() as u64;
+        self.out.back_tracks = self.back_tracks.len() as u64;
+        self.out.examples = std::mem::take(&mut self.examples).into_iter().collect();
         self.out.never_second = self.air.values().filter(|a| !a.second_seen).count() as u64;
         self.out.births_per_second = self.births.values().copied().collect();
         let mut peak = 0;
@@ -257,6 +346,27 @@ pub fn report(m: &Measured) -> String {
         "reports of a callsign another live address held {} ({} callsigns)\n",
         m.shared_callsign_reports, m.shared_callsign_distinct
     ));
+    s.push_str(&format!(
+        "tag ADR? {} track-seconds on {} tracks; CS2? {} track-seconds on {} tracks; CS? after a change back {} track-seconds on {} tracks\n",
+        m.adr_track_seconds, m.adr_tracks, m.cs2_track_seconds, m.cs2_tracks, m.back_track_seconds, m.back_tracks
+    ));
+    for (call, e) in &m.examples {
+        let text: String = call
+            .iter()
+            .take_while(|&&b| b != 0)
+            .map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '?' })
+            .collect();
+        let addrs: Vec<String> = e.addresses.iter().map(|a| format!("{a:06X}")).collect();
+        s.push_str(&format!(
+            "shared callsign [{}] addresses {} from {} s to {} s ({} reports), {:.0} m apart when found\n",
+            text,
+            addrs.join(","),
+            e.first_ns / SECOND_NS,
+            e.last_ns / SECOND_NS,
+            e.reports,
+            e.apart_m
+        ));
+    }
     s
 }
 
@@ -346,6 +456,8 @@ mod tests {
         let out = m.finish();
         assert_eq!(out.impossible_jumps, 4);
         assert_eq!(out.out_and_backs, 1);
+        // The tag lasts 60 s from the jump back, on the one track.
+        assert_eq!((out.adr_track_seconds, out.adr_tracks), (60, 1));
     }
 
     // Derivation: UAL123 then UAL124 then UAL123 again 20 s later is two changes and one change
@@ -372,6 +484,24 @@ mod tests {
         // (address 3 had changed away from it first).
         assert_eq!(out.shared_callsign_reports, 1);
         assert_eq!(out.shared_callsign_distinct, 1);
+    }
+
+    // Derivation: address 1 reports UAL123 at 0 s and address 2 at 10 s, so both hold it from 10 s;
+    // each is live 60 s after its last report (addresses 1 and 2 report once). Seconds 11 to 60
+    // have two holders (50 s, 100 track-seconds); seconds 61 to 70 have one holder, which does not
+    // show the tag. The first example is address 1 with address 2.
+    #[test]
+    fn a_shared_callsign_is_counted_in_track_seconds_while_both_hold_it() {
+        let u3 = b"UAL123\0\0";
+        let mut m = Measure::new();
+        m.push(&ev(1, 0, 0, 0, Some(u3)));
+        m.push(&ev(2, 10, 100_000_000, 0, Some(u3)));
+        m.push(&ev(3, 100, 0, 0, None));
+        let out = m.finish();
+        assert_eq!((out.cs2_track_seconds, out.cs2_tracks), (100, 2));
+        assert_eq!(out.examples.len(), 1);
+        assert_eq!(out.examples[0].1.addresses, vec![1, 2]);
+        assert!((out.examples[0].1.apart_m - 1_111_949.0).abs() < 2_000.0);
     }
 
     #[test]
