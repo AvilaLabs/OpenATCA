@@ -14,7 +14,8 @@
     "OA-TRK-448",
     "OA-TRK-449",
     "OA-TRK-450",
-    "OA-TRK-451"
+    "OA-TRK-451",
+    "OA-CA-073"
   ],
   "source_refs": [
     {
@@ -331,6 +332,46 @@
       "requirement_id": "OA-TRK-450",
       "file": "tools/oa-regional-session/src/surveillance/tests/flood_notice_tests.rs",
       "test_name": "a_table_of_n_tracks_exactly_n_minus_the_reserve_unbacked_aircraft_and_says_so"
+    },
+    {
+      "requirement_id": "OA-CA-073",
+      "file": "crates/oa-ca/src/cycle_overflow_tests.rs",
+      "test_name": "backed_pairs_are_never_dropped_and_every_unbacked_pair_is_taken_within_its_wait"
+    },
+    {
+      "requirement_id": "OA-CA-073",
+      "file": "crates/oa-ca/src/cycle_overflow_tests.rs",
+      "test_name": "the_degraded_state_clears_when_the_pairs_fit_again"
+    },
+    {
+      "requirement_id": "OA-CA-073",
+      "file": "crates/oa-ca/src/cycle_overflow_tests.rs",
+      "test_name": "a_table_full_of_backed_pairs_takes_no_unbacked_pair_and_keeps_the_cursor"
+    },
+    {
+      "requirement_id": "OA-CA-073",
+      "file": "crates/oa-ca/src/cycle_overflow_tests.rs",
+      "test_name": "a_stack_that_spends_the_work_budget_leaves_no_track_unscanned_for_more_than_the_stated_cycles"
+    },
+    {
+      "requirement_id": "OA-CA-073",
+      "file": "crates/oa-ca/src/cycle_overflow_tests.rs",
+      "test_name": "a_real_hour_like_spread_never_meets_the_per_track_limit"
+    },
+    {
+      "requirement_id": "OA-CA-073",
+      "file": "crates/oa-ca/src/cycle_overflow_tests.rs",
+      "test_name": "a_track_in_a_stack_stops_at_its_limit_and_is_counted"
+    },
+    {
+      "requirement_id": "OA-CA-073",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/step_refusal_tests.rs",
+      "test_name": "a_pairs_flood_through_the_step_on_the_full_profile_is_quick_and_never_steps_down"
+    },
+    {
+      "requirement_id": "OA-CA-073",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/step_refusal_tests.rs",
+      "test_name": "a_300_second_pairs_flood_through_the_step_never_steps_the_scope_down"
     }
   ],
   "proof_refs": []

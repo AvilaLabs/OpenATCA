@@ -719,7 +719,7 @@ fn full_profile_flood_through_the_step(seconds: i64, pairs: u32) -> (u128, u64, 
 
 // Three cutoffs of 4,000 pairs: the receipt trim keeps 8,192 of the 8,000, so none is lost here;
 // the frame does not step down.
-// REQ: OA-TRK-451, OA-DSP-146
+// REQ: OA-TRK-451, OA-DSP-146, OA-CA-073
 #[test]
 #[ignore = "full profile: run by the flood-measure workflow in a release build"]
 fn a_pairs_flood_through_the_step_on_the_full_profile_is_quick_and_never_steps_down() {
@@ -732,7 +732,7 @@ fn a_pairs_flood_through_the_step_on_the_full_profile_is_quick_and_never_steps_d
 
 // The 300 s of the requirement: 10,000 pairs a second, 20,000 events a cutoff cut to 8,192 by the
 // receipt trim. Prints the slowest frame in milliseconds.
-// REQ: OA-TRK-451, OA-DSP-146, OA-TRK-450
+// REQ: OA-TRK-451, OA-DSP-146, OA-TRK-450, OA-CA-073
 #[test]
 #[ignore = "300 s on the full profile: run by the flood-measure workflow in a release build"]
 fn a_300_second_pairs_flood_through_the_step_never_steps_the_scope_down() {

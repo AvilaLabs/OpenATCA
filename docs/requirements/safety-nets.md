@@ -547,6 +547,47 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     rest counted in `unlisted`). Nothing changes when the keys are equal or the new key is zero.
   - **Tests.** `crates/oa-ca/tests/rename.rs` and `crates/oa-safety/tests/rename.rs`; the session's use is
     OA-REG-100.
+- **OA-CA-073** A flood of forged tracks cannot take the conflict-alert cycle's time or leave the real aircraft
+  unscanned or unevaluated for long. The cycle is bounded in three places, each counted and each shown by the
+  degraded state of the conflict-alert net, whose count is every pair and track left out.
+  - **Candidate budget.** The table of candidate pairs and the evaluation budget are 140,000 pairs on the scale and
+    default profiles (`CANDIDATE_TABLE_CEILING`). The basis is the 17 Nov 2026 whole-US public hour (adsb.lol),
+    measured on a GitHub runner: 13,750 pairs a cycle at the busiest cycle (p50 12,385, p99 13,311), every one
+    evaluated, none dropped, and the conflict-alert stage 9 ms at that cycle (661 ns per evaluated pair, 724 over
+    the whole hour; p50 8.95 ms, max 11.1 ms). 140,000 is 10.2 times that peak. The dense synthetic load of 10,000
+    aircraft packs 202,169 pairs and so overflows it; the real hour never does.
+  - **Overflow rule.** When the grid finds more pairs than the table holds, every pair with a backed track is kept
+    first, nearest first. A track is backed when a flying flight plan holds its address or a radar plot of the address
+    lies within 3 NM of its report (OA-TRK-450); the session marks the others `F_UNBACKED`. The room left goes to pairs of
+    two unbacked tracks in a fixed rotation by pair key, which starts after the last unbacked pair kept in the cycle
+    before. An unbacked pair that stays in range is therefore evaluated within `ceil(U / B)` cycles, where U is the
+    unbacked pairs found and B the room the backed pairs leave. U is at most the work budget (1,572,864) and B is at most 140,000, so the
+    longest wait is 12 cycles, 12 s at one cycle a second, when no backed pair takes room, and `ceil(1,572,864 / B)`
+    when they do. A table full of backed pairs leaves
+    no room, the cursor stays, and the unbacked pairs wait until the backed ones fit; this is the cost of the rule.
+  - **Alarm.** Every pair left out raises `not_evaluated`, so the net reports degraded with the count while the
+    overflow lasts, and reports running in the first cycle in which every pair fits. The rotation cursor is kept
+    through that cycle and changes only after a cycle that dropped pairs.
+  - **Grid work.** The scan of one cycle may spend 1,572,864 units of work on the scale and default profiles
+    (`SCALE_CA_WORK_PER_FRAME`), 6.0 times the 260,420 of the busiest cycle of the real hour (p50 252,777). It was
+    8,388,608, which let a flood of stacked tracks spend 320 ms finding 7 million pairs where the 140,000 kept cost
+    50 ms to evaluate. Measured on the runner, a 300 s flood of 10,000 forged pairs a second through the regional
+    step cost at most 173 ms a frame and 86 ms in the conflict-alert stage (it was 751 ms and about 400 ms).
+  - **Per-track limit.** One track's search may spend 6,720 units in a cycle (`TRACK_WORK_CAP`), 10 times the busiest
+    track of the real hour (672; p99 512, p50 209). A track that meets it stops, is counted in `tracks_unscanned` and
+    carries `F_UNSCANNED`; a stack of tracks on one spot, whose search cost grows with the square of the stack, is cut
+    this way. The limit is on a track and not on a cell, because the work is charged to the track that finds the pair.
+  - **Rotating start.** A scan that runs out of work starts the next cycle at the first track it did not reach (by
+    address, since the tracks change between cycles), so no region is always last. Every track is visited within
+    `ceil(tracks x 6,720 / 1,572,864)` cycles, 53 at 12,288 tracks, because each cycle takes at least
+    `floor(1,572,864 / 6,720)`, 234, of them. A track whose own search is cut every cycle (a track inside a stack of
+    more than 6,720 tracks) is visited but never fully scanned while the stack lasts; it is counted every cycle.
+    An open alert on a track left unscanned is kept alive, not ended, and marked, as before.
+  - **Not covered.** A real pair inside a forged stack of more than 6,720 tracks is not found while the stack lasts.
+    The stack itself is held by the pool of OA-TRK-450 to at most 3,072 unbacked aircraft from one source.
+  - **Tests.** `crates/oa-ca/src/cycle_overflow_tests.rs`; the flood through the regional step in
+    `tools/oa-regional-session/src/runtime/transaction_tests/step_refusal_tests.rs`, run in the flood-measure job.
+
 ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
 
 Build order step 7 of docs/M5_DESIGN.md. `oa-msaw` is a core crate; the shell lookups of terrain,

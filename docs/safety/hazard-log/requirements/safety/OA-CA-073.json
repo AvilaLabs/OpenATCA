@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-073",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A flood of forged tracks could spend the conflict-alert cycle's time finding and evaluating pairs of tracks that are not real, or leave the real aircraft after them unscanned, so that a real conflict is alerted late or not at all. The candidate table, the grid work, one track's search and the order of the scan are each bounded; pairs with a backed track come first and pairs of two unbacked tracks are taken in a rotation with a stated longest wait, and every pair or track left out degrades the conflict-alert net with its count."
+}
