@@ -9,7 +9,7 @@ oa_regional_session::surveillance::collect_priority_text_bounds	125
 oa_regional_session::surveillance::declutter_blocks	352
 oa_regional_session::surveillance::feed_statuses_with_track_period	50
 oa_regional_session::surveillance::measurement_times	25
-oa_regional_session::surveillance::prepare_current_frame_rows	50
+oa_regional_session::surveillance::build_current_frame_rows	50
 oa_regional_session::surveillance::refresh_block_groups	50
 oa_regional_session::surveillance::run_frame_products	25
 oa_regional_session::surveillance::scope_warnings	150
