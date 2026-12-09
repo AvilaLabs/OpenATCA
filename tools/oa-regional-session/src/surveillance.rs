@@ -3353,6 +3353,17 @@ pub fn set_measurement_vrate_bound_fpm(fpm: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Set by a measurement that is to run without the feed's expected interval (row w2-62), to give
+/// the run before the change on the same commit; never set by a live session.
+static MEASUREMENT_NO_FEED_INTERVAL: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Has the sessions of this process keep the configured expected interval on every track, as before
+/// the feed's interval (row w2-62). For a measurement of the change only.
+pub fn set_measurement_no_feed_interval() {
+    MEASUREMENT_NO_FEED_INTERVAL.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// The default bound in force: [`CA_VRATE_BOUND_FPM`] unless a measurement set another.
 pub(crate) fn ca_vrate_bound_fpm() -> f64 {
     vrate_bound_for(MEASUREMENT_VRATE_BOUND_FPM.load(core::sync::atomic::Ordering::Relaxed))
@@ -4119,7 +4130,9 @@ fn note_feed_gap(
     last_before: Option<i64>,
     applied: bool,
 ) {
-    if s.profile.tracker_timing != TrackerTimingProfile::DefaultV1 {
+    if s.profile.tracker_timing != TrackerTimingProfile::DefaultV1
+        || MEASUREMENT_NO_FEED_INTERVAL.load(core::sync::atomic::Ordering::Relaxed)
+    {
         return;
     }
     if applied {

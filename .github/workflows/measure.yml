@@ -651,6 +651,21 @@ jobs:
             cat nuisance-table.txt
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure the same hour without the feed's expected interval, for the before of the change
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          target/release/regional-nuisance --clip "$CLIP" --msaw --no-feed-interval --list nuisance-before-alerts.tsv --events nuisance-before-events.tsv > nuisance-before-report.txt
+          {
+            echo 'coasting and alerts, before (configured 1 s interval) and after (the feed expected interval), same commit'
+            echo '```'
+            for f in nuisance-before-report.txt nuisance-report.txt; do
+              echo "== $f"
+              grep -E '^(track-frames|conflict alerts raised|expected report interval|default bound|nuisance\t|loss\t|near\t|unverifiable\t)' "$f"
+            done
+            echo '```'
+          } | tee nuisance-before-after.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Sweep the default bound on an unknown vertical rate
         if: ${{ inputs.vrate_bounds != '' }}
         env:
@@ -660,7 +675,7 @@ jobs:
         run: |
           set -euo pipefail
           for bound in $REFERENCE $BOUNDS; do
-            target/release/regional-nuisance --clip "$CLIP" --msaw --vrate-bound "$bound" \
+            target/release/regional-nuisance --clip "$CLIP" --msaw --no-feed-interval --vrate-bound "$bound" \
               --events "sweep-$bound-events.tsv" > "sweep-$bound-report.txt"
             sed -n '/^== nuisance measurement/,$p' "sweep-$bound-report.txt" > "sweep-$bound-table.txt"
           done
@@ -677,6 +692,7 @@ jobs:
           path: |
             sweep-*.txt
             sweep-*.tsv
+            nuisance-before-*
             nuisance-report.txt
             nuisance-table.txt
             nuisance-alerts.tsv

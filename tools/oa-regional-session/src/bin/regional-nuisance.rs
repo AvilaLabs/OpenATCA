@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] | --rates --clip FILE";
+    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] | --rates --clip FILE";
 
 fn main() -> ExitCode {
     let mut clip: Option<PathBuf> = None;
@@ -42,6 +42,9 @@ fn main() -> ExitCode {
             "--events" => events_out = args.next().map(PathBuf::from),
             "--probe-out" => probe_out = args.next().map(PathBuf::from),
             "--msaw" => msaw = true,
+            "--no-feed-interval" => {
+                oa_regional_session::surveillance::set_measurement_no_feed_interval()
+            }
             "--vrate-bound" => {
                 let set = args
                     .next()
