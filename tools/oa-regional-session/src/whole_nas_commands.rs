@@ -35,10 +35,11 @@ use crate::runtime::{
 };
 use crate::scale_memory::Rows;
 use crate::scale_response::{
-    expected_text, prepare, stats, time_command, time_present, Console, Draw, Fault, Kind,
-    KindStats, Observed, Sample, KINDS, LIMIT_P95_NS, NATIVE_HEIGHT, NATIVE_WIDTH,
+    expected_text, prepare, time_command, time_present, Console, Draw, Fault, Kind, KindStats,
+    Observed, Sample, KINDS, LIMIT_P95_NS, NATIVE_HEIGHT, NATIVE_WIDTH,
 };
 use crate::session::ReceiptBatch;
+use crate::update_summary::Hist;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -58,6 +59,8 @@ const HOLDS: oa_hold::Config = oa_hold::Config {
     efc_warn_ns: 600_000_000_000,
     max_efc_ahead_ns: 3_600_000_000_000,
 };
+/// Samples a run without a record directory keeps.
+pub const KEEP_SAMPLES: usize = 3_600;
 /// The header of `commands.csv`.
 pub const COMMANDS_HEADER: &str =
     "command,kind,delivered_offset_ns,wait_ns,compute_ns,present_ns,seen,why\n";
@@ -73,12 +76,139 @@ pub struct CommandConfig {
     pub every_s: u64,
 }
 
+/// The figures of one kind of command, kept in fixed-size histograms (row w2-66): the times of the
+/// commands seen, and the counts of all of them. A time under 100 ms (the screen time, under one
+/// second) is kept to 10 microseconds and printed to 1, so a figure is within 10 microseconds
+/// of the sorted records'; over that, within 1.6 percent below. The maxima are exact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct KindHists {
+    count: u64,
+    not_seen: u64,
+    total: Hist,
+    wait: Hist,
+    compute: Hist,
+    present: Hist,
+    screen: Hist,
+}
+
+impl KindHists {
+    fn new() -> Self {
+        Self {
+            count: 0,
+            not_seen: 0,
+            total: Hist::with_linear(10_000),
+            wait: Hist::with_linear(10_000),
+            compute: Hist::with_linear(10_000),
+            present: Hist::with_linear(10_000),
+            screen: Hist::with_linear(100_000),
+        }
+    }
+}
+
+/// Every command of a run, summarised in a size that does not depend on how many there were.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandStats {
+    kinds: Vec<KindHists>,
+}
+
+impl Default for CommandStats {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CommandStats {
+    pub fn new() -> Self {
+        Self {
+            kinds: KINDS.iter().map(|_| KindHists::new()).collect(),
+        }
+    }
+
+    /// The summary of `samples`.
+    pub fn from_samples(samples: &[Sample]) -> Self {
+        let mut stats = Self::new();
+        for s in samples {
+            stats.add(s);
+        }
+        stats
+    }
+
+    pub fn add(&mut self, s: &Sample) {
+        let Some(at) = KINDS.iter().position(|k| *k == s.kind) else {
+            return;
+        };
+        let Some(h) = self.kinds.get_mut(at) else {
+            return;
+        };
+        h.count += 1;
+        if s.seen {
+            h.total.add(s.total_ns());
+            h.wait.add(s.wait_ns);
+            h.compute.add(s.compute_ns);
+            h.present.add(s.present_ns);
+            h.screen.add(s.screen_ns());
+        } else {
+            h.not_seen += 1;
+        }
+    }
+
+    /// Commands delivered.
+    pub fn count(&self) -> u64 {
+        self.kinds.iter().map(|h| h.count).sum()
+    }
+
+    /// Commands whose effect never appeared.
+    pub fn not_seen(&self) -> u64 {
+        self.kinds.iter().map(|h| h.not_seen).sum()
+    }
+
+    /// The figures of `kind`, over the commands seen.
+    pub fn kind(&self, kind: Kind) -> KindStats {
+        let at = KINDS.iter().position(|k| *k == kind).unwrap_or(0);
+        let empty = KindHists::new();
+        let h = self.kinds.get(at).unwrap_or(&empty);
+        KindStats {
+            kind,
+            count: h.count,
+            not_seen: h.not_seen,
+            median_ns: h.total.percentile(50),
+            p95_ns: h.total.percentile(95),
+            max_ns: h.total.max(),
+            wait_median_ns: h.wait.percentile(50),
+            compute_median_ns: h.compute.percentile(50),
+            present_median_ns: h.present.percentile(50),
+            screen_median_ns: h.screen.percentile(50),
+            screen_p95_ns: h.screen.percentile(95),
+            screen_p99_ns: h.screen.percentile(99),
+            screen_max_ns: h.screen.max(),
+        }
+    }
+
+    /// The bytes the summary holds, which never change.
+    pub fn bytes(&self) -> u64 {
+        self.kinds
+            .iter()
+            .map(|h| {
+                h.total.bytes()
+                    + h.wait.bytes()
+                    + h.compute.bytes()
+                    + h.present.bytes()
+                    + h.screen.bytes()
+            })
+            .sum()
+    }
+}
+
 /// What the commands did over a run. A7.2: cold struct.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandsRun {
+    /// The newest commands: those not yet written to `commands.csv`, or without a record directory
+    /// the newest [`KEEP_SAMPLES`]. Every command is in `stats`.
     pub samples: Vec<Sample>,
-    /// Each command's delivery instant, nanoseconds after the run's second zero.
+    /// Each of those commands' delivery instant, nanoseconds after the run's second zero.
     pub delivered_ns: Vec<u64>,
+    /// Every command of the run, summarised.
+    pub stats: CommandStats,
     /// Compressed bytes of the input log written, the deleted chunks included.
     pub log_bytes: u64,
     /// The entry audit chain's size at the end, bytes. It is kept whole: see [`report_lines`].
@@ -105,8 +235,12 @@ pub struct Commands {
     scope: (u32, u32),
     native: Vec<u8>,
     back: Vec<u8>,
+    /// The commands not yet written to `commands.csv`, with the delivery instant of each.
     samples: Vec<Sample>,
     delivered_ns: Vec<u64>,
+    stats: CommandStats,
+    /// Commands that have left `samples`, and the samples at its front already written.
+    gone: u64,
     rows_written: usize,
 }
 
@@ -152,6 +286,8 @@ impl Commands {
             back: vec![0; native_len],
             samples: Vec::new(),
             delivered_ns: Vec::new(),
+            stats: CommandStats::new(),
+            gone: 0,
             rows_written: 0,
         })
     }
@@ -173,7 +309,20 @@ impl Commands {
             "command baseline frame (Commands.baseline)",
             &self.baseline,
         );
-        rows.vec("run", "command samples (Commands.samples)", &self.samples);
+        rows.vec(
+            "run",
+            "command samples not yet written (Commands.samples)",
+            &self.samples,
+        );
+        let held = self.stats.bytes();
+        rows.counted(
+            "run",
+            "command histograms (Commands.stats, fixed)",
+            crate::scale_memory::Bytes {
+                reserved: held,
+                used: held,
+            },
+        );
         rows.vec(
             "run",
             "command delivery offsets (Commands.delivered_ns)",
@@ -293,6 +442,7 @@ impl Commands {
         self.delivered_ns.push(
             u64::try_from(delivered.saturating_duration_since(zero).as_nanos()).unwrap_or(u64::MAX),
         );
+        self.stats.add(&sample);
         self.samples.push(sample);
         Ok(())
     }
@@ -306,7 +456,7 @@ impl Commands {
         for (i, s) in self.samples.iter().enumerate().skip(self.rows_written) {
             text.push_str(&format!(
                 "{},{},{},{},{},{},{},{}\n",
-                i + 1,
+                self.gone + i as u64 + 1,
                 s.kind.name(),
                 self.delivered_ns.get(i).copied().unwrap_or(0),
                 s.wait_ns,
@@ -318,6 +468,26 @@ impl Commands {
         }
         self.rows_written = self.samples.len();
         text
+    }
+
+    /// Drops the samples already written to `commands.csv`; the figures of the run stay in `stats`.
+    pub fn drop_written(&mut self) {
+        let n = self.rows_written.min(self.samples.len());
+        self.samples.drain(..n);
+        self.delivered_ns.drain(..n.min(self.delivered_ns.len()));
+        self.gone += n as u64;
+        self.rows_written = 0;
+    }
+
+    /// For a run with no record directory: keeps the newest [`KEEP_SAMPLES`] samples.
+    pub fn keep_newest(&mut self) {
+        if self.samples.len() > 2 * KEEP_SAMPLES {
+            let n = self.samples.len() - KEEP_SAMPLES;
+            self.samples.drain(..n);
+            self.delivered_ns.drain(..n.min(self.delivered_ns.len()));
+            self.gone += n as u64;
+            self.rows_written = self.rows_written.saturating_sub(n);
+        }
     }
 
     /// Compressed bytes of the log written so far.
@@ -350,6 +520,7 @@ impl Commands {
         CommandsRun {
             samples: self.samples,
             delivered_ns: self.delivered_ns,
+            stats: self.stats,
             log_bytes,
             audit_bytes,
             every_s: self.config.every_s,
@@ -361,11 +532,11 @@ impl Commands {
 /// Whether the response part of the day passes: every command seen and every kind's screen time
 /// at the 95th percentile under [`LIMIT_P95_NS`].
 pub fn passes(run: &CommandsRun) -> bool {
-    !run.samples.is_empty()
-        && run.samples.iter().all(|s| s.seen)
+    run.stats.count() > 0
+        && run.stats.not_seen() == 0
         && KINDS
             .iter()
-            .all(|k| stats(&run.samples, *k).screen_p95_ns < LIMIT_P95_NS)
+            .all(|k| run.stats.kind(*k).screen_p95_ns < LIMIT_P95_NS)
 }
 
 /// The lines of the report for the commands, milliseconds.
@@ -373,15 +544,15 @@ pub fn report_lines(run: &CommandsRun) -> String {
     use crate::scale_response::millis_text as m;
     let mut out = format!(
         "commands\t{} delivered, one every {} s, rotating {}; every one seen {}; {}\n",
-        run.samples.len(),
+        run.stats.count(),
         run.every_s,
         KINDS.map(Kind::name).join(", "),
-        run.samples.iter().all(|s| s.seen),
+        run.stats.not_seen() == 0,
         run.log_line,
     );
     out.push_str("kind\tcount\tnot_seen\tresp_p50_ms\tresp_p95_ms\tresp_max_ms\tscreen_p50_ms\tscreen_p95_ms\tscreen_max_ms\n");
     for kind in KINDS {
-        let s: KindStats = stats(&run.samples, kind);
+        let s: KindStats = run.stats.kind(kind);
         out.push_str(&format!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             kind.name(),

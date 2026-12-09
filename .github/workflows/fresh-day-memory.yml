@@ -24,6 +24,10 @@ on:
         description: Run the 3,600 s paced replay on the real adaptation (needs the snapshot step; see the job)
         type: boolean
         default: false
+      build_snapshot:
+        description: Download the public NASR and CIFP of cycle 2026-10-29 and build the ZJX snapshot (paced needs it)
+        type: boolean
+        default: false
       heap:
         description: Run the counted-allocator replay of the day's first minutes and name the big buffers
         type: boolean
@@ -38,6 +42,13 @@ on:
       soak_hours:
         description: Simulated hours of the soak
         default: '12'
+      soak_commands:
+        description: Run the paced soak with a console command every ten seconds (it takes its simulated hours in real time)
+        type: boolean
+        default: false
+      soak_commands_hours:
+        description: Hours of the paced soak with commands (under the six hour limit of a hosted job)
+        default: '5'
 permissions:
   contents: read
 env:
@@ -137,7 +148,7 @@ jobs:
           [[ "$HOURS" =~ ^[0-9]+$ ]] || { echo "bad soak_hours"; exit 2; }
           code=0
           "$RUNNER_TEMP/memcheck/release/oa-whole-memory-check" --out "$RUNNER_TEMP/soak" \
-            --soak "$((HOURS * 3600))" --aircraft 650 > "$RUNNER_TEMP/soak.out" 2> "$RUNNER_TEMP/soak.err" || code=$?
+            --soak "$((HOURS * 3600))" --aircraft 650 --warmup-min 90 > "$RUNNER_TEMP/soak.out" 2> "$RUNNER_TEMP/soak.err" || code=$?
           tail -n 12 "$RUNNER_TEMP/soak.out" | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$code"
       - name: Keep the series
@@ -152,6 +163,57 @@ jobs:
             ${{ runner.temp }}/soak/memory-series.tsv
             ${{ runner.temp }}/soak/heap-big.tsv
             ${{ runner.temp }}/soak/updates.csv
+  soak-commands:
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.soak_commands) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[memory-run soak-commands]')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-fresh-day-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the memory check
+        run: cargo +1.89.0 build --release --locked --manifest-path validation/oa-whole-memory-check/Cargo.toml --target-dir "$RUNNER_TEMP/memcheck"
+      - name: Record the machine
+        run: |
+          { echo "cpu: $(lscpu | sed -n 's/^Model name: *//p')"; echo "cores: $(nproc)"; echo "memory_kib: $(awk '/MemTotal/{print $2}' /proc/meminfo)"; } | tee "$RUNNER_TEMP/machine.txt"
+      - name: Paced soak with commands
+        env:
+          HOURS: ${{ inputs.soak_commands_hours || '5' }}
+        run: |
+          set -euo pipefail
+          [[ "$HOURS" =~ ^[0-9]+$ ]] || { echo "bad soak_commands_hours"; exit 2; }
+          code=0
+          "$RUNNER_TEMP/memcheck/release/oa-whole-memory-check" --out "$RUNNER_TEMP/soakc" \
+            --soak "$((HOURS * 3600))" --aircraft 650 --warmup-min 90 --pace --commands --grade-files --safety-digest \
+            > "$RUNNER_TEMP/soakc.out" 2> "$RUNNER_TEMP/soakc.err" || code=$?
+          tail -n 14 "$RUNNER_TEMP/soakc.out" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - name: Keep the series
+        if: always()
+        # actions/upload-artifact v7.0.2, pinned to its verified upstream commit.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: soak-commands
+          path: |
+            ${{ runner.temp }}/machine.txt
+            ${{ runner.temp }}/soakc.out
+            ${{ runner.temp }}/soakc.err
+            ${{ runner.temp }}/soakc/memory-series.tsv
+            ${{ runner.temp }}/soakc/heap-big.tsv
+            ${{ runner.temp }}/soakc/hourly.tsv
   paced:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.paced) || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[memory-run paced]') )) }}
     runs-on: ubuntu-24.04
@@ -174,7 +236,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-fresh-day-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the clip tool and the replay
-        run: cargo +1.89.0 build --release --locked -p oa-adsb --bin oa-adsb-clip -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-adsb --bin oa-adsb-clip -p oa-regional-session --bin regional-scale-load -p oa-adapt --bin oa-adapt
       - name: Fetch and cut the day
         run: |
           set -euo pipefail
@@ -182,12 +244,30 @@ jobs:
             --box "$ZJX_BOX" --clip target/release/oa-adsb-clip \
             --pin "tools/fresh-day/pins/adsblol-${{ inputs.day || '2026.12.07' }}.SHA256SUMS.tars"
       - name: The adaptation snapshot
+        env:
+          BUILD_SNAPSHOT: ${{ inputs.build_snapshot || contains(github.event.head_commit.message, '[snapshot]') }}
         run: |
           set -euo pipefail
-          # The real ZJX snapshot is built from public NASR and CIFP data, which this repository does not
-          # carry. The job stops here until the coordinator decides where the snapshot comes from.
-          echo "no adaptation snapshot is provided to this job" >&2
-          exit 3
+          if [ "$BUILD_SNAPSHOT" != true ]; then
+            echo "no adaptation snapshot is provided to this job (build_snapshot is off)" >&2
+            exit 3
+          fi
+          # The public FAA files of cycle 2026-10-29 are fetched into the runner's temporary folder, checked
+          # against the pinned SHA-256 and built into the snapshot, which is checked against its pin. Nothing
+          # of them is committed or uploaded: the artifacts of this job are reports and series only.
+          pins=tools/fresh-day/pins/zjx-adaptation-2026-10-29.SHA256SUMS
+          dl="$RUNNER_TEMP/faa"; mkdir -p "$dl" "$OPENATCA_DATA/derived/airspace"
+          curl --fail --location --retry 3 --retry-delay 20 --silent --show-error -A "OpenATCA-fresh-day/1" \
+            -o "$dl/NASR_CSV_29_Oct_2026.zip" https://nfdc.faa.gov/webContent/28DaySub/extra/29_Oct_2026_CSV.zip
+          curl --fail --location --retry 3 --retry-delay 20 --silent --show-error -A "OpenATCA-fresh-day/1" \
+            -o "$dl/CIFP_261029.zip" https://aeronav.faa.gov/Upload_313-d/cifp/CIFP_261029.zip
+          ( cd "$dl" && grep -E 'zip$' "$GITHUB_WORKSPACE/$pins" | sha256sum --check - )
+          nasr=$(awk '/NASR/{print $1}' "$pins"); cifp=$(awk '/CIFP/{print $1}' "$pins")
+          target/release/oa-adapt build --nasr "$dl/NASR_CSV_29_Oct_2026.zip" --cifp "$dl/CIFP_261029.zip" --artcc ZJX \
+            --expect-sha256 "NASR_CSV_29_Oct_2026.zip=$nasr" --expect-sha256 "CIFP_261029.zip=$cifp" \
+            --out "$OPENATCA_DATA/derived/airspace/zjx-2026-10-29.v3.snap"
+          ( cd "$OPENATCA_DATA/derived/airspace" && grep -E 'snap$' "$GITHUB_WORKSPACE/$pins" | sha256sum --check - )
+          rm -rf "$dl"
       - name: Paced replay with the console commands
         run: |
           set -euo pipefail

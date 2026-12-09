@@ -44,10 +44,11 @@ use crate::scale_run::{
 use crate::session::ReceiptBatch;
 use crate::stage_clock::{self, STAGE_COUNT, STAGE_NAMES};
 use crate::surveillance::SurveillanceConfig;
+use crate::update_summary::UpdateSummary;
 use crate::whole_nas_commands::{chain_safety, CommandConfig, Commands, CommandsRun};
 use crate::whole_nas_frames::{FrameRow, FrameWriter, FramesConfig, FramesReport};
 use crate::whole_nas_pace::{
-    final_text, hour_line, load_model, margins_rows, parallel_pairs, refused_pair, report_lines,
+    final_text, hour_line, load_model, margins_rows, parallel_pairs, refused_pair,
     sample_margin_ns, Pacer, RealAdaptation, HOUR_HEADER, HOUR_UPDATES, MARGINS_HEADER,
 };
 use crate::whole_nas_record::DayRecorder;
@@ -571,7 +572,11 @@ impl UpdateSample {
 
 /// A finished run. A7.2: cold struct.
 pub struct WholeNasRun {
+    /// The newest updates, at most [`HOUR_UPDATES`]: the records of the hours before went to the
+    /// hourly files as they were made. Every update is in `stats`.
     pub updates: Vec<UpdateSample>,
+    /// Every update of the run, summarised in a fixed size.
+    pub stats: UpdateSummary,
     pub nets: NetCounts,
     /// The Mode C intruder alert's totals.
     pub mci: crate::mci_session::MciTotals,
@@ -621,7 +626,9 @@ struct Stepper<'a> {
     runtime: Option<RegionalRuntime>,
     local: Option<LocalMsaw>,
     setup_s: f64,
+    /// The updates not yet written to the hourly record; without a record directory, the newest hour.
     updates: Vec<UpdateSample>,
+    stats: UpdateSummary,
     nets: NetCounts,
     previous_rows: u64,
     warnings: std::collections::BTreeMap<String, u64>,
@@ -655,8 +662,17 @@ impl Stepper<'_> {
         runtime.memory_rows(&mut rows);
         rows.vec(
             RUN_HOLDER,
-            "per-update records (Stepper.updates)",
+            "per-update records not yet written (Stepper.updates)",
             &self.updates,
+        );
+        let held = self.stats.bytes();
+        rows.counted(
+            RUN_HOLDER,
+            "per-update histograms (Stepper.stats, fixed)",
+            Bytes {
+                reserved: held,
+                used: held,
+            },
         );
         let kinds = self.warnings.len() as u64;
         rows.counted(
@@ -678,15 +694,23 @@ impl Stepper<'_> {
 
     /// Appends the record of every full hour of updates not yet written, and with `last` the
     /// rest: a line of `hourly.tsv`, and the rows of `updates.csv` and (paced) `margins.csv`.
-    /// Each file starts with its header, written with its first rows.
+    /// Each file starts with its header, written with its first rows. The updates written leave
+    /// `self.updates`, so it holds less than an hour; without a record directory it keeps the
+    /// newest hour and drops the older ones, which `stats` already has.
     fn write_hourly(&mut self, last: bool) -> Result<(), String> {
         let config = self.config;
         let Some(dir) = config.record.as_deref() else {
+            if self.updates.len() > 2 * HOUR_UPDATES {
+                self.updates.drain(..self.updates.len() - HOUR_UPDATES);
+            }
+            if let Some(commands) = self.commands.as_mut() {
+                commands.keep_newest();
+            }
             return Ok(());
         };
         let mut hourly = String::new();
-        let mut written = self.hourly_written;
-        while let Some(chunk) = self.updates.get(written..) {
+        let mut taken = 0usize;
+        while let Some(chunk) = self.updates.get(taken..) {
             let n = if chunk.len() >= HOUR_UPDATES {
                 HOUR_UPDATES
             } else if last && !chunk.is_empty() {
@@ -695,19 +719,16 @@ impl Stepper<'_> {
                 break;
             };
             hourly.push_str(&hour_line(
-                u32::try_from(written).unwrap_or(u32::MAX),
+                u32::try_from(self.hourly_written + taken).unwrap_or(u32::MAX),
                 chunk.get(..n).unwrap_or(chunk),
             ));
-            written += n;
+            taken += n;
         }
         if hourly.is_empty() {
             return Ok(());
         }
         let fresh = self.hourly_written == 0;
-        let rows = self
-            .updates
-            .get(self.hourly_written..written)
-            .unwrap_or(&[]);
+        let rows = self.updates.get(..taken).unwrap_or(&[]);
         let mut files = vec![
             ("hourly.tsv", HOUR_HEADER, hourly),
             ("updates.csv", UPDATES_HEADER, updates_rows(rows)),
@@ -728,6 +749,7 @@ impl Stepper<'_> {
             if !rows.is_empty() {
                 append_record(&dir.join("commands.csv"), &rows)?;
             }
+            commands.drop_written();
             let (files, window) = commands.window();
             let head = if fresh { LOG_HEADER } else { "" };
             append_record(
@@ -740,7 +762,8 @@ impl Stepper<'_> {
                 ),
             )?;
         }
-        self.hourly_written = written;
+        self.updates.drain(..taken);
+        self.hourly_written += taken;
         Ok(())
     }
 
@@ -871,6 +894,7 @@ impl Stepper<'_> {
                 update.peak_rss_kib / 1024
             );
         }
+        self.stats.add(&update);
         self.updates.push(update);
         if let Some(recorder) = self.recorder.as_mut() {
             recorder.update(index, &frame)?;
@@ -884,7 +908,7 @@ impl Stepper<'_> {
                 live_tracks: update.tracks,
                 ca_open: &frame.surveillance.ca_open,
             };
-            writer.after_update(runtime, self.updates.len() as u64, &row)?;
+            writer.after_update(runtime, self.stats.count(), &row)?;
         }
         if Series::due(index) {
             self.write_series(index)?;
@@ -972,6 +996,7 @@ pub fn run_whole_nas_events(
         local: None,
         setup_s: 0.0,
         updates: Vec::new(),
+        stats: UpdateSummary::new(),
         nets: NetCounts::default(),
         previous_rows: 0,
         warnings: std::collections::BTreeMap::new(),
@@ -1036,6 +1061,7 @@ pub fn run_whole_nas_events(
     let frames = stepper.frames.take().map(FrameWriter::finish).transpose()?;
     Ok(WholeNasRun {
         updates: stepper.updates,
+        stats: stepper.stats,
         nets: stepper.nets,
         mci,
         summary,
@@ -1265,12 +1291,11 @@ impl Default for Limits {
 /// What the run fails on: one line each, none when it passes.
 pub fn failures(run: &WholeNasRun, limits: &Limits) -> Vec<String> {
     let mut out = Vec::new();
-    if run.updates.is_empty() {
+    if run.stats.count() == 0 {
         out.push("no update was run".to_string());
         return out;
     }
-    let totals: Vec<u64> = run.updates.iter().map(UpdateSample::update_ns).collect();
-    let [_, _, p99, max] = spread(&totals);
+    let [_, _, p99, max] = run.stats.update().spread();
     if p99 > limits.p99_ns {
         out.push(format!(
             "p99 of the update is {} ms, over the {} ms limit",
@@ -1291,11 +1316,7 @@ pub fn failures(run: &WholeNasRun, limits: &Limits) -> Vec<String> {
         }
     }
     if run.paced {
-        let missed = run
-            .updates
-            .iter()
-            .filter(|u| sample_margin_ns(u) < 0)
-            .count();
+        let missed = run.stats.missed();
         if missed > 0 {
             out.push(format!(
                 "{missed} update(s) missed their deadline at one-times pace"
@@ -1308,11 +1329,11 @@ pub fn failures(run: &WholeNasRun, limits: &Limits) -> Vec<String> {
             f.tiles_needed_refused
         ));
     }
-    if run.nets.scope_frames != run.updates.len() as u64 {
+    if run.nets.scope_frames != run.stats.count() {
         out.push(format!(
             "the scope was drawn on {} of {} updates",
             run.nets.scope_frames,
-            run.updates.len()
+            run.stats.count()
         ));
     }
     out
@@ -1340,7 +1361,7 @@ fn refused_list(names: &[String]) -> String {
 fn paced_lines(run: &WholeNasRun) -> String {
     let mut out = String::new();
     if run.paced {
-        out.push_str(&report_lines(&run.updates));
+        out.push_str(&run.stats.paced_lines());
     }
     if let Some(commands) = &run.commands {
         out.push_str(&crate::whole_nas_commands::report_lines(commands));
@@ -1359,9 +1380,7 @@ fn paced_lines(run: &WholeNasRun) -> String {
 
 /// The report of a run: header, the time table, the nets table, the memory and the verdict.
 pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
-    let u = &run.updates;
-    let tracks: Vec<u64> = u.iter().map(|x| u64::from(x.tracks)).collect();
-    let events: u64 = u.iter().map(|x| u64::from(x.events)).sum();
+    let stats = &run.stats;
     let mut out = format!(
         "== whole NAS: recorded clip, every net that runs without flight plans, scope drawn {}x{} over {} ==\n\
          updates {}, reports {}, live tracks p50 {} max {}, setup {:.1} s, wall {:.1} s\n",
@@ -1372,18 +1391,18 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
         } else {
             "the continental US"
         },
-        u.len(),
-        events,
-        rank(&tracks, 50),
-        tracks.iter().copied().max().unwrap_or(0),
+        stats.count(),
+        stats.events(),
+        stats.tracks_percentile(50),
+        stats.tracks_max(),
         run.setup_s,
         run.wall_s
     );
     out.push_str(
         "# time of one update in milliseconds (update is the feed, reading and normalizing the second's reports, plus the step)\nstage\tp50_ms\tp95_ms\tp99_ms\tmax_ms\n",
     );
-    let mut row = |name: &str, values: Vec<u64>| {
-        let [p50, p95, p99, max] = spread(&values);
+    let mut row = |name: &str, hist: &crate::update_summary::Hist| {
+        let [p50, p95, p99, max] = hist.spread();
         out.push_str(&format!(
             "{name}\t{}\t{}\t{}\t{}\n",
             ms(p50),
@@ -1392,25 +1411,15 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
             ms(max)
         ));
     };
-    row(
-        "update, whole",
-        u.iter().map(UpdateSample::update_ns).collect(),
-    );
-    row("feed", u.iter().map(|x| x.feed_ns).collect());
-    row("step", u.iter().map(|x| x.step_ns).collect());
+    row("update, whole", stats.update());
+    row("feed", stats.feed());
+    row("step", stats.step());
     for (at, name) in STAGE_NAMES.iter().enumerate() {
-        let values: Vec<u64> = u
-            .iter()
-            .map(|x| x.stage_ns.get(at).copied().unwrap_or(0))
-            .collect();
-        if values.iter().any(|v| *v != 0) {
-            row(&format!("  {name}"), values);
+        if let Some(hist) = stats.stage(at).filter(|h| h.max() != 0) {
+            row(&format!("  {name}"), hist);
         }
     }
-    row(
-        "  step, not in any stage",
-        u.iter().map(UpdateSample::outside_stages_ns).collect(),
-    );
+    row("  step, not in any stage", stats.outside());
     out.push_str(&paced_lines(run));
     out.push_str("# nets: what each evaluated over the run, and what it ran on\nnet\tevaluations\tgated\tran on\tdetail\tnot possible in this run\n");
     for net in net_rows(run) {
@@ -1476,11 +1485,10 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
     } else {
         "adaptation: every net ran on synthetic or built-in settings; none read FAA-derived adaptation (CIFP, the minimum-altitude chart, NASR)\n"
     });
-    let rss: Vec<u64> = u.iter().map(|x| x.peak_rss_kib).collect();
     out.push_str(&format!(
         "memory: peak resident {} KiB at the end ({} KiB after the first update)\n",
         run.peak_rss_kib,
-        rss.first().copied().unwrap_or(0)
+        stats.first_rss_kib()
     ));
     match &run.summary {
         Some(s) => {
@@ -1753,6 +1761,7 @@ mod tests {
 
     fn fake(updates: Vec<UpdateSample>, nets: NetCounts) -> WholeNasRun {
         WholeNasRun {
+            stats: UpdateSummary::from_slice(&updates),
             updates,
             nets,
             mci: mci_seen(),

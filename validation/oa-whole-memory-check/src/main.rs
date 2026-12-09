@@ -244,7 +244,7 @@ fn run(args: &Args) -> Result<(), String> {
         let run = run_whole_nas_file(&config, clip)?;
         println!(
             "updates {}, peak resident {} KiB",
-            run.updates.len(),
+            run.stats.count(),
             run.peak_rss_kib
         );
     } else if let Some(seconds) = args.soak {
@@ -268,7 +268,7 @@ fn run(args: &Args) -> Result<(), String> {
         )?;
         println!(
             "updates {}, peak resident {} KiB",
-            run.updates.len(),
+            run.stats.count(),
             run.peak_rss_kib
         );
     }

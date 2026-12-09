@@ -28,8 +28,6 @@ const MAX_SNAPSHOT_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_PAIRS: usize = 8;
 /// Updates in one record line: an hour of one-second updates.
 pub const HOUR_UPDATES: usize = 3_600;
-/// A step longer than this is counted as a stall in the report, nanoseconds.
-const STALL_NS: u64 = 100_000_000;
 
 /// The pair values of the synthetic whole-NAS adaptation, which the real run also uses: our
 /// development settings, not FAA values.
@@ -213,7 +211,7 @@ pub fn not_run(run: &WholeNasRun) -> Vec<(&'static str, &'static str)> {
             "no aircraft on a final segment of an accepted pair",
         ));
     }
-    if n.scope_frames != run.updates.len() as u64 {
+    if n.scope_frames != run.stats.count() {
         out.push(("scope drawn", "not drawn on every update"));
     }
     out
@@ -236,9 +234,9 @@ pub fn daily_failed(run: &WholeNasRun) -> bool {
     run.commands
         .as_ref()
         .is_some_and(|c| !crate::whole_nas_commands::passes(c))
-        || run.updates.is_empty()
-        || run.nets.scope_frames != run.updates.len() as u64
-        || run.updates.iter().any(|u| sample_margin_ns(u) < 0)
+        || run.stats.count() == 0
+        || run.nets.scope_frames != run.stats.count()
+        || run.stats.missed() > 0
 }
 
 /// The header of the hourly record.
@@ -276,43 +274,9 @@ pub fn signed_ms(ns: i64) -> String {
     }
 }
 
-/// The report lines of a paced run: the margin's spread and the missed deadlines.
+/// The report lines of a paced run, from its records: the margin's spread and the missed deadlines.
 pub fn report_lines(updates: &[UpdateSample]) -> String {
-    let margins: Vec<i64> = updates.iter().map(sample_margin_ns).collect();
-    let missed = margins.iter().filter(|m| **m < 0).count();
-    let late: Vec<u64> = updates.iter().map(|u| u.late_ns).collect();
-    let [late_p50, _, late_p99, late_max] = spread(&late);
-    let mut sorted = margins.clone();
-    sorted.sort_unstable();
-    let at = |p: usize| {
-        sorted
-            .get((sorted.len().saturating_sub(1)) * p / 100)
-            .copied()
-            .unwrap_or(0)
-    };
-    // Stalls show here even when no deadline is missed: the steps over 100 ms and the worst one.
-    let slow = updates.iter().filter(|u| u.step_ns > STALL_NS).count();
-    let worst = updates.iter().max_by_key(|u| u.step_ns);
-    let worst_text = worst.map_or_else(String::new, |u| {
-        format!(
-            "worst step {} ms at second {}, margin {} ms there",
-            ms(u.step_ns),
-            u.second,
-            signed_ms(sample_margin_ns(u))
-        )
-    });
-    format!(
-        "# one-times pace: margin is the second less lateness and step, per update\n\
-         paced updates {}, missed deadlines {missed}, margin min {} p1 {} p50 {} ms, lateness p50 {} p99 {} max {} ms\n\
-         steps over 100 ms {slow}; {worst_text}\n",
-        updates.len(),
-        signed_ms(sorted.first().copied().unwrap_or(0)),
-        signed_ms(at(1)),
-        signed_ms(at(50)),
-        ms(late_p50),
-        ms(late_p99),
-        ms(late_max)
-    )
+    crate::update_summary::UpdateSummary::from_slice(updates).paced_lines()
 }
 
 #[cfg(test)]

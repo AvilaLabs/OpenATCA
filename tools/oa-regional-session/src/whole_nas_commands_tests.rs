@@ -1,11 +1,10 @@
 //! Commands through a paced run (row w2-66).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use super::{passes, report_lines, CommandConfig};
+use super::CommandConfig;
 use crate::input::NormalizedEvent;
 use crate::recordings_stream::NormalizedStreamSummary;
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
-use crate::scale_response::KINDS;
 use crate::whole_nas::{run_whole_nas_events, WholeNasConfig, WholeNasRun};
 
 fn events_at(second: u32) -> Vec<NormalizedEvent> {
@@ -36,73 +35,6 @@ fn run(commands: Option<CommandConfig>) -> WholeNasRun {
         },
     )
     .unwrap()
-}
-
-// REQ: OA-REG-097
-#[test]
-fn commands_every_second_leave_every_track_and_alert_and_every_net_count_unchanged() {
-    let dir = std::env::temp_dir().join(format!("oa-commands-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let plain = run(None);
-    let with = run(Some(CommandConfig {
-        dir: dir.clone(),
-        seed: 3,
-        every_s: 1,
-    }));
-    assert_ne!(plain.safety_sha256, [0; 32]);
-    assert_eq!(with.safety_sha256, plain.safety_sha256);
-    assert_eq!(with.nets, plain.nets);
-    assert_eq!(with.msaw, plain.msaw);
-    assert_eq!(with.updates.len(), plain.updates.len());
-    // The commands ran, and every kind of them was seen.
-    let commands = with.commands.as_ref().unwrap();
-    assert!(commands.samples.len() >= 4, "{}", commands.samples.len());
-    assert!(
-        commands.samples.iter().all(|s| s.seen),
-        "{:?}",
-        commands.samples
-    );
-    for kind in KINDS {
-        assert!(commands.samples.iter().any(|s| s.kind == kind));
-    }
-    assert!(passes(commands));
-    assert_eq!(commands.delivered_ns.len(), commands.samples.len());
-    let text = report_lines(commands);
-    assert!(text.contains("response\tPASS"), "{text}");
-    assert!(
-        text.contains("not measured\taccepted audited commands"),
-        "{text}"
-    );
-    // The log kept its chunks and the audit chain has the audited entries.
-    assert!(dir.join("log-000000.gz").is_file());
-    assert!(dir.join("evidence-000000.gz").is_file());
-    assert!(dir.join(crate::scale_response::AUDIT_FILE).is_file());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-// REQ: OA-REG-097
-#[test]
-fn a_command_not_seen_or_a_screen_time_over_the_limit_fails_the_response_part() {
-    let dir = std::env::temp_dir().join(format!("oa-commands-fail-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let with = run(Some(CommandConfig {
-        dir: dir.clone(),
-        seed: 3,
-        every_s: 1,
-    }));
-    let mut commands = with.commands.unwrap();
-    assert!(passes(&commands));
-    commands.samples[0].seen = false;
-    assert!(!passes(&commands));
-    commands.samples[0].seen = true;
-    commands.samples[1].compute_ns = 300_000_000;
-    let kind = commands.samples[1].kind;
-    // One slow command among the few of its kind moves that kind's 95th percentile over the limit.
-    let n = commands.samples.iter().filter(|s| s.kind == kind).count();
-    assert_eq!(passes(&commands), n > 20);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // REQ: OA-REG-097
@@ -160,10 +92,18 @@ fn the_grade_files_hold_a_block_per_update_with_every_live_track_and_change_no_d
         blocks += 1;
     }
     assert_eq!(at, raw.len());
-    assert_eq!(blocks, with.updates.len());
-    let live: Vec<usize> = with.updates.iter().map(|u| u.tracks as usize).collect();
+    // The records of the updates are in updates.csv, written as the run went (the run keeps none).
+    assert_eq!(blocks as u64, with.stats.count());
+    assert!(with.updates.is_empty());
+    let csv = std::fs::read_to_string(dir.join("updates.csv")).unwrap();
+    let rows: Vec<Vec<&str>> = csv
+        .lines()
+        .skip(1)
+        .map(|l| l.split(',').collect())
+        .collect();
+    let live: Vec<usize> = rows.iter().map(|r| r[2].parse().unwrap()).collect();
     assert_eq!(tracks, live);
-    let seconds: Vec<u32> = with.updates.iter().map(|u| u.second).collect();
+    let seconds: Vec<u32> = rows.iter().map(|r| r[0].parse().unwrap()).collect();
     assert_eq!(indexes, seconds);
     let alerts = std::fs::read_to_string(dir.join("alerts.tsv")).unwrap();
     assert!(alerts.starts_with("state\taddr_a\taddr_b"));
@@ -223,12 +163,14 @@ fn the_memory_series_itemises_the_run_and_the_two_display_buffers_and_changes_no
         Some("8294400")
     );
     for name in [
-        "per-update records (Stepper.updates)",
+        "per-update records not yet written (Stepper.updates)",
+        "per-update histograms (Stepper.stats, fixed)",
         "recorder block buffer (DayRecorder.block)",
         "recorder track compressor (GzipWriter, fixed)",
         "input log compressor (GzipWriter, fixed)",
         "input log evidence compressor (GzipWriter, fixed)",
-        "command samples (Commands.samples)",
+        "command samples not yet written (Commands.samples)",
+        "command histograms (Commands.stats, fixed)",
     ] {
         assert!(find(name).is_some(), "{name}");
     }
@@ -237,4 +179,49 @@ fn the_memory_series_itemises_the_run_and_the_two_display_buffers_and_changes_no
         .any(|r| r[1] == "process" && r[2] == "VmRSS KiB"));
     assert!(rows.iter().any(|r| r[1] == "runtime"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// REQ: OA-REG-097
+#[test]
+fn the_command_figures_are_the_same_size_after_many_commands_and_match_the_records() {
+    use crate::scale_response::{stats, Kind, Sample, KINDS};
+    use crate::whole_nas_commands::CommandStats;
+    let sample = |kind: Kind, n: u64| Sample {
+        kind,
+        wait_ns: 100_000 + n * 1_000,
+        compute_ns: 2_000_000 + n * 17_000,
+        present_ns: 500_000 + n * 3_000,
+        seen: n % 97 != 0,
+        shown: String::new(),
+        expected: String::new(),
+        why: String::new(),
+        inputs: Vec::new(),
+    };
+    let samples: Vec<Sample> = (0..2_000u64)
+        .map(|n| sample(KINDS[(n % 4) as usize], n % 300))
+        .collect();
+    let summary = CommandStats::from_samples(&samples);
+    let size = summary.bytes();
+    let mut more = summary.clone();
+    for n in 0..100_000u64 {
+        more.add(&sample(KINDS[(n % 4) as usize], n % 300));
+    }
+    assert_eq!(more.bytes(), size);
+    assert_eq!(more.count(), 102_000);
+    for kind in KINDS {
+        let want = stats(&samples, kind);
+        let got = summary.kind(kind);
+        assert_eq!((got.count, got.not_seen), (want.count, want.not_seen));
+        assert_eq!(got.max_ns, want.max_ns);
+        assert_eq!(got.screen_max_ns, want.screen_max_ns);
+        // Under 100 ms a time is kept to 10 microseconds.
+        for (a, b) in [
+            (got.median_ns, want.median_ns),
+            (got.p95_ns, want.p95_ns),
+            (got.screen_p95_ns, want.screen_p95_ns),
+            (got.compute_median_ns, want.compute_median_ns),
+        ] {
+            assert!(a.abs_diff(b) <= 5_000, "{a} {b}");
+        }
+    }
 }

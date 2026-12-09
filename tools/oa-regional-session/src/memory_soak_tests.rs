@@ -8,18 +8,19 @@ use crate::recordings_stream::NormalizedStreamSummary;
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::whole_nas::{run_whole_nas_events, WholeNasConfig};
 
-/// Simulated hours of the soak that is a guard, and of the run that only reports (the session's
-/// presentation budget of 8,192 updates ends a run before 2.28 hours, until it is replaced).
+/// Simulated hours of the soak that is the permanent guard, and of the shorter run that runs on
+/// the way to it.
 const GUARD_HOURS: u32 = 6;
 const REPORT_HOURS: u32 = 2;
-/// Minutes the session has to settle before growth is counted.
-const WARMUP_MINUTES: u32 = 30;
+/// Minutes the session has to settle before growth is counted: the first hour of updates is held
+/// until it is written to the hourly files, so the buffers have their full size after 75 minutes.
+const WARMUP_MINUTES: u32 = 90;
 /// Aircraft in the load, constant for the whole run.
 const AIRCRAFT: usize = 650;
 /// The most the process may grow after the warm-up, KiB.
 const RSS_LIMIT_KIB: u64 = 1_024;
-/// The most the itemised structures may grow after the warm-up, bytes, summed.
-const ROWS_LIMIT_BYTES: u64 = 1_048_576;
+/// The most the itemised structures may grow after the warm-up, bytes, summed: none.
+const ROWS_LIMIT_BYTES: u64 = 0;
 
 /// Runs `hours` of the load and returns the growth report and the limits' verdict.
 fn soak(hours: u32) -> (String, bool) {
@@ -48,7 +49,7 @@ fn soak(hours: u32) -> (String, bool) {
         },
     )
     .unwrap();
-    assert_eq!(run.updates.len(), (hours * 3_600) as usize);
+    assert_eq!(run.stats.count(), (hours * 3_600) as u64);
     let text = std::fs::read_to_string(dir.join("memory-series.tsv")).unwrap();
     let from_s = WARMUP_MINUTES * 60;
     let rss = process_series(&text, "VmRSS KiB");
@@ -80,8 +81,7 @@ fn soak(hours: u32) -> (String, bool) {
 #[test]
 #[ignore = "two simulated hours of load; run through the lane workflow in release"]
 fn two_simulated_hours_of_constant_traffic_hold_the_session_memory_flat() {
-    // The session's presentation budget ends a longer run; two hours fit under it. A failure lists
-    // the structures that grew.
+    // A failure lists the structures that grew.
     let (report, within) = soak(REPORT_HOURS);
     assert!(within, "{report}");
 }
