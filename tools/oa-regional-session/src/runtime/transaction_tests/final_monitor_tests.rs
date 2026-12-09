@@ -958,6 +958,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // the frame hashes, the count in the `DATA BLOCK +n NOT PLACED` notice (it falls, and the notice is
 // gone from 37 frames) and the count in the `MAP LABELS YIELDED` notice;
 // every track, alert, receipt and counter is identical. The output digest is now db8b6531...2f66 (was 2ecd3b06...8924).
+// Re-recorded (9 Dec 2026, row w2-62): the digest is now a4dc9682...b0 (was db8b6531...2f66) for the new ca_rate_outcomes and
+// ca_rate_unknown_causes counters and the feed-interval coasting label (the flags' coasting bit); every alert and safety field is
+// identical to main's, checked by dumping both runs, and the 300th frame hash is unchanged.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -969,6 +972,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "db8b653162dd7f86e2e4b0d20b235c3c4d7da2cf6ee609421650e1282b542f66"
+        "a4dc9682f3ad8e279e0e2603191f5f97886f773649ef40bafa53116554b272b0"
     );
 }
