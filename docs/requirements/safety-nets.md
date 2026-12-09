@@ -733,7 +733,7 @@ FAA value.
   and `a_pair_with_one_unknown_rate_is_counted_even_when_no_rate_can_bring_it_inside_the_limit`
   (`crates/oa-ca/tests/ca.rs`), `the_altitude_of_a_known_rate_moves_its_drift_times_its_age_and_no_other_does`
   (`crates/oa-ca/src/cycle.rs`), and `a_reported_rate_is_kept_in_steps_of_four_and_rounds_to_the_nearest`,
-  `the_own_rate_reaches_the_alert_for_twenty_five_seconds_inclusive_and_never_a_fast_one`,
+  `the_own_rate_reaches_the_alert_for_forty_three_seconds_inclusive_and_never_a_fast_one`,
   `a_reported_rate_the_altitudes_disagree_with_is_not_given_and_is_counted`,
   `the_drift_of_a_known_rate_is_three_sigma_with_a_floor_of_500_feet_a_minute` and
   `a_track_of_unknown_rate_carries_the_rate_its_aircraft_reported_and_no_other` (`tools/oa-regional-session`).

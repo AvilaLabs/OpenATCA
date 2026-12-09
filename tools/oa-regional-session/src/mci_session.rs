@@ -478,6 +478,18 @@ struct Mover {
     over_cap: bool,
 }
 
+/// The smallest east scale any pair of a band can have, from the cosine at the band's highest
+/// latitude, held to [`MIN_EAST_SCALE`].
+fn east_scale_floor(lat: f64, reach_m: f64) -> f64 {
+    let top_lat = (lat.abs() + reach_m / M_PER_DEG).min(90.0);
+    let (_, cos_top) = oa_math::sin_cos(top_lat * RAD_PER_DEG);
+    if cos_top.abs() < MIN_EAST_SCALE {
+        MIN_EAST_SCALE
+    } else {
+        cos_top.abs()
+    }
+}
+
 fn degrees(e7: i32) -> f64 {
     f64::from(e7) / 1.0e7
 }
@@ -802,13 +814,7 @@ impl MciSession {
             // The smallest east scale any pair of the band can have, from the cosine at the
             // band's highest latitude: a pair whose longitude difference, at that scale, is
             // already beyond the reach cannot pass the exact test, and costs no trigonometry.
-            let top_lat = (c.lat.abs() + reach_m / M_PER_DEG).min(90.0);
-            let (_, cos_top) = oa_math::sin_cos(top_lat * RAD_PER_DEG);
-            let scale_floor = if cos_top.abs() < MIN_EAST_SCALE {
-                MIN_EAST_SCALE
-            } else {
-                cos_top.abs()
-            };
+            let scale_floor = east_scale_floor(c.lat, reach_m);
             let mut best = Outcome::default();
             for (offset, u) in untracked.iter().enumerate().take(band.end).skip(band.start) {
                 let mut dlon = u.lon - c.lon;
