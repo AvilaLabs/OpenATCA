@@ -9,9 +9,9 @@
 )]
 
 use oa_msaw::calc::{
-    alt_floor_ft, corridor_hit_ft, corridor_hit_linear, deg_to_e7, grade_of, lowest_alt_ft,
-    predicted_alt_ft, sample_points, sample_span_s, sample_time_s, violation_time_s, wrap_lon_deg,
-    PathStart,
+    alt_floor_ft, corridor_hit_ft, corridor_hit_linear, deg_to_e7, grade_of, lon_diff_e7,
+    lowest_alt_ft, predicted_alt_ft, sample_points, sample_span_s, sample_time_s, violation_time_s,
+    wrap_lon_deg, PathStart,
 };
 use oa_msaw::*;
 use oa_safety::inhibit::{
@@ -3900,4 +3900,20 @@ fn a_level_own_rate_does_not_lower_a_climbing_known_track() {
     assert_eq!(conservative_vrate_fpm(2_000.0, 0.0, true, Some(0)), 2_000.0);
     assert_eq!(conservative_vrate_fpm(2_000.0, 0.0, true, Some(1)), 2_000.0);
     assert_eq!(conservative_vrate_fpm(2_000.0, 0.0, true, Some(-1)), -2.0);
+}
+
+// REQ: OA-MSAW-093
+#[test]
+fn a_longitude_difference_is_the_shorter_way_round_and_exactly_half_a_turn_is_as_it_is() {
+    // Inside half a turn: the plain difference.
+    assert_eq!(lon_diff_e7(10, 4), 6.0);
+    assert_eq!(lon_diff_e7(4, 10), -6.0);
+    // Across the line: -179.99 is 0.02 degree east of 179.99.
+    assert_eq!(lon_diff_e7(-1_799_900_000, 1_799_900_000), 200_000.0);
+    assert_eq!(lon_diff_e7(1_799_900_000, -1_799_900_000), -200_000.0);
+    // Exactly half a turn either way is the plain difference, one 1e-7 degree more is the other way.
+    assert_eq!(lon_diff_e7(900_000_000, -900_000_000), 1.8e9);
+    assert_eq!(lon_diff_e7(-900_000_000, 900_000_000), -1.8e9);
+    assert_eq!(lon_diff_e7(900_000_001, -900_000_000), -1_799_999_999.0);
+    assert_eq!(lon_diff_e7(-900_000_001, 900_000_000), 1_799_999_999.0);
 }

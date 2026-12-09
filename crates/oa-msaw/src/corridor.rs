@@ -23,8 +23,12 @@ const RING_CELLS: i32 = (3_600_000_000_i64 / CELL_E7 as i64) as i32;
 /// A column carried across the antimeridian onto the ring of columns `-RING_CELLS / 2` to
 /// `RING_CELLS / 2 - 1` (OA-MSAW-093): east of 180 is west of -180. A column inside is unchanged.
 fn fold_col(col: i32) -> i32 {
-    let half = RING_CELLS / 2;
-    i32::rem_euclid(col + half, RING_CELLS) - half
+    let r = i32::rem_euclid(col, RING_CELLS);
+    if r >= RING_CELLS / 2 {
+        r - RING_CELLS
+    } else {
+        r
+    }
 }
 
 /// The last of `RING_CELLS` columns from `first`: a span past a whole turn is the whole ring.
@@ -390,6 +394,56 @@ mod tests {
                 c
             })
             .collect()
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn the_columns_fold_across_180_and_a_span_is_held_to_one_turn() {
+        let half = RING_CELLS / 2;
+        assert_eq!((RING_CELLS, half), (3_600, 1_800));
+        // The columns of the ring are -1,800 to 1,799; east of the last is the first.
+        assert_eq!(fold_col(0), 0);
+        assert_eq!(fold_col(half - 1), half - 1);
+        assert_eq!(fold_col(half), -half);
+        assert_eq!(fold_col(-half), -half);
+        assert_eq!(fold_col(-half - 1), half - 1);
+        assert_eq!(fold_col(RING_CELLS), 0);
+        assert_eq!(fold_col(-RING_CELLS), 0);
+        assert_eq!(fold_col(half + 5 * RING_CELLS), -half);
+        // A span of a whole turn or more is the whole ring and no more; a short one is as it is.
+        assert_eq!(last_col(0, 10), 10);
+        assert_eq!(last_col(0, RING_CELLS - 1), RING_CELLS - 1);
+        assert_eq!(last_col(0, 100_000), RING_CELLS - 1);
+        assert_eq!(last_col(10, 100_000), 10 + RING_CELLS - 1);
+        assert_eq!(last_col(-10, 100_000), RING_CELLS - 11);
+        assert_eq!(last_col(i32::MAX - 3, i32::MAX), i32::MAX);
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn the_index_holds_exactly_the_entries_it_counted_across_180_and_near_the_pole() {
+        let mut r = Rng(93);
+        let mut list = Vec::new();
+        for (lat, lon, length) in [
+            (400_000_000, 1_799_950_000, 30_000.0),
+            (400_000_000, -1_799_950_000, 30_000.0),
+            (-250_000_000, 900_000_000, 2_000.0),
+            (850_000_000, 0, 150_000.0),
+        ] {
+            let mut c = random_corridor(&mut r);
+            c.thr_lat_e7 = lat;
+            c.thr_lon_e7 = lon;
+            c.length_m = length;
+            c.out_bearing_deg = 90.0;
+            list.push(c);
+        }
+        let (_cfg, ix) = index_of(list);
+        assert!(!ix.entries.is_empty());
+        // The count taken before the allocation is the count of entries pushed.
+        assert_eq!(ix.entries.len(), ix.entries.capacity());
+        // The two corridors at the line share cells on both sides of it.
+        assert!(ix.entries.iter().any(|&(_, b, _)| b == -1_800));
+        assert!(ix.entries.iter().any(|&(_, b, _)| b == 1_799));
     }
 
     // REQ: OA-MSAW-054
