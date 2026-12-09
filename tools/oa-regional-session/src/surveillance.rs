@@ -5305,11 +5305,14 @@ fn rate_cause(s: &Surveillance, address: u32, time_ns: i64, has_alt: bool, widen
         Some(known) => {
             let with_rate = known.own.reported_fpm_within(time_ns, i64::MAX).is_some();
             let age_ns = time_ns.saturating_sub(known.source_ns());
-            let bucket = match age_ns {
-                ..=1_000_000_000 => 0,
-                ..=5_000_000_000 => 1,
-                ..=21_000_000_000 => 2,
-                _ => 3,
+            let bucket = if age_ns <= 1_000_000_000 {
+                0
+            } else if age_ns <= 5_000_000_000 {
+                1
+            } else if age_ns <= 21_000_000_000 {
+                2
+            } else {
+                3
             };
             (1 + usize::from(with_rate), bucket)
         }
@@ -5322,13 +5325,20 @@ pub fn rate_cause_name(cause: usize) -> String {
     if cause == RATE_CAUSES - 1 {
         return "widened on a fast reported rate".into();
     }
-    let alt = ["no altitude", "altitude"][cause / 12 % 2];
-    let evidence = [
-        "no evidence kept",
-        "newest report without a rate",
-        "newest report with a rate",
-    ][cause % 12 / 4 % 3];
-    let age = ["up to 1 s old", "1 to 5 s", "5 to 21 s", "over 21 s"][cause % 4];
+    let pick = |names: &[&'static str], at: usize| names.get(at).copied().unwrap_or("");
+    let alt = pick(&["no altitude", "altitude"], cause / 12 % 2);
+    let evidence = pick(
+        &[
+            "no evidence kept",
+            "newest report without a rate",
+            "newest report with a rate",
+        ],
+        cause % 12 / 4 % 3,
+    );
+    let age = pick(
+        &["up to 1 s old", "1 to 5 s", "5 to 21 s", "over 21 s"],
+        cause % 4,
+    );
     format!("{alt}, {evidence}, {age}")
 }
 
