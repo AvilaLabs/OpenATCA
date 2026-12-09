@@ -441,6 +441,16 @@ jobs:
           # The alert draws nothing and changes nothing: the report without its own lines is the same.
           timing='^MCI|wall|real-time factor|RSS|frame compute|frame on-CPU|frame run-queue'
           diff <(grep -vE "$timing" "$RUNNER_TEMP/mci.out") <(grep -vE "$timing" "$RUNNER_TEMP/plain.out") && echo 'the run is otherwise the same' | tee -a "$GITHUB_STEP_SUMMARY" || echo 'THE RUN DIFFERS beyond the MCI lines' | tee -a "$GITHUB_STEP_SUMMARY"
+          # The cost of the alert by the step's stage clock (MCI-COST): the final monitor and CRDA stage,
+          # which is the alert alone, with the alert on and off.
+          target/release/regional-scale-load --clip "$CLIP" --mci-config "$RUNNER_TEMP/mci.cfg" --stages > "$RUNNER_TEMP/stages-on.out" 2>/dev/null
+          target/release/regional-scale-load --clip "$CLIP" --stages > "$RUNNER_TEMP/stages-off.out" 2>/dev/null
+          {
+            echo 'step stages of the real hour, the Mode C intruder alert on and then off (the final monitor and CRDA row is the alert alone)'
+            echo '```'
+            for f in stages-on stages-off; do echo "== $f"; grep -iE 'stage|final monitor|crda|frame compute' "$RUNNER_TEMP/$f.out" | head -30; done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Row w2-18: the live step-down to a raw picture. The tracker is made to take nothing for a stated run
   # of seconds, on the synthetic load (here) and on the real recorded hour (the real-hour job below). The
