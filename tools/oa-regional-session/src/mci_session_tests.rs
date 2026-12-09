@@ -1593,8 +1593,8 @@ fn the_rejections_before_the_offsets_cost_a_call_only_for_the_targets_that_can_b
     let (n, f) = calls(&mut s, &tracks, &[O_RADAR_DISAGREES, 0, 0, 0, 0]);
     assert_eq!((n, f.skipped_neighbour_marks), (1, 1));
     // A radius that makes the reach longer than the solver's range: the targets in the part past
-    // it are marked, and the work is the targets the bound lets through, here two in judging (one
-    // refused by the exact test) and two in marking. 18 degrees east at 60 N is 1,000,755 m, past
+    // it are marked, and the work is the targets the bound lets through, here three in judging (two
+    // refused by the exact test) and three in marking. 18 degrees east at 60 N is 1,000,755 m, past
     // the range and inside the reach; 40 degrees is past the reach.
     for (c_lon, sign) in [(30.0, 1.0), (179.0, 1.0), (-179.0, -1.0)] {
         let tracks = [
@@ -1604,15 +1604,17 @@ fn the_rejections_before_the_offsets_cost_a_call_only_for_the_targets_that_can_b
             high_at(4, 60.0, c_lon + sign * 40.0, 50),
             high_at(5, 72.0, c_lon, 50),
             high_at(6, 48.0, c_lon, 50),
+            // 4 m past the reach: the bound lets it through (it is a bound), the exact test does not.
+            high_at(7, 60.0, c_lon + sign * 18.06, 50),
         ];
         let mut s = MciSession::new(&config(), 0);
-        let (n, f) = calls(&mut s, &tracks, &[0; 6]);
-        assert_eq!(n, 4, "{c_lon}");
+        let (n, f) = calls(&mut s, &tracks, &[0; 7]);
+        assert_eq!(n, 6, "{c_lon}");
         assert_eq!(f.pairs_formed, 1, "{c_lon}");
         assert_eq!(f.untracked.count(PositionOutOfRange), 1, "{c_lon}");
         // The one in range is inside the alert of the huge radius, the one past the range is not
         // judged, and the three beyond the reach are clear.
         assert_eq!(f.untracked.inside + f.untracked.entering, 1, "{c_lon}");
-        assert_eq!(f.untracked.clear, 3, "{c_lon}");
+        assert_eq!(f.untracked.clear, 4, "{c_lon}");
     }
 }
