@@ -27,7 +27,7 @@ const COS_LAT: f64 = 0.768;
 /// at the middle itself is the southern neighbour's.
 fn side_of_offset(north: f64, east: f64) -> DemoUnit {
     if east.abs() > north.abs() {
-        if east > 0.0 {
+        if east.is_sign_positive() {
             DemoUnit::East
         } else {
             DemoUnit::West
