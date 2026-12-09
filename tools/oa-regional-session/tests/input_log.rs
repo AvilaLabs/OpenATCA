@@ -14,9 +14,7 @@ use oa_regional_session::runtime::{
     regional_adaptation_sha256, regional_new_with_profile, RegionalRuntime,
 };
 use oa_regional_session::surveillance::SurveillanceConfig;
-use oa_regional_session::{
-    parse_event_line, NormalizedEvent, ReceiptBatch, RegionalRunProfile, MAX_EVENTS_PER_RECEIPT,
-};
+use oa_regional_session::{parse_event_line, NormalizedEvent, ReceiptBatch, RegionalRunProfile};
 
 #[allow(dead_code)]
 mod common;
