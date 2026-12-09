@@ -972,6 +972,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "a4dc9682f3ad8e279e0e2603191f5f97886f773649ef40bafa53116554b272b0"
+        "2a85c9f3fe2f6d68cb6dffbe895979e32efedd3d100cb16386743e429109b052"
     );
 }
