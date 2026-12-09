@@ -1343,11 +1343,13 @@ fn the_frame_of_each_state_is_drawn_and_pinned() {
         );
     }
     assert_ne!(off_pixels.len(), 0);
-    // Normal, caution and alert: the frame of the scene with the cue drawn.
+    // Normal, caution and alert: the frame of the scene with the cue drawn. The scene's aircraft
+    // state no velocity, so the track-loss row also says `PREDICTION NO VELOCITY 1` (OA-DSP-158);
+    // that row text is the only change from the earlier pins, and the cue drawing is the same.
     let want = [
-        "69104d0e6c3f167e3ecebafc1ab94ab652b5147785ff6718cc46f28f84933acd",
-        "a1833e471c55dc948f732af31eb2b0dabbe6ef143826fcd390bea44c7b5857e6",
-        "a4626268edb0a339db04d9752e8d17716de1fbfaafcb0e25fe68bff4149e0154",
+        "8f65ca6cf8ac85088f9f971f60175e11806e3884aafa82d51c8921f0fe9699fe",
+        "f8ccacc83ee838d2641cf83870e27d0a949eed700f712d0ef49583a4c6eb4b65",
+        "a2442d42b3d3120d62358e07ea995816e222062eba391753f532ae3ec41e2227",
     ];
     for ((got, _), pin) in digests.iter().zip(want) {
         assert_eq!(got, pin);
