@@ -901,6 +901,12 @@ FAA value.
   after passing it, so the terrain and obstacle lookups of its later points are made on the far
   side. A longitude inside -180 to 180 is not changed, so a path that does not cross gives the points
   it gave before, and 180 and -180 stay as given.
+  - **Lookups.** The obstacle index and the corridor index treat the columns of longitude as a ring, so a lookup circle or
+    box that passes 180 degrees reads the cells on the far side; a longitude difference is taken the shorter way round (the
+    corridor hit tests, the obstacle distance, the corridor reach), and the coverage cells of the obstacle files are folded the
+    same way. A lookup that does not reach the line is the one it was before. Tested on both sides of the line, in both
+    directions, with a seeded sweep of corridors across it against the same corridors away from it. The gap fill of the obstacle
+    coverage does not join cells across the line, so a gap there reads as no coverage and is counted, never clear.
   - **Far side.** The terrain tiles are 3DEP tiles of the western hemisphere only: a point west of
     the line reads its tile, and a point or lookup box east of it has no tile, which is no terrain
     coverage, counted and listed by OA-MSAW-004 and never read as clear. A corridor whose threshold

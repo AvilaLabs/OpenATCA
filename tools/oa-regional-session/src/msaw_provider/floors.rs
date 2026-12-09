@@ -3660,9 +3660,9 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         ix.coverage = Some(cover_cells(
             [(600_000_000, 1_799_990_000), (600_000_000, -1_799_990_000)].into_iter(),
         ));
-        assert!(ix.covers(60.0, 179.995, 100.0));
-        assert!(ix.covers(60.0, -179.995, 100.0));
-        assert!(!ix.covers(60.0, 100.0, 100.0));
+        assert!(ix.covers(60.1, 179.995, 100.0));
+        assert!(ix.covers(60.1, -179.995, 100.0));
+        assert!(!ix.covers(60.1, 100.0, 100.0));
         let c = Corridor {
             kind: oa_msaw::CK_APPROACH,
             thr_lat_e7: 600_000_000,

@@ -1479,8 +1479,7 @@ frame of their feed has been fed (as the ADS-B table is).
     only (`pairs_horizontal_only`). A pair is formed only when the untracked target can reach the controlled one (within
     the horizontal limit plus the controlled track's 95 % radius and the largest 95 % radius among the frame's untracked
     targets, each held to 5,000 m, plus what both can travel in the look-ahead and a metre of margin, held to the library's coordinate
-    range so a pair is never formed beyond it; the hold delays a pair that closes faster than about 667 m/s over the
-    longest look-ahead), found by latitude band. A formed pair is then screened on its own: when its distance now is
+    range so a pair is never formed beyond it, and the range is the solver's own 1,000 km, so the largest reach, 958 km, is never held), found by latitude band, a pair first dropped without trigonometry when its longitude difference at the least east scale of the band is already past the reach (the pairs formed are those of the exact plane, tested on a seeded sweep across 180 degrees). A formed pair is then screened on its own: when its distance now is
     more than the limit plus its two radii plus its relative speed times the look-ahead plus a metre of margin it cannot come inside, and it
     is counted screened out and not predicted. Pairs formed, screened out and predicted are counted apart, and the
     pairs per controlled track-frame in the report are the predicted ones; alerts come in controlled-track
@@ -1489,9 +1488,10 @@ frame of their feed has been fed (as the ADS-B table is).
     the Aleutians is the true distance); the poles are out of scope. The error of this plane grows with the square of
     the separation and was not measured beyond 100 km. The trigonometry is `oa_math`'s, so a pair at a boundary is
     the same on every machine. Per frame at most 200,000 pairs are formed, screened out or not (our own choice; the measurement
-    predicted 951 a frame on average) and the controlled tracks not reached (an ambiguous one included) are counted `PairBudget` with the frame counted; the
-    budget is checked before each controlled track, so a frame can overshoot it by one track's pairs, and the tracks
-    are taken in table order and not by risk; at most
+    predicted 951 a frame on average) and the controlled tracks not reached (an ambiguous one included) are counted `PairBudget` with the frame counted, and the untracked targets in their reach are counted `SkippedNeighbour`; the
+    budget is checked before each controlled track, so a frame can overshoot it by one track's pairs. The tracks are taken in table
+    order while the untracked targets in the reach of all of them are no more than the budget; when they are more, the tracks
+    with the most untracked targets in reach come first, ties to the lower address (and the alerts then come in that order), so the budget is spent where the exposure is; at most
     256 alerts are kept and the rest counted; an episode is a pair newly in alert. The report gives the counts of
     each side with every reason, the pairs predicted and the pairs per controlled track-frame.
   - **Volumes.** Class B and C airspace is not the alert. The first version judged an untracked target inside a
@@ -1543,12 +1543,17 @@ frame of their feed has been fed (as the ADS-B table is).
     (`MCI-CLIMB-ABOVE-BASE`); an intruder with no altitude is never alerted (`MCI-NO-ALTITUDE-INTRUDER`); an unknown
     velocity is judged as standing still (`MCI-UNKNOWN-VELOCITY-STILL`); a speed over 500 m/s is not judged
     (`MCI-SPEED-LIMIT-500`); and the checkpoint does not hold the alert's state (`MCI-CHECKPOINT-STATE`). Further holes: the pair budget
-    takes controlled tracks in table order and not by risk (`MCI-BUDGET-ORDER`, by the table's order) and can overshoot by one track's
-    pairs (`MCI-BUDGET-OVERSHOOT`); an untracked target near a skipped track is reported clear
-    (`MCI-SKIPPED-NEIGHBOUR-CLEAR`, and `Clear` for an untracked target near only skipped tracks too); a lowered
-    mode with the tracker's product unavailable counts every frame `tracks_unavailable` and judges nothing
-    (`MCI-TRACKS-UNAVAILABLE-LOWERED`); the cost of about 6 % of the step (`MCI-COST`); the reach clamp delays a very fast pair (`MCI-REACH-CLAMP`); the 5,000 m cap on
-    a 95 % radius under-covers a long coast (`MCI-R95-CAP`).
+    can overshoot by one track's
+    pairs (`MCI-BUDGET-OVERSHOOT`); the cost of about 6 % of the step (`MCI-COST`); the 5,000 m cap on
+    an untracked target's 95 % radius under-covers a long coast (`MCI-R95-CAP`).
+  - **Targets near a track not judged.** A controlled track that is not judged (the tracker's flags, no flag row, a refusal of the
+    library, a radius over the cap, or the pair budget) is kept placed, and every untracked target inside its reach box (its limit,
+    its own radius not held to the cap, the widest untracked radius, what both can travel, a metre) is counted not judged,
+    `SkippedNeighbour`, unless a judged track alerts on it: it is never counted clear. A controlled track whose 95 % radius is over
+    5,000 m or is not a number is not judged (`R95OverCap`): a pair is not judged on a radius clipped to the cap, which would be
+    less uncertainty than the track has. The report gives the marks, the count of controlled and untracked radii over the cap, and the
+    radius at the 99th and 99.9th percentile and the largest of each side (bins of 100 m). A frame whose tracker output could not
+    be built is `tracks_unavailable`, in every mode; a lowered mode reads the withheld rows, and the report counts the unavailable frames.
   - **Tests.** `crates/oa-terminal-aids/tests/mci.rs` (the edges, every refusal, and a seeded sweep against the solver
     and a stepping reference), the unit tests of `mci_session` (the pairs, the reach with the two radii set apart and
     held to 5,000 m, the screen at its edge and with the relative velocity, a seeded sweep that the reach and the

@@ -2,5 +2,5 @@
   "type": "UNMET",
   "id": "MCI-R95-CAP",
   "revisit": true,
-  "detail": "A track's 95 % position radius widens the horizontal limit by at most 5,000 m (our own cap), which under-covers a long coast. Revisit after 0.1.0: set the cap from coast data."
+  "detail": "A controlled track whose 95 % position radius is over 5,000 m (or not a number) is no longer judged: it is counted R95OverCap and the untracked targets near it are counted SkippedNeighbour, never clear. The 5,000 m cap on an untracked target's radius is still our own and still under-covers a long coast. Revisit after 0.1.0: set the cap from the distribution the report prints (p99, p99.9, max of both sides) and judge an untracked target on its full radius."
 }
