@@ -30,3 +30,17 @@ with `extract-stdds` (the TAIS tracks inside the ZJX box, 48 bytes each, with th
 counts and the SHA-256 of the records), checks the extract by parsing the capture again and decoding the file, and then
 deletes the copy. A capture file that ends without a gzip trailer (a restart of the capture) keeps its flushed frames and
 is named in the meta on a `cut` line. Run it as soon as a day has ended.
+
+## Terrain, METARs and SFDPS (local only)
+
+`fetch-terrain-tiles.sh` fetches USGS 3DEP 1 arc-second tiles, one folder and one SOURCE.txt each, in the pattern of
+the Denver tiles. The ZJX set is `--lat-from 27 --lat-to 35 --lon-from 77 --lon-to 89`: 68 tiles, 3,191,102,191 bytes
+(cells over open sea do not exist on the server and are skipped).
+
+`fetch-metar-day.sh --day YYYY.MM.DD` fetches the day's METAR and SPECI reports for the online stations inside the
+day's adsb.lol box from the Iowa Environmental Mesonet archive into `raw/metar/DAY/`, with stations.txt and SOURCE.txt.
+The day must be over.
+
+The SFDPS capture runs beside the STDDS one as the user unit `openatca-sfdps` (scripts `run-sfdps.sh` and
+`prune-sfdps.sh` next to the STDDS ones in `scds/stdds-bin`): one folder `scds/sfdps-day-YYYYMMDD` per UTC day, the three
+newest kept, stopped by the hourly prune below 40 GB free. None of this goes to GitHub.
