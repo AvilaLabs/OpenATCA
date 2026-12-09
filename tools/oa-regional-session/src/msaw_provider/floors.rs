@@ -3891,4 +3891,19 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         assert!(reaches(&c, 60.0, 30.3, 100.0));
         assert!(!reaches(&c, 60.0, 30.5, 100.0));
     }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn an_obstacle_south_of_the_point_in_the_cell_below_it_is_found() {
+        // 59.99 is in the 0.1 degree cell below 60.01; they are 2,210 m apart.
+        let ix = ObstacleIndex::from_points(std::iter::once((599_900_000, 300_000_000, 900)));
+        let found = ix.highest_record_within(60.01, 30.0, 3_000.0);
+        assert_eq!(found.map(|r| (r.0, r.1)), Some((900, 0)));
+        assert_eq!(ix.highest_where(60.01, 30.0, 3_000.0, &|_, _, _| true), 900);
+        assert!(ix.highest_record_within(60.01, 30.0, 2_000.0).is_none());
+        assert_eq!(
+            ix.highest_where(60.01, 30.0, 2_000.0, &|_, _, _| true),
+            FLOOR_NONE
+        );
+    }
 }
