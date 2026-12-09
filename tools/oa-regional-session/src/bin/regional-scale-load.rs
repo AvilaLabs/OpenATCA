@@ -20,10 +20,11 @@ use oa_regional_session::scale_run::{
 use oa_regional_session::scale_stages::stage_table;
 use oa_regional_session::stage_clock;
 use oa_regional_session::whole_nas_frames::{FramesConfig, FramesView};
+use oa_regional_session::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--hourly FILE] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -76,6 +77,12 @@ struct Args {
     frames_every: Option<u32>,
     /// Which picture the saved frames are; `post` is a text-free picture for images only.
     frames_view: Option<FramesView>,
+    /// A whole-NAS run waits for each update's second: a one-times replay (row w2-66).
+    pace: bool,
+    /// A whole-NAS run on this adaptation snapshot, scope on the Jacksonville Center view.
+    snapshot: Option<PathBuf>,
+    /// A whole-NAS run appends one line per hour of updates to this file.
+    hourly: Option<PathBuf>,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -119,6 +126,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         frames_dir: None,
         frames_every: None,
         frames_view: None,
+        pace: false,
+        snapshot: None,
+        hourly: None,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -171,6 +181,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                     &args.next().ok_or_else(|| USAGE.to_string())?,
                 )?)
             }
+            "--pace" => out.pace = true,
+            "--snapshot" => {
+                out.snapshot = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
+            }
+            "--hourly" => {
+                out.hourly = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
+            }
             "--phases" => out.phases = true,
             "--scalar-sha256" => out.scalar_sha256 = true,
             "--check-redraws" => out.check_redraws = true,
@@ -198,6 +215,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             frames_dir: out.frames_dir.is_some(),
             frames_every: out.frames_every.is_some(),
             frames_view: out.frames_view.is_some(),
+            pace: out.pace,
+            snapshot: out.snapshot.is_some(),
+            hourly: out.hourly.is_some(),
         },
     )?;
     if let Some(dir) = &out.frames_dir {
@@ -394,6 +414,12 @@ fn whole_nas(args: &Args) -> ExitCode {
         return ExitCode::from(2);
     };
     let config = WholeNasConfig {
+        real: args.snapshot.as_ref().map(|snapshot| RealAdaptation {
+            snapshot: snapshot.clone(),
+            view: ZJX_VIEW,
+        }),
+        pace: args.pace,
+        hourly: args.hourly.clone(),
         from_s: args.clip.from_s,
         to_s: args.clip.to_s,
         size: args.clip.size.unwrap_or(FRAME_SIZE),

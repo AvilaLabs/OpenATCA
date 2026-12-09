@@ -5428,13 +5428,35 @@ pub fn regional_new_with_final_monitor_and_profile(
     profile: RegionalRunProfile,
     adaptation: &[u8],
 ) -> Result<RegionalRuntime, String> {
+    regional_new_with_final_monitor_for_facility(
+        "ZAU",
+        model,
+        snapshot_sha256,
+        centre,
+        cfg,
+        profile,
+        adaptation,
+    )
+}
+
+/// [`regional_new_with_final_monitor_and_profile`] for the named facility: `adaptation` is the
+/// `OAFM-1` body for `facility`, which the parser checks against its own `facility=` line.
+pub fn regional_new_with_final_monitor_for_facility(
+    facility: &str,
+    model: Model,
+    snapshot_sha256: [u8; 32],
+    centre: [u8; 4],
+    cfg: SurveillanceConfig,
+    profile: RegionalRunProfile,
+    adaptation: &[u8],
+) -> Result<RegionalRuntime, String> {
     regional_new_with_source_identity_and_checkpoint(
         RegionalModelSource {
             model,
             expected_snapshot_sha256: snapshot_sha256,
             issued_manifest_sha256: None,
             ca_preset: None,
-            final_monitor: issued_final_monitor("ZAU", Some(adaptation))?,
+            final_monitor: issued_final_monitor(facility, Some(adaptation))?,
         },
         centre,
         cfg,

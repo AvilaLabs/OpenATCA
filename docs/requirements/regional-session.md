@@ -862,6 +862,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     apart) placed under four busy approach areas so that recorded traffic reaches them; they are not any airport's
     runways. The Mode C limits (60 s, 1,000 ft base, 5,000 m, 1,000 ft) and the route limits (5 km, 3 updates to raise,
     3 to end, 256 flights an update) are made up for the measurement. The report prints which of these each net ran on.
+  - **One-times pace on a real adaptation (row w2-66).** `--pace` makes each update wait for its own second on the wall
+    clock (the first update of the clip is second zero), `--snapshot FILE` builds the runtime from an adaptation snapshot
+    of the area (centre code `ZJX1`, the Jacksonville Center view at 330 NM) with the parallel pairs read from that
+    snapshot's own landing thresholds (every airport and runway number with both an L and an R threshold, at most eight,
+    a pair the monitor refuses being left out and named on the error stream; the pair values are the development ones
+    above), and `--hourly FILE` appends one line per hour of updates as the run goes. An update's margin is the second
+    less how late it began and its step; a negative margin is a missed deadline, the report gives its spread and the
+    count, and `--gate` fails on any. Without `--pace` and `--snapshot` nothing changes.
   - **Without flight plans.** Flight plans do not exist in this phase, so the conflict probe runs its cycle over no
     flights and probes no pair, route conformance counts every track as having no flight, the Mode C alert has no
     controlled track and forms no pair, and the level bust alert has no assigned altitude to hold a track to and looks

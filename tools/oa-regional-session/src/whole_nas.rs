@@ -31,7 +31,7 @@ use crate::recordings_stream::{stream_normalized_events, NormalizedStreamSummary
 use crate::runtime::{
     regional_enable_mci, regional_enable_route_conform, regional_enable_synthetic_msaw,
     regional_level_bust_tracks, regional_mci_totals, regional_msaw_floor_stats,
-    regional_msaw_refused_tiles, regional_new_with_final_monitor_and_profile,
+    regional_msaw_refused_tiles, regional_new_with_final_monitor_for_facility,
     regional_release_scope_background, regional_route_conform_last, RegionalFrame, RegionalRuntime,
 };
 use crate::scale_clip::Ticker;
@@ -40,7 +40,12 @@ use crate::scale_memory::MemorySampler;
 use crate::scale_run::{centre_for, measure_step, peak_rss_kib, percentile, profile_for};
 use crate::session::ReceiptBatch;
 use crate::stage_clock::{self, STAGE_COUNT, STAGE_NAMES};
+use crate::surveillance::SurveillanceConfig;
 use crate::whole_nas_frames::{FrameRow, FrameWriter, FramesConfig, FramesReport};
+use crate::whole_nas_pace::{
+    final_text, hour_line, load_model, parallel_pairs, refused_pair, report_lines,
+    sample_margin_ns, Pacer, RealAdaptation, HOUR_HEADER, HOUR_UPDATES,
+};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,6 +57,8 @@ const MAX_WARNING_KINDS: usize = 24;
 const WARNING_KEY_CHARS: usize = 160;
 /// The centre code the clip is normalized and run under, as the other clip runs do.
 const CENTRE: [u8; 4] = *b"ZAU1";
+/// The centre code of a run on a real adaptation snapshot (the Jacksonville Center view).
+const REAL_CENTRE: [u8; 4] = *b"ZJX1";
 /// The scope's size in pixels.
 pub const FRAME_SIZE: (u32, u32) = (1920, 1080);
 /// The 99th percentile of an update may be at most this: half of the one-second update, the
@@ -176,21 +183,91 @@ pub fn whole_nas_runtime(
     size: (u32, u32),
     msaw: Option<(&Path, i64)>,
     keep_background_cache: bool,
+    real: Option<&RealAdaptation>,
 ) -> Result<(RegionalRuntime, Option<LocalMsaw>), String> {
+    whole_nas_runtime_with_pairs(size, msaw, keep_background_cache, real)
+        .map(|(runtime, local, _)| (runtime, local))
+}
+
+/// [`whole_nas_runtime`] and the number of parallel pairs its final monitor runs on.
+pub fn whole_nas_runtime_with_pairs(
+    size: (u32, u32),
+    msaw: Option<(&Path, i64)>,
+    keep_background_cache: bool,
+    real: Option<&RealAdaptation>,
+) -> Result<(RegionalRuntime, Option<LocalMsaw>, usize), String> {
     let mut profile = profile_for(true);
     profile.surveillance.frame_width = size.0;
     profile.surveillance.frame_height = size.1;
-    let model = synthetic_runway_model();
-    let snapshot = oa_airspace::core::snapshot::encode(&model)
-        .map_err(|error| format!("snapshot encode: {error:?}"))?;
-    let mut runtime = regional_new_with_final_monitor_and_profile(
-        model,
-        oa_sha256::sha256(&snapshot),
-        CENTRE,
-        centre_for(LoadVariant::Conus),
-        profile,
-        synthetic_final_adaptation().as_bytes(),
-    )?;
+    let (facility, centre_code) = if real.is_some() {
+        ("ZJX", REAL_CENTRE)
+    } else {
+        ("ZAU", CENTRE)
+    };
+    let (model, snapshot_sha256, view, mut pairs) = match real {
+        // A real adaptation: the snapshot's own model and hash, the scope view the run names,
+        // and the parallel pairs its landing thresholds hold (row w2-66).
+        Some(real) => {
+            let (model, sha) = load_model(&real.snapshot)?;
+            let pairs = parallel_pairs(&model);
+            let (lat, lon, range) = real.view;
+            let view = SurveillanceConfig {
+                centre_lat_e7: lat,
+                centre_lon_e7: lon,
+                range_nm: f64::from(range),
+            };
+            (model, sha, view, pairs)
+        }
+        None => {
+            let model = synthetic_runway_model();
+            let snapshot = oa_airspace::core::snapshot::encode(&model)
+                .map_err(|error| format!("snapshot encode: {error:?}"))?;
+            (
+                model,
+                oa_sha256::sha256(&snapshot),
+                centre_for(LoadVariant::Conus),
+                Vec::new(),
+            )
+        }
+    };
+    // A real pair the monitor refuses (runways too close to be a parallel pair) is dropped and
+    // named on the error stream; the rest start the monitor.
+    let (mut runtime, pairs_used) = loop {
+        let text = if real.is_some() {
+            final_text(&pairs)
+        } else {
+            synthetic_final_adaptation()
+        };
+        let model = model.clone();
+        match regional_new_with_final_monitor_for_facility(
+            facility,
+            model,
+            snapshot_sha256,
+            centre_code,
+            view,
+            profile,
+            text.as_bytes(),
+        ) {
+            Ok(runtime) => {
+                let used = if real.is_some() {
+                    pairs.len().min(crate::whole_nas_pace::MAX_PAIRS)
+                } else {
+                    0
+                };
+                break (runtime, used);
+            }
+            Err(refusal) => {
+                let dropped = real.is_some().then(|| refused_pair(&refusal)).flatten();
+                match dropped.and_then(|pair| pairs.iter().position(|p| *p == pair)) {
+                    Some(at) => {
+                        eprintln!("whole-NAS: {refusal}; the pair is left out");
+                        pairs.remove(at);
+                    }
+                    None => return Err(refusal),
+                }
+            }
+        }
+    };
     let local = match msaw {
         Some((manifest, cutoff_ms)) => {
             let (data, _) = crate::msaw_bridge::load_msaw_manifest(manifest, cutoff_ms)?;
@@ -210,7 +287,7 @@ pub fn whole_nas_runtime(
     if !keep_background_cache {
         regional_release_scope_background(&mut runtime)?;
     }
-    Ok((runtime, local))
+    Ok((runtime, local, pairs_used))
 }
 
 /// What the terrain warning's local manifest held, read from what loaded and not from what the
@@ -315,6 +392,12 @@ pub struct WholeNasConfig {
     pub keep_background_cache: bool,
     /// Save the scope's frames as the options `--frames-dir` and `--frames-every` ask.
     pub frames: Option<FramesConfig>,
+    /// Run on a real adaptation snapshot, not the synthetic one (row w2-66); `None` is synthetic.
+    pub real: Option<RealAdaptation>,
+    /// Wait for each update's second on the wall clock: a one-times replay (row w2-66).
+    pub pace: bool,
+    /// Append one line per hour of updates to this file as the run goes (a paced run's record).
+    pub hourly: Option<PathBuf>,
 }
 
 impl Default for WholeNasConfig {
@@ -328,6 +411,9 @@ impl Default for WholeNasConfig {
             memory: false,
             keep_background_cache: false,
             frames: None,
+            real: None,
+            pace: false,
+            hourly: None,
         }
     }
 }
@@ -438,6 +524,8 @@ pub struct UpdateSample {
     pub feed_ns: u64,
     /// Nanoseconds of the step.
     pub step_ns: u64,
+    /// A paced run: nanoseconds the step began after its second was due; 0 when not paced.
+    pub late_ns: u64,
     /// Nanoseconds of the step in each stage of [`crate::stage_clock::Stage`].
     pub stage_ns: [u64; STAGE_COUNT],
     /// Peak resident memory of the process so far, KiB.
@@ -489,6 +577,12 @@ pub struct WholeNasRun {
     pub peak_rss_kib: u64,
     /// What `--frames-dir` saved; `None` when it was not given.
     pub frames: Option<FramesReport>,
+    /// The run waited for each update's second (a one-times replay).
+    pub paced: bool,
+    /// The adaptation snapshot the run used, or `None` for the synthetic adaptation.
+    pub snapshot: Option<PathBuf>,
+    /// Parallel pairs the final monitor ran on when `snapshot` is set.
+    pub real_pairs: usize,
 }
 
 struct Stepper<'a> {
@@ -506,12 +600,51 @@ struct Stepper<'a> {
     frames: Option<FrameWriter>,
     msaw: MsawEvidence,
     first_receipt_ns: Option<i64>,
+    pacer: Pacer,
+    /// Parallel pairs the final monitor runs on in a real-adaptation run; 0 otherwise.
+    real_pairs: usize,
+    /// Updates already written to the hourly record.
+    hourly_written: usize,
     /// When the update before finished its bookkeeping: the feed's time is counted from here.
     mark: Instant,
     started: Instant,
 }
 
 impl Stepper<'_> {
+    /// Appends the record line of every full hour of updates not yet written, and with `last`
+    /// the rest. The file starts with its header, written with the first line.
+    fn write_hourly(&mut self, last: bool) -> Result<(), String> {
+        let config = self.config;
+        let Some(path) = config.hourly.as_deref() else {
+            return Ok(());
+        };
+        let mut text = String::new();
+        let mut written = self.hourly_written;
+        while let Some(chunk) = self.updates.get(written..) {
+            let n = if chunk.len() >= HOUR_UPDATES {
+                HOUR_UPDATES
+            } else if last && !chunk.is_empty() {
+                chunk.len()
+            } else {
+                break;
+            };
+            text.push_str(&hour_line(
+                u32::try_from(written).unwrap_or(u32::MAX),
+                chunk.get(..n).unwrap_or(chunk),
+            ));
+            written += n;
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        if self.hourly_written == 0 {
+            text.insert_str(0, HOUR_HEADER);
+        }
+        append_record(path, &text)?;
+        self.hourly_written = written;
+        Ok(())
+    }
+
     /// Builds the runtime for a clip whose first cutoff is `first_ns`: setup, outside every update.
     fn build(&mut self, first_ns: i64) -> Result<(), String> {
         let before = Instant::now();
@@ -520,8 +653,12 @@ impl Stepper<'_> {
             .msaw_inputs
             .as_deref()
             .map(|manifest| (manifest, first_ns / (SECOND_NS / 1_000)));
-        let (runtime, local) =
-            whole_nas_runtime(self.config.size, msaw, self.config.keep_background_cache)?;
+        let (runtime, local, pairs) = whole_nas_runtime_with_pairs(
+            self.config.size,
+            msaw,
+            self.config.keep_background_cache,
+            self.config.real.as_ref(),
+        )?;
         if self.config.memory {
             let mut sampler = MemorySampler::new();
             sampler.stage("after the runtime is built");
@@ -529,6 +666,7 @@ impl Stepper<'_> {
         }
         self.runtime = Some(runtime);
         self.local = local;
+        self.real_pairs = pairs;
         self.setup_s = before.elapsed().as_secs_f64();
         self.mark = Instant::now();
         Ok(())
@@ -556,6 +694,12 @@ impl Stepper<'_> {
         };
         let index = u32::try_from(second - self.config.from_s).unwrap_or(u32::MAX);
         let feed_ns = u64::try_from(self.mark.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        // A paced run waits here, after the feed's time is read and before the step's clock starts.
+        let late_ns = if self.config.pace {
+            self.pacer.wait(index)
+        } else {
+            0
+        };
         let (sample, frame) = measure_step(runtime, &batch, index, &mut self.previous_rows)
             .map_err(|text| format!("second {second}: {text}"))?;
         self.frames_sha256 = chain_frame(&self.frames_sha256, &frame.surveillance.frame_sha256);
@@ -579,6 +723,7 @@ impl Stepper<'_> {
             tracks: sample.tracks,
             feed_ns,
             step_ns: sample.step_ns,
+            late_ns,
             stage_ns: sample.stage_ns,
             peak_rss_kib: sample.peak_rss_kib,
         };
@@ -604,6 +749,7 @@ impl Stepper<'_> {
             };
             writer.after_update(runtime, self.updates.len() as u64, &row)?;
         }
+        self.write_hourly(false)?;
         self.mark = Instant::now();
         Ok(())
     }
@@ -691,6 +837,9 @@ pub fn run_whole_nas_events(
         frames: config.frames.as_ref().map(FrameWriter::new),
         msaw: MsawEvidence::default(),
         first_receipt_ns: None,
+        pacer: Pacer::default(),
+        real_pairs: 0,
+        hourly_written: 0,
         mark: Instant::now(),
         started,
     };
@@ -717,6 +866,7 @@ pub fn run_whole_nas_events(
     };
     stage_clock::set_enabled(was_on);
     let summary = finished?;
+    stepper.write_hourly(true)?;
     // A feed with no report still builds the runtime, so that a manifest that cannot be read fails.
     if stepper.runtime.is_none() {
         stepper.build(0)?;
@@ -754,6 +904,9 @@ pub fn run_whole_nas_events(
         setup_s: stepper.setup_s,
         peak_rss_kib,
         frames,
+        paced: config.pace,
+        snapshot: config.real.as_ref().map(|real| real.snapshot.clone()),
+        real_pairs: stepper.real_pairs,
     })
 }
 
@@ -764,7 +917,12 @@ pub fn run_whole_nas_file(config: &WholeNasConfig, clip: &Path) -> Result<WholeN
         path: clip.to_path_buf(),
     }];
     run_whole_nas_events(config, |sink| {
-        stream_normalized_events(&inputs, None, CENTRE, |event, _provenance| sink(event)).map(Some)
+        let centre = if config.real.is_some() {
+            REAL_CENTRE
+        } else {
+            CENTRE
+        };
+        stream_normalized_events(&inputs, None, centre, |event, _provenance| sink(event)).map(Some)
     })
 }
 
@@ -833,6 +991,7 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
             name: "terrain warning (MSAW)",
             adaptation: match &run.local_msaw {
                 Some(held) => held.adaptation(),
+                None if run.snapshot.is_some() => "synthetic: flat 500 ft terrain over 40-42 N 88-86 W (not over this area), one pressure station".to_string(),
                 None => "synthetic: flat 500 ft terrain over 40-42 N 88-86 W, one pressure station"
                     .to_string(),
             },
@@ -865,14 +1024,25 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
         },
         NetRow {
             name: "final approach monitor",
-            adaptation: "synthetic: 8 pairs on 4 fictional airports under busy approach areas".to_string(),
+            adaptation: if run.snapshot.is_some() {
+                format!(
+                    "the snapshot's own landing thresholds: {} parallel pair(s) the monitor accepted",
+                    run.real_pairs
+                )
+            } else {
+                "synthetic: 8 pairs on 4 fictional airports under busy approach areas".to_string()
+            },
             evaluations: n.final_tracks,
             detail: format!(
                 "pair-updates {}, tracks on a final segment {}, alerts {}",
                 n.final_pair_updates, n.final_tracks, n.final_alerts
             ),
             gated: true,
-            missing: "no real runway adaptation: no airport is monitored at its real runways".to_string(),
+            missing: if run.snapshot.is_some() {
+                "pair values (no-transgression width, look-ahead, separation) are ours, not FAA values; pairs the monitor refused, and airports with no L/R pair, are not monitored".to_string()
+            } else {
+                "no real runway adaptation: no airport is monitored at its real runways".to_string()
+            },
         },
         NetRow {
             name: "Mode C intruder alert",
@@ -909,7 +1079,11 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
         },
         NetRow {
             name: "scope drawn",
-            adaptation: "synthetic continental view, 1,600 NM range".to_string(),
+            adaptation: if run.snapshot.is_some() {
+                "Jacksonville Center view, 330 NM range".to_string()
+            } else {
+                "synthetic continental view, 1,600 NM range".to_string()
+            },
             evaluations: n.scope_frames,
             detail: format!(
                 "updates drawn {}, tracks shown {} in all",
@@ -966,6 +1140,18 @@ pub fn failures(run: &WholeNasRun, limits: &Limits) -> Vec<String> {
             out.push(format!("{} made no evaluations", row.name));
         }
     }
+    if run.paced {
+        let missed = run
+            .updates
+            .iter()
+            .filter(|u| sample_margin_ns(u) < 0)
+            .count();
+        if missed > 0 {
+            out.push(format!(
+                "{missed} update(s) missed their deadline at one-times pace"
+            ));
+        }
+    }
     if let Some(f) = run.floors.filter(|f| f.tiles_needed_refused > 0) {
         out.push(format!(
             "{} terrain tile(s) the adapted areas reach were refused",
@@ -1006,10 +1192,15 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
     let tracks: Vec<u64> = u.iter().map(|x| u64::from(x.tracks)).collect();
     let events: u64 = u.iter().map(|x| u64::from(x.events)).sum();
     let mut out = format!(
-        "== whole NAS: recorded clip, every net that runs without flight plans, scope drawn {}x{} over the continental US ==\n\
+        "== whole NAS: recorded clip, every net that runs without flight plans, scope drawn {}x{} over {} ==\n\
          updates {}, reports {}, live tracks p50 {} max {}, setup {:.1} s, wall {:.1} s\n",
         run.size.0,
         run.size.1,
+        if run.snapshot.is_some() {
+            "the adapted area"
+        } else {
+            "the continental US"
+        },
         u.len(),
         events,
         rank(&tracks, 50),
@@ -1049,6 +1240,15 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
         "  step, not in any stage",
         u.iter().map(UpdateSample::outside_stages_ns).collect(),
     );
+    if run.paced {
+        out.push_str(&report_lines(u));
+    }
+    if let Some(snapshot) = &run.snapshot {
+        out.push_str(&format!(
+            "adaptation snapshot: {} (the real area; the parallel pairs come from its thresholds, with development pair values)\n",
+            snapshot.display()
+        ));
+    }
     out.push_str("# nets: what each evaluated over the run, and what it ran on\nnet\tevaluations\tgated\tran on\tdetail\tnot possible in this run\n");
     for net in net_rows(run) {
         out.push_str(&format!(
@@ -1177,6 +1377,9 @@ pub struct OptionsGiven {
     pub frames_dir: bool,
     pub frames_every: bool,
     pub frames_view: bool,
+    pub pace: bool,
+    pub snapshot: bool,
+    pub hourly: bool,
 }
 
 /// The reason an option is refused, or `Ok`: the whole-NAS options mean nothing without
@@ -1190,6 +1393,9 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
             ("--frames-dir", given.frames_dir),
             ("--frames-every", given.frames_every),
             ("--frames-view", given.frames_view),
+            ("--pace", given.pace),
+            ("--snapshot", given.snapshot),
+            ("--hourly", given.hourly),
         ] {
             if set {
                 return Err(format!("regional-scale-load: {name} needs --whole-nas"));
@@ -1206,6 +1412,21 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Appends `text` to the record file `path`, creating it; the path passes the sealed-path guard.
+fn append_record(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    oa_sealed::refuse(path).map_err(|e| format!("guarded output: {e}"))?;
+    // seal-allow: the guard refused this output name on the line above; the file is opened only to append
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_data())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Writes `updates.csv` into `dir`, which is created.
@@ -1318,6 +1539,7 @@ mod tests {
             tracks: 100,
             feed_ns: 0,
             step_ns: update_ms * 1_000_000,
+            late_ns: 0,
             stage_ns: [0; STAGE_COUNT],
             peak_rss_kib: 40_000,
         }
@@ -1362,6 +1584,9 @@ mod tests {
             setup_s: 0.1,
             peak_rss_kib: 50_000,
             frames: None,
+            paced: false,
+            snapshot: None,
+            real_pairs: 0,
         }
     }
 
@@ -1376,7 +1601,7 @@ mod tests {
             airports,
             ["SYN1", "SYN1", "SYN2", "SYN2", "SYN3", "SYN3", "SYN4", "SYN4"]
         );
-        let (runtime, local) = whole_nas_runtime((962, 600), None, false).unwrap();
+        let (runtime, local) = whole_nas_runtime((962, 600), None, false, None).unwrap();
         assert!(local.is_none());
         assert!(!crate::runtime::regional_final_monitor_settings_text(&runtime).is_empty());
     }
@@ -1700,8 +1925,8 @@ mod tests {
     #[test]
     fn a_manifest_that_cannot_be_read_fails_the_runtime_and_none_keeps_the_synthetic_terrain() {
         let missing = Path::new("/nonexistent/whole-nas-msaw-inputs.tsv");
-        assert!(whole_nas_runtime((962, 600), Some((missing, 0)), false).is_err());
-        assert!(whole_nas_runtime((962, 600), None, false).is_ok());
+        assert!(whole_nas_runtime((962, 600), Some((missing, 0)), false, None).is_err());
+        assert!(whole_nas_runtime((962, 600), None, false, None).is_ok());
     }
 
     // Mutation killed: giving up the scope's cached background must not change one pixel. The
@@ -1746,17 +1971,17 @@ mod tests {
     // REQ: OA-REG-097
     #[test]
     fn the_scope_background_is_one_frame_while_kept_and_nothing_once_released() {
-        let (kept, _) = whole_nas_runtime((962, 600), None, true).unwrap();
+        let (kept, _) = whole_nas_runtime((962, 600), None, true, None).unwrap();
         assert_eq!(
             crate::runtime::regional_scope_background_bytes(&kept),
             962 * 4 * 600
         );
-        let (released, _) = whole_nas_runtime((1000, 700), None, false).unwrap();
+        let (released, _) = whole_nas_runtime((1000, 700), None, false, None).unwrap();
         assert_eq!(
             crate::runtime::regional_scope_background_bytes(&released),
             0
         );
-        let (also_kept, _) = whole_nas_runtime((1000, 700), None, true).unwrap();
+        let (also_kept, _) = whole_nas_runtime((1000, 700), None, true, None).unwrap();
         assert_eq!(
             crate::runtime::regional_scope_background_bytes(&also_kept),
             1000 * 4 * 700
@@ -1769,15 +1994,15 @@ mod tests {
     // REQ: OA-REG-097
     #[test]
     fn the_region_redraw_has_room_while_the_background_is_kept_and_none_once_given_up() {
-        let (kept, _) = whole_nas_runtime((962, 600), None, true).unwrap();
+        let (kept, _) = whole_nas_runtime((962, 600), None, true, None).unwrap();
         assert!(crate::runtime::regional_region_redraw_room(&kept).0 > 100_000);
         assert!(crate::runtime::regional_region_redraw_room(&kept).1 > 0);
-        let (released, _) = whole_nas_runtime((962, 600), None, false).unwrap();
+        let (released, _) = whole_nas_runtime((962, 600), None, false, None).unwrap();
         assert_eq!(
             crate::runtime::regional_region_redraw_room(&released),
             (0, 0)
         );
-        let (mut later, _) = whole_nas_runtime((962, 600), None, true).unwrap();
+        let (mut later, _) = whole_nas_runtime((962, 600), None, true, None).unwrap();
         regional_release_scope_background(&mut later).unwrap();
         assert_eq!(crate::runtime::regional_region_redraw_room(&later), (0, 0));
         step_seconds(&mut later, &[1, 2]);
@@ -1790,8 +2015,8 @@ mod tests {
     // REQ: OA-REG-097
     #[test]
     fn a_released_background_draws_the_same_frames_before_and_after_a_view_change() {
-        let (mut kept, _) = whole_nas_runtime((962, 600), None, true).unwrap();
-        let (mut released, _) = whole_nas_runtime((962, 600), None, true).unwrap();
+        let (mut kept, _) = whole_nas_runtime((962, 600), None, true, None).unwrap();
+        let (mut released, _) = whole_nas_runtime((962, 600), None, true, None).unwrap();
         assert_eq!(
             crate::runtime::regional_scope_background_bytes(&released),
             962 * 4 * 600
@@ -1854,7 +2079,7 @@ mod tests {
             ..WholeNasConfig::default()
         };
         let run = run_whole_nas_events(&config, feed_seconds(&[1, 2, 3])).unwrap();
-        let (mut runtime, _) = whole_nas_runtime((962, 600), None, false).unwrap();
+        let (mut runtime, _) = whole_nas_runtime((962, 600), None, false, None).unwrap();
         let by_hand = step_seconds(&mut runtime, &[1, 2, 3])
             .iter()
             .fold([0u8; 32], |chain, digest| chain_frame(&chain, digest));
@@ -2029,7 +2254,7 @@ mod tests {
     // REQ: OA-REG-097
     #[test]
     fn the_level_bust_memory_is_exactly_empty_without_flight_plans() {
-        let (mut runtime, _) = whole_nas_runtime((962, 600), None, false).unwrap();
+        let (mut runtime, _) = whole_nas_runtime((962, 600), None, false, None).unwrap();
         assert_eq!(regional_level_bust_tracks(&runtime), 0);
         step_seconds(&mut runtime, &[1, 2]);
         assert_eq!(regional_level_bust_tracks(&runtime), 0);

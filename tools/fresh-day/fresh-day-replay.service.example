@@ -1,0 +1,16 @@
+# One day's one-times replay as a user unit (row w2-66). Copy to ~/.config/systemd/user/, then
+#   systemctl --user start fresh-day-replay@2026.12.08.service
+# guard.sh refuses to start below 8 GB available and runs the replay in a memory-capped scope.
+[Unit]
+Description=Fresh day one-times replay of %i
+
+[Service]
+Type=simple
+Environment=OA_DATA=%h/Documents/Avila-Labs/openatca-data
+ExecStart=%h/Documents/Avila-Labs/openatca-audit/guard.sh %h/Documents/Avila-Labs/openatca-audit/fresh-day/tools/fresh-day/replay-day.sh --day %i
+# The day is one run: no restart, so a failure is looked at, not repeated.
+Restart=no
+Nice=5
+# A day at one-times pace plus setup.
+TimeoutStartSec=infinity
+RuntimeMaxSec=90000

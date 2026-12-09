@@ -123,6 +123,7 @@ pub mod wake_session;
 mod wake_session_tests;
 pub mod whole_nas;
 pub mod whole_nas_frames;
+pub mod whole_nas_pace;
 
 pub use oa_regional_input::{
     feed_gap, input, recordings, recordings_cli, recordings_reader, recordings_stream, session,
