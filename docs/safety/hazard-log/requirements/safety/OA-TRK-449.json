@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-449",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "The first-report expiry decides how long a lone report can hold a track slot and whether a sparse real aircraft is shown. The figure is ours, kept at 60 s on the measured gaps of the real hour, and the requirement says which part of the measurement cannot tell real from garbled addresses."
+}

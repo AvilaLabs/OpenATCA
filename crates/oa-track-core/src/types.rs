@@ -1103,6 +1103,17 @@ mod tests {
         }
     }
 
+    // Derivation: the ICAO window of a tentative track is the drop age, 60 s (OA-TRK-449, ours: the
+    // measured gaps of the real hour keep it), the plain window of the live profile is 20 s, and
+    // the drop age is 60 s; all three in nanoseconds, so a change of any one fails here.
+    // REQ: OA-TRK-449
+    #[test]
+    fn the_icao_window_is_the_drop_age_of_sixty_seconds_and_the_live_window_twenty() {
+        assert_eq!(DEFAULT_CONFIG.init_confirm_window_icao_ns, 60_000_000_000);
+        assert_eq!(DEFAULT_CONFIG.drop_after_ns, 60_000_000_000);
+        assert_eq!(crate::params::ADSB_CONFIRM_WINDOW_NS, 20_000_000_000);
+    }
+
     // REQ: OA-TRK-011
     #[test]
     fn check_config_takes_the_default_and_bounds_the_confirmation_window_exactly() {

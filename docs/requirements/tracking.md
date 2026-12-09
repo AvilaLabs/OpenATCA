@@ -145,6 +145,23 @@
     `init_window_extended`.
   - **Evidence.** On scored scenarios where a garbled address recurs on a real track in 30% of its
     reports, the window adds no false track.
+- **OA-TRK-449** The 60 s of OA-TRK-418, the longest time a tentative track of an ICAO address waits for
+  its second report, is a figure of ours, not one set by a standard. No FAA order, ICAO or EUROCONTROL
+  document and no DO-260B paragraph that we have read gives a time after which a first report is
+  abandoned. It is the drop age of OA-TRK-012, and 20 s (`ADSB_CONFIRM_WINDOW_NS`) is the plain window
+  the live profile takes from readsb's coverage-gap definition.
+  - **Reason.** Measured on the real recorded hour of 17 November 2026, 21:00Z (15,139 addresses,
+    4,144,535 reports; `regional-identity-measure`, CI run 48258879772 and its reruns): the second report
+    of an address came within 20 s for 14,649 addresses, in 20 to 30 s for 103, 30 to 45 s for 80, 45 to
+    60 s for 31 and after more than 60 s for 122, and never for 154. A window of 30 s would lose the 111
+    addresses of the 30 to 60 s bins that 60 s keeps, and 45 s the 31 of the last bin.
+  - **What the measurement does not say.** The 214 addresses with a gap of 20 to 60 s include real
+    aircraft that report sparsely and garbled addresses that repeat once; the reports of the two cannot
+    be told apart there. The figure is therefore kept at 60 s, not shortened, and a shorter one needs a
+    way to tell the two apart.
+  - **Limit.** The same 60 s is how long a lone forged address holds a slot (OA-TRK-015, OA-TRK-450).
+  - **Test.** `crates/oa-track-core/src/types.rs`
+    `the_icao_window_is_the_drop_age_of_sixty_seconds_and_the_live_window_twenty` holds both values.
 - **OA-TRK-434** The guard of OA-TRK-418 gives the same answer, and finds the same confirmed track,
   as predicting every confirmed track, while it predicts only those that could be within 926 m.
   - **Bound.** A confirmed track is passed over only when the report lies farther than 926 m plus
