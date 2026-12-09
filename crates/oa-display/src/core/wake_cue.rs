@@ -7,7 +7,10 @@
 //! Three states, told apart by form as well as colour (FAA-HF-STD-010A 5.2): normal is a solid
 //! one-pixel line in [`NORMAL_COLOUR`]; caution is a dashed one-pixel line in the alert colour with
 //! `C` before the figures; alert is a solid two-pixel line in the alert colour with `W` before the
-//! figures, as the alert markers write caution and warning. No colour is added to the palette.
+//! figures, as the alert markers write caution and warning. An alert that comes only from the gap
+//! predicted at the leader's threshold crossing (OA-DSP-171) has the same form with `P` in place of
+//! `W`, and its figures are the predicted gap against the required distance. No colour is added to
+//! the palette.
 //!
 //! The cue is drawn on [`CUE_LAYER`], above every map layer and below the leaders, symbols and
 //! data blocks, so a cue under an aircraft never hides it. A cue whose near end is not on the
@@ -88,6 +91,9 @@ pub struct CueMark {
     pub to_lat_e7: i32,
     pub to_lon_e7: i32,
     pub state: CueState,
+    /// The alert is from the predicted gap alone: drawn `P` in place of `W`. Only read for an alert.
+    pub predicted: bool,
+    /// The gap the state is on: the gap now, or for a predicted alert the predicted gap.
     pub gap_tenths_nm: u16,
     pub required_tenths_nm: u16,
 }
@@ -105,14 +111,20 @@ pub struct CueStats {
     pub figures_not_placed: u32,
 }
 
-/// The figures and the state letter: `3.2/4.0`, `C 3.2/4.0`, `W 3.2/4.0`. A figure past
-/// [`MAX_TENTHS`] is shown as 99.9.
-pub fn cue_text(state: CueState, gap_tenths_nm: u16, required_tenths_nm: u16) -> TextBuf {
+/// The figures and the state letter: `3.2/4.0`, `C 3.2/4.0`, `W 3.2/4.0`, and `P 3.2/4.0` for an
+/// alert from the predicted gap alone. A figure past [`MAX_TENTHS`] is shown as 99.9.
+pub fn cue_text(
+    state: CueState,
+    predicted: bool,
+    gap_tenths_nm: u16,
+    required_tenths_nm: u16,
+) -> TextBuf {
     let mut buf = text_new();
-    match state {
-        CueState::Normal => {}
-        CueState::Caution => text_push_str(&mut buf, "C "),
-        CueState::Alert => text_push_str(&mut buf, "W "),
+    match (state, predicted) {
+        (CueState::Normal, _) => {}
+        (CueState::Caution, _) => text_push_str(&mut buf, "C "),
+        (CueState::Alert, false) => text_push_str(&mut buf, "W "),
+        (CueState::Alert, true) => text_push_str(&mut buf, "P "),
     }
     for (index, tenths) in [gap_tenths_nm, required_tenths_nm].into_iter().enumerate() {
         if index == 1 {
@@ -416,7 +428,12 @@ pub fn append_wake_cues(
         if let Some((a, b)) = tick_ends(from, to) {
             push_line(l, a, b, colour, CUE_LAYER)?;
         }
-        let text = cue_text(cue.state, cue.gap_tenths_nm, cue.required_tenths_nm);
+        let text = cue_text(
+            cue.state,
+            cue.predicted,
+            cue.gap_tenths_nm,
+            cue.required_tenths_nm,
+        );
         let tick = tick_ends(from, to).unwrap_or((to, to));
         let own = [(from, to), tick];
         let place = candidate_places(from, to)
@@ -481,6 +498,7 @@ mod tests {
             to_lat_e7: 420_000_000,
             to_lon_e7: -879_048_000,
             state,
+            predicted: false,
             gap_tenths_nm: 32,
             required_tenths_nm: 40,
         }
@@ -489,7 +507,7 @@ mod tests {
     // REQ: OA-DSP-157
     #[test]
     fn the_figures_are_tenths_with_the_state_letter_and_never_past_99_9() {
-        let t = |s, g, r| text_str(&cue_text(s, g, r)).to_owned();
+        let t = |s, g, r| text_str(&cue_text(s, false, g, r)).to_owned();
         assert_eq!(t(CueState::Normal, 32, 40), "3.2/4.0");
         assert_eq!(t(CueState::Caution, 32, 40), "C 3.2/4.0");
         assert_eq!(t(CueState::Alert, 32, 40), "W 3.2/4.0");
@@ -497,6 +515,13 @@ mod tests {
         assert_eq!(t(CueState::Normal, 9, 100), "0.9/10.0");
         assert_eq!(t(CueState::Normal, 999, 999), "99.9/99.9");
         assert_eq!(t(CueState::Alert, 1000, u16::MAX), "W 99.9/99.9");
+        // An alert from the predicted gap alone is a `P`, and only an alert is.
+        let p = |s, g, r| text_str(&cue_text(s, true, g, r)).to_owned();
+        assert_eq!(p(CueState::Alert, 32, 40), "P 3.2/4.0");
+        assert_eq!(p(CueState::Alert, 1000, u16::MAX), "P 99.9/99.9");
+        assert_eq!(p(CueState::Caution, 32, 40), "C 3.2/4.0");
+        assert_eq!(p(CueState::Normal, 32, 40), "3.2/4.0");
+        assert_eq!(p(CueState::Alert, 999, 999).len(), TEXT_MAX_BYTES);
         // The widest text is exactly what the reservation allows.
         assert_eq!(t(CueState::Alert, 999, 999).len(), TEXT_MAX_BYTES);
         assert_eq!(CUE_CAPS.text_bytes, MAX_CUES * TEXT_MAX_BYTES);

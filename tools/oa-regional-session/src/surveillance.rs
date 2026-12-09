@@ -6873,7 +6873,8 @@ pub(crate) fn surveillance_set_wake(s: &mut Surveillance, frame: &crate::wake_se
                 to_lat_e7: cue.to_lat_e7,
                 to_lon_e7: cue.to_lon_e7,
                 state: cue.state,
-                gap_tenths_nm: crate::wake_session::tenths_nm_floor(cue.gap_m),
+                predicted: cue.basis == crate::wake_session::Basis::Predicted,
+                gap_tenths_nm: crate::wake_session::tenths_nm_floor(cue.basis_gap_m),
                 required_tenths_nm: crate::wake_session::tenths_nm_round(cue.required_m),
             }),
     );

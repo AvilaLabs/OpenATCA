@@ -8,8 +8,8 @@ use crate::surveillance::ObservedTrack;
 use crate::wake_session::table_sha256;
 use crate::wake_session::{
     binding_leader, cue_state, cue_state_held, not_checked_name, parse_config, push_log,
-    tenths_nm_floor, tenths_nm_round, trail_refusal_name, Ahead, Binding, EndReason, Member,
-    NotChecked, OpenAlertForTests, WakeConfig, WakeCue, WakeEvent, WakeFrame, WakeLogEntry,
+    tenths_nm_floor, tenths_nm_round, trail_refusal_name, Ahead, Basis, Binding, EndReason, Member,
+    NotChecked, OpenAlertForTests, Tally, WakeConfig, WakeCue, WakeEvent, WakeFrame, WakeLogEntry,
     WakeSession, EMPTY_MEMBER, MAX_CUES, MAX_FINALS, MAX_LOG, MIN_MARGIN_M, NOT_CHECKED, RELEASE_M,
 };
 use oa_display::core::wake_cue::CueState;
@@ -591,7 +591,7 @@ fn the_counts_of_a_frame_add_up_over_its_pairs() {
     assert_eq!(frame.non_adjacent, 1);
     assert_eq!(
         frame.status_text(),
-        "WAKE 1 CUES, 4 NOT DRAWN NO TYPE 2 TYPE NOT IN TABLE 2 BINDING NOT ADJACENT 1"
+        "WAKE 1 CUES, 4 NOT DRAWN NO TYPE 2 TYPE NOT IN TABLE 2 BINDING NOT ADJACENT 1 PREDICTION NO VELOCITY 1"
     );
 }
 
@@ -658,11 +658,18 @@ fn an_untrusted_position_keeps_its_place_and_its_pairs_are_counted_by_reason() {
 fn an_aircraft_leaving_the_region_is_dropped_and_the_next_is_compared_with_the_one_ahead() {
     let list = [(1, A388), (2, B744), (3, B738)];
     let gap_13 = A_F_M + 500.0;
+    // The others fly at the middle aircraft's altitude while it is inside the limits, so that the
+    // vertical gate (OA-DSP-172) pairs all three and this test is of the limits alone.
     let tracks = |alt: i32, d2: f64| {
+        let others = if (0..=10_000).contains(&alt) {
+            alt
+        } else {
+            3_000
+        };
         [
-            track(1, 0, 3_000.0, 3_000),
+            track(1, 0, 3_000.0, others),
             track(2, 0, d2, alt),
-            track(3, 0, 3_000.0 + gap_13, 3_000),
+            track(3, 0, 3_000.0 + gap_13, others),
         ]
     };
     let mut s = session();
@@ -687,7 +694,7 @@ fn an_aircraft_leaving_the_region_is_dropped_and_the_next_is_compared_with_the_o
             one_hot(&frame, NotChecked::OutOfAltBand, 1);
             assert_eq!(
                 frame.strip_text(0).as_deref(),
-                Some("WAKE 1 CUES, 1 NOT DRAWN OUT OF ALT BAND 1"),
+                Some("WAKE 1 CUES, 1 NOT DRAWN OUT OF ALT BAND 1 PREDICTION NO VELOCITY 1"),
                 "{alt}"
             );
         }
@@ -1042,7 +1049,7 @@ fn the_log_is_written_as_text_with_the_final_named() {
     let mut s = session();
     assert_eq!(
         s.log_tsv(),
-        "OA_REGIONAL_WAKE_ALERTS\t1\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\n"
+        "OA_REGIONAL_WAKE_ALERTS\t2\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\tbasis\n"
     );
     let tracks = [
         track(0xAB_C002, 1, 500.0 + 1_000.0, 3_000),
@@ -1065,19 +1072,19 @@ fn the_log_is_written_as_text_with_the_final_named() {
     assert_eq!(lines.len(), 2 + 4);
     assert_eq!(
         lines[2],
-        "7\t28L\tABC002\tABC001\tSTART\t-\t1000.0\t12964.0"
+        "7\t28L\tABC002\tABC001\tSTART\t-\t1000.0\t12964.0\tNOW"
     );
     assert_eq!(
         lines[3],
-        "8\t28L\tABC002\tABC001\tEND\tNO CUE\t1000.0\t12964.0"
+        "8\t28L\tABC002\tABC001\tEND\tNO CUE\t1000.0\t12964.0\tNOW"
     );
     assert_eq!(
         lines[4],
-        "9\t28L\tABC002\tABC001\tSTART\t-\t1000.0\t12964.0"
+        "9\t28L\tABC002\tABC001\tSTART\t-\t1000.0\t12964.0\tNOW"
     );
     assert_eq!(
         lines[5],
-        "10\t28L\tABC002\tABC001\tEND\tNO CUE\t1000.0\t12964.0"
+        "10\t28L\tABC002\tABC001\tEND\tNO CUE\t1000.0\t12964.0\tNOW"
     );
     // A cleared alert is named so.
     let mut s = session();
@@ -1087,7 +1094,7 @@ fn the_log_is_written_as_text_with_the_final_named() {
     run(&mut s, 2, &far, &list);
     assert!(s
         .log_tsv()
-        .ends_with("2\t28L\tABC002\tABC001\tEND\tCLEARED\t1000.0\t12964.0\n"));
+        .ends_with("2\t28L\tABC002\tABC001\tEND\tCLEARED\t1000.0\t12964.0\tNOW\n"));
 }
 
 // A pair that stops being checkable has no cue, so its alert ends as no cue; a new leader ends the
@@ -1571,7 +1578,9 @@ fn a_frame_has_room_for_a_cue_below_the_maximum_and_none_at_it() {
         follower: 2,
         leader: 1,
         state: CueState::Normal,
+        basis: Basis::Now,
         gap_m: 1.0,
+        basis_gap_m: 1.0,
         required_m: 1.0,
         from_lat_e7: 0,
         from_lon_e7: 0,
@@ -1874,6 +1883,7 @@ fn bl(
             margin_m: MARGIN_M,
         },
         &mut in_trail::RefusalCounts::default(),
+        &mut Tally::default(),
     )
 }
 
@@ -2265,7 +2275,7 @@ fn a_synthetic_final_counts_the_cues_not_bound_by_the_aircraft_next_ahead() {
         six.not_checked[2], 1,
         "the A388 behind the C172 has no minimum"
     );
-    assert!(six.status_text().ends_with("BINDING NOT ADJACENT 2"));
+    assert!(six.status_text().contains("BINDING NOT ADJACENT 2"));
     // Fifteen aircraft 1,200 m (0.65 NM) apart, as many as a 19 km final holds in a crowd: the five
     // C172s are all held past the B738 next ahead.
     let fifteen = scene(15, 1_200.0);
@@ -2456,6 +2466,7 @@ fn a_candidate_past_the_next_with_a_minimum_the_check_cannot_take_is_counted() {
                 margin_m: MARGIN_M,
             },
             &mut counts,
+            &mut Tally::default(),
         )
         .unwrap();
         assert_eq!(b.leader, 1);
@@ -2484,6 +2495,7 @@ fn a_candidate_past_the_next_with_a_minimum_the_check_cannot_take_is_counted() {
                 margin_m: MARGIN_M,
             },
             &mut counts,
+            &mut Tally::default(),
         );
         assert_eq!(counts, in_trail::RefusalCounts::default(), "{value}");
     }

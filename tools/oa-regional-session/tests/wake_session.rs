@@ -278,7 +278,7 @@ fn a_cue_is_drawn_for_a_pair_with_types_and_an_alert_is_in_the_log() {
         String::from_utf8(oa_sealed::read(dir.join("out").join("wake-alerts.tsv")).unwrap())
             .unwrap()
     };
-    let head = "OA_REGIONAL_WAKE_ALERTS\t1\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\n";
+    let head = "OA_REGIONAL_WAKE_ALERTS\t2\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\tbasis\n";
     assert_eq!(alerts(&clear), head);
     assert_eq!(alerts(&caution), head);
     let log = alerts(&alert);
@@ -288,6 +288,7 @@ fn a_cue_is_drawn_for_a_pair_with_types_and_an_alert_is_in_the_log() {
     let fields: Vec<&str> = lines[2].split('\t').collect();
     assert_eq!(&fields[1..6], ["27", "ABC102", "ABC101", "START", "-"]);
     assert_eq!(fields[7], "12964.0");
+    assert_eq!(fields[8], "NOW");
     assert!((fields[6].parse::<f64>().unwrap() - (REQUIRED_M - 400.0)).abs() < 0.2);
     let manifest =
         String::from_utf8(oa_sealed::read(alert.join("out").join("manifest.tsv")).unwrap())
