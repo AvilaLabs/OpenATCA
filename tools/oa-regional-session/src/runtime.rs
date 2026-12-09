@@ -625,6 +625,13 @@ impl RegionalRuntime {
         surveillance::rate_disagrees(&self.surveillance)
     }
 
+    /// The expected report interval of the surveillance feed now, nanoseconds (zero while the
+    /// configured one stands), and the seconds in which the hold to 1 to 15 s changed it
+    /// (row w2-62).
+    pub fn feed_expected_interval(&self) -> (i64, u64) {
+        surveillance::feed_expected_interval(&self.surveillance)
+    }
+
     /// Reads the size of every structure the runtime holds, for the scale tool's memory report.
     /// Read only; nothing in the runtime uses it.
     pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {

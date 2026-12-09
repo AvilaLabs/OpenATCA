@@ -179,6 +179,12 @@ pub fn run_clip_probed(
         "reported vertical rates the altitudes disagreed with (rate disagrees) {}\n",
         runtime.rate_disagrees()
     ));
+    let (feed_ns, feed_clamps) = runtime.feed_expected_interval();
+    report.push_str(&format!(
+        "expected report interval of the feed at the end of the run {} ms (0: the configured interval stands), seconds in which the 1 to 15 s hold changed it {}\n",
+        feed_ns / 1_000_000,
+        feed_clamps
+    ));
     nuisance.scan_losses(nuisance.last_ns + JUDGE_LAG_NS + SECOND_NS);
     Ok((
         report,

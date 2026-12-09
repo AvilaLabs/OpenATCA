@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "TRK-FEED-INTERVAL-MEASURED",
+  "revisit": false,
+  "detail": "OA-TRK-012: the expected interval of a feed (feed_interval.rs) is built and tested, and its effect on the real recorded hour (coasting share and alert counts before and after, digests that move) is not yet measured. Close with the measurement of row w2-62 (measure.yml nuisance on origin/main and on this commit)."
+}

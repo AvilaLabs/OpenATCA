@@ -55,6 +55,17 @@
 - **OA-TRK-012** A silent track is flagged coasting from the first tick more than 3 expected intervals
   after its last update (104 s for a last update at 100 s) and dropped, logged and its slot freed at the
   first tick more than 60 s after it (no tick after 160 s).
+  - **Expected interval of a feed** (`tools/oa-regional-session/src/feed_interval.rs`, row w2-62). In the default
+    timing profile the regional session gives each track the expected interval of the surveillance feed it reports on: the
+    median gap between the consecutive applied reports of one aircraft, over every aircraft of the feed, in the last 60 s of
+    receipt time (one-second slots of 250 ms bins, 0 to 20 s and one for longer), read once a second from at least 100
+    gaps, held to 1 to 15 s. The seconds in which the hold changes the figure are counted. With fewer gaps the
+    configured interval (1 s) stands. The figure is the feed's and not the aircraft's, so one aircraft fading out cannot
+    teach the tracker to expect its own gaps. The session's counters give the figure and the hold count
+    (`feed_expected_interval`); the archived profile (10 s fixed) and a track the radar fusion sets the interval of are not
+    changed. The 60 s window, 100 gaps and 1 to 15 s are Avila Labs' own values: 60 s holds four reports at the longest
+    interval, and a gap over 15 s is a track going away. Measured on the real hour: see the hazard log item
+    `TRK-FEED-INTERVAL-MEASURED`.
 - **OA-TRK-013** The fixed-rate output is a row per confirmed track at every whole second, one second
   apart; update rows carry the reports' own times.
 - **OA-TRK-014** The same measurements give the same output bytes (the output digest and every column are

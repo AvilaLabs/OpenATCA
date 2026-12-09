@@ -1,0 +1,247 @@
+//! The expected report interval of a feed (row w2-62, OA-TRK-012): the median gap between the
+//! consecutive reports of one aircraft, over every aircraft the feed carries, in a window of the
+//! last 60 s of receipt time. A track coasts after three of these (OA-TRK-012), so a feed that
+//! reports every 5 s no longer reads as coasting between its reports, and one aircraft that is
+//! fading out cannot teach the tracker to expect its own gaps: the figure is the feed's, taken
+//! over all of its aircraft, and the track is given the figure of the feed it reports on.
+//!
+//! The window is 60 s of one-second slots, each a histogram of the gaps seen in it, so a change of
+//! the feed's thinning is followed within a minute, 60 s holds at least four reports of an aircraft
+//! at the longest interval used (15 s), and the work is a histogram, not a sorted list. The
+//! median is read once a second, from at least [`MIN_GAPS`] gaps (fewer is noise, and the
+//! configured interval stays in force). It is held to 1 to 15 s ([`MIN_INTERVAL_NS`],
+//! [`MAX_INTERVAL_NS`]: 1 s is the configured interval, and a gap over 15 s is a track going
+//! away, not a rate), and each second in which the hold changes the figure is counted
+//! ([`FeedInterval::clamped`]). Every figure is Avila Labs' own; no FAA value is claimed.
+
+/// Seconds of receipt time the window holds.
+pub const WINDOW_S: usize = 60;
+/// The width of a gap bin, nanoseconds.
+pub const BIN_NS: i64 = 250_000_000;
+/// Bins: 0 to 20 s in steps of [`BIN_NS`], and one for every longer gap.
+pub const BINS: usize = 81;
+/// The fewest gaps in the window for a figure.
+pub const MIN_GAPS: u32 = 100;
+/// The least expected interval, nanoseconds.
+pub const MIN_INTERVAL_NS: i64 = 1_000_000_000;
+/// The greatest expected interval, nanoseconds.
+pub const MAX_INTERVAL_NS: i64 = 15_000_000_000;
+const SECOND_NS: i64 = 1_000_000_000;
+
+/// The window of a feed.
+// A7.2: cold struct, one per feed, boxed by its owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedInterval {
+    slots: [[u32; BINS]; WINDOW_S],
+    total: [u32; BINS],
+    /// The second (receipt time) of the slot being filled; `i64::MIN` before the first gap.
+    second: i64,
+    interval_ns: i64,
+    clamped: u64,
+    gaps: u64,
+}
+
+impl Default for FeedInterval {
+    fn default() -> Self {
+        FeedInterval {
+            slots: [[0; BINS]; WINDOW_S],
+            total: [0; BINS],
+            second: i64::MIN,
+            interval_ns: 0,
+            clamped: 0,
+            gaps: 0,
+        }
+    }
+}
+
+fn bin_of(gap_ns: i64) -> usize {
+    usize::try_from(gap_ns / BIN_NS).map_or(BINS - 1, |b| b.min(BINS - 1))
+}
+
+impl FeedInterval {
+    /// The figure in force, nanoseconds: zero until the window holds [`MIN_GAPS`] gaps (the track
+    /// keeps the configured interval).
+    pub fn interval_ns(&self) -> i64 {
+        self.interval_ns
+    }
+
+    /// The seconds in which the hold to 1 to 15 s changed the figure.
+    pub fn clamped(&self) -> u64 {
+        self.clamped
+    }
+
+    /// The gaps taken since the start.
+    pub fn gaps(&self) -> u64 {
+        self.gaps
+    }
+
+    /// The gaps in the window now.
+    pub fn in_window(&self) -> u32 {
+        self.total.iter().sum()
+    }
+
+    /// Moves the window to the second of `receipt_ns`, dropping the slots it passes, and reads the
+    /// figure once for each second it enters. A time before the window's second changes nothing.
+    pub fn advance(&mut self, receipt_ns: i64) {
+        let now = receipt_ns.div_euclid(SECOND_NS);
+        if self.second == i64::MIN {
+            self.second = now;
+            return;
+        }
+        if now <= self.second {
+            return;
+        }
+        let steps = (now - self.second).min(WINDOW_S as i64);
+        for k in 1..=steps {
+            let at = usize::try_from((self.second + k).rem_euclid(WINDOW_S as i64)).unwrap_or(0);
+            if let Some(slot) = self.slots.get_mut(at) {
+                for (total, n) in self.total.iter_mut().zip(slot.iter_mut()) {
+                    *total -= *n;
+                    *n = 0;
+                }
+            }
+        }
+        self.second = now;
+        self.read();
+    }
+
+    /// Takes one gap between consecutive reports of an aircraft, nanoseconds, at the receipt time
+    /// `receipt_ns`. A gap that is not positive is not a gap.
+    pub fn note_gap(&mut self, receipt_ns: i64, gap_ns: i64) {
+        if gap_ns <= 0 {
+            return;
+        }
+        self.advance(receipt_ns);
+        let at = usize::try_from(self.second.rem_euclid(WINDOW_S as i64)).unwrap_or(0);
+        let bin = bin_of(gap_ns);
+        if let Some(n) = self.slots.get_mut(at).and_then(|slot| slot.get_mut(bin)) {
+            *n = n.saturating_add(1);
+            if let Some(total) = self.total.get_mut(bin) {
+                *total = total.saturating_add(1);
+            }
+            self.gaps += 1;
+        }
+    }
+
+    /// The figure: the middle of the bin that holds the median gap, held to 1 to 15 s; zero for a
+    /// window with too few gaps.
+    fn read(&mut self) {
+        let n: u32 = self.total.iter().sum();
+        if n < MIN_GAPS {
+            self.interval_ns = 0;
+            return;
+        }
+        let need = n.div_ceil(2);
+        let mut seen = 0;
+        let mut median_bin = BINS - 1;
+        for (k, count) in self.total.iter().enumerate() {
+            seen += count;
+            if seen >= need {
+                median_bin = k;
+                break;
+            }
+        }
+        let raw = if median_bin == BINS - 1 {
+            (BINS as i64) * BIN_NS
+        } else {
+            median_bin as i64 * BIN_NS + BIN_NS / 2
+        };
+        let held = raw.clamp(MIN_INTERVAL_NS, MAX_INTERVAL_NS);
+        self.clamped += u64::from(held != raw);
+        self.interval_ns = held;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: i64 = SECOND_NS;
+
+    fn fed(window: &mut FeedInterval, second: i64, gap_ns: i64, count: u32) {
+        for _ in 0..count {
+            window.note_gap(second * S, gap_ns);
+        }
+    }
+
+    // REQ: OA-TRK-012
+    #[test]
+    fn no_figure_until_the_window_holds_enough_gaps_and_then_the_middle_of_the_median_bin() {
+        let mut w = FeedInterval::default();
+        fed(&mut w, 0, 5 * S, MIN_GAPS - 1);
+        w.advance(S);
+        assert_eq!((w.interval_ns(), w.in_window()), (0, MIN_GAPS - 1));
+        fed(&mut w, 1, 5 * S, 1);
+        w.advance(2 * S);
+        // 5 s is the bin 20 (5.0 to 5.25 s): the middle is 5.125 s.
+        assert_eq!(w.interval_ns(), 5_125_000_000);
+        assert_eq!(w.gaps(), u64::from(MIN_GAPS));
+        assert_eq!(w.clamped(), 0);
+    }
+
+    // REQ: OA-TRK-012
+    #[test]
+    fn the_median_is_the_feeds_and_one_aircraft_of_long_gaps_does_not_move_it() {
+        let mut w = FeedInterval::default();
+        fed(&mut w, 0, 5 * S, 300);
+        // An aircraft fading out reports at 15 s: a hundred of its gaps among 300 of 5 s.
+        fed(&mut w, 1, 14 * S, 100);
+        w.advance(2 * S);
+        assert_eq!(w.interval_ns(), 5_125_000_000);
+        // The median moves only when the long gaps are the majority.
+        fed(&mut w, 2, 14 * S, 300);
+        w.advance(3 * S);
+        assert_eq!(w.interval_ns(), 14_125_000_000);
+    }
+
+    // REQ: OA-TRK-012
+    #[test]
+    fn the_figure_is_held_to_one_to_fifteen_seconds_and_each_hold_is_counted() {
+        let mut w = FeedInterval::default();
+        fed(&mut w, 0, 100_000_000, MIN_GAPS);
+        w.advance(S);
+        assert_eq!((w.interval_ns(), w.clamped()), (MIN_INTERVAL_NS, 1));
+        w.advance(2 * S);
+        assert_eq!(
+            w.clamped(),
+            2,
+            "counted for each second the hold changes the figure"
+        );
+        let mut w = FeedInterval::default();
+        fed(&mut w, 0, 40 * S, MIN_GAPS);
+        w.advance(S);
+        assert_eq!((w.interval_ns(), w.clamped()), (MAX_INTERVAL_NS, 1));
+        // Exactly 1 s is in bin 4 (1.0 to 1.25 s), whose middle is 1.125 s: not held.
+        let mut w = FeedInterval::default();
+        fed(&mut w, 0, S, MIN_GAPS);
+        w.advance(S);
+        assert_eq!((w.interval_ns(), w.clamped()), (1_125_000_000, 0));
+    }
+
+    // REQ: OA-TRK-012
+    #[test]
+    fn a_gap_leaves_the_window_after_sixty_seconds_and_a_gap_that_is_not_positive_is_not_taken() {
+        let mut w = FeedInterval::default();
+        fed(&mut w, 0, 5 * S, MIN_GAPS);
+        w.advance(S);
+        assert_eq!(w.interval_ns(), 5_125_000_000);
+        w.advance(59 * S);
+        assert_eq!(
+            w.interval_ns(),
+            5_125_000_000,
+            "second 0 is still in the window at 59"
+        );
+        w.advance(60 * S);
+        assert_eq!((w.interval_ns(), w.in_window()), (0, 0), "and gone at 60");
+        w.note_gap(61 * S, 0);
+        w.note_gap(61 * S, -S);
+        assert_eq!(w.in_window(), 0);
+        // A jump of an hour empties the window in one step; a time in the past changes nothing.
+        fed(&mut w, 62, 3 * S, MIN_GAPS);
+        w.advance(3_700 * S);
+        assert_eq!(w.in_window(), 0);
+        let before = w.clone();
+        w.advance(10 * S);
+        assert_eq!(w, before);
+    }
+}

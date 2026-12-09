@@ -64,6 +64,14 @@ on:
         description: Instead of the memory measurement, run the real recorded hour for the nuisance rate of conflict alert and terrain warning (row w2-01) and give the table
         type: boolean
         default: false
+      vrate_bounds:
+        description: With nuisance, also run the real hour once for each of these default bounds on an unknown vertical rate (ft/min, space separated) and compare them with the reference bound (row w2-62)
+        type: string
+        default: ''
+      vrate_reference:
+        description: With vrate_bounds, the bound taken as no bound at all, to count loss alerts lost against
+        type: string
+        default: '59000'
       response_limit:
         description: Instead of the memory measurement, run the input-to-screen response time three times at 5,000 and 10,000 synthetic aircraft and check the limit (row w2-50, OA-REG-088)
         type: boolean
@@ -592,7 +600,7 @@ jobs:
   nuisance:
     if: ${{ inputs.nuisance }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -643,12 +651,32 @@ jobs:
             cat nuisance-table.txt
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Sweep the default bound on an unknown vertical rate
+        if: ${{ inputs.vrate_bounds != '' }}
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+          BOUNDS: ${{ inputs.vrate_bounds }}
+          REFERENCE: ${{ inputs.vrate_reference }}
+        run: |
+          set -euo pipefail
+          for bound in $REFERENCE $BOUNDS; do
+            target/release/regional-nuisance --clip "$CLIP" --msaw --vrate-bound "$bound" \
+              --events "sweep-$bound-events.tsv" > "sweep-$bound-report.txt"
+            sed -n '/^== nuisance measurement/,$p' "sweep-$bound-report.txt" > "sweep-$bound-table.txt"
+          done
+          {
+            echo '```'
+            python3 -I .github/scripts/vbound_compare.py . "$REFERENCE" a1f109 a9ed9a $BOUNDS
+            echo '```'
+          } | tee sweep-compare.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Attach the table
         # Pinned to the commit the CI workflow uses.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuisance-table
           path: |
+            sweep-*.txt
+            sweep-*.tsv
             nuisance-report.txt
             nuisance-table.txt
             nuisance-alerts.tsv

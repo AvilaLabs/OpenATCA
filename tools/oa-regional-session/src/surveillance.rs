@@ -49,10 +49,10 @@ use oa_scope_replay::store::{
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_last_update_ns,
-    tracker_live_iter, tracker_new, tracker_newest_update_ns, tracker_stats, tracker_update,
-    Measurement, OutRow, TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_HAS_VEL,
-    M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
-    O_UNCERTAIN,
+    tracker_live_iter, tracker_new, tracker_newest_update_ns, tracker_set_expected_interval,
+    tracker_stats, tracker_update, Measurement, OutRow, TrackOutput, Tracker, TrackerStats,
+    DEFAULT_CONFIG, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT,
+    O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
@@ -467,6 +467,9 @@ pub struct Surveillance {
     baro_seen: BTreeMap<u32, BaroEvidence>,
     /// The newest rate of each address whose rate widens its bound (OA-CA-064).
     fast_rates: BTreeMap<u32, FastRate>,
+    /// The expected report interval of the surveillance feed, from the gaps of all its aircraft
+    /// (row w2-62), boxed: the window is 20 KiB.
+    feed_interval: Box<crate::feed_interval::FeedInterval>,
     altitude_out_of_range: u64,
     vertical_rate_out_of_range: u64,
     /// Addresses live when a declared outage's gap was accepted, until the resuming frame counts
@@ -719,6 +722,11 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         address_entry_bytes::<BaroEvidence>(),
         s.baro_seen.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
+    );
+    rows.fixed(
+        RUNTIME,
+        "feed expected-interval window (boxed)",
+        &*s.feed_interval,
     );
     rows.lower_bound(
         RUNTIME,
@@ -1075,6 +1083,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         msaw_marker_budget: source.msaw_marker_budget,
         baro_seen: source.baro_seen.clone(),
         fast_rates: source.fast_rates.clone(),
+        feed_interval: source.feed_interval.clone(),
         altitude_out_of_range: source.altitude_out_of_range,
         vertical_rate_out_of_range: source.vertical_rate_out_of_range,
         outage_tracks: source.outage_tracks.clone(),
@@ -2447,6 +2456,7 @@ pub fn surveillance_new_with_profile_and_ca(
         msaw_marker_budget: 0,
         baro_seen: BTreeMap::new(),
         fast_rates: BTreeMap::new(),
+        feed_interval: Box::default(),
         altitude_out_of_range: 0,
         vertical_rate_out_of_range: 0,
         outage_tracks: None,
@@ -3966,6 +3976,8 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             let before = *tracker_stats(s.trk());
             let shadow_before = oa_track::tracker_shadow_scan_counts(&s.tracker);
             let in_fusion = s.fusion.is_some();
+            // The track's last update before this report, for the gap the feed's interval reads.
+            let last_before = tracker_last_update_ns(s.trk(), event.identity.aircraft_address);
             // The report's own noise (never a fixed value), in variances of metres squared.
             let pos_sigma_m = f64::from(accuracy.pos_sigma_mm) / 1000.0;
             let vel_sigma_mps = f64::from(accuracy.vel_sigma_mmps) / 1000.0;
@@ -4078,6 +4090,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                     note_event_baro(s, event, altitude_ft, vertical_rate_fpm);
                 }
                 note_reported_rate(s, event, vertical_rate_fpm);
+                note_feed_gap(s, event, last_before, after.applied > before.applied);
             }
         }
         EventKind::Ground => apply_ground_event(s, event)?,
@@ -4094,6 +4107,44 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
         }
     }
     Ok(())
+}
+
+/// Reads the gap an applied report closed on its track into the feed's expected interval, and gives
+/// the track the feed's figure (row w2-62, OA-TRK-012). Only for the default timing profile, whose
+/// interval is the configured one second, and only for a track the radar fusion does not set the
+/// interval of; a feed with too few gaps leaves the configured interval.
+fn note_feed_gap(
+    s: &mut Surveillance,
+    event: &NormalizedEvent,
+    last_before: Option<i64>,
+    applied: bool,
+) {
+    if s.profile.tracker_timing != TrackerTimingProfile::DefaultV1 {
+        return;
+    }
+    if applied {
+        if let Some(last) = last_before {
+            s.feed_interval
+                .note_gap(event.receipt_ns, event.source_ns.saturating_sub(last));
+        }
+    } else {
+        s.feed_interval.advance(event.receipt_ns);
+    }
+    if s.fusion.is_none() {
+        tracker_set_expected_interval(
+            &mut s.tracker,
+            event.identity.aircraft_address,
+            s.feed_interval.interval_ns(),
+        );
+    }
+}
+
+/// The expected report interval of the surveillance feed now, nanoseconds (zero while the window
+/// holds too few gaps and the configured interval stands), and the seconds in which the hold to 1 to
+/// 15 s changed it (row w2-62). Counters read from the session, not fields of the frame, whose
+/// text the recorded digests hash.
+pub fn feed_expected_interval(s: &Surveillance) -> (i64, u64) {
+    (s.feed_interval.interval_ns(), s.feed_interval.clamped())
 }
 
 /// Gives a position report to the tracker, or to the radar fusion that stands for it. The fusion
@@ -11601,6 +11652,54 @@ mod tests {
         note_baro_evidence(&mut s, 1, SECOND_NS, 9_000, Some(-9_000));
         assert_eq!(s.baro_seen[&1].alt_ft(), 4_975);
         assert_eq!(s.baro_seen[&1].own.rate_fpm_at(2 * SECOND_NS), None);
+    }
+
+    /// A feed of `count` aircraft reporting every 5 s from 1 s to 61 s; the flag of the aircraft 1
+    /// being coasting at each of `look` seconds, and the feed's interval at the end.
+    fn five_second_feed(count: u32, look: &[i64]) -> Result<(Vec<bool>, (i64, u64)), String> {
+        let mut s = surveillance_new(test_model(), test_config(100.0))?;
+        let mut sequence = 0u64;
+        let mut coasting = Vec::new();
+        for time in 1..=80_i64 {
+            let now = time * SECOND_NS;
+            surveillance_begin(&mut s, now)?;
+            if time <= 61 && (time - 1) % 5 == 0 {
+                for address in 1..=count {
+                    sequence += 1;
+                    let mut event = position(now, now, address, sequence);
+                    event.identity.flight_gufi = u128::from(address);
+                    surveillance_event(&mut s, &event)?;
+                }
+            }
+            let frame = surveillance_finish(&mut s, None)?;
+            if look.contains(&time) {
+                let row = frame
+                    .tracks
+                    .iter()
+                    .zip(&frame.flags)
+                    .find(|(track, _)| track.address == 1)
+                    .ok_or("the aircraft has no row")?;
+                coasting.push(row.1 & O_COAST != 0);
+            }
+        }
+        Ok((coasting, feed_expected_interval(&s)))
+    }
+
+    // REQ: OA-TRK-012
+    #[test]
+    fn a_feed_that_reports_every_five_seconds_does_not_read_as_coasting_between_reports(
+    ) -> Result<(), String> {
+        // Last report at 61 s: 4 s after it is 65, 14 s is 75, 16 s is 77. The feed's figure is
+        // 5.125 s, so three of them are 15.375 s.
+        let (coasting, feed) = five_second_feed(150, &[65, 75, 77])?;
+        assert_eq!(coasting, [false, false, true]);
+        assert_eq!(feed, (5_125_000_000, 0));
+        // Too few gaps in the window for a figure: the configured second stands, so the aircraft
+        // is coasting 4 s after its last report, and the feed shows none.
+        let (coasting, feed) = five_second_feed(5, &[65, 75])?;
+        assert_eq!(coasting, [true, true]);
+        assert_eq!(feed, (0, 0));
+        Ok(())
     }
 
     // REQ: OA-CA-064

@@ -179,6 +179,7 @@ jobs:
           python3 .github/scripts/test_check_portability.py
           python3 .github/scripts/test_before_after.py
           python3 .github/scripts/test_check_frame_p99.py
+          python3 .github/scripts/test_vbound_compare.py
           python3 .github/scripts/test_check_tag_audit.py
           python3 .github/scripts/check_workflow_pins.py
       - name: B9 ratchet only shrinks

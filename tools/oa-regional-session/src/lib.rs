@@ -24,6 +24,7 @@ pub mod crda_session;
 #[cfg(test)]
 mod crda_session_tests;
 pub mod entry_audit;
+pub mod feed_interval;
 pub mod fill_monitor;
 pub mod final_monitor;
 pub mod flight;
