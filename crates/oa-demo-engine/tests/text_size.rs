@@ -329,3 +329,117 @@ fn the_banner_stands_where_it_hides_the_least_of_the_sector() {
         assert!(covered.iter().all(|&c| c < 20_000), "{covered:?}");
     });
 }
+
+// The ink of every header text, from the renderer's origin to the right of its last glyph, stands inside the frame at every
+// step, 100 included; the margin to the frame's right edge is printed for the setting row.
+// REQ: OA-DEMO-031
+#[test]
+fn the_ink_of_every_header_text_is_inside_the_frame_at_every_step() {
+    with_room(|| {
+        let owned = Owned::new();
+        let mut demo = scenario(&owned, 4, 600);
+        for percent in [100_u16, 125, 150, 175, 200] {
+            demo.set_text_percent(percent).unwrap();
+            demo.render().unwrap();
+            let texts = demo.scope_texts();
+            let places = demo.scope_text_places();
+            let sizes = demo.scope_text_sizes();
+            let aligns = demo.scope_text_aligns();
+            let mut seen = 0;
+            for n in 0..texts.len() {
+                if places[n].1 >= 146
+                    || texts[n].is_empty()
+                    || texts[n].starts_with("OPENATCA R-SIDE")
+                {
+                    continue;
+                }
+                seen += 1;
+                let chars = texts[n].chars().count();
+                let left = oa_display::core::font::text_origin_x16(
+                    places[n].0 * 16,
+                    sizes[n],
+                    aligns[n],
+                    chars,
+                ) as f64
+                    / 16.0;
+                let ink = f64::from(oa_display::core::font::text_width_units(chars))
+                    * f64::from(sizes[n])
+                    / f64::from(oa_display::core::font::CAP_HEIGHT);
+                let right = left + ink;
+                if texts[n].starts_with("CA DEMO SETTING") {
+                    println!("{percent}: setting ink {left:.1} to {right:.1} of 960");
+                }
+                assert!(
+                    left >= 0.0 && right <= f64::from(SIDE),
+                    "{percent}: {:?} {left} {right}",
+                    texts[n]
+                );
+            }
+            assert!(seen >= 6, "{percent}");
+        }
+    });
+}
+
+// Selecting an aircraft does not move the map at any step above 100 percent: the selection status stands in the rows the
+// header already has, so the header's height and with it the map's projection are the same before and after. DAL530 is
+// selected in the conflict scenario, and so is every other aircraft on the scope.
+// REQ: OA-DEMO-031
+#[test]
+fn selecting_an_aircraft_does_not_move_the_map_at_any_step() {
+    with_room(|| {
+        let owned = Owned::new();
+        let mut demo = scenario(&owned, 9, 0);
+        for _ in 0..1_200 {
+            if demo.scope_texts().iter().any(|t| t == "CONFLICT ALERT") {
+                break;
+            }
+            step(&mut demo, 1);
+            demo.render().unwrap();
+        }
+        for percent in [100_u16, 125, 150, 175, 200] {
+            demo.set_text_percent(percent).unwrap();
+            demo.render().unwrap();
+            let before = demo.scope_header_px();
+            let marks = demo.aircraft_marks();
+            // DAL530's mark: the symbol nearest its block's first row.
+            let texts = demo.scope_texts();
+            let places = demo.scope_text_places();
+            let at = texts
+                .iter()
+                .position(|t| t == "DAL530")
+                .map(|n| places[n])
+                .unwrap();
+            let dal = marks
+                .iter()
+                .min_by_key(|m| (m.1 .0 - at.0).abs() + (m.1 .1 - at.1).abs())
+                .unwrap()
+                .0;
+            let mut order: Vec<u32> = marks.iter().map(|m| m.0).collect();
+            order.insert(0, dal);
+            let mut chosen = 0;
+            for address in order {
+                let symbol = demo
+                    .aircraft_marks()
+                    .iter()
+                    .find(|m| m.0 == address)
+                    .unwrap()
+                    .1;
+                if demo.aircraft_under(symbol.0, symbol.1).first() != Some(&address) {
+                    continue;
+                }
+                demo.click(symbol.0, symbol.1).unwrap();
+                demo.render().unwrap();
+                if demo.selected() != Some(address) {
+                    continue;
+                }
+                chosen += 1;
+                assert_eq!(demo.scope_header_px(), before, "{percent}: {address:06X}");
+                assert!(
+                    demo.scope_texts().iter().any(|t| t.starts_with("SELECT ")),
+                    "{percent}: the status is drawn"
+                );
+            }
+            assert!(chosen >= 3, "{percent}: {chosen} selected");
+        }
+    });
+}

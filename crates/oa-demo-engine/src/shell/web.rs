@@ -324,6 +324,11 @@ impl WebDemo {
         self.session.engine().frame_text_places()
     }
 
+    /// The height of the header band of the last frame drawn, pixels: the map starts under it.
+    pub fn scope_header_px(&self) -> u32 {
+        self.session.engine().frame_header_px()
+    }
+
     /// The alignment of each text of the last frame drawn (0 left, 1 centre, 2 right), in the order of `scope_texts`.
     pub fn scope_text_aligns(&self) -> Vec<u8> {
         self.session.engine().frame_text_aligns()
