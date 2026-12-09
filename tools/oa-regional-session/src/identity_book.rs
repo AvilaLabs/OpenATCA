@@ -78,7 +78,7 @@ pub struct IdentityBook {
 }
 
 /// Great-circle distance, metres, of two points in 1e-7 degrees.
-fn distance_m(a: (i32, i32), b: (i32, i32)) -> f64 {
+pub(crate) fn distance_m(a: (i32, i32), b: (i32, i32)) -> f64 {
     let rad = |e7: i32| f64::from(e7) * 1.0e-7_f64.to_radians();
     let (la, lb) = (rad(a.0), rad(b.0));
     let dl = rad(b.1) - rad(a.1);
@@ -412,5 +412,87 @@ mod tests {
         b.push(4, 0, 0, 0, Some(U));
         b.clear();
         assert!(b.is_empty());
+    }
+    // Derivation: the haversine of the sphere of radius 6,371,000 m, computed independently. One degree
+    // of latitude, and one of longitude on the equator, is 6,371,000 x pi / 180 = 111,194.9266 m; one degree of
+    // longitude at 45 degrees north is 111,194.9266 x cos 45 = 78,626.19 m; (10, 20) to (13, 18) degrees is
+    // 398,444.30 m whichever way it is taken, which needs both the latitude and the longitude terms and
+    // their signs.
+    // REQ: OA-TRK-448
+    #[test]
+    fn the_distance_is_the_great_circle_of_the_sphere_to_a_metre() {
+        let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+        assert!(near(distance_m((0, 0), (10_000_000, 0)), 111_194.93));
+        assert!(near(distance_m((0, 0), (0, 10_000_000)), 111_194.93));
+        assert!(near(
+            distance_m((450_000_000, 0), (450_000_000, 10_000_000)),
+            78_626.19
+        ));
+        let (a, b) = ((100_000_000, 200_000_000), (130_000_000, 180_000_000));
+        assert!(near(distance_m(a, b), 398_444.30));
+        assert!(near(distance_m(b, a), 398_444.30));
+    }
+
+    // Derivation: a report with the time of the last one is not newer and is ignored whatever its
+    // position, so a far position at the same instant makes no jump (a zero interval would read as
+    // an infinite speed). Out and back with that report between them is therefore no claim.
+    // REQ: OA-TRK-448
+    #[test]
+    fn a_report_at_the_time_of_the_last_one_is_ignored() {
+        let mut b = IdentityBook::new(8);
+        b.push(1, 0, 0, 0, None);
+        b.push(1, S, 0, 0, None);
+        b.push(1, S, 5_000_000, 0, None);
+        b.push(1, 2 * S, 0, 0, None);
+        assert_eq!(b.claims(1, 2 * S), 0);
+        assert_eq!(b.counts().address_claims, 0);
+    }
+
+    // Derivation: A, then B, then A again within 60 s is one change back (counted 1); a second round
+    // makes 2. A count that is added to is 1 then 2, one that is multiplied stays at 0.
+    // REQ: OA-TRK-448
+    #[test]
+    fn each_callsign_that_changes_back_is_counted_once() {
+        let mut b = IdentityBook::new(8);
+        let v: [u8; 8] = *b"DAL456\0\0";
+        b.push(1, 0, 0, 0, Some(U));
+        b.push(1, S, 0, 0, Some(v));
+        assert_eq!(b.counts().callsign_change_backs, 0);
+        b.push(1, 2 * S, 0, 0, Some(U));
+        assert_eq!(b.counts().callsign_change_backs, 1);
+        b.push(1, 3 * S, 0, 0, Some(v));
+        b.push(1, 4 * S, 0, 0, Some(U));
+        assert_eq!(b.counts().callsign_change_backs, 3);
+    }
+
+    // Derivation: an address last reported at 100 s is kept for 120 s more (KEEP_NS): pruned at 220 s
+    // it stays, at 220 s + 1 ns it goes. Two addresses with one callsign, reported at 0 and 1 s, stay
+    // holders at 30 s (inside 60 s), the first goes at 61 s (61 s after its report), both at 62 s.
+    // REQ: OA-TRK-448
+    #[test]
+    fn prune_forgets_an_address_after_the_keep_time_and_a_holder_after_the_window() {
+        let mut b = IdentityBook::new(8);
+        b.push(7, 100 * S, 0, 0, None);
+        b.prune(100 * S + KEEP_NS);
+        assert_eq!(b.len(), 1);
+        b.prune(100 * S + KEEP_NS + 1);
+        assert_eq!(b.len(), 0);
+        let mut b = IdentityBook::new(8);
+        b.push(1, 0, 0, 0, Some(U));
+        b.push(2, S, 0, 0, Some(U));
+        b.prune(30 * S);
+        assert_eq!(b.holders.len(), 1);
+        let held = |b: &IdentityBook| {
+            b.holders
+                .values()
+                .flat_map(|h| h.iter())
+                .filter(|p| p.1 != i64::MIN)
+                .count()
+        };
+        assert_eq!(held(&b), 2);
+        b.prune(61 * S);
+        assert_eq!(held(&b), 1);
+        b.prune(62 * S);
+        assert_eq!(b.holders.len(), 0);
     }
 }

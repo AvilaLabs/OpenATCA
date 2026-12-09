@@ -8,6 +8,7 @@
 //! callsigns that two live addresses carry at once. Every table is bounded by the addresses in the
 //! hour, which a 24-bit address space caps at 2^25 entries.
 
+use crate::identity_book::distance_m;
 use crate::identity_claims::{callsign_usable, is_formation};
 use crate::input::{EventKind, NormalizedEvent};
 use std::collections::{BTreeMap, BTreeSet};
@@ -114,16 +115,6 @@ pub struct Example {
     pub reports: u64,
     /// Track-seconds `CS2?` would show for this callsign.
     pub track_seconds: u64,
-}
-
-/// Great-circle distance, metres, of two points in 1e-7 degrees (a measurement, not a track
-/// computation: the spherical radius is enough at the 1 nm and 1,000 kt edges used here).
-fn distance_m(a: (i32, i32), b: (i32, i32)) -> f64 {
-    let rad = |e7: i32| f64::from(e7) * 1.0e-7_f64.to_radians();
-    let (la, lb) = (rad(a.0), rad(b.0));
-    let dl = rad(b.1) - rad(a.1);
-    let h = ((lb - la) / 2.0).sin().powi(2) + la.cos() * lb.cos() * (dl / 2.0).sin().powi(2);
-    2.0 * 6_371_000.0 * h.sqrt().min(1.0).asin()
 }
 
 impl Measure {
