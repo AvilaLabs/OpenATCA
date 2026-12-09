@@ -10,14 +10,16 @@
 //! threshold and the course is the direction of flight on final, degrees TRUE.
 //!
 //! Each frame, for each final, the aircraft inside its region are ordered by distance to the
-//! threshold and each is compared with the one directly ahead ([`oa_terminal_aids::in_trail`]),
-//! against the wake minimum the table gives for the two types ([`oa_terminal_aids::wake`]). Only
-//! the aircraft next ahead is compared: a heavier aircraft two ahead is not checked. A pair that
-//! cannot be checked is counted, by one reason, and is given no cue. The type of an aircraft is
-//! the type of its flight (OA-FLT-072) and never anything else; one that is missing or not in the
+//! threshold ([`oa_terminal_aids::in_trail`]) and each is compared with every aircraft ahead of
+//! it, against the wake minimum the table gives for the two types ([`oa_terminal_aids::wake`]).
+//! The binding leader is the one with the largest shortfall (the minimum less the gap along the
+//! final), the nearer on a tie and then the lower address; the cue is drawn for that pair. The
+//! adjacent pair that cannot be checked is counted, by one reason. The type of an aircraft is the
+//! type of its flight (OA-FLT-072) and never anything else; one that is missing or not in the
 //! table is never read as small. An aircraft whose position the tracker does not vouch for stays
-//! in the order, so that no aircraft is compared past it, but a pair holding it is not checked.
-//! The caution margin and every limit here are our own, not FAA values.
+//! in the order, but is never the leader or the follower of a checked pair. A pair's state is
+//! held (OA-DSP-170): entered at its bound, left only past the bound plus a release margin. The
+//! caution margin, the release margin and every limit here are our own, not FAA values.
 
 use crate::crda_session::{
     approach_line, clip, degrees_e7, integer, refusal_name, stopped_for, ApproachSpec, Stopped,
@@ -43,6 +45,10 @@ const _: () = assert!(MAX_CUES <= oa_display::core::wake_cue::MAX_CUES);
 pub const MAX_LOG: usize = 65_536;
 /// The largest caution margin a config may state, metres.
 pub const MAX_MARGIN_M: u32 = 20_000;
+/// The release margin of a held state, metres: one tenth of a nautical mile, the step of the
+/// figure the cue shows (OA-DSP-157), so a state is never given up before the figure has moved by
+/// one step. Our own choice, not an FAA value; a caution margin below it is the limit instead.
+pub const RELEASE_M: f64 = 185.2;
 
 /// The config file, read and checked. Fixed capacity, so the option is plain `Copy` data in the
 /// session options and costs nothing when absent.
@@ -294,6 +300,30 @@ pub fn cue_state(gap_m: f64, required_m: f64, margin_m: f64) -> CueState {
     }
 }
 
+/// The state of a pair given the state it held on the last scan (OA-DSP-170). A state is entered
+/// at its bound exactly as [`cue_state`] gives it. An alert is left only at or past the required
+/// distance plus the release margin, and a caution only at or past the required distance plus the
+/// caution margin plus the release margin; reaching a release bound is leaving. The release margin
+/// is [`RELEASE_M`], or the caution margin when that is less, so a release bound never lies past
+/// the bound above it.
+pub fn cue_state_held(held: CueState, gap_m: f64, required_m: f64, margin_m: f64) -> CueState {
+    let release_m = if margin_m < RELEASE_M {
+        margin_m
+    } else {
+        RELEASE_M
+    };
+    let entered = cue_state(gap_m, required_m, margin_m);
+    match held {
+        CueState::Alert if gap_m < required_m + release_m => CueState::Alert,
+        CueState::Caution
+            if entered == CueState::Normal && gap_m < required_m + margin_m + release_m =>
+        {
+            CueState::Caution
+        }
+        _ => entered,
+    }
+}
+
 /// The SHA-256 of the wake table's text (OA-DSP-148): the order's digest and every minimum, so a
 /// log records which table it was written under.
 pub fn table_sha256() -> [u8; 32] {
@@ -355,6 +385,8 @@ pub struct WakeFrame {
     pub trail: in_trail::RefusalCounts,
     /// Alert starts and ends the log had no room for, over the run.
     pub log_lost: u32,
+    /// Cues whose binding leader is not the aircraft next ahead (OA-DSP-156).
+    pub non_adjacent: u32,
     /// The frame had no track product, so no aircraft was looked at.
     pub tracks_unavailable: bool,
 }
@@ -369,6 +401,7 @@ impl Clone for WakeFrame {
             region: self.region,
             trail: self.trail,
             log_lost: self.log_lost,
+            non_adjacent: self.non_adjacent,
             tracks_unavailable: self.tracks_unavailable,
         }
     }
@@ -382,6 +415,7 @@ impl WakeFrame {
             region: crda::RefusalCounts::default(),
             trail: in_trail::RefusalCounts::default(),
             log_lost: 0,
+            non_adjacent: 0,
             tracks_unavailable: false,
         }
     }
@@ -391,6 +425,7 @@ impl WakeFrame {
         self.not_checked = [0; NOT_CHECKED.len()];
         self.region = crda::RefusalCounts::default();
         self.trail = in_trail::RefusalCounts::default();
+        self.non_adjacent = 0;
         self.tracks_unavailable = false;
     }
 
@@ -466,6 +501,7 @@ impl WakeFrame {
             );
         }
         add("ALERT LOG FULL", self.log_lost);
+        add("BINDING NOT ADJACENT", self.non_adjacent);
         text
     }
 }
@@ -536,6 +572,23 @@ impl OpenAlertForTests {
     }
 }
 
+/// A pair holding an alert or a caution on the last scan.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HeldPair {
+    final_index: u8,
+    follower: u32,
+    leader: u32,
+    state: CueState,
+}
+
+/// The state a pair held on the last scan: normal for a pair that held none, which includes one
+/// that has just formed.
+fn held_state(held: &[HeldPair], final_index: u8, follower: u32, leader: u32) -> CueState {
+    held.iter()
+        .find(|h| (h.final_index, h.follower, h.leader) == (final_index, follower, leader))
+        .map_or(CueState::Normal, |h| h.state)
+}
+
 /// One final with its plane (about the threshold) and the library's inputs, made once.
 #[derive(Clone, Copy)]
 struct FinalGeometry {
@@ -584,18 +637,18 @@ fn geometry(index: usize, spec: &ApproachSpec) -> Result<FinalGeometry, String> 
 
 /// One aircraft inside a final.
 #[derive(Clone, Copy)]
-struct Member {
-    address: u32,
-    distance_m: f64,
-    lateral_m: f64,
-    lat_e7: i32,
-    lon_e7: i32,
-    ty: [u8; 4],
+pub(crate) struct Member {
+    pub(crate) address: u32,
+    pub(crate) distance_m: f64,
+    pub(crate) lateral_m: f64,
+    pub(crate) lat_e7: i32,
+    pub(crate) lon_e7: i32,
+    pub(crate) ty: [u8; 4],
     /// Why a pair holding this aircraft cannot be checked, if it cannot.
-    trouble: Option<NotChecked>,
+    pub(crate) trouble: Option<NotChecked>,
 }
 
-const EMPTY_MEMBER: Member = Member {
+pub(crate) const EMPTY_MEMBER: Member = Member {
     address: 0,
     distance_m: 0.0,
     lateral_m: 0.0,
@@ -637,6 +690,8 @@ pub struct WakeSession {
     names: Vec<[u8; 8]>,
     finals: Vec<FinalGeometry>,
     frame: WakeFrame,
+    /// The pairs holding an alert or a caution after the last frame, reserved at [`MAX_CUES`].
+    held: Vec<HeldPair>,
     open: Vec<OpenAlert>,
     scratch: Vec<OpenAlert>,
     log: Vec<WakeLogEntry>,
@@ -649,6 +704,8 @@ impl Clone for WakeSession {
     fn clone(&self) -> Self {
         let mut finals = Vec::with_capacity(MAX_FINALS);
         finals.extend_from_slice(&self.finals);
+        let mut held = Vec::with_capacity(MAX_CUES);
+        held.extend_from_slice(&self.held);
         let mut open = Vec::with_capacity(MAX_CUES);
         open.extend_from_slice(&self.open);
         let mut log = Vec::with_capacity(MAX_LOG);
@@ -660,6 +717,7 @@ impl Clone for WakeSession {
             names: self.names.clone(),
             finals,
             frame: self.frame.clone(),
+            held,
             open,
             scratch: Vec::with_capacity(MAX_CUES),
             log,
@@ -684,6 +742,7 @@ impl WakeSession {
             names: config.finals().iter().map(|f| f.name).collect(),
             finals,
             frame: WakeFrame::new(),
+            held: Vec::with_capacity(MAX_CUES),
             open: Vec::with_capacity(MAX_CUES),
             scratch: Vec::with_capacity(MAX_CUES),
             log: Vec::with_capacity(MAX_LOG),
@@ -698,6 +757,20 @@ impl WakeSession {
 
     pub(crate) fn put_types(&mut self, types: Vec<(u32, [u8; 4])>) {
         self.types = types;
+    }
+
+    /// The address and room of every buffer a frame writes, for the tests: a frame that
+    /// allocated would move one or grow it.
+    #[cfg(test)]
+    pub(crate) fn buffers(&self) -> [(usize, usize); 4] {
+        #[allow(clippy::ptr_arg)]
+        fn of<T>(v: &Vec<T>) -> (usize, usize) {
+            (v.as_ptr() as usize, v.capacity())
+        }
+        // The two alert lists swap places each frame, so they are given in order of address.
+        let mut lists = [of(&self.open), of(&self.scratch)];
+        lists.sort_unstable();
+        [of(&self.frame.cues), of(&self.held), lists[0], lists[1]]
     }
 
     /// The room of the reserved types buffer, for the tests.
@@ -802,10 +875,25 @@ impl WakeSession {
                         flags,
                         types,
                     },
+                    &self.held,
                     &mut self.frame,
                 );
             }
         }
+        // A pair with no cue this scan has dissolved and holds nothing on the next.
+        self.held.clear();
+        self.held.extend(
+            self.frame
+                .cues
+                .iter()
+                .filter(|cue| cue.state != CueState::Normal)
+                .map(|cue| HeldPair {
+                    final_index: cue.final_index,
+                    follower: cue.follower,
+                    leader: cue.leader,
+                    state: cue.state,
+                }),
+        );
         self.update_log(time_ns);
     }
 
@@ -1016,11 +1104,75 @@ struct Inputs<'a> {
     types: &'a [(u32, [u8; 4])],
 }
 
+/// The leader a follower is held to: the aircraft ahead with the largest shortfall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Binding {
+    /// The leader's position in the members.
+    pub(crate) leader: usize,
+    pub(crate) gap_m: f64,
+    pub(crate) required_m: f64,
+    /// Whether the leader is the aircraft next ahead.
+    pub(crate) adjacent: bool,
+}
+
+/// The binding leader of `follower` among the aircraft ahead of it, `ahead` being their positions
+/// in the members from nearest the threshold to nearest the follower (OA-DSP-156). An aircraft
+/// ahead is a candidate when the pair can be checked (the adjacent one only when `adjacent_ok`)
+/// and its minimum is a distance the check takes. The largest shortfall, the minimum less the gap,
+/// binds; on a tie the nearer leader, then the lower address. `None` when no aircraft ahead is a
+/// candidate.
+pub(crate) fn binding_leader(
+    members: &[Member],
+    required: &Required,
+    ahead: &[usize],
+    follower: usize,
+    adjacent_ok: bool,
+) -> Option<Binding> {
+    let f = members.get(follower)?;
+    let mut best: Option<(Binding, f64)> = None;
+    for (place, &index) in ahead.iter().rev().enumerate() {
+        let adjacent = place == 0;
+        let l = members.get(index)?;
+        if (adjacent && !adjacent_ok) || (!adjacent && wake_of(l, f).is_err()) {
+            continue;
+        }
+        let required_m = required
+            .get(index)
+            .and_then(|row| row.get(follower))
+            .copied()
+            .unwrap_or(f64::NAN);
+        if !(0.0..=in_trail::MAX_REQUIRED_M).contains(&required_m) {
+            continue;
+        }
+        let gap_m = f.distance_m - l.distance_m;
+        let shortfall = required_m - gap_m;
+        let takes = best.is_none_or(|(b, short)| {
+            let held = members.get(b.leader);
+            shortfall > short
+                || (shortfall == short
+                    && held.is_some_and(|h| h.distance_m == l.distance_m && l.address < h.address))
+        });
+        if takes {
+            best = Some((
+                Binding {
+                    leader: index,
+                    gap_m,
+                    required_m,
+                    adjacent,
+                },
+                shortfall,
+            ));
+        }
+    }
+    best.map(|(b, _)| b)
+}
+
 fn evaluate_final(
     index: usize,
     fin: &FinalGeometry,
     margin_m: f64,
     inputs: Inputs<'_>,
+    held: &[HeldPair],
     frame: &mut WakeFrame,
 ) {
     let (members, n, extra) = members_of(fin, inputs, frame);
@@ -1054,16 +1206,41 @@ fn evaluate_final(
     let Some(report) = in_trail::assess_counted(aircraft, &required, 0.0, &mut frame.trail) else {
         return;
     };
-    for row in report.rows() {
-        let (Some(leader), Some(follower)) = (members.get(row.leader), members.get(row.follower))
+    // The members from nearest the threshold: the rows are in that order, each row's leader the
+    // aircraft before its follower.
+    let mut order = [0usize; MAX_AIRCRAFT];
+    for (rank, row) in report.rows().iter().enumerate() {
+        if let (0, Some(slot)) = (rank, order.get_mut(0)) {
+            *slot = row.leader;
+        }
+        if let Some(slot) = order.get_mut(rank + 1) {
+            *slot = row.follower;
+        }
+    }
+    for (rank, row) in report.rows().iter().enumerate() {
+        let (Some(adjacent), Some(follower)) = (members.get(row.leader), members.get(row.follower))
         else {
             continue;
         };
-        if let Err(why) = wake_of(leader, follower) {
-            frame.count(why, 1);
+        // The adjacent pair is the one counted when it cannot be checked, once under one reason;
+        // an aircraft ahead of it that can be checked still binds.
+        let adjacent_ok = match wake_of(adjacent, follower) {
+            Ok(()) => true,
+            Err(why) => {
+                frame.count(why, 1);
+                false
+            }
+        };
+        let Some(bound) = order
+            .get(..=rank)
+            .and_then(|ahead| binding_leader(members, &required, ahead, row.follower, adjacent_ok))
+        else {
             continue;
-        }
-        let Some((to_lat_e7, to_lon_e7)) = far_end(fin, follower, row.required_m) else {
+        };
+        let Some(leader) = members.get(bound.leader) else {
+            continue;
+        };
+        let Some((to_lat_e7, to_lon_e7)) = far_end(fin, follower, bound.required_m) else {
             frame.count(NotChecked::NotPlaced, 1);
             continue;
         };
@@ -1071,13 +1248,17 @@ fn evaluate_final(
             frame.count(NotChecked::OverCapacity, 1);
             continue;
         };
+        if !bound.adjacent {
+            frame.non_adjacent = frame.non_adjacent.saturating_add(1);
+        }
+        let before = held_state(held, final_index, follower.address, leader.address);
         frame.cues.push(WakeCue {
             final_index,
             follower: follower.address,
             leader: leader.address,
-            state: cue_state(row.gap_m, row.required_m, margin_m),
-            gap_m: row.gap_m,
-            required_m: row.required_m,
+            state: cue_state_held(before, bound.gap_m, bound.required_m, margin_m),
+            gap_m: bound.gap_m,
+            required_m: bound.required_m,
             from_lat_e7: follower.lat_e7,
             from_lon_e7: follower.lon_e7,
             to_lat_e7,

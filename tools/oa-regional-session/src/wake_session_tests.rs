@@ -7,9 +7,10 @@
 use crate::surveillance::ObservedTrack;
 use crate::wake_session::table_sha256;
 use crate::wake_session::{
-    cue_state, not_checked_name, parse_config, push_log, tenths_nm_floor, tenths_nm_round,
-    trail_refusal_name, EndReason, NotChecked, OpenAlertForTests, WakeConfig, WakeCue, WakeEvent,
-    WakeFrame, WakeLogEntry, WakeSession, MAX_CUES, MAX_FINALS, MAX_LOG, NOT_CHECKED,
+    binding_leader, cue_state, cue_state_held, not_checked_name, parse_config, push_log,
+    tenths_nm_floor, tenths_nm_round, trail_refusal_name, Binding, EndReason, Member, NotChecked,
+    OpenAlertForTests, WakeConfig, WakeCue, WakeEvent, WakeFrame, WakeLogEntry, WakeSession,
+    EMPTY_MEMBER, MAX_CUES, MAX_FINALS, MAX_LOG, NOT_CHECKED, RELEASE_M,
 };
 use oa_display::core::wake_cue::CueState;
 use oa_runway::plane::{plane_new, to_geo, to_local, Geo, Local};
@@ -548,7 +549,7 @@ fn the_counts_of_a_frame_add_up_over_its_pairs() {
         &mut s,
         1,
         &tracks,
-        &[(1, A388), (3, ZZZZ), (4, B738), (5, ZZZZ)],
+        &[(1, ZZZZ), (3, ZZZZ), (4, B738), (5, ZZZZ)],
     );
     assert!(frame.cues.is_empty());
     assert_eq!(frame.not_checked[0], 2);
@@ -558,10 +559,30 @@ fn the_counts_of_a_frame_add_up_over_its_pairs() {
         frame.status_text(),
         "WAKE 0 CUES, 4 NOT DRAWN NO TYPE 2 TYPE NOT IN TABLE 2"
     );
+    // The same pairs with an A388 first: the same four counts, as an unchecked pair is the pair
+    // of two neighbours, and the B738 behind it is held to the A388 three ahead, past the pair
+    // that cannot be checked (a non-adjacent binding, counted).
+    let mut s = session();
+    let frame = run(
+        &mut s,
+        1,
+        &tracks,
+        &[(1, A388), (3, ZZZZ), (4, B738), (5, ZZZZ)],
+    );
+    assert_eq!(frame.cues.len(), 1);
+    assert_eq!((frame.cues[0].leader, frame.cues[0].follower), (1, 4));
+    assert_eq!((frame.not_checked[0], frame.not_checked[1]), (2, 2));
+    assert_eq!(frame.not_drawn(), 4);
+    assert_eq!(frame.non_adjacent, 1);
+    assert_eq!(
+        frame.status_text(),
+        "WAKE 1 CUES, 4 NOT DRAWN NO TYPE 2 TYPE NOT IN TABLE 2 BINDING NOT ADJACENT 1"
+    );
 }
 
-// An aircraft whose position the tracker does not vouch for stays in the order, so no aircraft is
-// compared past it, and a pair holding it is counted under its own reason.
+// An aircraft whose position the tracker does not vouch for stays in the order and a pair holding
+// it is counted under its own reason; it is never the leader of a checked pair, but the aircraft
+// ahead of it still lead.
 // REQ: OA-DSP-156
 #[test]
 fn an_untrusted_position_keeps_its_place_and_its_pairs_are_counted_by_reason() {
@@ -581,9 +602,21 @@ fn an_untrusted_position_keeps_its_place_and_its_pairs_are_counted_by_reason() {
         let flags = [0, flag, 0];
         s.evaluate_rows(1, true, &tracks, &flags, &types(&list));
         let frame = s.frame().clone();
-        // Both pairs hold the middle aircraft: the third is not compared with the first.
-        assert!(frame.cues.is_empty(), "{why:?}");
-        one_hot(&frame, why, 2);
+        // Both adjacent pairs hold the middle aircraft and are counted. The third is held to the
+        // first, 15,500 m ahead of it against 12,964 m: a normal cue, past the middle one.
+        assert_eq!(frame.cues.len(), 1, "{why:?}");
+        assert_eq!(
+            (
+                frame.cues[0].leader,
+                frame.cues[0].follower,
+                frame.cues[0].state
+            ),
+            (1, 3, CueState::Normal)
+        );
+        assert_eq!(frame.non_adjacent, 1);
+        assert_eq!(frame.not_drawn(), 2);
+        let at = NOT_CHECKED.iter().position(|w| *w == why).unwrap();
+        assert_eq!(frame.not_checked[at], 2, "{why:?}");
     }
     // The reason is the leader's first, then the follower's, then the table's: a coasting leader
     // with a follower of no type is coasting.
@@ -599,7 +632,8 @@ fn an_untrusted_position_keeps_its_place_and_its_pairs_are_counted_by_reason() {
     let mut no_alt = tracks;
     no_alt[1].altitude_ft = NONE_I32;
     let frame = run(&mut s, 1, &no_alt, &list);
-    one_hot(&frame, NotChecked::NoAltitude, 2);
+    assert_eq!(frame.not_checked[8], 2);
+    assert_eq!(frame.not_drawn(), 2);
 }
 
 // An aircraft that leaves the region (above the ceiling, below the floor or past the end) is no
@@ -668,8 +702,15 @@ fn an_aircraft_leaving_the_region_is_dropped_and_the_next_is_compared_with_the_o
             ],
             &list,
         );
-        // The last is at 16,464 m; the one at 18,990 m is behind it, so there are pairs 1-3 and 3-2.
-        let expected = if inside_region { 2 } else { 1 };
+        // The last is at 16,464 m. At 18,990 m the aircraft is behind it: 3 follows 1 (a cue) and
+        // 2 follows 3 (B738 then B744 has no minimum, counted) and 1 (a cue, past the one with no
+        // minimum). At 5,000 m it is between: 2 follows 1 and 3 follows 1 past it (a cue each).
+        // Outside, 3 follows 1.
+        let expected = match (inside_region, d > 10_000.0) {
+            (true, true) => 3,
+            (true, false) => 2,
+            (false, _) => 1,
+        };
         assert_eq!(
             frame.cues.len() + frame.not_drawn() as usize,
             expected,
@@ -954,13 +995,17 @@ fn every_alert_start_and_end_is_logged_once_with_its_reason() {
     );
     assert!((start.gap_m - (A_F_M - 500.0)).abs() < 0.05);
     assert_eq!(start.required_m, A_F_M);
-    // Back to a caution: the end, with the values of the last scan the alert held.
-    run(&mut s, 600, &gap(100.0), &list);
+    // Back to a caution, past the release margin: the end, with the values of the last scan the
+    // alert held. Short of it (gap(100.0)) the alert is held (OA-DSP-170).
+    run(&mut s, 550, &gap(100.0), &list);
+    assert_eq!(s.log().len(), 1);
+    run(&mut s, 600, &gap(200.0), &list);
     assert_eq!(s.log().len(), 2);
     let end = s.log()[1];
     assert_eq!(end.event, WakeEvent::End(EndReason::Cleared));
     assert_eq!((end.time_ns, end.follower, end.leader), (600, 2, 1));
-    assert!((end.gap_m - (A_F_M - 700.0)).abs() < 0.05, "{}", end.gap_m);
+    // The last scan the alert held was the one at 550, 100 m past the requirement.
+    assert!((end.gap_m - (A_F_M + 100.0)).abs() < 0.05, "{}", end.gap_m);
     // Again: a new start. Then the follower leaves the region: its cue is gone.
     run(&mut s, 700, &gap(-100.0), &list);
     assert_eq!(s.log().len(), 3);
@@ -1046,7 +1091,9 @@ fn an_alert_ends_when_its_pair_cannot_be_checked_and_a_new_leader_is_a_new_alert
     assert_eq!(s.log()[1].event, WakeEvent::End(EndReason::NoCue));
     run(&mut s, 3, &tracks, &list);
     assert_eq!(s.log().len(), 3);
-    // Aircraft 3 comes in between: 2 now follows 3 (alert again, another leader).
+    // Aircraft 3 (an A388 here, so that the one next ahead binds) comes in between: 2 now follows
+    // 3 (alert again, another leader).
+    let list = [(1, A388), (2, B738), (3, A388)];
     let tracks = [
         track(2, 0, 4_000.0, 3_000),
         track(3, 0, 3_500.0, 3_000),
@@ -1054,9 +1101,9 @@ fn an_alert_ends_when_its_pair_cannot_be_checked_and_a_new_leader_is_a_new_alert
     ];
     run(&mut s, 4, &tracks, &list);
     let log = s.log();
-    assert_eq!(log.len(), 6);
-    // The end of 2 behind 1 comes before the starts, and the starts are in key order: 2 behind 3,
-    // then 3 behind 1.
+    assert_eq!(log.len(), 5);
+    // The end of 2 behind 1 comes before the start of 2 behind 3. 3 behind 1 is A388 behind A388,
+    // which has no minimum.
     let tail: Vec<_> = log[3..]
         .iter()
         .map(|e| (e.follower, e.leader, e.event))
@@ -1066,7 +1113,6 @@ fn an_alert_ends_when_its_pair_cannot_be_checked_and_a_new_leader_is_a_new_alert
         [
             (2, 1, WakeEvent::End(EndReason::Cleared)),
             (2, 3, WakeEvent::Start),
-            (3, 1, WakeEvent::Start),
         ]
     );
 }
@@ -1702,4 +1748,476 @@ fn the_figures_never_overlap_a_block_a_leader_or_other_text_in_a_frame() {
         // figures are.
         assert_ne!(pixels_of(&on), pixels_of(&off), "{extra}");
     }
+}
+
+/// A388 (A) then C172 (I), 8.0 NM; B738 (F) then C172 (I), 4.0 NM; A388 then B738, 7.0 NM.
+const A_I_M: f64 = 14_816.0;
+
+/// The state after one more step of a gap, one unit (the next float) either side of a bound.
+fn below(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() - 1)
+}
+
+fn above(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() + 1)
+}
+
+/// An A388, a B738 and a C172 in trail: the B738 `g12` metres behind the A388 and the C172 `g23`
+/// behind the B738, on 28R.
+fn heavy_small_small(g12: f64, g23: f64) -> WakeFrame {
+    let mut s = session();
+    let tracks = [
+        track(3, 0, 500.0 + g12 + g23, 3_000),
+        track(2, 0, 500.0 + g12, 3_000),
+        track(1, 0, 500.0, 3_000),
+    ];
+    run(&mut s, 1, &tracks, &[(1, A388), (2, B738), (3, C172)])
+}
+
+// A leader past the one next ahead binds only when its minimum less the gap the aircraft between
+// already gives is more than that aircraft's own minimum: A388 then B738 then C172, where the
+// C172 is short of the A388's 8.0 NM but fine behind the B738's 4.0 NM.
+// REQ: OA-DSP-156
+#[test]
+fn a_leader_past_the_next_one_binds_only_when_it_needs_more_than_the_aircraft_between_gives() {
+    assert_eq!(A_I_M - F_I_M, 7_408.0);
+    // The C172 is 7,500 m behind the B738 (fine: 7,408 m) and the B738 is 7,000 m behind the A388,
+    // so the C172 is 14,500 m behind the A388, 316 m short of its 14,816 m: it binds, an alert.
+    let frame = heavy_small_small(7_000.0, 7_500.0);
+    assert_eq!(frame.cues.len(), 2);
+    let second = frame.cues[1];
+    assert_eq!((second.leader, second.follower), (1, 3));
+    assert_eq!(second.required_m, A_I_M);
+    assert!((second.gap_m - 14_500.0).abs() < 0.05, "{}", second.gap_m);
+    assert_eq!(second.state, CueState::Alert);
+    assert_eq!(frame.non_adjacent, 1);
+    // The B738 behind the A388 is the adjacent pair and is its own.
+    assert_eq!((frame.cues[0].leader, frame.cues[0].follower), (1, 2));
+    assert_eq!(frame.cues[0].required_m, A_F_M);
+    // The A388 needs 14,816 m less the gap its B738 gives to the C172's 7,408 m: at a gap of
+    // 7,408 m they tie and the nearer binds (below, exactly); inside it the A388 binds, outside
+    // it the B738. 4 and 8 m either side.
+    for (g12, far_binds) in [
+        (7_400.0, true),
+        (7_404.0, true),
+        (7_412.0, false),
+        (7_416.0, false),
+        (9_000.0, false),
+    ] {
+        let frame = heavy_small_small(g12, 7_500.0);
+        let c = frame.cues[1];
+        assert_eq!(c.follower, 3, "{g12}");
+        assert_eq!(c.leader, if far_binds { 1 } else { 2 }, "{g12}");
+        assert_eq!(c.required_m, if far_binds { A_I_M } else { F_I_M }, "{g12}");
+        assert_eq!(frame.non_adjacent, u32::from(far_binds), "{g12}");
+    }
+    // The binding leader is the largest shortfall even where no pair is short: a far leader
+    // 184 m from its minimum is the cue over an adjacent one 592 m from its own.
+    let frame = heavy_small_small(7_000.0, 8_000.0);
+    assert_eq!(frame.cues[1].leader, 1);
+    assert_eq!(frame.cues[1].state, CueState::Caution);
+}
+
+fn member(address: u32, distance_m: f64, ty: [u8; 4]) -> Member {
+    Member {
+        address,
+        distance_m,
+        ty,
+        ..EMPTY_MEMBER
+    }
+}
+
+fn required_of(cells: &[(usize, usize, f64)]) -> oa_terminal_aids::in_trail::Required {
+    let mut r =
+        [[0.0; oa_terminal_aids::in_trail::MAX_AIRCRAFT]; oa_terminal_aids::in_trail::MAX_AIRCRAFT];
+    for &(l, f, m) in cells {
+        r[l][f] = m;
+    }
+    r
+}
+
+// The binding leader of a follower: the largest shortfall, the nearer on a tie and then the lower
+// address, and a pair that cannot be checked is not a candidate.
+// REQ: OA-DSP-156
+#[test]
+fn the_binding_leader_is_the_largest_shortfall_then_the_nearer_then_the_lower_address() {
+    // Leaders 0 (at 0 m), 1 (at 1,000 m), follower 2 (at 3,000 m).
+    let at = |d0: f64, d1: f64| {
+        [
+            member(10, d0, A388),
+            member(11, d1, B744),
+            member(12, 3_000.0, B738),
+        ]
+    };
+    let pick = |m: &[Member], r: &oa_terminal_aids::in_trail::Required, ok: bool| {
+        binding_leader(m, r, &[0, 1], 2, ok)
+    };
+    // Gaps 3,000 (leader 0) and 2,000 (leader 1). Minima 5,000 and 4,000: shortfalls 2,000 and
+    // 2,000, a tie: the nearer, leader 1.
+    let m = at(0.0, 1_000.0);
+    let r = required_of(&[(0, 2, 5_000.0), (1, 2, 4_000.0)]);
+    let b = pick(&m, &r, true).unwrap();
+    assert_eq!(
+        (b.leader, b.adjacent, b.gap_m, b.required_m),
+        (1, true, 2_000.0, 4_000.0)
+    );
+    // One metre more for the far leader and it binds, one less and the near one does.
+    let r = required_of(&[(0, 2, 5_001.0), (1, 2, 4_000.0)]);
+    let b = pick(&m, &r, true).unwrap();
+    assert_eq!(
+        (b.leader, b.adjacent, b.gap_m, b.required_m),
+        (0, false, 3_000.0, 5_001.0)
+    );
+    let r = required_of(&[(0, 2, 4_999.0), (1, 2, 4_000.0)]);
+    assert_eq!(pick(&m, &r, true).unwrap().leader, 1);
+    // The next float either side of the tie.
+    let r = required_of(&[(0, 2, above(5_000.0)), (1, 2, 4_000.0)]);
+    assert_eq!(pick(&m, &r, true).unwrap().leader, 0);
+    let r = required_of(&[(0, 2, below(5_000.0)), (1, 2, 4_000.0)]);
+    assert_eq!(pick(&m, &r, true).unwrap().leader, 1);
+    // Both leaders at one distance and one shortfall: the lower address, whichever is listed first.
+    for (a0, a1) in [(10, 11), (11, 10)] {
+        let m = [
+            member(a0, 1_000.0, A388),
+            member(a1, 1_000.0, B744),
+            member(12, 3_000.0, B738),
+        ];
+        let r = required_of(&[(0, 2, 4_000.0), (1, 2, 4_000.0)]);
+        let b = pick(&m, &r, true).unwrap();
+        assert_eq!(m[b.leader].address, 10, "{a0} {a1}");
+    }
+    // At one distance with different shortfalls the larger binds, whatever the address.
+    let m = [
+        member(10, 1_000.0, A388),
+        member(11, 1_000.0, B744),
+        member(12, 3_000.0, B738),
+    ];
+    let r = required_of(&[(0, 2, 4_000.0), (1, 2, 4_001.0)]);
+    assert_eq!(pick(&m, &r, true).unwrap().leader, 1);
+    // The adjacent pair cannot be checked: the other leader is the only candidate; both: none.
+    let m = at(0.0, 1_000.0);
+    let r = required_of(&[(0, 2, 1.0), (1, 2, 4_000.0)]);
+    assert_eq!(pick(&m, &r, true).unwrap().leader, 1);
+    let b = pick(&m, &r, false).unwrap();
+    assert_eq!((b.leader, b.adjacent), (0, false));
+    // A leader with a trouble, no type or a type with no minimum to this follower is skipped.
+    let mut m = at(0.0, 1_000.0);
+    m[0].trouble = Some(NotChecked::Coasting);
+    let r = required_of(&[(0, 2, 9_000.0), (1, 2, 4_000.0)]);
+    assert_eq!(pick(&m, &r, true).unwrap().leader, 1);
+    assert_eq!(pick(&m, &r, false), None);
+    let mut m = at(0.0, 1_000.0);
+    m[0].ty = NONE;
+    assert_eq!(pick(&m, &r, true).unwrap().leader, 1);
+    let mut m = at(0.0, 1_000.0);
+    m[0].ty = C172;
+    assert_eq!(pick(&m, &r, true).unwrap().leader, 1);
+    // A minimum that is not finite or past the library's largest is no candidate; the largest
+    // itself and zero are.
+    let m = at(0.0, 1_000.0);
+    for (value, binds_far) in [
+        (f64::NAN, false),
+        (f64::INFINITY, false),
+        (-1.0, false),
+        (in_trail::MAX_REQUIRED_M, true),
+        (above(in_trail::MAX_REQUIRED_M), false),
+    ] {
+        let r = required_of(&[(0, 2, value), (1, 2, 4_000.0)]);
+        let b = pick(&m, &r, true).unwrap();
+        assert_eq!(b.leader == 0, binds_far, "{value}");
+    }
+    let r = required_of(&[(0, 2, 0.0), (1, 2, 0.0)]);
+    let b: Binding = pick(&m, &r, true).unwrap();
+    // Both clear by their whole gap; the smaller gap is the larger shortfall.
+    assert_eq!((b.leader, b.required_m), (1, 0.0));
+    // Nothing ahead.
+    assert_eq!(binding_leader(&m, &r, &[], 2, true), None);
+}
+
+// The state a pair holds: entered at its bound, left past the bound plus the release margin, and
+// the same as the stateless state from a pair with no hold.
+// REQ: OA-DSP-170
+#[test]
+fn a_held_state_is_left_only_past_the_release_bound_exactly() {
+    let (req, margin) = (7_000.0, 926.0);
+    let st = |held, gap| cue_state_held(held, gap, req, margin);
+    assert_eq!(RELEASE_M, 185.2);
+    // From normal the entry bounds are the stateless ones, a unit either side.
+    assert_eq!(st(CueState::Normal, below(req)), CueState::Alert);
+    assert_eq!(st(CueState::Normal, req), CueState::Caution);
+    assert_eq!(st(CueState::Normal, above(req)), CueState::Caution);
+    assert_eq!(st(CueState::Normal, below(req + margin)), CueState::Caution);
+    assert_eq!(st(CueState::Normal, req + margin), CueState::Normal);
+    // The release bounds are not entry bounds: a normal pair at them stays as it is.
+    assert_eq!(st(CueState::Normal, req + RELEASE_M), CueState::Caution);
+    assert_eq!(
+        st(CueState::Normal, req + margin + RELEASE_M),
+        CueState::Normal
+    );
+    // An alert is kept under the required distance plus the release margin and left at it.
+    assert_eq!(st(CueState::Alert, 0.0), CueState::Alert);
+    assert_eq!(st(CueState::Alert, below(req)), CueState::Alert);
+    assert_eq!(st(CueState::Alert, req), CueState::Alert);
+    assert_eq!(st(CueState::Alert, above(req)), CueState::Alert);
+    assert_eq!(st(CueState::Alert, below(req + RELEASE_M)), CueState::Alert);
+    assert_eq!(st(CueState::Alert, req + RELEASE_M), CueState::Caution);
+    assert_eq!(
+        st(CueState::Alert, above(req + RELEASE_M)),
+        CueState::Caution
+    );
+    assert_eq!(st(CueState::Alert, below(req + margin)), CueState::Caution);
+    // Past the caution bound too, an alert leaves for normal (it is not held in a caution).
+    assert_eq!(st(CueState::Alert, req + margin), CueState::Normal);
+    assert_eq!(st(CueState::Alert, req + margin + 1.0), CueState::Normal);
+    // A caution is kept under the caution bound plus the release margin and left at it, and an
+    // alert is entered from it at the required distance as from any state.
+    assert_eq!(st(CueState::Caution, below(req)), CueState::Alert);
+    assert_eq!(st(CueState::Caution, req), CueState::Caution);
+    assert_eq!(
+        st(CueState::Caution, below(req + margin)),
+        CueState::Caution
+    );
+    assert_eq!(st(CueState::Caution, req + margin), CueState::Caution);
+    assert_eq!(
+        st(CueState::Caution, above(req + margin)),
+        CueState::Caution
+    );
+    assert_eq!(
+        st(CueState::Caution, below(req + margin + RELEASE_M)),
+        CueState::Caution
+    );
+    assert_eq!(
+        st(CueState::Caution, req + margin + RELEASE_M),
+        CueState::Normal
+    );
+    assert_eq!(
+        st(CueState::Caution, above(req + margin + RELEASE_M)),
+        CueState::Normal
+    );
+    // A margin under the release margin is the release margin: with 100 m, an alert is left at
+    // 100 m and a caution at 200 m. At exactly the release margin, the same.
+    let small = |held, gap| cue_state_held(held, gap, req, 100.0);
+    assert_eq!(small(CueState::Alert, below(req + 100.0)), CueState::Alert);
+    assert_eq!(small(CueState::Alert, req + 100.0), CueState::Normal);
+    assert_eq!(
+        small(CueState::Caution, below(req + 200.0)),
+        CueState::Caution
+    );
+    assert_eq!(small(CueState::Caution, req + 200.0), CueState::Normal);
+    let exact = |held, gap| cue_state_held(held, gap, req, RELEASE_M);
+    assert_eq!(
+        exact(CueState::Alert, below(req + RELEASE_M)),
+        CueState::Alert
+    );
+    assert_eq!(exact(CueState::Alert, req + RELEASE_M), CueState::Normal);
+    assert_eq!(
+        exact(CueState::Caution, below(req + RELEASE_M + RELEASE_M)),
+        CueState::Caution
+    );
+    assert_eq!(
+        exact(CueState::Caution, req + RELEASE_M + RELEASE_M),
+        CueState::Normal
+    );
+    // A margin of one metre: released at one metre.
+    assert_eq!(
+        cue_state_held(CueState::Alert, req + 0.5, req, 1.0),
+        CueState::Alert
+    );
+    assert_eq!(
+        cue_state_held(CueState::Alert, req + 1.0, req, 1.0),
+        CueState::Normal
+    );
+}
+
+/// A388 behind nothing and a B738 `extra` metres past the 7.0 NM behind it, at `time_ns`.
+fn scan(s: &mut WakeSession, time_ns: i64, extra: f64) -> WakeFrame {
+    run(
+        s,
+        time_ns,
+        &[
+            track(2, 0, 500.0 + A_F_M + extra, 3_000),
+            track(1, 0, 500.0, 3_000),
+        ],
+        &[(1, A388), (2, B738)],
+    )
+}
+
+// A pair holding at a bound does not flicker, and each alert is logged once.
+// REQ: OA-DSP-170, OA-DSP-158
+#[test]
+fn a_pair_at_a_bound_holds_its_state_and_the_log_holds_one_start_and_one_end() {
+    let mut s = session();
+    let mut t = 0;
+    let mut go = |s: &mut WakeSession, extra: f64| {
+        t += 1;
+        let f = scan(s, t, extra);
+        assert_eq!(f.cues.len(), 1, "{extra}");
+        f.cues[0].state
+    };
+    // Entry at the bound as before: half a metre under, an alert.
+    assert_eq!(go(&mut s, 3_000.0), CueState::Normal);
+    assert_eq!(go(&mut s, 0.5), CueState::Caution);
+    assert_eq!(go(&mut s, -0.5), CueState::Alert);
+    // Oscillating across the entry bound, 50 m either side, for twenty scans: always an alert.
+    for i in 0..20 {
+        let extra = if i % 2 == 0 { 50.0 } else { -50.0 };
+        assert_eq!(go(&mut s, extra), CueState::Alert, "{i}");
+    }
+    assert_eq!(s.log().len(), 1);
+    assert_eq!(s.log()[0].event, WakeEvent::Start);
+    // Just inside the release bound it is held; just outside it is a caution and ends.
+    assert_eq!(go(&mut s, RELEASE_M - 0.5), CueState::Alert);
+    assert_eq!(s.log().len(), 1);
+    assert_eq!(go(&mut s, RELEASE_M + 0.5), CueState::Caution);
+    assert_eq!(s.log().len(), 2);
+    assert_eq!(s.log()[1].event, WakeEvent::End(EndReason::Cleared));
+    // The caution holds across the caution bound, 50 m either side, and leaves past its release.
+    for i in 0..20 {
+        let extra = MARGIN_M + if i % 2 == 0 { 50.0 } else { -50.0 };
+        assert_eq!(go(&mut s, extra), CueState::Caution, "{i}");
+    }
+    assert_eq!(go(&mut s, MARGIN_M + RELEASE_M - 0.5), CueState::Caution);
+    assert_eq!(go(&mut s, MARGIN_M + RELEASE_M + 0.5), CueState::Normal);
+    // Once normal it is entered again at the caution bound as at the first, not held.
+    assert_eq!(go(&mut s, MARGIN_M + 0.5), CueState::Normal);
+    assert_eq!(go(&mut s, MARGIN_M - 0.5), CueState::Caution);
+    // And an alert again is a second start, after the end.
+    assert_eq!(go(&mut s, -0.5), CueState::Alert);
+    assert_eq!(s.log().len(), 3);
+    assert_eq!(s.log()[2].event, WakeEvent::Start);
+    // The log holds each of its records once: starts and ends alternate.
+    let events: Vec<_> = s.log().iter().map(|e| e.event).collect();
+    assert_eq!(
+        events,
+        [
+            WakeEvent::Start,
+            WakeEvent::End(EndReason::Cleared),
+            WakeEvent::Start
+        ]
+    );
+}
+
+// A pair that dissolves loses its hold: a follower that leaves and comes back, and a pair with a
+// new leader, start from the entry bounds.
+// REQ: OA-DSP-170
+#[test]
+fn a_pair_that_dissolves_holds_nothing() {
+    let mut s = session();
+    assert_eq!(scan(&mut s, 1, -100.0).cues[0].state, CueState::Alert);
+    // 100 m past the requirement is held.
+    assert_eq!(scan(&mut s, 2, 100.0).cues[0].state, CueState::Alert);
+    // The follower is gone for a scan, the alert ends, and it comes back 100 m past: a caution.
+    run(&mut s, 3, &[track(1, 0, 500.0, 3_000)], &[(1, A388)]);
+    assert_eq!(s.log().len(), 2);
+    assert_eq!(s.log()[1].event, WakeEvent::End(EndReason::NoCue));
+    assert_eq!(scan(&mut s, 4, 100.0).cues[0].state, CueState::Caution);
+    assert_eq!(s.log().len(), 2);
+    // A frame with no track product dissolves every pair too.
+    let mut s = session();
+    assert_eq!(scan(&mut s, 1, -100.0).cues[0].state, CueState::Alert);
+    s.evaluate_rows(2, false, &[], &[], &[]);
+    assert_eq!(scan(&mut s, 3, 100.0).cues[0].state, CueState::Caution);
+    // A new leader: an A388 comes between, 100 m past its requirement behind it, while the pair
+    // with the old leader was in alert. The pair with the new leader is a caution, not held.
+    let mut s = session();
+    assert_eq!(scan(&mut s, 1, -100.0).cues[0].state, CueState::Alert);
+    let list = [(1, A388), (2, B738), (3, A388)];
+    let frame = run(
+        &mut s,
+        2,
+        &[
+            track(2, 0, 500.0 + 1_000.0 + A_F_M + 100.0, 3_000),
+            track(3, 0, 500.0 + 1_000.0, 3_000),
+            track(1, 0, 500.0, 3_000),
+        ],
+        &list,
+    );
+    let c = frame.cues.iter().find(|c| c.follower == 2).unwrap();
+    assert_eq!((c.leader, c.state), (3, CueState::Caution));
+    // The pair (2, 1) alert ended, once.
+    let ends = s
+        .log()
+        .iter()
+        .filter(|e| matches!(e.event, WakeEvent::End(_)))
+        .count();
+    assert_eq!(ends, 1);
+}
+
+// A pair at normal holds nothing, so the hold list is only the pairs in alert or caution, and the
+// buffers a frame writes keep their address and room through frames of a full final.
+// REQ: OA-DSP-170
+#[test]
+fn a_frame_of_a_full_final_allocates_nothing() {
+    let mut s = session();
+    let before = s.buffers();
+    let list: Vec<(u32, [u8; 4])> = (1..=16)
+        .map(|a| (a, [A388, B744, B738, C172][a as usize % 4]))
+        .collect();
+    for (t, step) in [
+        (1, 600.0),
+        (2, 900.0),
+        (3, 1_200.0),
+        (4, 700.0),
+        (5, 1_100.0),
+    ] {
+        let tracks: Vec<ObservedTrack> = (0..16u32)
+            .map(|i| track(i + 1, 0, 500.0 + f64::from(i) * step, 3_000))
+            .collect();
+        let frame = run(&mut s, t, &tracks, &list);
+        assert!(frame.cues.len() + frame.not_drawn() as usize >= 15);
+        assert_eq!(s.buffers(), before, "frame {t}");
+    }
+    // A clone reserves its own and keeps them too.
+    let mut copy = s.clone();
+    let before = copy.buffers();
+    run(&mut copy, 6, &[track(1, 0, 500.0, 3_000)], &list);
+    assert_eq!(copy.buffers(), before);
+}
+
+// Over synthetic scenes of A388, B738, C172 repeating, count the cues whose binding leader is not
+// the aircraft next ahead. Each C172 is held to the A388 two ahead of it past the B738 between.
+// REQ: OA-DSP-156
+#[test]
+fn a_synthetic_final_counts_the_cues_not_bound_by_the_aircraft_next_ahead() {
+    let scene = |count: u32, step: f64| {
+        let mut s = session();
+        let list: Vec<(u32, [u8; 4])> = (1..=count)
+            .map(|a| (a, [A388, B738, C172][(a as usize - 1) % 3]))
+            .collect();
+        let tracks: Vec<ObservedTrack> = (0..count)
+            .map(|i| track(i + 1, 0, 500.0 + f64::from(i) * step, 3_000))
+            .collect();
+        run(&mut s, 1, &tracks, &list)
+    };
+    // Six aircraft 3,000 m (1.6 NM) apart: C172s 3 and 6 are held to the A388s two and three
+    // ahead (14,816 m against 6,000 and 9,000 m), not to the B738 next ahead (7,408 m against 3,000).
+    let six = scene(6, 3_000.0);
+    assert_eq!(six.non_adjacent, 2);
+    let far: Vec<_> = six
+        .cues
+        .iter()
+        .filter(|c| c.leader + 1 != c.follower)
+        .map(|c| (c.leader, c.follower))
+        .collect();
+    assert_eq!(far, [(1, 3), (4, 6)]);
+    assert_eq!(
+        six.not_checked[2], 1,
+        "the A388 behind the C172 has no minimum"
+    );
+    assert!(six.status_text().ends_with("BINDING NOT ADJACENT 2"));
+    // Fifteen aircraft 1,200 m (0.65 NM) apart, as many as a 19 km final holds in a crowd: the five
+    // C172s are all held past the B738 next ahead.
+    let fifteen = scene(15, 1_200.0);
+    assert_eq!(fifteen.non_adjacent, 5);
+    assert!(fifteen
+        .cues
+        .iter()
+        .filter(|c| c.leader + 1 != c.follower)
+        .all(|c| c.follower % 3 == 0));
+    assert!(fifteen.status_text().contains("BINDING NOT ADJACENT 5"));
+    // None of it without a leader that needs more than the one between: B738s alone have no
+    // minimum, and a pair of A388 then B738 repeated is held to the A388 next ahead.
+    let two = scene(2, 3_000.0);
+    assert_eq!(two.non_adjacent, 0);
+    assert!(!two.status_text().contains("BINDING"));
 }
