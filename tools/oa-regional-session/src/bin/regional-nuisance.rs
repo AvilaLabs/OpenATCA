@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] | --rates --clip FILE";
+    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] | --rates --clip FILE";
 
 fn main() -> ExitCode {
     let mut clip: Option<PathBuf> = None;
@@ -42,6 +42,17 @@ fn main() -> ExitCode {
             "--events" => events_out = args.next().map(PathBuf::from),
             "--probe-out" => probe_out = args.next().map(PathBuf::from),
             "--msaw" => msaw = true,
+            "--vrate-bound" => {
+                let set = args
+                    .next()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .ok_or_else(|| "--vrate-bound needs a whole number".to_string())
+                    .and_then(oa_regional_session::surveillance::set_measurement_vrate_bound_fpm);
+                if let Err(text) = set {
+                    eprintln!("{text}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            }
             "--rates" => rates = true,
             // --trace ADDR_A,ADDR_B FROM_UNIX_S TO_UNIX_S
             "--trace" => {

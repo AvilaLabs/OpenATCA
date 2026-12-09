@@ -152,7 +152,7 @@ pub fn run_clip_probed(
         index += 1;
         peak_tracks = peak_tracks.max(sample.tracks);
         let s = &frame.surveillance;
-        nuisance.note_tracks(&s.flags, s.ca_rate_unknown_rows);
+        nuisance.note_tracks(&s.flags, s.ca_rate_unknown_rows, &s.ca_rate_unknown_causes);
         nuisance.probe_frame(receipt_ns, &s.tracks, &s.flags, &s.ca_open);
         nuisance.scan_losses(receipt_ns);
         nuisance.observe(
@@ -505,6 +505,9 @@ pub struct Nuisance {
     /// Track-frames: all, coasting, without altitude, and the rows the conflict alert read with
     /// the vertical rate unknown.
     track_frames: [u64; 4],
+    /// The conflict alert rows with the vertical rate unknown, by cause
+    /// ([`crate::surveillance::rate_cause_name`]).
+    rate_causes: [u64; crate::surveillance::RATE_CAUSES],
     /// Time between consecutive reports of an aircraft, each gap held to 60 s: the total, the part
     /// past 3 s (the tracker coasts after 3 expected 1 s intervals) and the part past 21 s (where
     /// a rate reported with a 2 ft/s sigma has grown to the 5 ft/s bound at 1 ft^2/s^3).
@@ -547,6 +550,7 @@ impl Nuisance {
             reports_with_squawk: 0,
             squawks: BTreeMap::new(),
             track_frames: [0; 4],
+            rate_causes: [0; crate::surveillance::RATE_CAUSES],
             gap_time_ns: [0; 3],
             first_ns: None,
             last_ns: 0,
@@ -605,7 +609,15 @@ impl Nuisance {
 
     /// Takes the tracks of one frame: their flag columns and the rows the conflict alert read with
     /// the vertical rate unknown.
-    pub fn note_tracks(&mut self, flags: &[u16], rate_unknown_rows: u32) {
+    pub fn note_tracks(
+        &mut self,
+        flags: &[u16],
+        rate_unknown_rows: u32,
+        causes: &[u32; crate::surveillance::RATE_CAUSES],
+    ) {
+        for (total, n) in self.rate_causes.iter_mut().zip(causes) {
+            *total += u64::from(*n);
+        }
         let add = |slot: &mut u64, n: usize| *slot += n as u64;
         {
             let [all, coast, no_alt, rate] = &mut self.track_frames;
@@ -1322,6 +1334,20 @@ impl Nuisance {
             pct(tf(2), tf(0)),
             tf(3),
             pct(tf(3), tf(0))
+        ));
+        out.push_str("conflict alert rows with the vertical rate unknown, by cause\trows\tshare of the unknown\tshare of track-frames\n");
+        for (cause, rows) in self.rate_causes.iter().enumerate().filter(|(_, n)| **n > 0) {
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                crate::surveillance::rate_cause_name(cause),
+                rows,
+                pct(*rows, tf(3)),
+                pct(*rows, tf(0))
+            ));
+        }
+        out.push_str(&format!(
+            "default bound on an unknown vertical rate {} ft/min\n",
+            crate::surveillance::ca_vrate_bound_fpm()
         ));
         out.push_str(&format!(
             "conflict alert minima: {}\n",
