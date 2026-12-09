@@ -1,3 +1,6 @@
+# The snapshot hash is that of the current oa-adapt build of these two archives (4,385,901 bytes). The file built on
+# 15 Nov (986,587 bytes, 2d1d5c16dfcabb649aef969317c54fd6727aa7328af80405fa2db0267961fb04) is from an older builder:
+# its strings table had 12,235 rows and the current one has 23,721, and every other table is identical.
 60b072454319f166797c5f4667520e4cf9c54d2e4e5faffbcdbae846aea276da  NASR_CSV_29_Oct_2026.zip
 e3ff2b31a4f6ad3eda1342b83ada1ae399aae7bd8c1e67f3cacd5b288b5e141d  CIFP_261029.zip
 23b98ce8598289eafd567a807655361813e3cf6fdebc8b345070b30200c4e04f  zjx-2026-10-29.v3.snap

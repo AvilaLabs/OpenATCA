@@ -261,7 +261,7 @@ jobs:
             -o "$dl/NASR_CSV_29_Oct_2026.zip" https://nfdc.faa.gov/webContent/28DaySub/extra/29_Oct_2026_CSV.zip
           curl --fail --location --retry 3 --retry-delay 20 --silent --show-error -A "OpenATCA-fresh-day/1" \
             -o "$dl/CIFP_261029.zip" https://aeronav.faa.gov/Upload_313-d/cifp/CIFP_261029.zip
-          ( cd "$dl" && grep -E 'zip$' "$GITHUB_WORKSPACE/$pins" | sha256sum --check - )
+          ( cd "$dl" && grep -E "zip$" "$GITHUB_WORKSPACE/$pins" | sha256sum --check - )
           nasr=$(awk '/NASR/{print $1}' "$pins"); cifp=$(awk '/CIFP/{print $1}' "$pins")
           target/release/oa-adapt build --nasr "$dl/NASR_CSV_29_Oct_2026.zip" --cifp "$dl/CIFP_261029.zip" --artcc ZJX \
             --expect-sha256 "NASR_CSV_29_Oct_2026.zip=$nasr" --expect-sha256 "CIFP_261029.zip=$cifp" \
