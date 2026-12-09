@@ -35,16 +35,23 @@ of the comparison come from FAA data and stay local; this page keeps the finding
 | `mrtTime` | ISO-8601 UTC. The positions agree at that time to a fraction of a second, so no hour, zone or epoch shift is present. |
 | `recSTARSTimestamp` | Milliseconds since midnight UTC, always a little after `mrtTime` of the same record. |
 | `acAddress` | The 24-bit Mode S address in hexadecimal; `000000` means none. |
-| `reportedAltitude` | Feet, in steps of 100 ft (pressure altitude, not hundreds of feet). It differs from the ADS-B barometric altitude by up to about one step, larger at low altitude and near zero high up, so it is not a unit effect. |
-| `vx`, `vy` | **Knots**, east and north. The speed from them equals the ADS-B ground speed and the bearing equals the ADS-B track; they are **not metres per second** as this crate reads them. |
+| `reportedAltitude` | Feet, in steps of 100 ft (pressure altitude, not hundreds of feet). It differs from the ADS-B barometric altitude by up to about one step, larger at low altitude and near zero high up, so it is not a unit effect (likely cause below). |
+| `vx`, `vy` | **Knots**, east and north. The speed from them equals the ADS-B ground speed and the bearing equals the ADS-B track; they are not metres per second. |
 | `vVert` | Feet per minute (sign and size agree with the ADS-B vertical rate, which is itself noisy). |
 | `vxRaw`, `vyRaw`, `vVertRaw` | Not read by this crate; a different native unit (a nearly fixed multiple of `vx`; not identified). |
 | `track/adsb` | `true` tracks sit on the ADS-B position far more closely than `false` ones (small sample of the latter), which fits a track whose position comes from ADS-B and so is not an independent radar measurement. This is a finding to confirm in the grader design, not a unit. |
 
-The crate's `vx_cmps` and `vy_cmps` (and the SMES fields of the same name, not checked) therefore
-hold knots times 100, not centimetres per second. Nothing in the workspace reads them yet. The
-fix (knots in a field named for knots, with the test values and `OA-STD-003` moved with it) is
-proposed to the coordinator, not made here.
+The crate read `vx` and `vy` as metres per second until this check. It now keeps them in
+hundredths of a knot (`vx_kt_e2`, `vy_kt_e2`, OA-STD-003, OA-STD-048). The SMES fields of the old
+name (`vx_cmps`, `vy_cmps`) were not checked and are unchanged. `vxRaw`, `vyRaw` and `vVertRaw` are
+not read; their unit is unknown.
+
+The altitude offset against ADS-B barometric altitude (largest at low altitude, none high up) is
+probably the STARS altitude corrected to the local altimeter setting below the transition level,
+against ADS-B at 29.92. This is the likely cause and has not been checked. The check is the
+altimeter setting of that day at the nearest airports (MCO, JAX), which needs weather reports not yet
+downloaded. Until then a comparison of altitudes must either use the same reference or be split
+by altitude band above and below FL180.
 
 ## Interface rules (`docs/INTERFACES.md`)
 
