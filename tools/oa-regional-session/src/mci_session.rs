@@ -761,6 +761,22 @@ impl MciSession {
             + SCREEN_MARGIN_M
     }
 
+    /// Counts an alert of a controlled track whose radius is over the cap, and whether the cap's
+    /// radius, which is what the pair was judged on before a large radius was judged whole, would
+    /// have alerted on the pair too (if not, the alert is an extra one).
+    fn count_over_cap_alert(&mut self, c: &Mover, target: &Target, params: &Params) {
+        if !mci::r95_over_cap(c.target.r95_m) {
+            return;
+        }
+        let mut clipped = c.target;
+        clipped.r95_m = held_r95(&c.target);
+        self.frame.over_cap_alerts += 1;
+        self.frame.over_cap_extra_alerts += u32::from(!matches!(
+            mci::judge_pair(&clipped, target, params),
+            Judgement::Alert(_)
+        ));
+    }
+
     fn judge_pairs(&mut self) {
         let params = self.config.params();
         let controlled = std::mem::take(&mut self.controlled);
@@ -884,17 +900,7 @@ impl MciSession {
                         }
                     }
                     Judgement::Alert(alert) => {
-                        if mci::r95_over_cap(c.target.r95_m) {
-                            // The cap's radius, which is what the pair was judged on before a
-                            // large radius was judged whole: did it alert on the pair?
-                            let mut clipped = c.target;
-                            clipped.r95_m = held_r95(&c.target);
-                            self.frame.over_cap_alerts += 1;
-                            self.frame.over_cap_extra_alerts += u32::from(!matches!(
-                                mci::judge_pair(&clipped, &target, &params),
-                                Judgement::Alert(_)
-                            ));
-                        }
+                        self.count_over_cap_alert(c, &target, &params);
                         self.keep_alert(c.address, u.address, &alert);
                         best.alert(&alert);
                         if let Some(slot) = self.worst.get_mut(offset) {

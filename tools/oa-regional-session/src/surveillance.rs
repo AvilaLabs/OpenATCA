@@ -11899,13 +11899,15 @@ mod tests {
         Ok(())
     }
 
+    /// What [`thinned_feed_with_a_jump`] gives: the flags of the track by second, the tracker's
+    /// counts, the feed's figure and the tracks the tracker holds an interval of their own for.
+    type ThinnedFeedRun = (Vec<(i64, u16)>, String, i64, usize);
+
     /// The track of aircraft 1 in a feed that reports every 5 s, which jumps 0.5 degree north at 36 s,
     /// is not heard at 41 and 46 s and goes on from there at the new place (a move the gate refuses
     /// and the confirm window decides, 15 s after it started), second by second to 100 s: its flags without the coasting label, the tracker's counts of moves, and
     /// the feed's figure at the end. `feed_off` takes no gaps.
-    fn thinned_feed_with_a_jump(
-        feed_off: bool,
-    ) -> Result<(Vec<(i64, u16)>, String, i64, usize), String> {
+    fn thinned_feed_with_a_jump(feed_off: bool) -> Result<ThinnedFeedRun, String> {
         let mut s = surveillance_new(test_model(), test_config(100.0))?;
         if feed_off {
             s.feed_interval.switch_off();
