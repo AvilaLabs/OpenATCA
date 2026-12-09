@@ -1490,3 +1490,129 @@ fn the_radius_distribution_names_its_quantiles_and_the_count_over_the_cap() {
         "{text}"
     );
 }
+
+/// A track `lat_deg` north and `lon_deg` east (negative west), still at 5,000 ft with
+/// the 95 % radius `r95_m` metres.
+fn high_at(address: u32, lat_deg: f64, lon_deg: f64, r95_m: u32) -> ObservedTrack {
+    // A longitude past the line is the same longitude the other side of it.
+    let lon_deg = if lon_deg > 180.0 {
+        lon_deg - 360.0
+    } else if lon_deg < -180.0 {
+        lon_deg + 360.0
+    } else {
+        lon_deg
+    };
+    let mut t = track(
+        address,
+        (lat_deg * 1.0e7).round() as i32,
+        (lon_deg * 1.0e7).round() as i32,
+        5_000,
+    );
+    t.r95_mm = r95_m * 1_000;
+    t
+}
+
+// The totals add what each frame counted, the over-cap counts and the neighbours marked among them.
+// REQ: OA-DSP-134
+#[test]
+fn the_totals_add_the_over_cap_and_skipped_neighbour_counts_of_every_frame() {
+    let mut s = MciSession::new(&config(), 0);
+    let mut huge = at(1, 0, 5_000);
+    huge.r95_mm = 999_000_000;
+    let wide = [huge, radius_at(2, 500_000.0, 50)];
+    let skipped = [at(1, 0, 5_000), radius_at(2, 5_100.0, 50)];
+    for _ in 0..2 {
+        let f = run(&mut s, &wide, &[0, 0], &[1]);
+        assert_eq!(
+            (f.over_cap_judged, f.over_cap_alerts, f.over_cap_extra_alerts),
+            (1, 1, 1)
+        );
+        let f = run(&mut s, &skipped, &[O_RADAR_DISAGREES, 0], &[1]);
+        assert_eq!(f.skipped_neighbour_marks, 1);
+    }
+    let t = s.totals();
+    assert_eq!(
+        (
+            t.over_cap_judged,
+            t.over_cap_alerts,
+            t.over_cap_extra_alerts,
+            t.skipped_neighbour_marks
+        ),
+        (2, 2, 2, 2)
+    );
+}
+
+// The budget goes to the track with the most targets in its band, by the number in it and not by
+// where the band lies in the list sorted by latitude.
+// REQ: OA-DSP-134
+#[test]
+fn the_budget_orders_the_tracks_by_the_size_of_their_band_and_not_its_place_in_the_list() {
+    use oa_terminal_aids::mci::Reason::PairBudget;
+    // Track 1 in the south with three targets near it, track 2 200 km north with two: the targets
+    // sorted by latitude put the band of track 2 at 3 to 5, which a sum of its ends would rank first.
+    let mut tracks = vec![at(1, 0, 5_000), radius_at(2, 200_000.0, 50)];
+    tracks.extend((0..3).map(|i| radius_at(300 + i, 1_000.0 + 100.0 * f64::from(i), 50)));
+    tracks.extend((0..2).map(|i| radius_at(400 + i, 201_000.0 + 100.0 * f64::from(i), 50)));
+    let flags = vec![0; tracks.len()];
+    let mut s = MciSession::new(&config(), 0);
+    s.set_pair_budget(3);
+    let f = run(&mut s, &tracks, &flags, &[1, 2]);
+    assert!(f.budget_hit);
+    assert_eq!(f.alerts.len(), 3);
+    assert!(f.alerts.iter().all(|a| a.controlled == 1), "{:?}", f.alerts);
+    assert_eq!(f.controlled.count(PairBudget), 1);
+}
+
+// The rejection before the trigonometry drops every target the exact test would drop, and only
+// those: the calls of the plane's offsets are exactly the targets in the band that the longitude
+// bound lets through. Each frame has a target far along the latitude (and east, and across the
+// line) that must cost no call.
+// REQ: OA-DSP-134
+#[test]
+fn the_rejections_before_the_offsets_cost_a_call_only_for_the_targets_that_can_be_in_reach() {
+    use oa_terminal_aids::mci::Reason::PositionOutOfRange;
+    let calls = |s: &mut MciSession, tracks: &[ObservedTrack], flags: &[u16]| {
+        crate::mci_session::OFFSET_CALLS.with(|n| n.set(0));
+        let planned: Vec<u32> = vec![1];
+        let f = run(s, tracks, flags, &planned);
+        (crate::mci_session::OFFSET_CALLS.with(|n| n.get()), f)
+    };
+    // A judged track: one target near, one 333 km east in the band, one 200 km north and one south
+    // (out of the band): one call.
+    let tracks = [
+        at(1, 0, 5_000),
+        radius_at(2, 1_000.0, 50),
+        track(3, 413_000_000, -830_000_000, 5_000),
+        radius_at(4, 200_000.0, 50),
+        radius_at(5, -200_000.0, 50),
+    ];
+    let mut s = MciSession::new(&config(), 0);
+    let (n, f) = calls(&mut s, &tracks, &[0; 5]);
+    assert_eq!((n, f.pairs_formed), (1, 1));
+    // The same track not judged: its neighbours are looked for, one call and one mark.
+    let (n, f) = calls(&mut s, &tracks, &[O_RADAR_DISAGREES, 0, 0, 0, 0]);
+    assert_eq!((n, f.skipped_neighbour_marks), (1, 1));
+    // A radius that makes the reach longer than the solver's range: the targets in the part past
+    // it are marked, and the work is the targets the bound lets through, here two in judging (one
+    // refused by the exact test) and two in marking. 18 degrees east at 60 N is 1,000,755 m, past
+    // the range and inside the reach; 40 degrees is past the reach.
+    for (c_lon, sign) in [(30.0, 1.0), (179.0, 1.0), (-179.0, -1.0)] {
+        let tracks = [
+            high_at(1, 60.0, c_lon, 999_000),
+            high_at(2, 60.0, c_lon + sign * 4.0, 50),
+            high_at(3, 60.0, c_lon + sign * 18.0, 50),
+            high_at(4, 60.0, c_lon + sign * 40.0, 50),
+            high_at(5, 72.0, c_lon, 50),
+            high_at(6, 48.0, c_lon, 50),
+        ];
+        let mut s = MciSession::new(&config(), 0);
+        let (n, f) = calls(&mut s, &tracks, &[0; 6]);
+        assert_eq!(n, 4, "{c_lon}");
+        assert_eq!(f.pairs_formed, 1, "{c_lon}");
+        assert_eq!(f.untracked.count(PositionOutOfRange), 1, "{c_lon}");
+        // The one in range is inside the alert of the huge radius, the one past the range is not
+        // judged, and the three beyond the reach are clear.
+        assert_eq!(f.untracked.inside + f.untracked.entering, 1, "{c_lon}");
+        assert_eq!(f.untracked.clear, 3, "{c_lon}");
+    }
+}
