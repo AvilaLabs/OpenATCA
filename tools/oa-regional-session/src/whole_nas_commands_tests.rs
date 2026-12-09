@@ -104,3 +104,68 @@ fn a_command_not_seen_or_a_screen_time_over_the_limit_fails_the_response_part() 
     assert_eq!(passes(&commands), n > 20);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// REQ: OA-REG-097
+#[test]
+fn the_grade_files_hold_a_block_per_update_with_every_live_track_and_change_no_digest() {
+    use oa_zip::{GzipReader, InflateLimits};
+    let dir = std::env::temp_dir().join(format!("oa-grade-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = run(None);
+    let config = WholeNasConfig {
+        safety_digest: true,
+        grade_files: true,
+        record: Some(dir.clone()),
+        ..WholeNasConfig::default()
+    };
+    let with = run_whole_nas_events(
+        &config,
+        |sink| -> Result<Option<NormalizedStreamSummary>, String> {
+            for second in 1..=12 {
+                for event in events_at(second) {
+                    sink(event)?;
+                }
+            }
+            Ok(None)
+        },
+    )
+    .unwrap();
+    assert_eq!(with.safety_sha256, plain.safety_sha256);
+    assert!(with.track_bytes > 0);
+    let bytes = std::fs::read(dir.join("tracks-0000.bin.gz")).unwrap();
+    let mut reader = GzipReader::new(InflateLimits {
+        max_output: 1 << 30,
+        max_ratio: u64::MAX,
+        ratio_exempt_bytes: u64::MAX,
+    });
+    let mut raw = Vec::new();
+    reader
+        .push::<()>(&bytes, &mut |b| {
+            raw.extend_from_slice(b);
+            Ok(())
+        })
+        .unwrap();
+    // Every update is a block: a header and one 28-byte record for each live track.
+    let mut at = 0usize;
+    let mut blocks = 0usize;
+    let mut tracks = Vec::new();
+    let mut indexes = Vec::new();
+    while at < raw.len() {
+        let index = u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
+        let count = u32::from_le_bytes(raw[at + 12..at + 16].try_into().unwrap()) as usize;
+        indexes.push(index);
+        tracks.push(count);
+        at += 16 + 28 * count;
+        blocks += 1;
+    }
+    assert_eq!(at, raw.len());
+    assert_eq!(blocks, with.updates.len());
+    let live: Vec<usize> = with.updates.iter().map(|u| u.tracks as usize).collect();
+    assert_eq!(tracks, live);
+    let seconds: Vec<u32> = with.updates.iter().map(|u| u.second).collect();
+    assert_eq!(indexes, seconds);
+    let alerts = std::fs::read_to_string(dir.join("alerts.tsv")).unwrap();
+    assert!(alerts.starts_with("state\taddr_a\taddr_b"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

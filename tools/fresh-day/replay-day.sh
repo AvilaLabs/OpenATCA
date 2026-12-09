@@ -59,7 +59,7 @@ cmd_args=()
 if [ "$commands" = 1 ]; then mkdir "$out/input-log"; cmd_args=(--commands "$out/input-log"); fi
 "$out/regional-scale-load" --whole-nas --daily --pace --progress \
     --clip "$clip" --snapshot "$snapshot" ${seconds:+--to "$seconds"} \
-    --record "$out" "${cmd_args[@]}" > "$out/report.txt" 2> "$out/run.log" &
+    --record "$out" --grade-files "${cmd_args[@]}" > "$out/report.txt" 2> "$out/run.log" &
 child=$!
 # The unit's stop reaches this shell only: pass it on, so the replay is not left running.
 trap 'kill "$child" 2>/dev/null || true' TERM INT

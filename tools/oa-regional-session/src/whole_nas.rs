@@ -49,6 +49,7 @@ use crate::whole_nas_pace::{
     final_text, hour_line, load_model, margins_rows, parallel_pairs, refused_pair, report_lines,
     sample_margin_ns, Pacer, RealAdaptation, HOUR_HEADER, HOUR_UPDATES, MARGINS_HEADER,
 };
+use crate::whole_nas_record::DayRecorder;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -408,6 +409,8 @@ pub struct WholeNasConfig {
     pub commands: Option<CommandConfig>,
     /// Chain a digest of the tracks and alerts of every frame, whether or not commands run.
     pub safety_digest: bool,
+    /// Write `tracks-HHHH.bin.gz` and `alerts.tsv` to `record` for the grader.
+    pub grade_files: bool,
 }
 
 impl Default for WholeNasConfig {
@@ -426,6 +429,7 @@ impl Default for WholeNasConfig {
             record: None,
             commands: None,
             safety_digest: false,
+            grade_files: false,
         }
     }
 }
@@ -599,6 +603,8 @@ pub struct WholeNasRun {
     pub commands: Option<CommandsRun>,
     /// The chain of the tracks and alerts of every frame (zero when not asked for).
     pub safety_sha256: [u8; 32],
+    /// Compressed bytes of the hourly track files (0 when not written).
+    pub track_bytes: u64,
 }
 
 struct Stepper<'a> {
@@ -620,6 +626,7 @@ struct Stepper<'a> {
     /// Parallel pairs the final monitor runs on in a real-adaptation run; 0 otherwise.
     real_pairs: usize,
     commands: Option<Commands>,
+    recorder: Option<DayRecorder>,
     safety: [u8; 32],
     /// Updates already written to the hourly record.
     hourly_written: usize,
@@ -715,6 +722,9 @@ impl Stepper<'_> {
             let mut sampler = MemorySampler::new();
             sampler.stage("after the runtime is built");
             self.sampler = Some(sampler);
+        }
+        if let (true, Some(dir)) = (self.config.grade_files, self.config.record.as_deref()) {
+            self.recorder = Some(DayRecorder::start(dir)?);
         }
         if let Some(config) = &self.config.commands {
             self.commands = Some(Commands::start(config, &mut runtime, self.config.size)?);
@@ -819,6 +829,9 @@ impl Stepper<'_> {
             );
         }
         self.updates.push(update);
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.update(index, &frame)?;
+        }
         // After the update is measured, and before the next feed's clock starts.
         if let Some(writer) = self.frames.as_mut() {
             let row = FrameRow {
@@ -924,6 +937,7 @@ pub fn run_whole_nas_events(
         pacer: Pacer::default(),
         real_pairs: 0,
         commands: None,
+        recorder: None,
         safety: [0; 32],
         hourly_written: 0,
         mark: Instant::now(),
@@ -995,6 +1009,7 @@ pub fn run_whole_nas_events(
         real_pairs: stepper.real_pairs,
         commands: stepper.commands.take().map(Commands::finish),
         safety_sha256: stepper.safety,
+        track_bytes: stepper.recorder.take().map_or(Ok(0), DayRecorder::finish)?,
     })
 }
 
@@ -1491,6 +1506,7 @@ pub struct OptionsGiven {
     pub record: bool,
     pub commands: bool,
     pub safety_digest: bool,
+    pub grade_files: bool,
 }
 
 /// The reason an option is refused, or `Ok`: the whole-NAS options mean nothing without
@@ -1509,6 +1525,7 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
             ("--record", given.record),
             ("--commands", given.commands),
             ("--safety-digest", given.safety_digest),
+            ("--grade-files", given.grade_files),
         ] {
             if set {
                 return Err(format!("regional-scale-load: {name} needs --whole-nas"));
@@ -1516,6 +1533,8 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
         }
     } else if given.commands && !(given.pace && given.record) {
         return Err("regional-scale-load: --commands needs --pace and --record DIR".to_string());
+    } else if given.grade_files && !given.record {
+        return Err("regional-scale-load: --grade-files needs --record DIR".to_string());
     } else if given.frames_every && !given.frames_dir {
         return Err("regional-scale-load: --frames-every needs --frames-dir DIR".to_string());
     } else if given.frames_view && !given.frames_dir {
@@ -1704,6 +1723,7 @@ mod tests {
             real_pairs: 0,
             commands: None,
             safety_sha256: [0; 32],
+            track_bytes: 0,
         }
     }
 
@@ -2067,6 +2087,7 @@ mod tests {
             record: None,
             commands: None,
             safety_digest: false,
+            grade_files: false,
         };
         let run = run_whole_nas_events(&config, feed_seconds(&[1, 2, 3, 4, 5, 6])).unwrap();
         let seconds: Vec<u32> = run.updates.iter().map(|u| u.second).collect();

@@ -891,6 +891,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     written) stay on disk; `input-log.tsv` records the compressed bytes written and the window on disk each hour.
     `--safety-digest` chains a digest of the tracks and every alert list of each frame (printed as `safety digest`);
     a run with commands and the same run without give the same digest, which a test checks.
+  - **Files for the grader (row w2-66).** `--grade-files` (needs `--record DIR`) writes `tracks-HHHH.bin.gz`, one file
+    a UTC-agnostic hour of updates, compressed with `oa-deflate`: for every update a 16-byte header (update number,
+    frame time in Unix ns, track count) and a 28-byte record for each live track (address, position in 1e-7 degree,
+    altitude in feet, east and north velocity in millimetres a second, the tracker's flags), and `alerts.tsv`, a line
+    for each conflict-alert episode the session closed and, at the end, each still open. Terrain, final-monitor and
+    Mode C alerts are not in it yet. It changes no output of the run, which a test checks by the safety digest.
   - **Without flight plans.** Flight plans do not exist in this phase, so the conflict probe runs its cycle over no
     flights and probes no pair, route conformance counts every track as having no flight, the Mode C alert has no
     controlled track and forms no pair, and the level bust alert has no assigned altitude to hold a track to and looks

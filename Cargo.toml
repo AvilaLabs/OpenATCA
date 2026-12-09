@@ -78,6 +78,7 @@ members = [
     "tools/oa-ppb",
     "tools/oa-certification",
     "tools/oa-regional-input",
+    "tools/oa-fresh-day",
     "tools/oa-regional-session",
     "tools/oa-trace",
     "validation/oa-cov-check",
