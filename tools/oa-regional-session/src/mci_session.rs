@@ -344,7 +344,7 @@ impl MciTotals {
         let first = (limit_m / R95_BIN_M) as usize;
         self.r95_bins
             .get(side)
-            .map_or(0, |b| b.iter().skip(first - 1).sum())
+            .map_or(0, |b| b.iter().skip(first + 1).sum())
     }
 
     /// The radius, metres, that a fraction `q` of the tracks of a side are at or under, as the upper
@@ -857,7 +857,7 @@ impl MciSession {
                 } else if dlon < -180.0 {
                     dlon += 360.0;
                 }
-                if dlon.abs() * scale_floor / M_PER_DEG > reach_m + SCREEN_MARGIN_M {
+                if dlon.abs() * scale_floor * M_PER_DEG > reach_m + SCREEN_MARGIN_M {
                     continue;
                 }
                 let mut target = u.target;
