@@ -357,6 +357,11 @@ impl SessionRadar {
         fusion_set_apply_drill(&mut self.fusion, every);
     }
 
+    /// The rate of the fusion's drill, 0 when it is off.
+    pub fn drill(&self) -> u32 {
+        oa_track::fusion::fusion_apply_drill(&self.fusion)
+    }
+
     /// The fusion's counters.
     pub fn stats(&self) -> &oa_track::fusion::FusionStats {
         fusion_stats(&self.fusion)

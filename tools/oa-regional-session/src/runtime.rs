@@ -4974,6 +4974,12 @@ pub(crate) fn regional_set_radar(
     );
 }
 
+/// The rate of the radar fusion's drill, or none without a radar.
+#[cfg(test)]
+pub(crate) fn regional_radar_drill(runtime: &RegionalRuntime) -> Option<u32> {
+    surveillance::surveillance_radar(&runtime.surveillance).map(|r| r.drill())
+}
+
 /// The number of address-bearing radar plots the 3 NM mode can hold between two frames: the
 /// session's track capacity (`max_tracks` of the surveillance profile).
 pub(crate) fn regional_radar_capacity(runtime: &RegionalRuntime) -> usize {

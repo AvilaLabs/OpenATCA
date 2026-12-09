@@ -1695,6 +1695,12 @@ pub fn fusion_set_apply_drill(f: &mut Fusion, every: u32) {
     f.drill_seen = 0;
 }
 
+/// The rate of the apply drill, 0 when it is off.
+#[must_use]
+pub fn fusion_apply_drill(f: &Fusion) -> u32 {
+    f.drill_every
+}
+
 /// ADS-B reports the fusion took in that ended in none of its counted endings and are not still
 /// waiting (see [`FusionStats::adsb_late`]): each one is a report lost without a reason. Zero
 /// when every report ended in exactly one disposition. The endings are a refusal at the offer

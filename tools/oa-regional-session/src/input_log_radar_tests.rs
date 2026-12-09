@@ -433,3 +433,22 @@ fn a_replay_reproduces_the_key_changes_and_its_check_says_when_it_does_not() {
     .unwrap_err();
     assert!(error.contains("differs"), "{error}");
 }
+
+// The runtime's drill reaches the fusion, and a runtime with no radar takes it without effect.
+// REQ: OA-DSP-146
+#[test]
+fn the_runtimes_fusion_drill_sets_the_fusions_rate() {
+    let mut with = runtime(Some(false));
+    assert_eq!(radar_drill(&with), Some(0));
+    crate::runtime::regional_inject_fusion_drill(&mut with, 7);
+    assert_eq!(radar_drill(&with), Some(7));
+    crate::runtime::regional_inject_fusion_drill(&mut with, 0);
+    assert_eq!(radar_drill(&with), Some(0));
+    let mut without = runtime(None);
+    crate::runtime::regional_inject_fusion_drill(&mut without, 7);
+    assert_eq!(radar_drill(&without), None);
+}
+
+fn radar_drill(runtime: &RegionalRuntime) -> Option<u32> {
+    crate::runtime::regional_radar_drill(runtime)
+}

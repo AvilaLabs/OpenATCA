@@ -2182,6 +2182,20 @@ fn a_fusion_that_silently_drops_half_its_reports_steps_down_and_recovers() {
         c.fused_unexplained_adsb > 0 && c.fused_unexplained_plots > 0,
         "{c:?}"
     );
+    // The whole-run ledger holds each kind's drops: the sum of the fusion's own count and the
+    // reports in no ending.
+    let radar = surveillance_radar(&s).unwrap();
+    let (total, st) = (radar.ledger_total(), radar.stats());
+    assert!(
+        st.adsb_drill_dropped > 0 && st.plots_drill_dropped > 0,
+        "{st:?}"
+    );
+    assert_eq!(total.adsb_unexplained, st.adsb_drill_dropped, "{st:?}");
+    assert_eq!(total.plots_unexplained, st.plots_drill_dropped, "{st:?}");
+    assert_eq!(
+        total.drill_dropped,
+        st.adsb_drill_dropped + st.plots_drill_dropped
+    );
     let first_change = surveillance_raw_fallback(&s).log()[0];
     assert!(first_change.to_raw);
     assert_eq!(

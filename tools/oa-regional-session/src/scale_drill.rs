@@ -677,5 +677,16 @@ mod tests {
         assert!(shortfall_line(fused).ends_with(
             "; radar fusion: ADS-B reports 100 (unexplained 3), plots 50 (unexplained 2), dropped by the drill 5\n"
         ));
+        // A fusion that took in only one kind of report still shows.
+        let only_plots = crate::raw_fallback::RawFallbackCounts {
+            fused_offered_plots: 7,
+            ..plain
+        };
+        let only_adsb = crate::raw_fallback::RawFallbackCounts {
+            fused_offered_adsb: 7,
+            ..plain
+        };
+        assert!(shortfall_line(only_plots).contains("plots 7 (unexplained 0)"));
+        assert!(shortfall_line(only_adsb).contains("ADS-B reports 7 (unexplained 0)"));
     }
 }
