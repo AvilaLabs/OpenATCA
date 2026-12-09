@@ -8,6 +8,7 @@
 //! callsigns that two live addresses carry at once. Every table is bounded by the addresses in the
 //! hour, which a 24-bit address space caps at 2^25 entries.
 
+use crate::identity_claims::{callsign_usable, is_formation};
 use crate::input::{EventKind, NormalizedEvent};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,6 +62,10 @@ pub struct Measured {
     /// Times a report gave a callsign another live address (heard within the window) already had.
     pub shared_callsign_reports: u64,
     pub shared_callsign_distinct: u64,
+    /// Of the shared reports, those whose callsign has no usable shape (OA-TRK-448), and how many
+    /// callsigns that was: the rule ignores them and counts them here.
+    pub not_usable_reports: u64,
+    pub not_usable_callsigns: u64,
     /// Seconds in which each tag would show, summed over tracks, and the tracks that showed it.
     pub adr_track_seconds: u64,
     pub adr_tracks: u64,
@@ -93,6 +98,7 @@ pub struct Measure {
     back_until: BTreeMap<u32, i64>,
     back_tracks: BTreeSet<u32>,
     cs2_tracks: BTreeSet<u32>,
+    not_usable: BTreeSet<[u8; 8]>,
     examples: BTreeMap<[u8; 8], Example>,
     out: Measured,
 }
@@ -239,6 +245,10 @@ impl Measure {
             h.insert(address, at);
             if let Some(o) = other {
                 self.out.shared_callsign_reports += 1;
+                if !callsign_usable(&call) {
+                    self.out.not_usable_reports += 1;
+                    self.not_usable.insert(call);
+                }
                 self.shared.insert(call, ());
                 let apart = self.air.get(&o).map_or(f64::NAN, |b| {
                     distance_m((b.last_lat_e7, b.last_lon_e7), (latitude_e7, longitude_e7))
@@ -274,17 +284,34 @@ impl Measure {
                 let Some(h) = self.holders.get(call) else {
                     continue;
                 };
+                if !callsign_usable(call) {
+                    continue;
+                }
                 let live: Vec<u32> = h
                     .iter()
                     .filter(|(_, &t)| t <= now_ns && now_ns - t <= CLAIM_WINDOW_NS)
                     .map(|(&a, _)| a)
                     .collect();
-                if live.len() >= 2 {
+                // An address shows the tag when some other live holder is not its formation mate.
+                let at = |a: u32| {
+                    self.air
+                        .get(&a)
+                        .map_or((0, 0), |x| (x.last_lat_e7, x.last_lon_e7))
+                };
+                let shown: Vec<u32> = live
+                    .iter()
+                    .copied()
+                    .filter(|&a| {
+                        live.iter()
+                            .any(|&o| o != a && !is_formation(a, o, distance_m(at(a), at(o))))
+                    })
+                    .collect();
+                if !shown.is_empty() {
                     if let Some(e) = self.examples.get_mut(call) {
-                        e.track_seconds += live.len() as u64;
+                        e.track_seconds += shown.len() as u64;
                     }
-                    self.out.cs2_track_seconds += live.len() as u64;
-                    self.cs2_tracks.extend(live);
+                    self.out.cs2_track_seconds += shown.len() as u64;
+                    self.cs2_tracks.extend(shown);
                 }
             }
         }
@@ -305,6 +332,7 @@ impl Measure {
         }
         self.out.peak_births_5s = peak;
         self.out.shared_callsign_distinct = self.shared.len() as u64;
+        self.out.not_usable_callsigns = self.not_usable.len() as u64;
         self.out
     }
 }
@@ -351,6 +379,10 @@ pub fn report(m: &Measured) -> String {
     s.push_str(&format!(
         "reports of a callsign another live address held {} ({} callsigns)\n",
         m.shared_callsign_reports, m.shared_callsign_distinct
+    ));
+    s.push_str(&format!(
+        "callsign not usable (shape) on {} of those reports, {} callsigns\n",
+        m.not_usable_reports, m.not_usable_callsigns
     ));
     s.push_str(&format!(
         "tag ADR? {} track-seconds on {} tracks; CS2? {} track-seconds on {} tracks; CS? after a change back {} track-seconds on {} tracks\n",
@@ -509,6 +541,32 @@ mod tests {
         assert_eq!(out.examples.len(), 1);
         assert_eq!(out.examples[0].1.addresses, vec![1, 2]);
         assert!((out.examples[0].1.apart_m - 1_111_949.0).abs() < 2_000.0);
+    }
+
+    // Derivation: two military addresses with UAL123, 1 km apart, are a formation and show no tag;
+    // the same pair 53 km apart (0.48 degree of latitude) shows it for the 50 s of seconds 11 to 60
+    // on both (100 track-seconds); a civil pair 1 km apart shows it too (100); a callsign with no
+    // usable shape (TEST) shows nothing and is counted once as not usable.
+    #[test]
+    fn a_formation_and_an_unusable_callsign_show_no_tag() {
+        let run = |a: u32, b: u32, lat_b: i32, call: &[u8; 8]| {
+            let mut m = Measure::new();
+            m.push(&ev(a, 0, 0, 0, Some(call)));
+            m.push(&ev(b, 10, lat_b, 0, Some(call)));
+            m.push(&ev(0xC0_0000, 100, 0, 0, None));
+            m.finish()
+        };
+        let u = b"UAL123\0\0";
+        let near = run(0xAE_0001, 0xAE_0002, 90_000, u);
+        assert_eq!((near.cs2_track_seconds, near.cs2_tracks), (0, 0));
+        let far = run(0xAE_0001, 0xAE_0002, 4_800_000, u);
+        assert_eq!((far.cs2_track_seconds, far.cs2_tracks), (100, 2));
+        let civil = run(0xA0_0001, 0xA0_0002, 90_000, u);
+        assert_eq!((civil.cs2_track_seconds, civil.cs2_tracks), (100, 2));
+        let mixed = run(0xAE_0001, 0xA0_0002, 90_000, u);
+        assert_eq!(mixed.cs2_track_seconds, 100);
+        let test = run(0xA0_0001, 0xA0_0002, 90_000, b"TEST\0\0\0\0");
+        assert_eq!((test.cs2_track_seconds, test.not_usable_reports, test.not_usable_callsigns), (0, 1, 1));
     }
 
     #[test]

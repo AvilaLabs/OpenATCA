@@ -33,6 +33,7 @@ pub mod hold_console;
 pub mod holds;
 #[cfg(test)]
 mod holds_tests;
+pub mod identity_claims;
 pub mod identity_measure;
 pub mod input_log;
 mod input_log_codec;
