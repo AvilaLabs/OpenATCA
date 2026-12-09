@@ -3595,3 +3595,21 @@ fn a_pair_jittering_at_the_edge_of_the_gate_keeps_one_alert_and_one_that_left_is
     assert_eq!(gate_pair(&mut s, 2, 0.0, 1_910).cues.len(), 1);
     assert_eq!(gate_pair(&mut s, 3, 0.0, 1_899).cues.len(), 0);
 }
+
+// The pair lists hold every pair of a full frame: 120 pairs of 16 aircraft on a final, on
+// the 8 finals 960, and the session reserves exactly that so that a frame allocates nothing.
+// REQ: OA-DSP-172
+#[test]
+fn the_pair_lists_are_reserved_for_every_pair_of_a_full_frame() {
+    use crate::wake_session::MAX_PAIRS;
+    use oa_terminal_aids::in_trail::MAX_AIRCRAFT;
+    assert_eq!(MAX_PAIRS, 960);
+    assert_eq!(
+        MAX_PAIRS,
+        MAX_FINALS * (MAX_AIRCRAFT * (MAX_AIRCRAFT - 1) / 2)
+    );
+    let s = session();
+    let b = s.buffers();
+    assert!(b[4].1 >= 960 && b[5].1 >= 960, "{b:?}");
+    assert!(b[4].1 < 2 * 960 && b[5].1 < 2 * 960, "{b:?}");
+}

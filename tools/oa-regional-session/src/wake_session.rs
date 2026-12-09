@@ -47,7 +47,7 @@ pub const MAX_FINALS: usize = 8;
 /// The most cues one frame keeps: every pair of every final at capacity.
 pub const MAX_CUES: usize = MAX_FINALS * (MAX_AIRCRAFT - 1);
 /// The most pairs a frame can gate: every aircraft with every one ahead of it on every final.
-const MAX_PAIRS: usize = MAX_FINALS * (MAX_AIRCRAFT * (MAX_AIRCRAFT - 1) / 2);
+pub(crate) const MAX_PAIRS: usize = MAX_FINALS * (MAX_AIRCRAFT * (MAX_AIRCRAFT - 1) / 2);
 const _: () = assert!(MAX_CUES <= oa_display::core::wake_cue::MAX_CUES);
 /// The most alert starts and ends the log holds. Our own choice; the rest are counted and the
 /// status row says so.

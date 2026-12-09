@@ -504,6 +504,11 @@
       "requirement_id": "OA-DSP-172",
       "file": "tools/oa-regional-session/src/wake_session_tests.rs",
       "test_name": "a_pair_jittering_at_the_edge_of_the_gate_keeps_one_alert_and_one_that_left_is_new_again"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_pair_lists_are_reserved_for_every_pair_of_a_full_frame"
     }
   ],
   "proof_refs": []
