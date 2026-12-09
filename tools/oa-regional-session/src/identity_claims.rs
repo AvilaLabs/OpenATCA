@@ -24,9 +24,10 @@ fn text(callsign: &[u8; 8]) -> &[u8] {
 
 /// Whether the callsign has a shape a real one has: an airline callsign (three letters, a digit,
 /// then up to three letters or digits), a US registration (N, a digit 1 to 9, then up to four
-/// letters or digits) or five letters (a foreign registration without its hyphen). Capital
-/// letters only. Anything else (`00000000`, `TEST`, `VFR`, `N`, `AAAAAAA`, `FFAB123`) is not a
-/// callsign for the rule.
+/// letters or digits), five letters (a foreign registration without its hyphen) or a military
+/// tactical callsign (4 to 6 letters, then 1 to 3 digits, 7 characters at most: `BLEED31`,
+/// `FFAB123`). Capital letters only. Anything else (`00000000`, `TEST`, `VFR`, `N`, `AAAAAAA`) is
+/// not a callsign for the rule.
 #[must_use]
 pub fn callsign_usable(callsign: &[u8; 8]) -> bool {
     let t = text(callsign);
@@ -44,7 +45,12 @@ pub fn callsign_usable(callsign: &[u8; 8]) -> bool {
         && t.get(1).is_some_and(|b| (b'1'..=b'9').contains(b))
         && t.iter().skip(2).all(alnum);
     let five_letters = t.len() == 5 && t.iter().all(letter);
-    airline || us_registration || five_letters
+    let letters = t.iter().take_while(|b| letter(b)).count();
+    let tactical = t.len() <= 7
+        && (4..=6).contains(&letters)
+        && (1..=3).contains(&(t.len() - letters))
+        && t.iter().skip(letters).all(digit);
+    airline || us_registration || five_letters || tactical
 }
 
 /// Whether the address is in the US military block.
@@ -78,12 +84,14 @@ mod tests {
 
     // Derivation: the airline shape is 3 letters, a digit, up to 3 more letters or digits, so 4 to
     // 7 characters; the US registration is N, 1 to 9, up to 4 more, so 2 to 6; five letters is a
-    // foreign registration. Each edge is tried once inside and once outside.
+    // foreign registration; the tactical form is 4 to 6 letters then 1 to 3 digits in at most 7
+    // characters, so 5 to 7. Each edge is tried once inside and once outside.
     #[test]
     fn the_callsign_shapes_are_accepted_at_their_edges_and_refused_outside_them() {
         for good in [
             "UAL1", "UAL123", "UAL1234", "UAL1ABC", "UAL12AB", "N1", "N898PJ", "N12345", "N9ABCD",
-            "ABCDE", "ABCDE   ",
+            "ABCDE", "ABCDE   ", "BLEED31", "FFAB123", "GOLD41", "ABCD1", "ABCDEF1", "ABCDE12",
+            "ABCD123", "UALA23",
         ] {
             let mut c = pad(good.trim_end());
             if good.ends_with(' ') {
@@ -93,8 +101,8 @@ mod tests {
         }
         for bad in [
             "", "N", "N0", "N0123", "N898PJX", "N898PJ1", "UAL", "UA1", "UAL12345", "UAL1ABCD",
-            "UALA23", "FFAB123", "BLEED31", "GOLD41", "00000000", "TEST", "VFR", "AAAAAAA", "ABCD",
-            "ABCDEF", "ual123", "UAL 123", "UAL12-3", "1UAL12",
+            "ABCD1234", "ABCDE123", "ABCDEF12", "ABCDEFG1", "ABCD12E", "00000000", "TEST", "VFR",
+            "AAAAAAA", "ABCD", "ABCDEF", "ual123", "UAL 123", "UAL12-3", "1UAL12",
         ] {
             assert!(!callsign_usable(&pad(bad)), "{bad}");
         }
