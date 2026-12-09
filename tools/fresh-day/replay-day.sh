@@ -54,7 +54,12 @@ export OPENATCA_DATA=$root
 status=0
 "$out/regional-scale-load" --whole-nas --daily --pace --progress \
     --clip "$clip" --snapshot "$snapshot" ${seconds:+--to "$seconds"} \
-    --record "$out" > "$out/report.txt" 2> "$out/run.log" || status=$?
+    --record "$out" > "$out/report.txt" 2> "$out/run.log" &
+child=$!
+# The unit's stop reaches this shell only: pass it on, so the replay is not left running.
+trap 'kill "$child" 2>/dev/null || true' TERM INT
+wait "$child" || status=$?
+if [ "$status" -gt 128 ]; then wait "$child" 2>/dev/null || true; fi
 echo "$status" > "$out/exit-status"
 [ "$status" = 0 ] || echo "the run exited $status: $(tail -n 3 "$out/run.log" | tr '\n' ' ')" > "$out/SKIPPED"
 exit "$status"

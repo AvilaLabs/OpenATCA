@@ -1,0 +1,7 @@
+[Unit]
+Description=Watch the fresh day replay of %i
+[Service]
+Type=simple
+Environment=OA_DATA=%h/Documents/Avila-Labs/openatca-data
+ExecStart=%h/Documents/Avila-Labs/openatca-audit/fresh-day/tools/fresh-day/watch-day.sh --day %i
+Restart=no
