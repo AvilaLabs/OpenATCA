@@ -64,7 +64,8 @@ impl Default for FeedInterval {
 }
 
 fn bin_of(gap_ns: i64) -> usize {
-    usize::try_from(gap_ns / BIN_NS).map_or(BINS - 1, |b| b.min(BINS - 1))
+    // Only a gap above zero is taken, so the quotient is never negative.
+    usize::try_from(gap_ns / BIN_NS).unwrap_or(0).min(BINS - 1)
 }
 
 impl FeedInterval {
@@ -154,15 +155,16 @@ impl FeedInterval {
             return;
         }
         let need = n.div_ceil(2);
+        // The counts add up to `n`, which is at least `need`, so a bin always reaches it.
         let mut seen = 0;
-        let mut median_bin = BINS - 1;
-        for (k, count) in self.total.iter().enumerate() {
-            seen += count;
-            if seen >= need {
-                median_bin = k;
-                break;
-            }
-        }
+        let median_bin = self
+            .total
+            .iter()
+            .position(|count| {
+                seen += count;
+                seen >= need
+            })
+            .unwrap_or(0);
         let raw = median_bin as i64 * BIN_NS;
         let held = raw.clamp(MIN_INTERVAL_NS, MAX_INTERVAL_NS);
         self.held_low += u64::from(raw < MIN_INTERVAL_NS);
