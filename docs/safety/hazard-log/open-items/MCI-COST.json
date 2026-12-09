@@ -2,5 +2,5 @@
   "type": "UNMET",
   "id": "MCI-COST",
   "revisit": true,
-  "detail": "The alert costs about 2.0 to 2.7 ms of a 36 ms step on the continental hour (about 6 %), the building of the track rows about 0.75 ms and the pairs 0.5 to 1.7 ms. Revisit after 0.1.0: sort a compact key and not the full rows, and avoid the midpoint trigonometry for pairs the screen drops."
+  "detail": "The alert costs about 2.0 to 2.7 ms of a 36 ms step on the continental hour with flight plans (about 6 %), the building of the track rows about 0.75 ms and the pairs 0.5 to 1.7 ms. The pairs that cannot pass the reach test no longer cost the midpoint trigonometry (OA-DSP-134); the pair counts are unchanged (tested). On the public hour, which has no flight plans and so no controlled pair, the stage clock gives the same 2.0 % of the step before and after (final monitor and CRDA, 1,028 us at the median of a 50.3 ms step on main, 655 us of a 31.6 ms step on this commit, two runners); the cost with controlled tracks is not measured here, because the day with flight plans is local only."
 }

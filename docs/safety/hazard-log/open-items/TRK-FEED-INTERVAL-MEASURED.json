@@ -1,6 +1,6 @@
 {
   "type": "UNMET",
   "id": "TRK-FEED-INTERVAL-MEASURED",
-  "revisit": false,
-  "detail": "OA-TRK-012: the expected interval of a feed (feed_interval.rs) is built and tested, and its effect on the real recorded hour (coasting share and alert counts before and after, digests that move) is not yet measured. Close with the measurement of row w2-62 (measure.yml nuisance on origin/main and on this commit)."
+  "revisit": true,
+  "detail": "OA-TRK-012: the expected interval of a feed (feed_interval.rs) takes coasting on the 17 November 2026 hour from 64.37 % to 28.94 % of track-frames (alerts raised 416,538 to 403,156), the interval settling at 3,125 ms, raised to 1 s in 3 of 3,599 seconds and never lowered to 15 s. 27 of the 20,510 onset alerts of the run with no bound are not open at their onset second with it on (0 with it off); 26 of the 27 open 1 to 6 s after onset (14 at 1 s), one does not open again within the event. A track no longer coasting between reports of a thinned feed is not widened by the coasting flag, so a pair that the wider alert caught by luck is caught later. Not accepted: the bar is none lost."
 }
