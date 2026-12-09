@@ -106,6 +106,8 @@ pub struct Example {
     /// Distance between the two aircraft when found, metres.
     pub apart_m: f64,
     pub reports: u64,
+    /// Track-seconds `CS2?` would show for this callsign.
+    pub track_seconds: u64,
 }
 
 /// Great-circle distance, metres, of two points in 1e-7 degrees (a measurement, not a track
@@ -247,6 +249,7 @@ impl Measure {
                     last_ns: at,
                     apart_m: apart,
                     reports: 0,
+                    track_seconds: 0,
                 });
                 e.last_ns = e.last_ns.max(at);
                 e.reports += 1;
@@ -277,6 +280,9 @@ impl Measure {
                     .map(|(&a, _)| a)
                     .collect();
                 if live.len() >= 2 {
+                    if let Some(e) = self.examples.get_mut(call) {
+                        e.track_seconds += live.len() as u64;
+                    }
                     self.out.cs2_track_seconds += live.len() as u64;
                     self.cs2_tracks.extend(live);
                 }
@@ -358,13 +364,14 @@ pub fn report(m: &Measured) -> String {
             .collect();
         let addrs: Vec<String> = e.addresses.iter().map(|a| format!("{a:06X}")).collect();
         s.push_str(&format!(
-            "shared callsign [{}] addresses {} from {} s to {} s ({} reports), {:.0} m apart when found\n",
+            "shared callsign [{}] addresses {} from {} s to {} s ({} reports), {:.0} m apart when found, {} track-seconds\n",
             text,
             addrs.join(","),
             e.first_ns / SECOND_NS,
             e.last_ns / SECOND_NS,
             e.reports,
-            e.apart_m
+            e.apart_m,
+            e.track_seconds
         ));
     }
     s
