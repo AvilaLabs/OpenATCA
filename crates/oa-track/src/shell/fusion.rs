@@ -4397,11 +4397,12 @@ fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &
     tracker_update(&mut f.tracker, &dj.m, out);
     let after = tracker_stats(&f.tracker);
     let (applied, jumped) = (after.applied > before, after.jump_rejected > jumps);
-    if tracker_report_mark(after) == mark {
-        f.stats.plots_apply_unexplained += 1;
-    } else {
-        f.stats.plots_applied += 1;
-    }
+    note_ending(
+        &mut f.stats.plots_applied,
+        &mut f.stats.plots_apply_unexplained,
+        mark,
+        tracker_report_mark(after),
+    );
     if applied {
         explain_evidence(f, dj.key, radar, p);
         note_plot_residual(f, dj.key, radar, &dj.m, p);
@@ -4497,16 +4498,42 @@ fn drill_drops(f: &mut Fusion) -> bool {
 fn tally_decisions(f: &mut Fusion) {
     let st = &mut f.stats;
     for d in &f.bucket_dec {
-        let slot = match d.kind {
-            D_APPLY => &mut st.plots_decided_apply,
-            D_HELD => &mut st.plots_decided_held,
-            D_REFUSED => &mut st.plots_decided_refused,
-            D_MISMATCH => &mut st.plots_decided_mismatch,
-            D_DEFERRED => &mut st.plots_decided_deferred,
-            D_UNASSIGNED => &mut st.plots_decided_unassigned,
-            _ => &mut st.plots_decided_unknown,
-        };
-        *slot += 1;
+        tally_kind(st, d.kind);
+    }
+}
+
+/// Counts one plot decision of `kind`; a kind the list does not know goes to its own count.
+fn tally_kind(st: &mut FusionStats, kind: u8) {
+    let slot = match kind {
+        D_APPLY => &mut st.plots_decided_apply,
+        D_HELD => &mut st.plots_decided_held,
+        D_REFUSED => &mut st.plots_decided_refused,
+        D_MISMATCH => &mut st.plots_decided_mismatch,
+        D_DEFERRED => &mut st.plots_decided_deferred,
+        D_UNASSIGNED => &mut st.plots_decided_unassigned,
+        _ => &mut st.plots_decided_unknown,
+    };
+    *slot += 1;
+}
+
+/// Counts what became of one applied report: `applied` when the tracker's disposition mark moved,
+/// `unexplained` when it did not.
+fn note_ending(applied: &mut u64, unexplained: &mut u64, mark_before: u64, mark_after: u64) {
+    if mark_after == mark_before {
+        *unexplained += 1;
+    } else {
+        *applied += 1;
+    }
+}
+
+/// Counts one push to the bucket's event list; `lost` when the list was full. An ADS-B event
+/// (`src` 0) or an applied-plot event (`src` 1) lost is also counted for its kind.
+fn note_event_lost(st: &mut FusionStats, full: &mut u64, lost: bool, src: u8) {
+    *full += u64::from(lost);
+    match src {
+        0 => st.adsb_scratch_lost += u64::from(lost),
+        1 => st.plots_scratch_lost += u64::from(lost),
+        _ => {}
     }
 }
 
@@ -4531,8 +4558,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             idx: i,
         };
         let lost = !push_within(&mut evs, ev);
-        full += u64::from(lost);
-        f.stats.adsb_scratch_lost += u64::from(lost);
+        note_event_lost(&mut f.stats, &mut full, lost, ev.src);
     }
     let split_on = f.split.is_some();
     let use_address = f.cfg.use_address;
@@ -4563,8 +4589,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                     idx: r * 1_000_000 + j,
                 };
                 let lost = !push_within(&mut evs, ev);
-                full += u64::from(lost);
-                f.stats.plots_scratch_lost += u64::from(lost && src == 1);
+                note_event_lost(&mut f.stats, &mut full, lost, src);
             }
         }
     }
@@ -4581,11 +4606,12 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 let mark = tracker_report_mark(tracker_stats(&f.tracker));
                 let before = tracker_stats(&f.tracker).applied;
                 addr_adopt::apply_report(f, m, out);
-                if tracker_report_mark(tracker_stats(&f.tracker)) == mark {
-                    f.stats.adsb_unexplained += 1;
-                } else {
-                    f.stats.adsb_applied += 1;
-                }
+                note_ending(
+                    &mut f.stats.adsb_applied,
+                    &mut f.stats.adsb_unexplained,
+                    mark,
+                    tracker_report_mark(tracker_stats(&f.tracker)),
+                );
                 // Registration trusts only what the tracker took.
                 if tracker_stats(&f.tracker).applied > before {
                     note_adsb(f, m);
@@ -12218,6 +12244,8 @@ pub use addr_adopt::{
 };
 #[cfg(test)]
 mod addr_adopt_tests;
+#[cfg(test)]
+mod ledger_tests;
 #[cfg(test)]
 mod no_hop_tests;
 #[cfg(test)]
