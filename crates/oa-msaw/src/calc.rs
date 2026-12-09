@@ -871,6 +871,22 @@ mod proofs {
         kani::cover!(true, "the_airport_area_floor_is_never_below_terrain_or_obstacles_plus_the_area_clearance reaches its end");
     }
 
+    // REQ: OA-MSAW-093
+    #[kani::proof]
+    fn a_longitude_difference_is_the_short_way_round_and_never_over_half_a_turn() {
+        let (to, from): (i32, i32) = (kani::any(), kani::any());
+        let d = lon_diff_e7(to, from);
+        let plain = f64::from(to) - f64::from(from);
+        assert!(d.abs() <= 1.8e9);
+        // The plain difference, or the plain one a whole turn (3.6e9 in 1e-7 degree) away.
+        assert!(d == plain || d == plain - 3.6e9 || d == plain + 3.6e9);
+        // Inside half a turn the difference is the plain one.
+        if plain.abs() <= 1.8e9 {
+            assert!(d == plain);
+        }
+        kani::cover!(true, "a_longitude_difference_is_the_short_way_round_and_never_over_half_a_turn reaches its end");
+    }
+
     // The plan-level property (a row past the hold is never planned) did not finish in 10 minutes
     // under Kani (msaw_plan with its allocation); it is a test (OA-MSAW-065). What is proved is the
     // classification msaw_plan switches on.

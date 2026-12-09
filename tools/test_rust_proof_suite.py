@@ -127,13 +127,13 @@ class SuiteConfigurationTests(unittest.TestCase):
         registry, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
         self.assertIsNotNone(registry)
-        self.assertEqual(registry["expected_proof_count"], 94)
-        self.assertEqual(len({p["id"] for p in registry["proofs"]}), 94)
+        self.assertEqual(registry["expected_proof_count"], 96)
+        self.assertEqual(len({p["id"] for p in registry["proofs"]}), 96)
         self.assertEqual(
             sum(p["enabled"] for p in registry["proofs"]),
             sum(not p["experimental"] for p in registry["proofs"]),
         )
-        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 85)
+        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 87)
         experimental = {p["id"] for p in registry["proofs"] if p["experimental"]}
         self.assertEqual(experimental, {
             "tracker-numerical-refusal-rollback",
@@ -158,10 +158,12 @@ class SuiteConfigurationTests(unittest.TestCase):
             "msaw-corridor-floor-above-terrain",
             "msaw-airport-area-floor-above-terrain-and-obstacles",
             "msaw-stale-altitude-classed-lost",
+            "msaw-longitude-difference-short-way",
+            "msaw-corridor-column-fold",
         })
         for proof in msaw.values():
             self.assertTrue(proof["enabled"] and not proof["experimental"])
-            self.assertTrue(proof["harness"].startswith("calc::proofs::"))
+            self.assertTrue(proof["harness"].startswith(("calc::proofs::", "corridor::proofs::")))
             self.assertEqual(proof["tier"], "push")
 
     def test_the_runway_occupancy_proof_is_registered_with_its_covers(self):
@@ -287,7 +289,7 @@ class SuiteConfigurationTests(unittest.TestCase):
         for added in ("safety-future-report-recovery", "replay-clock-vote", "fixed-map-two-slots"):
             self.assertIn(added, local)
             local.remove(added)
-        self.assertEqual(len(local), 20)
+        self.assertEqual(len(local), 22)
         self.assertTrue(all(i.startswith(("asterix-", "adsb-", "msaw-")) for i in local))
 
     def test_the_source_harness_set_equals_the_registry_set(self):

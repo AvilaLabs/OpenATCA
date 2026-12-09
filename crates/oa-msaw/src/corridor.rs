@@ -327,6 +327,27 @@ pub fn corridor_runway_elev_at(
     best
 }
 
+#[cfg(kani)]
+mod proofs {
+    //! Kani proof harnesses (docs/VERIFICATION.md). Compiled only under `cargo kani`.
+    use super::*;
+
+    // REQ: OA-MSAW-093
+    #[kani::proof]
+    fn a_folded_column_is_a_column_of_the_ring_and_the_same_one_modulo_a_turn() {
+        let col: i32 = kani::any();
+        let folded = fold_col(col);
+        let half = RING_CELLS / 2;
+        assert!(folded >= -half && folded < half);
+        assert!((i64::from(folded) - i64::from(col)).rem_euclid(i64::from(RING_CELLS)) == 0);
+        // A column already inside the ring is unchanged.
+        if col >= -half && col < half {
+            assert!(folded == col);
+        }
+        kani::cover!(true, "a_folded_column_is_a_column_of_the_ring_and_the_same_one_modulo_a_turn reaches its end");
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::expect_used,
