@@ -957,7 +957,7 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // 86ef444b...b524). Checked by dumping all 300 frames on the base and on this change: the only differences are
 // the frame hashes, the count in the `DATA BLOCK +n NOT PLACED` notice (it falls, and the notice is
 // gone from 37 frames) and the count in the `MAP LABELS YIELDED` notice;
-// every track, alert, receipt and counter is identical. The output digest is now db8b6531...2f66 (was 2ecd3b06...8924).
+// every track, alert, receipt and counter is identical. The output digest is now fb15a614...d282 (was db8b6531...2f66, and before that 2ecd3b06...8924); the move is the three flood counters in the frame text (OA-TRK-450).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -969,6 +969,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "db8b653162dd7f86e2e4b0d20b235c3c4d7da2cf6ee609421650e1282b542f66"
+        "fb15a6146e6ff01db641c8e8df52c52b4f9f07473eeb638ab19264b0cb08d282"
     );
 }
