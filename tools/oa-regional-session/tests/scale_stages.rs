@@ -86,6 +86,7 @@ fn sample(step_ns: u64, stage_ns: [u64; STAGE_COUNT]) -> FrameSample {
         cpu_ns: 0,
         wait_ns: 0,
         ca_reference_ns: 0,
+        ca_track_work_max: 0,
         stage_ns,
         pass_counts: Default::default(),
         shadow: Default::default(),

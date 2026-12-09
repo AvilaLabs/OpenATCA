@@ -3203,6 +3203,11 @@ pub(crate) fn surveillance_take_ca_onsets(
 }
 
 /// The conflict-alert settings this session runs on.
+/// The most grid work one track's search spent in the last conflict-alert cycle.
+pub(crate) fn surveillance_ca_track_work_max(s: &Surveillance) -> u64 {
+    oa_ca::ca_last_max_track_work(&s.ca)
+}
+
 pub(crate) fn surveillance_ca_run_settings(s: &Surveillance) -> CaRunSettings {
     s.ca_run
 }

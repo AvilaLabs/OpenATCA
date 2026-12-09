@@ -18,8 +18,8 @@ use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
     AF_GROUND_CLOSED, AF_IDENTITY_UNCONFIRMED, AF_ONE_GROUND, AF_RADAR_ONLY, AF_RATE_UNKNOWN,
     AF_SUPPRESSED, AF_UNCERTAIN, COAST_V_ALLOWANCE_FT, F_COAST, F_IDENTITY_UNCONFIRMED,
-    F_R95_CLAMPED, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM,
-    ON_GROUND,
+    F_R95_CLAMPED, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, F_UNSCANNED, MAX_ABS_ALT_FT,
+    MAX_ABS_VRATE_FPM, ON_GROUND,
 };
 use crate::volume::pair_minima;
 
@@ -202,7 +202,7 @@ fn load(st: &mut CaState, rows: &[CaTrack], stats: &mut CycleStats) -> u64 {
             stats.rows_over_capacity += 1;
         } else {
             let mut o = *o;
-            o.flags &= !F_R95_CLAMPED;
+            o.flags &= !(F_R95_CLAMPED | F_UNSCANNED);
             let r = f64::from(o.r95_m);
             if !(r.is_finite() && (0.0..=cap).contains(&r)) {
                 if r.is_finite() && r > cap {
@@ -238,6 +238,15 @@ fn load(st: &mut CaState, rows: &[CaTrack], stats: &mut CycleStats) -> u64 {
 }
 
 /// True if a row with this address is in the cycle's loaded rows (they are in address order).
+/// Whether the track of `addr` is here and the grid scan did not reach it this cycle.
+fn unscanned(st: &CaState, addr: u32) -> bool {
+    st.obs
+        .binary_search_by_key(&addr, |o| o.addr)
+        .ok()
+        .and_then(|at| st.obs.get(at))
+        .is_some_and(|o| o.flags & F_UNSCANNED != 0)
+}
+
 fn present(st: &CaState, addr: u32) -> bool {
     st.obs.binary_search_by_key(&addr, |o| o.addr).is_ok()
 }
@@ -1004,14 +1013,12 @@ fn ca_cycle_inner(
         keep_pair(st, &c, t_ns);
     }
     if stats.tracks_unscanned > 0 {
-        let first = st.obs.len() - (stats.tracks_unscanned as usize).min(st.obs.len());
-        let from = st.obs.get(first).map_or(u32::MAX, |o| o.addr);
-        // Tracks are in address order: an unscanned track has an address at or above `from`.
+        // The tracks the scan did not reach carry `F_UNSCANNED`.
         for p in 0..st.open.len() {
             let Some(e) = st.open.get(p).map(|o| (o.addr_a, o.addr_b)) else {
                 break;
             };
-            if e.0 >= from || e.1 >= from {
+            if unscanned(st, e.0) || unscanned(st, e.1) {
                 keep_alive(st, e.0, e.1, t_ns);
             }
         }

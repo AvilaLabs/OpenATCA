@@ -362,6 +362,11 @@ fn callsigns_equal(left: &[u8; 8], right: &[u8; 8]) -> bool {
     body(left).zip(body(right)).is_some_and(|(a, b)| a == b)
 }
 
+/// The most grid work one track's search spent in the last conflict-alert cycle.
+pub(crate) fn regional_ca_track_work_max(runtime: &RegionalRuntime) -> u64 {
+    surveillance::surveillance_ca_track_work_max(&runtime.surveillance)
+}
+
 // A7.2: cold subsystem composition. All core memory belongs to its originating subsystem.
 pub struct RegionalRuntime {
     model: Model,

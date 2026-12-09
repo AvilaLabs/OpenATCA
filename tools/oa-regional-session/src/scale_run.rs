@@ -90,6 +90,8 @@ pub struct FrameSample {
     pub wait_ns: u64,
     /// On-CPU nanoseconds of a standalone CA cycle on the same tracks; 0 when not asked for.
     pub ca_reference_ns: u64,
+    /// The most grid work one track's search spent in the frame's conflict-alert cycle.
+    pub ca_track_work_max: u64,
     /// Nanoseconds of the step in each stage of [`crate::stage_clock::Stage`], in its order; all
     /// zero when the stage clock is off.
     pub stage_ns: [u64; STAGE_COUNT],
@@ -487,6 +489,7 @@ pub fn measure_step(
         cpu_ns: cpu_after.saturating_sub(cpu_before),
         wait_ns: wait_after.saturating_sub(wait_before),
         ca_reference_ns: 0,
+        ca_track_work_max: crate::runtime::regional_ca_track_work_max(runtime),
         stage_ns,
         pass_counts,
         shadow,
@@ -824,6 +827,11 @@ pub fn report_body(result: &RunResult) -> String {
             format!("{}", all_ns / all_pairs.max(1)),
         );
     }
+    line(
+        &mut out,
+        "CA busiest track's grid work",
+        four(spread(result, |f| f.ca_track_work_max)),
+    );
     let off = spread(result, |f| f.counters.display_off_screen);
     let refused = spread(result, |f| f.counters.display_refused);
     line(

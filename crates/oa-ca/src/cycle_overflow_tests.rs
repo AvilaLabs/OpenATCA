@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use oa_safety::net::{state_table_new, NetReport};
 
 use crate::cycle_equiv::config;
+use crate::grid::TRACK_WORK_CAP;
 use crate::types::{CaTrack, AIRBORNE, F_UNBACKED, NO_REPORT_RATE};
 use crate::{
     alert_log_clear, alert_log_new, ca_cycle, ca_new, event_log_clear, event_log_new, CaState,
@@ -170,41 +171,95 @@ fn a_table_full_of_backed_pairs_takes_no_unbacked_pair_and_keeps_the_cursor() {
     assert_eq!(run.st.rot, 0);
 }
 
-// Timing aid for the flood on the scale profile (release, `--ignored --nocapture`).
-#[test]
-#[ignore = "timing aid"]
-fn time_a_flood_cycle() {
-    let n = 12_000u32;
+/// A stack of `stack` tracks on one spot with the lowest addresses, then `spread` aircraft apart.
+fn stack_and_spread(stack: u32, spread: u32) -> Vec<CaTrack> {
+    let mut rows: Vec<CaTrack> = (0..stack).map(|k| still(k + 1, 0, true)).collect();
+    for k in 0..spread {
+        let mut t = still(100_000 + k, 0, true);
+        // One degree of longitude apart: far outside any search radius of another.
+        t.lon_deg = -120.0 + f64::from(k) * 0.9;
+        t.lat_deg = 30.0 + f64::from(k % 5);
+        rows.push(t);
+    }
+    rows
+}
+
+fn run_with(rows: &[CaTrack], work_budget: u64, cycles: usize) -> (Run, Vec<Vec<bool>>) {
     let mut c = config();
-    c.max_tracks = 12_288;
-    c.max_open = 32_768;
-    c.max_candidates = 140_000;
-    c.eval_budget = 140_000;
-    c.work_budget = 1_572_864;
-    let mut st = ca_new(&c).unwrap();
-    let mut alerts = alert_log_new(32_768).unwrap();
-    let mut events = event_log_new(4_096).unwrap();
-    let mut net = state_table_new(10 * S, S).unwrap();
-    let rows: Vec<CaTrack> = (0..n).map(|k| still(k + 1, k % 4, true)).collect();
-    for cycle in 1..=3 {
-        alert_log_clear(&mut alerts);
-        event_log_clear(&mut events);
-        let t = std::time::Instant::now();
-        let out = ca_cycle(
-            &mut st,
-            cycle * S,
-            &rows,
-            &mut alerts,
-            &mut events,
-            &mut net,
-        );
-        std::eprintln!(
-            "cycle {cycle}: {} ms, candidates {} dropped {} evaluated {} grid_work {}",
-            t.elapsed().as_millis(),
-            out.stats.candidates,
-            out.stats.candidates_dropped,
-            out.stats.evaluated,
-            out.stats.grid_work
+    c.max_tracks = rows.len();
+    c.max_candidates = 64;
+    c.eval_budget = 64;
+    c.work_budget = work_budget;
+    let mut run = Run::new(64);
+    run.st = ca_new(&c).unwrap();
+    let mut reached = Vec::new();
+    for _ in 0..cycles {
+        run.cycle(rows);
+        reached.push(
+            run.st
+                .obs
+                .iter()
+                .map(|o| o.flags & crate::types::F_UNSCANNED == 0)
+                .collect(),
         );
     }
+    (run, reached)
+}
+
+// A stack of 500 tracks with the lowest addresses spends the whole work budget before the 100
+// aircraft after them are reached. The scan starts each cycle at the first track the last one did
+// not reach, so every aircraft is reached within ceil(tracks x TRACK_WORK_CAP / work budget)
+// cycles, and the net says so (tracks_unscanned) in each cycle that left tracks out.
+// REQ: OA-CA-073
+#[test]
+fn a_stack_that_spends_the_work_budget_leaves_no_track_unscanned_for_more_than_the_stated_cycles() {
+    let rows = stack_and_spread(500, 100);
+    let budget = 40_000u64;
+    let bound = (rows.len() as u64 * TRACK_WORK_CAP).div_ceil(budget) as usize;
+    let (run, reached) = run_with(&rows, budget, bound);
+    assert!(
+        run.st.totals.tracks_unscanned > 0,
+        "the stack must exhaust the budget"
+    );
+    let first_reached = |k: usize| reached.iter().position(|cycle| cycle[k]);
+    for k in 0..rows.len() {
+        let at = first_reached(k);
+        assert!(
+            at.is_some_and(|c| c < bound),
+            "track {k} reached at {at:?}, bound {bound}"
+        );
+    }
+    // The stack is cut short each cycle and the aircraft after it are reached long before the bound.
+    let last = rows.len() - 1;
+    assert!(
+        first_reached(last).unwrap() <= 10,
+        "{:?}",
+        first_reached(last)
+    );
+}
+
+// A spread of aircraft such as the 17 Nov hour holds never meets the limit of a track's work and
+// leaves none unscanned.
+// REQ: OA-CA-073
+#[test]
+fn a_real_hour_like_spread_never_meets_the_per_track_limit() {
+    let rows = stack_and_spread(0, 2_000);
+    let (run, reached) = run_with(&rows, 10_000_000, 3);
+    assert_eq!(run.st.totals.tracks_unscanned, 0);
+    assert!(reached.iter().all(|cycle| cycle.iter().all(|r| *r)));
+    assert!(crate::ca_last_max_track_work(&run.st) * 10 < TRACK_WORK_CAP);
+}
+
+// A stack bigger than a track's limit cuts every one of its tracks at the limit, counts each as
+// unscanned, and still reaches the aircraft after it in the same cycle.
+// REQ: OA-CA-073
+#[test]
+fn a_track_in_a_stack_stops_at_its_limit_and_is_counted() {
+    let stack = TRACK_WORK_CAP as u32 + 100;
+    let rows = stack_and_spread(stack, 20);
+    let (run, reached) = run_with(&rows, u64::MAX / 2, 1);
+    assert_eq!(crate::ca_last_max_track_work(&run.st), TRACK_WORK_CAP);
+    assert_eq!(run.st.totals.tracks_unscanned, u64::from(stack));
+    assert!(reached[0][stack as usize..].iter().all(|r| *r));
+    assert!(reached[0][..stack as usize].iter().all(|r| !*r));
 }
