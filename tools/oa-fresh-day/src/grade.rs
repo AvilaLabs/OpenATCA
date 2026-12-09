@@ -301,7 +301,7 @@ pub fn report(t: &mut Totals) -> String {
         ),
     ];
     for (set, values, name) in sets {
-        values.sort_unstable_by(oa_math::cmp_canon_f64);
+        values.sort_unstable_by(|a, b| oa_math::cmp_canon_f64(*a, *b));
         out.push_str(&format!(
             "{set}\t{name}\t{}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\n",
             values.len(),
