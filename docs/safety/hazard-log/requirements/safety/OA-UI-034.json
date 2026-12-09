@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-034",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A click that accepts a handoff on an aircraft not offered to the position, or otherwise than as the callsign typed, would take a handoff nobody offered."
+}

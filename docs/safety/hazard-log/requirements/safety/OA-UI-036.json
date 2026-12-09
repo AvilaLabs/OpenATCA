@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-036",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Fourth-line free text that is not within its limits, or that stays on a block when a handoff is offered, would show another position text that was meant for this one."
+}

@@ -69,7 +69,9 @@ pub const SPEEDS: Scale = Scale {
 pub fn altitude_scale(floor_ft: i32, ceiling_ft: i32) -> Scale {
     let step = 1_000;
     // First thousand at or above the floor, last at or below the ceiling, then one step beyond.
-    let lo = (floor_ft.saturating_add(step - 1)).div_euclid(step).saturating_mul(step);
+    let lo = (floor_ft.saturating_add(step - 1))
+        .div_euclid(step)
+        .saturating_mul(step);
     let hi = ceiling_ft.div_euclid(step).saturating_mul(step);
     Scale {
         lo: lo.saturating_sub(step),
@@ -301,12 +303,21 @@ mod tests {
     // REQ: OA-UI-032
     #[test]
     fn a_choice_is_the_line_a_keyboard_would_type_with_the_aircraft_named() {
-        assert_eq!(assigned_altitude_entry("UAL2064", 11_000), "ASSIGNED 11000 UAL2064");
+        assert_eq!(
+            assigned_altitude_entry("UAL2064", 11_000),
+            "ASSIGNED 11000 UAL2064"
+        );
         assert_eq!(heading_entry("UAL2064", 90), "HEADING 090 UAL2064");
         assert_eq!(speed_entry("UAL2064", 250), "SPEED 250 UAL2064");
-        assert_eq!(reported_altitude_entry("UAL2064", 110), "REPORTED 110 UAL2064");
+        assert_eq!(
+            reported_altitude_entry("UAL2064", 110),
+            "REPORTED 110 UAL2064"
+        );
         assert_eq!(free_text_entry("UAL2064", "WX").unwrap(), "QS WX UAL2064");
-        assert_eq!(free_text_entry("UAL2064", FREE_TEXT_CLEAR).unwrap(), "QS CLEAR UAL2064");
+        assert_eq!(
+            free_text_entry("UAL2064", FREE_TEXT_CLEAR).unwrap(),
+            "QS CLEAR UAL2064"
+        );
     }
 
     // REQ: OA-UI-036

@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-037",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A reported altitude taken for an aircraft that has a Mode C altitude, or out of range, would put a pilot's word in the place of the measured altitude on the block."
+}

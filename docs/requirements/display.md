@@ -2045,6 +2045,87 @@ frame of their feed has been fed (as the ADS-B table is).
     (OA-A7-010) applies those messages to these entries, but the session does not call it yet, so it takes
     point-outs between its own positions only.
 
+- **OA-UI-029** The entry line is edited in place. It holds 96 characters and a cursor; a typed character replaces the one
+  under the cursor (overstrike, the default) or, in insert mode, goes in at the cursor and pushes the rest right; the insert
+  key toggles the mode and the line shows `INS` while in insert mode; the cursor moves by Ctrl+Left and Ctrl+Right and by the
+  End key to the end of the line, is drawn on the line, and Backspace takes off the character before it and closes the gap. A
+  full line refuses an added character, and overstrike still replaces in it.
+  - **Sources.** The recall key and the editing keys are vNAS ERAM's, which this follows as a community emulation of the
+    R-side's keys, not an FAA document. Ours, marked: the 96-character line, the End key as the way to the end of the line
+    and Ctrl+Left and Ctrl+Right as the cursor keys.
+  - **Tests.** `crates/oa-display/src/core/entry_line.rs` (appending, overstrike and insert, Backspace, a full line) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`overstrike_is_the_default_insert_toggles_it_and_the_cursor_moves_by_ctrl_arrows`).
+- **OA-UI-030** Ctrl+R puts the last line entered back on the entry line, once the line has been emptied or replaced, without
+  sending it; the controller sees it, may edit it and sends it with Enter. A click on a block does not replace the recalled
+  line. Only a line that was entered is remembered, and the one before it is lost.
+  - **Sources.** vNAS ERAM's recall key (community emulation, as OA-UI-029). Ours, marked: Ctrl+R as the key.
+  - **Tests.** `crates/oa-display/src/core/entry_line.rs` (`the_line_entered_is_recalled_after_the_line_is_emptied`) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`ctrl_r_recalls_the_last_line_entered_and_a_click_does_not_replace_it`).
+- **OA-UI-031** A click on the altitude field of a data block of an aircraft the position works selects the aircraft and opens
+  a flyout of altitudes beside the block: the aircraft's present altitude in the middle, steps of 1,000 ft, the sector's
+  stratum and one step beyond each end, an UP and a DOWN row at the ends that scroll it, and the arrow keys and the End key
+  scroll it too. A click on the fourth line opens a flyout of three sections, heading, speed and text. Escape, or a click
+  outside the flyout, shuts it. A click on any other part of a block, or on a symbol, only selects. The flyout of an
+  aircraft with no Mode C altitude has an ASG and a RPT tab (OA-UI-037).
+  - **Sources.** FAA TC-TN06/04 Table 8 (the pointing entries, 68.2 percent of the entries a controller makes) and FEWS II
+    1.2.2.4 (entry by pointing at the field the entry changes). Ours, marked: the steps, the seven rows, the tabs, the UP and
+    DOWN rows and the keys that scroll.
+  - **Tests.** `crates/oa-display/src/core/flyout.rs` (the altitudes offered, scrolling) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`a_click_on_the_altitude_field_opens_the_altitude_flyout_and_selects_the_aircraft`,
+    `a_click_on_the_fourth_line_opens_heading_speed_and_text_and_escape_or_a_click_off_shuts_it`,
+    `the_arrow_keys_and_the_end_arrows_scroll_the_altitudes_a_thousand_feet`).
+- **OA-UI-032** A choice in a flyout writes the line a keyboard would type for it, the aircraft named last (`ASSIGNED 11000
+  UAL2064`, `HEADING 270 UAL2064`, `SPEED 250 UAL2064`), onto the entry line, where it is previewed and shown in the result
+  area; Enter, or a second click on the same choice, sends it. What is sent, logged and answered is byte-identical to the
+  same line typed: the same input log, the same encoded entry, the same response and the same frames.
+  - **Sources.** FAA TC-TN06/04 Table 8 and FEWS II 1.2.2.4. Ours, marked: sending on a second click on the same choice.
+  - **Tests.** `crates/oa-display/src/core/flyout.rs` (`a_choice_is_the_line_a_keyboard_would_type_with_the_aircraft_named`) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`a_choice_is_a_preview_and_is_sent_exactly_as_the_typed_entry_is`,
+    `heading_and_speed_choices_write_the_pilot_words_with_the_aircraft_named`).
+- **OA-UI-033** A flyout stands beside its block on the side away from the nearest alert, and never covers a conflict alert,
+  the conflict list, an alert text, or another block or symbol; when no place satisfies this the flyout is not opened and the
+  response area says so (`NO ROOM FOR A FLYOUT ON <aircraft> CLEAR OF THE ALERTS AND OTHER AIRCRAFT. TYPE THE ENTRY, OR USE
+  SMALLER TEXT`). It is drawn over the frame as a separate display list, so a frame without a flyout is the frame without
+  the feature.
+  - **Sources.** Ours, unsourced: the placement, and the rule that no flyout hides an alert.
+  - **Tests.** `crates/oa-display/src/core/flyout.rs` (`a_flyout_opens_on_the_side_away_from_the_alert_and_never_over_an_alert`)
+    and `crates/oa-demo-engine/tests/flyout.rs` (`no_flyout_hides_an_alert_in_the_frame`, the demo's conflict scenario with
+    both alerting aircraft, at every pan and text size the test steps through, checked on the pixels of the frame).
+- **OA-UI-034** A click on the block of an aircraft that is offered to the position accepts the handoff, and is the entry the
+  callsign typed alone is: the same log and the same answer. A hover that dwells on a block marks it in the frame.
+  - **Sources.** FAA TC-TN06/04 Table 8 (accepting a handoff by pointing). Ours, marked: the mark of the dwell.
+  - **Tests.** `crates/oa-demo-engine/tests/flyout.rs`
+    (`a_click_on_an_offered_aircrafts_block_accepts_it_as_typing_its_callsign_does`).
+- **OA-UI-035** A pointer that has dwelt on a block keeps it, highlighted, while it stays within 6 px of the block's box, and
+  not farther; a pointer that leaves the frame clears it.
+  - **Sources.** TC-10/06 p.60 (a short dwell mark and a margin that holds it). Ours, marked: the 6 px margin.
+  - **Tests.** `crates/oa-display/src/core/flyout.rs` (`the_dwell_margin_holds_a_pointer_just_outside_the_box_and_no_farther`) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`the_dwell_mark_is_in_the_frame_and_held_within_the_margin`).
+- **OA-UI-036** The fourth line of a block carries free text of 1 to 16 letters or digits, entered as `QS text aircraft`,
+  taken off by `QS CLEAR aircraft`, and shown under the block. A text of another length is refused as `FOURTH LINE TEXT TAKES 1
+  TO 16 CHARACTERS`, one with another character as `FOURTH LINE TEXT TAKES LETTERS AND DIGITS ONLY`, and a handoff offer on
+  an aircraft that holds text is refused as `REMOVE THE FOURTH LINE TEXT BEFORE THE HANDOFF: QS CLEAR`. A refused entry
+  changes nothing. The TXT section of the flyout writes `QS ` on the entry line, for the controller to finish.
+  - **Sources.** JO 7110.65 5-4-10 (a controller's free text and its removal before the handoff). Ours, marked: the entry form
+    `QS`, the 16-character limit and the three refusal texts.
+  - **Tests.** `crates/oa-display/src/core/flyout.rs` (`free_text_is_one_to_sixteen_letters_or_digits`) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`fourth_line_text_has_its_limits_shows_under_the_block_and_goes_before_a_handoff`).
+- **OA-UI-037** A reported altitude, entered as `REPORTED hundreds aircraft` (10 to 450), is taken only for an aircraft that has
+  no Mode C altitude, is shown as a note on its block and never as its altitude, and is not a clearance: nothing is sent to a
+  pilot and the assigned altitude is left as it was. An aircraft that has a Mode C altitude is refused as `<aircraft> HAS A
+  MODE C ALTITUDE. A REPORTED ALTITUDE IS ENTERED ONLY FOR AN AIRCRAFT WITH NONE`, a value outside the range as `REPORTED TAKES
+  10 TO 450, HUNDREDS OF FEET`, and a table that is full as `TOO MANY REPORTED ALTITUDES`.
+  - **Sources.** JO 7110.65 5-13-4 (an altitude reported by the pilot of an aircraft with no Mode C). Ours, marked: the entry
+    form `REPORTED` and the three refusal texts.
+  - **Tests.** `crates/oa-demo-engine/tests/flyout.rs`
+    (`a_reported_altitude_is_refused_for_an_aircraft_that_has_mode_c_and_outside_its_range`) and
+    `crates/oa-demo-engine/src/core/mod.rs` (`a_reported_altitude_is_taken_for_an_aircraft_with_no_mode_c_and_is_only_a_note`).
+- **OA-UI-038** The response area shows the flight plan of the selected aircraft from the session's flight data: its identity,
+  origin, destination, type, requested altitude, route and departure and arrival, as the flight data lines of the console.
+  - **Sources.** FEWS II 1.2.2.4 (a response area for what the entry concerns). The lines are the existing flight data of
+    OA-DEMO-030; this row only holds them to the selected aircraft.
+  - **Tests.** `crates/oa-demo-engine/tests/flyout.rs` (`the_response_area_reads_out_the_flight_plan_of_the_selected_aircraft`).
+
 ## Experimental workstation core (oa-workstation)
 
 These requirements describe only the recovered OpenATCA prototype grammar and its synthetic

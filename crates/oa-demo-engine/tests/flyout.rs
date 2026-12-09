@@ -187,14 +187,26 @@ fn a_click_on_the_altitude_field_opens_the_altitude_flyout_and_selects_the_aircr
             };
             assert_eq!((view.kind, view.address), (Kind::Altitude, address));
             let words = labels(&demo);
-            assert_eq!((words.first().unwrap().as_str(), words.last().unwrap().as_str()), ("UP", "DOWN"));
+            assert_eq!(
+                (
+                    words.first().unwrap().as_str(),
+                    words.last().unwrap().as_str()
+                ),
+                ("UP", "DOWN")
+            );
             let hundreds: Vec<i32> = words[1..words.len() - 1]
                 .iter()
                 .map(|w| w.parse().unwrap())
                 .collect();
             // LOW NW is 9,000 to 23,999 ft: from 8,000 ft to 24,000 ft, one thousand apart, highest first.
-            assert!(hundreds.iter().all(|h| (80..=240).contains(h)), "{hundreds:?}");
-            assert!(hundreds.windows(2).all(|w| w[0] - w[1] == 10), "{hundreds:?}");
+            assert!(
+                hundreds.iter().all(|h| (80..=240).contains(h)),
+                "{hundreds:?}"
+            );
+            assert!(
+                hundreds.windows(2).all(|w| w[0] - w[1] == 10),
+                "{hundreds:?}"
+            );
             assert!(hundreds.len() <= 7);
             // The middle choice is the aircraft's own level, to the nearest thousand and inside the offered range.
             let level = demo.altitude_of(address);
@@ -257,7 +269,9 @@ fn a_click_on_the_fourth_line_opens_heading_speed_and_text_and_escape_or_a_click
             .map(|w| w.parse().unwrap())
             .collect();
         assert_eq!(headings.len(), 7);
-        assert!(headings.iter().all(|h| h % 10 == 0 && (10..=360).contains(h)));
+        assert!(headings
+            .iter()
+            .all(|h| h % 10 == 0 && (10..=360).contains(h)));
         // The speed section: knots from 100 to 500 in tens.
         let (sx, sy) = row_of(&demo, "SPD");
         demo.click(sx, sy).unwrap();
@@ -267,7 +281,12 @@ fn a_click_on_the_fourth_line_opens_heading_speed_and_text_and_escape_or_a_click
             .filter(|w| w.len() == 3 && w.bytes().all(|b| b.is_ascii_digit()))
             .map(|w| w.parse().unwrap())
             .collect();
-        assert!(!speeds.is_empty() && speeds.iter().all(|k| (100..=500).contains(k) && k % 10 == 0));
+        assert!(
+            !speeds.is_empty()
+                && speeds
+                    .iter()
+                    .all(|k| (100..=500).contains(k) && k % 10 == 0)
+        );
         // The text section: the words to type, and the one that takes the text off.
         let (tx, ty) = row_of(&demo, "TXT");
         demo.click(tx, ty).unwrap();
@@ -380,7 +399,10 @@ fn heading_and_speed_choices_write_the_pilot_words_with_the_aircraft_named() {
         assert_eq!(demo.entry_text(), format!("SPEED {speed} DAL530"));
         demo.render().unwrap();
         demo.click(kx, ky).unwrap();
-        assert_eq!(demo.log().entries.last().unwrap().1, format!("SPEED {speed} DAL530"));
+        assert_eq!(
+            demo.log().entries.last().unwrap().1,
+            format!("SPEED {speed} DAL530")
+        );
         assert_eq!(demo.response(), "ACCEPTED");
     });
 }
@@ -407,7 +429,10 @@ fn the_arrow_keys_and_the_end_arrows_scroll_the_altitudes_a_thousand_feet() {
         demo.render().unwrap();
         let hundreds = |demo: &WebDemo| -> Vec<i32> {
             let words = labels(demo);
-            words[1..words.len() - 1].iter().map(|w| w.parse().unwrap()).collect()
+            words[1..words.len() - 1]
+                .iter()
+                .map(|w| w.parse().unwrap())
+                .collect()
         };
         let before = hundreds(&demo);
         assert!(before.len() >= 5);
@@ -485,7 +510,9 @@ fn no_flyout_hides_an_alert_in_the_frame() {
             .unwrap();
         let (hx, hy) = demo.scope_text_places()[heading];
         assert!(
-            regions.iter().any(|r| (r[0]..r[2]).contains(&(hx + 4)) && (r[1]..r[3]).contains(&(hy + 4))),
+            regions
+                .iter()
+                .any(|r| (r[0]..r[2]).contains(&(hx + 4)) && (r[1]..r[3]).contains(&(hy + 4))),
             "the banner at ({hx}, {hy}) is among {regions:?}"
         );
         for address in [DAL530, UAL1305] {
@@ -494,9 +521,13 @@ fn no_flyout_hides_an_alert_in_the_frame() {
                 .into_iter()
                 .find(|m| m.0 == address)
                 .unwrap();
-            assert!(regions.iter().any(|r| (r[0]..r[2]).contains(&symbol.0) && (r[1]..r[3]).contains(&symbol.1)));
+            assert!(regions
+                .iter()
+                .any(|r| (r[0]..r[2]).contains(&symbol.0) && (r[1]..r[3]).contains(&symbol.1)));
             let c = centre(block.unwrap());
-            assert!(regions.iter().any(|r| (r[0]..r[2]).contains(&c.0) && (r[1]..r[3]).contains(&c.1)));
+            assert!(regions
+                .iter()
+                .any(|r| (r[0]..r[2]).contains(&c.0) && (r[1]..r[3]).contains(&c.1)));
         }
         let mut opened = 0;
         for address in [DAL530, UAL1305] {
@@ -518,7 +549,11 @@ fn no_flyout_hides_an_alert_in_the_frame() {
                     .filter(|(_, p)| **p == alert)
                     .map(|(n, _)| n)
                     .collect();
-                assert!(alert_pixels.len() > 100, "{} alert pixels", alert_pixels.len());
+                assert!(
+                    alert_pixels.len() > 100,
+                    "{} alert pixels",
+                    alert_pixels.len()
+                );
                 let (alt, fourth) = demo.field_boxes(address);
                 let field = match kind {
                     Kind::Altitude => alt,
@@ -550,7 +585,9 @@ fn no_flyout_hides_an_alert_in_the_frame() {
                     .find(|m| m.0 == address)
                     .and_then(|m| m.2)
                     .unwrap();
-                assert!(r[2] <= block[0] || r[0] >= block[2] || r[3] <= block[1] || r[1] >= block[3]);
+                assert!(
+                    r[2] <= block[0] || r[0] >= block[2] || r[3] <= block[1] || r[1] >= block[3]
+                );
                 opened += 1;
             }
         }
@@ -560,52 +597,65 @@ fn no_flyout_hides_an_alert_in_the_frame() {
         demo.key(ESCAPE, 0).unwrap();
         let (mut tried, mut refused) = (0, 0);
         // The view is panned about so that blocks stand in every place about the alerts, and the text size is stepped.
-        let pans = [0x4f, 0x4f, 0x51, 0x51, 0x50, 0x50, 0x50, 0x50, 0x52, 0x52, 0x52, 0x52, 0x4f, 0x4f, 0x51, 0x51];
+        let pans = [
+            0x4f, 0x4f, 0x51, 0x51, 0x50, 0x50, 0x50, 0x50, 0x52, 0x52, 0x52, 0x52, 0x4f, 0x4f,
+            0x51, 0x51,
+        ];
         let mut near_alerts = 0;
         for (n, pan) in pans.into_iter().enumerate() {
             demo.key(pan, 0).unwrap();
             if n >= pans.len() - 4 {
-                demo.set_text_percent([125, 150, 175, 200][n - (pans.len() - 4)]).unwrap();
+                demo.set_text_percent([125, 150, 175, 200][n - (pans.len() - 4)])
+                    .unwrap();
             }
             step(&mut demo, 3);
             demo.render().unwrap();
             let regions = demo.alert_regions();
-        for (address, block, alt, fourth) in pointable(&demo) {
-            // Blocks that stand within a flyout's width of an alert are the ones the placement has to be careful of.
-            near_alerts += usize::from(regions.iter().any(|r| {
-                r[0] < block[2] + 200 && block[0] < r[2] + 200 && r[1] < block[3] + 200 && block[1] < r[3] + 200
-                    && !(r[0] <= block[0] && block[2] <= r[2] && r[1] <= block[1] && block[3] <= r[3])
-            }));
-            for (kind, field) in [(Kind::Altitude, alt), (Kind::Fourth, fourth)] {
-                demo.key(ESCAPE, 0).unwrap();
-                let (_, symbol, _) = demo
-                    .aircraft_marks()
-                    .into_iter()
-                    .find(|m| m.0 == address)
-                    .unwrap();
-                demo.click(0, 0).unwrap();
-                demo.click(symbol.0, symbol.1).unwrap();
-                let base = demo.render().unwrap().to_vec();
-                let (x, y) = inside(field);
-                demo.click(x, y).unwrap();
-                let frame = demo.render().unwrap().to_vec();
-                tried += 1;
-                if demo.flyout().is_none() {
-                    refused += 1;
-                    continue;
-                }
-                for (n, (b, f)) in base.chunks_exact(4).zip(frame.chunks_exact(4)).enumerate() {
-                    assert!(
+            for (address, block, alt, fourth) in pointable(&demo) {
+                // Blocks that stand within a flyout's width of an alert are the ones the placement has to be careful of.
+                near_alerts += usize::from(regions.iter().any(|r| {
+                    r[0] < block[2] + 200
+                        && block[0] < r[2] + 200
+                        && r[1] < block[3] + 200
+                        && block[1] < r[3] + 200
+                        && !(r[0] <= block[0]
+                            && block[2] <= r[2]
+                            && r[1] <= block[1]
+                            && block[3] <= r[3])
+                }));
+                for (kind, field) in [(Kind::Altitude, alt), (Kind::Fourth, fourth)] {
+                    demo.key(ESCAPE, 0).unwrap();
+                    let (_, symbol, _) = demo
+                        .aircraft_marks()
+                        .into_iter()
+                        .find(|m| m.0 == address)
+                        .unwrap();
+                    demo.click(0, 0).unwrap();
+                    demo.click(symbol.0, symbol.1).unwrap();
+                    let base = demo.render().unwrap().to_vec();
+                    let (x, y) = inside(field);
+                    demo.click(x, y).unwrap();
+                    let frame = demo.render().unwrap().to_vec();
+                    tried += 1;
+                    if demo.flyout().is_none() {
+                        refused += 1;
+                        continue;
+                    }
+                    for (n, (b, f)) in base.chunks_exact(4).zip(frame.chunks_exact(4)).enumerate() {
+                        assert!(
                         *b != alert || *f == alert,
                         "an alert pixel at ({}, {}) is covered by the {kind:?} flyout of {address:06X}",
                         n % 960,
                         n / 960
                     );
+                    }
                 }
             }
         }
-        }
-        assert!(tried >= 100 && refused * 2 < tried, "{tried} tried, {refused} with no room");
+        assert!(
+            tried >= 100 && refused * 2 < tried,
+            "{tried} tried, {refused} with no room"
+        );
         assert!(near_alerts >= 10, "{near_alerts} blocks near an alert");
     });
 }
@@ -681,9 +731,8 @@ fn the_dwell_mark_is_in_the_frame_and_held_within_the_margin() {
             let Some(b) = block else { continue };
             let mid = centre(b);
             let beside = |dx: i32| (b[2] + dx, mid.1);
-            let clear = |p: (i32, i32)| {
-                demo.aircraft_under(p.0, p.1).is_empty() && (0..960).contains(&p.0)
-            };
+            let clear =
+                |p: (i32, i32)| demo.aircraft_under(p.0, p.1).is_empty() && (0..960).contains(&p.0);
             if demo.aircraft_under(mid.0, mid.1) != [address]
                 || !clear(beside(2))
                 || !clear(beside(5))
@@ -710,19 +759,28 @@ fn the_dwell_mark_is_in_the_frame_and_held_within_the_margin() {
                 b[3].max(symbol.1 + 14) + 3,
             ];
             assert!(
-                changed[0] >= hull[0] && changed[1] >= hull[1] && changed[2] <= hull[2] && changed[3] <= hull[3],
+                changed[0] >= hull[0]
+                    && changed[1] >= hull[1]
+                    && changed[2] <= hull[2]
+                    && changed[3] <= hull[3],
                 "{changed:?} of {b:?} and {symbol:?}"
             );
             // Just off the block's edge, within the margin, the mark stays: the frame is the same.
             for dx in [2, 5] {
                 let (x, y) = beside(dx);
                 demo.hover(x, y);
-                assert!(demo.render().unwrap() == held.as_slice(), "{dx} px off the block");
+                assert!(
+                    demo.render().unwrap() == held.as_slice(),
+                    "{dx} px off the block"
+                );
             }
             // Beyond the margin the mark is let go.
             let (x, y) = beside(14);
             demo.hover(x, y);
-            assert!(demo.render().unwrap() == base.as_slice(), "14 px off the block");
+            assert!(
+                demo.render().unwrap() == base.as_slice(),
+                "14 px off the block"
+            );
             // Off the scope it goes at once, whatever the margin.
             demo.hover(mid.0, mid.1);
             demo.hover(-1, -1);
@@ -801,7 +859,11 @@ fn ctrl_r_recalls_the_last_line_entered_and_a_click_does_not_replace_it() {
             .unwrap();
         demo.click(symbol.0, symbol.1).unwrap();
         press(&mut demo, KEY_R, CTRL);
-        assert_eq!(demo.entry_text(), "", "the click's own entry is not recalled");
+        assert_eq!(
+            demo.entry_text(),
+            "",
+            "the click's own entry is not recalled"
+        );
         enter(&mut demo, "assigned 11000");
         assert_eq!(demo.response(), "ACCEPTED");
         assert_eq!(demo.recall_text(), "ASSIGNED 11000");
@@ -854,7 +916,10 @@ fn the_response_area_reads_out_the_flight_plan_of_the_selected_aircraft() {
         demo.click(other.0, other.1).unwrap();
         assert!(demo.flight_lines().starts_with("UAL1305  FROM "));
         demo.click(0, 500).unwrap();
-        assert!(demo.flight_lines().starts_with("UAL1305"), "a click on nothing keeps the selection");
+        assert!(
+            demo.flight_lines().starts_with("UAL1305"),
+            "a click on nothing keeps the selection"
+        );
     });
 }
 
@@ -875,7 +940,10 @@ fn fourth_line_text_has_its_limits_shows_under_the_block_and_goes_before_a_hando
         let base = demo.render().unwrap().to_vec();
         let said = |demo: &WebDemo| demo.response().to_owned();
         for (line, why) in [
-            ("qs abcdefghijklmnopq", "FOURTH LINE TEXT TAKES 1 TO 16 CHARACTERS"),
+            (
+                "qs abcdefghijklmnopq",
+                "FOURTH LINE TEXT TAKES 1 TO 16 CHARACTERS",
+            ),
             ("qs a_b", "FOURTH LINE TEXT TAKES LETTERS AND DIGITS ONLY"),
             ("qs", "FOURTH LINE TEXT TAKES 1 TO 16 CHARACTERS"),
         ] {
@@ -892,14 +960,24 @@ fn fourth_line_text_has_its_limits_shows_under_the_block_and_goes_before_a_hando
         let with_text = demo.render().unwrap().to_vec();
         let changed = difference(&base, &with_text).unwrap();
         let block = block.unwrap();
-        assert!(changed[1] >= block[3] - 1 && changed[0] >= block[0] - 1, "{changed:?} under {block:?}");
+        assert!(
+            changed[1] >= block[3] - 1 && changed[0] >= block[0] - 1,
+            "{changed:?} under {block:?}"
+        );
         // A handoff is refused while it stands, and goes through once it is taken off.
         enter(&mut demo, "east dal530");
-        assert_eq!(said(&demo), "REFUSED: REMOVE THE FOURTH LINE TEXT BEFORE THE HANDOFF: QS CLEAR");
+        assert_eq!(
+            said(&demo),
+            "REFUSED: REMOVE THE FOURTH LINE TEXT BEFORE THE HANDOFF: QS CLEAR"
+        );
         enter(&mut demo, "qs clear dal530");
         assert_eq!(said(&demo), "ACCEPTED");
         assert_eq!(demo.notes_of(DAL530).0, None);
-        assert_eq!(difference(&base, demo.render().unwrap()), None, "the scope is as it was");
+        assert_eq!(
+            difference(&base, demo.render().unwrap()),
+            None,
+            "the scope is as it was"
+        );
         // An aircraft this position does not own takes none.
         let &(_, theirs, _) = demo
             .aircraft_marks()
@@ -951,9 +1029,15 @@ fn a_reported_altitude_is_refused_for_an_aircraft_that_has_mode_c_and_outside_it
             "REFUSED: DAL530 HAS A MODE C ALTITUDE. A REPORTED ALTITUDE IS ENTERED ONLY FOR AN AIRCRAFT WITH NONE"
         );
         enter(&mut demo, "reported 9");
-        assert_eq!(demo.response(), "REFUSED: REPORTED TAKES 10 TO 450, HUNDREDS OF FEET");
+        assert_eq!(
+            demo.response(),
+            "REFUSED: REPORTED TAKES 10 TO 450, HUNDREDS OF FEET"
+        );
         enter(&mut demo, "reported 451 dal530");
-        assert_eq!(demo.response(), "REFUSED: REPORTED TAKES 10 TO 450, HUNDREDS OF FEET");
+        assert_eq!(
+            demo.response(),
+            "REFUSED: REPORTED TAKES 10 TO 450, HUNDREDS OF FEET"
+        );
         assert_eq!(demo.notes_of(DAL530), (None, None));
     });
 }

@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-031",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A flyout that opens on the wrong aircraft, or offers altitudes that are not the stratum and one step beyond it, would put a clearance for another flight or another altitude on the entry line."
+}

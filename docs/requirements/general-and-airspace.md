@@ -840,6 +840,15 @@ This check is a library. No product binary runs it yet, and it has been run only
   - **Tests.** `crates/oa-demo-engine/tests/text_size.rs` (the sizes at each step, a click on a block at 200, the console band
     at 100 and 200, the refused steps, the way back to 100, the header rows apart), `crates/oa-display/tests/profile.rs` (the
     scaling), `tools/oa-web-demo/ci/test_layout.mjs` (the automatic size at 1366 by 650, the buttons and their ends, nothing stored).
+- **OA-DEMO-032** In the web demo's page a click on a data block's altitude field or fourth line opens a flyout (OA-UI-031); a
+  choice is written on the entry line and sent by Enter or by a second click on the same choice (OA-UI-032); Escape shuts the
+  flyout, and a second Escape empties the line; Ctrl+R recalls the last line entered, Ctrl+Left and Ctrl+Right move the
+  cursor and Insert toggles overstrike, the page showing `ENTRY INS` while in insert mode (OA-UI-029, OA-UI-030). Any other
+  Ctrl key is the browser's own and is not taken. The flyouts open at 1920 by 1000 and at 1366 by 650 with the text size the
+  page chooses.
+  - **Sources.** Ours, unsourced: the page's keys, from the keys of OA-UI-029 and OA-UI-030.
+  - **Tests.** `tools/oa-web-demo/ci/test_pointing.mjs` (the keys and the Ctrl chords; both flyouts, a choice, its send, Escape,
+    the cursor, insert and recall, at both window sizes).
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
   other attributes.
   - **Fails** when a requirement has no test, proof or data run, or a tag names an unknown

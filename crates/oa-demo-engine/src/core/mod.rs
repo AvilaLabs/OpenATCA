@@ -42,8 +42,8 @@ use oa_display::core::{
 };
 
 use handoff::{Handoff, HandoffTable};
-use oa_display::core::entry_line::EntryLine;
 use oa_display::core::console::{DemoUnit, HandoffEntry};
+use oa_display::core::entry_line::EntryLine;
 use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_flight::{
     flight_get, flights_apply, flights_new, key_gufi, op_new, Alt, FlightConfig, FlightKey,
@@ -6618,10 +6618,18 @@ mod tests {
         let mut engine = cleared_engine()?;
         type_line(&mut engine, "select a30001")?;
         type_line(&mut engine, "reported 110")?;
-        assert!(engine.response.contains("HAS A MODE C ALTITUDE"), "{}", engine.response);
+        assert!(
+            engine.response.contains("HAS A MODE C ALTITUDE"),
+            "{}",
+            engine.response
+        );
         assert_eq!(engine.reported_altitude_of(0xA3_0001), None);
         // No Mode C: the aircraft's altitude is not known to the display.
-        let ix = engine.target_views.iter().position(|v| v.address == 0xA3_0001).unwrap();
+        let ix = engine
+            .target_views
+            .iter()
+            .position(|v| v.address == 0xA3_0001)
+            .unwrap();
         engine.target_alts[ix] = super::NO_ALT;
         type_line(&mut engine, "reported 110")?;
         assert_eq!(engine.response, "ACCEPTED");

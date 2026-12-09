@@ -21,7 +21,9 @@
     "OA-DEMO-024",
     "OA-DEMO-025",
     "OA-DEMO-026",
-    "OA-DEMO-027"
+    "OA-DEMO-027",
+    "OA-UI-033",
+    "OA-UI-038"
   ],
   "source_refs": [
     {
@@ -173,6 +175,21 @@
       "requirement_id": "OA-DEMO-027",
       "file": "tools/test_web_demo_checks.py",
       "test_name": "test_two_builds_of_the_same_source_give_the_same_names_and_bytes_and_a_changed_module_changes_its_names"
+    },
+    {
+      "requirement_id": "OA-UI-033",
+      "file": "crates/oa-display/src/core/flyout.rs",
+      "test_name": "a_flyout_opens_on_the_side_away_from_the_alert_and_never_over_an_alert"
+    },
+    {
+      "requirement_id": "OA-UI-033",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "no_flyout_hides_an_alert_in_the_frame"
+    },
+    {
+      "requirement_id": "OA-UI-038",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "the_response_area_reads_out_the_flight_plan_of_the_selected_aircraft"
     }
   ],
   "proof_refs": []

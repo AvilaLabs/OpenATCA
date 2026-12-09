@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-032",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A choice from a flyout that is sent, logged or answered otherwise than the same line typed would let a click make a clearance that the typed form could not, and the recorded session would not show it."
+}

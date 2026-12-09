@@ -624,7 +624,11 @@ impl DemoEngine {
         }
         out.extend(self.banner_box);
         for mark in self.ca_block_marks() {
-            if let Some(a) = self.drawn_aircraft.iter().find(|a| a.address == mark.address) {
+            if let Some(a) = self
+                .drawn_aircraft
+                .iter()
+                .find(|a| a.address == mark.address)
+            {
                 out.extend(a.block.map(|b| grown(&b, 2)));
                 out.push(grown(&symbol_box(a), 1));
             }
@@ -770,7 +774,11 @@ impl DemoEngine {
         // The aircraft that are on the scope and hold a note, in a row under the block.
         let mut rows: Vec<(Rect, String)> = Vec::new();
         for note in &self.flyout.notes {
-            let Some(a) = self.drawn_aircraft.iter().find(|a| a.address == note.address) else {
+            let Some(a) = self
+                .drawn_aircraft
+                .iter()
+                .find(|a| a.address == note.address)
+            else {
                 continue;
             };
             let Some(block) = a.block else { continue };
@@ -843,7 +851,11 @@ impl DemoEngine {
                 LINES,
             )?;
         }
-        let spoken: Vec<String> = open.hits.iter().map(|(_, h)| self.hit_words(&open, *h)).collect();
+        let spoken: Vec<String> = open
+            .hits
+            .iter()
+            .map(|(_, h)| self.hit_words(&open, *h))
+            .collect();
         // The title, the name of the aircraft.
         let title = self.flid_of(open.address);
         push_text(

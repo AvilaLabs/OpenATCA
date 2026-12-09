@@ -249,13 +249,19 @@ mod tests {
         // Overstrike: `110` becomes `120` where the cursor stands.
         assert_eq!(line.cursor(), 4);
         line.type_char(b'2').unwrap();
-        assert_eq!((line.text(), line.cursor(), line.len()), ("QZ 120 UAL1", 5, 11));
+        assert_eq!(
+            (line.text(), line.cursor(), line.len()),
+            ("QZ 120 UAL1", 5, 11)
+        );
         line.toggle_mode();
         assert!(!line.overstrike());
         // Insert: a character goes in at the cursor and the rest moves right.
         line.move_cursor(false);
         line.type_char(b'5').unwrap();
-        assert_eq!((line.text(), line.cursor(), line.len()), ("QZ 1520 UAL1", 5, 12));
+        assert_eq!(
+            (line.text(), line.cursor(), line.len()),
+            ("QZ 1520 UAL1", 5, 12)
+        );
         // Back to overstrike: one is replaced again.
         line.toggle_mode();
         line.type_char(b'0').unwrap();

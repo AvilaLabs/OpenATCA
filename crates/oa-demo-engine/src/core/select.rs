@@ -10,10 +10,10 @@ use super::{
     callsign_text, point_in_ring, text_at, text_bounds, DemoEngine, DisplayError, LabelBounds,
     NO_ALT, TARGET_PICK_RADIUS_PX,
 };
-use oa_display::core::flyout::{dwell_keeps, DWELL_MARGIN_PX};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use oa_display::core::flyout::{dwell_keeps, DWELL_MARGIN_PX};
 use oa_display::core::{
     interaction,
     list::{push_line, push_text},
@@ -95,7 +95,11 @@ impl DemoEngine {
                 continue;
             }
             let b = text_bounds(list, n, n + 1);
-            if b.x0 >= block[0] - 2 && b.x1 <= block[2] + 2 && b.y0 >= block[1] - 2 && b.y1 <= block[3] + 2 {
+            if b.x0 >= block[0] - 2
+                && b.x1 <= block[2] + 2
+                && b.y0 >= block[1] - 2
+                && b.y1 <= block[3] + 2
+            {
                 rows.push([b.x0, b.y0, b.x1, b.y1]);
             }
         }
@@ -104,7 +108,12 @@ impl DemoEngine {
         let left = rows.first().map(|r| r[0]);
         rows.retain(|r| Some(r[0]) == left);
         let (Some(alt), Some(first)) = (rows.get(1).copied(), rows.get(2).copied()) else {
-            return (rows.get(1).copied().map(|r| [block[0], r[1], block[2], r[3]]), None);
+            return (
+                rows.get(1)
+                    .copied()
+                    .map(|r| [block[0], r[1], block[2], r[3]]),
+                None,
+            );
         };
         let last = rows.last().copied().unwrap_or(first);
         (
@@ -200,9 +209,12 @@ impl DemoEngine {
     pub fn set_hover(&mut self, x: i32, y: i32) {
         let picked = self.pick_address(x, y);
         if picked.is_none() && x >= 0 && y >= 0 {
-            let held = self.hover.and_then(|h| self.drawn_aircraft.iter().find(|a| a.address == h));
+            let held = self
+                .hover
+                .and_then(|h| self.drawn_aircraft.iter().find(|a| a.address == h));
             if held.is_some_and(|a| {
-                a.block.is_some_and(|b| dwell_keeps(&b, DWELL_MARGIN_PX, x, y))
+                a.block
+                    .is_some_and(|b| dwell_keeps(&b, DWELL_MARGIN_PX, x, y))
                     || dwell_keeps(&super::flyout::symbol_box(a), DWELL_MARGIN_PX, x, y)
             }) {
                 return;
