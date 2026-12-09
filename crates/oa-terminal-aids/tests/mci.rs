@@ -725,7 +725,11 @@ fn the_solver_is_right_at_the_edge_of_the_coordinate_range_and_one_over_it_is_re
     slow.vy_mps = 0.0;
     assert_eq!(judge_pair(&c, &slow, &p), Judgement::Clear);
     // The edge itself is inside the range and judged; one step over is refused, both axes.
-    for (x, y) in [(MAX_COORD_M, 0.0), (0.0, MAX_COORD_M), (-MAX_COORD_M, -MAX_COORD_M)] {
+    for (x, y) in [
+        (MAX_COORD_M, 0.0),
+        (0.0, MAX_COORD_M),
+        (-MAX_COORD_M, -MAX_COORD_M),
+    ] {
         assert!(
             !matches!(judge_pair(&c, &far(x, y), &p), Judgement::NotJudged(_)),
             "{x} {y}"

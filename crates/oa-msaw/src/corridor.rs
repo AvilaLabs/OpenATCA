@@ -24,7 +24,7 @@ const RING_CELLS: i32 = (3_600_000_000_i64 / CELL_E7 as i64) as i32;
 /// `RING_CELLS / 2 - 1` (OA-MSAW-093): east of 180 is west of -180. A column inside is unchanged.
 fn fold_col(col: i32) -> i32 {
     let half = RING_CELLS / 2;
-    (col + half).rem_euclid(RING_CELLS) - half
+    i32::rem_euclid(col + half, RING_CELLS) - half
 }
 
 /// The last of `RING_CELLS` columns from `first`: a span past a whole turn is the whole ring.
@@ -160,10 +160,7 @@ pub fn corridor_index_new(cfg: &MsawConfig) -> Result<CorridorIndex, &'static st
     let mut n = 0u64;
     for c in cfg.corridors.iter() {
         let (a0, a1, b0, b1) = cells_of(c);
-        let (h, w) = (
-            i64::from(a1 - a0) + 1,
-            i64::from(last_col(b0, b1) - b0) + 1,
-        );
+        let (h, w) = (i64::from(a1 - a0) + 1, i64::from(last_col(b0, b1) - b0) + 1);
         n = n.saturating_add(h.saturating_mul(w).unsigned_abs());
     }
     let mut entries: Vec<(i32, i32, u16)> = Vec::new();

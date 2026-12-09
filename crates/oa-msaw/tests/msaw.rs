@@ -1826,11 +1826,19 @@ fn the_corridor_index_and_hit_are_those_of_the_same_geometry_away_from_the_line_
     // Longitudes (1e-7 degree) within 0.3 degree of the line, wrapped; `plain` moves them to the
     // same geometry 180 degrees from the line, where no wrap exists.
     let wrap = |l: i64| -> i32 {
-        let l = if l > 1_800_000_000 { l - 3_600_000_000 } else { l };
+        let l = if l > 1_800_000_000 {
+            l - 3_600_000_000
+        } else {
+            l
+        };
         l as i32
     };
     let plain = |l: i32| -> i32 {
-        let l = if l < 0 { i64::from(l) + 3_600_000_000 } else { i64::from(l) };
+        let l = if l < 0 {
+            i64::from(l) + 3_600_000_000
+        } else {
+            i64::from(l)
+        };
         (l - 1_800_000_000) as i32
     };
     let (mut c, mut p_cfg) = (cfg(), cfg());

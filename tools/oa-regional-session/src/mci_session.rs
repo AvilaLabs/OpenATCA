@@ -628,8 +628,10 @@ impl MciSession {
                     *slot += 1;
                 }
             }
-            self.totals
-                .note_r95(usize::from(!is_controlled), f64::from(track.r95_mm) / 1000.0);
+            self.totals.note_r95(
+                usize::from(!is_controlled),
+                f64::from(track.r95_mm) / 1000.0,
+            );
             let side = if is_controlled {
                 &mut self.frame.controlled
             } else {
@@ -718,7 +720,10 @@ impl MciSession {
     /// The reach of a controlled track, metres: the horizontal limit plus its radius and the
     /// widest untracked radius, plus what both can travel in the look-ahead and a metre.
     fn reach_of(params: &Params, radius_m: f64, speed_mps: f64, widest: f64, fastest: f64) -> f64 {
-        (params.h_m + radius_m + widest + (speed_mps + fastest) * params.look_ahead_s
+        (params.h_m
+            + radius_m
+            + widest
+            + (speed_mps + fastest) * params.look_ahead_s
             + SCREEN_MARGIN_M)
             .min(mci::MAX_COORD_M)
     }
@@ -752,9 +757,15 @@ impl MciSession {
             );
             let dlat = reach_m / M_PER_DEG;
             let start = untracked.partition_point(|u| u.lat < c.lat - dlat);
-            let end = untracked.partition_point(|u| u.lat <= c.lat + dlat).max(start);
+            let end = untracked
+                .partition_point(|u| u.lat <= c.lat + dlat)
+                .max(start);
             exposure += (end - start) as u64;
-            self.bands.push(Band { reach_m, start, end });
+            self.bands.push(Band {
+                reach_m,
+                start,
+                end,
+            });
         }
         // In table order, unless the frame's pairs could pass the budget: then the tracks with the
         // most untracked targets in reach are judged first, ties to the lower address, so the
@@ -799,12 +810,7 @@ impl MciSession {
                 cos_top.abs()
             };
             let mut best = Outcome::default();
-            for (offset, u) in untracked
-                .iter()
-                .enumerate()
-                .take(band.end)
-                .skip(band.start)
-            {
+            for (offset, u) in untracked.iter().enumerate().take(band.end).skip(band.start) {
                 let mut dlon = u.lon - c.lon;
                 if dlon > 180.0 {
                     dlon -= 360.0;
@@ -909,7 +915,9 @@ impl MciSession {
         let reach_m = Self::reach_of(params, radius, speed_of(&s.target), widest, fastest);
         let dlat = reach_m / M_PER_DEG;
         let start = untracked.partition_point(|u| u.lat < s.lat - dlat);
-        let end = untracked.partition_point(|u| u.lat <= s.lat + dlat).max(start);
+        let end = untracked
+            .partition_point(|u| u.lat <= s.lat + dlat)
+            .max(start);
         for (offset, u) in untracked.iter().enumerate().take(end).skip(start) {
             let (east_m, north_m) = offsets_m(s, u);
             if east_m.abs() > reach_m || north_m.abs() > reach_m {
@@ -1015,6 +1023,13 @@ pub fn report(totals: &MciTotals) -> String {
         totals.velocity_unknown,
         totals.unavailable_frames
     ));
+    text.push_str(&radius_lines(totals));
+    text
+}
+
+/// The lines of the report about tracks near a track not judged and the radii of the tracks.
+fn radius_lines(totals: &MciTotals) -> String {
+    let mut text = String::new();
     text.push_str(&format!(
         "MCI: untracked target-frames not judged for a controlled track near them that was not judged (never clear) {} (of them for a radius over the cap {}); \
          controlled radius over the cap of {} m {}, untracked {}\n",

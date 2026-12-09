@@ -1075,16 +1075,31 @@ fn an_untracked_target_near_a_track_not_judged_is_never_clear() {
     let (inside, outside) = (5_100.0, 5_103.0);
     for flag in [O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES] {
         let mut s = MciSession::new(&config(), 0);
-        let tracks = [at(1, 0, 5_000), radius_at(2, inside, 50), radius_at(3, outside, 50)];
+        let tracks = [
+            at(1, 0, 5_000),
+            radius_at(2, inside, 50),
+            radius_at(3, outside, 50),
+        ];
         let f = run(&mut s, &tracks, &[flag, 0, 0], &[1]);
         assert_eq!(f.controlled.count(TrackUnreliable), 1);
         assert_eq!(f.untracked.count(SkippedNeighbour), 1, "{flag}");
-        assert_eq!(f.untracked.clear, 1, "the one beyond the reach is judged clear");
-        assert_eq!((f.skipped_neighbour_marks, f.over_cap_neighbour_marks), (1, 0));
+        assert_eq!(
+            f.untracked.clear, 1,
+            "the one beyond the reach is judged clear"
+        );
+        assert_eq!(
+            (f.skipped_neighbour_marks, f.over_cap_neighbour_marks),
+            (1, 0)
+        );
     }
     // No flag row: the same.
     let mut s = MciSession::new(&config(), 0);
-    let f = run(&mut s, &[radius_at(2, inside, 50), at(1, 0, 5_000)], &[0], &[1]);
+    let f = run(
+        &mut s,
+        &[radius_at(2, inside, 50), at(1, 0, 5_000)],
+        &[0],
+        &[1],
+    );
     assert_eq!(f.untracked.count(SkippedNeighbour), 1);
     assert_eq!(f.untracked.clear, 0);
     // A radius over the cap: not judged, and its reach is its own radius, not the cap.
@@ -1097,7 +1112,10 @@ fn an_untracked_target_near_a_track_not_judged_is_never_clear() {
     assert_eq!(f.controlled.judged(), 0);
     assert_eq!(f.untracked.count(SkippedNeighbour), 1);
     assert_eq!(f.untracked.clear, 1);
-    assert_eq!((f.skipped_neighbour_marks, f.over_cap_neighbour_marks), (1, 1));
+    assert_eq!(
+        (f.skipped_neighbour_marks, f.over_cap_neighbour_marks),
+        (1, 1)
+    );
     // Near a skipped and a judged track: an alert stays an alert, no alert is not clear.
     let mut s = MciSession::new(&config(), 0);
     let tracks = [
@@ -1111,7 +1129,11 @@ fn an_untracked_target_near_a_track_not_judged_is_never_clear() {
     let tracks = [at(1, 0, 5_000), at(2, 0, 5_000), radius_at(3, 1_000.0, 50)];
     let f = run(&mut s, &tracks, &[O_RADAR_DISAGREES, 0, 0], &[1, 2]);
     assert_eq!(f.alerts.len(), 1, "judged track alerts");
-    assert_eq!(f.untracked.count(SkippedNeighbour), 0, "its alert outranks the mark");
+    assert_eq!(
+        f.untracked.count(SkippedNeighbour),
+        0,
+        "its alert outranks the mark"
+    );
     assert_eq!(f.untracked.inside + f.untracked.entering, 1);
 }
 
@@ -1136,7 +1158,11 @@ fn a_budget_that_binds_is_spent_on_the_most_exposed_track_first() {
     assert_eq!(f.controlled.judged(), 1);
     assert_eq!(f.alerts.len(), 6);
     assert!(f.alerts.iter().all(|a| a.controlled == 2));
-    assert_eq!(f.untracked.count(SkippedNeighbour), 1, "the quiet track's neighbour is not clear");
+    assert_eq!(
+        f.untracked.count(SkippedNeighbour),
+        1,
+        "the quiet track's neighbour is not clear"
+    );
     assert_eq!(f.untracked.clear, 0);
     // The budget not binding: the table's order, and nothing marked.
     let mut s = MciSession::new(&config(), 0);
@@ -1245,9 +1271,17 @@ fn the_cheap_rejection_forms_exactly_the_pairs_of_the_exact_plane() {
 #[test]
 fn an_unavailable_frame_judges_nothing_and_is_counted_in_the_report() {
     let mut s = MciSession::new(&config(), 0);
-    s.evaluate_rows(false, &[at(1, 0, 5_000), at(2, 0, 5_000)], &[0, 0], &[1 << 8]);
+    s.evaluate_rows(
+        false,
+        &[at(1, 0, 5_000), at(2, 0, 5_000)],
+        &[0, 0],
+        &[1 << 8],
+    );
     assert!(s.frame().tracks_unavailable);
-    assert_eq!(s.frame().controlled.total() + s.frame().untracked.total(), 0);
+    assert_eq!(
+        s.frame().controlled.total() + s.frame().untracked.total(),
+        0
+    );
     s.evaluate_rows(false, &[], &[], &[]);
     assert_eq!(s.totals().unavailable_frames, 2);
     assert!(report(s.totals()).contains("product unavailable frames 2"));
@@ -1258,7 +1292,9 @@ fn an_unavailable_frame_judges_nothing_and_is_counted_in_the_report() {
 // REQ: OA-DSP-134
 #[test]
 fn the_radius_distribution_names_its_quantiles_and_the_count_over_the_cap() {
-    let mut tracks: Vec<ObservedTrack> = (0..98).map(|i| radius_at(100 + i, 100_000.0 + f64::from(i), 50)).collect();
+    let mut tracks: Vec<ObservedTrack> = (0..98)
+        .map(|i| radius_at(100 + i, 100_000.0 + f64::from(i), 50))
+        .collect();
     tracks.push(radius_at(300, 0.0, 1_234));
     tracks.push(radius_at(301, 0.0, 250_000));
     let mut s = MciSession::new(&config(), 0);
@@ -1272,6 +1308,14 @@ fn the_radius_distribution_names_its_quantiles_and_the_count_over_the_cap() {
     assert_eq!((t.r95_above(1, 5_000.0), t.r95_above(1, 1_100.0)), (1, 2));
     assert_eq!(t.r95_max_m, [0.0, 250_000.0]);
     let text = report(t);
-    assert!(text.contains("untracked 95 % radius, metres (bins of 100): p99 1300 p99.9 250000 max 250000"), "{text}");
-    assert!(text.contains("controlled 95 % radius, metres (bins of 100): p99 none"), "{text}");
+    assert!(
+        text.contains(
+            "untracked 95 % radius, metres (bins of 100): p99 1300 p99.9 250000 max 250000"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("controlled 95 % radius, metres (bins of 100): p99 none"),
+        "{text}"
+    );
 }

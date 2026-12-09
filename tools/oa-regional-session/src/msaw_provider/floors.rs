@@ -3645,9 +3645,18 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             assert_eq!((top, record), (900, 0));
             assert!((d - 110.5).abs() < 0.5, "{d}");
             assert_eq!(ix.highest_record_within(60.0, other, 100.0), None);
-            assert_eq!(ix.highest_where(60.0, other, 120.0, &|_, _, t| t > 800), 900);
-            assert_eq!(ix.highest_where(60.0, other, 120.0, &|_, _, t| t < 800), FLOOR_NONE);
-            assert_eq!(ix.highest_where(60.0, other, 100.0, &|_, _, _| true), FLOOR_NONE);
+            assert_eq!(
+                ix.highest_where(60.0, other, 120.0, &|_, _, t| t > 800),
+                900
+            );
+            assert_eq!(
+                ix.highest_where(60.0, other, 120.0, &|_, _, t| t < 800),
+                FLOOR_NONE
+            );
+            assert_eq!(
+                ix.highest_where(60.0, other, 100.0, &|_, _, _| true),
+                FLOOR_NONE
+            );
             // A lookup far from the line is as before.
             assert_eq!(ix.highest_within(60.0, 0.0, 5000.0), FLOOR_NONE);
         }
