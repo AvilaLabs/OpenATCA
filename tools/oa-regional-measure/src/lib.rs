@@ -28,9 +28,9 @@ pub mod whole_nas_record;
 // The session's modules the harness reaches, under their own names, so the code moved here reads as it did.
 use oa_regional_session::{
     alert_control, cli, entry_audit, hold_console, input, input_log, input_log_file, mci_session,
-    measure_access, msaw_bridge, operator, recordings_reader, recordings_stream, route_conform,
-    runtime, scale_drill, scale_heap, scale_load, scale_memory, scale_resident, scale_run, session,
-    stage_clock, surveillance,
+    measure_access, msaw_bridge, operator, rate_stats, recordings_reader, recordings_stream,
+    route_conform, runtime, scale_drill, scale_heap, scale_load, scale_memory, scale_resident,
+    scale_run, session, stage_clock, surveillance,
 };
 // The ones only the tests of this crate use.
 #[cfg(test)]

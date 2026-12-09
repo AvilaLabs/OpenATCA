@@ -51,3 +51,8 @@ pub fn set_scope_view(
 pub fn model_with_thresholds(thresholds: &[(&str, &str, i32, i32)]) -> oa_airspace::model::Model {
     crate::final_monitor::test_support::model_with_thresholds(thresholds)
 }
+
+/// The vertical-rate bound in force (`surveillance::ca_vrate_bound_fpm`).
+pub fn ca_vrate_bound_fpm() -> f64 {
+    crate::surveillance::ca_vrate_bound_fpm()
+}

@@ -216,7 +216,7 @@ pub(crate) fn trace_line(
     rows: &[crate::surveillance::TraceRow],
     alert: Option<&Alert>,
 ) -> String {
-    let default = crate::surveillance::ca_vrate_bound_fpm();
+    let default = crate::measure_access::ca_vrate_bound_fpm();
     let view = |addr: u32| {
         let row = rows.iter().find(|r| r.address == addr)?;
         let known = row.rate_fpm.is_finite();
@@ -1517,7 +1517,7 @@ impl Nuisance {
         }
         out.push_str(&format!(
             "default bound on an unknown vertical rate {} ft/min\n",
-            crate::surveillance::ca_vrate_bound_fpm()
+            crate::measure_access::ca_vrate_bound_fpm()
         ));
         out.push_str(&format!(
             "conflict alert minima: {}\n",
