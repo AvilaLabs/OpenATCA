@@ -81,7 +81,7 @@ def main(argv):
     for bound, report, wanted, lost, keys, lead in compare(reference, runs, (pair_a, pair_b)):
         print(
             f"{bound}\t{report['alerts']}\t{report['nuisance']}\t{report['far_apart']}\t"
-            f"{wanted}\t{len(lost)}\t{','.join(lead) or 'none'}"
+            f"{wanted}\t{lost}\t{','.join(lead) or 'none'}"
         )
         for key in keys[:20]:
             print(f"  lost: {key[0]} {key[1]} onset {key[2]}")

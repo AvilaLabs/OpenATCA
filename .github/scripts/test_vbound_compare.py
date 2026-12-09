@@ -41,6 +41,21 @@ class Compare(unittest.TestCase):
         self.assertEqual((bound, wanted, lost, lead), ("10000", 2, 1, ["6"]))
         self.assertEqual(keys, [("b1", "b2", "20")])
 
+    def test_the_table_prints_from_files(self):
+        import contextlib
+        import io
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("59000", "10000"):
+                Path(d, f"sweep-{name}-report.txt").write_text(REPORT)
+                Path(d, f"sweep-{name}-events.tsv").write_text(HEAD + event("a1", "a2", 10, 1, 6))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = v.main(["x", d, "59000", "a1", "a2", "10000"])
+        self.assertEqual(code, 0)
+        self.assertIn("10000\t1000\t600\t100\t1\t0\t6", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
