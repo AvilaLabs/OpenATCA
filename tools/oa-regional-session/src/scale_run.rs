@@ -638,6 +638,50 @@ pub fn spread(result: &RunResult, pick: impl Fn(&FrameSample) -> u64) -> (u64, u
     )
 }
 
+/// The conflict-alert cost lines of the report: the cost of an evaluated pair, from the frames that
+/// ran with the stage clock on (the busiest frame by pairs evaluated, and the whole window), and the
+/// busiest track's grid work.
+fn ca_cost_lines(out: &mut String, result: &RunResult) {
+    let ca_at = crate::stage_clock::stage_index(crate::stage_clock::Stage::ConflictAlert);
+    let timed: Vec<&FrameSample> = result
+        .frames
+        .iter()
+        .filter(|f| f.stage_ns.get(ca_at).copied().unwrap_or(0) != 0)
+        .collect();
+    if let Some(busiest) = timed.iter().max_by_key(|f| evaluated_of(&f.counters)) {
+        let ns = busiest.stage_ns.get(ca_at).copied().unwrap_or(0);
+        let evaluated = evaluated_of(&busiest.counters).max(1);
+        let (all_ns, all_pairs) = timed.iter().fold((0u64, 0u64), |(n, p), f| {
+            (
+                n.saturating_add(f.stage_ns.get(ca_at).copied().unwrap_or(0)),
+                p.saturating_add(evaluated_of(&f.counters)),
+            )
+        });
+        line(
+            out,
+            "CA busiest frame (most pairs evaluated)",
+            format!(
+                "second {}  candidates {}  evaluated {}  CA stage {} ms  {} ns per evaluated pair",
+                busiest.second,
+                busiest.counters.ca_candidates,
+                evaluated_of(&busiest.counters),
+                ns / 1_000_000,
+                ns / evaluated
+            ),
+        );
+        line(
+            out,
+            "CA stage ns per evaluated pair, whole window",
+            format!("{}", all_ns / all_pairs.max(1)),
+        );
+    }
+    line(
+        out,
+        "CA busiest track's grid work",
+        four(spread(result, |f| f.ca_track_work_max)),
+    );
+}
+
 /// One row of the table: a label and the formatted value.
 fn line(out: &mut String, label: &str, value: String) {
     out.push_str(&format!("  {label:<34}{value}\n"));
@@ -792,46 +836,7 @@ pub fn report_body(result: &RunResult) -> String {
         };
         line(&mut out, label, format!("{}{flag}", four(values)));
     }
-    // The cost of an evaluated pair, from the frames that ran with the stage clock on: the busiest
-    // frame by pairs evaluated, and the whole window.
-    let ca_at = crate::stage_clock::stage_index(crate::stage_clock::Stage::ConflictAlert);
-    let timed: Vec<&FrameSample> = result
-        .frames
-        .iter()
-        .filter(|f| f.stage_ns.get(ca_at).copied().unwrap_or(0) != 0)
-        .collect();
-    if let Some(busiest) = timed.iter().max_by_key(|f| evaluated_of(&f.counters)) {
-        let ns = busiest.stage_ns.get(ca_at).copied().unwrap_or(0);
-        let evaluated = evaluated_of(&busiest.counters).max(1);
-        let (all_ns, all_pairs) = timed.iter().fold((0u64, 0u64), |(n, p), f| {
-            (
-                n.saturating_add(f.stage_ns.get(ca_at).copied().unwrap_or(0)),
-                p.saturating_add(evaluated_of(&f.counters)),
-            )
-        });
-        line(
-            &mut out,
-            "CA busiest frame (most pairs evaluated)",
-            format!(
-                "second {}  candidates {}  evaluated {}  CA stage {} ms  {} ns per evaluated pair",
-                busiest.second,
-                busiest.counters.ca_candidates,
-                evaluated_of(&busiest.counters),
-                ns / 1_000_000,
-                ns / evaluated
-            ),
-        );
-        line(
-            &mut out,
-            "CA stage ns per evaluated pair, whole window",
-            format!("{}", all_ns / all_pairs.max(1)),
-        );
-    }
-    line(
-        &mut out,
-        "CA busiest track's grid work",
-        four(spread(result, |f| f.ca_track_work_max)),
-    );
+    ca_cost_lines(&mut out, result);
     let off = spread(result, |f| f.counters.display_off_screen);
     let refused = spread(result, |f| f.counters.display_refused);
     line(
