@@ -6,7 +6,12 @@ name: fresh day memory
 # its tars checked against the pinned SHA-256 in tools/fresh-day/pins/, cut to the ZJX area by
 # oa-adsb-clip (the sealed-window guard must drop 0 rows) and deleted after the cut. Nothing of the day
 # goes into the repository. Artifacts are the reports, the sampler log and the memory series only.
+# A push to wip/fresh-day whose commit message holds [memory-run heap], [memory-run soak],
+# [memory-run paced] or [memory-run all] runs the named job from the branch's own file, because the file
+# need not be on main for a push trigger. The push runs use the day and sizes in the defaults below.
 on:
+  push:
+    branches: [wip/fresh-day]
   workflow_dispatch:
     inputs:
       ref:
@@ -39,13 +44,13 @@ env:
   ZJX_BOX: 26.5000,35.3556,-88.5250,-76.2794
 jobs:
   heap:
-    if: ${{ inputs.heap }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.heap) || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[memory-run heap]') || contains(github.event.head_commit.message, '[memory-run all]'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
       - name: Configure isolated synthetic data root
         run: python3 .github/scripts/configure_test_data_root.py
       - name: Toolchain
@@ -66,18 +71,18 @@ jobs:
       - name: Fetch and cut the day
         run: |
           set -euo pipefail
-          OA_DATA="$OPENATCA_DATA" tools/fresh-day/fetch-adsblol-day.sh --day "${{ inputs.day }}" --root "$OPENATCA_DATA/raw/adsblol" \
+          OA_DATA="$OPENATCA_DATA" tools/fresh-day/fetch-adsblol-day.sh --day "${{ inputs.day || '2026.12.07' }}" --root "$OPENATCA_DATA/raw/adsblol" \
             --box "$ZJX_BOX" --clip target/release/oa-adsb-clip \
-            --pin "tools/fresh-day/pins/adsblol-${{ inputs.day }}.SHA256SUMS.tars"
+            --pin "tools/fresh-day/pins/adsblol-${{ inputs.day || '2026.12.07' }}.SHA256SUMS.tars"
       - name: Record the machine
         run: |
           { echo "cpu: $(lscpu | sed -n 's/^Model name: *//p')"; echo "cores: $(nproc)"; echo "memory_kib: $(awk '/MemTotal/{print $2}' /proc/meminfo)"; } | tee "$RUNNER_TEMP/machine.txt"
       - name: Counted replay with the console commands
         run: |
           set -euo pipefail
-          day="${{ inputs.day }}"
+          day="${{ inputs.day || '2026.12.07' }}"
           "$RUNNER_TEMP/memcheck/release/oa-whole-memory-check" --out "$RUNNER_TEMP/heap-run" \
-            --clip "$OPENATCA_DATA/raw/adsblol/$day/zjx-$day.oaf" --seconds "${{ inputs.heap_seconds }}" \
+            --clip "$OPENATCA_DATA/raw/adsblol/$day/zjx-$day.oaf" --seconds "${{ inputs.heap_seconds || '600' }}" \
             --pace --commands --grade-files --safety-digest | tee "$RUNNER_TEMP/heap.out"
       - name: Name the big buffers
         run: |
@@ -99,13 +104,13 @@ jobs:
             ${{ runner.temp }}/heap-run/updates.csv
             ${{ runner.temp }}/heap-run/commands.csv
   soak:
-    if: ${{ inputs.soak }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.soak) || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[memory-run soak]') || contains(github.event.head_commit.message, '[memory-run all]'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
       - name: Configure isolated synthetic data root
         run: python3 .github/scripts/configure_test_data_root.py
       - name: Toolchain
@@ -126,7 +131,7 @@ jobs:
           { echo "cpu: $(lscpu | sed -n 's/^Model name: *//p')"; echo "cores: $(nproc)"; echo "memory_kib: $(awk '/MemTotal/{print $2}' /proc/meminfo)"; } | tee "$RUNNER_TEMP/machine.txt"
       - name: Soak
         env:
-          HOURS: ${{ inputs.soak_hours }}
+          HOURS: ${{ inputs.soak_hours || '6' }}
         run: |
           set -euo pipefail
           [[ "$HOURS" =~ ^[0-9]+$ ]] || { echo "bad soak_hours"; exit 2; }
@@ -148,13 +153,13 @@ jobs:
             ${{ runner.temp }}/soak/heap-big.tsv
             ${{ runner.temp }}/soak/updates.csv
   paced:
-    if: ${{ inputs.paced }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.paced) || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[memory-run paced]') )) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
       - name: Configure isolated synthetic data root
         run: python3 .github/scripts/configure_test_data_root.py
       - name: Toolchain
@@ -173,9 +178,9 @@ jobs:
       - name: Fetch and cut the day
         run: |
           set -euo pipefail
-          OA_DATA="$OPENATCA_DATA" tools/fresh-day/fetch-adsblol-day.sh --day "${{ inputs.day }}" --root "$OPENATCA_DATA/raw/adsblol" \
+          OA_DATA="$OPENATCA_DATA" tools/fresh-day/fetch-adsblol-day.sh --day "${{ inputs.day || '2026.12.07' }}" --root "$OPENATCA_DATA/raw/adsblol" \
             --box "$ZJX_BOX" --clip target/release/oa-adsb-clip \
-            --pin "tools/fresh-day/pins/adsblol-${{ inputs.day }}.SHA256SUMS.tars"
+            --pin "tools/fresh-day/pins/adsblol-${{ inputs.day || '2026.12.07' }}.SHA256SUMS.tars"
       - name: The adaptation snapshot
         run: |
           set -euo pipefail
@@ -186,12 +191,12 @@ jobs:
       - name: Paced replay with the console commands
         run: |
           set -euo pipefail
-          tools/fresh-day/replay-day.sh --day "${{ inputs.day }}" --seconds 3600 --root "$OPENATCA_DATA" \
+          tools/fresh-day/replay-day.sh --day "${{ inputs.day || '2026.12.07' }}" --seconds 3600 --root "$OPENATCA_DATA" \
             --memory-series --sampler
       - name: Record the machine
         if: always()
         run: |
-          out="$OPENATCA_DATA/derived/fresh-day/${{ inputs.day }}-3600s"
+          out="$OPENATCA_DATA/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s"
           { echo "cpu: $(lscpu | sed -n 's/^Model name: *//p')"; echo "cores: $(nproc)"; echo "memory_kib: $(awk '/MemTotal/{print $2}' /proc/meminfo)"; } > "$out/machine.txt" || true
           { echo '```'; cat "$out/report.txt" "$out/machine.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
       - name: Keep the reports
@@ -201,13 +206,13 @@ jobs:
         with:
           name: paced
           path: |
-            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day }}-3600s/report.txt
-            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day }}-3600s/run.log
-            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day }}-3600s/machine.txt
-            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day }}-3600s/pressure.tsv
-            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day }}-3600s/memory-series.tsv
-            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day }}-3600s/hourly.tsv
-            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day }}-3600s/updates.csv
-            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day }}-3600s/margins.csv
-            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day }}-3600s/commands.csv
-            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day }}-3600s/not-run.txt
+            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s/report.txt
+            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s/run.log
+            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s/machine.txt
+            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s/pressure.tsv
+            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s/memory-series.tsv
+            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s/hourly.tsv
+            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s/updates.csv
+            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s/margins.csv
+            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s/commands.csv
+            ${{ env.OPENATCA_DATA }}/derived/fresh-day/${{ inputs.day || '2026.12.07' }}-3600s/not-run.txt
