@@ -1844,6 +1844,10 @@ frame of their feed has been fed (as the ADS-B table is).
     whose crossing is not predicted (OA-DSP-171), each shown only when not zero, then `OFF PICTURE n` for cues off the picture, `ALERT LOG FULL n` for records the log had no
     room for and `FIGURES NOT PLACED n` for cues drawn without their figures (OA-DSP-157). When every cue is drawn the cues are the status and the row shows nothing. Without a track product the
     row says `WAKE NO TRACK PRODUCT, NO CUES`. The notice gives way before any other, as the CRDA notice does.
+    Of these, only `PREDICTION NO VELOCITY` is a degradation (the pair is not checked ahead for want of a velocity) and
+    it reaches the track-loss row by itself when it is not zero. `GATED LATERAL`, `GATED VERTICAL`,
+    `PREDICTION LEADER SLOW` and `PREDICTION OVER HORIZON` are normal operation: a pair outside the gate or a slow or
+    distant leader is not a fault, and they are on the status text and never bring the track-loss row up alone.
   - **Alert log.** An alert is a pair (final, follower, leader) in the alert state. Each scan, a start is recorded
     for a pair newly in alert, and an end for a pair that was in alert and is not, with its reason: `CLEARED`
     when the follower still has a cue, `NO CUE` when it has none (an aircraft left the region, the pair cannot be
@@ -1922,13 +1926,21 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Display and log.** `P` in place of `W` and the predicted gap in the figures (OA-DSP-157); the basis column of
     the alert log (OA-DSP-158).
   - **Limits.** The speeds are held constant to the crossing, so the leader slowing on final is ignored: the leader
-    crosses later than predicted, so the predicted crossing is early. The velocity is the tracker's and carries its
-    error.
+    crosses later than predicted, so the predicted crossing is early. A follower decelerating on final makes the
+    predicted gap at the crossing smaller than it will be, an early alert and at worst a false one. A predicted alert
+    drops with no hold when the velocity becomes unknown or the leader falls under 20 m/s, since the pair is then not
+    predicted. Exactly zero east and north is read as no velocity because the track carries no velocity-valid flag, so
+    a real stationary aircraft is also read so. The velocity is the tracker's, mapped to the final's plane at the
+    aircraft as the final monitor maps it, and carries its error. An alert held on the gap now is released as without
+    the prediction: only an alert that entered or was last raised on the prediction is held on it.
   - **Tests.** `wake_session_tests.rs` (`the_gap_at_the_crossing_is_predicted_and_each_refusal_is_its_own`,
     `a_predicted_alert_is_entered_at_the_minimum_held_to_the_release_and_never_lowers_the_gap_now`,
     `a_gap_that_will_be_short_at_the_crossing_is_an_alert_on_the_prediction_and_logged_so`,
     `the_prediction_never_drops_an_alert_on_the_gap_now`, `a_predicted_alert_is_held_and_the_log_holds_it_once`,
-    `a_crossing_not_predicted_is_counted_by_reason_and_said_on_the_row`), `wake_cue.rs`.
+    `an_alert_held_on_the_gap_now_is_not_held_on_the_prediction`,
+    `the_basis_of_a_held_alert_decides_whether_the_prediction_holds_it`,
+    `the_speed_is_the_velocity_mapped_to_the_plane_at_the_aircraft`,
+    `a_crossing_not_predicted_is_counted_by_reason_and_only_no_velocity_reaches_the_track_loss_row`), `wake_cue.rs`.
 - **OA-DSP-172** A follower is paired with an aircraft ahead only inside the gate of JO 7110.65BB 5-5-4g and the note to
   TBL 5-5-2.
   - **Rule.** Lateral: the two aircraft's lateral offsets from the final differ by at most 762 m (2,500 ft),
@@ -1936,6 +1948,12 @@ frame of their feed has been fed (as the ADS-B table is).
     follower is less than 1,000 ft below the leader's pressure altitude, or less than 500 ft for a leader of
     category E. A follower above the leader is never refused. A refused pair is counted on the status row (OA-DSP-158),
     the lateral reason first, and is no candidate for the binding leader.
+  - **Hold.** A pair that passed the gate on the last scan stays paired until it is clearly outside: the lateral
+    offsets differ by more than 862 m (762 m plus 100 m), or the follower is 1,100 ft or more below the leader (1,000 ft
+    plus 100 ft; 600 ft for a category E leader). A pair not paired on the last scan, including one new on this scan,
+    enters only inside 762 m and above the limit, and a pair absent from a scan is new again. Both 100s are ours, with
+    the reason that the tracker's lateral scatter on one aircraft is of that order and 100 ft is one step of Mode C
+    altitude, so a pair at the edge does not enter and leave with each scan; no FAA value gives them.
   - **Source.** 5-5-4g1 and 5-5-4g2 name the 2,500 ft, the 1,000 ft for category A to D and the 500 ft for category E.
     Taking the leader's current altitude as its flight path is ours.
   - **Limits.** The path of a descending leader is below its current altitude, so a same-runway follower more than
@@ -1945,7 +1963,9 @@ frame of their feed has been fed (as the ADS-B table is).
     nothing else keeps an overflight inside them out of the region.
   - **Tests.** `wake_session_tests.rs` (`the_gate_refuses_at_762_m_and_at_1000_ft_below_and_500_for_category_e`,
     `the_gate_counts_each_refused_pair_once_and_only_a_pair_that_could_be_checked`,
-    `aircraft_on_parallel_lines_in_one_region_are_paired_only_inside_the_gate`).
+    `aircraft_on_parallel_lines_in_one_region_are_paired_only_inside_the_gate`,
+    `a_paired_pair_leaves_the_gate_only_100_m_or_100_ft_past_it`,
+    `a_pair_jittering_at_the_edge_of_the_gate_keeps_one_alert_and_one_that_left_is_new_again`).
 - **OA-DSP-140** The number of tracks not eligible for 3 NM separation inside a 3 NM area (OA-CA-070) is shown as `ISR n` on
   the status strip's track-loss row, after the stop lines (INPUT LOG STOPPED, ALERT END NOT AUDITED) and before every other notice (route, ALT, hold, CRDA, codes), never dropped or cut (the other notices give way, last first), and the selected aircraft has a 3 NM ring only where 3 NM separation applies to it: inside a
   3 NM area and eligible. The ring is the controller's halo tool at 3.0 NM, drawn without entering a tool; an aircraft marked ISR
