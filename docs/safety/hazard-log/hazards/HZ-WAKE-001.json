@@ -13,7 +13,8 @@
     "OA-DSP-155",
     "OA-DSP-156",
     "OA-DSP-157",
-    "OA-DSP-158"
+    "OA-DSP-158",
+    "OA-DSP-170"
   ],
   "source_refs": [
     {
@@ -30,7 +31,7 @@
     },
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DSP-155 to OA-DSP-158"
+      "locator": "OA-DSP-155 to OA-DSP-158, OA-DSP-170"
     },
     {
       "document": "docs/UNKNOWNS.md",
@@ -120,7 +121,7 @@
     {
       "requirement_id": "OA-DSP-156",
       "file": "tools/oa-regional-session/src/wake_session_tests.rs",
-      "test_name": "only_the_aircraft_directly_ahead_is_compared_and_the_input_order_does_not_matter"
+      "test_name": "each_follower_is_held_to_its_binding_leader_and_the_input_order_does_not_matter"
     },
     {
       "requirement_id": "OA-DSP-156",
@@ -371,6 +372,41 @@
       "requirement_id": "OA-DSP-157",
       "file": "tools/oa-regional-session/src/wake_session_tests.rs",
       "test_name": "the_far_end_is_on_the_followers_own_line_along_an_oblique_course"
+    },
+    {
+      "requirement_id": "OA-DSP-156",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_leader_past_the_next_one_binds_only_when_it_needs_more_than_the_aircraft_between_gives"
+    },
+    {
+      "requirement_id": "OA-DSP-156",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_binding_leader_is_the_largest_shortfall_then_the_nearer_then_the_lower_address"
+    },
+    {
+      "requirement_id": "OA-DSP-156",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_synthetic_final_counts_the_cues_not_bound_by_the_aircraft_next_ahead"
+    },
+    {
+      "requirement_id": "OA-DSP-170",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_held_state_is_left_only_past_the_release_bound_exactly"
+    },
+    {
+      "requirement_id": "OA-DSP-170",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_pair_at_a_bound_holds_its_state_and_the_log_holds_one_start_and_one_end"
+    },
+    {
+      "requirement_id": "OA-DSP-170",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_pair_that_dissolves_holds_nothing"
+    },
+    {
+      "requirement_id": "OA-DSP-170",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_frame_of_a_full_final_allocates_nothing"
     }
   ],
   "proof_refs": []

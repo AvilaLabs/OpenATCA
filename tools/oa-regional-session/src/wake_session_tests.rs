@@ -433,11 +433,12 @@ fn the_far_end_keeps_the_lateral_offset_and_may_pass_the_threshold() {
     assert!((l_end - 120.0).abs() < 0.05, "{l_end}");
 }
 
-// Each aircraft is compared only with the one directly ahead: the A388 two ahead of the last is
-// not looked at, whatever the input order.
+// Each aircraft is compared with every aircraft ahead of it, whatever the input order. The A388
+// two ahead of the last needs 7.0 NM and has 15,216 m (a margin of 2,252 m), the B744 next ahead
+// 5.0 NM and has 9,760 m (500 m): the B744 binds.
 // REQ: OA-DSP-156
 #[test]
-fn only_the_aircraft_directly_ahead_is_compared_and_the_input_order_does_not_matter() {
+fn each_follower_is_held_to_its_binding_leader_and_the_input_order_does_not_matter() {
     let list = [(1, A388), (2, B744), (3, B738)];
     let a = track(1, 0, 3_000.0, 3_000);
     let b = track(2, 0, 3_000.0 + B_B_M - 100.0, 3_000);

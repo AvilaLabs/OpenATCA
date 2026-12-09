@@ -1722,23 +1722,45 @@ frame of their feed has been fed (as the ADS-B table is).
     the settings, the replay with the same file, another file and none).
 - **OA-DSP-156** Each scan, for each final of the config, the aircraft inside its region (OA-DSP-130's region test, both
   edges included, and the altitude limits, both included) are put in order of distance to the threshold and each is
-  compared with the aircraft directly ahead of it (OA-DSP-121) against the wake minimum the table gives for the two
+  compared with every aircraft ahead of it (OA-DSP-121) against the wake minimum the table gives for the two
   types (OA-DSP-147). The type of an aircraft is the type of the flight live at the centre that holds its address
   (OA-FLT-072) and nothing else.
+  - **Binding leader.** For each follower the candidates are the aircraft ahead of it in the order whose pair can be
+    checked (below) and whose minimum is a distance the in-trail check takes (0 to 100,000 m). The shortfall of a
+    candidate is its minimum less its gap along the final to the follower, metres, so a negative shortfall is a
+    margin. The candidate with the largest shortfall is the binding leader. On equal shortfalls the nearer leader
+    binds, and when two leaders are at one distance, the one with the lower address. The cue is drawn for the binding
+    leader and its state comes from that pair. A leader past the one next ahead binds only when its minimum less the
+    gap the aircraft between give is more than that aircraft's own minimum: a Heavy (A388), a Small (B738) 7,000 m
+    behind it and a Small (C172) 7,500 m behind that is short of the Heavy's 14,816 m (14,500 m) and is held to
+    the Heavy, but at a gap of 7,408 m or more behind the B738 it is held to the B738, and at 7,408 m they tie and the
+    nearer binds. Cost: the pairs of a final are at most 15 x 16 / 2 = 120, in fixed arrays, nothing allocated.
+  - **Count.** A cue whose binding leader is not the aircraft next ahead is counted in `WakeFrame::non_adjacent` and
+    shown on the status row as `BINDING NOT ADJACENT n` (OA-DSP-158). It is for the report: the row shows nothing
+    when every cue is drawn.
   - **Types.** `flight::aircraft_types` lists `(address, type)` of every flight live at the centre, sorted by address.
     A flight with no type gives all zero bytes, and so do two live flights holding one address with different types:
     the type is never picked between two. An aircraft whose address no flight holds has no type. A type that is missing
     or not in the table is never read as small, as a large aircraft or as having no minimum.
-  - **Reasons.** A pair that cannot be checked has no cue and is counted under exactly one reason, in this order of
-    precedence: a position the tracker does not vouch for (`COASTING`, `UNCERTAIN`, `MOVE UNCONFIRMED`,
+  - **Reasons.** A pair is unchecked when it is the pair of an aircraft and the one next ahead of it and cannot be
+    checked. It is counted once, under exactly one reason, whatever the other aircraft ahead of the follower: a
+    follower has one adjacent pair, so it is counted at most once. A pair of a follower and an aircraft further ahead
+    that cannot be checked is not counted and is not a candidate: the aircraft that makes it unchecked is in an adjacent
+    pair of its own and is counted there, or the table has no minimum for the two (a blank cell, which asks for
+    nothing). An unchecked adjacent pair has no cue of its own, but the follower is still held to a leader past it
+    that can be checked, and has that cue. The reasons, in this order of precedence: a position the tracker does not vouch for (`COASTING`, `UNCERTAIN`, `MOVE UNCONFIRMED`,
     `RADAR DISAGREES`, `FLAGS UNKNOWN`, `NO ALTITUDE`, the leader's before the follower's), then `NO TYPE`, then `TYPE NOT
-    IN TABLE`, then `NO WAKE MINIMUM` (both categories known and the table's cell blank). Such an aircraft stays in the order,
-    so that no aircraft is compared past it. The position reasons are those of OA-DSP-130. `NOT PLACED` counts a cue
+    IN TABLE`, then `NO WAKE MINIMUM` (both categories known and the table's cell blank). Such an aircraft stays in the order
+    and is never a leader or a follower of a checked pair; the aircraft ahead of it still lead the aircraft behind it.
+    The position reasons are those of OA-DSP-130. `NOT PLACED` counts a cue
     whose far end has no place, and `OVER CAPACITY` the pairs of a final with more than 16 aircraft inside it (none of
     its pairs is checked, since leaving one out would pair another with the wrong leader). A refusal of the library's
     own checks is counted by name (duplicate address, a value out of range).
-  - **Limits.** Each aircraft is compared only with the one directly ahead. A heavier aircraft two ahead is not
-    checked, so a pair without a cue, or with a normal cue, is not clear of all wake. The cue has no look-ahead: the
+  - **Source.** JO 7110.65BB CHG 2 paragraph 5-5-4h separates an aircraft on approach "behind another aircraft to the
+    same runway" by the TBL 5-5-2 minima, which is read here as any aircraft ahead of it and not only the next. The
+    shortfall and the choice of one binding leader for the cue are ours, so that one cue is drawn per follower.
+  - **Limits.** A follower with no checkable leader at all has no cue, and a follower whose only checkable leader is
+    not the one that binds in the field is not clear of all wake. The cue has no look-ahead: the
     gap now against the requirement now, with a closure horizon of zero. JO 7110.65BB paragraph 5-5-4h asks for the
     TBL 5-5-2 minimum to exist at the time the preceding aircraft is over the landing threshold; the cue shows the
     gap now, not the gap at that crossing, so a compression of the pair on final is not predicted. A pair ends when
@@ -1753,8 +1775,10 @@ frame of their feed has been fed (as the ADS-B table is).
     has chosen.
   - **Altitude band.** An aircraft inside the region on the map and outside the final's altitude limits is not on the
     final. It is left out of every pair and counted, by aircraft, as `OUT OF ALT BAND` (OA-DSP-158).
-  - **Tests.** `wake_session_tests.rs` (each reason once, the input order, only the aircraft ahead, an aircraft leaving
-    by altitude, distance and width at their edges, two finals, the capacity, the library refusal) and
+  - **Tests.** `wake_session_tests.rs` (each reason once, the input order, the binding leader at its ties and at each
+    candidate it skips, a leader past the next one at the gap where it starts to bind, an aircraft leaving by
+    altitude, distance and width at their edges, two finals, the capacity, the library refusal, the synthetic scenes
+    that count the cues not bound by the next aircraft) and
     `flight.rs` (`aircraft_types_are_those_of_the_live_flights_by_address_and_a_contested_address_has_none`).
 - **OA-DSP-157** A pair that is checked is drawn as a cue (ATPA style) on the scope: a line along the final from the
   trailing aircraft, ahead of it, to the point at the required wake distance, a tick across its far end and the gap now
@@ -1762,7 +1786,8 @@ frame of their feed has been fed (as the ADS-B table is).
   on the layer of the history trails, after the traffic is placed, so no block moves for it and a cue never hides an
   aircraft. Nothing is added to the palette.
   - **States.** Alert when the gap is under the required distance, caution when it is at least the required distance and
-    under it plus the margin the config gives, normal otherwise. Reaching a bound exactly is not under it. The
+    under it plus the margin the config gives, normal otherwise. Reaching a bound exactly is not under it. These are
+    the bounds a state is entered at; a state is left by the bounds of OA-DSP-170. The
     states are told apart by form and not by colour alone: normal is a solid one-pixel line in the dim text colour;
     caution is a dashed one-pixel line in the alert colour with `C` before the figures; alert is a solid two-pixel
     line in the alert colour with `W` before the figures, as the alert markers write caution and warning.
@@ -1804,6 +1829,8 @@ frame of their feed has been fed (as the ADS-B table is).
     for a pair newly in alert, and an end for a pair that was in alert and is not, with its reason: `CLEARED`
     when the follower still has a cue, `NO CUE` when it has none (an aircraft left the region, the pair cannot be
     checked, or the frame had no tracks). A new leader ends the alert behind the old one and starts one behind the new.
+    A state held under OA-DSP-170 is in force: an alert held between the required distance and the release bound is
+    one alert, with one start and one end.
     Ends come before starts, each in order of final, follower and leader. A start holds the gap and the requirement of
     the scan it began on and an end those of the last scan the alert was in force. The log holds 65,536 records; one
     past that is counted (`ALERT LOG FULL`). The run writes it as `wake-alerts.tsv` (listed in the manifest) when it
@@ -1811,7 +1838,36 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Limits.** The log is of the cue's alert state, which is ours (OA-DSP-157), and not a record of a loss of
     separation. No other safety net reads it.
   - **Tests.** `wake_session_tests.rs` (the status text with every count, silence when drawn, no track product, the
-    log's starts, ends and reasons, a new leader, a full log, a cloned session) and `tests/wake_session.rs`.
+    log's starts, ends and reasons, a new leader, a full log, a cloned session, the log under oscillation across
+    the bounds) and `tests/wake_session.rs`.
+- **OA-DSP-170** The state of a pair on final is held from scan to scan, so that a pair holding at a bound does not
+  flicker between states. The state is entered at the bounds of OA-DSP-157 and left only at a release bound.
+  - **Entry.** From any state, the gap under the required distance is an alert, and at least the required distance and
+    under it plus the caution margin is a caution (OA-DSP-157). A pair with no state held (a normal pair, a new pair)
+    is entered at these bounds.
+  - **Release.** An alert is left only when the gap is at least the required distance plus the release margin, to a
+    caution when the gap is under the required distance plus the caution margin and to normal otherwise. A caution is
+    left only when the gap is at least the required distance plus the caution margin plus the release margin. Reaching
+    a release bound exactly is leaving; being under it is holding.
+  - **Release margin.** 185.2 m, one tenth of a nautical mile (`wake_session::RELEASE_M`). Ours, not an FAA value
+    (UK-013): the figure the cue shows is in tenths of a nautical mile (OA-DSP-157), so a state is not given up before
+    the figure has moved by one step, and a gap that wanders by less than that does not change the state. A caution margin the config states that
+    is under 185.2 m is the release margin instead, so a release bound never lies past the bound above it.
+  - **Held per pair.** The state is held for the pair (final, follower, leader) in `WakeSession`, from the cues of the
+    last frame that were in alert or caution. A pair with no cue on a scan (an aircraft left the region or the final,
+    the pair cannot be checked, the follower has another binding leader, or the frame had no tracks) holds nothing on
+    the next: it is entered at the bounds, and its alert has ended in the log (OA-DSP-158). The hold is reserved once
+    at the capacity of the cues and a frame allocates nothing.
+  - **Source.** Ours. JO 7110.65BB gives the minimum and no display rule for a spacing cue (UK-013), so neither the
+    states nor the hold between them is the FAA's.
+  - **Limits.** The hold is of one pair. When the binding leader of a follower changes (another aircraft now has the
+    larger shortfall), the pair is a new pair and is entered at the bounds, and the alert behind the old leader ends
+    in the log. A follower whose two leaders trade the largest shortfall by less than the release margin can still
+    change leader each scan.
+  - **Tests.** `wake_session_tests.rs` (`a_held_state_is_left_only_past_the_release_bound_exactly` at each bound, a unit
+    either side; `a_pair_at_a_bound_holds_its_state_and_the_log_holds_one_start_and_one_end` for the oscillation across
+    the entry bound and across the caution bound, and the log; `a_pair_that_dissolves_holds_nothing`;
+    `a_frame_of_a_full_final_allocates_nothing`).
 - **OA-DSP-140** The number of tracks not eligible for 3 NM separation inside a 3 NM area (OA-CA-070) is shown as `ISR n` on
   the status strip's track-loss row, after the stop lines (INPUT LOG STOPPED, ALERT END NOT AUDITED) and before every other notice (route, ALT, hold, CRDA, codes), never dropped or cut (the other notices give way, last first), and the selected aircraft has a 3 NM ring only where 3 NM separation applies to it: inside a
   3 NM area and eligible. The ring is the controller's halo tool at 3.0 NM, drawn without entering a tool; an aircraft marked ISR

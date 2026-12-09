@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-170",
+  "function": "terminal_wake_spacing_cue",
+  "hazard_id": "HZ-WAKE-001",
+  "rationale": "A cue state that flickers at a bound, or that is released before the gap has clearly opened, would show a pair clear for a scan while it is still at the bound of its wake separation, or give the controller an alert that comes and goes; a held state that is carried to a pair that has dissolved would show an alert the pair no longer has."
+}
