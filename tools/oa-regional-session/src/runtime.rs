@@ -4348,7 +4348,13 @@ fn execute(
                 && candidate.is_some_and(|view| {
                     flight_identity_matches(observed, observation, &view, runtime_centre, freshness)
                 });
+            // Two live plans with one callsign, departure and arrival (`C_TFMS_KEY_TWICE`): which
+            // of them the aircraft flies is open, the same doubt as two claimants of its address, so
+            // neither plan is drawn and the block says `FP?`.
+            let plan_key_shared = candidate
+                .is_some_and(|view| flight::flight_plan_key_shared(flight_driver, view.gufi));
             let identity_corroborated = identity_matched
+                && !plan_key_shared
                 && candidate.is_some_and(|view| {
                     matches!(
                         view.plan_state,
@@ -4393,7 +4399,8 @@ fn execute(
                     .flatten(),
                 // The session sets the ground state when it takes the policy.
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
-                flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched),
+                flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched)
+                    || plan_key_shared,
                 identity_claims: 0,
                 assigned_ft: conformance_levels.0,
                 interim_ft: conformance_levels.1,

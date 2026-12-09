@@ -4,12 +4,12 @@
 
 use oa_flight::{
     flight_get, flight_is_live, flights_apply, flights_claiming_address, flights_len, flights_new,
-    flights_remove, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable, Outcome, Stamp,
-    ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_HANDOFF, DOUBT_OWNER, HO_ACCEPTED, HO_NONE,
-    HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART,
-    OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE,
-    OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_SET_PLAN, OP_TYPE, REM_RETIRED, R_COUNT,
-    ST_ACTIVE, ST_PROPOSED,
+    flights_remove, flights_sharing_tfms, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable,
+    Outcome, Stamp, ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_HANDOFF, DOUBT_OWNER,
+    HO_ACCEPTED, HO_NONE, HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE,
+    OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
+    OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_SET_PLAN,
+    OP_TYPE, REM_RETIRED, R_COUNT, ST_ACTIVE, ST_PROPOSED,
 };
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
@@ -1387,6 +1387,16 @@ pub fn flight_views_for_address(
     } else {
         view_result(FlightViewStatus::Found, claimant_info.total, out.len())
     }
+}
+
+/// Whether another live flight holds the same full TFMS key (callsign, departure and arrival) as
+/// the flight with this GUFI. Two plans for one flight identity leave it open which one the
+/// aircraft flies, as two claimants of its address do, so the block says `FP?` (OA-TRK-448, the
+/// scope side of `C_TFMS_KEY_TWICE`). A GUFI the table does not hold is not shared.
+#[must_use]
+pub fn flight_plan_key_shared(driver: &FlightDriver, gufi: u128) -> bool {
+    flight_get(&driver.table, &key_gufi(gufi))
+        .is_some_and(|flight| flights_sharing_tfms(&driver.table, &flight) > 0)
 }
 
 /// The most flights the table holds, which bounds [`controlled_addresses`].

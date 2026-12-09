@@ -1878,3 +1878,45 @@ fn the_digest_covers_a_flights_aircraft_type_and_assigned_altitude() {
     assert_ne!(base, flights_digest(&build("A320", 30_000)));
     assert_ne!(base, flights_digest(&build("B738", 31_000)));
 }
+
+// Two live flights holding one full TFMS key each see the other; a partial key, a different
+// arrival and a flight whose plans ended are not shared (OA-TRK-448).
+// REQ: OA-TRK-448
+#[test]
+fn flights_sharing_a_tfms_key_count_the_other_live_holders() {
+    let mut t = table();
+    let (a, b, c) = (gk(1), gk(2), gk(3));
+    for k in [a, b, c] {
+        live(&mut t, k);
+    }
+    let identity = |k: FlightKey, ts: i64, arr: &str| {
+        let mut o = op(OP_IDENTITY, k, ZAU, ts);
+        o.callsign = code("TST123");
+        o.dep = code("KAAA");
+        o.arr = code(arr);
+        o
+    };
+    let shared =
+        |t: &FlightTable, k: FlightKey| flights_sharing_tfms(t, &flight_get(t, &k).unwrap());
+    assert_eq!(apply(&mut t, &identity(a, 7_000, "KBBB")), Outcome::Applied);
+    assert_eq!(shared(&t, a), 0, "alone");
+    assert_eq!(apply(&mut t, &identity(b, 8_000, "KBBB")), Outcome::Applied);
+    assert_eq!((shared(&t, a), shared(&t, b)), (1, 1));
+    assert_eq!(apply(&mut t, &identity(c, 9_000, "KCCC")), Outcome::Applied);
+    assert_eq!(
+        (shared(&t, a), shared(&t, b), shared(&t, c)),
+        (1, 1, 0),
+        "another arrival is another key"
+    );
+    assert_eq!(apply(&mut t, &identity(c, 9_500, "KBBB")), Outcome::Applied);
+    assert_eq!((shared(&t, a), shared(&t, b), shared(&t, c)), (2, 2, 2));
+    assert_eq!(
+        apply(&mut t, &op(OP_CANCEL, b, ZAU, 10_000)),
+        Outcome::Applied
+    );
+    assert_eq!(
+        (shared(&t, a), shared(&t, c)),
+        (1, 1),
+        "a flight whose plans ended holds the key no more"
+    );
+}

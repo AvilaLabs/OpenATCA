@@ -11194,6 +11194,7 @@ mod tests {
 
     mod frame_index_tests;
     mod furniture_tests;
+    mod identity_claims_tests;
     mod overlap_tests;
     mod pointout_tests;
     mod radar_fusion_tests;
