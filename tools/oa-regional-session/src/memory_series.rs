@@ -115,6 +115,95 @@ pub fn sample_text(second: u32, rows: &Rows) -> String {
     text
 }
 
+/// The value (the first number column) of one process line at each sample: `(second, value)`.
+pub fn process_series(text: &str, name: &str) -> Vec<(u32, u64)> {
+    text.lines()
+        .filter_map(|line| {
+            let mut cols = line.split('\t');
+            let second: u32 = cols.next()?.parse().ok()?;
+            (cols.next()? == "process" && cols.next()? == name).then_some(())?;
+            Some((second, cols.next()?.parse().ok()?))
+        })
+        .collect()
+}
+
+/// A series' value at its first sample at or after `from_s` and at its last, or `None` when there
+/// is no sample from `from_s` on.
+pub fn growth_after(series: &[(u32, u64)], from_s: u32) -> Option<(u64, u64)> {
+    let first = series.iter().find(|(second, _)| *second >= from_s)?;
+    let last = series.last()?;
+    Some((first.1, last.1))
+}
+
+/// One itemised structure's reserved bytes at the first sample at or after `from_s` and at the
+/// last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowGrowth {
+    pub holder: String,
+    pub structure: String,
+    pub first: u64,
+    pub last: u64,
+}
+
+impl RowGrowth {
+    /// Bytes the structure grew by (0 when it shrank).
+    pub fn grew(&self) -> u64 {
+        self.last.saturating_sub(self.first)
+    }
+}
+
+/// Every itemised structure (not the process lines) with its reserved bytes at the first sample
+/// at or after `from_s` and at the last sample, the largest growth first. A structure missing at
+/// either sample is left out.
+pub fn row_growth(text: &str, from_s: u32) -> Vec<RowGrowth> {
+    let mut last_second = 0;
+    let mut first_second = None;
+    for line in text.lines().skip(1) {
+        let Some(second) = line.split('\t').next().and_then(|c| c.parse::<u32>().ok()) else {
+            continue;
+        };
+        last_second = last_second.max(second);
+        if second >= from_s && first_second.is_none_or(|f| second < f) {
+            first_second = Some(second);
+        }
+    }
+    let Some(first_second) = first_second else {
+        return Vec::new();
+    };
+    let read = |at: u32| -> std::collections::BTreeMap<(String, String), u64> {
+        text.lines()
+            .skip(1)
+            .filter_map(|line| {
+                let mut cols = line.split('\t');
+                let second: u32 = cols.next()?.parse().ok()?;
+                let holder = cols.next()?;
+                let name = cols.next()?;
+                let reserved: u64 = cols.next()?.parse().ok()?;
+                (second == at && holder != "process")
+                    .then(|| ((holder.to_string(), name.to_string()), reserved))
+            })
+            .collect()
+    };
+    let (first, last) = (read(first_second), read(last_second));
+    let mut out: Vec<RowGrowth> = first
+        .iter()
+        .filter_map(|(key, &first)| {
+            last.get(key).map(|&last| RowGrowth {
+                holder: key.0.clone(),
+                structure: key.1.clone(),
+                first,
+                last,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.grew()
+            .cmp(&a.grew())
+            .then_with(|| a.structure.cmp(&b.structure))
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::indexing_slicing)]
@@ -131,6 +220,41 @@ mod tests {
         assert!(lines[1].starts_with("120\tprocess\tVmHWM KiB\t"));
         let last = lines[lines.len() - 1];
         assert_eq!(last, "120\trun\ta vector\t128\t0\t0");
+    }
+
+    #[test]
+    fn the_series_is_read_by_name_and_judged_from_the_warmup() {
+        let text = "second\tholder\tstructure\treserved_bytes\tused_bytes\tlen_bytes\n\
+                    0\tprocess\tVmRSS KiB\t10\t10\t10\n\
+                    1800\tprocess\tVmRSS KiB\t100\t100\t100\n\
+                    3600\tprocess\tVmRSS KiB\t160\t160\t160\n\
+                    3600\trun\tVmRSS KiB\t999\t0\t0\n";
+        let series = process_series(text, "VmRSS KiB");
+        assert_eq!(series, vec![(0, 10), (1800, 100), (3600, 160)]);
+        assert_eq!(growth_after(&series, 1800), Some((100, 160)));
+        assert_eq!(growth_after(&series, 1801), Some((160, 160)));
+        assert_eq!(growth_after(&series, 3601), None);
+    }
+
+    #[test]
+    fn the_rows_are_compared_between_the_first_sample_after_the_warmup_and_the_last() {
+        let text = "second\tholder\tstructure\treserved_bytes\tused_bytes\tlen_bytes\n\
+                    0\tprocess\tVmRSS KiB\t5\t5\t5\n\
+                    0\trun\tlog\t1\t0\t0\n\
+                    60\trun\tlog\t100\t0\t0\n\
+                    60\trun\tupdates\t10\t0\t0\n\
+                    120\trun\tlog\t100\t0\t0\n\
+                    120\trun\tupdates\t40\t0\t0\n\
+                    120\trun\tonly at the end\t7\t0\t0\n\
+                    120\tprocess\tVmRSS KiB\t9\t9\t9\n";
+        let rows = row_growth(text, 60);
+        let grew: Vec<(&str, u64)> = rows
+            .iter()
+            .map(|r| (r.structure.as_str(), r.grew()))
+            .collect();
+        assert_eq!(grew, vec![("updates", 30), ("log", 0)]);
+        assert_eq!((rows[0].first, rows[0].last), (10, 40));
+        assert!(row_growth(text, 121).is_empty());
     }
 
     #[test]

@@ -12,7 +12,9 @@
 //! the given limits (default 1,024 KiB each); the verdict line is `SOAK PASS` or `SOAK FAIL`.
 mod allocator;
 
-use oa_regional_session::memory_series::{set_heap_probe, set_sample_hook};
+use oa_regional_session::memory_series::{
+    growth_after, process_series, row_growth, set_heap_probe, set_sample_hook,
+};
 use oa_regional_session::parse_event_line;
 use oa_regional_session::recordings_stream::NormalizedStreamSummary;
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
@@ -178,26 +180,6 @@ fn write_big(out: &std::path::Path) -> Result<usize, String> {
     Ok(live.len())
 }
 
-/// The value of one process line of the series at each sample: `(second, value)`.
-fn process_series(text: &str, name: &str) -> Vec<(u32, u64)> {
-    text.lines()
-        .filter_map(|line| {
-            let mut cols = line.split('\t');
-            let second: u32 = cols.next()?.parse().ok()?;
-            (cols.next()? == "process" && cols.next()? == name).then_some(())?;
-            Some((second, cols.next()?.parse().ok()?))
-        })
-        .collect()
-}
-
-/// Growth of a series from its first sample at or after `from_s` to its last, or `None` when
-/// there is no such sample.
-fn growth_after(series: &[(u32, u64)], from_s: u32) -> Option<(u64, u64)> {
-    let first = series.iter().find(|(second, _)| *second >= from_s)?;
-    let last = series.last()?;
-    Some((first.1, last.1))
-}
-
 fn judge(args: &Args) -> Result<bool, String> {
     let text = std::fs::read_to_string(args.out.join("memory-series.tsv"))
         .map_err(|e| format!("read memory-series.tsv: {e}"))?;
@@ -222,6 +204,24 @@ fn judge(args: &Args) -> Result<bool, String> {
             "{name}: minute {} {first}, last {last}, grew {grown} KiB, limit {limit} KiB: {}",
             args.warmup_min,
             if ok { "ok" } else { "OVER" }
+        );
+    }
+    println!(
+        "structures that grew after minute {} (reserved bytes, first to last):",
+        args.warmup_min
+    );
+    for row in row_growth(&text, from_s)
+        .iter()
+        .filter(|r| r.grew() > 0)
+        .take(12)
+    {
+        println!(
+            "  {} / {}: {} to {} (+{})",
+            row.holder,
+            row.structure,
+            row.first,
+            row.last,
+            row.grew()
         );
     }
     Ok(pass)
@@ -336,18 +336,6 @@ mod tests {
         assert!(parse(words(&["--out", "x", "--soak", "1", "--clip", "c"])).is_err());
         assert!(parse(words(&["--out", "x", "--soak", "1", "--commands"])).is_err());
         assert!(parse(words(&["--out", "x", "--nope"])).is_err());
-    }
-
-    #[test]
-    fn the_series_is_read_by_name_and_judged_from_the_warmup() {
-        let text = "0\tprocess\tVmRSS KiB\t10\t10\t10\n\
-                    1800\tprocess\tVmRSS KiB\t100\t100\t100\n\
-                    3600\tprocess\tVmRSS KiB\t160\t160\t160\n\
-                    3600\trun\tVmRSS KiB\t999\t0\t0\n";
-        let series = process_series(text, "VmRSS KiB");
-        assert_eq!(series, vec![(0, 10), (1800, 100), (3600, 160)]);
-        assert_eq!(growth_after(&series, 1800), Some((100, 160)));
-        assert_eq!(growth_after(&series, 3601), None);
     }
 
     #[test]

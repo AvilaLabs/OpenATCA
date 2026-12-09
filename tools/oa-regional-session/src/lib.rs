@@ -67,6 +67,8 @@ pub mod mci_session;
 mod mci_session_tests;
 pub mod memory_guard;
 pub mod memory_series;
+#[cfg(test)]
+mod memory_soak_tests;
 pub mod msaw_bridge;
 mod msaw_provider;
 pub mod nam_flight;
