@@ -103,3 +103,47 @@ fn only_a_pool_refusal_is_a_counted_hold_and_a_full_table_stays_a_refusal() {
     assert_eq!(raw_outcome(&before, &full), Offer::Refused);
     assert_eq!(raw_outcome(&before, &before), Offer::Refused);
 }
+
+/// A session of the 12,288-place scale profile, the table of the flood the requirement names.
+fn full_profile_session() -> Surveillance {
+    let profile = crate::runtime::RegionalRunProfile::scale_tracks().surveillance;
+    assert_eq!(profile.max_tracks, 12_288);
+    surveillance_new_with_profile(test_model(), test_config(100.0), profile).expect("session")
+}
+
+/// `frames` frames of `pairs` forged addresses with two reports each beside one real aircraft, on the
+/// 12,288 profile; returns the frames drawn as the raw picture.
+fn full_profile_flood(frames: i64, pairs: u32) -> i64 {
+    let mut s = full_profile_session();
+    let mut raw_frames = 0;
+    for t in 1..=frames {
+        let first = u32::try_from(t).unwrap() * pairs;
+        if flood_frame(&mut s, t, true, pairs, first) {
+            raw_frames += 1;
+        }
+    }
+    assert!(!surveillance_raw_fallback(&s).is_active());
+    assert_eq!(surveillance_raw_fallback(&s).log().len(), 0);
+    assert_eq!(tracker_stats(s.trk()).capacity_refused, 0);
+    raw_frames
+}
+
+// The flood through the session on the 12,288 profile, two frames of 500 pairs (10,000 pairs a frame
+// took 65 s a frame in a debug build): runs in a debug
+// build; the 300 s of the requirement are the ignored test below.
+// REQ: OA-DSP-146, OA-TRK-450
+#[test]
+fn a_pairs_flood_on_the_full_profile_does_not_step_the_scope_down_in_its_first_frames() {
+    assert_eq!(full_profile_flood(2, 500), 0);
+}
+
+// Derivation: 10,000 pairs a second for 300 s through the session on the 12,288-place profile (the
+// tracker's own bound is measured in `oa-track-core` `flood_bound`): no frame is drawn as the raw
+// picture, no step-down is logged, no address is refused for a full table. Run by the flood-measure
+// workflow in a release build.
+// REQ: OA-DSP-146, OA-TRK-450
+#[test]
+#[ignore = "300 s of 10,000 pairs a second: run in a release build by the flood-measure workflow"]
+fn a_pairs_flood_on_the_full_profile_never_steps_the_scope_down_for_300_s() {
+    assert_eq!(full_profile_flood(300, 10_000), 0);
+}

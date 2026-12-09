@@ -1,8 +1,9 @@
 name: flood measure
 # Row w2-63: what a flood of forged addresses costs real newcomers (OA-TRK-450), on the tracker with
-# synthetic reports only. Runs when a push to wip/identity-floods changes this file (edit the run
+# synthetic reports only, and the same flood through the regional session on the 12,288 profile for 300 s
+# (no step-down to the raw picture). Runs when a push to wip/identity-floods changes this file (edit the run
 # number below to run it again).
-# run 1
+# run 2
 on:
   push:
     branches: ['wip/identity-floods']
@@ -31,3 +32,8 @@ jobs:
           set -euo pipefail
           cargo +1.89.0 test --release --locked -p oa-track-core --test flood_bound -- --ignored --nocapture measure 2>&1 | tee "$RUNNER_TEMP/flood.out"
           { echo '```'; grep -E '^(==|cold|none|lone|pairs|both)' "$RUNNER_TEMP/flood.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Flood through the session, 12,288 profile, 300 s
+        run: |
+          set -euo pipefail
+          cargo +1.89.0 test --release --locked -p oa-regional-session --lib -- --ignored --nocapture a_pairs_flood_on_the_full_profile 2>&1 | tee "$RUNNER_TEMP/session.out"
+          { echo '```'; grep -E '^(test |running)' "$RUNNER_TEMP/session.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

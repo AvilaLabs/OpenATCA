@@ -269,24 +269,37 @@
     live: 12,288 table 1,497 (pairs 100/s), 227 (pairs 1,000/s), 132 (pairs 10,000/s), 172 (both 1,000/s); 4,096
     table 268, 0, 0, 0 (the reserve stops their confirmation). A flood that begins with the tracker, inside the
     first 120 s: backed 0.5 s and never 0 in every run on both tables, capacity refused 0, forged confirmed 722 on the
-    4,096 table at most and 4,400 on the 12,288 table (pairs 100/s). Cold start, every aircraft reporting from the
-    first second, nothing backing any: p50 to max 1.0 s (1,000 aircraft, 4,096 table), 2.0 to 3.0 s (3,000 aircraft,
-    4,096 table; 7,300 aircraft, 12,288 table), never 0; backed 1.0 s. Without the start-up window the same cold
-    start took up to 91 s (3,000) and 225 s (7,300).
-  - **Not measured.** The share of the real hour's aircraft that a plan or a plot backs, so how many real aircraft
-    meet the pool and the bucket in service is not known; the figures above take background traffic as backed.
-  - **Counters and notice.** `pool_refused`, `flood_held` and `flood_bypassed` are published with the tracker's
-    other counters; the strip says `TRACKS NOT SHOWN <n> TABLE FULL <a> FLOOD HELD <b>` (OA-REG-037).
-  - **Known gaps.** A token spent in an update that is rolled back is not returned. Backing by address can be earned by
-    an address that holds a flight plan. A pool refusal falls into the same `Offer::Refused` as a full table, so a flood
-    can bring the raw fallback picture.
-  - **Tests.** `oa-track-core/src/flood.rs` (the bucket at its edge, 31,250,000 ns per thousandth of a token) and
-    `tracker/flood_tests.rs` (the pool at its cap and one over, full table apart, leaving the pool, the burst of 128 then
-    32 a second, backed and other sources, the reserve at its edge and to the last place, the 120 s edge, the pool and
-    reserve during start-up, rollback, checkpoint); `tests/flood_bound.rs` (no attack, lone flood, confirmed forged
-    bound 1,900 to 2,080, pool before bucket, flood from the start, backed never refused on both tables);
-    `oa-track/tests/security_findings.rs` (forged addresses cannot lock a real aircraft out);
-    `surveillance/tests/flood_notice_tests.rs` (the notice).
+    4,096 table at most and 4,400 on the 12,288 table (pairs 100/s). Cold start, 7,300 aircraft that nothing backs on
+    the 12,288 table (3,000 on the 4,096 table), each reporting every 1, 5 or 12 s from the first second, seconds from
+    first report to confirmed. With the pool lifted for 120 s: p50 = p95 = max = 1.0, 5.0, 12.0 s, never 0 (the delay
+    is one report interval; every aircraft is tracked within one, the bar being three plus the confirmation reports).
+    With the pool and its 3,072 places in force during the window, the same aircraft took p50 2.0, 10.0, 24.0 s,
+    p95 3.0, 15.0, 36.0 s, max 3.0, 15.0, 36.0 s, never 0. Without the start-up window at all the 1 s cold start took
+    up to 91 s (3,000) and 225 s (7,300).
+- **OA-TRK-451** No input source can take the whole of a limit that the others share, on any input path, and what a
+  source loses to its own excess is counted and shown. Each path below has a per-source rule, or a written reason why
+  it has one source only.
+  - **Receipt cutoff** (256 critical events, 8,192 in the recorded-hour profile). Every source (surveillance, flight,
+    route, weather, adaptation) is guaranteed an equal share of the limit; what sources under their share leave unused
+    is lent to the sources over it, level by level, so the places go to the demand no other source can be refused for
+    (`cutoff_allowance`, exact at its edges). A cutoff within the limit loses nothing, so every recorded replay is
+    unchanged. A source over its share loses only its own excess, the later events of that source, in input order;
+    phase candidates are not counted as before. The refused count is kept per source and the source's feed line on
+    the scope reads `FEED <name> REJECTED - REPORT TO TECHNICIAN, COUNT <n>` for ten seconds after the cutoff (a worse
+    state, slow or lost, keeps its own words). The refusal of the whole receipt remains behind it as the fail-closed
+    backstop, for an accounting that lets too many through.
+  - **Fusion addressed queue.** One source: position events carry no source identity (D1), so the queue cannot be
+    divided by source; it is bounded as a whole and sheds in rotation (`pending_max`, OA-TRK-304).
+  - **Quarantine.** Per source already: three queues of 128 (`oa-quarantine`, `MAX_PENDING_PER_SOURCE`).
+  - **Flight table, route plans, operator queue.** One source each by construction (the flight source, the route source,
+    the console): 8,192 flights, 8,192 current route plans, 8 queued operator requests.
+  - **Not yet divided.** The session total of events (100,000, and 10,000,000 in the recorded profile) is one count for
+    the five sources: a source that sends the whole of it ends the session for the others. The radar rows (8,388,608),
+    the radar sites file, the SCDS frames and the STDDS parser have limits that were not examined for a per-source
+    split in this row. Tracker updates made directly (`tracker_update`) are bounded by OA-TRK-450.
+  - **Tests.** `oa-regional-input` `session.rs` (`cutoff_allowance` at its edges and over 20,000 random demands);
+    `oa-regional-session` `step_refusal_tests.rs` (a flood of 5,000 positions beside one route item takes 255 and 1, the
+    feed reads rejected with 4,745, then live after ten seconds; one over the limit takes 256 and says 1).
 - **OA-TRK-434** The guard of OA-TRK-418 gives the same answer, and finds the same confirmed track,
   as predicting every confirmed track, while it predicts only those that could be within 926 m.
   - **Bound.** A confirmed track is passed over only when the report lies farther than 926 m plus

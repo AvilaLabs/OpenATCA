@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-451",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "One input source that sends more than the others share could take the whole of a limit and starve the rest, so that real aircraft or plans are refused. Each source is guaranteed an equal share of a receipt cutoff and what is unused is lent to the others; a source over its share loses only its own excess, which is counted and shown on its feed line, and the refusal of the whole receipt remains only as the backstop. Paths with one source say why, and the paths not yet divided are stated."
+}

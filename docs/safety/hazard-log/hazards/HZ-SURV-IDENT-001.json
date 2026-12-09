@@ -13,7 +13,8 @@
     "OA-TRK-440",
     "OA-TRK-448",
     "OA-TRK-449",
-    "OA-TRK-450"
+    "OA-TRK-450",
+    "OA-TRK-451"
   ],
   "source_refs": [
     {
@@ -244,11 +245,6 @@
     {
       "requirement_id": "OA-TRK-450",
       "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
-      "test_name": "the_start_up_window_does_not_lift_the_pool_or_the_reserve"
-    },
-    {
-      "requirement_id": "OA-TRK-450",
-      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
       "test_name": "unbacked_addresses_stop_at_the_reserve_and_backed_ones_use_it_to_the_last_place"
     },
     {
@@ -300,6 +296,41 @@
       "requirement_id": "OA-TRK-450",
       "file": "tools/oa-regional-session/src/surveillance/tests/flood_notice_tests.rs",
       "test_name": "the_breakdown_text_is_exact"
+    },
+    {
+      "requirement_id": "OA-TRK-451",
+      "file": "tools/oa-regional-input/src/session.rs",
+      "test_name": "the_cutoff_allowance_guarantees_a_share_and_lends_the_rest"
+    },
+    {
+      "requirement_id": "OA-TRK-451",
+      "file": "tools/oa-regional-input/src/session.rs",
+      "test_name": "the_cutoff_allowance_holds_its_properties_over_many_demands"
+    },
+    {
+      "requirement_id": "OA-TRK-451",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/step_refusal_tests.rs",
+      "test_name": "a_flooding_source_loses_only_its_own_excess_and_the_others_are_taken"
+    },
+    {
+      "requirement_id": "OA-TRK-451",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/step_refusal_tests.rs",
+      "test_name": "the_receipt_group_boundary_admits_exactly_its_limit_of_critical_items"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/src/tracker/flood_tests.rs",
+      "test_name": "the_start_up_window_lifts_the_pool_but_not_the_reserve"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "crates/oa-track-core/tests/flood_bound.rs",
+      "test_name": "a_restart_tracks_every_unbacked_aircraft_within_three_of_its_report_intervals"
+    },
+    {
+      "requirement_id": "OA-TRK-450",
+      "file": "tools/oa-regional-session/src/surveillance/tests/flood_notice_tests.rs",
+      "test_name": "a_table_of_n_tracks_exactly_n_minus_the_reserve_unbacked_aircraft_and_says_so"
     }
   ],
   "proof_refs": []

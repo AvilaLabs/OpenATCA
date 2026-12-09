@@ -149,12 +149,20 @@ fn no_class_i_or_ii_condition_poisons_the_session() {
     );
     assert_eq!(error, "flight adapter preflight: WrongSourceKind");
 
-    // One more critical item than the receipt group holds.
-    let overfull = (1..=u64::try_from(MAX_EVENTS_PER_RECEIPT).unwrap() + 1)
-        .map(|sequence| position(2, sequence, 0xabc))
-        .collect();
-    let error = refused_then_continued(runtime, &first(), &batch(2, overfull), &next);
-    assert_eq!(error, "cutoff accounting: ReceiptGroupFull");
+    // An item from a source that has no quarantine (one past the limit is no longer a refusal: the
+    // source loses its own excess, OA-TRK-451).
+    let mut weather = position(2, 1, 0xabd);
+    weather.source = SourceKind::Weather;
+    let error = refused_then_continued(
+        runtime,
+        &first(),
+        &batch(2, vec![position(2, 1, 0xabc), weather]),
+        &next,
+    );
+    assert_eq!(
+        error,
+        "this runtime transaction slice has no quarantine source mapping"
+    );
 
     // A phase candidate the surveillance stage refuses, behind an item that would have been applied.
     let error = refused_then_continued(
@@ -515,7 +523,7 @@ fn an_applicable_or_a_stale_phase_candidate_decides_whether_the_frame_begins() {
     assert!(!engine.failed);
 }
 
-// REQ: OA-REG-018
+// REQ: OA-REG-018, OA-TRK-451
 #[test]
 fn the_receipt_group_boundary_admits_exactly_its_limit_of_critical_items() {
     let limit = MAX_EVENTS_PER_RECEIPT as u64;

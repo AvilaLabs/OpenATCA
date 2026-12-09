@@ -43,31 +43,31 @@ impl CutoffBudget {
 /// depends only on the demands, never on the order the events arrived in.
 pub fn cutoff_allowance(demand: [usize; 5], limit: usize) -> [usize; 5] {
     let mut allowed = [0usize; 5];
-    let mut left = limit;
     let mut open = [true; 5];
+    let mut left = limit;
     loop {
-        let wanting = (0..5).filter(|&i| open[i]).count();
+        let wanting = open.iter().filter(|&&o| o).count();
         if wanting == 0 || left == 0 {
             return allowed;
         }
         let level = left / wanting;
         // Sources that want no more than the level are satisfied and give back what they leave.
         let mut settled = false;
-        for i in 0..5 {
-            if open[i] && demand[i] - allowed[i] <= level {
-                left -= demand[i] - allowed[i];
-                allowed[i] = demand[i];
-                open[i] = false;
+        for ((give, is_open), &want) in allowed.iter_mut().zip(open.iter_mut()).zip(&demand) {
+            if *is_open && want <= level {
+                left = left.saturating_sub(want);
+                *give = want;
+                *is_open = false;
                 settled = true;
             }
         }
         if !settled {
             // Everyone left wants more than the level: each gets it, and the remainder, less than one
             // place a source, goes to the lowest-numbered sources still open.
-            let mut extra = left - level * wanting;
-            for i in 0..5 {
-                if open[i] {
-                    allowed[i] += level + usize::from(extra > 0);
+            let mut extra = left.saturating_sub(level.saturating_mul(wanting));
+            for (give, &is_open) in allowed.iter_mut().zip(&open) {
+                if is_open {
+                    *give = level.saturating_add(usize::from(extra > 0));
                     extra = extra.saturating_sub(1);
                 }
             }
@@ -568,10 +568,10 @@ mod profile_limit_tests {
                 let total: usize = demand.iter().sum();
                 assert!(got.iter().sum::<usize>() <= limit);
                 assert_eq!(got.iter().sum::<usize>(), total.min(limit));
-                for i in 0..5 {
-                    assert!(got[i] <= demand[i]);
-                    if demand[i] <= limit / 5 {
-                        assert_eq!(got[i], demand[i], "{demand:?} {limit}");
+                for (&g, &d) in got.iter().zip(&demand) {
+                    assert!(g <= d);
+                    if d <= limit / 5 {
+                        assert_eq!(g, d, "{demand:?} {limit}");
                     }
                 }
             }

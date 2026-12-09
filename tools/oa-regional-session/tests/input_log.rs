@@ -238,13 +238,25 @@ fn drive(session: &mut LoggedSession<Vec<u8>>) -> Vec<Evidence> {
             .len(),
         1
     );
-    // A refused batch: over the per-cutoff bound, decided before any item changes state.
-    let overfull = (1..=MAX_EVENTS_PER_RECEIPT as u64 + 1)
-        .map(|n| row(6 * SECOND, n, "SURVEILLANCE", 1, 0xabc101, "FEED\tUP\t1"))
-        .collect();
-    let refused = run(session, batch(6 * SECOND, overfull));
+    // A refused batch: an item stamped for another receipt, decided before any item changes state.
+    // (A cutoff over the per-cutoff bound is no longer refused whole: a source loses only its own
+    // excess, OA-TRK-451.)
+    let refused = run(
+        session,
+        batch(
+            6 * SECOND,
+            vec![row(
+                7 * SECOND,
+                1,
+                "SURVEILLANCE",
+                1,
+                0xabc101,
+                "FEED\tUP\t1",
+            )],
+        ),
+    );
     assert!(
-        matches!(refused.evidence, Evidence::Refused(ref why) if why.contains("ReceiptGroupFull"))
+        matches!(refused.evidence, Evidence::Refused(ref why) if why.contains("malformed receipt batch"))
     );
     // The session continues: a declared clock tick, then console commands.
     run(
