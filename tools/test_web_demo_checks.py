@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Tests of web_demo_checks.py: the limits of the web demo, the shipped set, and the strip."""
 import copy
+import json
+from pathlib import Path
+import tempfile
 import unittest
+
+import build_web_demo as build
 
 import web_demo_checks as w
 
@@ -159,6 +164,85 @@ class Checks(unittest.TestCase):
             w.strip_custom_sections(b'not wasm')
         with self.assertRaises(ValueError):
             w.strip_custom_sections(head + b'\x01' + leb(50) + b'\x00')
+
+    # REQ: OA-DEMO-027
+    def test_a_built_site_reads_back_by_logical_names_and_passes_the_static_checks(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            site = Path(scratch) / 'site'
+            build.assemble(site, self.module(scratch))
+            files, names, problems = w.read_site(site)
+            self.assertEqual(problems, [])
+            self.assertEqual(set(files), w.SHIPPED)
+            self.assertEqual(w.static_problems(files, names), [])
+            self.assertEqual(sorted(path.name for path in site.iterdir() if path.is_file()), sorted([*names.values(), w.MANIFEST]))
+            for logical, hashed in names.items():
+                self.assertEqual((site / hashed).read_bytes(), files[logical])
+
+    # REQ: OA-DEMO-027
+    def test_a_file_served_under_a_name_that_is_not_its_hash_or_changed_after_the_build_is_a_problem(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            site = Path(scratch) / 'site'
+            build.assemble(site, self.module(scratch))
+            _, names, _ = w.read_site(site)
+            (site / names['demo.css']).write_bytes(b'body { margin: 1px }')
+            _, _, problems = w.read_site(site)
+            self.assertEqual(len(problems), 1)
+            self.assertIn('is not named for its content', problems[0])
+            (site / names['api.js']).unlink()
+            self.assertTrue(any('not served' in p for p in w.read_site(site)[2]))
+
+    # REQ: OA-DEMO-027
+    def test_a_reference_left_under_a_fixed_name_is_a_problem(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            site = Path(scratch) / 'site'
+            build.assemble(site, self.module(scratch))
+            files, names, _ = w.read_site(site)
+            for name, old, new in (
+                ('index.html', names['demo.js'], 'demo.js'),
+                ('index.html', names['demo.css'], 'demo.css'),
+                ('demo.js', names['api.js'], 'api.js'),
+                ('demo.js', names['demo.wasm'], 'demo.wasm'),
+            ):
+                broken = dict(files, **{name: files[name].replace(old.encode(), new.encode())})
+                self.assertTrue(any(f'still names {new}' in p for p in w.static_problems(broken, names)), (name, new))
+
+    # REQ: OA-DEMO-027
+    def test_two_builds_of_the_same_source_give_the_same_names_and_bytes_and_a_changed_module_changes_its_names(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            module = self.module(scratch)
+            first, second = Path(scratch) / 'a', Path(scratch) / 'b'
+            build.assemble(first, module)
+            build.assemble(second, module)
+            listing = sorted(path.relative_to(first).as_posix() for path in first.rglob('*') if path.is_file())
+            self.assertEqual(listing, sorted(path.relative_to(second).as_posix() for path in second.rglob('*') if path.is_file()))
+            for name in listing:
+                self.assertEqual((first / name).read_bytes(), (second / name).read_bytes(), name)
+            other = Path(scratch) / 'other.wasm'
+            other.write_bytes(module.read_bytes() + b'\x01\x01\x00')
+            third = Path(scratch) / 'c'
+            build.assemble(third, other)
+            a = json.loads((first / w.MANIFEST).read_text())['names']
+            c = json.loads((third / w.MANIFEST).read_text())['names']
+            self.assertNotEqual(a['demo.wasm'], c['demo.wasm'])
+            self.assertNotEqual(a['demo.js'], c['demo.js'])
+            self.assertNotEqual((first / 'index.html').read_bytes(), (third / 'index.html').read_bytes())
+            for logical in ('api.js', 'slides.js', 'demo.css'):
+                self.assertEqual(a[logical], c[logical])
+
+    # REQ: OA-DEMO-027
+    def test_the_build_refuses_a_page_whose_references_it_does_not_find_exactly_once(self):
+        names = {'api.js': 'api.12345678.js'}
+        self.assertEqual(build.rewrite("import './api.js';", (("'./api.js'", 'api.js'),), names), "import './api.12345678.js';")
+        with self.assertRaises(RuntimeError):
+            build.rewrite('nothing', (("'./api.js'", 'api.js'),), names)
+        with self.assertRaises(RuntimeError):
+            build.rewrite("'./api.js' './api.js'", (("'./api.js'", 'api.js'),), names)
+
+    @staticmethod
+    def module(scratch):
+        path = Path(scratch) / 'module.wasm'
+        path.write_bytes(b'\x00asm\x01\x00\x00\x00')
+        return path
 
 
 if __name__ == '__main__':

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-027",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: a browser that keeps some files of an older deploy and fetches others of a newer one runs a page and a module that do not belong together and may draw or act wrongly. Each file is named by a hash of its content and a page references only its own set."
+}

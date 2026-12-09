@@ -14,8 +14,10 @@ const args = process.argv.slice(2);
 const makeReport = args[0] === 'make-report';
 const [siteDir, nativeDir, interval] = makeReport ? [args[1]] : args;
 assert.equal(args.length, 3, 'usage: check_parity.mjs SITE_DIR NATIVE_DIR INTERVAL_MS | make-report SITE_DIR OUT.json');
-const {Demo, buildReport, decodeLog, hidOf} = await import(pathToFileURL(path.join(siteDir, 'api.js')).href);
-const wasm = await readFile(path.join(siteDir, 'demo.wasm'));
+// The build names its files by a hash of their content; manifest.json says which is which.
+const {names} = JSON.parse(await readFile(path.join(siteDir, 'manifest.json'), 'utf8'));
+const {Demo, buildReport, decodeLog, hidOf} = await import(pathToFileURL(path.join(siteDir, names['api.js'])).href);
+const wasm = await readFile(path.join(siteDir, names['demo.wasm']));
 const {instance} = await WebAssembly.instantiate(wasm, {});
 const demo = new Demo(instance.exports, createHash('sha256').update(wasm).digest('hex'));
 const hex = (bytes) => Buffer.from(bytes).toString('hex');

@@ -775,6 +775,27 @@ This check is a library. No product binary runs it yet, and it has been run only
   ends, the level-off entry is taken, and the handoff is accepted by EAST.
   - **Sources.** Ours, unsourced: a check that the instruction text and the engine agree.
   - **Tests.** `crates/oa-demo-engine/tests/scenario_view.rs` (`each_scenario_is_completed_by_following_its_own_instruction_text`).
+- **OA-DEMO-025** While the module downloads and starts, the scope area of the web demo says how far it is, "Loading the demo,
+  N of M KB" (kilobytes of the module's own bytes, counted as the body is read in pieces, then compiled from the bytes), with a
+  bar and a plain line that the scope appears when the download is done. The panel controls are inert until the module is
+  ready, and the first frame is drawn the moment it is.
+  - **Sources.** Ours, unsourced. Next: tune the wording with visitors on slow connections.
+  - **Tests.** `tools/oa-web-demo/ci/test_startup.mjs` (the loader, the progress line, the page in Chrome, the real module's first frame).
+- **OA-DEMO-026** If anything in the demo's startup fails (the download, the server's answer, the browser's start of the module,
+  a module that lacks a call the page makes, or an exception in setting up), the scope area says in plain words what failed,
+  shows the error text in small type, and says to reload the page and, if it keeps happening, to report it through Feedback or
+  by email; Feedback still opens. A load over 10 s says that it is still loading, on a slow connection, and goes on. A browser
+  with scripts blocked is told that the demo needs JavaScript.
+  - **Sources.** Ours, unsourced.
+  - **Tests.** `tools/oa-web-demo/ci/test_startup.mjs` (a corrupt module, a 404, a module of another build, the slow notice, no scripts).
+- **OA-DEMO-027** The build names `demo.wasm`, `api.js`, `slides.js`, `demo.js` and `demo.css` by a short hash of their content
+  (`demo.3f2a91c0.wasm`), rewrites every reference between them and in `index.html` (which keeps its name, as do the fonts),
+  and writes `manifest.json` with the logical and hashed names and the SHA-256 of each file, so that a page always loads the
+  set it was built with and an old file need not be served. The same source gives the same names and bytes. The budget,
+  static-set and parity checks find the files through the manifest, and a name that is not its content's hash, a file missing
+  from the manifest or a reference left under a fixed name fails them.
+  - **Sources.** Ours, unsourced.
+  - **Tests.** `tools/test_web_demo_checks.py` (reading a built site, the stale reference, the hash, two builds), `tools/oa-web-demo/ci/test_startup.mjs` (the build's names and references, and that two builds are the same).
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
   other attributes.
   - **Fails** when a requirement has no test, proof or data run, or a tag names an unknown

@@ -12,22 +12,33 @@
 <p class="brand">OpenATCA</p>
 <p class="sub">Controller demo · prototype, not an FAA system</p>
 <div class="nav">
-<button id="about-open" class="key" type="button" aria-haspopup="dialog">About</button>
-<button id="feedback-open" class="key" type="button" aria-haspopup="dialog">Feedback</button>
+<button id="about-open" class="key" type="button" aria-haspopup="dialog" disabled>About</button>
+<button id="feedback-open" class="key" type="button" aria-haspopup="dialog" disabled>Feedback</button>
 </div>
 </header>
-<p id="error" role="alert"></p>
-<noscript><p class="notice">This demo needs JavaScript and WebAssembly.</p></noscript>
 <main class="console">
 <div class="scope">
 <canvas id="scope" width="960" height="960" tabindex="0" aria-label="Controller scope"></canvas>
+<div id="startup" class="startup" role="status">
+<p id="startup-line" class="startup-line">Loading the demo</p>
+<progress id="startup-bar" max="1" aria-label="Download of the demo"></progress>
+<p id="startup-plain" class="small">The controller scope appears when the download is done. Nothing else is needed from you.</p>
+<p id="startup-slow" class="small" hidden>This is taking longer than usual, so the connection may be slow. It is still loading. You can wait, or reload the page.</p>
+<div id="startup-fail" hidden>
+<h2>The demo did not start</h2>
+<p id="startup-what"></p>
+<p>Reload the page to try again. If it keeps happening, tell us with the Feedback button above, or by email to connor@avilalabs.org, and say what you were using.</p>
+<p id="startup-detail" class="small"></p>
+</div>
+</div>
+<noscript><div class="startup nojs"><h2>The demo needs JavaScript</h2><p>JavaScript is switched off or blocked in this browser. The demo runs entirely in your browser from the page's own files, so turn JavaScript on for this page and reload it. It also needs WebAssembly, which current versions of Firefox, Chrome, Safari and Edge have.</p></div></noscript>
 <input id="entry-input" type="text" inputmode="text" autocapitalize="characters" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="send" maxlength="96" aria-label="Entry line">
 <div id="guide" hidden>
 <svg id="guide-lines" viewBox="0 0 960 960" preserveAspectRatio="none" aria-hidden="true"></svg>
 <p id="guide-note">Plain-language guide by OpenATCA. It is not FAA material or training.</p>
 </div>
 </div>
-<aside class="rail" aria-label="Console">
+<aside class="rail" aria-label="Console" inert aria-busy="true">
 <p id="mobile-note">Built for a desktop with a keyboard and mouse. On a phone, tap the entry line to type.</p>
 <section class="group" aria-labelledby="g-position">
 <h2 id="g-position" class="placard">Position</h2>

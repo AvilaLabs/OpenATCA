@@ -18,7 +18,10 @@
     "OA-DEMO-021",
     "OA-DEMO-022",
     "OA-DEMO-023",
-    "OA-DEMO-024"
+    "OA-DEMO-024",
+    "OA-DEMO-025",
+    "OA-DEMO-026",
+    "OA-DEMO-027"
   ],
   "source_refs": [
     {
@@ -27,7 +30,7 @@
     },
     {
       "document": "docs/requirements/general-and-airspace.md",
-      "locator": "OA-DEMO-019 and OA-DEMO-020"
+      "locator": "OA-DEMO-019 and OA-DEMO-020, OA-DEMO-025 through OA-DEMO-027"
     }
   ],
   "verification_refs": [
@@ -155,6 +158,21 @@
       "requirement_id": "OA-DEMO-023",
       "file": "crates/oa-demo-engine/tests/scenario_view.rs",
       "test_name": "the_neighbour_that_offers_is_the_one_on_the_side_the_aircraft_comes_from"
+    },
+    {
+      "requirement_id": "OA-DEMO-025",
+      "file": "tools/oa-web-demo/ci/test_startup.mjs",
+      "test_name": "the line, the bar and the waiting controls show while the module downloads"
+    },
+    {
+      "requirement_id": "OA-DEMO-026",
+      "file": "tools/oa-web-demo/ci/test_startup.mjs",
+      "test_name": "each way startup fails has its own stage and plain words"
+    },
+    {
+      "requirement_id": "OA-DEMO-027",
+      "file": "tools/test_web_demo_checks.py",
+      "test_name": "test_two_builds_of_the_same_source_give_the_same_names_and_bytes_and_a_changed_module_changes_its_names"
     }
   ],
   "proof_refs": []

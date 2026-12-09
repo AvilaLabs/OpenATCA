@@ -1,6 +1,6 @@
 // The controller web demo page. It runs in this browser from static files: one module, no server, no
 // network after the module has loaded. The one thing it stores is that the opening slides were shown.
-import {DRILLS, EntryMirror, buildReport, hidOf, load, recordedTime, scenarioStart} from './api.js';
+import {DRILLS, EntryMirror, buildReport, describeFailure, hidOf, load, progressLine, recordedTime, scenarioStart} from './api.js';
 import {Intro, SLIDES, trapFocus} from './slides.js';
 
 const SPEEDS = [0, 1, 2, 4];
@@ -30,6 +30,15 @@ const entryInput = document.getElementById('entry-input');
 const INTRO_KEY = 'openatca-demo-intro-v1';
 const introBox = document.getElementById('intro');
 const dataBox = document.getElementById('data');
+const startup = document.getElementById('startup');
+const startupLine = document.getElementById('startup-line');
+const startupBar = document.getElementById('startup-bar');
+const startupSlow = document.getElementById('startup-slow');
+const startupFail = document.getElementById('startup-fail');
+// The module's size in bytes, written in by the build; 0 in the source, where the page then counts without a total.
+const WASM_BYTES = 0;
+// After this long the page says it is still loading, and goes on.
+const SLOW_MS = 10000;
 
 const state = {demo: null, choice: 0, position: 0, code: 0, guide: false, resumeSpeed: 1, speed: 1, accumulatedMs: 0, lastTime: null, lastDraw: 0, dirty: true, ended: false, holds: new Set()};
 
@@ -502,18 +511,71 @@ function wireData() {
   dataBox.addEventListener('close', () => { hold('data', false); canvas.focus(); });
 }
 
+// The scope area says what the page is doing until the first frame is drawn: how far the module has come, a
+// line that it is slow after SLOW_MS, or what failed and what to do.
+function showProgress(received, total) {
+  startupLine.textContent = progressLine(received, total);
+  startupBar.max = total > 0 ? total : 1;
+  if (total > 0) startupBar.value = Math.min(received, total);
+  else startupBar.removeAttribute('value');
+}
+
+function showFailure(error) {
+  const {what, detail} = describeFailure(error);
+  document.getElementById('startup-what').textContent = what;
+  document.getElementById('startup-detail').textContent = detail;
+  startup.hidden = false;
+  startup.classList.add('failed');
+  document.querySelector('.rail').setAttribute('inert', '');
+  startupFail.hidden = false;
+  startupLine.hidden = true;
+  startupBar.hidden = true;
+  startupSlow.hidden = true;
+  document.getElementById('startup-plain').hidden = true;
+  startup.removeAttribute('role');
+  startupFail.setAttribute('role', 'alert');
+}
+
+function showReady() {
+  startup.hidden = true;
+  const rail = document.querySelector('.rail');
+  rail.removeAttribute('inert');
+  rail.removeAttribute('aria-busy');
+}
+
+// About and Feedback open the slides, which need no module; Feedback is how a failure is reported.
+let intro = null;
+function openHelp() {
+  intro = wireIntro();
+  for (const id of ['about-open', 'feedback-open']) document.getElementById(id).disabled = false;
+}
+
+const slowTimer = setTimeout(() => { startupSlow.hidden = false; }, SLOW_MS);
 try {
-  state.demo = await load('demo.wasm');
+  state.demo = await load('demo.wasm', {onProgress: showProgress, expectedBytes: WASM_BYTES});
   wire();
   wireData();
-  const intro = wireIntro();
+  openHelp();
   begin(0);
   document.getElementById('licence').textContent = state.demo.licence();
   setSpeed(1);
   fitScope();
+  // The first frame is drawn now, not on the next animation frame, so the scope is never seen black once the module is in.
+  state.demo.draw(context);
+  show(state.demo.nowS);
+  clearTimeout(slowTimer);
+  showReady();
   canvas.focus({preventScroll: true});
   intro.start();
   requestAnimationFrame(frame);
 } catch (error) {
-  document.getElementById('error').textContent = `The demo did not start: ${error.message}`;
+  clearTimeout(slowTimer);
+  showFailure(error);
+  if (intro === null) {
+    try {
+      openHelp();
+    } catch {
+      // The slides are not available either; the failure text carries the address.
+    }
+  }
 }

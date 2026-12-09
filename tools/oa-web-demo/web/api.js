@@ -75,12 +75,94 @@ async function sha256Hex(bytes) {
   }
 }
 
-export async function load(url = 'demo.wasm') {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`the module did not load: ${response.status}`);
-  const module = await response.arrayBuffer();
-  const {instance} = await WebAssembly.instantiate(module, {});
-  return new Demo(instance.exports, await sha256Hex(module));
+// Where startup failed, which decides what the page tells the visitor to do: the download itself, the server's
+// answer, the browser's own start of the module, or a module that is not the one this page was made for.
+export class StartError extends Error {
+  constructor(stage, message) {
+    super(message);
+    this.stage = stage;
+  }
+}
+
+const FAILURE_WORDS = {
+  download: 'The demo\'s program file could not be downloaded. The connection may have dropped.',
+  http: 'The server did not send the demo\'s program file.',
+  module: 'Your browser could not start the demo\'s program file. The file may have been damaged on the way.',
+  abi: 'The page and its program file do not belong together. A copy kept from before an update can cause this.',
+  init: 'The demo\'s program file loaded, but the scope could not be set up.',
+};
+
+// The plain words of a startup failure, and the error text for small type under them.
+export function describeFailure(error) {
+  const stage = error instanceof StartError ? error.stage : 'init';
+  const detail = error && error.message ? String(error.message) : String(error);
+  return {stage, what: FAILURE_WORDS[stage], detail};
+}
+
+// The line shown while the module downloads. Kilobytes are thousands of bytes; with no total known the count stands alone.
+export function progressLine(received, total) {
+  const kb = (bytes) => Math.round(bytes / 1000);
+  if (!(total > 0)) return `Loading the demo, ${kb(received)} KB`;
+  return `Loading the demo, ${kb(Math.min(received, total))} of ${kb(total)} KB`;
+}
+
+// The calls the page makes of the module. A module without one of them was not built for this page.
+export const REQUIRED_EXPORTS = [
+  'memory', 'ws_click', 'ws_digest_word', 'ws_drill', 'ws_drills', 'ws_end_s', 'ws_entry_len', 'ws_guide', 'ws_hover', 'ws_key',
+  'ws_licence', 'ws_log', 'ws_now_s', 'ws_reference_log', 'ws_render', 'ws_replay_byte', 'ws_replay_reset', 'ws_replay_run',
+  'ws_start', 'ws_step', 'ws_submit', 'ws_text',
+];
+
+// The body as bytes, read in pieces so that `onProgress(received, total)` can say how far it is. A body that
+// cannot be read in pieces is read whole. `total` is 0 when it is not known.
+export async function readBody(response, total, onProgress) {
+  if (!response.body || !response.body.getReader) {
+    const whole = new Uint8Array(await response.arrayBuffer());
+    onProgress(whole.length, total || whole.length);
+    return whole;
+  }
+  const reader = response.body.getReader();
+  const pieces = [];
+  let received = 0;
+  onProgress(0, total);
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    pieces.push(value);
+    received += value.length;
+    onProgress(received, total);
+  }
+  const bytes = new Uint8Array(received);
+  let at = 0;
+  for (const piece of pieces) {
+    bytes.set(piece, at);
+    at += piece.length;
+  }
+  return bytes;
+}
+
+// `expectedBytes` is the module's own size, written into the page by the build: the transfer's length is of the
+// compressed file, and the bytes counted here are not.
+export async function load(url = 'demo.wasm', {onProgress = () => {}, expectedBytes = 0, fetcher = null} = {}) {
+  let bytes;
+  try {
+    const response = await (fetcher || ((u) => fetch(u)))(url);
+    if (!response.ok) throw new StartError('http', `${response.status} ${response.statusText || ''} for ${url}`.trim());
+    const sent = Number(response.headers.get('content-length')) || 0;
+    const plain = !response.headers.get('content-encoding');
+    bytes = await readBody(response, expectedBytes || (plain ? sent : 0), onProgress);
+  } catch (error) {
+    throw error instanceof StartError ? error : new StartError('download', error && error.message ? error.message : String(error));
+  }
+  let instance;
+  try {
+    ({instance} = await WebAssembly.instantiate(bytes, {}));
+  } catch (error) {
+    throw new StartError('module', error && error.message ? error.message : String(error));
+  }
+  const missing = REQUIRED_EXPORTS.filter((name) => !(name in instance.exports));
+  if (missing.length > 0) throw new StartError('abi', `the module lacks ${missing.join(', ')}`);
+  return new Demo(instance.exports, await sha256Hex(bytes));
 }
 
 export class Demo {

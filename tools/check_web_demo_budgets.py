@@ -55,8 +55,11 @@ def measure(site):
     with tempfile.TemporaryDirectory() as scratch:
         served = Path(scratch) / 'served'
         shutil.copytree(site, served)
-        for name in ('measure.html', 'measure.js'):
-            shutil.copy(REPO / 'tools/oa-web-demo/ci' / name, served / name)
+        # The measurement page names the page's modules by their fixed names; it is given the built ones.
+        names = json.loads((served / checks.MANIFEST).read_text())['names']
+        shutil.copy(REPO / 'tools/oa-web-demo/ci/measure.html', served / 'measure.html')
+        script = (REPO / 'tools/oa-web-demo/ci/measure.js').read_text()
+        (served / 'measure.js').write_text(build.rewrite(script, build.MEASURE_REFERENCES, names))
         done = threading.Event()
         server, handler = serve(served, done)
         port = server.server_address[1]
@@ -101,8 +104,8 @@ def main():
     site = args.site or args.out / 'site'
     if not args.site:
         build.assemble(site, build.build_wasm())
-    site_files = {path.relative_to(site).as_posix(): path.read_bytes() for path in sorted(site.rglob('*')) if path.is_file()}
-    failures = [f'static: {problem}' for problem in checks.static_problems(site_files)]
+    site_files, names, site_problems = checks.read_site(site)
+    failures = [f'static: {problem}' for problem in site_problems + checks.static_problems(site_files, names)]
     browser_result = measure(site)
     for choice, run in sorted(browser_result['runs'].items()):
         if choice != '0' and not run.get('log_matches_reference'):

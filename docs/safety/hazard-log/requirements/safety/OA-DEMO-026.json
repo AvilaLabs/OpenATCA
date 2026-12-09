@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-026",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: a startup that fails silently leaves a blank scope a visitor may take for no traffic. The scope area says what failed and what to do, a slow load says it is still loading, and a browser without scripts is told so."
+}

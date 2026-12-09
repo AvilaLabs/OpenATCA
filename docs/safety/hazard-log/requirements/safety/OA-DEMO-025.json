@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-025",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "Engineering safety candidate: a black scope and empty lists while the module downloads read as a dead or empty display, and controls that act before the module is ready act on nothing. The scope area says how far the download is, the controls wait, and the first frame is drawn when the module is ready."
+}

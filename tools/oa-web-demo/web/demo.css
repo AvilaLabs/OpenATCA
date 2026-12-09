@@ -59,11 +59,24 @@ canvas.crisp { image-rendering: pixelated; }
 #guide-lines line { stroke: var(--lamp); stroke-width: 1; vector-effect: non-scaling-stroke; opacity: 0.55; }
 #guide-note { position: absolute; right: 6px; bottom: 4px; margin: 0; color: var(--placard); font-size: 11px; line-height: 16px; }
 .tag { position: absolute; max-width: 230px; padding: 1px 5px; border: 1px solid var(--bevel); background: rgba(20, 22, 26, 0.92); color: var(--text); font-size: 12px; line-height: 16px; }
-#error { margin: 0; padding: 0 12px; color: #ff9a8a; }
-#error:empty { display: none; }
-.notice { margin: 8px 12px; }
+/* The scope area before the first frame: progress, a failure, or the page without scripts. */
+.startup { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; background: #000; text-align: center; }
+.startup[hidden] { display: none; }
+.startup h2 { margin: 0; font: 700 20px/26px var(--sans); }
+.startup p { max-width: 440px; margin: 0; }
+.startup .small { color: var(--placard); }
+.startup-line { font: 700 15px/22px var(--mono); }
+progress { width: min(320px, 80%); height: 8px; appearance: none; border: 1px solid var(--bevel); background: var(--room); accent-color: var(--lamp); }
+progress::-webkit-progress-bar { background: var(--room); }
+progress::-webkit-progress-value { background: var(--lamp); }
+progress::-moz-progress-bar { background: var(--lamp); }
+.startup.failed h2 { color: #ff9a8a; }
+#startup-fail { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+#startup-fail[hidden] { display: none; }
+#startup-detail { font-family: var(--mono); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
 
 /* Rail */
+.rail[inert] { opacity: 0.5; }
 .rail { display: flex; flex: 1; flex-direction: column; gap: 14px; align-self: stretch; min-width: 0; padding: 12px; overflow-x: hidden; overflow-y: auto; background: var(--panel); border-left: 1px solid var(--bevel); }
 .group { margin: 0; }
 .placard { margin: 0 0 6px; color: var(--placard); font: 700 11px/16px var(--sans); letter-spacing: 0.08em; text-transform: uppercase; }

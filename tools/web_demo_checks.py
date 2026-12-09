@@ -5,6 +5,9 @@ The pure functions here are tested by test_web_demo_checks.py. The browser run i
 check_web_demo_budgets.py and the wasm replay in check_web_demo_parity.py.
 """
 import gzip
+import hashlib
+import json
+from pathlib import Path
 import re
 
 # The limits of docs/design/WEB_DEMO.md section (g). Sizes are bytes of gzip level 9, megabytes are
@@ -26,6 +29,58 @@ LIMITS = {
 FONTS = {f'fonts/{name}' for name in ('B612-Regular.woff2', 'B612-Bold.woff2', 'B612Mono-Regular.woff2', 'B612Mono-Bold.woff2', 'OFL.txt')}
 PAGE = {'index.html', 'demo.js', 'api.js', 'slides.js', 'demo.css'}
 SHIPPED = PAGE | FONTS | {'demo.wasm'}
+
+
+# The page's own files other than index.html are served under names with a short hash of their content
+# (demo.3f2a91c0.wasm), and manifest.json beside them says which is which. It is not a shipped file.
+MANIFEST = 'manifest.json'
+
+
+def read_site(directory):
+    """The files of a built site by logical name (the name without its hash), as they are served, and the
+    manifest's map of logical to served names. A name the manifest does not hold stays as it is, so the
+    check of the shipped set sees it; a served name whose hash is not its content's is a problem."""
+    directory = Path(directory)
+    served = {path.relative_to(directory).as_posix(): path.read_bytes() for path in sorted(directory.rglob('*')) if path.is_file()}
+    manifest = json.loads(served.pop(MANIFEST).decode('utf-8'))
+    names = manifest['names']
+    by_served = {hashed: logical for logical, hashed in names.items()}
+    files = {by_served.get(name, name): data for name, data in served.items()}
+    problems = []
+    for logical, hashed in names.items():
+        data = files.get(logical)
+        if data is None:
+            problems.append(f'manifest names {hashed} and it is not served')
+        elif logical != hashed and f'.{hashlib.sha256(data).hexdigest()[:8]}.' not in hashed:
+            problems.append(f'{hashed} is not named for its content')
+        elif hashlib.sha256(data).hexdigest() != manifest['files'].get(logical):
+            problems.append(f'{hashed} differs from the manifest')
+    return files, names, problems
+
+
+def logical_text(files, names, name):
+    """The text of a shipped file with each hashed name read as its logical name, so the checks of what a
+    file says hold whatever the hash is. A fixed name left in a reference after the build is reported
+    by `stale_references`."""
+    text = files.get(name, b'').decode('utf-8', 'replace')
+    for logical, hashed in (names or {}).items():
+        if logical != hashed:
+            text = text.replace(hashed, logical)
+    return text
+
+
+def stale_references(files, names):
+    """References that still use a fixed name where the file is served under a hashed one."""
+    problems = []
+    for name, quoted_names in (('index.html', ('src="{}"', 'href="{}"')), ('demo.js', ("'./{}'", "'{}'"))):
+        text = files.get(name, b'').decode('utf-8', 'replace')
+        for logical, hashed in names.items():
+            if logical == hashed or logical == name:
+                continue
+            for form in quoted_names:
+                if form.format(logical) in text:
+                    problems.append(f'{name} still names {logical}')
+    return problems
 
 
 def gzip_size(data):
@@ -73,14 +128,15 @@ FORBIDDEN_JS = (
 )
 
 
-def static_problems(files):
+def static_problems(files, names=None):
     """What is wrong with the shipped set: a file too many or too few, any address that is not the
     page's own, any storage, and any network call but the one fetch of the module."""
     problems = []
-    names = set(files)
-    if names != SHIPPED:
-        problems.append(f'shipped files differ: extra {sorted(names - SHIPPED)} missing {sorted(SHIPPED - names)}')
-    html = files.get('index.html', b'').decode('utf-8', 'replace')
+    present = set(files)
+    if present != SHIPPED:
+        problems.append(f'shipped files differ: extra {sorted(present - SHIPPED)} missing {sorted(SHIPPED - present)}')
+    problems += stale_references(files, names or {})
+    html = logical_text(files, names, 'index.html')
     for token in ('http://', 'https://', 'src="//', 'href="//'):
         if token in html:
             problems.append(f'index.html names an outside address ({token})')
@@ -96,14 +152,14 @@ def static_problems(files):
         problems.append("index.html has no default-src 'none' policy")
     if "font-src 'self'" not in html:
         problems.append("index.html does not allow the page's own fonts (font-src 'self')")
-    css = files.get('demo.css', b'').decode('utf-8', 'replace')
+    css = logical_text(files, names, 'demo.css')
     # The only thing the stylesheet loads is one of the page's own fonts, from fonts/.
     loads = [re.fullmatch(r"""['"]?(fonts/[\w-]+\.woff2)['"]?""", target.strip()) for target in re.findall(r'url\(([^)]*)\)', css)]
     if '@import' in css or any(m is None or m.group(1) not in FONTS for m in loads):
         problems.append('demo.css loads something but its own fonts')
     fetches = 0
-    for name in sorted(PAGE & {'demo.js', 'api.js', 'slides.js'} & names):
-        text = files[name].decode('utf-8', 'replace')
+    for name in sorted(PAGE & {'demo.js', 'api.js', 'slides.js'} & present):
+        text = logical_text(files, names, name)
         for token in FORBIDDEN_JS:
             if token in text:
                 problems.append(f'{name} uses {token}')
@@ -118,7 +174,7 @@ def static_problems(files):
         fetches += len(re.findall(r'\bfetch\s*\(', text))
     if fetches != 1:
         problems.append(f'the page has {fetches} fetch calls, not one')
-    if re.search(r"""load\(\s*['"](?!demo\.wasm['"])""", files.get('demo.js', b'').decode('utf-8', 'replace')):
+    if re.search(r"""load\(\s*['"](?!demo\.wasm['"])""", logical_text(files, names, 'demo.js')):
         problems.append('demo.js loads a module other than demo.wasm')
     return problems
 

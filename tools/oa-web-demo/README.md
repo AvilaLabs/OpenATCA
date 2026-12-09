@@ -13,6 +13,12 @@ slides), `demo.css` and `fonts/` (B612 and B612 Mono as woff2, SIL OFL; sources 
 page fetches `demo.wasm` once and then makes no network call and loads nothing from outside. Its one stored value is
 the flag that the opening slides were shown (`OA-DEMO-011`). `ci/test_slides.mjs` tests the slides' state.
 
+The built site names each file but `index.html` and the fonts by a hash of its content (`demo.3f2a91c0.wasm`), rewrites
+every reference to them, and lists the names in `manifest.json` (`OA-DEMO-027`); a page always loads its own set, so
+no old file need be served after an update. While the module downloads the scope area counts the kilobytes, and a
+failure to start says what failed and what to do (`OA-DEMO-025`, `OA-DEMO-026`). `ci/test_startup.mjs` runs the loader in
+Node and the page in Chrome over its DevTools protocol (`OA_WEB_SITE` adds the real module; `OA_SHOTS` saves screenshots).
+
 Build the site: `python3 tools/build_web_demo.py --out DIR` (release wasm with a 4 MiB stack, custom sections
 stripped, page files copied). CI runs `tools/check_web_demo_parity.py` (the native session of `crates/oa-demo-engine/tests/web_replay.rs` and the wasm module give the
 same reference logs and frame digests, `check_parity.mjs`) and `tools/check_web_demo_budgets.py` (gzip sizes, and
