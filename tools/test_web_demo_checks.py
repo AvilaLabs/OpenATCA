@@ -169,7 +169,7 @@ class Checks(unittest.TestCase):
     def test_the_page_has_a_loading_panel_with_a_bar_and_waiting_controls_and_the_build_writes_the_module_size(self):
         html = (build.WEB / 'index.html').read_text()
         page = (build.WEB / 'demo.js').read_text()
-        for needle in ('id="startup-line"', '<progress id="startup-bar"', 'id="startup-plain"', '<aside class="rail" aria-label="Console" inert aria-busy="true">',
+        for needle in ('id="startup-line"', '<progress id="startup-bar"', 'id="startup-plain"', '<aside class="rail" id="rail" aria-label="Console" inert aria-busy="true">',
                        'id="about-open" class="key" type="button" aria-haspopup="dialog" disabled', 'id="feedback-open" class="key" type="button" aria-haspopup="dialog" disabled'):
             self.assertEqual(html.count(needle), 1, needle)
         self.assertEqual(page.count(build.SIZE_MARK), 1)

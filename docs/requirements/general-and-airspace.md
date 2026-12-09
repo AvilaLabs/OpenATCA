@@ -799,11 +799,11 @@ This check is a library. No product binary runs it yet, and it has been run only
 - **OA-DEMO-028** On a desktop window the panel of the web demo is a column of at most 300 px, and the scope area takes the
   rest of the width; the scope in it is as large as the area allows at the frame's square shape, beside its console
   (OA-DEMO-030), and is never stretched. One button at the top of the panel, or the backslash key, folds the panel to a thin
-  rail that reads "Show panel", and back. The choice is stored in the browser and kept over a reload, and the scope redraws to
-  the room it has. The backslash is on no other key of the demo and never reaches the entry line.
+  rail that reads "Show panel", and back, and the scope redraws to the room it has. The choice holds for the page load only:
+  the page stores nothing but the intro flag (OA-DEMO-011), so a reload opens the panel again. The backslash is on no other key of the demo and never reaches the entry line.
   - **Sources.** Ours, unsourced: Connor's play test of 9 Dec on a 1366 by 768 laptop, where the panel took over half the
     width and could not be made smaller. Next: a play test with a controller.
-  - **Tests.** `tools/oa-web-demo/ci/test_layout.mjs` (the widths, the fold and its storage, the backslash, the scope growing
+  - **Tests.** `tools/oa-web-demo/ci/test_layout.mjs` (the widths, the fold, that nothing is stored and a reload opens it, the backslash, the scope growing
     into the room a folded panel leaves on a narrow window, the square frame).
 - **OA-DEMO-029** A "Full screen" button at the top of the console puts the scope area, the scope with its console, over the
   whole screen through the browser's Fullscreen API, and Esc leaves it as the browser does. Where the browser has no

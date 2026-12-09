@@ -74,8 +74,8 @@ canvas.crisp { image-rendering: pixelated; }
 @keyframes blink { 50% { opacity: 0; } }
 #fullscreen { align-self: flex-end; margin-bottom: auto; min-height: 28px; padding: 2px 10px; font: 13px/20px var(--sans); }
 .scope-area.below { flex-direction: column; }
-.scope-area.below .scope { width: min(100cqw, calc((100cqh - 13.5em) * var(--ratio))); font-size: clamp(16px, 1.25vw, 22px); }
-.scope-area.below .entry-area { flex: none; align-self: center; width: min(100%, calc((100cqh - 13.5em) * var(--ratio))); height: auto; border-left: 0; border-top: 1px solid #1c2027; }
+.scope-area.below .scope { width: min(100cqw, calc((100cqh - 15em) * var(--ratio))); font-size: clamp(16px, 1.25vw, 22px); }
+.scope-area.below .entry-area { flex: none; align-self: center; width: min(100%, calc((100cqh - 15em) * var(--ratio))); height: 15em; overflow: hidden; border-left: 0; border-top: 1px solid #1c2027; }
 .scope-area:fullscreen .scope { border: 0; }
 #fullscreen[hidden] { display: none; }
 #entry-input { position: absolute; left: 0; top: 87.5%; width: 45%; height: 6%; padding: 0; border: 0; background: transparent; color: transparent; caret-color: transparent; font-size: 16px; opacity: 0.02; }
@@ -168,6 +168,8 @@ dialog.long { max-height: calc(100dvh - 24px); overflow-y: auto; }
   .console { display: block; height: auto; }
   .scope-area { display: block; container-type: normal; }
   .entry-area { border-left: 0; border-top: 1px solid #1c2027; }
+  .flight-lines:empty, .earlier:empty { min-height: 0; }
+  .entry-area { cursor: text; }
   .scope { width: 100%; }
   .side { width: auto; border-left: 0; border-top: 1px solid var(--bevel); }
   #panel-toggle { display: none; }

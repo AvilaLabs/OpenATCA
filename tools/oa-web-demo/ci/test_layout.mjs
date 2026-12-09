@@ -1,9 +1,9 @@
 // REQ: OA-DEMO-028 - on a desktop the panel is a column of at most 300 px and the scope area takes the rest; the scope is as
-// large as the area allows at its square shape; one button or the backslash folds the panel to a rail, and the choice is kept.
-// REQ: OA-DEMO-029 - a Full screen button in the entry area puts the scope area full screen through the Fullscreen API, and
-// is not shown where the browser has none.
-// REQ: OA-DEMO-030 - the entry line and the last answer are an entry area of their own at the bottom of the scope, at 17 px
-// or more and growing with the scope, the answer directly above the entry line, clear of the edges.
+// large as the area allows at its square shape; one button or the backslash folds the panel to a rail, for the page load.
+// REQ: OA-DEMO-029 - a Full screen button at the top of the console puts the scope area full screen through the Fullscreen API,
+// and is not shown where the browser has none.
+// REQ: OA-DEMO-030 - the console shows the flight data, the two latest answers and the entry line, in that order, at 16 px
+// or more and growing with the window, clear of the edges; beside the scope, or under it with less than 300 px to spare.
 // Chrome over its DevTools protocol on a site built from the real module (OA_WEB_SITE); skipped without one.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -38,9 +38,9 @@ real('the web demo layout', () => {
     return page;
   }
   const width = (page, id) => page.eval(`document.getElementById('${id}').getBoundingClientRect().width`);
-  const press = (page, code, key) => page.eval(`document.getElementById('scope').dispatchEvent(new KeyboardEvent('keydown', {code: '${code}', key: '${key}', bubbles: true}))`);
+  const press = (page, code, key) => page.eval(`document.getElementById('scope').dispatchEvent(new KeyboardEvent('keydown', {code: ${JSON.stringify(code)}, key: ${JSON.stringify(key)}, bubbles: true}))`);
 
-  test('the scope area is at least 70% of the window and the panel folds to a rail and back, and is remembered', async () => {
+  test('the scope area is at least 70% of the window and the panel folds to a rail and back, and opens again on a reload', async () => {
     const page = await open(1366, 768);
     try {
       const area = await width(page, 'scope-area');
@@ -51,16 +51,16 @@ real('the web demo layout', () => {
       assert.ok(await width(page, 'scope-area') > area);
       assert.equal(await page.eval(`document.getElementById('panel-toggle').getAttribute('aria-expanded')`), 'false');
       assert.equal(await page.eval(`getComputedStyle(document.getElementById('rail')).display`), 'none');
-      assert.equal(await page.eval(`localStorage.getItem('openatca-demo-panel-v1')`), 'folded');
-      // It stays folded on a reload.
-      await page.goto(web.origin);
-      await page.waitFor(`document.getElementById('startup').hidden`, 'the scope after a reload', 60000);
-      assert.ok(await width(page, 'side') <= 48);
-      // The backslash key opens it again.
-      await page.eval(`document.getElementById('intro').open && document.getElementById('intro-skip').click()`);
+      // The page stores nothing for it (OA-DEMO-011): a reload opens the panel again.
+      assert.deepEqual(await page.eval(`Object.keys(localStorage).filter((k) => k !== 'openatca-demo-intro-v1')`), []);
+      // The backslash opens it again.
       await press(page, 'Backslash', '\\');
       assert.ok(await width(page, 'side') > 200);
-      assert.equal(await page.eval(`localStorage.getItem('openatca-demo-panel-v1')`), 'open');
+      await press(page, 'Backslash', '\\');
+      assert.ok(await width(page, 'side') <= 48);
+      await page.goto(web.origin);
+      await page.waitFor(`document.getElementById('startup').hidden`, 'the scope after a reload', 60000);
+      assert.ok(await width(page, 'side') > 200, 'open again after a reload');
     } finally {
       await page.close();
     }
@@ -80,7 +80,7 @@ real('the web demo layout', () => {
   });
 
   test('the scope grows into the room a folded panel leaves', async () => {
-    const page = await open(800, 700);
+    const page = await open(1250, 900);
     try {
       const before = await width(page, 'scope');
       await page.eval(`document.getElementById('panel-toggle').click()`);
@@ -179,7 +179,8 @@ real('the web demo layout', () => {
           if (rail.scrollWidth > rail.clientWidth) out.push('scrolls across by ' + (rail.scrollWidth - rail.clientWidth));
           for (const el of rail.querySelectorAll('button, summary, p, span, h2')) {
             const r = el.getBoundingClientRect();
-            if (r.width === 0 && r.height === 0) continue;
+            // What is not shown, such as the list of a closed Drills box, cannot be cut off.
+            if (!el.checkVisibility() || (r.width === 0 && r.height === 0)) continue;
             if (r.left < box.left - 0.5 || r.right > box.right + 0.5 || r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5) out.push((el.id || el.className || el.textContent.slice(0, 20)) + ' leaves the panel');
             if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflow !== 'visible') out.push((el.textContent.slice(0, 20)) + ' is clipped');
           }
@@ -194,7 +195,7 @@ real('the web demo layout', () => {
   }
 
   test('a phone keeps its real entry input, the panel below the scope and no fold button', async () => {
-    const page = await open(390, 844, {mobile: true, before: `localStorage.setItem('openatca-demo-panel-v1', 'folded');`});
+    const page = await open(390, 844, {mobile: true});
     try {
       assert.equal(await page.eval(`document.getElementById('entry-input').tagName`), 'INPUT');
       assert.equal(await page.eval(`document.getElementById('entry-input').inputMode`), 'text');

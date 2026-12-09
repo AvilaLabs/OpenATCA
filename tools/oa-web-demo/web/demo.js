@@ -28,7 +28,6 @@ const FRAME_WIDTH = 960;
 const ENTRY_TOP = 842;
 const entryInput = document.getElementById('entry-input');
 const INTRO_KEY = 'openatca-demo-intro-v1';
-const PANEL_KEY = 'openatca-demo-panel-v1';
 const consoleEl = document.querySelector('.console');
 const scopeArea = document.getElementById('scope-area');
 const panelToggle = document.getElementById('panel-toggle');
@@ -93,28 +92,14 @@ function syncEntry() {
   responseEl.classList.toggle('hint', !state.demo.response());
 }
 
-// The panel is open or folded to a thin rail; the choice is the second thing the page stores.
-function panelFolded() {
-  try {
-    return localStorage.getItem(PANEL_KEY) === 'folded';
-  } catch {
-    return false;
-  }
-}
-
-function setPanel(folded, remember = true) {
+// The panel is open or folded to a thin rail for this page load. The page stores nothing but the intro flag
+// (OA-DEMO-011), so a reload opens it again.
+function setPanel(folded) {
   consoleEl.classList.toggle('folded', folded);
   panelToggle.setAttribute('aria-expanded', String(!folded));
   panelToggle.setAttribute('aria-label', folded ? 'Show the panel' : 'Hide the panel');
   panelToggle.title = folded ? 'Show the panel (\\ key)' : 'Hide the panel (\\ key)';
   panelToggle.querySelector('.toggle-text').firstChild.textContent = folded ? 'Show panel ' : 'Hide panel ';
-  if (remember) {
-    try {
-      localStorage.setItem(PANEL_KEY, folded ? 'folded' : 'open');
-    } catch {
-      // Storage is off: the panel keeps the state for this page load only.
-    }
-  }
   if (state.demo) {
     fitScope();
     state.dirty = true;
@@ -444,6 +429,11 @@ function wire() {
   new ResizeObserver(() => { fitScope(); state.dirty = true; }).observe(scopeArea);
   panelToggle.addEventListener('click', () => { setPanel(!consoleEl.classList.contains('folded')); canvas.focus(); });
   wireFullscreen();
+  // On a phone a tap on the console's entry line opens the keyboard through the page's real input, as a tap on the
+  // scope's own entry line does.
+  document.getElementById('entry-area').addEventListener('click', (event) => {
+    if (!desktop.matches && event.target !== fullscreenButton) openKeyboard();
+  });
   canvas.addEventListener('pointerdown', (event) => {
     const box = canvas.getBoundingClientRect();
     const x = Math.min(Math.max(Math.floor(((event.clientX - box.left) * canvas.width) / box.width), 0), canvas.width - 1);
@@ -638,7 +628,6 @@ function openHelp() {
   for (const id of ['about-open', 'feedback-open']) document.getElementById(id).disabled = false;
 }
 
-setPanel(panelFolded(), false);
 const slowTimer = setTimeout(() => { startupSlow.hidden = false; }, SLOW_MS);
 try {
   state.demo = await load('demo.wasm', {onProgress: showProgress, expectedBytes: WASM_BYTES});
