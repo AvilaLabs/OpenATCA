@@ -2,12 +2,12 @@
 //! the share, on fixed inputs and at each boundary.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
-use oa_regional_session::scale_run::{Counters, FrameSample, RunConfig, RunResult};
-use oa_regional_session::scale_stages::{
+use oa_regional_measure::scale_stages::{
     outside_stages_ns, permille, stage_stats, stage_table, us_rounded, StageStats, OUTSIDE_STAGES,
     UNBRACKETED,
 };
+use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
+use oa_regional_session::scale_run::{Counters, FrameSample, RunConfig, RunResult};
 use oa_regional_session::stage_clock::{STAGE_COUNT, STAGE_NAMES};
 
 fn stats(p50: u64, p99: u64, max: u64, total: u64) -> StageStats {

@@ -348,7 +348,7 @@ mod tests {
     // REQ: OA-REG-097
     #[test]
     fn pairs_are_the_airport_and_number_with_both_a_left_and_a_right_threshold() {
-        let model = crate::final_monitor::test_support::model_with_thresholds(&[
+        let model = crate::measure_access::model_with_thresholds(&[
             ("KAAA", "17L", 300_000_000, -820_000_000),
             ("KAAA", "17R", 300_100_000, -820_000_000),
             ("KAAA", "35L", 300_000_000, -820_100_000),

@@ -182,6 +182,10 @@ jobs:
           python3 .github/scripts/test_vbound_compare.py
           python3 .github/scripts/test_check_tag_audit.py
           python3 .github/scripts/check_workflow_pins.py
+      - name: No product program links the measurement harness, a validation crate or a demo crate
+        run: |
+          python3 .github/scripts/test_check_product_dependencies.py
+          python3 .github/scripts/check_product_dependencies.py
       - name: B9 ratchet only shrinks
         run: |
           set -euo pipefail

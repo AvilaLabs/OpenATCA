@@ -9,19 +9,19 @@
 //! `regional-scale-load --whole-nas --clip FILE [--gate]` runs a recorded clip with every net that
 //! runs without flight plans on and the scope drawn at 1920 x 1080 (`whole_nas.rs`, OA-REG-097).
 
+use oa_regional_measure::scale_clip::{run_clip_report, ClipArgs, ClipConfig};
+use oa_regional_measure::scale_response::{self, ResponseConfig};
+use oa_regional_measure::scale_stages::stage_table;
+use oa_regional_measure::whole_nas_commands::CommandConfig;
+use oa_regional_measure::whole_nas_frames::{FramesConfig, FramesView};
+use oa_regional_measure::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
 use oa_regional_session::bundle;
-use oa_regional_session::scale_clip::{run_clip_report, ClipArgs, ClipConfig};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_recovery;
-use oa_regional_session::scale_response::{self, ResponseConfig};
 use oa_regional_session::scale_run::{
     report, run, run_default_profile, run_with_report, RunConfig,
 };
-use oa_regional_session::scale_stages::stage_table;
 use oa_regional_session::stage_clock;
-use oa_regional_session::whole_nas_commands::CommandConfig;
-use oa_regional_session::whole_nas_frames::{FramesConfig, FramesView};
-use oa_regional_session::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -227,8 +227,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             }
         }
     }
-    oa_regional_session::whole_nas::refuse_options(
-        &oa_regional_session::whole_nas::OptionsGiven {
+    oa_regional_measure::whole_nas::refuse_options(
+        &oa_regional_measure::whole_nas::OptionsGiven {
             whole_nas: out.whole_nas,
             gate: out.gate,
             msaw_inputs: out.msaw_inputs.is_some(),
@@ -432,7 +432,7 @@ fn run_drill(args: &Args, drill: &oa_regional_session::scale_drill::Drill) -> Ex
 /// `--whole-nas --clip FILE`: the recorded clip through every net that runs without flight plans
 /// with the scope drawn on every update (OA-REG-097). With `--gate`, exit 1 when it fails.
 fn whole_nas(args: &Args) -> ExitCode {
-    use oa_regional_session::whole_nas::{
+    use oa_regional_measure::whole_nas::{
         failures, report, run_whole_nas_file, write_memory_tsv, write_updates_csv, Limits,
         WholeNasConfig, FRAME_SIZE,
     };
@@ -462,7 +462,7 @@ fn whole_nas(args: &Args) -> ExitCode {
         commands: args.commands.as_ref().map(|dir| CommandConfig {
             dir: dir.clone(),
             seed: args.command_seed,
-            every_s: oa_regional_session::whole_nas_commands::EVERY_S,
+            every_s: oa_regional_measure::whole_nas_commands::EVERY_S,
         }),
         safety_digest: args.safety_digest,
         grade_files: args.grade_files,
@@ -516,7 +516,7 @@ fn whole_nas(args: &Args) -> ExitCode {
     if args.daily {
         // The daily report mode: nets with nothing to evaluate are written NOT RUN with their
         // reason and the run completes; only a missed deadline or an undrawn scope fails it.
-        let text = oa_regional_session::whole_nas_pace::not_run_text(&run);
+        let text = oa_regional_measure::whole_nas_pace::not_run_text(&run);
         println!("{text}");
         if let Some(dir) = &args.record {
             if let Err(message) = std::fs::write(dir.join("not-run.txt"), &text) {
@@ -524,7 +524,7 @@ fn whole_nas(args: &Args) -> ExitCode {
                 return ExitCode::from(1);
             }
         }
-        return ExitCode::from(u8::from(oa_regional_session::whole_nas_pace::daily_failed(
+        return ExitCode::from(u8::from(oa_regional_measure::whole_nas_pace::daily_failed(
             &run,
         )));
     }

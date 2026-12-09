@@ -5507,9 +5507,9 @@ pub fn regional_region_redraw_room(runtime: &RegionalRuntime) -> (usize, usize) 
     surveillance::surveillance_region_redraw_room(&runtime.surveillance)
 }
 
-/// A test gives the scope another centre and range between two frames.
-#[cfg(test)]
-pub(crate) fn regional_set_scope_view_for_test(
+/// The scope takes another centre and range between two frames (`measure_access::set_scope_view`).
+#[cfg(feature = "measure")]
+pub(crate) fn regional_set_scope_view(
     runtime: &mut RegionalRuntime,
     centre_lat_e7: i32,
     centre_lon_e7: i32,

@@ -236,7 +236,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-fresh-day-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the clip tool and the replay
-        run: cargo +1.89.0 build --release --locked -p oa-adsb --bin oa-adsb-clip -p oa-regional-session --bin regional-scale-load -p oa-adapt --bin oa-adapt
+        run: cargo +1.89.0 build --release --locked -p oa-adsb --bin oa-adsb-clip -p oa-regional-measure --bin regional-scale-load -p oa-adapt --bin oa-adapt
       - name: Fetch and cut the day
         run: |
           set -euo pipefail

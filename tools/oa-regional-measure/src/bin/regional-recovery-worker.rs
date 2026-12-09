@@ -7,7 +7,7 @@ use oa_regional_session::surveillance::SurveillanceConfig;
 use oa_regional_session::{flush_receipt_group, parse_event_line, push_event, session_cursor_new};
 use std::io::{self, BufRead, BufReader, Write};
 
-const FIXTURE: &str = include_str!("../../examples/synthetic-session.tsv");
+const FIXTURE: &str = include_str!("../../../oa-regional-session/examples/synthetic-session.tsv");
 const MAX_LINE: usize = 1024;
 // This is a fixture-settings subset, not a fingerprint of every downstream subsystem setting.
 const SETTINGS: &str = "OA-REGIONAL-RECOVERY-SETTINGS\t1\ncentre\tZAU1\ncentre_lat_e7\t410000000\ncentre_lon_e7\t-870000000\nrange_nm\t180.0\ntracks\t32\nframes\t512\n";

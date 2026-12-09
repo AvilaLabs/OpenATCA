@@ -904,6 +904,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     altitude in feet, east and north velocity in millimetres a second, the tracker's flags), and `alerts.tsv`, a line
     for each conflict-alert episode the session closed and, at the end, each still open. Terrain, final-monitor and
     Mode C alerts are not in it yet. It changes no output of the run, which a test checks by the safety digest.
+  - **Where the harness lives (row w2-66).** The scale load, the whole-NAS replay, the input-response and nuisance
+    measurements and the memory series are in `tools/oa-regional-measure`, which depends on this crate and is
+    depended on by no program of it; `.github/scripts/check_product_dependencies.py` fails CI when a product
+    program's dependency tree holds it, a crate under `validation/` or `fuzz/`, or a demo crate. The few items
+    of the session it reaches are in `measure_access.rs`, built only with the `measure` feature that crate turns
+    on. The file names in this section without a path (`whole_nas.rs`, `scale_clip.rs`, `whole_nas_frames.rs`,
+    `scale_response*.rs`) are in that crate's `src/`.
   - **Memory series (row w2-66).** `--memory-series` (needs `--record DIR`) appends to `memory-series.tsv`, once every 60
     updates, one line for the process (`VmRSS`, `VmHWM`) and one for each structure the session itemises: the runtime's
     tables as `--memory` reads them, and what the run holds beside them (the per-update records, the command runner's

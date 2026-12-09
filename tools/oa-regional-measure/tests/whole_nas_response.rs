@@ -3,12 +3,12 @@
 //! shared the machine with every parallel test and failed under load. The bar is not loosened.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+use oa_regional_measure::scale_response::KINDS;
+use oa_regional_measure::whole_nas::{run_whole_nas_events, WholeNasConfig, WholeNasRun};
+use oa_regional_measure::whole_nas_commands::{passes, report_lines, CommandConfig, CommandStats};
 use oa_regional_session::input::NormalizedEvent;
 use oa_regional_session::recordings_stream::NormalizedStreamSummary;
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
-use oa_regional_session::scale_response::KINDS;
-use oa_regional_session::whole_nas::{run_whole_nas_events, WholeNasConfig, WholeNasRun};
-use oa_regional_session::whole_nas_commands::{passes, report_lines, CommandConfig, CommandStats};
 
 fn events_at(second: u32) -> Vec<NormalizedEvent> {
     let spec = LoadSpec {
@@ -80,7 +80,7 @@ fn commands_every_second_leave_every_track_and_alert_and_every_net_count_unchang
     assert!(dir.join("log-000000.gz").is_file());
     assert!(dir.join("evidence-000000.gz").is_file());
     assert!(dir
-        .join(oa_regional_session::scale_response::AUDIT_FILE)
+        .join(oa_regional_measure::scale_response::AUDIT_FILE)
         .is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }

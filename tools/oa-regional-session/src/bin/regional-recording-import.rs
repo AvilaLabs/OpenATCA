@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 //! Bounded recorded OAF to OA-RS importer and create-new evidence publisher (shell, B1/B3/C6).
+//!
+//! Program class: offline tool (it converts recordings into session input files).
 
 use std::env;
 use std::fs::{self, File, OpenOptions};

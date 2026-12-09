@@ -315,7 +315,7 @@ pub struct LocalMsaw {
 }
 
 impl LocalMsaw {
-    fn of(p: &crate::msaw_provider::regional::RegionalProvenance) -> Self {
+    fn of(p: &crate::measure_access::RegionalProvenance) -> Self {
         Self {
             terrain: p.terrain_dir_present,
             obstacle_files: p.dof_currencies.len(),
@@ -659,7 +659,7 @@ impl Stepper<'_> {
             return Ok(());
         };
         let mut rows = Rows::default();
-        runtime.memory_rows(&mut rows);
+        crate::measure_access::runtime_memory_rows(runtime, &mut rows);
         rows.vec(
             RUN_HOLDER,
             "per-update records not yet written (Stepper.updates)",
@@ -2277,13 +2277,8 @@ mod tests {
         assert_ne!(before_kept[0], before_kept[2]);
         assert_eq!(before_kept, before_released);
         for runtime in [&mut kept, &mut released] {
-            crate::runtime::regional_set_scope_view_for_test(
-                runtime,
-                419_000_000,
-                -878_000_000,
-                200.0,
-            )
-            .unwrap();
+            crate::measure_access::set_scope_view(runtime, 419_000_000, -878_000_000, 200.0)
+                .unwrap();
         }
         let after_kept = step_seconds(&mut kept, &[4, 5]);
         let after_released = step_seconds(&mut released, &[4, 5]);

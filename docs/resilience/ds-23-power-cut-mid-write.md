@@ -29,7 +29,7 @@ thousands of times.
 `checkpointed_apply_before_ack_recovers_and_continues`
 (`crates/oa-scope-replay/tests/outage_drill.rs`);
 `integrated_runtime_recomputes_retained_prefix_across_process_death`
-(`tools/oa-regional-session/tests/recovery.rs`). Process kill only, not power loss.
+(`tools/oa-regional-measure/tests/recovery.rs`). Process kill only, not power loss.
 
 ## Runs
 

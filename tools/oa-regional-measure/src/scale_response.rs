@@ -16,7 +16,8 @@
 use crate::alert_control::{AlertControlCommand, AlertControlRequest, CA_SUPPRESS_NS};
 use crate::input_log::{Evidence, LogInput, Outcome};
 use crate::input_log_file::FileLog;
-use crate::operator::{ctl_label, parse_action, Action};
+use crate::measure_access::ctl_label;
+use crate::operator::{parse_action, Action};
 use crate::runtime::{
     regional_adaptation_sha256, regional_enable_holds, regional_hold_list, regional_pixels,
 };
@@ -725,7 +726,7 @@ pub fn measure_with(
     };
     let step =
         |console: &mut Console<'_>, second: u32| -> Result<(u64, [u64; STAGE_COUNT]), String> {
-            let stamp = crate::scale_recovery::second_stamp(second);
+            let stamp = crate::measure_access::second_stamp(second);
             let batch = load.batch(second)?;
             crate::stage_clock::begin_step();
             let began = Instant::now();
@@ -872,7 +873,7 @@ pub(crate) fn time_present(
 ) -> Result<u64, String> {
     let pixels = regional_pixels(runtime)?;
     let began = Instant::now();
-    crate::operator::centre_into_native(pixels, scope, native, native_size.0, native_size.1)?;
+    crate::measure_access::centre_into_native(pixels, scope, native, native_size.0, native_size.1)?;
     back.copy_from_slice(native);
     // Read one byte so the second copy is not taken as dead.
     let kept = back.first().copied().unwrap_or(0);

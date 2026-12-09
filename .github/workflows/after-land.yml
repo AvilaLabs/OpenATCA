@@ -134,7 +134,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Peak memory at 10,000 aircraft is under the limit
         run: |
           set -euo pipefail
@@ -262,7 +262,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -327,7 +327,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -386,7 +386,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Input-to-screen response time is under the limit
         env:
           SIZE: ${{ matrix.size }}
@@ -434,7 +434,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-portability-ubuntu-24.04-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load and the bundle program
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load --bin regional-bundle
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load -p oa-regional-session --bin regional-bundle
       - name: Export a bundle from the synthetic scale load
         run: |
           set -euo pipefail
@@ -692,7 +692,7 @@ jobs:
             base_sha="$(git merge-base origin/main HEAD || true)"
           fi
           echo "$base_sha" > "$out/base-commit"
-          build() { cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load && cp target/release/regional-scale-load "$1"; }
+          build() { cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load && cp target/release/regional-scale-load "$1"; }
           build "$out/head-bin" || { echo "head build failed"; exit 1; }
           if [[ -n "$base_sha" ]] && git checkout --quiet --detach "$base_sha" && build "$out/base-bin"; then
             :

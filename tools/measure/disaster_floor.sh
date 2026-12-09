@@ -4,7 +4,7 @@
 # Real time = each 1 s frame finishes in under 1 s at p99 (frame compute p99 < 1000 ms).
 # CPU: taskset -c 0. Memory: a systemd user scope with MemoryMax (an RSS+cache cgroup limit,
 # swap off), falling back to prlimit --as (an address-space limit, NOT the same as RSS).
-# Build first: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+# Build first: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
 # A run that sets a loss counter (a track refused for capacity, a row dropped) is not a pass.
 # Usage: disaster_floor.sh [-b BIN] [-s SECONDS] [-m "64 128 256"] [-n "500 1000 ..."]
 set -u

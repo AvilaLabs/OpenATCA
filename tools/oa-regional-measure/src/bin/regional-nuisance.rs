@@ -2,10 +2,10 @@
 //!
 //! `regional-nuisance --clip FILE [--msaw] [--list FILE]` runs the clip (`oa-adsb-clip` output) through the
 //! regional runtime on a synthetic conflict-alert preset and prints the table of
-//! `oa_regional_session::scale_nuisance`, and writes the loss and near alerts one to a line to
+//! `oa_regional_measure::scale_nuisance`, and writes the loss and near alerts one to a line to
 //! `--list FILE`. Build and run in release.
 
-use oa_regional_session::scale_nuisance::{run_clip_probed, run_clip_rates, run_clip_trace};
+use oa_regional_measure::scale_nuisance::{run_clip_probed, run_clip_rates, run_clip_trace};
 use std::path::PathBuf;
 use std::process::ExitCode;
 

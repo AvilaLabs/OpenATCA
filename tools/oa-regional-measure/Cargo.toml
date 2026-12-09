@@ -1,0 +1,55 @@
+[package]
+name = "oa-regional-measure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+autobins = false
+
+[lints]
+workspace = true
+
+# The measurement harness of the regional session (scale load, whole-NAS replay, response and
+# memory measurement). It depends on the session; the session never depends on it, and no
+# product program links it (`.github/scripts/check_product_dependencies.py`).
+[dependencies]
+oa-regional-session = { path = "../oa-regional-session", features = ["measure"] }
+oa-ca = { path = "../../crates/oa-ca" }
+oa-display = { path = "../../crates/oa-display" }
+oa-sealed = { path = "../../crates/oa-sealed" }
+oa-airspace = { path = "../../crates/oa-airspace" }
+oa-sha256 = { path = "../../crates/oa-sha256" }
+oa-msaw = { path = "../../crates/oa-msaw" }
+oa-track-core = { path = "../../crates/oa-track-core" }
+oa-hold = { path = "../../crates/oa-hold" }
+oa-safety = { path = "../../crates/oa-safety" }
+oa-geo = { path = "../../crates/oa-geo" }
+oa-scope-replay = { path = "../../crates/oa-scope-replay" }
+oa-feed = { path = "../../crates/oa-feed" }
+oa-audit-log = { path = "../../crates/oa-audit-log" }
+oa-deflate = { path = "../../crates/oa-deflate" }
+oa-zip = { path = "../../crates/oa-zip" }
+oa-track = { path = "../../crates/oa-track" }
+oa-flight = { path = "../../crates/oa-flight" }
+oa-regional-input = { path = "../oa-regional-input" }
+oa-sha256-ni = { path = "../../crates/oa-sha256-ni" }
+oa-runway = { path = "../../crates/oa-runway" }
+
+[package.metadata.openatca]
+class = "shell"
+
+[[bin]]
+name = "regional-scale-load"
+path = "src/bin/regional-scale-load.rs"
+
+[[bin]]
+name = "regional-nuisance"
+path = "src/bin/regional-nuisance.rs"
+
+[[bin]]
+name = "regional-recovery-worker"
+path = "src/bin/regional-recovery-worker.rs"
+
+[dev-dependencies]
+oa-regional-input = { path = "../oa-regional-input", features = ["test-support"] }

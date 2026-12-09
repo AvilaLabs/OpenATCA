@@ -578,7 +578,7 @@ fn the_copy_into_the_native_frame_is_the_consoles_own_and_a_native_frame_that_is
 ) {
     let frame = vec![9u8; 800 * 600 * 4];
     let mut native = vec![1u8; NATIVE_WIDTH as usize * NATIVE_HEIGHT as usize * 4];
-    crate::operator::centre_into_native(
+    crate::measure_access::centre_into_native(
         &frame,
         (800, 600),
         &mut native,
@@ -596,7 +596,10 @@ fn the_copy_into_the_native_frame_is_the_consoles_own_and_a_native_frame_that_is
     assert_eq!(at(560, 239), 0);
     assert_eq!(at(0, 0), 0);
     let mut small = vec![0u8; 700 * 500 * 4];
-    assert!(crate::operator::centre_into_native(&frame, (800, 600), &mut small, 700, 500).is_err());
+    assert!(
+        crate::measure_access::centre_into_native(&frame, (800, 600), &mut small, 700, 500)
+            .is_err()
+    );
 }
 
 // Derivation: the first slot is one period after the instant it is taken from, and slot `k` is `k`

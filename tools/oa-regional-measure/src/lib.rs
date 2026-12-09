@@ -1,0 +1,37 @@
+#![forbid(unsafe_code)]
+//! The measurement harness of the regional session (row w2-66, w2-68): the scale load runs, the
+//! whole-NAS replay at one-times pace, the input-response and nuisance measurements and the
+//! memory series. Class: shell (RULESET B1, B3, B7).
+//!
+//! This crate depends on `oa-regional-session`; the session does not depend on it, and no facility
+//! program links it. Nothing here is read by a decision of the session: times are measured and
+//! printed, never hashed.
+
+pub mod memory_series;
+#[cfg(test)]
+mod memory_soak_tests;
+pub mod scale_clip;
+#[cfg(test)]
+mod scale_measure_tests;
+pub mod scale_nuisance;
+#[cfg(test)]
+mod scale_nuisance_tests;
+pub mod scale_response;
+pub mod scale_stages;
+pub mod update_summary;
+pub mod whole_nas;
+pub mod whole_nas_commands;
+pub mod whole_nas_frames;
+pub mod whole_nas_pace;
+pub mod whole_nas_record;
+
+// The session's modules the harness reaches, under their own names, so the code moved here reads as it did.
+use oa_regional_session::{
+    alert_control, cli, entry_audit, hold_console, input, input_log, input_log_file, mci_session,
+    measure_access, msaw_bridge, operator, recordings_reader, recordings_stream, route_conform,
+    runtime, scale_drill, scale_heap, scale_load, scale_memory, scale_resident, scale_run, session,
+    stage_clock, surveillance,
+};
+// The ones only the tests of this crate use.
+#[cfg(test)]
+use oa_regional_session::{parse_event_line, recordings, scale_recovery};

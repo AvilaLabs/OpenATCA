@@ -4,8 +4,35 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// The session's `regional-bundle`, which is another package's program and so not in this test's
+/// environment: it is built beside the test's own programs.
+fn bundle_program() -> PathBuf {
+    let scale_load = PathBuf::from(env!("CARGO_BIN_EXE_regional-scale-load"));
+    let path = scale_load.with_file_name("regional-bundle");
+    // Always built, so that the two programs carry the same build id (a bundle names the commit it was made by).
+    {
+        let release = scale_load
+            .parent()
+            .is_some_and(|dir| dir.file_name().is_some_and(|n| n == "release"));
+        let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        build.args([
+            "build",
+            "-q",
+            "-p",
+            "oa-regional-session",
+            "--bin",
+            "regional-bundle",
+        ]);
+        if release {
+            build.arg("--release");
+        }
+        assert!(build.status().expect("run cargo").success());
+    }
+    path
+}
+
 fn bundle(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_regional-bundle"))
+    Command::new(bundle_program())
         .args(args)
         .output()
         .expect("run regional-bundle")

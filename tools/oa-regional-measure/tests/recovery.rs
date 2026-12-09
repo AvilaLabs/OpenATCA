@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const FIXTURE: &str = include_str!("../examples/synthetic-session.tsv");
+const FIXTURE: &str = include_str!("../../oa-regional-session/examples/synthetic-session.tsv");
 // Hashes only the synthetic fixture's declared settings subset; no claim of full runtime
 // subsystem-configuration identity is made by this test protocol.
 const SETTINGS: &str = "OA-REGIONAL-RECOVERY-SETTINGS\t1\ncentre\tZAU1\ncentre_lat_e7\t410000000\ncentre_lon_e7\t-870000000\nrange_nm\t180.0\ntracks\t32\nframes\t512\n";

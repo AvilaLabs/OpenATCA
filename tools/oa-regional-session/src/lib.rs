@@ -65,10 +65,9 @@ mod map;
 pub mod mci_session;
 #[cfg(test)]
 mod mci_session_tests;
+#[cfg(feature = "measure")]
+pub mod measure_access;
 pub mod memory_guard;
-pub mod memory_series;
-#[cfg(test)]
-mod memory_soak_tests;
 pub mod msaw_bridge;
 mod msaw_provider;
 pub mod nam_flight;
@@ -92,21 +91,13 @@ pub mod route_conform;
 #[cfg(test)]
 mod route_session_tests;
 pub mod runtime;
-pub mod scale_clip;
 pub mod scale_drill;
 pub mod scale_heap;
 pub mod scale_load;
-#[cfg(test)]
-mod scale_measure_tests;
 pub mod scale_memory;
-pub mod scale_nuisance;
-#[cfg(test)]
-mod scale_nuisance_tests;
 pub mod scale_recovery;
 pub mod scale_resident;
-pub mod scale_response;
 pub mod scale_run;
-pub mod scale_stages;
 pub mod sector_console;
 pub mod sectors;
 #[cfg(test)]
@@ -122,15 +113,9 @@ pub mod sua;
 mod sua_tests;
 pub mod surveillance;
 pub mod track_counts;
-pub mod update_summary;
 pub mod wake_session;
 #[cfg(test)]
 mod wake_session_tests;
-pub mod whole_nas;
-pub mod whole_nas_commands;
-pub mod whole_nas_frames;
-pub mod whole_nas_pace;
-pub mod whole_nas_record;
 
 pub use oa_regional_input::{
     feed_gap, input, recordings, recordings_cli, recordings_reader, recordings_stream, session,

@@ -147,7 +147,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Measure 10,000 aircraft, CONUS, 600 s, no render
         env:
           SIDE: ${{ matrix.side }}
@@ -296,7 +296,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Input-to-screen response time, three runs at each size
         run: |
           set -uo pipefail
@@ -358,7 +358,7 @@ jobs:
         run: |
           set -euo pipefail
           for t in x86_64-unknown-linux-gnu x86_64-unknown-linux-musl; do
-            cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load --target "$t"
+            cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load --target "$t"
           done
       - name: Three runs each, alternating, 10,000 aircraft, CONUS, 600 s
         run: |
@@ -407,7 +407,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -478,7 +478,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Drill the synthetic load
         env:
           DRILL: ${{ inputs.inject_failure }}
@@ -524,7 +524,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -621,7 +621,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the nuisance measurement
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-nuisance
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-nuisance
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -773,7 +773,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -830,7 +830,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -897,7 +897,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -972,7 +972,7 @@ jobs:
           for side in base head; do
             ref_var="${side^^}_REF"
             git worktree add --detach "$RUNNER_TEMP/$side" "$(git rev-parse --verify "origin/${!ref_var}^{commit}" 2>/dev/null || git rev-parse --verify "${!ref_var}^{commit}")"
-            (cd "$RUNNER_TEMP/$side" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$side" cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load)
+            (cd "$RUNNER_TEMP/$side" && export CARGO_TARGET_DIR="$RUNNER_TEMP/target-$side" && { cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load || cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load; })
             cp "$RUNNER_TEMP/target-$side/release/regional-scale-load" "$RUNNER_TEMP/bin-$side"
             echo "$side: $(git -C "$RUNNER_TEMP/$side" log -1 --oneline)" | tee -a "$GITHUB_STEP_SUMMARY"
           done
@@ -1115,7 +1115,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bin"
           resolve() { git rev-parse --verify "origin/$1^{commit}" 2>/dev/null || git rev-parse --verify "$1^{commit}"; }
-          build() { (cd "$RUNNER_TEMP/$1" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$1" cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load) && cp "$RUNNER_TEMP/target-$1/release/regional-scale-load" "$RUNNER_TEMP/bin/$2"; }
+          build() { (cd "$RUNNER_TEMP/$1" && export CARGO_TARGET_DIR="$RUNNER_TEMP/target-$1" && { cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load || cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load; }) && cp "$RUNNER_TEMP/target-$1/release/regional-scale-load" "$RUNNER_TEMP/bin/$2"; }
           git worktree add --detach "$RUNNER_TEMP/old" "$(resolve "$OLD_REF")"
           git worktree add --detach "$RUNNER_TEMP/head" "$(resolve "$HEAD_REF")"
           build old old

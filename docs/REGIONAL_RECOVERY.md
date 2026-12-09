@@ -1,7 +1,7 @@
 # Regional runtime process recovery drill
 
 `oa-regional-session` has an integrated process recovery test at
-[`tools/oa-regional-session/tests/recovery.rs`](../tools/oa-regional-session/tests/recovery.rs).
+[`tools/oa-regional-measure/tests/recovery.rs`](../tools/oa-regional-measure/tests/recovery.rs).
 Run it on this host with the pinned toolchain:
 
 ```sh

@@ -80,6 +80,7 @@ members = [
     "tools/oa-regional-input",
     "tools/oa-fresh-day",
     "tools/oa-regional-session",
+    "tools/oa-regional-measure",
     "tools/oa-trace",
     "validation/oa-cov-check",
 ]
