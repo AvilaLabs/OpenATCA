@@ -539,14 +539,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `surveillance/tests/frame_index_tests.rs`, the callsign rows and marks buffer tests in
     `surveillance.rs`, `tools/test_alloc_sites.py`, and the check's own tests.
 - **OA-REG-082** A limit on the console refuses the one entry that meets it; the session goes on. Three limits
-  did end it: 4,096 numbered entries, the presentation budget of 8,192 console redraws, and the 16 MiB operator
-  journal. Each is now checked before the entry starts, so a refused entry changes nothing and writes no input
+  did end it: 4,096 numbered entries, the presentation budget of 8,192 console redraws (now a window of the
+  last 64 frames, below), and the 16 MiB operator journal. Each is now checked before the entry starts, so a refused entry changes nothing and writes no input
   to the input log.
   - **Actions.** The 4,097th entry and each after it is refused; the console row reads `ACTION LIMIT 4096
     REACHED; N REFUSED; QUIT AND START A NEW SESSION`. A QUIT is never held back by a limit.
-  - **Presentation.** An entry starts only while 8,048 or fewer redraws are used (it makes at most 16); the last
-    128 redraws are kept for refusal rows and input-loss notices. A typed key is refused, and the line it was
-    part of dropped, when its echo could not be drawn. With all 8,192 used a refusal goes to the terminal only.
+  - **Presentation.** The limit is on the redraws made in the last 64 frames, never on the session. An entry
+    starts only while 8,048 or fewer of those are used (it makes at most 16); the last 128 are kept for
+    refusal rows and input-loss notices. A typed key is refused, and the line it was part of dropped, when its
+    echo could not be drawn. With all 8,192 used a refusal goes to the terminal only. Each frame that passes
+    releases the redraws of the frame 64 behind it, so a full window reopens after at most 64 frames and a
+    session never ends on it. The window is a ring of 64 counters (`redraw_window.rs`, 272 bytes), the same
+    size after two hours or seventy-two, and its clock is the frame sequence, so replaying the input log
+    counts the same. The scope's own count (`max_presentation_updates` in the settings text, 8,192) is the
+    same window over its frames. At the one-second cadence a normal session makes about one redraw a frame,
+    1 in 128 of the window's rate; the window bounds a burst of input, not a long session.
   - **Journal.** An entry starts only with 266,240 bytes (262,144 for the entry, 4,096 for the closing QUIT)
     free; otherwise it is refused, not applied and not logged, and the row reads `JOURNAL FULL; N REFUSED, NOT
     LOGGED; ROTATE THE JOURNAL`. The technician rotates the journal (ends the session and starts a new one);

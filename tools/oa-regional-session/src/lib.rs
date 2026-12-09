@@ -85,6 +85,7 @@ pub mod radar_input;
 pub mod radar_merge;
 pub mod rate_stats;
 pub mod raw_fallback;
+mod redraw_window;
 pub mod relief_brief;
 pub mod route;
 pub mod route_conform;

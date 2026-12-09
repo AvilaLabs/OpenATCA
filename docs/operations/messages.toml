@@ -2410,9 +2410,9 @@ technician = false
 
 [[message]]
 id = "MSG-179"
-text = "console presentation update budget exhausted; QUIT and start a new session"
-condition = "the 8,192 console redraws of a session are used (OA-REG-082)"
-next_action = "QUIT and start a new session"
+text = "console presentation update window full; try again after the next frames"
+condition = "the console redraws in the last 64 frames reach 8,192 (OA-REG-082)"
+next_action = "try again after the next frames"
 source = "tools/oa-regional-session/src/operator.rs"
 failure = true
 in_text = false
@@ -3496,9 +3496,9 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 
 [[message]]
 id = "MSG-259"
-text = "PRESENTATION BUDGET FULL; {refused} REFUSED; QUIT AND START A NEW SESSION"
-condition = "the console has used its redraw budget (OA-REG-082)"
-next_action = "QUIT and start a new session"
+text = "PRESENTATION WINDOW FULL; {refused} REFUSED; TRY AGAIN SHORTLY"
+condition = "the console redraws in the last 64 frames reach the limit (OA-REG-082)"
+next_action = "try again after the next frames"
 source = "tools/oa-regional-session/src/operator.rs"
 failure = true
 in_text = true

@@ -425,7 +425,11 @@ pub struct Surveillance {
     /// The frame's block tags, assigned altitudes and ownership, refilled each frame in place.
     scene_scratch: SceneMarks,
     overlay_base: Option<OverlayBase>,
-    presentation_updates: usize,
+    /// Console redraws in the last frames; the profile's limit is on this window, never on the
+    /// session (OA-REG-082).
+    presentation: crate::redraw_window::RedrawWindow,
+    /// A control redraw has been made.
+    presentation_drawn: bool,
     map_labels_yielded: usize,
     data_blocks_not_placed: usize,
     data_blocks_decluttered: usize,
@@ -1060,7 +1064,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         names_scratch: CaNames::new(),
         scene_scratch: SceneMarks::default(),
         overlay_base: source.overlay_base,
-        presentation_updates: source.presentation_updates,
+        presentation: source.presentation.clone(),
+        presentation_drawn: source.presentation_drawn,
         map_labels_yielded: source.map_labels_yielded,
         data_blocks_not_placed: source.data_blocks_not_placed,
         data_blocks_decluttered: source.data_blocks_decluttered,
@@ -2633,7 +2638,8 @@ pub fn surveillance_new_with_profile_and_ca(
         names_scratch: CaNames::new(),
         scene_scratch: SceneMarks::default(),
         overlay_base: None,
-        presentation_updates: 0,
+        presentation: crate::redraw_window::RedrawWindow::new(),
+        presentation_drawn: false,
         map_labels_yielded: 0,
         data_blocks_not_placed: 0,
         data_blocks_decluttered: 0,
@@ -3613,6 +3619,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.raw.begin_frame(time_ns);
     s.previous_ns = Some(time_ns);
     s.frames += 1; // bounded above before the operation
+    s.presentation.advance_to(s.frames as u64);
     s.completed = false;
     s.overlay_base = None;
     s.map_labels_yielded = 0;
@@ -10718,8 +10725,8 @@ fn surveillance_present_controls_inner(
             s.scope.spec.width
         ));
     }
-    if s.presentation_updates >= s.profile.max_presentation_updates {
-        return Err("regional presentation update budget exhausted".into());
+    if s.presentation.used() >= s.profile.max_presentation_updates {
+        return Err("regional presentation update window full".into());
     }
     let base = match s.overlay_base {
         Some(base) => base,
@@ -10730,7 +10737,10 @@ fn surveillance_present_controls_inner(
         return Err("control overlay base is inconsistent".into());
     }
     s.failed = true;
-    s.presentation_updates += 1;
+    if !s.presentation.add() {
+        return Err("regional presentation update counter overflow".into());
+    }
+    s.presentation_drawn = true;
     truncate_to_overlay_base(list, base);
     s.overlay_base = Some(base);
     let rows_mark = stage_clock::enter(Stage::ControlsRows);
@@ -10966,7 +10976,7 @@ pub fn surveillance_set_position(
     settings: &oa_scope_replay::position::PositionSettings,
 ) -> Result<(), String> {
     use oa_scope_replay::position::{check_position_fit, position_sizes, position_style};
-    if s.frames != 0 || s.presentation_updates != 0 {
+    if s.frames != 0 || s.presentation_drawn {
         return Err("position profile refused: the session has already drawn a frame".into());
     }
     let sizes = position_sizes(settings)?;
