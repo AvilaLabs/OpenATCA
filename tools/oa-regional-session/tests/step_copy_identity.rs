@@ -69,21 +69,21 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // placement. Checked by dumping the full frame text of every frame of every fixture on the base and on this
 // change: after the frame hash is left out the text is identical, and the final raster of every fixture but the
 // MSAW one is byte-identical; in the MSAW fixture 495 pixels differ, all of one block's text and its leader line.
-const DEFAULT_FRAMES: &str = "4fd688c1357d423f7f0b3e895f2e8f89acee7edcdce7fbfa56e544097cf3c08a";
+const DEFAULT_FRAMES: &str = "17f4927e594182f55972547afd28a97b4a985f66b190cc7af34844775f364d14";
 const SMALL_DEFAULT_FRAMES: &str =
-    "d53929a688a2887afae15b9c9f9c969041e4e14abbdc7fc65688577d10ba2baa";
-const SMALL_MSAW_FRAMES: &str = "e56ca766db618b18045a8e65c83d4d48173f553b572d738668d2d72e195286d7";
+    "68fbd3463571d604a0df72ae74db7e914461d8702e147e08b638ad1774cde7fe";
+const SMALL_MSAW_FRAMES: &str = "9bfba84b134d2f5e7d13ffab4ec9d26523188a37272fdce5e7afb6398c30db2c";
 const DEFAULT_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
-const PEAK_FRAMES: &str = "d53929a688a2887afae15b9c9f9c969041e4e14abbdc7fc65688577d10ba2baa";
+const PEAK_FRAMES: &str = "68fbd3463571d604a0df72ae74db7e914461d8702e147e08b638ad1774cde7fe";
 const PEAK_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
-const HOUR_FRAMES: &str = "4fd688c1357d423f7f0b3e895f2e8f89acee7edcdce7fbfa56e544097cf3c08a";
+const HOUR_FRAMES: &str = "17f4927e594182f55972547afd28a97b4a985f66b190cc7af34844775f364d14";
 const HOUR_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
-const MSAW_FRAMES: &str = "f021ed04d25d6800c3fac69a835caa643959120fda886428fc7b2834952d551f";
+const MSAW_FRAMES: &str = "618357b4bb1d8b4437bf70dfa7b75fd037b194692fb11a829ddbdefd8645ceee";
 const MSAW_PIXELS: &str = "a427442ea6bcaaa8633af89de74b146a3e7f0ef67b8afe4f5687b2d0da252ade";
 const CLI_SESSION_FRAME_LINES: &str =
-    "54ddcb2aa57ba09d0dab4a8a2bec39108bb878fea236a1244bb2501f89fef138";
+    "a6c8bdfe1c4d9ec73c0fdc43f92055f0185d9314523ac580c2d7f3e2af83b655";
 const CLI_MSAW_FRAME_LINES: &str =
-    "ad534a92fbca853bace122fa6f6c4077817c0e83ab8be7aa4d8efd04495f9dbb";
+    "1a3a8007bff7114d1565bba3e2d5e4f6efe9df4901eb3381547082f5fc58fa14";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

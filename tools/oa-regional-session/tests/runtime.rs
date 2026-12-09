@@ -1144,9 +1144,9 @@ fn route_plan_mismatch_refuses_old_route_and_failed_frame_rolls_back_for_continu
 
 // Mutation killed: enforcing the default critical receipt limit only during parser admission,
 // or allowing an over-limit runtime cutoff to commit before refusing it.
-// REQ: OA-REG-019
+// REQ: OA-REG-019, OA-TRK-451
 #[test]
-fn default_runtime_refuses_overfull_critical_cutoff_and_keeps_valid_continuation() {
+fn default_runtime_trims_an_overfull_critical_cutoff_and_keeps_the_valid_continuation() {
     let mut engine = small_edge_runtime();
     confirmed(&mut engine);
     let mut independent = small_edge_runtime();
@@ -1167,8 +1167,16 @@ fn default_runtime_refuses_overfull_critical_cutoff_and_keeps_valid_continuation
             })
             .collect(),
     };
-    let refusal = regional_step(&mut engine, &overfull).unwrap_err();
-    assert!(refusal.contains("ReceiptGroupFull"), "{refusal}");
+    // One feed row past the limit is that source's own excess (OA-TRK-451): the cutoff is taken with
+    // the first 256 rows, the same in both runtimes.
+    let taken = regional_step(&mut engine, &overfull).expect("the trimmed cutoff is taken");
+    assert_eq!(
+        usize::from(taken.input.input_events),
+        MAX_EVENTS_PER_RECEIPT
+    );
+    let independent_taken =
+        regional_step(&mut independent, &overfull).expect("the same cutoff is taken alike");
+    assert_eq!(taken, independent_taken);
     let continuation = ReceiptBatch {
         receipt_ns: 4 * SECOND,
         source_clock_regressions: 0,
@@ -1182,7 +1190,7 @@ fn default_runtime_refuses_overfull_critical_cutoff_and_keeps_valid_continuation
         )],
     };
     let after_refusal = regional_step(&mut engine, &continuation)
-        .expect("runtime continues after refusing the overfull cutoff");
+        .expect("runtime continues after the trimmed cutoff");
     let independent_frame = regional_step(&mut independent, &continuation)
         .expect("independent runtime accepts the same valid continuation");
     assert_eq!(after_refusal, independent_frame);
@@ -1704,12 +1712,12 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
         })
         .collect();
     let expected: [&str; 6] = [
-        "baseline 56f35b0014e2101c69b6fd3c5c82a3c2167f392fd332e35ab591a06fec8b027d 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
-        "opt_in b391a191c79bec859c396f9cd161a288d93e1c218acc8cbbf9ab5801971f07ac 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
-        "mismatched_key a89a13fb61c6cd08b3d5d8f8e22a8c85b3b0b71eb3116d3a2eae3614838ba5bf 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
-        "duplicate 273aec08a457f59d917bc45b3eab19fc65bd444fb6d698340294891180638da3 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
-        "plan_changed 2772efe9aa366f289e2336d81f84bd47e65334f2e8f7b1991f239168b0b59016 8475e29b80d21f499d2b3619940b45ca4a4d0116e48d0c525a796e706f65d1fa",
-        "unknown_flight f9cb5b5a2e9f4649ee77bce5ed15224c98d8e7736f1129395982ee086d5d3a40 a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
+        "baseline b14e7921716dee60e1346ff38abdfd69bb21802e5e748160b86c2c9667888b9e 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
+        "opt_in cbc92817c14097c0e5b1d85c10f0ee96146041193c47f59537d6ea9710c816e0 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
+        "mismatched_key e588376f859cfbfd80edbf88423283736d10aff4a3be164e6876cdda08cb576b 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
+        "duplicate b54ab5ec8f276ec74f564c158238a675c24d7c3e8a9de588e7ac3c2f1afb292f 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
+        "plan_changed d0a104b1d06c9bda0e38889f8b30b50e5b6b8607043e55272797f05cc01db585 8475e29b80d21f499d2b3619940b45ca4a4d0116e48d0c525a796e706f65d1fa",
+        "unknown_flight 8d6cadecfe3c77f44cc741c854a96f9d9479c632e078b2632bde334a97949c72 a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
 }
