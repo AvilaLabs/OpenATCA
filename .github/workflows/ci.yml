@@ -242,7 +242,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/test_web_demo_checks.py
-          node --test tools/oa-web-demo/ci/test_slides.mjs tools/oa-web-demo/ci/test_entry.mjs
+          node --test tools/oa-web-demo/ci/test_slides.mjs tools/oa-web-demo/ci/test_entry.mjs tools/oa-web-demo/ci/test_browser.mjs
           python3 .github/scripts/test_demo_sector.py
           python3 .github/scripts/test_demo_cut.py
           python3 .github/scripts/test_demo_terrain.py

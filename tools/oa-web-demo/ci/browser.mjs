@@ -50,7 +50,7 @@ export function serve(site, overrides = {}) {
 export async function launch(binary = findChrome()) {
   const profile = mkdtempSync(path.join(tmpdir(), 'oa-chrome-'));
   const child = spawn(binary, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run',
-    '--disable-extensions', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
+    '--disable-extensions', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe'], detached: true});
   const endpoint = await new Promise((resolve, reject) => {
     let seen = '';
     child.stderr.on('data', (chunk) => {
@@ -88,28 +88,33 @@ export async function launch(binary = findChrome()) {
       await call('Emulation.setDeviceMetricsOverride', {width: 1366, height: 768, deviceScaleFactor: 1, mobile: false});
       const page = {
         call,
+        // Navigates and waits until the page is the target, past loading: the old document must not answer for the new one.
         async goto(url) {
           await call('Page.navigate', {url});
+          const target = new URL(url).href;
+          await page.waitFor(`location.href === ${JSON.stringify(target)} && document.readyState !== 'loading'`, `${target} to load`);
         },
         async eval(expression) {
           const {result, exceptionDetails} = await call('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
           if (exceptionDetails) throw new Error(`in the page: ${exceptionDetails.text} ${result && result.description}`);
           return result.value;
         },
-        // Polls an expression until it is truthy; the failure says what was waited for and the last value.
+        // Polls an expression until it is truthy; an evaluation that throws is not success (a page still loading throws),
+        // so it is polled again, and the failure says what was waited for, the last value and the last error.
         async waitFor(expression, what, ms = 15000) {
           const end = Date.now() + ms;
           let last;
+          let lastError;
           while (Date.now() < end) {
             try {
               last = await page.eval(expression);
+              if (last) return last;
             } catch (error) {
-              last = String(error);
+              lastError = String(error);
             }
-            if (last) return last;
             await new Promise((done) => setTimeout(done, 50));
           }
-          throw new Error(`timed out waiting for ${what}; last value ${JSON.stringify(last)}`);
+          throw new Error(`timed out waiting for ${what}; last value ${JSON.stringify(last)}${lastError ? `; last error ${lastError}` : ''}`);
         },
         async screenshot(file) {
           const {data} = await call('Page.captureScreenshot', {format: 'png'});
@@ -124,8 +129,23 @@ export async function launch(binary = findChrome()) {
     },
     async close() {
       socket.close();
-      child.kill();
-      await new Promise((done) => (child.exitCode === null ? child.once('exit', done) : done()));
+      // Chrome's child processes keep writing to the profile after the main one is gone: the whole group is signalled
+      // and waited for (at most 5 s, then killed) before the profile is removed.
+      const group = (signal) => {
+        try {
+          process.kill(-child.pid, signal);
+          return true;
+        } catch (error) {
+          if (error.code === 'ESRCH') return false;
+          throw error;
+        }
+      };
+      if (group('SIGTERM')) {
+        const end = Date.now() + 5000;
+        while (group(0) && Date.now() < end) await new Promise((done) => setTimeout(done, 50));
+        if (group(0)) group('SIGKILL');
+        while (group(0)) await new Promise((done) => setTimeout(done, 50));
+      }
       rmSync(profile, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
     },
   };
