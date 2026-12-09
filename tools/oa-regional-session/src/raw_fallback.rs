@@ -169,6 +169,21 @@ pub struct RawFallback {
     /// reason for.
     frame_offered: u32,
     frame_unexplained: u32,
+    /// What the radar fusion's ledger gave at the end of the last frame, taken into this one: the
+    /// fusion applies a frame's reports when the frame advances, which is after the frame's
+    /// decision, so its shortfall is judged one frame later (OA-DSP-146).
+    carry_offered: u32,
+    carry_unexplained: u32,
+    /// The plots the fusion applied in it: a session with no ADS-B reports is taking input when its
+    /// plots are applied.
+    carry_accepted: u32,
+    /// Fused reports (ADS-B and plots) offered, and those that ended in no counted disposition, by
+    /// kind, over the session; the reports the drill dropped in the fusion.
+    fused_offered_adsb: u64,
+    fused_offered_plots: u64,
+    fused_unexplained_adsb: u64,
+    fused_unexplained_plots: u64,
+    fused_drill_dropped: u64,
     /// The last [`PARTIAL_WINDOW_FRAMES`] frames, each place the frame that is that many frames old
     /// at the next one: set when the frame was short.
     short_ring: [bool; PARTIAL_WINDOW_FRAMES as usize],
@@ -239,10 +254,10 @@ impl RawFallback {
     pub(crate) fn begin_frame(&mut self, time_ns: i64) {
         self.frame_ns = time_ns;
         self.frame_refused = 0;
-        self.frame_accepted = 0;
+        self.frame_accepted = std::mem::take(&mut self.carry_accepted);
         self.frame_fault = false;
-        self.frame_offered = 0;
-        self.frame_unexplained = 0;
+        self.frame_offered = std::mem::take(&mut self.carry_offered);
+        self.frame_unexplained = std::mem::take(&mut self.carry_unexplained);
         self.frame_refused_capacity = 0;
         self.frame_first_unaccepted_ns = None;
         self.frame_no = self.frame_no.saturating_add(1);
@@ -363,6 +378,26 @@ impl RawFallback {
     /// leaving it.
     pub(crate) fn note_unexplained(&mut self) {
         self.frame_unexplained = self.frame_unexplained.saturating_add(1);
+    }
+
+    /// Takes in what the radar fusion's ledger gained in the frame just advanced: the plots offered
+    /// (the ADS-B reports are offered, and counted, one by one) and the reports of either kind that
+    /// ended in no counted disposition. They count in the next frame, on the one rule.
+    pub(crate) fn note_fused_frame(&mut self, step: &crate::radar_fusion::LedgerStep) {
+        let small = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+        self.carry_offered = self.carry_offered.saturating_add(small(step.plots_offered));
+        self.carry_accepted = self
+            .carry_accepted
+            .saturating_add(small(step.plots_applied));
+        self.carry_unexplained = self
+            .carry_unexplained
+            .saturating_add(small(step.adsb_unexplained))
+            .saturating_add(small(step.plots_unexplained));
+        self.fused_offered_adsb += step.adsb_offered;
+        self.fused_offered_plots += step.plots_offered;
+        self.fused_unexplained_adsb += step.adsb_unexplained;
+        self.fused_unexplained_plots += step.plots_unexplained;
+        self.fused_drill_dropped += step.drill_dropped;
     }
 
     /// Ends the frame's offers: the shortfall that no counted reason explains is held or it is not.
@@ -663,6 +698,11 @@ impl RawFallback {
             unexplained: self.unexplained,
             max_frame_unexplained: self.max_frame_unexplained,
             dropped_silently: self.dropped_silently,
+            fused_offered_adsb: self.fused_offered_adsb,
+            fused_offered_plots: self.fused_offered_plots,
+            fused_unexplained_adsb: self.fused_unexplained_adsb,
+            fused_unexplained_plots: self.fused_unexplained_plots,
+            fused_drill_dropped: self.fused_drill_dropped,
             build_faults: self.build_faults,
             log_overflow: self.log_overflow,
         }
@@ -707,6 +747,13 @@ pub struct RawFallbackCounts {
     pub max_frame_unexplained: u32,
     /// Reports the drill dropped silently inside the tracker path.
     pub dropped_silently: u64,
+    /// Under the radar fusion, by kind, the reports it took in, and those of them that ended in no
+    /// counted disposition (a part of `unexplained`), and the reports the drill dropped in it.
+    pub fused_offered_adsb: u64,
+    pub fused_offered_plots: u64,
+    pub fused_unexplained_adsb: u64,
+    pub fused_unexplained_plots: u64,
+    pub fused_drill_dropped: u64,
     /// Frames whose tracker output could not be built, drawn as the raw picture.
     pub build_faults: u64,
     /// Changes not in the log because it was full.

@@ -1619,12 +1619,24 @@ frame of their feed has been fed (as the ADS-B table is).
     in force indefinitely; a tracker that restarts every tentative candidate counts each report as explained
     (`init_implausible`, `init_window_expired`), so this check cannot see it; and the replay of held reports of other
     addresses when a time step moves forward can move the applied or `init_*` counters on behalf of a confirming
-    report that was dropped, the same class as the masking by an applied report. LIMIT, listed in the hazard log as
-    `RAW-FALLBACK-HOLES`: the radar fusion queues a report and applies it when its time bucket completes, merging
-    reports of a target in the bucket, so the count of reports queued is not the count the tracker later takes or
-    refuses and a report it silently drops cannot be counted the same way; a session that runs the fusion does not
-    detect a partial failure, only the full failures above. The decision is made on counts the session already keeps
-    and is replayable from the input log.
+    report that was dropped, the same class as the masking by an applied report. Under the radar fusion, which queues a report
+    and applies it when its time bucket completes, every report it takes in, ADS-B and plot, ends in exactly one
+    counted disposition and one that ends in none is unexplained. An ADS-B report ends in a refusal when offered
+    (an address out of range, a full queue that refuses it), a displacement by a newer one, a bucket already
+    closed (late), a full event list, or the tracker, which counts a reason or takes it (the disposition counters
+    above); a plot ends in a refusal when offered, a displacement, a closed bucket, the bucket's cap, or the
+    decision made for it (applied to a track, held, refused, a mismatch, deferred, or taken by no track), and a plot
+    decided to be applied ends in the tracker's counters or a key that had ended. A plot taken by no track is
+    counted as such; what initiation then does with it (starts, joins or ends a candidate, or leaves it) is counted
+    by the candidate counters and not plot by plot. Merging: ADS-B reports are not merged; a candidate formed of
+    several plots is counted as merged (`cand_merged_on_confirm`). The fusion's ledger is read after each frame's
+    advance, and what it finds unexplained, with the reports of both kinds offered, joins the next frame's count
+    on the one rule above (the fusion applies a frame's reports when the frame advances, after the frame's
+    decision), so a frame is judged one frame later; a plot applied also counts as input taken, so a session with
+    no ADS-B recovers on its plots. The scale tool's report and the log print the counts by kind. LIMIT, listed in
+    the hazard log as `RAW-FALLBACK-HOLES`: under fusion, the raw picture omits aircraft seen only by radar (it
+    draws the ADS-B reports), and is a condition to be met before the fusion is switched on in the product. The
+    decision is made on counts the session already keeps and is replayable from the input log.
   - **Unbuildable output.** When the tracker's output for the frame cannot be built for want of room (the output lost
     work, a full table, a full snapshot, a count that overflowed, the live identity budget), the frame has no rows and the session goes
     on, counted (`build_faults`). A frame that was to show tracks is drawn as the raw picture with the same notice and
@@ -1640,8 +1652,10 @@ frame of their feed has been fed (as the ADS-B table is).
     (`--inject-output-failure FROM,TO`), on the synthetic load and on a recorded clip; the reports still reach the
     raw picture. Each is checked for the step down by the stated frame (the 1st failed frame, or the 3rd for the
     dropped reports), the notice on every raw frame, no frame with no target drawn, the alerts withheld and counted,
-    and the return on the stated frame. A drill is a measurement on the scale tool and is not replayable from the
-    input log. HOLE, listed in the hazard log as `RAW-FALLBACK-HOLES` for revisit after 0.1.0: upstream, a report
+    and the return on the stated frame. The fusion drill silently drops one report in EVERY (ADS-B or plot) where the fusion applies it, from a
+    session call (`regional_inject_fusion_drill`); the scale tool carries no radar, so it is run in the tests, on
+    synthetic radars and ADS-B, and the fusion's ledger finds each report it dropped. A drill is a measurement on
+    the scale tool and is not replayable from the input log. HOLE, listed in the hazard log as `RAW-FALLBACK-HOLES` for revisit after 0.1.0: upstream, a report
     rejected at staging never reaches the tracker, so a failure that rejects every report there is not seen as a
     tracking failure.
   - **The picture.** The newest report of each address, kept as it arrives and dropped after 4 s, drawn through the

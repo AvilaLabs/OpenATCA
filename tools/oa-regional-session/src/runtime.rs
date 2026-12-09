@@ -4775,6 +4775,13 @@ pub fn regional_inject_partial_failure(runtime: &mut RegionalRuntime, every: u32
     surveillance::surveillance_inject_partial_failure(&mut runtime.surveillance, every);
 }
 
+/// Drill of a partial failure of the radar fusion (OA-DSP-146): while `every` is above 0 it
+/// silently drops one report (ADS-B or plot) in `every` where it applies it. Nothing for a session
+/// with no radar.
+pub fn regional_inject_fusion_drill(runtime: &mut RegionalRuntime, every: u32) {
+    surveillance::surveillance_inject_fusion_drill(&mut runtime.surveillance, every);
+}
+
 /// Drill of the step-down when the frame's tracker output cannot be built (OA-DSP-146): while
 /// `on`, every frame's output is unbuildable.
 pub fn regional_inject_output_failure(runtime: &mut RegionalRuntime, on: bool) {

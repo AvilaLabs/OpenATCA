@@ -30,10 +30,11 @@ use oa_display::core::safety::FeedStatus;
 use oa_scope_replay::adapt::registration_notice;
 use oa_track::cat048::{cat048_to_plots, SensorPlot, SessionWindow};
 use oa_track::fusion::{
-    fusion_adoptions, fusion_adsb, fusion_advance, fusion_clear_adoptions, fusion_config,
-    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor, fusion_registration,
-    fusion_set_addr_adopt, fusion_stats, fusion_tracker, fusion_tracker_config,
-    fusion_tracker_log_clear, AdoptRecord, Fusion, FusionConfig,
+    fusion_adoptions, fusion_adsb, fusion_adsb_unaccounted, fusion_advance, fusion_clear_adoptions,
+    fusion_config, fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor,
+    fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt, fusion_set_apply_drill,
+    fusion_stats, fusion_tracker, fusion_tracker_config, fusion_tracker_log_clear, AdoptRecord,
+    Fusion, FusionConfig,
 };
 use oa_track::radar::RadarSite;
 use oa_track::{Measurement, TrackOutput, Tracker, TrackerConfig};
@@ -70,8 +71,23 @@ pub struct OfferCounts {
     pub not_plots: u64,
 }
 
+/// What the fusion took in and did not account for since the last read (OA-DSP-146): the reports
+/// of each kind offered, those that ended in no counted disposition, and those the drill dropped.
+/// Plain data (A1); A7.2: cold struct.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LedgerStep {
+    pub adsb_offered: u64,
+    pub plots_offered: u64,
+    pub adsb_unexplained: u64,
+    pub plots_unexplained: u64,
+    pub plots_applied: u64,
+    pub drill_dropped: u64,
+}
+
 /// The fusion and what it needs to read radar rows. A7.2: cold struct (one per session).
 pub struct SessionRadar {
+    /// The ledger as last read, so a read gives what is new.
+    ledger_seen: LedgerStep,
     fusion: Fusion,
     sites: RadarSites,
     options: RadarFusionOptions,
@@ -134,6 +150,7 @@ impl SessionRadar {
             fusion_new_network(&config, &list).map_err(|e| format!("radar fusion: {e}"))?;
         fusion_set_addr_adopt(&mut fusion, true);
         Ok(Self {
+            ledger_seen: LedgerStep::default(),
             fusion,
             sites: sites.clone(),
             options,
@@ -300,6 +317,44 @@ impl SessionRadar {
     /// capacity alone.
     pub fn memory_table(&mut self) -> FusionTable<'_> {
         FusionTable(self)
+    }
+
+    /// The ledger of the reports the fusion has taken in so far, whole.
+    pub(crate) fn ledger_total(&self) -> LedgerStep {
+        let st = fusion_stats(&self.fusion);
+        LedgerStep {
+            adsb_offered: st.adsb_in,
+            plots_offered: st.plots_in,
+            adsb_unexplained: st.adsb_unexplained + fusion_adsb_unaccounted(&self.fusion),
+            plots_unexplained: st.plots_apply_unexplained
+                + st.plots_decided_unknown
+                + fusion_plots_unaccounted(&self.fusion),
+            plots_applied: st.plots_applied,
+            drill_dropped: st.adsb_drill_dropped + st.plots_drill_dropped,
+        }
+    }
+
+    /// What the ledger gained since it was last read: the reports offered, and those that ended in
+    /// no counted disposition (OA-DSP-146). Zero of the second in normal running.
+    pub fn ledger_step(&mut self) -> LedgerStep {
+        let now = self.ledger_total();
+        let before = std::mem::replace(&mut self.ledger_seen, now);
+        LedgerStep {
+            adsb_offered: now.adsb_offered.saturating_sub(before.adsb_offered),
+            plots_offered: now.plots_offered.saturating_sub(before.plots_offered),
+            adsb_unexplained: now.adsb_unexplained.saturating_sub(before.adsb_unexplained),
+            plots_unexplained: now
+                .plots_unexplained
+                .saturating_sub(before.plots_unexplained),
+            plots_applied: now.plots_applied.saturating_sub(before.plots_applied),
+            drill_dropped: now.drill_dropped.saturating_sub(before.drill_dropped),
+        }
+    }
+
+    /// Makes the fusion silently drop one report in `every` where it applies it, while `every` is
+    /// above 0 (a drill of a partial failure of the fusion).
+    pub fn set_drill(&mut self, every: u32) {
+        fusion_set_apply_drill(&mut self.fusion, every);
     }
 
     /// The fusion's counters.

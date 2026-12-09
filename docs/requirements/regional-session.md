@@ -407,6 +407,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     of a one-second bucket when the bucket is complete, so each frame advances it to the end of its own second, and a
     plot timed after its own receipt is refused (counted, not applied). The radars-split detector is on, as
     OA-TRK-431 has it by default; registration is off unless asked (hazard-log entry REG-ON-CARD-REGRESSIONS).
+  - **Ledger.** Every report the fusion takes in, ADS-B or plot, ends in exactly one counted disposition (OA-DSP-146):
+    `FusionStats` counts, for an ADS-B report, a refusal when offered, a displacement, a closed bucket, a full event
+    list and the tracker's own counters, and for a plot a refusal when offered, a displacement, a closed bucket, the
+    bucket's cap and the decision made for it. `fusion_adsb_unaccounted` and `fusion_plots_unaccounted` are what
+    ended in none of them and are not waiting; in normal running they are 0, and the network tests assert it. The
+    drill `fusion_set_apply_drill` (off by default; a run with it off is byte-identical to a run without it) drops
+    one report in N where the fusion applies it, counted only by the drill.
   - **Safety nets.** A radar-keyed track goes to conflict alert and to the terrain warning exactly as an address-keyed
     track with the same position, altitude and flags: one mapping from the tracker row to the net's row, whatever the
     key; a test pair for each net runs the same geometry once under an address key and once under a radar key and

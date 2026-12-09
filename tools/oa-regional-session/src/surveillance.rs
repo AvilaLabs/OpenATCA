@@ -3877,6 +3877,14 @@ pub fn surveillance_inject_partial_failure(s: &mut Surveillance, every: u32) {
     s.raw.set_injected_drop(every);
 }
 
+/// Makes the radar fusion silently drop one report (ADS-B or plot) in `every` where it applies it
+/// while `every` is above 0 (a drill of a partial failure of the fusion); nothing without a radar.
+pub fn surveillance_inject_fusion_drill(s: &mut Surveillance, every: u32) {
+    if let Some(radar) = s.fusion.as_mut() {
+        radar.set_drill(every);
+    }
+}
+
 /// Makes the tracker's output for each frame unbuildable while `on` (a drill of the step-down
 /// when the frame's rows cannot be built).
 pub fn surveillance_inject_output_failure(s: &mut Surveillance, on: bool) {
@@ -4865,6 +4873,12 @@ fn build_current_frame_rows(
         None => tracker_advance(&mut s.tracker, time_ns, &mut s.drain),
     }
     stage_clock::leave(advance_mark);
+    if let Some(radar) = s.fusion.as_mut() {
+        // What the fusion applied in this advance and left in no counted disposition is judged by
+        // the raw picture's one rule, in the next frame (OA-DSP-146).
+        let step = radar.ledger_step();
+        s.raw.note_fused_frame(&step);
+    }
     if s.fusion.is_some() {
         key_rename::apply_key_renames(s, time_ns);
         note_radar_altitude_evidence(s);

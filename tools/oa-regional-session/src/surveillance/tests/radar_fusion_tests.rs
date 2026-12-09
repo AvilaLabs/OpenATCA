@@ -2047,3 +2047,213 @@ fn the_tracker_failure_drill_under_the_fusion_steps_down_and_feeds_no_track_cloc
     let (raw, _) = run_deciding(&mut s, 12 + limit_s, 60);
     assert_eq!(raw.last(), Some(&false), "{raw:?}");
 }
+
+// ---- The partial failure of the fusion (OA-DSP-146) ----
+
+/// `n` aircraft 0.02 degree of latitude apart, all flying east.
+fn fleet(n: u32) -> Vec<(f64, f64, f64)> {
+    (0..n).map(|k| (f64::from(k) * 0.02, 0.0, 1.0)).collect()
+}
+
+fn fleet_addresses(n: u32) -> Vec<(u32, f64, f64)> {
+    fleet(n)
+        .iter()
+        .enumerate()
+        .map(|(k, &(dlat, dlon, _))| (0xABC100 + u32::try_from(k).unwrap(), dlat, dlon))
+        .collect()
+}
+
+/// Runs `seconds` of the aircraft through the fused session, the raw picture deciding every
+/// frame; `drill` gives the fusion drill's rate for each second (0 for none). With `adsb` false the
+/// aircraft are seen by radar alone. Returns, per second, whether the frame was the raw picture,
+/// with its digest.
+fn fused_run(
+    s: &mut Surveillance,
+    seconds: i64,
+    (aircraft, adsb): (u32, bool),
+    drill: &dyn Fn(i64) -> u32,
+) -> Vec<(bool, [u8; 32])> {
+    let sites = sites();
+    let rows = plots(&sites, seconds, &fleet(aircraft), [None, None]);
+    let carriers = if adsb {
+        fleet_addresses(aircraft)
+    } else {
+        Vec::new()
+    };
+    let mut next = 0;
+    let mut frames = Vec::new();
+    for second in 1..=seconds {
+        let t = second * SECOND_NS;
+        surveillance_inject_fusion_drill(s, drill(second));
+        surveillance_begin(s, t).expect("begin");
+        let end = rows.iter().take_while(|r| r.receipt_ns <= t).count();
+        surveillance_offer_radar(s, &rows[next..end]);
+        next = end;
+        for &(address, dlat, dlon) in &carriers {
+            let event = adsb_event(
+                second,
+                address,
+                at(second as f64, dlat, dlon),
+                (SPEED_MPS * 1000.0) as i32,
+            );
+            surveillance_event(s, &event).expect("position");
+        }
+        let raw = surveillance_evaluate_tracking(s, t, true);
+        let reason = raw.then_some(ProductUnavailableReason::TrackingFailed);
+        let frame = surveillance_finish_with_visibility(s, None, !raw, reason).expect("frame");
+        frames.push((raw, frame.frame_sha256));
+    }
+    frames
+}
+
+// In normal running every report the fusion takes in, ADS-B and plot, ends in a counted
+// disposition: none is unexplained in any frame, the picture is never entered, and the ledger
+// counted reports of both kinds.
+// REQ: OA-DSP-146
+#[test]
+fn a_fused_session_in_normal_running_leaves_no_report_unexplained() {
+    let mut s = radar_session(false);
+    let frames = fused_run(&mut s, 60, (12, true), &|_| 0);
+    assert!(frames.iter().all(|(raw, _)| !raw));
+    let c = surveillance_raw_fallback(&s).counts();
+    assert_eq!(
+        (c.unexplained, c.max_frame_unexplained, c.enters),
+        (0, 0, 0)
+    );
+    assert!(c.fused_offered_adsb >= 12 * 55, "{c:?}");
+    assert!(c.fused_offered_plots > 100, "{c:?}");
+    assert_eq!(
+        (c.fused_unexplained_adsb, c.fused_unexplained_plots),
+        (0, 0)
+    );
+    assert_eq!(c.fused_drill_dropped, 0);
+    let radar = surveillance_radar(&s).unwrap();
+    let total = radar.ledger_total();
+    assert_eq!((total.adsb_unexplained, total.plots_unexplained), (0, 0));
+}
+
+// A drill rate of 0 is the run without the drill, frame for frame.
+// REQ: OA-DSP-146
+#[test]
+fn the_fusion_drill_off_changes_no_frame() {
+    let mut plain = radar_session(false);
+    let mut off = radar_session(false);
+    let a = fused_run(&mut plain, 40, (12, true), &|_| 0);
+    let b = fused_run(&mut off, 40, (12, true), &|s| if s == 0 { 3 } else { 0 });
+    assert_eq!(a, b);
+}
+
+// The fusion silently drops one report in two (ADS-B and plots alike) in seconds 21 to 40: nothing
+// counts them but the drill, the ledger finds each, the picture is entered once the third short
+// frame of five is judged and held while it lasts, and tracks return on the tenth healthy frame.
+// REQ: OA-DSP-146
+#[test]
+fn a_fusion_that_silently_drops_half_its_reports_steps_down_and_recovers() {
+    let mut s = radar_session(false);
+    let frames = fused_run(&mut s, 80, (12, true), &|sec| {
+        if (21..=40).contains(&sec) {
+            2
+        } else {
+            0
+        }
+    });
+    let first = frames
+        .iter()
+        .position(|(raw, _)| *raw)
+        .expect("a step down") as i64
+        + 1;
+    // The frame's shortfall is judged one frame after it is made: the third short frame is 23, so
+    // the decision of frame 24 is the first raw one.
+    assert!((23..=26).contains(&first), "first raw frame {first}");
+    let last_raw = frames.iter().rposition(|(raw, _)| *raw).unwrap() as i64 + 1;
+    assert!((50..=53).contains(&last_raw), "last raw frame {last_raw}");
+    assert!(frames[..20].iter().all(|(raw, _)| !raw));
+    assert!(frames[56..].iter().all(|(raw, _)| !raw));
+    let c = surveillance_raw_fallback(&s).counts();
+    assert_eq!(c.enters, 1);
+    assert!(c.fused_drill_dropped > 100, "{c:?}");
+    // Every report the drill dropped is a report with no counted disposition, of either kind.
+    assert_eq!(
+        c.fused_unexplained_adsb + c.fused_unexplained_plots,
+        c.fused_drill_dropped,
+        "{c:?}"
+    );
+    assert!(
+        c.fused_unexplained_adsb > 0 && c.fused_unexplained_plots > 0,
+        "{c:?}"
+    );
+    let first_change = surveillance_raw_fallback(&s).log()[0];
+    assert!(first_change.to_raw);
+    assert_eq!(
+        first_change.cause,
+        crate::raw_fallback::RawFallbackCause::ReportsDropped
+    );
+}
+
+/// Five radars whose scans (5 s) fall in five different seconds, so that every second some radar
+/// delivers its plots, as the many radars of a network do.
+fn five_sites() -> RadarSites {
+    let mut text = format!("{SITES_HEADER}\n");
+    for k in 0..5 {
+        text.push_str(&format!(
+            "1\t{k}\tR{k}\t{:.5}\t-87.00000\t30.0\t5\t200\t0.000\t0.00000\n",
+            40.5 + 0.25 * f64::from(k)
+        ));
+    }
+    parse_sites(text.as_bytes()).expect("five-site table")
+}
+
+// Radar alone, on radars that scan in turn: the plots the fusion drops are found the same way and
+// step the picture down, and the aircraft keep their tracks on the plots that are applied.
+// REQ: OA-DSP-146
+#[test]
+fn a_fusion_that_silently_drops_plots_steps_down_with_no_ads_b() {
+    let sites = five_sites();
+    let mut s = surveillance_new(test_model(), test_config(100.0)).expect("session");
+    surveillance_attach_radar(
+        &mut s,
+        &sites,
+        [7; 32],
+        RadarFusionOptions {
+            registration: false,
+        },
+    )
+    .expect("attach");
+    let mut rows = Vec::new();
+    for site in 0..5 {
+        for t in (1 + site as i64..=70).step_by(5) {
+            for (dlat, dlon, _) in fleet(40) {
+                rows.push(plot_row_at(
+                    &sites,
+                    site,
+                    t * SECOND_NS,
+                    at(t as f64, dlat, dlon),
+                    None,
+                    400,
+                ));
+            }
+        }
+    }
+    rows.sort_by_key(|row| row.receipt_ns);
+    let mut next = 0;
+    let mut raw_frames = Vec::new();
+    for second in 1..=70_i64 {
+        let t = second * SECOND_NS;
+        surveillance_inject_fusion_drill(&mut s, if (31..=45).contains(&second) { 2 } else { 0 });
+        surveillance_begin(&mut s, t).expect("begin");
+        let end = rows.iter().take_while(|r| r.receipt_ns <= t).count();
+        surveillance_offer_radar(&mut s, &rows[next..end]);
+        next = end;
+        let raw = surveillance_evaluate_tracking(&mut s, t, true);
+        let reason = raw.then_some(ProductUnavailableReason::TrackingFailed);
+        surveillance_finish_with_visibility(&mut s, None, !raw, reason).expect("frame");
+        raw_frames.push(raw);
+    }
+    assert!(raw_frames.iter().any(|raw| *raw));
+    assert!(raw_frames[..30].iter().all(|raw| !raw));
+    assert!(!raw_frames[69]);
+    let c = surveillance_raw_fallback(&s).counts();
+    assert_eq!(c.fused_unexplained_adsb, 0);
+    assert!(c.fused_drill_dropped > 100, "{c:?}");
+    assert_eq!(c.fused_unexplained_plots, c.fused_drill_dropped, "{c:?}");
+}

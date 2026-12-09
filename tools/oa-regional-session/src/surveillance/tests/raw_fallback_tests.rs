@@ -1013,3 +1013,47 @@ fn the_ground_evidence_budget_is_exceeded_one_live_track_over_it_and_not_at_it()
         }
     }
 }
+
+// The session's list of the counters that account for a report and the fusion's mark are one list:
+// for each counter, one moves exactly when the other does.
+// REQ: OA-DSP-146
+#[test]
+fn the_sessions_disposition_list_and_the_fusions_mark_move_together() {
+    let base = TrackerStats::default();
+    let bumps: [fn(&mut TrackerStats); 24] = [
+        |s| s.applied += 1,
+        |s| s.started += 1,
+        |s| s.refiltered += 1,
+        |s| s.resyncs += 1,
+        |s| s.duplicates += 1,
+        |s| s.late_window += 1,
+        |s| s.late_ring += 1,
+        |s| s.time_held += 1,
+        |s| s.time_future_dropped += 1,
+        |s| s.init_implausible += 1,
+        |s| s.init_window_expired += 1,
+        |s| s.refused[0] += 1,
+        |s| s.jump_rejected += 1,
+        |s| s.numerical_refused += 1,
+        |s| s.capacity_refused += 1,
+        |s| s.moves_internal_refused += 1,
+        |s| s.moves_decision_rejected += 1,
+        |s| s.offered += 1,
+        |s| s.ticks += 1,
+        |s| s.rows_computed += 1,
+        |s| s.ended[0] += 1,
+        |s| s.confirmed += 1,
+        |s| s.alt_rejected += 1,
+        |s| s.moves_peak_active += 1,
+    ];
+    for (n, bump) in bumps.into_iter().enumerate() {
+        let mut after = base;
+        bump(&mut after);
+        assert_eq!(
+            counters_unmoved(&base, &after),
+            oa_track::fusion::tracker_report_mark(&base)
+                == oa_track::fusion::tracker_report_mark(&after),
+            "counter {n}"
+        );
+    }
+}

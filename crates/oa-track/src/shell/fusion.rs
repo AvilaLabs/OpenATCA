@@ -478,6 +478,44 @@ pub struct FusionStats {
     pub reg_clamped: u64,
     /// Inputs processed (ADS-B measurements and plots, after the buckets completed).
     pub processed: u64,
+    /// The ledger of every report the fusion takes in (OA-DSP-146): each ADS-B report and each
+    /// plot ends in exactly one counted disposition, and one that ends in none is unexplained
+    /// ([`fusion_adsb_unaccounted`], [`fusion_plots_unaccounted`]). These are the ADS-B halves of
+    /// `late` and `scratch_full`, and the endings the tracker's counters do not give. ADS-B
+    /// reports timed in a closed bucket and dropped as late.
+    pub adsb_late: u64,
+    /// ADS-B reports lost because the bucket's event list was full.
+    pub adsb_scratch_lost: u64,
+    /// ADS-B reports applied to the tracker, which moved a counter that says what became of the
+    /// report ([`tracker_report_mark`]).
+    pub adsb_applied: u64,
+    /// ADS-B reports applied to the tracker that moved no such counter: taken by nothing and
+    /// counted for no reason.
+    pub adsb_unexplained: u64,
+    /// ADS-B reports the drill ([`fusion_set_apply_drill`]) dropped, with nothing counted.
+    pub adsb_drill_dropped: u64,
+    /// Plots refused when offered, by validation or time (not the ones refused later).
+    pub plots_offer_refused: u64,
+    /// Plots timed in a closed bucket and dropped as late.
+    pub plots_late: u64,
+    /// Plots decided to be applied, and lost because the bucket's event list was full.
+    pub plots_scratch_lost: u64,
+    /// The plots of a bucket by the decision made for them: applied to a track, held,
+    /// refused, a mismatch, deferred, and no track took them. One kind each.
+    pub plots_decided_apply: u64,
+    pub plots_decided_held: u64,
+    pub plots_decided_refused: u64,
+    pub plots_decided_mismatch: u64,
+    pub plots_decided_deferred: u64,
+    pub plots_decided_unassigned: u64,
+    /// Plots that carry a decision of no known kind.
+    pub plots_decided_unknown: u64,
+    /// Plots applied to the tracker that moved a counter that says what became of them.
+    pub plots_applied: u64,
+    /// Plots applied to the tracker that moved no such counter.
+    pub plots_apply_unexplained: u64,
+    /// Plots the drill dropped at their application, with nothing counted.
+    pub plots_drill_dropped: u64,
     /// Records of radar-only tracks not kept because [`MAX_TRACK_RECS`] were held undrained.
     pub track_rec_overflow: u64,
     /// ADS-B keys not remembered for registration because the table was full of live tracks.
@@ -1116,6 +1154,10 @@ pub struct Fusion {
     cands: Vec<Cand>,
     next_serial: u32,
     stats: FusionStats,
+    /// The drill of a partial failure: drops one report in this many at its application (0 off),
+    /// and how many have been seen for the rate.
+    drill_every: u32,
+    drill_seen: u64,
     network_profile: bool,
     /// Test only: do not leave tracks out of an association (the reference behaviour).
     #[cfg(test)]
@@ -1352,6 +1394,8 @@ fn fusion_new_profile(
         cands: Vec::with_capacity(MAX_CANDIDATES),
         next_serial: 0,
         stats,
+        drill_every: 0,
+        drill_seen: 0,
         network_profile,
         #[cfg(test)]
         prefilter_off: false,
@@ -1608,6 +1652,112 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
 /// The counters.
 pub fn fusion_stats(f: &Fusion) -> &FusionStats {
     &f.stats
+}
+
+/// A mark of the tracker's counters that say what became of a report offered to it: the sum of
+/// the ones a report moves when it is taken (applied, started, re-filtered, restarted), left for
+/// a reason (a duplicate, late, held by the time gate, a tentative candidate restarted or expired
+/// by it) or refused (by validation, a jump, a numerical failure, a full table, a refused move).
+/// The counters only grow, so the mark moves exactly when one of them did. The counters of other
+/// work (ticks, rows, tracks ended or confirmed, the offers) are no account of a report and are
+/// not in it.
+pub fn tracker_report_mark(st: &TrackerStats) -> u64 {
+    let refused: u64 = st.refused.iter().copied().fold(0, u64::wrapping_add);
+    [
+        st.applied,
+        st.started,
+        st.refiltered,
+        st.resyncs,
+        st.duplicates,
+        st.late_window,
+        st.late_ring,
+        st.time_held,
+        st.time_future_dropped,
+        st.init_implausible,
+        st.init_window_expired,
+        refused,
+        st.jump_rejected,
+        st.numerical_refused,
+        st.capacity_refused,
+        st.moves_internal_refused,
+        st.moves_decision_rejected,
+    ]
+    .into_iter()
+    .fold(0, u64::wrapping_add)
+}
+
+/// Makes the fusion silently drop one report in `every` at the point it applies it, while `every`
+/// is above 0, with nothing counted but the drill's own count (a drill of a partial failure,
+/// OA-DSP-146). Every ADS-B report and every plot decided to be applied counts for the rate, in
+/// the order they are applied. Off (0) by default: a run with it off is the run without it.
+pub fn fusion_set_apply_drill(f: &mut Fusion, every: u32) {
+    f.drill_every = every;
+    f.drill_seen = 0;
+}
+
+/// ADS-B reports the fusion took in that ended in none of its counted endings and are not still
+/// waiting (see [`FusionStats::adsb_late`]): each one is a report lost without a reason. Zero
+/// when every report ended in exactly one disposition. The endings are a refusal at the offer
+/// (an address out of range, a full queue that refused it), a displacement by a newer one, a
+/// closed bucket, a full event list, and the tracker, which counts a reason or takes it.
+pub fn fusion_adsb_unaccounted(f: &Fusion) -> u64 {
+    let st = &f.stats;
+    let ended = [
+        st.adsb_address_refused,
+        st.pending_refused,
+        st.pending_protected_refused,
+        st.pending_displaced,
+        st.adsb_late,
+        st.adsb_scratch_lost,
+        st.adsb_applied,
+        st.adsb_unexplained,
+        f.pend_adsb.len() as u64,
+    ]
+    .into_iter()
+    .fold(0u64, u64::saturating_add);
+    st.adsb_in.abs_diff(ended)
+}
+
+/// The same for plots: every plot offered ended in a refusal at the offer, a displacement, a closed
+/// bucket, the bucket's cap, a decision of the association, or is waiting; and every plot decided
+/// to be applied ended in the tracker's counters, a key that had ended, or a full event list.
+/// The sum of what is in neither is the plots lost without a reason.
+pub fn fusion_plots_unaccounted(f: &Fusion) -> u64 {
+    let st = &f.stats;
+    let decided = [
+        st.plots_decided_apply,
+        st.plots_decided_held,
+        st.plots_decided_refused,
+        st.plots_decided_mismatch,
+        st.plots_decided_deferred,
+        st.plots_decided_unassigned,
+        st.plots_decided_unknown,
+    ]
+    .into_iter()
+    .fold(0u64, u64::saturating_add);
+    let ended = [
+        st.plots_offer_refused,
+        st.pending_plot_refused,
+        st.pending_plot_protected_refused,
+        st.pending_plot_displaced,
+        st.plots_late,
+        st.bucket_plot_overflow,
+        decided,
+        f.pend_plots.len() as u64,
+    ]
+    .into_iter()
+    .fold(0u64, u64::saturating_add);
+    let applied = [
+        st.plots_applied,
+        st.plots_apply_unexplained,
+        st.plots_stale_key,
+        st.plots_scratch_lost,
+    ]
+    .into_iter()
+    .fold(0u64, u64::saturating_add);
+    st.plots_in
+        .abs_diff(ended)
+        .saturating_add(st.plots_decided_apply.abs_diff(applied))
 }
 
 /// The tracker's counters.
@@ -1943,6 +2093,7 @@ pub fn fusion_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot]) {
         f.stats.plots_in += 1;
         if plot_check(p).is_err() || scan_of(f, radar, p.time_ns).is_none() {
             f.stats.plots_refused += 1;
+            f.stats.plots_offer_refused += 1;
             continue;
         }
         let pend = PendPlot { radar: r, plot: *p };
@@ -2126,6 +2277,8 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
         pi = p_end;
         if bucket <= f.done_bucket {
             f.stats.late += (adsb.len() + plots.len()) as u64;
+            f.stats.adsb_late += adsb.len() as u64;
+            f.stats.plots_late += plots.len() as u64;
             if let Some(st) = f.split.as_mut() {
                 st.rejects.ignored_late =
                     st.rejects.ignored_late.saturating_add(plots.len() as u64);
@@ -4239,10 +4392,16 @@ fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &
         return;
     }
     let before = tracker_stats(&f.tracker);
+    let mark = tracker_report_mark(before);
     let (before, jumps) = (before.applied, before.jump_rejected);
     tracker_update(&mut f.tracker, &dj.m, out);
     let after = tracker_stats(&f.tracker);
     let (applied, jumped) = (after.applied > before, after.jump_rejected > jumps);
+    if tracker_report_mark(after) == mark {
+        f.stats.plots_apply_unexplained += 1;
+    } else {
+        f.stats.plots_applied += 1;
+    }
     if applied {
         explain_evidence(f, dj.key, radar, p);
         note_plot_residual(f, dj.key, radar, &dj.m, p);
@@ -4323,6 +4482,34 @@ fn group_plots_by_source(f: &mut Fusion, plots: &[PendPlot]) {
     }
 }
 
+/// Whether the drill drops the report about to be applied: one in `drill_every`, counted in the
+/// order the reports are applied.
+fn drill_drops(f: &mut Fusion) -> bool {
+    if f.drill_every == 0 {
+        return false;
+    }
+    f.drill_seen = f.drill_seen.saturating_add(1);
+    f.drill_seen % u64::from(f.drill_every) == 0
+}
+
+/// Counts the bucket's plots by the decision made for each: one kind each, so a plot with no
+/// decision slot shows in the ledger as a plot that is in none ([`fusion_plots_unaccounted`]).
+fn tally_decisions(f: &mut Fusion) {
+    let st = &mut f.stats;
+    for d in &f.bucket_dec {
+        let slot = match d.kind {
+            D_APPLY => &mut st.plots_decided_apply,
+            D_HELD => &mut st.plots_decided_held,
+            D_REFUSED => &mut st.plots_decided_refused,
+            D_MISMATCH => &mut st.plots_decided_mismatch,
+            D_DEFERRED => &mut st.plots_decided_deferred,
+            D_UNASSIGNED => &mut st.plots_decided_unassigned,
+            _ => &mut st.plots_decided_unknown,
+        };
+        *slot += 1;
+    }
+}
+
 fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out: &mut TrackOutput) {
     f.stats.reg_clamped = f.reg.iter().map(|r| r.clamped).sum();
     f.stats.processed += (adsb.len() + plots.len()) as u64;
@@ -4331,6 +4518,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
     f.init_capped_mask.fill(0);
     prune_plot_scan(f, plots.first().map_or(0, |p| p.plot.time_ns));
     associate_bucket(f);
+    tally_decisions(f);
     // Events in time order.
     let mut evs = std::mem::take(&mut f.evs);
     evs.clear();
@@ -4342,7 +4530,9 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             radar: 0,
             idx: i,
         };
-        full += u64::from(!push_within(&mut evs, ev));
+        let lost = !push_within(&mut evs, ev);
+        full += u64::from(lost);
+        f.stats.adsb_scratch_lost += u64::from(lost);
     }
     let split_on = f.split.is_some();
     let use_address = f.cfg.use_address;
@@ -4372,7 +4562,9 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                     radar: r,
                     idx: r * 1_000_000 + j,
                 };
-                full += u64::from(!push_within(&mut evs, ev));
+                let lost = !push_within(&mut evs, ev);
+                full += u64::from(lost);
+                f.stats.plots_scratch_lost += u64::from(lost && src == 1);
             }
         }
     }
@@ -4382,8 +4574,18 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
     for e in &evs {
         if e.src == 0 {
             if let Some(m) = adsb.get(e.idx) {
+                if drill_drops(f) {
+                    f.stats.adsb_drill_dropped += 1;
+                    continue;
+                }
+                let mark = tracker_report_mark(tracker_stats(&f.tracker));
                 let before = tracker_stats(&f.tracker).applied;
                 addr_adopt::apply_report(f, m, out);
+                if tracker_report_mark(tracker_stats(&f.tracker)) == mark {
+                    f.stats.adsb_unexplained += 1;
+                } else {
+                    f.stats.adsb_applied += 1;
+                }
                 // Registration trusts only what the tracker took.
                 if tracker_stats(&f.tracker).applied > before {
                     note_adsb(f, m);
@@ -4401,6 +4603,8 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             };
             if e.src == 2 {
                 note_rejected_plot(f, &dj, e.radar, &p);
+            } else if drill_drops(f) {
+                f.stats.plots_drill_dropped += 1;
             } else {
                 apply_plot(f, &dj, e.radar, &p, out);
             }

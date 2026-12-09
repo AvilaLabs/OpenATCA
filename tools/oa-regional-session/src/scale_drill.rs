@@ -284,10 +284,23 @@ pub fn run_synthetic(
 /// reason, and the most in one frame; 0 of them in normal running (OA-DSP-146).
 #[must_use]
 pub fn shortfall_line(c: crate::raw_fallback::RawFallbackCounts) -> String {
-    format!(
-        "RAW FALLBACK shortfall: reports offered {}; neither taken nor counted for a reason {}; most in one frame {}; dropped silently by the drill {}; frames whose output could not be built {}\n",
+    let mut line = format!(
+        "RAW FALLBACK shortfall: reports offered {}; neither taken nor counted for a reason {}; most in one frame {}; dropped silently by the drill {}; frames whose output could not be built {}",
         c.offered, c.unexplained, c.max_frame_unexplained, c.dropped_silently, c.build_faults
-    )
+    );
+    // Under the radar fusion, the reports it took in by kind, so the cause is visible.
+    if c.fused_offered_adsb + c.fused_offered_plots > 0 {
+        line.push_str(&format!(
+            "; radar fusion: ADS-B reports {} (unexplained {}), plots {} (unexplained {}), dropped by the drill {}",
+            c.fused_offered_adsb,
+            c.fused_unexplained_adsb,
+            c.fused_offered_plots,
+            c.fused_unexplained_plots,
+            c.fused_drill_dropped
+        ));
+    }
+    line.push('\n');
+    line
 }
 
 /// The other counters that moved for the reports no disposition counter explained, one line, or
@@ -644,5 +657,25 @@ mod tests {
             kind: DrillKind::Nothing,
         };
         assert!(!drill.failing(19) && drill.failing(20) && drill.failing(29) && !drill.failing(30));
+    }
+
+    // The line carries the fusion's reports by kind only when a fusion ran.
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_shortfall_line_names_the_fusions_reports_by_kind_only_under_a_fusion() {
+        let plain = crate::raw_fallback::RawFallbackCounts::default();
+        assert!(!shortfall_line(plain).contains("radar fusion"));
+        assert!(shortfall_line(plain).ends_with("could not be built 0\n"));
+        let fused = crate::raw_fallback::RawFallbackCounts {
+            fused_offered_adsb: 100,
+            fused_unexplained_adsb: 3,
+            fused_offered_plots: 50,
+            fused_unexplained_plots: 2,
+            fused_drill_dropped: 5,
+            ..plain
+        };
+        assert!(shortfall_line(fused).ends_with(
+            "; radar fusion: ADS-B reports 100 (unexplained 3), plots 50 (unexplained 2), dropped by the drill 5\n"
+        ));
     }
 }

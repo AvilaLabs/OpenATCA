@@ -66,6 +66,12 @@ fn run_flights(
     assert_eq!(stats.plots_source_refused, 0, "{stats:?}");
     assert_eq!(stats.pending_overflow, 0, "{stats:?}");
     assert_eq!(stats.scratch_full, 0, "{stats:?}");
+    // Every plot ended in a counted disposition (OA-DSP-146).
+    assert_eq!(
+        oa_track::fusion::fusion_plots_unaccounted(&f),
+        0,
+        "{stats:?}"
+    );
     let al = fusion_assign_log(&f);
     let log = (0..al.key.len())
         .map(|i| (al.label[i], al.key[i], al.radar[i]))
