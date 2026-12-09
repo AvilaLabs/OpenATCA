@@ -1,6 +1,6 @@
 //! The flyout menus of a data block (**core**, B1, B2): what a click on the altitude field or on the fourth line offers,
-//! the entry each choice stands for, where a flyout opens, and the dwell margin that keeps a highlight (OA-UI-052 to
-//! OA-UI-057). The operated console and the browser demo build a flyout from this module, so the two offer the same
+//! the entry each choice stands for, where a flyout opens, and the dwell margin that keeps a highlight (OA-UI-031 to
+//! OA-UI-036). The operated console and the browser demo build a flyout from this module, so the two offer the same
 //! choices and write the same entries. A choice never sends anything: it is turned into the line a keyboard would have
 //! typed, with the aircraft named, and the console reads that line as it reads any other.
 //!
@@ -253,7 +253,7 @@ pub fn place(
 mod tests {
     use super::*;
 
-    // REQ: OA-UI-052
+    // REQ: OA-UI-031
     #[test]
     fn the_altitudes_offered_are_the_strata_thousands_and_one_step_beyond() {
         let low = altitude_scale(9_000, 23_999);
@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(low.snap(60_000), 24_000);
     }
 
-    // REQ: OA-UI-052
+    // REQ: OA-UI-031
     #[test]
     fn scrolling_moves_one_step_and_stops_at_the_ends_of_a_line() {
         let low = altitude_scale(9_000, 23_999);
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(SPEEDS.rows(100, ROWS)[4], None);
     }
 
-    // REQ: OA-UI-053
+    // REQ: OA-UI-032
     #[test]
     fn a_choice_is_the_line_a_keyboard_would_type_with_the_aircraft_named() {
         assert_eq!(assigned_altitude_entry("UAL2064", 11_000), "ASSIGNED 11000 UAL2064");
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(free_text_entry("UAL2064", FREE_TEXT_CLEAR).unwrap(), "QS CLEAR UAL2064");
     }
 
-    // REQ: OA-UI-057
+    // REQ: OA-UI-036
     #[test]
     fn free_text_is_one_to_sixteen_letters_or_digits() {
         assert_eq!(check_free_text("A"), Ok(()));
@@ -322,7 +322,7 @@ mod tests {
         assert_eq!(free_text_entry("UAL1", "A B"), Err(FREE_TEXT_CHARACTERS));
     }
 
-    // REQ: OA-UI-054
+    // REQ: OA-UI-033
     #[test]
     fn a_flyout_opens_on_the_side_away_from_the_alert_and_never_over_an_alert() {
         let bounds = [0, 100, 960, 840];
@@ -352,7 +352,7 @@ mod tests {
         assert!(got[2] <= bounds[2] && got[0] >= bounds[0], "{got:?}");
     }
 
-    // REQ: OA-UI-056
+    // REQ: OA-UI-035
     #[test]
     fn the_dwell_margin_holds_a_pointer_just_outside_the_box_and_no_farther() {
         let held = [100, 100, 160, 140];

@@ -1,5 +1,5 @@
 //! The entry line of the message composition area (**core**, B1, B2): the characters typed and not yet entered, a cursor,
-//! overstrike or insert, and the last line entered, which a recall key puts back (OA-UI-050, OA-UI-051). The vNAS ERAM
+//! overstrike or insert, and the last line entered, which a recall key puts back (OA-UI-029, OA-UI-030). The vNAS ERAM
 //! emulation names the keys (community): overstrike is the default, Insert toggles it, and Ctrl+R recalls the last
 //! command. The line holds ASCII only and never more than [`ENTRY_BYTES`] bytes. Nothing here reads a clock or a file, and
 //! a line typed here is the same line the console reads, so an entry made by this line, by a recall or by a flyout is
@@ -196,6 +196,13 @@ impl EntryLine {
         self.last_len = text.len();
     }
 
+    /// Sets the line to recall to `text`, empty or not: the console puts back what a click's own entry took.
+    pub fn restore_last(&mut self, text: &str) {
+        self.last.fill(0);
+        self.last_len = 0;
+        self.remember(text);
+    }
+
     /// Puts the last line entered on the entry line, the cursor at its end. Without one nothing is done, and false.
     pub fn recall(&mut self) -> bool {
         if self.last_len == 0 {
@@ -217,7 +224,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-UI-050
+    // REQ: OA-UI-029
     #[test]
     fn typing_at_the_end_appends_in_either_mode() {
         for toggled in [false, true] {
@@ -230,7 +237,7 @@ mod tests {
         }
     }
 
-    // REQ: OA-UI-050
+    // REQ: OA-UI-029
     #[test]
     fn overstrike_replaces_the_character_under_the_cursor_and_insert_pushes_the_rest_right() {
         let mut line = EntryLine::new();
@@ -255,7 +262,7 @@ mod tests {
         assert_eq!(line.text(), "QZ 1500 UAL1");
     }
 
-    // REQ: OA-UI-050
+    // REQ: OA-UI-029
     #[test]
     fn backspace_takes_off_the_character_before_the_cursor_and_closes_the_gap() {
         let mut line = EntryLine::new();
@@ -271,7 +278,7 @@ mod tests {
         assert_eq!((line.text(), line.cursor(), line.len()), ("", 0, 0));
     }
 
-    // REQ: OA-UI-050
+    // REQ: OA-UI-029
     #[test]
     fn a_full_line_refuses_an_added_character_and_overstrike_still_replaces() {
         let mut line = EntryLine::new();
@@ -289,7 +296,7 @@ mod tests {
         assert_eq!(line.set("a\u{e9}"), Err(Refused::NotAscii));
     }
 
-    // REQ: OA-UI-051
+    // REQ: OA-UI-030
     #[test]
     fn the_line_entered_is_recalled_after_the_line_is_emptied() {
         let mut line = EntryLine::new();

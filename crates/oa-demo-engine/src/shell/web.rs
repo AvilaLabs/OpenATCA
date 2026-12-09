@@ -6,6 +6,7 @@
 //! clock.
 
 use crate::core::drill::Drill;
+use crate::core::flyout::FlyoutView;
 use crate::core::jobs::JobCounts;
 use crate::core::script::{Input, InputLog, Scenario, Session, SCENARIOS};
 use crate::core::select::AircraftMark;
@@ -292,6 +293,47 @@ impl WebDemo {
             .and_then(|address| engine.flight_data(address))
             .map(|lines| lines.join("\n"))
             .unwrap_or_default()
+    }
+
+    /// The flyout open on a block, as the last frame drew it: whose, where, and each row that can be pressed.
+    pub fn flyout(&self) -> Option<FlyoutView> {
+        self.session.engine().flyout_view()
+    }
+
+    /// The box of an aircraft's altitude field and of its fourth line in the last frame, when it has them.
+    pub fn field_boxes(&self, address: u32) -> (Option<[i32; 4]>, Option<[i32; 4]>) {
+        self.session.engine().field_boxes(address)
+    }
+
+    /// The fourth-line free text an aircraft holds, and the altitude a pilot reported for it, feet.
+    pub fn notes_of(&self, address: u32) -> (Option<String>, Option<i32>) {
+        let engine = self.session.engine();
+        (
+            engine.free_text_of(address),
+            engine.reported_altitude_of(address),
+        )
+    }
+
+    /// What a flyout keeps clear of in the last frame: every alert text and the conflict banner, and the blocks and symbols of
+    /// the aircraft that hold an alert.
+    pub fn alert_regions(&self) -> Vec<[i32; 4]> {
+        self.session.engine().alert_regions()
+    }
+
+    /// The altitude of an aircraft of the last frame, feet, or the display crate's `NO_ALT` when it has no Mode C.
+    pub fn altitude_of(&self, address: u32) -> i32 {
+        self.session.engine().altitude_of(address)
+    }
+
+    /// The cursor of the entry line, and whether a typed character replaces the one under it (the default) or is
+    /// inserted.
+    pub fn entry_cursor(&self) -> (usize, bool) {
+        self.session.engine().entry_cursor()
+    }
+
+    /// The line the recall key puts back: the last one entered, or empty.
+    pub fn recall_text(&self) -> &str {
+        self.session.engine().recall_text()
     }
 
     /// The characters of the entry line typed and not yet entered.

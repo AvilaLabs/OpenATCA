@@ -1,6 +1,6 @@
 // The controller web demo page. It runs in this browser from static files: one module, no server, no
 // network after the module has loaded. The one thing it stores is that the opening slides were shown.
-import {DRILLS, EntryMirror, buildReport, describeFailure, hidOf, load, progressLine, recordedTime, scenarioStart} from './api.js';
+import {DRILLS, EntryMirror, buildReport, ctrlChordOf, describeFailure, hidOf, load, progressLine, recordedTime, scenarioStart} from './api.js';
 import {Intro, SLIDES, trapFocus} from './slides.js';
 
 const SPEEDS = [0, 1, 2, 4];
@@ -37,6 +37,7 @@ const textLarger = document.getElementById('text-larger');
 const textValue = document.getElementById('text-value');
 const responseEl = document.getElementById('response');
 const entryTextEl = document.getElementById('entry-text');
+const entryLabelEl = document.querySelector('.entry-label');
 const flightEl = document.getElementById('flight-lines');
 const earlierEl = document.getElementById('earlier');
 const introBox = document.getElementById('intro');
@@ -84,7 +85,12 @@ function fitScope() {
 // and the line typed.
 function syncEntry() {
   const typed = state.demo.entryText();
-  if (entryTextEl.textContent !== typed) entryTextEl.textContent = typed;
+  // A cursor that is not at the end of the line is drawn in it, and insert mode (not the default) says so on the label.
+  const at = state.demo.entryCursor();
+  const shown = at < typed.length ? `${typed.slice(0, at)}|${typed.slice(at)}` : typed;
+  if (entryTextEl.textContent !== shown) entryTextEl.textContent = shown;
+  const mode = state.demo.entryMode() === 'INS' ? 'ENTRY INS' : 'ENTRY';
+  if (entryLabelEl.textContent !== mode) entryLabelEl.textContent = mode;
   const flight = state.demo.flightLines();
   if (flightEl.textContent !== flight) flightEl.textContent = flight;
   const earlier = state.demo.earlierResponse();
@@ -523,9 +529,19 @@ function wire() {
   wireEntryInput();
   // The wheel and the trackpad never move the scope: no wheel handler is bound to it.
   document.addEventListener('keydown', (event) => {
-    if (reportBox.open || introBox.open || dataBox.open || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (reportBox.open || introBox.open || dataBox.open || event.metaKey || event.altKey) return;
     // The phone's input takes its own keys, through the mirror below.
     if (event.target === entryInput) return;
+    // Ctrl+R recalls the last line entered and Ctrl with the left and right arrows moves the cursor; any other Ctrl key is
+    // the browser's own.
+    if (event.ctrlKey) {
+      const chord = ctrlChordOf(event.code);
+      if (chord === null || event.shiftKey) return;
+      state.demo.key(chord[0], chord[1]);
+      state.dirty = true;
+      event.preventDefault();
+      return;
+    }
     // A focused key or summary takes Enter and Space itself.
     if (event.target.closest('button, summary') && (event.code === 'Enter' || event.code === 'Space')) return;
     // The backslash folds and unfolds the panel; no entry character and no view key is on it.

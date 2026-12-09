@@ -16,8 +16,22 @@ export function hidOf(code, shift) {
   if (code === 'Equal' && !shift) return [0x2e, 0];
   if (code === 'Backspace') return [0x2a, 0];
   if (code === 'Home') return [0x4a, 0];
+  // The keys of the message composition area: Escape closes a flyout or empties the line, Insert toggles overstrike, End
+  // puts the cursor at the end of the line.
+  if (code === 'Escape') return [0x29, 0];
+  if (code === 'Insert') return [0x49, 0];
+  if (code === 'End') return [0x4d, 0];
   const arrows = {ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51, ArrowUp: 0x52};
   return code in arrows ? [arrows[code], 0] : null;
+}
+
+// The chords with Ctrl the entry line takes, as [usage, modifiers] (modifier bit 1 is Ctrl): Ctrl+R recalls the last line
+// entered (the vNAS ERAM key, community), and Ctrl with the left and right arrows moves the cursor along the line.
+export function ctrlChordOf(code) {
+  if (code === 'KeyR') return [0x15, 2];
+  if (code === 'ArrowLeft') return [0x50, 2];
+  if (code === 'ArrowRight') return [0x4f, 2];
+  return null;
 }
 
 // The key code of a character an entry may hold, or null: letters, digits, space and the underscore.
@@ -201,8 +215,9 @@ export class Demo {
     return this.ok(this.x.ws_step(), 'step') === 1;
   }
 
-  key(usage, shift) {
-    this.ok(this.x.ws_key(usage, shift), 'key');
+  // `modifiers` is the engine's: bit 0 Shift, bit 1 Ctrl.
+  key(usage, modifiers) {
+    this.ok(this.x.ws_key(usage, modifiers), 'key');
   }
 
   submit() {
@@ -293,6 +308,22 @@ export class Demo {
   // The entry line as typed and not yet entered, and the answer to the last entry; the page shows both in its own entry area.
   entryText() {
     return this.text(this.x.ws_text(3, 0));
+  }
+
+  // Where the next typed character goes in the entry line, and whether it replaces the one there (OVR) or is inserted (INS).
+  entryCursor() {
+    return Number(this.text(this.x.ws_text(8, 0)));
+  }
+
+  entryMode() {
+    return this.text(this.x.ws_text(7, 0));
+  }
+
+  // The flyout that is open, as its kind and each row that can be pressed (its box in frame pixels and its words), or null.
+  flyout() {
+    const [kind, ...rows] = this.text(this.x.ws_text(9, 0)).split('\n');
+    if (!kind) return null;
+    return {kind, rows: rows.map((line) => { const [x0, y0, x1, y1, ...words] = line.split(' '); return {box: [+x0, +y0, +x1, +y1], words: words.join(' ')}; })};
   }
 
   response() {

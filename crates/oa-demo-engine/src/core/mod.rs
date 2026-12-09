@@ -5,6 +5,7 @@ mod ord_map;
 
 pub mod desk;
 pub mod drill;
+pub mod flyout;
 pub mod guide;
 pub mod handoff;
 pub mod jobs;
@@ -28,7 +29,9 @@ use oa_display::core::{
         DisplayList, ListCaps, ALIGN_LEFT, ALIGN_RIGHT,
     },
     project::{project, projection_new, Projection},
-    raster::{frame_len, rasterize_in, render_in, FrameSpec, RenderError},
+    raster::{
+        frame_digest, frame_len, rasterize_in, rasterize_over_in, render_in, FrameSpec, RenderError,
+    },
     traffic::{
         caps_add, targets_clear, targets_new, targets_push, traffic_caps, BlockDestination,
         BlockOwnership, Target, TargetSet, TrafficError, TrafficStats, DEFAULT_STYLE,
@@ -39,6 +42,7 @@ use oa_display::core::{
 };
 
 use handoff::{Handoff, HandoffTable};
+use oa_display::core::entry_line::EntryLine;
 use oa_display::core::console::{DemoUnit, HandoffEntry};
 use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_flight::{
@@ -638,8 +642,12 @@ pub struct DemoEngine {
     ca_closed: oa_ca::AlertLog,
     ca_events: oa_ca::EventLog,
     safety_inhibits: InhibitTable,
-    input: [u8; 96],
-    input_len: usize,
+    /// The entry line: what is typed and not yet entered, its cursor and mode, and the line to recall.
+    line: EntryLine,
+    /// The flyout open on an aircraft's block, if one is, and the entries the fourth line and the reported altitude hold.
+    flyout: flyout::FlyoutState,
+    /// The flyout and the notes under the blocks, drawn over the frame from a list of their own.
+    overlay: DisplayList,
     /// How the position draws: the ERAM look for the recorded demo, whose sector is in an en route centre.
     look: Look,
     /// The scope's text size, percent of today's (OA-DEMO-031), and every size it draws at.
@@ -1067,8 +1075,9 @@ impl DemoEngine {
             ca_closed: oa_ca::alert_log_new(cap * (cap - 1) / 2).map_err(EngineError::Config)?,
             ca_events: oa_ca::event_log_new(cap).map_err(EngineError::Config)?,
             safety_inhibits: inhibits_new(),
-            input: [0; 96],
-            input_len: 0,
+            line: EntryLine::new(),
+            flyout: flyout::FlyoutState::new(),
+            overlay: list_new(flyout::overlay_caps())?,
             look: if config.recorded {
                 Look::Eram
             } else {
@@ -1159,6 +1168,9 @@ impl DemoEngine {
         if !down || repeat {
             return Ok(());
         }
+        if self.apply_entry_key(hid_usage, modifiers) {
+            return Ok(());
+        }
         if modifiers == 0 && self.apply_view_key(hid_usage)? {
             return Ok(());
         }
@@ -1166,25 +1178,15 @@ impl DemoEngine {
             return self.submit_entry();
         }
         if hid_usage == 0x2A {
-            if self.input_len > 0 {
-                self.input_len -= 1;
-                if let Some(byte) = self.input.get_mut(self.input_len) {
-                    *byte = 0;
-                }
-            }
+            self.line.backspace();
             return Ok(());
         }
         let Some(ch) = hid_ascii(hid_usage, modifiers) else {
             self.counters.input_keys_unmapped = self.counters.input_keys_unmapped.saturating_add(1);
             return Ok(());
         };
-        if self.input_len >= self.input.len() {
+        if self.line.type_char(ch).is_err() {
             self.counters.input_buffer_full = self.counters.input_buffer_full.saturating_add(1);
-            return Ok(());
-        }
-        if let Some(slot) = self.input.get_mut(self.input_len) {
-            *slot = ch;
-            self.input_len += 1;
         }
         Ok(())
     }
@@ -1329,13 +1331,12 @@ impl DemoEngine {
 
     /// What has been typed in the entry line and not yet entered.
     pub fn entry_text(&self) -> &str {
-        ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default()).unwrap_or("")
+        self.line.text()
     }
 
-    /// Empties the entry line.
+    /// Empties the entry line. The line to recall is kept.
     pub fn clear_entry(&mut self) {
-        self.input.fill(0);
-        self.input_len = 0;
+        self.line.clear();
     }
 
     /// The traffic style of the scope at the text size chosen: the demo's own, with the data block at its size.
@@ -1449,12 +1450,14 @@ impl DemoEngine {
                 oa_display::core::text::text_str(&range_text),
             )?;
         }
+        let mut overlaid = false;
         if self.config.recorded {
             self.draw_entry_lines()?;
             self.retitle_selection()?;
             self.draw_selection_marks()?;
+            overlaid = self.draw_overlay()?;
         }
-        self.digest = if self.frame_digests {
+        self.digest = if self.frame_digests && !overlaid {
             render_in(
                 &self.display_list,
                 &self.frame_spec,
@@ -1468,7 +1471,20 @@ impl DemoEngine {
                 &mut self.pixels,
                 eram::palette_of(self.look),
             )?;
-            [0; 32]
+            // The flyout and the notes under the blocks come from a list of their own, over the frame of the scope.
+            if overlaid {
+                rasterize_over_in(
+                    &self.overlay,
+                    &self.frame_spec,
+                    &mut self.pixels,
+                    eram::palette_of(self.look),
+                )?;
+            }
+            if self.frame_digests {
+                frame_digest(&self.frame_spec, &self.pixels)?
+            } else {
+                [0; 32]
+            }
         };
         self.counters.frames_rendered = self.counters.frames_rendered.saturating_add(1);
         self.view_sequence = self
@@ -1801,12 +1817,17 @@ impl DemoEngine {
     /// The entry being typed and the answer to the last one, under the scope.
     fn draw_entry_lines(&mut self) -> Result<(), EngineError> {
         use oa_display::core::palette;
-        let typed = ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default())
-            .unwrap_or_default();
+        let typed = self.line.text().to_ascii_uppercase();
         let mut entry = String::from("> ");
-        entry.push_str(&typed.to_ascii_uppercase());
-        // The font has no underscore glyph, so the cursor is a bar.
+        // The font has no underscore glyph, so the cursor is a bar, where the next character goes.
+        let (before, after) = typed.split_at(self.line.cursor().min(typed.len()));
+        entry.push_str(before);
         entry.push('|');
+        entry.push_str(after);
+        // Insert is the mode that is not the default, and says so.
+        if !self.line.overstrike() {
+            entry.push_str("  INS");
+        }
         push_text(
             &mut self.display_list,
             (
@@ -2156,8 +2177,8 @@ impl DemoEngine {
             .checked_add(1)
             .ok_or(EngineError::Workstation("input sequence exhausted"))?;
         self.counters.input_commands = self.counters.input_commands.saturating_add(1);
-        let input = ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default())
-            .map_err(|_| EngineError::Workstation("entry buffer is not UTF-8"))?;
+        let typed = self.line.take();
+        let input = typed.as_str();
         let selected = interaction::selected_address(&self.interaction)
             .and_then(|addr| self.index_of_address(addr));
         let key = selected.map_or_else(
@@ -2188,8 +2209,6 @@ impl DemoEngine {
             self.counters.input_command_refused =
                 self.counters.input_command_refused.saturating_add(1);
         }
-        self.input.fill(0);
-        self.input_len = 0;
         Ok(())
     }
 
@@ -2301,11 +2320,9 @@ impl DemoEngine {
             .checked_add(1)
             .ok_or(EngineError::Workstation("input sequence exhausted"))?;
         self.counters.input_commands = self.counters.input_commands.saturating_add(1);
-        let line = ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default())
-            .map_err(|_| EngineError::Workstation("entry buffer is not UTF-8"))?
-            .to_ascii_uppercase();
-        self.input.fill(0);
-        self.input_len = 0;
+        // The line entered is the one the recall key puts back, in capitals as the log keeps it.
+        let line = self.line.take().to_ascii_uppercase();
+        self.line.remember(&line);
         let answer = match self.apply_recorded_entry(&line) {
             Ok(text) => text,
             Err(text) => {
@@ -2368,8 +2385,12 @@ impl DemoEngine {
             What::Accept(unit) => self.accept_handoff(address, unit),
             What::Offer(unit) => {
                 self.require_owned(address)?;
+                self.free_text_blocks_handoff(address)?;
                 self.offer_handoff(address, unit)
             }
+            What::FreeText(text) => self.apply_free_text(address, Some(&text)),
+            What::FreeTextClear => self.apply_free_text(address, None),
+            What::ReportedAltitude(hundreds) => self.apply_reported_altitude(address, hundreds),
             What::Clearance(clearance) => {
                 self.require_owned(address)?;
                 self.clear_aircraft(address, clearance)
@@ -2389,7 +2410,8 @@ impl DemoEngine {
         let unit_word = unit_of;
         // How many words follow the verb before the identifier.
         let arity = |verb: &str| match verb {
-            "ASSIGNED" | "QZ" | "HEADING" | "SPEED" | "HO_OFFER" | "HO_ACCEPT" | "HO" => Some(1),
+            "ASSIGNED" | "QZ" | "HEADING" | "SPEED" | "HO_OFFER" | "HO_ACCEPT" | "HO" | "QS"
+            | "REPORTED" => Some(1),
             "RESUME" | "ACCEPT" => Some(0),
             _ => None,
         };
@@ -2402,6 +2424,9 @@ impl DemoEngine {
             }
             _ => (words, None),
         };
+        if let Some(read) = Self::read_note_entry(head) {
+            return read.map(|what| Entry::new(what, flid));
+        }
         match head {
             ["SELECT", word] => {
                 return Ok(match self.resolve_flid(word) {
@@ -3307,6 +3332,12 @@ enum What {
     /// A flight identifier alone.
     Bare,
     Clearance(Clearance),
+    /// `QS` and a word: free text on the fourth line (OA-UI-036).
+    FreeText(String),
+    /// `QS CLEAR`: the text off the fourth line.
+    FreeTextClear,
+    /// `REPORTED` and hundreds of feet: a pilot-reported altitude for an aircraft with no Mode C (OA-UI-037).
+    ReportedAltitude(u32),
     Offer(DemoUnit),
     Accept(Option<DemoUnit>),
 }
@@ -6578,6 +6609,45 @@ mod tests {
         Ok(())
     }
 
+    // A pilot-reported altitude is taken for an aircraft the surveillance gives no altitude for, and for no other. The cut has
+    // none of the first kind (every report has an altitude), so the altitude is taken off the frame's table here.
+    // REQ: OA-UI-037
+    #[test]
+    fn a_reported_altitude_is_taken_for_an_aircraft_with_no_mode_c_and_is_only_a_note(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = cleared_engine()?;
+        type_line(&mut engine, "select a30001")?;
+        type_line(&mut engine, "reported 110")?;
+        assert!(engine.response.contains("HAS A MODE C ALTITUDE"), "{}", engine.response);
+        assert_eq!(engine.reported_altitude_of(0xA3_0001), None);
+        // No Mode C: the aircraft's altitude is not known to the display.
+        let ix = engine.target_views.iter().position(|v| v.address == 0xA3_0001).unwrap();
+        engine.target_alts[ix] = super::NO_ALT;
+        type_line(&mut engine, "reported 110")?;
+        assert_eq!(engine.response, "ACCEPTED");
+        assert_eq!(engine.reported_altitude_of(0xA3_0001), Some(11_000));
+        // Entered again it is the new value, and `ASSIGNED` is the pilot's own clearance, left as it was.
+        type_line(&mut engine, "reported 125 dal530")?;
+        assert_eq!(engine.reported_altitude_of(0xA3_0001), Some(12_500));
+        assert_eq!(engine.counters.pilot_clearances, 0);
+        // The flyout of an aircraft with no Mode C offers assigned and reported altitudes, the reported first.
+        engine.drawn_aircraft.iter_mut().for_each(|a| {
+            a.block = a.block.or(Some([300, 300, 360, 340]));
+            a.alt_row = a.block.map(|b| [b[0], b[1] + 10, b[2], b[1] + 20]);
+        });
+        assert!(engine.open_flyout(super::flyout::Kind::Altitude, 0xA3_0001));
+        let view = engine.flyout_view().unwrap();
+        let words: Vec<&str> = view.rows.iter().map(|r| r.1.as_str()).collect();
+        assert_eq!(&words[..2], ["ASG", "RPT"]);
+        assert_eq!(words[2], "UP");
+        assert_eq!(words[words.len() - 1], "DOWN");
+        assert_eq!(
+            engine.choice_entry(0xA3_0001, super::flyout::Choice::Reported(110)),
+            "REPORTED 110 DAL530"
+        );
+        Ok(())
+    }
+
     // REQ: OA-DEMO-008
     #[test]
     fn a_selected_aircraft_flies_the_clearance_and_the_pilot_reads_it_back(
@@ -6775,8 +6845,7 @@ mod tests {
             assert!(session.enter(line).is_err(), "{line}");
             // Nothing was typed, nothing was submitted, nothing was drawn and nothing was logged.
             let engine = session.engine();
-            assert_eq!(engine.input_len, 0, "{line}");
-            assert!(engine.input.iter().all(|&b| b == 0), "{line}");
+            assert_eq!(engine.line.len(), 0, "{line}");
             assert_eq!(engine.counters, before, "{line}");
             assert_eq!(engine.response, "DAL530 120", "{line}");
             assert_eq!(session.log().entries.len(), 1, "{line}");

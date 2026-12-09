@@ -7,9 +7,10 @@
 extern crate alloc;
 use super::handoff::Handoff;
 use super::{
-    callsign_text, point_in_ring, text_at, DemoEngine, DisplayError, LabelBounds, NO_ALT,
-    TARGET_PICK_RADIUS_PX,
+    callsign_text, point_in_ring, text_at, text_bounds, DemoEngine, DisplayError, LabelBounds,
+    NO_ALT, TARGET_PICK_RADIUS_PX,
 };
+use oa_display::core::flyout::{dwell_keeps, DWELL_MARGIN_PX};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -28,6 +29,10 @@ pub(super) struct DrawnAircraft {
     pub address: u32,
     pub symbol: (i32, i32),
     pub block: Option<[i32; 4]>,
+    /// The box of the altitude field of the block, its second row.
+    pub alt_row: Option<[i32; 4]>,
+    /// The box of the rows under the altitude field, the fourth line's zone (OA-UI-031).
+    pub fourth_zone: Option<[i32; 4]>,
 }
 
 /// An aircraft of a frame as the tests read it: its address, its symbol and its block's box `[x0, y0, x1, y1]`.
@@ -65,12 +70,47 @@ impl DemoEngine {
                 .iter()
                 .find(|(source, _)| *source == ix)
                 .map(|(_, b)| [b.x0, b.y0, b.x1, b.y1]);
+            let (alt_row, fourth_zone) = block.map_or((None, None), |b| self.block_fields(&b));
             self.drawn_aircraft.push(DrawnAircraft {
                 address: view.address,
                 symbol: (x16 / 16, y16 / 16),
                 block,
+                alt_row,
+                fourth_zone,
             });
         }
+    }
+
+    /// The altitude field and the rows under it of a data block just placed: the block's own text rows inside its box, the
+    /// alert tag row left out, the second of them the altitude and the rest the fourth line's zone.
+    fn block_fields(&self, block: &[i32; 4]) -> (Option<[i32; 4]>, Option<[i32; 4]>) {
+        let list = &self.display_list;
+        let mut rows: Vec<[i32; 4]> = Vec::new();
+        for n in 0..list.texts.x.len() {
+            if list.texts.layer.get(n) != Some(&LAYER_BLOCK) {
+                continue;
+            }
+            let text = text_at(list, n);
+            if text.is_empty() || oa_display::core::traffic::is_alert_tag_line(text) {
+                continue;
+            }
+            let b = text_bounds(list, n, n + 1);
+            if b.x0 >= block[0] - 2 && b.x1 <= block[2] + 2 && b.y0 >= block[1] - 2 && b.y1 <= block[3] + 2 {
+                rows.push([b.x0, b.y0, b.x1, b.y1]);
+            }
+        }
+        rows.sort_unstable_by_key(|r| (r[1], r[0]));
+        // The rows of one block share a left edge; a row of another block that overlaps this one does not.
+        let left = rows.first().map(|r| r[0]);
+        rows.retain(|r| Some(r[0]) == left);
+        let (Some(alt), Some(first)) = (rows.get(1).copied(), rows.get(2).copied()) else {
+            return (rows.get(1).copied().map(|r| [block[0], r[1], block[2], r[3]]), None);
+        };
+        let last = rows.last().copied().unwrap_or(first);
+        (
+            Some([block[0], alt[1], block[2], alt[3]]),
+            Some([block[0], first[1], block[2], last[3]]),
+        )
     }
 
     /// The aircraft under a pixel, nearest first, as (squared distance, address): one whose symbol is within the
@@ -154,8 +194,21 @@ impl DemoEngine {
 
     /// The pointer is over this pixel of the frame, or off it (a pixel off the frame): the aircraft there is
     /// marked in the next frame. Nothing is logged.
+    ///
+    /// Dwell lock (OA-UI-035): a block that is held keeps its mark while the pointer is on nothing else and within
+    /// [`DWELL_MARGIN_PX`] of its box, so a pointer that strays a little off the block does not lose it.
     pub fn set_hover(&mut self, x: i32, y: i32) {
-        self.hover = self.pick_address(x, y);
+        let picked = self.pick_address(x, y);
+        if picked.is_none() && x >= 0 && y >= 0 {
+            let held = self.hover.and_then(|h| self.drawn_aircraft.iter().find(|a| a.address == h));
+            if held.is_some_and(|a| {
+                a.block.is_some_and(|b| dwell_keeps(&b, DWELL_MARGIN_PX, x, y))
+                    || dwell_keeps(&super::flyout::symbol_box(a), DWELL_MARGIN_PX, x, y)
+            }) {
+                return;
+            }
+        }
+        self.hover = picked;
     }
 
     /// The box of the selected aircraft and the mark of the one the pointer is on, over the data blocks.

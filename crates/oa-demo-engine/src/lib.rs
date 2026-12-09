@@ -17,6 +17,7 @@ pub mod core;
 pub mod shell;
 
 pub use crate::core::drill::Drill;
+pub use crate::core::flyout::{Choice, FlyoutView, Kind, Press, Section, Zone};
 pub use crate::core::handoff::{Handoff, HandoffTable};
 pub use crate::core::script::{Action, Event, Input, InputLog, Scenario, Session, SCENARIOS};
 pub use crate::core::{
