@@ -48,11 +48,11 @@ use oa_scope_replay::store::{
 };
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
-    output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_last_update_ns,
-    tracker_live_iter, tracker_new, tracker_newest_update_ns, tracker_stats, tracker_update,
-    Measurement, OutRow, TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_CORROBORATED,
-    M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
-    O_LOW_QUALITY, O_UNCERTAIN,
+    output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_is_backed,
+    tracker_last_update_ns, tracker_live_iter, tracker_new, tracker_newest_update_ns,
+    tracker_stats, tracker_update, Measurement, OutRow, TrackOutput, Tracker, TrackerStats,
+    DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST,
+    O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
@@ -114,11 +114,12 @@ pub const fn candidate_capacity(max_tracks: usize, work_per_frame: u64) -> usize
 }
 
 /// The most candidate pairs a profile must be able to hold, whatever its work budget allows.
-/// The 10,000-aircraft loads measured 15,907 pairs a cycle over CONUS and 202,169 packed into the
-/// dense variant (seed 20261201, 600 s); 1,048,576 is 5.2 times the larger, 16 MiB of table and
-/// 24 MiB of sort keys. A cycle that finds more keeps the nearest pairs and counts every drop
-/// (`candidates_dropped`), which degrades the net, as it did when the table held every pair.
-pub const CANDIDATE_TABLE_CEILING: usize = 1 << 20;
+/// The 17 Nov whole-US hour peaked at 13,750 pairs a cycle (p50 12,385, p99 13,311) and the
+/// 10,000-aircraft loads at 15,907 over CONUS; 140,000 is 10.2 times the real peak, 3.2 MiB of table.
+/// The dense synthetic variant packs 202,169 and so overflows it. A cycle that finds more keeps
+/// every pair with a backed track, nearest first, then the pairs of two unbacked tracks in a
+/// rotation (OA-CA-073), and counts every drop (`candidates_dropped`), which degrades the net.
+pub const CANDIDATE_TABLE_CEILING: usize = 140_000;
 
 /// The least `max_candidate_pairs` a profile may set: [`candidate_capacity`], but never above
 /// [`CANDIDATE_TABLE_CEILING`]. Profiles that reserve more keep it.
@@ -133,6 +134,13 @@ pub const fn required_candidate_capacity(max_tracks: usize, work_per_frame: u64)
 /// at (351 over CONUS), 3 MiB for the state and for the closed-alert log each. A full table drops
 /// the alert that would open and counts it (`open_dropped`), as before.
 pub const SCALE_OPEN_ALERTS: usize = 32_768;
+
+/// Grid work one conflict-alert cycle of the scale profile may spend: 1,572,864, 6.0 times the 260,420
+/// the 17 Nov whole-US hour peaked at (p50 252,777). The scan costs about 35 to 40 ns a unit, so the
+/// cycle's finding of pairs is held to about 60 ms where the 8,388,608 of the recorded profile took
+/// 320 ms to find 7 million pairs of a flood on one spot, 6 times the cost of evaluating the 140,000
+/// it keeps. Tracks the scan does not reach are counted (`tracks_unscanned`), which degrades the net.
+pub const SCALE_CA_WORK_PER_FRAME: u64 = 1_572_864;
 
 /// The smaller of two sizes, written without a comparison so that equal inputs have one reading.
 const fn smaller(a: u64, b: u64) -> u64 {
@@ -5177,6 +5185,9 @@ fn append_current_track_row(
     });
     prepared.flags.push(row.flags);
     let mut ca_flags = 0;
+    if !tracker_is_backed(s.trk(), address) {
+        ca_flags |= oa_ca::F_UNBACKED;
+    }
     if row.flags & O_COAST != 0 {
         ca_flags |= F_COAST;
     }

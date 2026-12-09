@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 
 use crate::solve::vertical_span;
 use crate::state::{CaState, Cand};
-use crate::types::{CycleStats, COAST_V_ALLOWANCE_FT, F_COAST, F_UNCERTAIN};
+use crate::types::{CaTrack, CycleStats, COAST_V_ALLOWANCE_FT, F_COAST, F_UNBACKED, F_UNCERTAIN};
 
 /// Metres of a degree of latitude, a lower bound over the sphere the tool measures on.
 pub(crate) const M_PER_DEG_LOW: f64 = 110_900.0;
@@ -314,6 +314,17 @@ pub(crate) fn finds_slow_pair(wi: f64, i: usize, wj: f64, j: usize) -> bool {
     wj < wi || (wj == wi && j > i)
 }
 
+/// The rank of a candidate pair: 0 when either track is backed, else 1 plus the distance of the
+/// pair's key from the rotation cursor (the keys of the tracks are in address order).
+fn pair_rank(rot: u64, a: &CaTrack, b: &CaTrack) -> u64 {
+    if (a.flags & b.flags) & F_UNBACKED == 0 {
+        return 0;
+    }
+    (u64::from(a.addr) << 32 | u64::from(b.addr))
+        .wrapping_sub(rot)
+        .saturating_add(1)
+}
+
 /// Tests the pair of tracks `lo < hi`: the flat or chord separation against the pair's own
 /// radius, then the vertical prefilter, and appends it to the candidates if it passes.
 fn scan_pair(st: &mut CaState, stats: &mut CycleStats, lo: usize, hi: usize) {
@@ -352,6 +363,7 @@ fn scan_pair(st: &mut CaState, stats: &mut CycleStats, lo: usize, hi: usize) {
         }
         stats.candidates += 1;
         let c = Cand {
+            rank: pair_rank(st.rot, &oi, oj),
             d2: d2 as u64,
             i: lo as u32,
             j: hi as u32,
@@ -724,6 +736,7 @@ pub(crate) mod legacy {
                             }
                             stats.candidates += 1;
                             let c = Cand {
+                                rank: pair_rank(st.rot, &oi, oj),
                                 d2: d2 as u64,
                                 i: i as u32,
                                 j: j as u32,
@@ -745,7 +758,7 @@ mod tests {
     //! The pair tests against the exact ones, on deterministic scatters (the geometry is not
     //! proved: it rests on the trigonometry of `oa_math`, which the Kani harnesses do not reach).
     use super::*;
-    use crate::types::{CaTrack, AIRBORNE};
+    use crate::types::AIRBORNE;
     use oa_geo::aeqd::{frame_new, project};
 
     struct Lcg(u64);

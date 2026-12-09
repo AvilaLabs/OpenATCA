@@ -682,7 +682,10 @@ fn forged_position(second: i64, sequence: u64, address: u32, early: bool) -> Nor
 /// `seconds` cutoffs of `pairs` forged addresses with two reports each, all on one spot, through the
 /// regional step on the 12,288-place scale profile, which takes at most 8,192 of them a cutoff.
 /// Returns the slowest frame, in milliseconds, and the frames drawn as the raw picture.
-fn full_profile_flood_through_the_step(seconds: i64, pairs: u32) -> (u128, u32) {
+fn full_profile_flood_through_the_step(seconds: i64, pairs: u32) -> (u128, u64, u32) {
+    crate::stage_clock::set_enabled(true);
+    let ca_stage = crate::stage_clock::stage_index(crate::stage_clock::Stage::ConflictAlert);
+    let mut slowest_ca_ms = 0u64;
     let mut engine = runtime_with_profile_and_centre(RegionalRunProfile::scale_tracks(), *b"ZAU1");
     let (mut slowest, mut raw, mut sequence) = (0u128, 0u32, 0u64);
     for second in 1..=seconds {
@@ -694,9 +697,15 @@ fn full_profile_flood_through_the_step(seconds: i64, pairs: u32) -> (u128, u32) 
                 events.push(forged_position(second, sequence, address, early));
             }
         }
+        crate::stage_clock::begin_step();
         let started = std::time::Instant::now();
         let frame = regional_step(&mut engine, &batch(second, events)).unwrap();
         slowest = slowest.max(started.elapsed().as_millis());
+        let ca_ns = crate::stage_clock::take()
+            .get(ca_stage)
+            .copied()
+            .unwrap_or(0);
+        slowest_ca_ms = slowest_ca_ms.max(ca_ns / 1_000_000);
         assert_eq!(
             usize::from(frame.input.input_events),
             8_192.min(2 * pairs as usize)
@@ -705,7 +714,7 @@ fn full_profile_flood_through_the_step(seconds: i64, pairs: u32) -> (u128, u32) 
             raw += 1;
         }
     }
-    (slowest, raw)
+    (slowest, slowest_ca_ms, raw)
 }
 
 // Three cutoffs of 4,000 pairs: the receipt trim keeps 8,192 of the 8,000, so none is lost here;
@@ -714,8 +723,10 @@ fn full_profile_flood_through_the_step(seconds: i64, pairs: u32) -> (u128, u32) 
 #[test]
 #[ignore = "full profile: run by the flood-measure workflow in a release build"]
 fn a_pairs_flood_through_the_step_on_the_full_profile_is_quick_and_never_steps_down() {
-    let (slowest_ms, raw) = full_profile_flood_through_the_step(3, 5_000);
-    eprintln!("slowest frame {slowest_ms} ms, raw frames {raw}");
+    let (slowest_ms, ca_ms, raw) = full_profile_flood_through_the_step(3, 5_000);
+    eprintln!(
+        "slowest frame {slowest_ms} ms, slowest conflict alert stage {ca_ms} ms, raw frames {raw}"
+    );
     assert_eq!(raw, 0);
 }
 
@@ -725,7 +736,9 @@ fn a_pairs_flood_through_the_step_on_the_full_profile_is_quick_and_never_steps_d
 #[test]
 #[ignore = "300 s on the full profile: run by the flood-measure workflow in a release build"]
 fn a_300_second_pairs_flood_through_the_step_never_steps_the_scope_down() {
-    let (slowest_ms, raw) = full_profile_flood_through_the_step(300, 10_000);
-    eprintln!("slowest frame {slowest_ms} ms, raw frames {raw}");
+    let (slowest_ms, ca_ms, raw) = full_profile_flood_through_the_step(300, 10_000);
+    eprintln!(
+        "slowest frame {slowest_ms} ms, slowest conflict alert stage {ca_ms} ms, raw frames {raw}"
+    );
     assert_eq!(raw, 0);
 }

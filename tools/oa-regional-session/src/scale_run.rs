@@ -54,8 +54,6 @@ pub struct Counters {
     pub ca_rows_over_capacity: u64,
     pub ca_tracks_unscanned: u64,
     pub ca_candidates: u64,
-    /// Pairs the cycle evaluated (at most the candidate-pair budget).
-    pub ca_evaluated: u64,
     pub ca_candidates_dropped: u64,
     pub ca_not_evaluated: u64,
     pub ca_grid_work: u64,
@@ -193,6 +191,11 @@ pub fn centre_for(variant: LoadVariant) -> SurveillanceConfig {
     }
 }
 
+/// Pairs a cycle evaluated: the candidates it found less those it did not evaluate.
+fn evaluated_of(c: &Counters) -> u64 {
+    c.ca_candidates.saturating_sub(c.ca_not_evaluated)
+}
+
 pub fn counters_of(frame: &RegionalFrame, previous_rows: &mut u64) -> Counters {
     let s = &frame.surveillance;
     let ca = &s.ca_stats;
@@ -222,7 +225,6 @@ pub fn counters_of(frame: &RegionalFrame, previous_rows: &mut u64) -> Counters {
         ca_rows_over_capacity: ca.rows_over_capacity,
         ca_tracks_unscanned: ca.tracks_unscanned,
         ca_candidates: ca.candidates,
-        ca_evaluated: ca.evaluated,
         ca_candidates_dropped: ca.candidates_dropped,
         ca_not_evaluated: ca.not_evaluated,
         ca_grid_work: ca.grid_work,
@@ -753,7 +755,7 @@ pub fn report_body(result: &RunResult) -> String {
         ("CA rows_over_capacity", true, |c| c.ca_rows_over_capacity),
         ("CA tracks_unscanned", true, |c| c.ca_tracks_unscanned),
         ("CA candidates / frame", false, |c| c.ca_candidates),
-        ("CA pairs evaluated / frame", false, |c| c.ca_evaluated),
+        ("CA pairs evaluated / frame", false, |c| evaluated_of(c)),
         ("CA candidates_dropped", true, |c| c.ca_candidates_dropped),
         ("CA not_evaluated", true, |c| c.ca_not_evaluated),
         ("CA grid_work / frame", false, |c| c.ca_grid_work),
@@ -795,13 +797,13 @@ pub fn report_body(result: &RunResult) -> String {
         .iter()
         .filter(|f| f.stage_ns.get(ca_at).copied().unwrap_or(0) != 0)
         .collect();
-    if let Some(busiest) = timed.iter().max_by_key(|f| f.counters.ca_evaluated) {
+    if let Some(busiest) = timed.iter().max_by_key(|f| evaluated_of(&f.counters)) {
         let ns = busiest.stage_ns.get(ca_at).copied().unwrap_or(0);
-        let evaluated = busiest.counters.ca_evaluated.max(1);
+        let evaluated = evaluated_of(&busiest.counters).max(1);
         let (all_ns, all_pairs) = timed.iter().fold((0u64, 0u64), |(n, p), f| {
             (
                 n.saturating_add(f.stage_ns.get(ca_at).copied().unwrap_or(0)),
-                p.saturating_add(f.counters.ca_evaluated),
+                p.saturating_add(evaluated_of(&f.counters)),
             )
         });
         line(
@@ -811,7 +813,7 @@ pub fn report_body(result: &RunResult) -> String {
                 "second {}  candidates {}  evaluated {}  CA stage {} ms  {} ns per evaluated pair",
                 busiest.second,
                 busiest.counters.ca_candidates,
-                busiest.counters.ca_evaluated,
+                evaluated_of(&busiest.counters),
                 ns / 1_000_000,
                 ns / evaluated
             ),

@@ -975,6 +975,7 @@ fn ca_cycle_inner(
     st.origin_vel.resize(st.obs.len(), None);
     st.cands.clear();
     grid_scan(st, &mut stats);
+    advance_rotation(st, &stats);
     let n_eval = st.cands.len().min(st.cfg.eval_budget);
     sort_for_evaluation(st, n_eval);
     for k in 0..n_eval {
@@ -1099,6 +1100,19 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
 /// each use and left holding the sorted keys after it). The order is total (`Cand` has distinct
 /// `(i, j)` per candidate), so any correct sort gives the one result. A cycle with more
 /// candidates than the key table holds sorts by the comparator that recomputes the key.
+/// After a cycle that dropped candidates, starts the next one's unbacked pairs at the first pair
+/// after the last unbacked one this cycle kept, so that every unbacked pair is taken within
+/// `ceil(pairs / room)` cycles (OA-CA-073). A cycle that dropped none leaves the cursor.
+fn advance_rotation(st: &mut CaState, stats: &CycleStats) {
+    if stats.candidates_dropped == 0 {
+        return;
+    }
+    let last = st.cands.iter().map(|c| c.rank).filter(|r| *r > 0).max();
+    if let Some(last) = last {
+        st.rot = st.rot.wrapping_add(last);
+    }
+}
+
 fn sort_for_evaluation(st: &mut CaState, n_eval: usize) {
     let mut cands = core::mem::take(&mut st.cands);
     let mut keyed = core::mem::take(&mut st.sort_keys);

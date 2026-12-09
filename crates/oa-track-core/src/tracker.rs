@@ -3331,6 +3331,13 @@ pub fn tracker_is_confirmed(t: &Tracker, key: u32) -> bool {
     lookup(t, key).is_some_and(|slot| col(&t.state, slot, FREE) == CONFIRMED)
 }
 
+/// Whether a keyed track is backed (OA-TRK-450): a flying flight plan holds its address, or a radar
+/// plot of the address lies within 3 NM of its report. The conflict alert ranks a pair of two
+/// tracks that are not backed after every other pair when its candidate table is full.
+pub fn tracker_is_backed(t: &Tracker, key: u32) -> bool {
+    lookup(t, key).is_some_and(|slot| col(&t.code_conflict, slot, 0) & MARK_CORROBORATED != 0)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(

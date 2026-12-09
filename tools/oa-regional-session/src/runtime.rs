@@ -827,6 +827,7 @@ impl RegionalRunProfile {
     pub const fn scale_tracks() -> Self {
         let mut profile = Self::recorded_peak();
         profile.surveillance.max_tracks = surveillance::MAX_OFFLINE_TRACKS;
+        profile.surveillance.max_ca_work_per_frame = surveillance::SCALE_CA_WORK_PER_FRAME;
         profile.surveillance.max_candidate_pairs = surveillance::required_candidate_capacity(
             surveillance::MAX_OFFLINE_TRACKS,
             profile.surveillance.max_ca_work_per_frame,
@@ -901,9 +902,9 @@ pub const DEFAULT_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile 
         max_open_alerts: surveillance::SCALE_OPEN_ALERTS,
         max_candidate_pairs: surveillance::required_candidate_capacity(
             surveillance::MAX_OFFLINE_TRACKS,
-            surveillance::MAX_OFFLINE_CA_WORK_PER_FRAME,
+            surveillance::SCALE_CA_WORK_PER_FRAME,
         ),
-        max_ca_work_per_frame: surveillance::MAX_OFFLINE_CA_WORK_PER_FRAME,
+        max_ca_work_per_frame: surveillance::SCALE_CA_WORK_PER_FRAME,
         ..surveillance::DEFAULT_SURVEILLANCE_PROFILE
     },
     max_flights: 8192,
