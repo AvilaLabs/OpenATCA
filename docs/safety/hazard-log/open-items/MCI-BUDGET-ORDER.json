@@ -1,6 +1,0 @@
-{
-  "type": "UNMET",
-  "id": "MCI-BUDGET-ORDER",
-  "revisit": true,
-  "detail": "The pair budget takes controlled tracks in table order, not by risk. When the budget runs out the tracks not reached are counted PairBudget and not judged, whatever their risk. Revisit after 0.1.0: order the tracks by risk."
-}

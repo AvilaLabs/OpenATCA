@@ -1,6 +1,6 @@
 {
   "registry_version": 1,
-  "expected_proof_count": 94,
+  "expected_proof_count": 96,
   "proofs": [
     {
       "id": "output-append",
@@ -1992,6 +1992,46 @@
       "tier": "nightly",
       "ci_seconds": 0,
       "ci_seconds_source": "none"
+    },
+    {
+      "id": "msaw-longitude-difference-short-way",
+      "requirement": "OA-MSAW-093: the difference of two longitudes in 1e-7 degree is the plain one or a whole turn from it, never over half a turn in magnitude, and the plain one inside half a turn, for every pair of i32 longitudes.",
+      "package": "oa-msaw",
+      "harness": "calc::proofs::a_longitude_difference_is_the_short_way_round_and_never_over_half_a_turn",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "a_longitude_difference_is_the_short_way_round_and_never_over_half_a_turn reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "push",
+      "ci_seconds": 2,
+      "ci_seconds_source": "local"
+    },
+    {
+      "id": "msaw-corridor-column-fold",
+      "requirement": "OA-MSAW-093: a folded column of the corridor index is a column of the ring of 3,600 columns, the same one modulo a turn and unchanged inside the ring, for every i32 column.",
+      "package": "oa-msaw",
+      "harness": "corridor::proofs::a_folded_column_is_a_column_of_the_ring_and_the_same_one_modulo_a_turn",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "a_folded_column_is_a_column_of_the_ring_and_the_same_one_modulo_a_turn reaches its end"
+      ],
+      "stubbing": false,
+      "stub_summaries": [],
+      "cfgs": [],
+      "harness_timeout_seconds": 300,
+      "external_timeout_seconds": 420,
+      "memory_mib": 8192,
+      "tier": "push",
+      "ci_seconds": 2,
+      "ci_seconds_source": "local"
     }
   ]
 }

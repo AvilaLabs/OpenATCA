@@ -250,8 +250,8 @@ fn a_replay_with_the_same_file_matches_and_another_file_or_none_is_refused_by_na
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// A pair with types gets a cue: pixels outside the track-loss row change, and the row stays
-// empty. In an alert the log has the start, in a clear pair it has none.
+// A pair with types gets a cue: pixels outside the track-loss row change, and the row says only
+// that the rows state no velocity. In an alert the log has the start, in a clear pair it has none.
 // REQ: OA-DSP-157, OA-DSP-158
 #[test]
 fn a_cue_is_drawn_for_a_pair_with_types_and_an_alert_is_in_the_log() {
@@ -266,11 +266,15 @@ fn a_cue_is_drawn_for_a_pair_with_types_and_an_alert_is_in_the_log() {
             diff.iter().any(|p| !on_row(p)),
             "{extra}: pixels of the cue itself"
         );
+        // The rows state no velocity, so the row says PREDICTION NO VELOCITY 1 and only that
+        // (OA-DSP-158): it is drawn, and it is the same in every state.
         assert!(
-            !diff.iter().any(on_row),
-            "{extra}: nothing is said on the row"
+            diff.iter().any(on_row),
+            "{extra}: the row says there is no velocity"
         );
     }
+    assert!(!changed(&clear, &caution, 6).iter().any(on_row));
+    assert!(!changed(&caution, &alert, 6).iter().any(on_row));
     // The states differ from one another.
     assert!(!changed(&clear, &caution, 6).is_empty());
     assert!(!changed(&caution, &alert, 6).is_empty());
@@ -278,7 +282,7 @@ fn a_cue_is_drawn_for_a_pair_with_types_and_an_alert_is_in_the_log() {
         String::from_utf8(oa_sealed::read(dir.join("out").join("wake-alerts.tsv")).unwrap())
             .unwrap()
     };
-    let head = "OA_REGIONAL_WAKE_ALERTS\t1\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\n";
+    let head = "OA_REGIONAL_WAKE_ALERTS\t2\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\tbasis\n";
     assert_eq!(alerts(&clear), head);
     assert_eq!(alerts(&caution), head);
     let log = alerts(&alert);
@@ -288,6 +292,7 @@ fn a_cue_is_drawn_for_a_pair_with_types_and_an_alert_is_in_the_log() {
     let fields: Vec<&str> = lines[2].split('\t').collect();
     assert_eq!(&fields[1..6], ["27", "ABC102", "ABC101", "START", "-"]);
     assert_eq!(fields[7], "12964.0");
+    assert_eq!(fields[8], "NOW");
     assert!((fields[6].parse::<f64>().unwrap() - (REQUIRED_M - 400.0)).abs() < 0.2);
     let manifest =
         String::from_utf8(oa_sealed::read(alert.join("out").join("manifest.tsv")).unwrap())

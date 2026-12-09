@@ -1100,7 +1100,7 @@ impl Limit {
                 "ACTION LIMIT {MAX_SCRIPT_ACTIONS} REACHED; {refused} REFUSED; QUIT AND START A NEW SESSION"
             ),
             Self::Presentation => format!(
-                "PRESENTATION BUDGET FULL; {refused} REFUSED; QUIT AND START A NEW SESSION"
+                "PRESENTATION WINDOW FULL; {refused} REFUSED; TRY AGAIN SHORTLY"
             ),
             Self::Journal => format!(
                 "JOURNAL FULL; {refused} REFUSED, NOT LOGGED; ROTATE THE JOURNAL"
@@ -1169,7 +1169,9 @@ struct SessionRunner {
     frame_manifest: Vec<String>,
     output: PathBuf,
     settings_sha256: [u8; 32],
-    console_redraws: usize,
+    /// Console redraws in the last frames (OA-REG-082); the limits are on this window, never on the
+    /// session.
+    console_redraws: crate::redraw_window::RedrawWindow,
     /// Entries refused at a limit, by kind, and the rows dropped from a full journal.
     limits: LimitCounts,
     /// The most journal bytes and console redraws one entry has used so far. The gate leaves at
@@ -1415,7 +1417,7 @@ impl SessionRunner {
         if self.next_action >= MAX_SCRIPT_ACTIONS as u64 {
             return Some(Limit::Actions);
         }
-        if self.console_redraws + self.entry_peak.1.max(PRESENTATION_ENTRY_UPDATES)
+        if self.console_redraws.used() + self.entry_peak.1.max(PRESENTATION_ENTRY_UPDATES)
             > crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE
         {
             return Some(Limit::Presentation);
@@ -1479,7 +1481,7 @@ impl SessionRunner {
     /// Draws `text` on the console row from the redraws kept in reserve. When none is left, or
     /// the scope has no frame yet, the text goes to the terminal and the row keeps its last text.
     fn refusal_row(&mut self, text: &str, ordinal: u64) -> Result<(), String> {
-        let spent = self.console_redraws >= crate::surveillance::MAX_PRESENTATION_UPDATES;
+        let spent = self.console_redraws.used() >= crate::surveillance::MAX_PRESENTATION_UPDATES;
         if self.current_frame.is_some() && !spent {
             let stamp = clock_stamp(self.wall_start)?;
             let safe = crate::code_bank_session::with_notice(
@@ -1487,7 +1489,9 @@ impl SessionRunner {
                 crate::runtime::regional_no_code_notice(&self.runtime).as_deref(),
                 128,
             );
-            self.console_redraws += 1;
+            if !self.console_redraws.add() {
+                return Err("console redraw counter overflow; REPORT TO TECHNICIAN".into());
+            }
             if let Ok(digest) = self.control_later(&LogInput::Console(safe.clone()))? {
                 self.journal_row_with(
                     digest,
@@ -1510,14 +1514,14 @@ impl SessionRunner {
     fn action(&mut self, action: Action, stamp: ClockStamp) -> Result<bool, String> {
         let before = (
             operator_journal_bytes(&self.journal).len(),
-            self.console_redraws,
+            self.console_redraws.used(),
         );
         let quit = self.entry(action, stamp)?;
         let used = (
             operator_journal_bytes(&self.journal)
                 .len()
                 .saturating_sub(before.0),
-            self.console_redraws.saturating_sub(before.1),
+            self.console_redraws.used().saturating_sub(before.1),
         );
         self.entry_peak = (self.entry_peak.0.max(used.0), self.entry_peak.1.max(used.1));
         Ok(quit)
@@ -1758,6 +1762,7 @@ impl SessionRunner {
             frame.sequence,
             oa_sha256::to_hex(&ppm_hash)
         ));
+        self.console_redraws.advance_to(frame.sequence);
         self.current_frame = Some(frame);
         Ok(())
     }
@@ -3053,7 +3058,7 @@ impl SessionRunner {
                 reason.replace(['\t', '\n'], " ")
             ),
         )?;
-        let ordinary_left = self.console_redraws
+        let ordinary_left = self.console_redraws.used()
             < crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE;
         if self.current_frame.is_some() && ordinary_left {
             self.update_overlay(reason, ordinal, clock_stamp(self.wall_start)?)?;
@@ -3107,7 +3112,7 @@ impl SessionRunner {
         ordinal: u64,
         stamp: ClockStamp,
     ) -> Result<(), String> {
-        if self.console_redraws
+        if self.console_redraws.used()
             >= crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE
         {
             let count = self.limits.slot(Limit::Presentation);
@@ -3130,17 +3135,16 @@ impl SessionRunner {
 
     fn reserve_presentation_update(&mut self) -> Result<(), String> {
         // The last redraws are kept for the rows that refuse an entry (see `refusal_row`).
-        if self.console_redraws
+        if self.console_redraws.used()
             >= crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE
         {
             return Err(
-                "console presentation update budget exhausted; QUIT and start a new session".into(),
+                "console presentation update window full; try again after the next frames".into(),
             );
         }
-        self.console_redraws = self
-            .console_redraws
-            .checked_add(1)
-            .ok_or("console redraw counter overflow; REPORT TO TECHNICIAN")?;
+        if !self.console_redraws.add() {
+            return Err("console redraw counter overflow; REPORT TO TECHNICIAN".into());
+        }
         Ok(())
     }
 
@@ -3162,8 +3166,10 @@ impl SessionRunner {
         reason: &str,
         deselect: bool,
     ) -> Result<Option<[u8; 32]>, String> {
-        if self.console_redraws < crate::surveillance::MAX_PRESENTATION_UPDATES {
-            self.console_redraws += 1;
+        if self.console_redraws.used() < crate::surveillance::MAX_PRESENTATION_UPDATES {
+            if !self.console_redraws.add() {
+                return Err("console redraw counter overflow; REPORT TO TECHNICIAN".into());
+            }
             let input = if deselect {
                 LogInput::Deselect
             } else {
@@ -3468,7 +3474,7 @@ fn init_runner_with_holds(
         frame_manifest: Vec::with_capacity(MAX_FRAMES),
         output: output.to_path_buf(),
         settings_sha256,
-        console_redraws: 0,
+        console_redraws: crate::redraw_window::RedrawWindow::new(),
         limits: LimitCounts::default(),
         entry_peak: (0, 0),
         wall_start: start,
@@ -6491,23 +6497,25 @@ mod entry_console_tests {
     #[test]
     fn the_presentation_budget_edge_refuses_the_entry_and_the_session_goes_on() {
         let (mut runner, output) = ready("limit-presentation");
-        runner.console_redraws = 8_048;
+        runner.console_redraws.set_used(8_048);
         run(&mut runner, 0, "ACTOR 1");
-        assert_eq!((runner.actor, runner.console_redraws), (Some(1), 8_049));
-        runner.console_redraws = 8_049;
+        assert_eq!(
+            (runner.actor, runner.console_redraws.used()),
+            (Some(1), 8_049)
+        );
+        runner.console_redraws.set_used(8_049);
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(runner.actor, Some(1));
         assert_eq!(runner.limits.refused(), [0, 1, 0]);
-        assert_eq!(runner.console_redraws, 8_050);
+        assert_eq!(runner.console_redraws.used(), 8_050);
         assert!(rows(&journal(&runner), "CONSOLE")
             .iter()
-            .any(|row| row
-                .contains("PRESENTATION BUDGET FULL; 1 REFUSED; QUIT AND START A NEW SESSION")));
-        runner.console_redraws = 8_192;
+            .any(|row| row.contains("PRESENTATION WINDOW FULL; 1 REFUSED; TRY AGAIN SHORTLY")));
+        runner.console_redraws.set_used(8_192);
         run(&mut runner, 0, "ACTOR 2");
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(
-            (runner.limits.refused(), runner.console_redraws),
+            (runner.limits.refused(), runner.console_redraws.used()),
             ([0, 3, 0], 8_192)
         );
         assert_eq!(runner.actor, Some(1));
@@ -6638,6 +6646,30 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(output);
     }
 
+    // Derivation: the limit is on the redraws of the last 64 frames, so a full window reopens when
+    // the frames that filled it are 64 behind, and the session never ends on it.
+    // REQ: OA-REG-082
+    #[test]
+    fn a_full_presentation_window_reopens_as_frames_pass() {
+        let (mut runner, output) = ready("window-reopens");
+        runner.console_redraws.set_used(8_192);
+        run(&mut runner, 0, "ACTOR 2");
+        assert_eq!(runner.actor, None);
+        runner
+            .console_redraws
+            .advance_to(runner.console_redraws.frame() + 63);
+        run(&mut runner, 0, "ACTOR 2");
+        assert_eq!(runner.actor, None);
+        runner
+            .console_redraws
+            .advance_to(runner.console_redraws.frame() + 1);
+        assert_eq!(runner.console_redraws.used(), 0);
+        run(&mut runner, 0, "ACTOR 2");
+        assert_eq!(runner.actor, Some(2));
+        assert!(runner.action(Action::Quit, stamp(0)).unwrap());
+        let _ = fs::remove_dir_all(output);
+    }
+
     // Derivation: with all 8,192 redraws used a VT release or an input loss must not end the
     // session: the selection clear is not drawn, `CLEAR_SELECTION_NOT_DRAWN` is journaled and
     // the event goes on (the input loss still clears the runner's own state and is journaled).
@@ -6647,12 +6679,12 @@ mod entry_console_tests {
     fn a_selection_clear_with_every_redraw_used_does_not_end_the_session() {
         let (mut runner, output) = ready("clear-full");
         run(&mut runner, 0, "SELECT ABC101");
-        runner.console_redraws = 8_191;
+        runner.console_redraws.set_used(8_191);
         assert!(runner
             .clear_selection_event("VT_RELEASE", false)
             .unwrap()
             .is_some());
-        assert_eq!(runner.console_redraws, 8_192);
+        assert_eq!(runner.console_redraws.used(), 8_192);
         assert!(runner
             .clear_selection_event("VT_RELEASE", false)
             .unwrap()

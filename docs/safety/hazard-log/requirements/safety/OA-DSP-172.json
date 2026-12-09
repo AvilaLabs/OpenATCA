@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-172",
+  "function": "terminal_wake_spacing_cue",
+  "hazard_id": "HZ-WAKE-001",
+  "rationale": "A pair of aircraft that are not on the same final or not at the same height, paired as if one behind the other, would show a wake alert that does not exist, and a gate that is too tight would remove a true one; the gate is the 5-5-4g measure, its refusals are counted, and its limit is stated."
+}

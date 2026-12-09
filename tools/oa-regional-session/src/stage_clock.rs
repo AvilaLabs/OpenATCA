@@ -1,5 +1,9 @@
 //! The stage clock of the scale tool (performance track). Shell (B1, B3, B7).
 //!
+//! In the product this is the session's own timing of the stages of one step: the frame path brackets
+//! each stage with it (37 call sites), it is off unless a measuring program turns it on, and no
+//! decision reads what it records.
+//!
 //! A recorder, off unless the tool turns it on, that adds the time spent in each stage of one
 //! `regional_step` to a fixed array. A bracket is `enter(stage)` before the stage and
 //! `leave(mark)` after it. The recorder holds one current stage, so brackets nest without counting

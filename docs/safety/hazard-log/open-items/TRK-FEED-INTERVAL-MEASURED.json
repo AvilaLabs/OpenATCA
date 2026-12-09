@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "TRK-FEED-INTERVAL-MEASURED",
+  "revisit": false,
+  "detail": "OA-TRK-012: the expected interval of a feed (feed_interval.rs) takes coasting on the 17 November 2026 hour from 64.37 % to 29.62 % of track-frames, as the label of the scope and the counts only: the tracker is given no interval of its own (the confirm window, the moves and the uncertain flags read the configured one), and the conflict alert and the terrain warning take a track as coasting by the age of its last report against the configured interval (surveillance.rs, coasting_label, coasting_by_report_age). On the same commit with it on and off the alerts raised (416,538), nuisance (272,898), far-apart (237,057), the alert list and the events list are the same byte for byte, and 0 of the 20,510 onset alerts of the run with the bound at 59,000 are lost (run 48279751446). The figure ends at 3,000 ms, raised to 1 s in 3 of 3,599 seconds, never lowered to 15 s. The first versions gave the tracker the interval and lost 27 onsets, then 5 more alerts came of the confirm window."
+}

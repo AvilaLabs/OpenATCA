@@ -59,6 +59,21 @@ pub fn wrap_lon_deg(lon: f64) -> f64 {
     lon - 360.0 * oa_ieee::ceil((lon - 180.0) / 360.0)
 }
 
+/// The difference of two longitudes in 1e-7 degree by the shorter way round, `to - from`: across
+/// the antimeridian a point at -179.99 is 0.02 degree east of one at 179.99, not 359.98 west of it
+/// (OA-MSAW-093). A difference inside half a turn is the plain one.
+pub fn lon_diff_e7(to: i32, from: i32) -> f64 {
+    const TURN_E7: f64 = 3.6e9;
+    let d = f64::from(to) - f64::from(from);
+    if d > TURN_E7 / 2.0 {
+        d - TURN_E7
+    } else if d < -TURN_E7 / 2.0 {
+        d + TURN_E7
+    } else {
+        d
+    }
+}
+
 /// The alert floor at a point and what set it. `hit` is what the corridors say of the point (`None`
 /// outside every corridor whose whole query circle holds it, see [`corridor_hit_at`]). `None`
 /// when the point has no terrain or obstacle coverage (rule 1): no floor is invented.
@@ -243,7 +258,7 @@ pub fn runway_elev_at(c: &Corridor, lat_e7: i32, lon_e7: i32, radius_m: f64) -> 
     let cos_lat = oa_math::cos(thr_lat * RAD_PER_DEG);
     let (sin_b, cos_b) = oa_math::sin_cos(c.out_bearing_deg * RAD_PER_DEG);
     let dy = f64::from(lat_e7.saturating_sub(c.thr_lat_e7)) * 1.0e-7 * M_PER_DEG;
-    let dx = f64::from(lon_e7.saturating_sub(c.thr_lon_e7)) * 1.0e-7 * M_PER_DEG * cos_lat;
+    let dx = lon_diff_e7(lon_e7, c.thr_lon_e7) * 1.0e-7 * M_PER_DEG * cos_lat;
     let along = dx * sin_b + dy * cos_b;
     let signed = dx * cos_b - dy * sin_b;
     let across = if signed < 0.0 { -signed } else { signed };
@@ -339,7 +354,7 @@ pub fn corridor_hit_geom(
 ) -> Option<CorridorHit> {
     let (cos_lat, sin_b, cos_b) = (g.cos_lat, g.sin_b, g.cos_b);
     let dy = f64::from(lat_e7.saturating_sub(c.thr_lat_e7)) * 1.0e-7 * M_PER_DEG;
-    let dx = f64::from(lon_e7.saturating_sub(c.thr_lon_e7)) * 1.0e-7 * M_PER_DEG * cos_lat;
+    let dx = lon_diff_e7(lon_e7, c.thr_lon_e7) * 1.0e-7 * M_PER_DEG * cos_lat;
     let along = dx * sin_b + dy * cos_b;
     let across = dx * cos_b - dy * sin_b;
     let cross = if across < 0.0 { -across } else { across };
@@ -856,6 +871,22 @@ mod proofs {
         kani::cover!(true, "the_airport_area_floor_is_never_below_terrain_or_obstacles_plus_the_area_clearance reaches its end");
     }
 
+    // REQ: OA-MSAW-093
+    #[kani::proof]
+    fn a_longitude_difference_is_the_short_way_round_and_never_over_half_a_turn() {
+        let (to, from): (i32, i32) = (kani::any(), kani::any());
+        let d = lon_diff_e7(to, from);
+        let plain = f64::from(to) - f64::from(from);
+        assert!(d.abs() <= 1.8e9);
+        // The plain difference, or the plain one a whole turn (3.6e9 in 1e-7 degree) away.
+        assert!(d == plain || d == plain - 3.6e9 || d == plain + 3.6e9);
+        // Inside half a turn the difference is the plain one.
+        if plain.abs() <= 1.8e9 {
+            assert!(d == plain);
+        }
+        kani::cover!(true, "a_longitude_difference_is_the_short_way_round_and_never_over_half_a_turn reaches its end");
+    }
+
     // The plan-level property (a row past the hold is never planned) did not finish in 10 minutes
     // under Kani (msaw_plan with its allocation); it is a test (OA-MSAW-065). What is proved is the
     // classification msaw_plan switches on.
@@ -904,7 +935,7 @@ pub(crate) mod geom_tests {
         let cos_lat = oa_math::cos(thr_lat * RAD_PER_DEG);
         let (sin_b, cos_b) = oa_math::sin_cos(c.out_bearing_deg * RAD_PER_DEG);
         let dy = f64::from(lat_e7.saturating_sub(c.thr_lat_e7)) * 1.0e-7 * M_PER_DEG;
-        let dx = f64::from(lon_e7.saturating_sub(c.thr_lon_e7)) * 1.0e-7 * M_PER_DEG * cos_lat;
+        let dx = lon_diff_e7(lon_e7, c.thr_lon_e7) * 1.0e-7 * M_PER_DEG * cos_lat;
         let along = dx * sin_b + dy * cos_b;
         let across = dx * cos_b - dy * sin_b;
         let cross = if across < 0.0 { -across } else { across };

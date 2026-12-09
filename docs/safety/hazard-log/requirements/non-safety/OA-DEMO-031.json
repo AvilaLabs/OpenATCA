@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-031",
+  "function": "demonstration_page_layout_and_text_size",
+  "rationale": "Page layout and text size of a public demonstration prototype, not an operational display; it has no effect on the tracker, the alerts or any safety output, and the frame at 100 percent is byte-identical to the frame without it.",
+  "register_clause": "The text on the web demo's scope has five sizes, 100, 125, 150, 175 and 200 percent of the sizes the scope draws at 100, set by two buttons \"A-\" and \"A+\" beside the Full screen button and shown as a percentage."
+}

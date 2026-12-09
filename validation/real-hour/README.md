@@ -15,7 +15,7 @@ which CI downloads and refuses unless its SHA-256 matches `PIN`.
 | Box | latitude 24 to 50, longitude -125 to -66 (the conterminous US) |
 | Made by | `oa-adsb-clip --box 24,50,-125,-66 --from 2026-11-17T21:00:00Z --to 2026-11-17T22:00:00Z --frame-ms 1000` (`crates/oa-adsb`) on the two parts of the adsb.lol day archive `v2026.11.17-planes-readsb-prod-0.tar`, then `zstd -19 --long=27` |
 | Contents | 4,505,161 position reports in 3,600 one-second OAF1 frames (format `docs/ADSB_PAYLOAD.md`) |
-| Used by | `regional-scale-load --clip` (`tools/oa-regional-session/src/scale_clip.rs`), the same program as the synthetic load |
+| Used by | `regional-scale-load --clip` (`tools/oa-regional-measure/src/scale_clip.rs`), the same program as the synthetic load |
 | Asset size | 90,336,879 bytes (360,614,480 bytes unpacked) |
 | SHA-256 of the asset | `d67c66788f0ac88f31b33ac6f4fcae5543bd4e07d9c482cd608763e53fd07d77` |
 | SHA-256 of the unpacked `.oaf` | `2d79f793c2cfd4e9e2c32c897b0e4e2659668eaf5ad7cb79157fb93c6fce5354` |

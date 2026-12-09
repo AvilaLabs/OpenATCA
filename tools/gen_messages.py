@@ -41,7 +41,7 @@ KINDS = {
     # A literal alone on its line: the arms of a function that gives a reason as text. Only prose of three
     # words or more, with no tab, newline or leading brace, counts.
     "bare": re.compile(r'^\s*(?:[(\w_,\s)]*=>\s*)?"([^"\\\t\n{][^"\\\t\n]*\s[^"\\\t\n]*\s[^"\\\t\n]*)"(?:\.[a-z_]+\(\))?[,;)]*\s*$', re.M),
-    "limit": re.compile(r'"((?:ACTION LIMIT|PRESENTATION BUDGET FULL|JOURNAL FULL)[^"]*)"'),
+    "limit": re.compile(r'"((?:ACTION LIMIT|PRESENTATION WINDOW FULL|JOURNAL FULL)[^"]*)"'),
 }
 
 D = "crates/oa-display/src/core/"

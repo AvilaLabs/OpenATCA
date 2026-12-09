@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-032",
+  "function": "demonstration_page_pointing_keys",
+  "rationale": "The page only carries the pointer and the keys Escape, Insert and End to the engine; what a click or a key does to an entry, an alert or a clearance is the engine's (OA-UI-029 through OA-UI-038), and a demonstration prototype is not an operational display.",
+  "register_clause": "In the web demo's page a click on a data block's altitude field or fourth line opens a flyout, a choice is written on the entry line and sent by Enter or a second click on the same choice, Escape shuts the flyout and a second Escape empties the line, and Insert and End are taken by the entry line."
+}

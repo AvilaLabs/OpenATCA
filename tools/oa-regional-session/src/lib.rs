@@ -24,6 +24,7 @@ pub mod crda_session;
 #[cfg(test)]
 mod crda_session_tests;
 pub mod entry_audit;
+pub mod feed_interval;
 pub mod fill_monitor;
 pub mod final_monitor;
 pub mod flight;
@@ -67,6 +68,8 @@ mod map;
 pub mod mci_session;
 #[cfg(test)]
 mod mci_session_tests;
+#[cfg(feature = "measure")]
+pub mod measure_access;
 pub mod memory_guard;
 pub mod msaw_bridge;
 mod msaw_provider;
@@ -82,28 +85,22 @@ pub mod processor_inventory;
 pub mod radar_fusion;
 pub mod radar_input;
 pub mod radar_merge;
+pub mod rate_stats;
 pub mod raw_fallback;
+mod redraw_window;
 pub mod relief_brief;
 pub mod route;
 pub mod route_conform;
 #[cfg(test)]
 mod route_session_tests;
 pub mod runtime;
-pub mod scale_clip;
 pub mod scale_drill;
 pub mod scale_heap;
 pub mod scale_load;
-#[cfg(test)]
-mod scale_measure_tests;
 pub mod scale_memory;
-pub mod scale_nuisance;
-#[cfg(test)]
-mod scale_nuisance_tests;
 pub mod scale_recovery;
 pub mod scale_resident;
-pub mod scale_response;
 pub mod scale_run;
-pub mod scale_stages;
 pub mod sector_console;
 pub mod sectors;
 #[cfg(test)]
@@ -122,8 +119,6 @@ pub mod track_counts;
 pub mod wake_session;
 #[cfg(test)]
 mod wake_session_tests;
-pub mod whole_nas;
-pub mod whole_nas_frames;
 
 pub use oa_regional_input::{
     feed_gap, input, recordings, recordings_cli, recordings_reader, recordings_stream, session,

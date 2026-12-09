@@ -671,7 +671,7 @@
     },
     {
       "requirement_id": "OA-REG-089",
-      "file": "tools/oa-regional-session/src/scale_response_tests.rs",
+      "file": "tools/oa-regional-measure/src/scale_response_tests.rs",
       "test_name": "a_display_size_is_the_scope_size_and_none_is_the_default_scope_in_the_default_frame"
     },
     {
@@ -701,7 +701,7 @@
     },
     {
       "requirement_id": "OA-DSP-142",
-      "file": "tools/oa-regional-session/src/scale_response_tests.rs",
+      "file": "tools/oa-regional-measure/src/scale_response_tests.rs",
       "test_name": "every_redraw_of_a_small_run_equals_the_whole_draw_and_all_but_the_first_draw_a_band"
     },
     {
@@ -731,7 +731,7 @@
     },
     {
       "requirement_id": "OA-DSP-142",
-      "file": "tools/oa-regional-session/src/scale_response_tests.rs",
+      "file": "tools/oa-regional-measure/src/scale_response_tests.rs",
       "test_name": "a_run_with_the_digests_taken_after_the_flip_writes_the_same_log_and_evidence"
     },
     {

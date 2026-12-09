@@ -3128,6 +3128,7 @@ pub fn build_traffic_looked(
             alerts: blocks.alerts,
             look: blocks.look,
             destinations: blocks.destinations,
+            notice_px: blocks.notice_px,
             ..BlockMarks::default()
         },
     )
@@ -3140,6 +3141,8 @@ pub struct LookedBlocks<'a> {
     pub alerts: &'a [BlockAlertMark],
     pub look: Look,
     pub destinations: &'a [BlockDestination],
+    /// Text size of the notices at the bottom left; `None` is [`NOTICE_SIZE`].
+    pub notice_px: Option<u8>,
 }
 
 /// [`build_traffic_with_policy`] that also records, in `spans`, the text rows of each target's

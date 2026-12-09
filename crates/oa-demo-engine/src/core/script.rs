@@ -7,6 +7,8 @@
 
 extern crate alloc;
 use super::drill::{self, Drill};
+use super::flyout::{Kind, Press, Zone};
+use super::handoff::Handoff;
 use super::{DemoEngine, EngineError};
 use alloc::format;
 use alloc::string::String;
@@ -132,7 +134,7 @@ pub const SCENARIOS: [Scenario; 3] = [
     Scenario {
         id: "handoff",
         title: "Handoff",
-        brief: "WEST offers UAL499. Enter UAL499 to accept it; later enter EAST UAL499 to hand it off. EAST takes it 10 s later.",
+        brief: "WEST offers UAL499 about 3 minutes in (4x gets there sooner). When the offer shows, enter UAL499 to accept it; later enter EAST UAL499 to hand it off. EAST takes it 10 s later.",
         // UAL499 is on the scope from 718 s. WEST offers it at 750 s; EAST takes it 10 s after the
         // controller's offer at 1830 s.
         first_event_ms: 750_000,
@@ -456,22 +458,58 @@ impl Session {
         if line.is_empty() {
             return Ok(());
         }
-        self.enter(&line)
+        let done = self.enter(&line);
+        // The line is entered, and a flyout that offered it has done its work.
+        self.engine.close_flyout();
+        done
     }
 
     /// A click selects the aircraft under it as `SELECT address`, which is logged and replays; text
     /// already typed stays in the entry line. A click on nothing does nothing.
     pub fn click(&mut self, x: i32, y: i32) -> Result<(), EngineError> {
         self.engine.render_frame()?;
+        // A click on an open flyout is the flyout's; a second on the choice written on the entry line enters that line as
+        // Enter would. A click off the flyout shuts it and then is a click like any other (OA-UI-031).
+        match self.engine.flyout_press(x, y) {
+            Press::Send => return self.submit_typed(),
+            Press::Taken => return Ok(()),
+            Press::Outside => self.engine.close_flyout(),
+        }
         let Some(address) = self.engine.pick_for_click(x, y) else {
             return Ok(());
         };
+        let zone = self.engine.zone_at(address, x, y);
         let typed = String::from(self.engine.entry_text());
+        // The selecting entry is the click's own, not a line the controller typed, so it is not the one to recall.
+        let recall = String::from(self.engine.line.last());
         self.engine.clear_entry();
-        let done = self.enter(&format!("SELECT {address:06X}"));
+        let mut done = self.enter(&format!("SELECT {address:06X}"));
+        // A click on the block of an aircraft a neighbour has offered to this position accepts it: the entry is the
+        // callsign alone, as typed (OA-UI-034).
+        let accepts = zone != Zone::Symbol
+            && matches!(
+                self.engine.handoff_of(address),
+                Some(Handoff::OfferedToUs(_))
+            );
+        if accepts && done.is_ok() {
+            let flid = self.engine.flid_of(address);
+            done = self.enter(&flid);
+        }
         self.engine.clear_entry();
         for (usage, modifiers) in typed.bytes().filter_map(key_of) {
             self.engine.handle_key(usage, modifiers, true, false)?;
+        }
+        self.engine.line.restore_last(&recall);
+        if done.is_ok() && !accepts {
+            match zone {
+                Zone::Altitude => {
+                    self.engine.open_flyout(Kind::Altitude, address);
+                }
+                Zone::Fourth => {
+                    self.engine.open_flyout(Kind::Fourth, address);
+                }
+                Zone::Symbol | Zone::Block => {}
+            }
         }
         done
     }
@@ -479,6 +517,21 @@ impl Session {
     /// The pointer is over a pixel of the frame: the aircraft there is marked. It is page state, never logged.
     pub fn hover(&mut self, x: i32, y: i32) {
         self.engine.set_hover(x, y);
+    }
+
+    /// The scope's text size, see [`DemoEngine::set_text_percent`]. It is page state, never logged.
+    pub fn set_text_percent(&mut self, percent: u16) -> Result<(), EngineError> {
+        self.engine.set_text_percent(percent)
+    }
+
+    /// The area of the sector's interior the conflict alert banner covered in the last frame, pixels.
+    pub const fn banner_cover_px(&self) -> u32 {
+        self.engine.banner_cover_px()
+    }
+
+    /// The scope's text size, percent of today's.
+    pub const fn text_percent(&self) -> u16 {
+        self.engine.text_percent()
     }
 
     /// Turns the hash of each drawn frame on or off, see [`DemoEngine::set_frame_digests`].

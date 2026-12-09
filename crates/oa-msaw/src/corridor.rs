@@ -17,6 +17,24 @@ const CELL_E7: i32 = 1_000_000;
 /// A bounding box is widened by this, 1e-7 degree (22 m), which covers the rounding of the
 /// corner positions and of a point's coordinates.
 const MARGIN_E7: f64 = 2_000.0;
+/// The cells of a whole turn of longitude.
+const RING_CELLS: i32 = (3_600_000_000_i64 / CELL_E7 as i64) as i32;
+
+/// A column carried across the antimeridian onto the ring of columns `-RING_CELLS / 2` to
+/// `RING_CELLS / 2 - 1` (OA-MSAW-093): east of 180 is west of -180. A column inside is unchanged.
+fn fold_col(col: i32) -> i32 {
+    let r = i32::rem_euclid(col, RING_CELLS);
+    if r >= RING_CELLS / 2 {
+        r - RING_CELLS
+    } else {
+        r
+    }
+}
+
+/// The last of `RING_CELLS` columns from `first`: a span past a whole turn is the whole ring.
+fn last_col(first: i32, last: i32) -> i32 {
+    last.min(first.saturating_add(RING_CELLS - 1))
+}
 
 /// The entries of the index: (cell latitude, cell longitude, corridor number), sorted.
 // A7.2: cold struct (one per run), size guard waived
@@ -146,7 +164,7 @@ pub fn corridor_index_new(cfg: &MsawConfig) -> Result<CorridorIndex, &'static st
     let mut n = 0u64;
     for c in cfg.corridors.iter() {
         let (a0, a1, b0, b1) = cells_of(c);
-        let (h, w) = (i64::from(a1 - a0) + 1, i64::from(b1 - b0) + 1);
+        let (h, w) = (i64::from(a1 - a0) + 1, i64::from(last_col(b0, b1) - b0) + 1);
         n = n.saturating_add(h.saturating_mul(w).unsigned_abs());
     }
     let mut entries: Vec<(i32, i32, u16)> = Vec::new();
@@ -157,8 +175,8 @@ pub fn corridor_index_new(cfg: &MsawConfig) -> Result<CorridorIndex, &'static st
         let (a0, a1, b0, b1) = cells_of(c);
         let k = u16::try_from(k).map_err(|_| "corridors")?;
         for a in a0..=a1 {
-            for b in b0..=b1 {
-                entries.push((a, b, k));
+            for b in b0..=last_col(b0, b1) {
+                entries.push((a, fold_col(b), k));
             }
         }
     }
@@ -220,7 +238,8 @@ impl CorridorIndex {
         }
         let generation = scratch.generation;
         for a in a0..=a1 {
-            for b in b0..=b1 {
+            for b in b0..=last_col(b0, b1) {
+                let b = fold_col(b);
                 let from = self.entries.partition_point(|&(x, y, _)| (x, y) < (a, b));
                 for &(x, y, k) in self.entries.get(from..).unwrap_or(&[]) {
                     if (x, y) != (a, b) {
@@ -308,6 +327,27 @@ pub fn corridor_runway_elev_at(
     best
 }
 
+#[cfg(kani)]
+mod proofs {
+    //! Kani proof harnesses (docs/VERIFICATION.md). Compiled only under `cargo kani`.
+    use super::*;
+
+    // REQ: OA-MSAW-093
+    #[kani::proof]
+    fn a_folded_column_is_a_column_of_the_ring_and_the_same_one_modulo_a_turn() {
+        let col: i32 = kani::any();
+        let folded = fold_col(col);
+        let half = RING_CELLS / 2;
+        assert!(folded >= -half && folded < half);
+        assert!((i64::from(folded) - i64::from(col)).rem_euclid(i64::from(RING_CELLS)) == 0);
+        // A column already inside the ring is unchanged.
+        if col >= -half && col < half {
+            assert!(folded == col);
+        }
+        kani::cover!(true, "a_folded_column_is_a_column_of_the_ring_and_the_same_one_modulo_a_turn reaches its end");
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::expect_used,
@@ -375,6 +415,72 @@ mod tests {
                 c
             })
             .collect()
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn the_columns_fold_across_180_and_a_span_is_held_to_one_turn() {
+        let half = RING_CELLS / 2;
+        assert_eq!((RING_CELLS, half), (3_600, 1_800));
+        // The columns of the ring are -1,800 to 1,799; east of the last is the first.
+        assert_eq!(fold_col(0), 0);
+        assert_eq!(fold_col(half - 1), half - 1);
+        assert_eq!(fold_col(half), -half);
+        assert_eq!(fold_col(-half), -half);
+        assert_eq!(fold_col(-half - 1), half - 1);
+        assert_eq!(fold_col(RING_CELLS), 0);
+        assert_eq!(fold_col(-RING_CELLS), 0);
+        assert_eq!(fold_col(half + 5 * RING_CELLS), -half);
+        // A span of a whole turn or more is the whole ring and no more; a short one is as it is.
+        assert_eq!(last_col(0, 10), 10);
+        assert_eq!(last_col(0, RING_CELLS - 1), RING_CELLS - 1);
+        assert_eq!(last_col(0, 100_000), RING_CELLS - 1);
+        assert_eq!(last_col(10, 100_000), 10 + RING_CELLS - 1);
+        assert_eq!(last_col(-10, 100_000), RING_CELLS - 11);
+        assert_eq!(last_col(i32::MAX - 3, i32::MAX), i32::MAX);
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn the_index_holds_exactly_the_entries_it_counted_across_180_and_near_the_pole() {
+        let mut r = Rng(93);
+        let mut list = Vec::new();
+        for (lat, lon, length) in [
+            (400_000_000, 1_799_950_000, 30_000.0),
+            (400_000_000, -1_799_950_000, 30_000.0),
+            (-250_000_000, 900_000_000, 2_000.0),
+            (850_000_000, 0, 150_000.0),
+        ] {
+            let mut c = random_corridor(&mut r);
+            c.thr_lat_e7 = lat;
+            c.thr_lon_e7 = lon;
+            c.length_m = length;
+            c.out_bearing_deg = 90.0;
+            list.push(c);
+        }
+        let (_cfg, ix) = index_of(list);
+        assert!(!ix.entries.is_empty());
+        // The count taken before the allocation is the count of entries pushed.
+        assert_eq!(ix.entries.len(), ix.entries.capacity());
+        // And of each corridor alone, whatever its shape: a count that is short or long by a whole
+        // row of cells leaves the allocation not the size of the entries (a count half of the
+        // true one would not, so the shapes are many).
+        let mut shapes = [0usize; 4];
+        for k in 0..120 {
+            let mut c = random_corridor(&mut r);
+            c.thr_lon_e7 = if k % 3 == 0 {
+                1_799_000_000 + r.pick(2_000_000) as i32
+            } else {
+                c.thr_lon_e7
+            };
+            let (_cfg, one) = index_of(vec![c]);
+            assert_eq!(one.entries.len(), one.entries.capacity(), "{k}: {c:?}");
+            shapes[(one.entries.len() % 4).min(3)] += 1;
+        }
+        assert!(shapes.iter().filter(|n| **n > 0).count() >= 2, "{shapes:?}");
+        // The two corridors at the line share cells on both sides of it.
+        assert!(ix.entries.iter().any(|&(_, b, _)| b == -1_800));
+        assert!(ix.entries.iter().any(|&(_, b, _)| b == 1_799));
     }
 
     // REQ: OA-MSAW-054

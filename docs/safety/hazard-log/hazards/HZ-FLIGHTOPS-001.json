@@ -271,7 +271,7 @@
     },
     {
       "requirement_id": "OA-REG-010",
-      "file": "tools/oa-regional-session/tests/recovery.rs",
+      "file": "tools/oa-regional-measure/tests/recovery.rs",
       "test_name": "integrated_runtime_recomputes_retained_prefix_across_process_death"
     },
     {

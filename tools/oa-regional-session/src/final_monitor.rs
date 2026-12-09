@@ -937,9 +937,10 @@ impl FinalMonitorSession {
     }
 }
 
-/// Test-only adapted-model builders shared by the unit and session tests.
-#[cfg(test)]
-#[allow(clippy::expect_used)]
+/// Test-only adapted-model builders shared by the unit and session tests, and by the measurement
+/// crate's tests (`measure_access`).
+#[cfg(any(test, feature = "measure"))]
+#[allow(clippy::expect_used, dead_code)]
 pub(crate) mod test_support {
     use oa_airspace::model::{self, Meta, Model};
 

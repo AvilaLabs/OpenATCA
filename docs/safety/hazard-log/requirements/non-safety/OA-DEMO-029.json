@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-029",
+  "function": "demonstration_page_layout_and_text_size",
+  "rationale": "Page layout and text size of a public demonstration prototype, not an operational display; it has no effect on the tracker, the alerts or any safety output, and the frame at 100 percent is byte-identical to the frame without it.",
+  "register_clause": "A \"Full screen\" button at the top of the console puts the scope area, the scope with its console, over the whole screen through the browser's Fullscreen API, and Esc leaves it."
+}

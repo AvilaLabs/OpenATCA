@@ -1,0 +1,6 @@
+{
+  "id": "OA-STD-048",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "A velocity read in the wrong unit (the TAIS feed sends knots, not metres per second) would give every radar track a ground speed wrong by a factor of 1.94; the units were checked against ADS-B for the same aircraft before anything uses them (RULESET E7)."
+}

@@ -256,6 +256,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-fresh-day"
+version = "0.0.1"
+dependencies = [
+ "oa-deflate",
+ "oa-feed",
+ "oa-math",
+ "oa-sealed",
+ "oa-sha256",
+ "oa-stdds",
+ "oa-xml",
+ "oa-zip",
+]
+
+[[package]]
 name = "oa-geo"
 version = "0.0.1"
 dependencies = [
@@ -406,6 +420,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-regional-measure"
+version = "0.0.1"
+dependencies = [
+ "oa-airspace",
+ "oa-audit-log",
+ "oa-ca",
+ "oa-deflate",
+ "oa-display",
+ "oa-feed",
+ "oa-flight",
+ "oa-geo",
+ "oa-hold",
+ "oa-msaw",
+ "oa-regional-input",
+ "oa-regional-session",
+ "oa-runway",
+ "oa-safety",
+ "oa-scope-replay",
+ "oa-sealed",
+ "oa-sha256",
+ "oa-sha256-ni",
+ "oa-track",
+ "oa-track-core",
+ "oa-zip",
+]
+
+[[package]]
 name = "oa-regional-session"
 version = "0.0.1"
 dependencies = [
@@ -419,6 +460,7 @@ dependencies = [
  "oa-awc",
  "oa-build-info",
  "oa-ca",
+ "oa-deflate",
  "oa-display",
  "oa-display-present",
  "oa-dof",

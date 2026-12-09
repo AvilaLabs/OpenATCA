@@ -1701,12 +1701,22 @@ pub fn build_ca_starting(
     at: (i32, i32),
     align: u8,
 ) -> Result<(), DisplayError> {
+    build_ca_starting_with(l, at, align, &TEXT_SIZES_TODAY)
+}
+
+/// [`build_ca_starting`] with the line drawn at `sizes.ca_status`.
+pub fn build_ca_starting_with(
+    l: &mut DisplayList,
+    at: (i32, i32),
+    align: u8,
+    sizes: &TextSizes,
+) -> Result<(), DisplayError> {
     let mut line = text_new();
     text_push_str(&mut line, "CA STARTING");
     push_text(
         l,
         at,
-        TEXT_SIZES_TODAY.ca_status,
+        sizes.ca_status,
         align,
         palette::TEXT,
         LAYER_BANNER,

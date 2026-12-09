@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Dedicated single-thread operated recorded-session console. All timings remain explicit replay
 //! cutoffs or input journal evidence; this is not a live surveillance or operational console.
+//!
+//! Program class: facility program (the console an operator works at, on a recorded session).
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

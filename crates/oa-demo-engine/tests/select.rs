@@ -272,6 +272,39 @@ fn the_selection_says_callsign_altitude_and_type_and_never_the_address() {
     });
 }
 
+// The page's console (OA-DEMO-030) shows the lines of the frame's console band through the web calls: nothing of a flight
+// before a selection, the selected aircraft's four lines of flight data after it, and the answer before the last one once
+// a second answer is given.
+// REQ: OA-DEMO-030
+#[test]
+fn the_console_lines_are_the_selected_flight_data_and_the_two_latest_answers() {
+    with_room(|| {
+        let owned = Owned::new();
+        let mut demo = scenario(&owned, 1 + 2 * 4, 185);
+        assert_eq!(demo.flight_lines(), "");
+        let (_, symbol, _) = *demo
+            .aircraft_marks()
+            .iter()
+            .find(|m| m.0 == DAL530)
+            .unwrap();
+        demo.click(symbol.0, symbol.1).unwrap();
+        let lines = demo.flight_lines();
+        let rows: Vec<&str> = lines.split('\n').collect();
+        assert_eq!(rows.len(), 4, "{lines}");
+        assert!(rows[0].starts_with("DAL530  FROM "), "{lines}");
+        assert!(rows[1].starts_with("ROUTE "), "{lines}");
+        assert!(
+            rows[2].starts_with("SYNTHETIC PLAN, NOT FILED: "),
+            "{lines}"
+        );
+        assert_eq!(demo.response(), "DAL530 110 A321");
+        enter(&mut demo, "ASSIGNED 11000");
+        assert_eq!(demo.earlier_response(), "DAL530 110 A321");
+        assert_ne!(demo.response(), "DAL530 110 A321");
+        assert_eq!(demo.entry_text(), "");
+    });
+}
+
 // The selected aircraft's block is where it was before the click and is the kind it was: a click moves nothing.
 // REQ: OA-DSP-160
 #[test]

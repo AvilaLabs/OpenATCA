@@ -483,6 +483,7 @@ fn the_looked_build_passes_the_look_the_alerts_and_the_destinations_to_the_block
             alerts: &alerts,
             look: Look::Eram,
             destinations: &dests,
+            notice_px: None,
         },
     )
     .unwrap();

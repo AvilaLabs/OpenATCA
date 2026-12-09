@@ -796,6 +796,64 @@ This check is a library. No product binary runs it yet, and it has been run only
   from the manifest or a reference left under a fixed name fails them.
   - **Sources.** Ours, unsourced.
   - **Tests.** `tools/test_web_demo_checks.py` (reading a built site, the stale reference, the hash, two builds), `tools/oa-web-demo/ci/test_startup.mjs` (the build's names and references, and that two builds are the same).
+- **OA-DEMO-028** On a desktop window the panel of the web demo is a column of at most 300 px, and the scope area takes the
+  rest of the width; the scope in it is as large as the area allows at the frame's square shape, beside its console
+  (OA-DEMO-030), and is never stretched. One button at the top of the panel, or the backslash key, folds the panel to a thin
+  rail that reads "Show panel", and back, and the scope redraws to the room it has. The choice holds for the page load only:
+  the page stores nothing but the intro flag (OA-DEMO-011), so a reload opens the panel again. The backslash is on no other key of the demo and never reaches the entry line.
+  - **Sources.** Ours, unsourced: Connor's play test of 9 Dec on a 1366 by 768 laptop, where the panel took over half the
+    width and could not be made smaller. Next: a play test with a controller.
+  - **Tests.** `tools/oa-web-demo/ci/test_layout.mjs` (the widths, the fold, that nothing is stored and a reload opens it, the backslash, the scope growing
+    into the room a folded panel leaves on a narrow window, the square frame).
+- **OA-DEMO-029** A "Full screen" button at the top of the console puts the scope area, the scope with its console, over the
+  whole screen through the browser's Fullscreen API, and Esc leaves it as the browser does. Where the browser has no
+  Fullscreen API the button is not shown. The button is never on the map.
+  - **Sources.** Ours, unsourced: the same play test, where the scope was limited by the window's height and had no way to be
+    larger.
+  - **Tests.** `tools/oa-web-demo/ci/test_layout.mjs` (the button asks the scope area to go full screen; no button without the API).
+- **OA-DEMO-030** The page shows the lines of the frame's console band in a console of its own, in the scope's monospace and
+  colours at 16 px or more, growing with the window: the selected aircraft's flight data (four lines), the answer before the
+  last, the answer to the last entry and the entry line, in that order from the top, the entry line last and clear of the
+  screen's edges. Typed text shows as capitals with a cursor, and before any answer the answer line says, dimmed, to type an
+  entry and press Enter. The console stands beside the scope in the width the square scope leaves, and goes under the scope
+  when less than 300 px is left; on a phone it is under the scope. Its text is exactly the engine's, read through `ws_text`
+  (kinds 3 to 6) each time the frame is drawn, and the frame's own console band is unchanged.
+  - **Sources.** Ours, unsourced: the same play test, where the entry line was small text against the bottom edge of the
+    screen. The frame's console band is drawn at the frame's scale, about 6 px high on a 1366 by 768 laptop.
+  - **Tests.** `tools/oa-web-demo/ci/test_layout.mjs` (the size at 1366 and at 1920, the order of the lines, the edges, typed
+    text, an answer and a selected aircraft's flight data from the engine, the console under the scope on a narrow window).
+- **OA-DEMO-031** The text on the web demo's scope has five sizes, 100, 125, 150, 175 and 200 percent of the sizes the scope
+  draws at 100, set by two buttons "A-" and "A+" beside the Full screen button and shown as a percentage. At each step the
+  data blocks, the conflict alert text, the map names and the drill notices are drawn at the size the display crate's scaling
+  gives (a data block at 10, 13, 15, 18 and 20 px), each size rounded to the nearest pixel and never below today's, with the
+  line pitches and anchors following the size, and a click on a data block's text selects its aircraft at every size. The
+  header band (the readout, the sector's labels, the status lines and the interaction status) scales to 125 percent and no
+  further, with its rows where they are at 100 percent and a text that does not fit beside another on a line of its own. Above
+  100 percent the conflict alert banner stands in the corner of the map area that covers the least of the sector's interior. The frame's console band keeps its size at every step, as the page's
+  console shows its lines in large type of its own. Until a button is pressed the page chooses the smallest step at which a
+  data block's cap height shows at 9 CSS px or more at the scope's shown width, and at most 200, on load and when full screen is
+  entered or left only. A value that is not a step is refused, and so is a step whose layout does not fit the frame (the status
+  rows and the conflict alert banner or list reaching one another, or the console band, or the header band leaving the map less
+  than 420 px); the page skips a step the engine refuses. At 100 percent the frame is exactly the frame without the control.
+  The size is page state: nothing is logged or stored (OA-DEMO-011).
+  - **Sources.** Ours, unsourced: Connor's play test of 9 Dec; stands in for the R-side's own text size settings.
+  - **Tests.** `crates/oa-demo-engine/tests/text_size.rs` (the sizes at each step, a click on a block at 200, the console band
+    at 100 and 200, the refused steps, the way back to 100, the header rows apart), `crates/oa-display/tests/profile.rs` (the
+    scaling), `tools/oa-web-demo/ci/test_layout.mjs` (the automatic size at 1366 by 650, the buttons and their ends, nothing stored).
+- **OA-DEMO-032** In the web demo's page a click on a data block's altitude field or fourth line opens a flyout (OA-UI-031); a
+  choice is written on the entry line and sent by Enter or by a second click on the same choice (OA-UI-032); Escape shuts the
+  flyout, and a second Escape empties the line; Insert and End are taken by the entry line (OA-UI-029). The flyouts open at 1920
+  by 1000 and at 1366 by 650 with the text size the page chooses.
+  - **Sources.** Ours, unsourced: the page's keys, from the keys of OA-UI-029.
+  - **Tests.** `tools/oa-web-demo/ci/test_pointing.mjs` (the keys; both flyouts, a choice, its send, Escape, Insert and End,
+    at both window sizes) and, for the engine the page's keys reach, `crates/oa-demo-engine/tests/flyout.rs`
+    (`a_click_on_the_fourth_line_opens_heading_speed_and_text_and_escape_or_a_click_off_shuts_it`,
+    `overstrike_is_the_default_insert_toggles_it_and_the_cursor_moves_by_ctrl_arrows`).
+  - **Holes.** The Ctrl chords of the product's keyboard (Ctrl+R to recall, Ctrl with the left and right arrows for the cursor,
+    OA-UI-029 and OA-UI-030), and the page's own drawing of the cursor and the insert label, are not in the page: they need
+    `ws_key` to take Ctrl and `ws_text` to give the cursor, a change to `tools/oa-web-demo/src/abi.rs`, whose source is pinned
+    by `oa-trace`'s A0 check. The scope frame's own entry line shows the cursor and `INS`.
+
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
   other attributes.
   - **Fails** when a requirement has no test, proof or data run, or a tag names an unknown

@@ -81,6 +81,8 @@ fn build(
             alerts: &[],
             look: oa_display::eram::Look::Product,
             destinations: &[],
+            text_percent: 100,
+            status_percent: 100,
         },
     )
 }
@@ -333,6 +335,8 @@ fn the_frame_takes_the_owner_of_each_track_and_an_empty_list_changes_nothing() {
                 alerts: &[],
                 look: oa_display::eram::Look::Product,
                 destinations: &[],
+                text_percent: 100,
+                status_percent: 100,
             },
         )
         .unwrap();
@@ -425,6 +429,8 @@ fn the_eram_look_draws_the_prototype_mark_small_at_the_corner_with_no_band() {
             alerts: &[],
             look: oa_display::eram::Look::Eram,
             destinations: &[],
+            text_percent: 100,
+            status_percent: 100,
         },
     )
     .unwrap();

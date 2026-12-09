@@ -27,7 +27,7 @@ Kill the serving process and machine at random points during a replay of real tr
 `visible_tracker_ca_alert_survives_silent_durable_replacement`
 (`crates/oa-scope-replay/tests/outage_drill.rs`);
 `integrated_runtime_recomputes_retained_prefix_across_process_death`
-(`tools/oa-regional-session/tests/recovery.rs`). Synthetic fixture, not real traffic.
+(`tools/oa-regional-measure/tests/recovery.rs`). Synthetic fixture, not real traffic.
 
 ## Runs
 

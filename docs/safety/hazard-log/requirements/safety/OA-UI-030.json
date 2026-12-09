@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-030",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A recall that brings back a line other than the last one entered, or sends it without the controller seeing it on the entry line, would repeat a clearance the controller did not mean to repeat."
+}

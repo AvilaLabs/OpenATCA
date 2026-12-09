@@ -28,6 +28,17 @@ const FRAME_WIDTH = 960;
 const ENTRY_TOP = 842;
 const entryInput = document.getElementById('entry-input');
 const INTRO_KEY = 'openatca-demo-intro-v1';
+const consoleEl = document.querySelector('.console');
+const scopeArea = document.getElementById('scope-area');
+const panelToggle = document.getElementById('panel-toggle');
+const fullscreenButton = document.getElementById('fullscreen');
+const textSmaller = document.getElementById('text-smaller');
+const textLarger = document.getElementById('text-larger');
+const textValue = document.getElementById('text-value');
+const responseEl = document.getElementById('response');
+const entryTextEl = document.getElementById('entry-text');
+const flightEl = document.getElementById('flight-lines');
+const earlierEl = document.getElementById('earlier');
 const introBox = document.getElementById('intro');
 const dataBox = document.getElementById('data');
 const startup = document.getElementById('startup');
@@ -57,10 +68,107 @@ function hold(name, on) {
 
 // The scope is as big as the window leaves it; the page takes its shape from the frame the engine makes.
 // Where the frame is drawn at a whole number of device pixels the browser keeps its pixels square.
+// The console goes under the scope when the square scope leaves it less than CONSOLE_MIN_PX of the width beside it.
+const CONSOLE_MIN_PX = 300;
+const desktop = window.matchMedia('(min-width: 901px)');
 function fitScope() {
-  document.documentElement.style.setProperty('--ratio', String(canvas.width / canvas.height));
+  const ratio = canvas.width / canvas.height;
+  document.documentElement.style.setProperty('--ratio', String(ratio));
+  const left = scopeArea.clientWidth - Math.min(scopeArea.clientWidth, scopeArea.clientHeight * ratio);
+  scopeArea.classList.toggle('below', desktop.matches && left < CONSOLE_MIN_PX);
   const scale = (canvas.clientWidth * window.devicePixelRatio) / canvas.width;
   canvas.classList.toggle('crisp', scale >= 1 && Math.abs(scale - Math.round(scale)) < 0.02);
+}
+
+// The console shows what the engine's console band holds: the selected aircraft's flight data, the two latest answers
+// and the line typed.
+function syncEntry() {
+  const typed = state.demo.entryText();
+  if (entryTextEl.textContent !== typed) entryTextEl.textContent = typed;
+  const flight = state.demo.flightLines();
+  if (flightEl.textContent !== flight) flightEl.textContent = flight;
+  const earlier = state.demo.earlierResponse();
+  if (earlierEl.textContent !== earlier) earlierEl.textContent = earlier;
+  // With no answer yet the line says what to do, dimmed, so the entry area never reads as a blank strip.
+  const answer = state.demo.response() || (typed ? '' : 'TYPE AN ENTRY AND PRESS ENTER');
+  if (responseEl.textContent !== answer) responseEl.textContent = answer;
+  responseEl.classList.toggle('hint', !state.demo.response());
+}
+
+// The panel is open or folded to a thin rail for this page load. The page stores nothing but the intro flag
+// (OA-DEMO-011), so a reload opens it again.
+function setPanel(folded) {
+  consoleEl.classList.toggle('folded', folded);
+  panelToggle.setAttribute('aria-expanded', String(!folded));
+  panelToggle.setAttribute('aria-label', folded ? 'Show the panel' : 'Hide the panel');
+  panelToggle.title = folded ? 'Show the panel (\\ key)' : 'Hide the panel (\\ key)';
+  panelToggle.querySelector('.toggle-text').firstChild.textContent = folded ? 'Show panel ' : 'Hide panel ';
+  if (state.demo) {
+    fitScope();
+    state.dirty = true;
+  }
+}
+
+// The text size of the scope, one of the engine's steps in percent of the sizes it draws at 100 (OA-DEMO-031). The
+// console beside the scope is the page's own and keeps its type. Until a button is pressed the page chooses the size:
+// the smallest step at which the data block's cap height, 10 px in the 960 px frame, shows at TEXT_MIN_CSS_PX or more
+// at the width the scope has, never above 200, and it chooses again only on load and when full screen is entered or left.
+// The size is page state: nothing is stored, and a new choice of scenario starts the engine at 100 and is set again.
+const TEXT_STEPS = [100, 125, 150, 175, 200];
+const TEXT_BLOCK_PX = 10;
+const TEXT_MIN_CSS_PX = 9;
+const scopeText = {percent: 100, chosen: false, recheck: false};
+
+function showTextSize() {
+  const at = TEXT_STEPS.indexOf(scopeText.percent);
+  textValue.textContent = `${scopeText.percent}%`;
+  canvas.dataset.textPercent = String(scopeText.percent);
+  textSmaller.disabled = at <= 0;
+  textLarger.disabled = at >= TEXT_STEPS.length - 1;
+}
+
+// Sets one step; false, and nothing changed, where the engine refuses it.
+function setText(percent) {
+  if (!state.demo.setTextPercent(percent)) return false;
+  scopeText.percent = percent;
+  showTextSize();
+  state.dirty = true;
+  return true;
+}
+
+// A button moves to the next step the engine takes in its direction; a step it refuses is skipped.
+function stepText(direction) {
+  scopeText.chosen = true;
+  for (let at = TEXT_STEPS.indexOf(scopeText.percent) + direction; at >= 0 && at < TEXT_STEPS.length; at += direction) {
+    if (setText(TEXT_STEPS[at])) return;
+  }
+}
+
+function autoText() {
+  if (scopeText.chosen) return;
+  const shown = (step) => (TEXT_BLOCK_PX * step / 100) * (canvas.clientWidth / FRAME_WIDTH);
+  const first = TEXT_STEPS.find((step) => shown(step) >= TEXT_MIN_CSS_PX) ?? TEXT_STEPS[TEXT_STEPS.length - 1];
+  for (const step of TEXT_STEPS.filter((s) => s >= first)) if (setText(step)) return;
+  setText(100);
+}
+
+// Full screen is for the scope area, the scope and its entry line; a browser without the call has no button.
+function wireFullscreen() {
+  if (!document.fullscreenEnabled || !scopeArea.requestFullscreen) return;
+  fullscreenButton.hidden = false;
+  fullscreenButton.addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else scopeArea.requestFullscreen();
+    canvas.focus();
+  });
+  document.addEventListener('fullscreenchange', () => {
+    fullscreenButton.textContent = document.fullscreenElement === scopeArea ? 'Exit full screen' : 'Full screen';
+    fitScope();
+    // The scope has a new width, so the page chooses again, once more when the window has settled into it.
+    scopeText.recheck = true;
+    autoText();
+    state.dirty = true;
+  });
 }
 
 function show(seconds) {
@@ -75,6 +183,9 @@ function begin(choice, position = 0) {
   const code = choice + position * 4;
   const was = state.demo.position(state.code);
   state.demo.start(code);
+  // A new session starts at 100 percent; the size the page had is set again.
+  if (scopeText.percent !== 100 && !state.demo.setTextPercent(scopeText.percent)) scopeText.percent = 100;
+  showTextSize();
   state.choice = choice;
   state.position = position;
   state.code = code;
@@ -267,6 +378,7 @@ function frame(time) {
   if (state.dirty && time - state.lastDraw >= 1000 / MAX_DRAW_HZ) {
     demo.draw(context);
     if (state.guide) renderGuide(demo.guide());
+    syncEntry();
     show(demo.nowS);
     state.lastDraw = time;
     state.dirty = false;
@@ -320,7 +432,10 @@ function wire() {
     const button = document.createElement('button');
     button.className = 'strip';
     button.dataset.choice = String(choice);
-    button.append(strip('stub', ''), strip('name', state.demo.title(choice)), strip('ids', stripIds(choice)));
+    const line = document.createElement('span');
+    line.className = 'line';
+    line.append(strip('name', state.demo.title(choice)), strip('ids', stripIds(choice).replaceAll('\n', ' ')));
+    button.append(strip('stub', ''), line);
     button.addEventListener('click', () => { begin(choice); canvas.focus(); });
     choices.append(button);
   }
@@ -362,6 +477,24 @@ function wire() {
   document.getElementById('report-cancel').addEventListener('click', () => reportBox.close());
   reportBox.addEventListener('close', () => { hold('report', false); canvas.focus(); });
   window.addEventListener('resize', () => { fitScope(); state.dirty = true; });
+  // The scope area changes size without the window doing so when the panel folds or the area goes full screen.
+  new ResizeObserver(() => {
+    fitScope();
+    if (scopeText.recheck) {
+      scopeText.recheck = false;
+      autoText();
+    }
+    state.dirty = true;
+  }).observe(scopeArea);
+  textSmaller.addEventListener('click', () => { stepText(-1); canvas.focus(); });
+  textLarger.addEventListener('click', () => { stepText(1); canvas.focus(); });
+  panelToggle.addEventListener('click', () => { setPanel(!consoleEl.classList.contains('folded')); canvas.focus(); });
+  wireFullscreen();
+  // On a phone a tap on the console's entry line opens the keyboard through the page's real input, as a tap on the
+  // scope's own entry line does.
+  document.getElementById('entry-area').addEventListener('click', (event) => {
+    if (!desktop.matches && event.target !== fullscreenButton) openKeyboard();
+  });
   canvas.addEventListener('pointerdown', (event) => {
     const box = canvas.getBoundingClientRect();
     const x = Math.min(Math.max(Math.floor(((event.clientX - box.left) * canvas.width) / box.width), 0), canvas.width - 1);
@@ -395,6 +528,12 @@ function wire() {
     if (event.target === entryInput) return;
     // A focused key or summary takes Enter and Space itself.
     if (event.target.closest('button, summary') && (event.code === 'Enter' || event.code === 'Space')) return;
+    // The backslash folds and unfolds the panel; no entry character and no view key is on it.
+    if (event.code === 'Backslash' && !event.shiftKey) {
+      setPanel(!consoleEl.classList.contains('folded'));
+      event.preventDefault();
+      return;
+    }
     // G is for the guide only when nothing is typed: no entry word starts with it. ? is not an entry character.
     if (event.code === 'KeyG' && !event.shiftKey && state.demo.entryLength === 0) {
       setGuide(!state.guide);
@@ -560,8 +699,10 @@ try {
   document.getElementById('licence').textContent = state.demo.licence();
   setSpeed(1);
   fitScope();
+  autoText();
   // The first frame is drawn now, not on the next animation frame, so the scope is never seen black once the module is in.
   state.demo.draw(context);
+  syncEntry();
   show(state.demo.nowS);
   clearTimeout(slowTimer);
   showReady();

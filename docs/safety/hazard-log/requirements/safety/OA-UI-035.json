@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-035",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A dwell that holds a highlight on the wrong block, or lets a pointer that has left the block still press it, would send an entry for an aircraft the controller was no longer pointing at."
+}

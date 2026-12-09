@@ -8,8 +8,8 @@ use crate::surveillance::ObservedTrack;
 use crate::wake_session::table_sha256;
 use crate::wake_session::{
     binding_leader, cue_state, cue_state_held, not_checked_name, parse_config, push_log,
-    tenths_nm_floor, tenths_nm_round, trail_refusal_name, Ahead, Binding, EndReason, Member,
-    NotChecked, OpenAlertForTests, WakeConfig, WakeCue, WakeEvent, WakeFrame, WakeLogEntry,
+    tenths_nm_floor, tenths_nm_round, trail_refusal_name, Ahead, Basis, Binding, EndReason, Member,
+    NotChecked, OpenAlertForTests, Tally, WakeConfig, WakeCue, WakeEvent, WakeFrame, WakeLogEntry,
     WakeSession, EMPTY_MEMBER, MAX_CUES, MAX_FINALS, MAX_LOG, MIN_MARGIN_M, NOT_CHECKED, RELEASE_M,
 };
 use oa_display::core::wake_cue::CueState;
@@ -84,7 +84,8 @@ fn track(address: u32, final_index: usize, distance_m: f64, altitude_ft: i32) ->
         lon_e7,
         altitude_ft,
         vertical_rate_fpm: 0,
-        east_mmps: 0,
+        // A velocity, though too slow for any prediction: exactly zero is no velocity (OA-DSP-171).
+        east_mmps: -1,
         north_mmps: 0,
         r95_mm: 0,
     }
@@ -591,7 +592,7 @@ fn the_counts_of_a_frame_add_up_over_its_pairs() {
     assert_eq!(frame.non_adjacent, 1);
     assert_eq!(
         frame.status_text(),
-        "WAKE 1 CUES, 4 NOT DRAWN NO TYPE 2 TYPE NOT IN TABLE 2 BINDING NOT ADJACENT 1"
+        "WAKE 1 CUES, 4 NOT DRAWN NO TYPE 2 TYPE NOT IN TABLE 2 BINDING NOT ADJACENT 1 PREDICTION LEADER SLOW 1"
     );
 }
 
@@ -658,11 +659,18 @@ fn an_untrusted_position_keeps_its_place_and_its_pairs_are_counted_by_reason() {
 fn an_aircraft_leaving_the_region_is_dropped_and_the_next_is_compared_with_the_one_ahead() {
     let list = [(1, A388), (2, B744), (3, B738)];
     let gap_13 = A_F_M + 500.0;
+    // The others fly at the middle aircraft's altitude while it is inside the limits, so that the
+    // vertical gate (OA-DSP-172) pairs all three and this test is of the limits alone.
     let tracks = |alt: i32, d2: f64| {
+        let others = if (0..=10_000).contains(&alt) {
+            alt
+        } else {
+            3_000
+        };
         [
-            track(1, 0, 3_000.0, 3_000),
+            track(1, 0, 3_000.0, others),
             track(2, 0, d2, alt),
-            track(3, 0, 3_000.0 + gap_13, 3_000),
+            track(3, 0, 3_000.0 + gap_13, others),
         ]
     };
     let mut s = session();
@@ -687,7 +695,7 @@ fn an_aircraft_leaving_the_region_is_dropped_and_the_next_is_compared_with_the_o
             one_hot(&frame, NotChecked::OutOfAltBand, 1);
             assert_eq!(
                 frame.strip_text(0).as_deref(),
-                Some("WAKE 1 CUES, 1 NOT DRAWN OUT OF ALT BAND 1"),
+                Some("WAKE 1 CUES, 1 NOT DRAWN OUT OF ALT BAND 1 PREDICTION LEADER SLOW 1"),
                 "{alt}"
             );
         }
@@ -1042,7 +1050,7 @@ fn the_log_is_written_as_text_with_the_final_named() {
     let mut s = session();
     assert_eq!(
         s.log_tsv(),
-        "OA_REGIONAL_WAKE_ALERTS\t1\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\n"
+        "OA_REGIONAL_WAKE_ALERTS\t2\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\tbasis\n"
     );
     let tracks = [
         track(0xAB_C002, 1, 500.0 + 1_000.0, 3_000),
@@ -1065,19 +1073,19 @@ fn the_log_is_written_as_text_with_the_final_named() {
     assert_eq!(lines.len(), 2 + 4);
     assert_eq!(
         lines[2],
-        "7\t28L\tABC002\tABC001\tSTART\t-\t1000.0\t12964.0"
+        "7\t28L\tABC002\tABC001\tSTART\t-\t1000.0\t12964.0\tNOW"
     );
     assert_eq!(
         lines[3],
-        "8\t28L\tABC002\tABC001\tEND\tNO CUE\t1000.0\t12964.0"
+        "8\t28L\tABC002\tABC001\tEND\tNO CUE\t1000.0\t12964.0\tNOW"
     );
     assert_eq!(
         lines[4],
-        "9\t28L\tABC002\tABC001\tSTART\t-\t1000.0\t12964.0"
+        "9\t28L\tABC002\tABC001\tSTART\t-\t1000.0\t12964.0\tNOW"
     );
     assert_eq!(
         lines[5],
-        "10\t28L\tABC002\tABC001\tEND\tNO CUE\t1000.0\t12964.0"
+        "10\t28L\tABC002\tABC001\tEND\tNO CUE\t1000.0\t12964.0\tNOW"
     );
     // A cleared alert is named so.
     let mut s = session();
@@ -1087,7 +1095,7 @@ fn the_log_is_written_as_text_with_the_final_named() {
     run(&mut s, 2, &far, &list);
     assert!(s
         .log_tsv()
-        .ends_with("2\t28L\tABC002\tABC001\tEND\tCLEARED\t1000.0\t12964.0\n"));
+        .ends_with("2\t28L\tABC002\tABC001\tEND\tCLEARED\t1000.0\t12964.0\tNOW\n"));
 }
 
 // A pair that stops being checkable has no cue, so its alert ends as no cue; a new leader ends the
@@ -1319,7 +1327,11 @@ fn the_frame_of_each_state_is_drawn_and_pinned() {
         let frame = regional_wake_frame(&on).unwrap();
         assert_eq!(frame.cues.len(), 1);
         assert_eq!(frame.cues[0].state, state);
-        assert_eq!(frame.strip_text(0), None);
+        // The scene's aircraft state no velocity, which the row says (OA-DSP-158) and nothing else.
+        assert_eq!(
+            frame.strip_text(0).as_deref(),
+            Some("WAKE 1 CUES, 0 NOT DRAWN PREDICTION NO VELOCITY 1")
+        );
         let on_pixels = pixels_of(&on);
         let reference = pixels_of(&stepped(false, extra, true));
         assert_eq!(on_pixels.len(), reference.len());
@@ -1331,11 +1343,13 @@ fn the_frame_of_each_state_is_drawn_and_pinned() {
         );
     }
     assert_ne!(off_pixels.len(), 0);
-    // Normal, caution and alert: the frame of the scene with the cue drawn.
+    // Normal, caution and alert: the frame of the scene with the cue drawn. The scene's aircraft
+    // state no velocity, so the track-loss row also says `PREDICTION NO VELOCITY 1` (OA-DSP-158);
+    // that row text is the only change from the earlier pins, and the cue drawing is the same.
     let want = [
-        "69104d0e6c3f167e3ecebafc1ab94ab652b5147785ff6718cc46f28f84933acd",
-        "a1833e471c55dc948f732af31eb2b0dabbe6ef143826fcd390bea44c7b5857e6",
-        "a4626268edb0a339db04d9752e8d17716de1fbfaafcb0e25fe68bff4149e0154",
+        "8f65ca6cf8ac85088f9f971f60175e11806e3884aafa82d51c8921f0fe9699fe",
+        "f8ccacc83ee838d2641cf83870e27d0a949eed700f712d0ef49583a4c6eb4b65",
+        "a2442d42b3d3120d62358e07ea995816e222062eba391753f532ae3ec41e2227",
     ];
     for ((got, _), pin) in digests.iter().zip(want) {
         assert_eq!(got, pin);
@@ -1511,9 +1525,15 @@ fn a_cue_off_the_picture_is_said_with_the_real_count_of_cues() {
     );
     let frame = regional_wake_frame(&on).unwrap();
     assert_eq!(frame.cues.len(), 1);
-    assert_eq!(frame.strip_text(0), None);
+    assert_eq!(
+        frame.strip_text(0).as_deref(),
+        Some("WAKE 1 CUES, 0 NOT DRAWN PREDICTION NO VELOCITY 1")
+    );
     let notice = crate::runtime::regional_wake_notice(&on).expect("the row speaks");
-    assert_eq!(notice, "WAKE 1 CUES, 0 NOT DRAWN OFF PICTURE 1");
+    assert_eq!(
+        notice,
+        "WAKE 1 CUES, 0 NOT DRAWN PREDICTION NO VELOCITY 1 OFF PICTURE 1"
+    );
 }
 
 // A replay that ended in a fault leaves live evidence unread because of it: that is not an error of
@@ -1571,7 +1591,9 @@ fn a_frame_has_room_for_a_cue_below_the_maximum_and_none_at_it() {
         follower: 2,
         leader: 1,
         state: CueState::Normal,
+        basis: Basis::Now,
         gap_m: 1.0,
+        basis_gap_m: 1.0,
         required_m: 1.0,
         from_lat_e7: 0,
         from_lon_e7: 0,
@@ -1757,7 +1779,7 @@ fn the_figures_never_overlap_a_block_a_leader_or_other_text_in_a_frame() {
         let off = scene_in(scope_runtime(), false, extra, true, 8);
         assert_eq!(
             crate::runtime::regional_wake_notice(&on).as_deref(),
-            Some("WAKE 1 CUES, 0 NOT DRAWN FIGURES NOT PLACED 1")
+            Some("WAKE 1 CUES, 0 NOT DRAWN PREDICTION NO VELOCITY 1 FIGURES NOT PLACED 1")
         );
         // The line and tick are drawn (the frame differs from the one without the config) and no
         // figures are.
@@ -1872,8 +1894,12 @@ fn bl(
             adjacent_ok,
             held,
             margin_m: MARGIN_M,
+            final_index: 0,
+            paired: &[],
         },
         &mut in_trail::RefusalCounts::default(),
+        &mut Tally::default(),
+        &mut Vec::new(),
     )
 }
 
@@ -2265,7 +2291,10 @@ fn a_synthetic_final_counts_the_cues_not_bound_by_the_aircraft_next_ahead() {
         six.not_checked[2], 1,
         "the A388 behind the C172 has no minimum"
     );
-    assert!(six.status_text().ends_with("BINDING NOT ADJACENT 2"));
+    assert_eq!(
+        six.status_text(),
+        "WAKE 4 CUES, 1 NOT DRAWN NO WAKE MINIMUM 1 BINDING NOT ADJACENT 2 PREDICTION LEADER SLOW 9"
+    );
     // Fifteen aircraft 1,200 m (0.65 NM) apart, as many as a 19 km final holds in a crowd: the five
     // C172s are all held past the B738 next ahead.
     let fifteen = scene(15, 1_200.0);
@@ -2454,8 +2483,12 @@ fn a_candidate_past_the_next_with_a_minimum_the_check_cannot_take_is_counted() {
                 adjacent_ok: true,
                 held: None,
                 margin_m: MARGIN_M,
+                final_index: 0,
+                paired: &[],
             },
             &mut counts,
+            &mut Tally::default(),
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(b.leader, 1);
@@ -2482,8 +2515,12 @@ fn a_candidate_past_the_next_with_a_minimum_the_check_cannot_take_is_counted() {
                 adjacent_ok: true,
                 held: None,
                 margin_m: MARGIN_M,
+                final_index: 0,
+                paired: &[],
             },
             &mut counts,
+            &mut Tally::default(),
+            &mut Vec::new(),
         );
         assert_eq!(counts, in_trail::RefusalCounts::default(), "{value}");
     }
@@ -2562,4 +2599,1078 @@ fn leaders_trading_the_largest_shortfall_do_not_swap_the_cue_or_the_log() {
         &[(1, A388), (3, C172)],
     );
     assert_eq!((f.cues[0].leader, f.cues[0].follower), (1, 3));
+}
+
+// ---- the predicted gap at the leader's crossing and the gate (OA-DSP-171, OA-DSP-172) ----
+
+/// A track `speed_mps` toward the threshold along 28R (flying west, so east is negative).
+fn track_v(
+    address: u32,
+    distance_m: f64,
+    altitude_ft: i32,
+    speed_mps: f64,
+    lateral_m: f64,
+) -> ObservedTrack {
+    let (lat_e7, lon_e7) = place(0, distance_m, lateral_m);
+    ObservedTrack {
+        east_mmps: (-speed_mps * 1000.0) as i32,
+        ..ObservedTrack {
+            lat_e7,
+            lon_e7,
+            ..track(address, 0, distance_m, altitude_ft)
+        }
+    }
+}
+
+/// A session over one wide final, 4 km either side, 19 km long, so that aircraft on lines far apart
+/// are in one region (the gate is what pairs them or not).
+fn wide_session() -> Box<WakeSession> {
+    let text = "caution_margin_m 926\nfinal WIDE lat_e7=419000000 lon_e7=-879000000 course_mdeg=270000 length_m=19000 half_width_m=4000 floor_ft=0 ceiling_ft=10000\n";
+    WakeSession::new(&parse_config(text.as_bytes()).unwrap(), 16).unwrap()
+}
+
+// The gap at the leader's crossing: the leader's time to the threshold at its speed, the follower
+// that much nearer at its own, and not predicted where it is not to be trusted.
+// REQ: OA-DSP-171
+#[test]
+fn the_gap_at_the_crossing_is_predicted_and_each_refusal_is_its_own() {
+    use crate::wake_session::{predicted_gap, Prediction};
+    let at = |l, vl, f, vf| predicted_gap(l, vl, f, vf);
+    // 3,000 m at 50 m/s is 60 s; the follower at 60 m/s closes 3,600 m: 9,000 to 5,400.
+    assert_eq!(
+        at(3_000.0, Some(50.0), 9_000.0, Some(60.0)),
+        Prediction::Gap(5_400.0)
+    );
+    // A follower that is not closing is not credited with opening: standing still or moving away.
+    assert_eq!(
+        at(3_000.0, Some(50.0), 9_000.0, Some(0.0)),
+        Prediction::Gap(9_000.0)
+    );
+    assert_eq!(
+        at(3_000.0, Some(50.0), 9_000.0, Some(-10.0)),
+        Prediction::Gap(9_000.0)
+    );
+    // A leader on the threshold has crossed: the gap now, with or without a velocity.
+    assert_eq!(at(0.0, None, 9_000.0, None), Prediction::Gap(9_000.0));
+    assert_eq!(
+        at(0.0, Some(0.0), 9_000.0, Some(80.0)),
+        Prediction::Gap(9_000.0)
+    );
+    assert_eq!(
+        at(-1.0, Some(50.0), 9_000.0, Some(80.0)),
+        Prediction::Gap(9_001.0)
+    );
+    assert_ne!(
+        at(0.5, Some(50.0), 9_000.0, Some(80.0)),
+        Prediction::Gap(9_000.0)
+    );
+    // No velocity for either.
+    assert_eq!(
+        at(3_000.0, None, 9_000.0, Some(60.0)),
+        Prediction::NoVelocity
+    );
+    assert_eq!(
+        at(3_000.0, Some(50.0), 9_000.0, None),
+        Prediction::NoVelocity
+    );
+    assert_eq!(at(3_000.0, None, 9_000.0, None), Prediction::NoVelocity);
+    // The least leader speed is 20 m/s, inclusive; under it, zero and receding are slow.
+    assert_eq!(
+        at(1_000.0, Some(20.0), 9_000.0, Some(60.0)),
+        Prediction::Gap(9_000.0 - 3_000.0)
+    );
+    for v in [below(20.0), 19.9, 0.0, -5.0] {
+        assert_eq!(
+            at(1_000.0, Some(v), 9_000.0, Some(60.0)),
+            Prediction::LeaderSlow,
+            "{v}"
+        );
+    }
+    // The horizon is 120 s, inclusive: 2,400 m at 20 m/s is exactly 120 s.
+    assert_eq!(
+        at(2_400.0, Some(20.0), 9_000.0, Some(60.0)),
+        Prediction::Gap(9_000.0 - 7_200.0)
+    );
+    assert_eq!(
+        at(above(2_400.0), Some(20.0), 9_000.0, Some(60.0)),
+        Prediction::OverHorizon
+    );
+    assert_eq!(
+        at(12_000.0, Some(100.0), 19_000.0, Some(60.0)),
+        Prediction::Gap(19_000.0 - 7_200.0)
+    );
+    assert_eq!(
+        at(12_001.0, Some(100.0), 19_000.0, Some(60.0)),
+        Prediction::OverHorizon
+    );
+    // No velocity is said before a slow leader.
+    assert_eq!(
+        at(1_000.0, Some(1.0), 9_000.0, None),
+        Prediction::NoVelocity
+    );
+    // A slow leader is said before the horizon.
+    assert_eq!(
+        at(19_000.0, Some(1.0), 9_000.0, Some(60.0)),
+        Prediction::LeaderSlow
+    );
+}
+
+// The state from the gap now and the predicted gap: the prediction raises an alert and never lowers
+// anything, and a predicted alert is held to the required distance plus the release margin.
+// REQ: OA-DSP-171
+#[test]
+fn a_predicted_alert_is_entered_at_the_minimum_held_to_the_release_and_never_lowers_the_gap_now() {
+    use crate::wake_session::cue_state_predicted;
+    let (req, margin) = (7_000.0, 926.0);
+    let st = |held, gap, pred| cue_state_predicted(held, Basis::Predicted, gap, pred, req, margin);
+    // A gap now of 20,000 m is normal; the predicted gap raises it exactly under the minimum.
+    assert_eq!(
+        st(CueState::Normal, 20_000.0, Some(below(req))),
+        (CueState::Alert, Basis::Predicted)
+    );
+    assert_eq!(
+        st(CueState::Normal, 20_000.0, Some(req)),
+        (CueState::Normal, Basis::Now)
+    );
+    assert_eq!(
+        st(CueState::Normal, 20_000.0, Some(above(req))),
+        (CueState::Normal, Basis::Now)
+    );
+    assert_eq!(
+        st(CueState::Normal, 20_000.0, None),
+        (CueState::Normal, Basis::Now)
+    );
+    // Over a caution now it is still raised, and not lowered by a predicted gap that is long.
+    assert_eq!(
+        st(CueState::Normal, 7_500.0, Some(below(req))),
+        (CueState::Alert, Basis::Predicted)
+    );
+    assert_eq!(
+        st(CueState::Normal, 7_500.0, Some(50_000.0)),
+        (CueState::Caution, Basis::Now)
+    );
+    // An alert from the gap now is an alert on that basis, whatever the prediction.
+    assert_eq!(
+        st(CueState::Normal, below(req), Some(50_000.0)),
+        (CueState::Alert, Basis::Now)
+    );
+    assert_eq!(
+        st(CueState::Normal, below(req), Some(below(req))),
+        (CueState::Alert, Basis::Now)
+    );
+    assert_eq!(
+        st(CueState::Normal, below(req), None),
+        (CueState::Alert, Basis::Now)
+    );
+    assert_eq!(
+        st(CueState::Normal, 0.0, Some(-5.0)),
+        (CueState::Alert, Basis::Now)
+    );
+    // Held: the gap now keeps an alert to the release bound, and the predicted gap alone keeps it
+    // under the same bound, a unit either side.
+    assert_eq!(
+        st(CueState::Alert, 20_000.0, Some(below(req + RELEASE_M))),
+        (CueState::Alert, Basis::Predicted)
+    );
+    assert_eq!(
+        st(CueState::Alert, 20_000.0, Some(req + RELEASE_M)),
+        (CueState::Normal, Basis::Now)
+    );
+    assert_eq!(
+        st(CueState::Alert, 20_000.0, Some(above(req + RELEASE_M))),
+        (CueState::Normal, Basis::Now)
+    );
+    assert_eq!(
+        st(CueState::Alert, 20_000.0, None),
+        (CueState::Normal, Basis::Now)
+    );
+    // The held alert is not given to a pair that held none, nor to a caution.
+    assert_eq!(
+        st(CueState::Normal, 20_000.0, Some(req + RELEASE_M - 1.0)),
+        (CueState::Normal, Basis::Now)
+    );
+    assert_eq!(
+        st(CueState::Caution, 20_000.0, Some(req + RELEASE_M - 1.0)),
+        (CueState::Normal, Basis::Now)
+    );
+    // The gap now holds an alert to its own release bound on its own basis.
+    assert_eq!(
+        st(CueState::Alert, req + RELEASE_M - 1.0, Some(50_000.0)),
+        (CueState::Alert, Basis::Now)
+    );
+    assert_eq!(
+        st(CueState::Alert, req + RELEASE_M, Some(50_000.0)),
+        (CueState::Caution, Basis::Now)
+    );
+}
+
+fn member_at(address: u32, lateral_m: f64, altitude_ft: i32, ty: [u8; 4]) -> Member {
+    Member {
+        address,
+        lateral_m,
+        altitude_ft,
+        ty,
+        ..EMPTY_MEMBER
+    }
+}
+
+// The gate: a follower more than 2,500 ft (762 m) from the leader's path, or 1,000 ft (500 ft for
+// a category E leader) or more below its altitude, is not paired; above it, never.
+// REQ: OA-DSP-172
+#[test]
+fn the_gate_refuses_at_762_m_and_at_1000_ft_below_and_500_for_category_e() {
+    use crate::wake_session::{gate, Gated};
+    const B752: [u8; 4] = *b"B752"; // category E
+    let g = |l: &Member, f: &Member| gate(l, f, false);
+    let lead = member_at(1, 0.0, 3_000, A388);
+    // Lateral: 762 m is within, a unit over is not, either side of the leader's path.
+    for (lateral, want) in [
+        (0.0, None),
+        (761.999, None),
+        (762.0, None),
+        (above(762.0), Some(Gated::Lateral)),
+        (763.0, Some(Gated::Lateral)),
+        (-762.0, None),
+        (-above(762.0), Some(Gated::Lateral)),
+    ] {
+        assert_eq!(
+            g(&lead, &member_at(2, lateral, 3_000, B738)),
+            want,
+            "{lateral}"
+        );
+    }
+    // The offset is the difference of the two aircraft's, not the follower's alone.
+    let off = member_at(1, 400.0, 3_000, A388);
+    assert_eq!(g(&off, &member_at(2, 400.0 + 762.0, 3_000, B738)), None);
+    assert_eq!(g(&off, &member_at(2, 400.0 - 762.0, 3_000, B738)), None);
+    assert_eq!(
+        g(&off, &member_at(2, 400.0 + 763.0, 3_000, B738)),
+        Some(Gated::Lateral)
+    );
+    assert_eq!(
+        g(&off, &member_at(2, -363.0, 3_000, B738)),
+        Some(Gated::Lateral)
+    );
+    // Vertical, leader A to D: 999 ft below is paired, 1,000 is not; above is never refused.
+    for (alt, want) in [
+        (3_000, None),
+        (2_001, None),
+        (2_000, Some(Gated::Vertical)),
+        (1_999, Some(Gated::Vertical)),
+        (0, Some(Gated::Vertical)),
+        (3_001, None),
+        (9_000, None),
+    ] {
+        assert_eq!(g(&lead, &member_at(2, 0.0, alt, B738)), want, "{alt}");
+    }
+    // A category E leader: 499 ft below is paired, 500 is not.
+    let e = member_at(1, 0.0, 3_000, B752);
+    assert_eq!(g(&e, &member_at(2, 0.0, 2_501, C172)), None);
+    assert_eq!(
+        g(&e, &member_at(2, 0.0, 2_500, C172)),
+        Some(Gated::Vertical)
+    );
+    // Leaders of the other categories: 1,000.
+    for ty in [B744, *b"A306", B738, C172] {
+        let l = member_at(1, 0.0, 3_000, ty);
+        assert_eq!(g(&l, &member_at(2, 0.0, 2_001, B738)), None, "{ty:?}");
+        assert_eq!(
+            g(&l, &member_at(2, 0.0, 2_000, B738)),
+            Some(Gated::Vertical),
+            "{ty:?}"
+        );
+    }
+    // Both at once is the lateral reason.
+    assert_eq!(
+        g(&lead, &member_at(2, 800.0, 0, B738)),
+        Some(Gated::Lateral)
+    );
+    // Pressure altitudes far apart do not overflow.
+    assert_eq!(
+        g(
+            &member_at(1, 0.0, i32::MAX, A388),
+            &member_at(2, 0.0, i32::MIN, B738)
+        ),
+        Some(Gated::Vertical)
+    );
+}
+
+// The gate counts the pairs it refuses, once each, only for pairs that could otherwise be checked,
+// in each direction and for aircraft past the one next ahead.
+// REQ: OA-DSP-172
+#[test]
+fn the_gate_counts_each_refused_pair_once_and_only_a_pair_that_could_be_checked() {
+    let r = required_of(&[(0, 2, 5_000.0), (1, 2, 4_000.0)]);
+    let tally = |m: &[Member], ok: bool| {
+        let mut t = Tally::default();
+        let b = binding_leader(
+            &Ahead {
+                members: m,
+                required: &r,
+                order: &[0, 1],
+                follower: 2,
+                adjacent_ok: ok,
+                held: None,
+                margin_m: MARGIN_M,
+                final_index: 0,
+                paired: &[],
+            },
+            &mut in_trail::RefusalCounts::default(),
+            &mut t,
+            &mut Vec::new(),
+        );
+        (b.map(|b| b.leader), t)
+    };
+    let at = |lat0: f64, alt0: i32, lat1: f64, alt1: i32| {
+        [
+            Member {
+                distance_m: 0.0,
+                ..member_at(10, lat0, alt0, A388)
+            },
+            Member {
+                distance_m: 1_000.0,
+                ..member_at(11, lat1, alt1, B744)
+            },
+            Member {
+                distance_m: 3_000.0,
+                ..member_at(12, 0.0, 3_000, B738)
+            },
+        ]
+    };
+    // Nothing refused.
+    let (b, t) = tally(&at(0.0, 3_000, 0.0, 3_000), true);
+    assert_eq!((b, t.gated_lateral, t.gated_vertical), (Some(1), 0, 0));
+    // The adjacent leader refused laterally: the far one binds and the refusal is counted once.
+    let (b, t) = tally(&at(0.0, 3_000, 800.0, 3_000), true);
+    assert_eq!((b, t.gated_lateral, t.gated_vertical), (Some(0), 1, 0));
+    // Both refused: no leader, two counted, one for each reason.
+    let (b, t) = tally(&at(900.0, 3_000, 0.0, 4_100), true);
+    assert_eq!((b, t.gated_lateral, t.gated_vertical), (None, 1, 1));
+    // The adjacent pair that cannot be checked is not a pair to gate: only the far one is counted.
+    let (b, t) = tally(&at(900.0, 3_000, 0.0, 3_000), false);
+    assert_eq!((b, t.gated_lateral, t.gated_vertical), (None, 1, 0));
+    // A far leader that cannot be checked (no type) is not gated or counted.
+    let mut m = at(900.0, 3_000, 0.0, 3_000);
+    m[0].ty = NONE;
+    let (b, t) = tally(&m, true);
+    assert_eq!((b, t.gated_lateral, t.gated_vertical), (Some(1), 0, 0));
+}
+
+fn gate_frame(s: &mut WakeSession, t: i64, tracks: &[ObservedTrack]) -> WakeFrame {
+    run(s, t, tracks, &[(1, A388), (2, B738)])
+}
+
+// Aircraft on parallel lines in one wide region are paired only within the gate, and the pairs
+// refused are counted and said on the row.
+// REQ: OA-DSP-172
+#[test]
+fn aircraft_on_parallel_lines_in_one_region_are_paired_only_inside_the_gate() {
+    // A388 then B738, 3,000 m apart: an alert if paired.
+    let lines = |lateral: f64, alt: i32| {
+        [
+            track_v(2, 6_000.0, alt, 0.0, lateral),
+            track_v(1, 3_000.0, 3_000, 0.0, 0.0),
+        ]
+    };
+    let mut s = wide_session();
+    let f = gate_frame(&mut s, 1, &lines(0.0, 3_000));
+    assert_eq!((f.cues.len(), f.cues[0].state), (1, CueState::Alert));
+    assert_eq!(
+        f.tally,
+        Tally {
+            no_velocity: 1,
+            ..Tally::default()
+        }
+    );
+    // 700 m apart (a single runway): paired. 762 m: paired. A metre over: refused and counted.
+    for (lateral, paired) in [
+        (700.0, true),
+        (762.0, true),
+        (763.0, false),
+        (1_000.0, false),
+        (-763.0, false),
+    ] {
+        let mut s = wide_session();
+        let f = gate_frame(&mut s, 1, &lines(lateral, 3_000));
+        assert_eq!(f.cues.len(), usize::from(paired), "{lateral}");
+        assert_eq!(f.tally.gated_lateral, u32::from(!paired), "{lateral}");
+        assert_eq!(f.not_drawn(), 0, "a pair refused is not an unchecked pair");
+        if !paired {
+            assert!(
+                f.status_text().contains("GATED LATERAL 1"),
+                "{}",
+                f.status_text()
+            );
+            assert!(s.log().is_empty());
+        }
+    }
+    // Stacked: the follower 1,000 ft below the leader is refused, 999 is paired.
+    for (alt, paired) in [(2_001, true), (2_000, false), (0, false), (4_000, true)] {
+        let mut s = wide_session();
+        let f = gate_frame(&mut s, 1, &lines(0.0, alt));
+        assert_eq!(f.cues.len(), usize::from(paired), "{alt}");
+        assert_eq!(f.tally.gated_vertical, u32::from(!paired), "{alt}");
+    }
+    // An alert in force ends, as no cue, when the pair is refused.
+    let mut s = wide_session();
+    gate_frame(&mut s, 1, &lines(0.0, 3_000));
+    assert_eq!(s.log().len(), 1);
+    gate_frame(&mut s, 2, &lines(1_000.0, 3_000));
+    assert_eq!(s.log().len(), 2);
+    assert_eq!(s.log()[1].event, WakeEvent::End(EndReason::NoCue));
+}
+
+// The leader is 2,000 m from the threshold at 50 m/s, 40 s from it. The follower 14,000 m behind it
+// is normal now, and closing at 80 m/s it is 12,800 m behind at the crossing, 164 m under the
+// 12,964 m of an A388 then a B738: an alert from the prediction alone.
+fn predicted_frame(s: &mut WakeSession, t: i64, follower_mps: f64, gap_m: f64) -> WakeFrame {
+    run(
+        s,
+        t,
+        &[
+            track_v(2, 2_000.0 + gap_m, 3_000, follower_mps, 0.0),
+            track_v(1, 2_000.0, 3_000, 50.0, 0.0),
+        ],
+        &[(1, A388), (2, B738)],
+    )
+}
+
+// The cue alerts on the predicted gap as well as on the gap now, with its basis, in the log.
+// REQ: OA-DSP-171, OA-DSP-158
+#[test]
+fn a_gap_that_will_be_short_at_the_crossing_is_an_alert_on_the_prediction_and_logged_so() {
+    let mut s = session();
+    let f = predicted_frame(&mut s, 1, 80.0, 14_000.0);
+    let cue = f.cues[0];
+    assert_eq!((cue.state, cue.basis), (CueState::Alert, Basis::Predicted));
+    assert!((cue.gap_m - 14_000.0).abs() < 0.1, "{}", cue.gap_m);
+    assert!(
+        (cue.basis_gap_m - 12_800.0).abs() < 0.1,
+        "{}",
+        cue.basis_gap_m
+    );
+    assert_eq!(f.tally, Tally::default());
+    assert_eq!(s.log().len(), 1);
+    let e = s.log()[0];
+    assert_eq!((e.event, e.basis), (WakeEvent::Start, Basis::Predicted));
+    assert!((e.gap_m - 12_800.0).abs() < 0.1);
+    assert!(s
+        .log_tsv()
+        .ends_with(&format!("\t{:.1}\t12964.0\tPREDICTED\n", e.gap_m)));
+    // The same aircraft with the follower no faster than the leader is normal now and then.
+    let mut s = session();
+    let f = predicted_frame(&mut s, 1, 50.0, 14_000.0);
+    assert_eq!(
+        (f.cues[0].state, f.cues[0].basis),
+        (CueState::Normal, Basis::Now)
+    );
+    assert!(s.log().is_empty());
+    // At the edge: the gap at the crossing is 16,000 - 40 vF, under 12,964 m from 75.9 m/s.
+    for (vf, alert) in [(80.0, true), (76.0, true), (75.8, false), (70.0, false)] {
+        let mut s = session();
+        let f = predicted_frame(&mut s, 1, vf, 14_000.0);
+        assert_eq!(f.cues[0].basis == Basis::Predicted, alert, "{vf}");
+    }
+}
+
+// The prediction never lowers the gap now: a pair under its minimum now is an alert whatever the
+// aircraft's speeds, and the basis is the gap now.
+// REQ: OA-DSP-171
+#[test]
+fn the_prediction_never_drops_an_alert_on_the_gap_now() {
+    // 12,000 m behind an A388 under 12,964 m, but the follower is far slower than the leader, so
+    // the gap at the crossing would be much more.
+    for vf in [0.0, 10.0, 30.0, 50.0, 80.0] {
+        let mut s = session();
+        let f = predicted_frame(&mut s, 1, vf, 12_000.0);
+        let c = f.cues[0];
+        assert_eq!((c.state, c.basis), (CueState::Alert, Basis::Now), "{vf}");
+        assert!((c.basis_gap_m - 12_000.0).abs() < 0.1, "{vf}");
+    }
+    // Over a caution now, the prediction raises it and a long predicted gap leaves it.
+    let mut s = session();
+    let f = predicted_frame(&mut s, 1, 0.0, 13_500.0);
+    assert_eq!(
+        (f.cues[0].state, f.cues[0].basis),
+        (CueState::Caution, Basis::Now)
+    );
+    let mut s = session();
+    let f = predicted_frame(&mut s, 1, 80.0, 13_500.0);
+    assert_eq!(
+        (f.cues[0].state, f.cues[0].basis),
+        (CueState::Alert, Basis::Predicted)
+    );
+}
+
+// A predicted alert is held, one start and one end however the predicted gap wanders by less than
+// the release margin, and a basis that changes inside one alert is the same alert.
+// REQ: OA-DSP-171, OA-DSP-170
+#[test]
+fn a_predicted_alert_is_held_and_the_log_holds_it_once() {
+    let mut s = session();
+    let mut t = 0;
+    let mut go = |s: &mut WakeSession, vf: f64, gap: f64| {
+        t += 1;
+        predicted_frame(s, t, vf, gap).cues[0]
+    };
+    // The gap at the crossing is gap - (vF - 50) x 40: 12,800 at 80 m/s from 14,000.
+    assert_eq!(go(&mut s, 80.0, 14_000.0).basis, Basis::Predicted);
+    // 100 m over the minimum (13,064): held, then under it again, ten times.
+    for i in 0..10 {
+        let gap = if i % 2 == 0 { 14_264.0 } else { 14_000.0 };
+        let c = go(&mut s, 80.0, gap);
+        assert_eq!(
+            (c.state, c.basis),
+            (CueState::Alert, Basis::Predicted),
+            "{i}"
+        );
+    }
+    assert_eq!(s.log().len(), 1);
+    // Past the release bound (predicted 13,149.2): released.
+    let c = go(&mut s, 80.0, 14_000.0 + 400.0);
+    assert_ne!(c.state, CueState::Alert);
+    assert_eq!(s.log().len(), 2);
+    assert_eq!(s.log()[1].event, WakeEvent::End(EndReason::Cleared));
+    assert_eq!(s.log()[1].basis, Basis::Predicted);
+    // The gap now falls under the minimum while the prediction holds: the same alert, now on the gap
+    // now, no second start.
+    let mut s = session();
+    assert_eq!(
+        predicted_frame(&mut s, 1, 80.0, 14_000.0).cues[0].basis,
+        Basis::Predicted
+    );
+    assert_eq!(
+        predicted_frame(&mut s, 2, 80.0, 12_900.0).cues[0].basis,
+        Basis::Now
+    );
+    assert_eq!(s.log().len(), 1);
+    assert_eq!(s.log()[0].basis, Basis::Predicted);
+}
+
+// A crossing not predicted is counted under its own reason, once for each pair, and said on the status
+// row. No velocity is a degradation and reaches the track-loss row by itself; a slow leader and one over
+// the horizon are normal operation and are on the status row only.
+// REQ: OA-DSP-171
+#[test]
+fn a_crossing_not_predicted_is_counted_by_reason_and_only_no_velocity_reaches_the_track_loss_row() {
+    let run_with = |leader_mps: f64, follower_mps: f64, leader_d: f64| {
+        let mut s = session();
+        run(
+            &mut s,
+            1,
+            &[
+                track_v(2, leader_d + 14_000.0, 3_000, follower_mps, 0.0),
+                track_v(1, leader_d, 3_000, leader_mps, 0.0),
+            ],
+            &[(1, A388), (2, B738)],
+        )
+    };
+    let f = run_with(0.0, 50.0, 2_000.0);
+    assert_eq!(f.tally.no_velocity, 1);
+    assert_eq!(
+        f.status_text(),
+        "WAKE 1 CUES, 0 NOT DRAWN PREDICTION NO VELOCITY 1"
+    );
+    let f = run_with(19.0, 50.0, 2_000.0);
+    assert_eq!(
+        (
+            f.tally.slow_leader,
+            f.tally.no_velocity,
+            f.tally.over_horizon
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        f.status_text(),
+        "WAKE 1 CUES, 0 NOT DRAWN PREDICTION LEADER SLOW 1"
+    );
+    let f = run_with(-30.0, 50.0, 2_000.0);
+    assert_eq!(f.tally.slow_leader, 1);
+    let f = run_with(20.0, 50.0, 2_000.0);
+    assert_eq!(f.tally, Tally::default());
+    // 2,400 m at 20 m/s is 120 s; 2,420 m is over. (Positions are to a centimetre: the margin is 10 m.)
+    let f = run_with(20.0, 50.0, 2_390.0);
+    assert_eq!(f.tally, Tally::default());
+    let f = run_with(20.0, 50.0, 2_410.0);
+    assert_eq!(f.tally.over_horizon, 1);
+    assert_eq!(
+        f.status_text(),
+        "WAKE 1 CUES, 0 NOT DRAWN PREDICTION OVER HORIZON 1"
+    );
+    // The track-loss row (OA-DSP-158): no velocity alone reaches it; the rest are the status row's.
+    let f = run_with(0.0, 50.0, 2_000.0);
+    assert_eq!(
+        f.strip_text(0).as_deref(),
+        Some("WAKE 1 CUES, 0 NOT DRAWN PREDICTION NO VELOCITY 1")
+    );
+    assert_eq!(
+        f.strip_text(2).as_deref(),
+        Some("WAKE 1 CUES, 0 NOT DRAWN PREDICTION NO VELOCITY 1 OFF PICTURE 2")
+    );
+    for f in [
+        run_with(19.0, 50.0, 2_000.0),
+        run_with(20.0, 50.0, 2_410.0),
+        run_with(20.0, 50.0, 2_000.0),
+    ] {
+        assert_eq!(f.tally.no_velocity, 0);
+        assert_eq!(f.strip_text(0), None, "{}", f.status_text());
+    }
+    assert!(run_with(19.0, 50.0, 2_000.0)
+        .status_text()
+        .ends_with("PREDICTION LEADER SLOW 1"));
+    // The gate's refusals are the status row's too.
+    let mut s = wide_session();
+    let f = gate_frame(
+        &mut s,
+        1,
+        &[
+            track_v(2, 6_000.0, 3_000, 60.0, 900.0),
+            track_v(1, 3_000.0, 3_000, 50.0, 0.0),
+        ],
+    );
+    assert_eq!(f.tally.gated_lateral, 1);
+    assert_eq!(f.strip_text(0), None, "{}", f.status_text());
+    assert_eq!(f.status_text(), "WAKE 0 CUES, 0 NOT DRAWN GATED LATERAL 1");
+}
+
+// The speed along the final is the east and north velocity projected on the course, and exactly
+// zero east and north is no velocity.
+// REQ: OA-DSP-171
+#[test]
+fn the_speed_along_the_final_is_the_velocity_on_the_course() {
+    use crate::wake_session::{along_speed, geometry, project_speed};
+    // A course with sin 0.6 and cos 0.8: east 1 and north 2 m/s is 2.2 m/s along it.
+    for (east, north, want) in [
+        (1.0, 2.0, 2.2),
+        (-1.0, 2.0, 1.0),
+        (1.0, -2.0, -1.0),
+        (5.0, 0.0, 3.0),
+        (0.0, 5.0, 4.0),
+        (0.0, 0.0, 0.0),
+    ] {
+        let v = project_speed(0.6, 0.8, east, north);
+        assert!((v - want).abs() < 1e-12, "{east} {north} {v}");
+    }
+    // On the first final (course 270) flying toward the threshold is east to west: 60 m/s west is
+    // 60 m/s along it, and the same velocity the other way is -60. Exactly zero is none.
+    let cfg = config();
+    let fin = geometry(0, &cfg.finals()[0]).unwrap();
+    let at = Geo {
+        lat_deg: 41.9,
+        lon_deg: -87.9,
+    };
+    let along = |e, n| along_speed(&fin, at, e, n);
+    assert!((along(-60_000, 0).unwrap() - 60.0).abs() < 1e-6);
+    assert!((along(60_000, 0).unwrap() + 60.0).abs() < 1e-6);
+    assert!(along(0, 60_000).unwrap().abs() < 1e-6);
+    assert_eq!(along(0, 0), None);
+    assert!(along(0, 1).is_some());
+    assert!(along(1, 0).is_some());
+}
+
+// The velocity is mapped to the final's plane as the final monitor does, so that the two read one
+// velocity: at 19 km from the threshold the mapping differs from the true east and north by
+// the plane's own scale, and the speed is the mapped one.
+// REQ: OA-DSP-171
+#[test]
+fn the_speed_is_the_velocity_mapped_to_the_plane_at_the_aircraft() {
+    use crate::wake_session::{along_speed, geometry, project_speed};
+    use oa_runway::plane::true_velocity_to_local;
+    let cfg = config();
+    let fin = geometry(0, &cfg.finals()[0]).unwrap();
+    let plane = plane_new(41.9, -87.9).unwrap();
+    // 19 km back along the final and 6 km north of its line.
+    let geo = to_geo(
+        &plane,
+        Local {
+            east_m: 12_000.0,
+            north_m: 12_000.0,
+        },
+    )
+    .unwrap();
+    let (east, north) = (-100.0, 30.0);
+    let mapped = true_velocity_to_local(&plane, geo, east, north).unwrap();
+    let want = project_speed(-1.0, 0.0, mapped.east_m, mapped.north_m);
+    let got = along_speed(&fin, geo, -100_000, 30_000).unwrap();
+    assert!((got - want).abs() < 1e-9, "{got} {want}");
+    // And it is not the unmapped one: the scale at that place is worth over 0.03 m/s here.
+    assert!((got - 100.0).abs() > 0.03, "{got}");
+}
+
+// The prediction makes a candidate an alert and its shortfall the greater of the two: the leader
+// that binds is the one with the greatest shortfall at the crossing, and a predicted gap exactly at
+// the minimum is no alert.
+// REQ: OA-DSP-171
+#[test]
+fn the_binding_leader_is_the_greater_shortfall_at_the_crossing_and_a_gap_at_the_minimum_is_none() {
+    let moving = |address, distance_m, speed_mps| Member {
+        distance_m,
+        speed_mps: Some(speed_mps),
+        ..member_at(address, 0.0, 3_000, if address == 12 { B738 } else { A388 })
+    };
+    let bind = |m: &[Member], r: &[(usize, usize, f64)]| {
+        let required = required_of(r);
+        binding_leader(
+            &Ahead {
+                members: m,
+                required: &required,
+                order: &[0, 1],
+                follower: 2,
+                adjacent_ok: true,
+                held: None,
+                margin_m: MARGIN_M,
+                final_index: 0,
+                paired: &[],
+            },
+            &mut in_trail::RefusalCounts::default(),
+            &mut Tally::default(),
+            &mut Vec::new(),
+        )
+        .unwrap()
+    };
+    // The follower at 14,000 m and 100 m/s, the leaders at 50 m/s, normal now. Leader 0 will be
+    // 1,000 m short (8,000 against 9,000) and leader 1 900 m short (3,100 against 4,000), but the
+    // ratio of the two figures is the other way about.
+    let m = [
+        moving(10, 3_000.0, 50.0),
+        moving(11, 5_450.0, 50.0),
+        moving(12, 14_000.0, 100.0),
+    ];
+    let b = bind(&m, &[(0, 2, 9_000.0), (1, 2, 4_000.0)]);
+    assert_eq!(b.leader, 0);
+    assert!((b.predicted_m.unwrap() - 8_000.0).abs() < 1e-9);
+    // A predicted gap exactly the minimum is no alert and so no more severe than a caution now:
+    // leader 1 is 8,000 at the crossing against 8,000 and leader 0 is in caution now.
+    let m = [
+        moving(10, 500.0, 50.0),
+        moving(11, 3_000.0, 50.0),
+        moving(12, 14_000.0, 100.0),
+    ];
+    let b = bind(&m, &[(0, 2, 12_900.0), (1, 2, 8_000.0)]);
+    assert_eq!(b.leader, 0);
+    // A unit under the minimum is an alert and binds.
+    let b = bind(&m, &[(0, 2, 12_900.0), (1, 2, above(8_000.0))]);
+    assert_eq!(b.leader, 1);
+}
+
+// An alert is held on the prediction only if it entered or was last raised on it: one held on the
+// gap now is released as without the prediction.
+// REQ: OA-DSP-171, OA-DSP-170
+#[test]
+fn an_alert_held_on_the_gap_now_is_not_held_on_the_prediction() {
+    use crate::wake_session::cue_state_predicted;
+    let (req, margin) = (13_064.0, 926.0);
+    let st = |held, basis, gap, pred| cue_state_predicted(held, basis, gap, pred, req, margin);
+    let hold = req + RELEASE_M;
+    // Held on the gap now: a predicted gap inside the release bound does not keep it, whatever the
+    // gap now (released to caution here, and to normal beyond the caution margin).
+    assert_eq!(
+        st(CueState::Alert, Basis::Now, 13_300.0, Some(13_100.0)),
+        (CueState::Caution, Basis::Now)
+    );
+    assert_eq!(
+        st(CueState::Alert, Basis::Now, 20_000.0, Some(13_100.0)),
+        (CueState::Normal, Basis::Now)
+    );
+    // Held on the prediction: kept to the release bound, exactly, and not past it.
+    assert_eq!(
+        st(CueState::Alert, Basis::Predicted, 13_300.0, Some(13_100.0)),
+        (CueState::Alert, Basis::Predicted)
+    );
+    assert_eq!(
+        st(
+            CueState::Alert,
+            Basis::Predicted,
+            13_300.0,
+            Some(below(hold))
+        ),
+        (CueState::Alert, Basis::Predicted)
+    );
+    assert_eq!(
+        st(CueState::Alert, Basis::Predicted, 13_300.0, Some(hold)),
+        (CueState::Caution, Basis::Now)
+    );
+    // Either basis is raised again by a predicted gap under the minimum.
+    for basis in [Basis::Now, Basis::Predicted] {
+        assert_eq!(
+            st(CueState::Alert, basis, 20_000.0, Some(below(req))),
+            (CueState::Alert, Basis::Predicted)
+        );
+    }
+    // A basis means nothing without an alert held.
+    for held in [CueState::Normal, CueState::Caution] {
+        assert_eq!(
+            st(held, Basis::Predicted, 20_000.0, Some(13_100.0)),
+            (CueState::Normal, Basis::Now)
+        );
+    }
+}
+
+// The same through frames: the gap at the crossing is the follower's distance less its speed over
+// the leader's 40 s, so a follower speed sets it.
+fn at_prediction(s: &mut WakeSession, t: i64, gap_m: f64, predicted_m: f64) -> WakeCue {
+    let vf = (2_000.0 + gap_m - predicted_m) / 40.0;
+    predicted_frame(s, t, vf, gap_m).cues[0]
+}
+
+// An alert from the gap now, released as on main although the prediction stays inside the release
+// bound; an alert raised on the prediction is held on it; and each way between the two.
+// REQ: OA-DSP-171, OA-DSP-170
+#[test]
+fn the_basis_of_a_held_alert_decides_whether_the_prediction_holds_it() {
+    // 12,964 m is the minimum: now 12,900 (alert), then 13,300 (past the release bound of 13,149.2
+    // and within the caution margin) with 13,100 predicted throughout (inside the release bound).
+    let mut s = session();
+    let c = at_prediction(&mut s, 1, 12_900.0, 13_100.0);
+    assert_eq!((c.state, c.basis), (CueState::Alert, Basis::Now));
+    let c = at_prediction(&mut s, 2, 13_300.0, 13_100.0);
+    assert_eq!(
+        (c.state, c.basis),
+        (CueState::Caution, Basis::Now),
+        "released as on main"
+    );
+    assert_eq!(s.log().len(), 2);
+    assert_eq!(s.log()[1].event, WakeEvent::End(EndReason::Cleared));
+    assert_eq!(s.log()[1].basis, Basis::Now);
+    // Now to predicted: raised by a predicted gap under the minimum (12,900), then held on it.
+    let mut s = session();
+    assert_eq!(
+        at_prediction(&mut s, 1, 12_900.0, 20_000.0).basis,
+        Basis::Now
+    );
+    let c = at_prediction(&mut s, 2, 13_300.0, 12_900.0);
+    assert_eq!((c.state, c.basis), (CueState::Alert, Basis::Predicted));
+    let c = at_prediction(&mut s, 3, 13_300.0, 13_100.0);
+    assert_eq!(
+        (c.state, c.basis),
+        (CueState::Alert, Basis::Predicted),
+        "held on it"
+    );
+    let c = at_prediction(&mut s, 4, 13_300.0, 13_150.0);
+    assert_eq!(
+        (c.state, c.basis),
+        (CueState::Caution, Basis::Now),
+        "released past it"
+    );
+    // One alert throughout, started on the gap now.
+    assert_eq!(s.log().len(), 2);
+    assert_eq!(
+        (s.log()[0].event, s.log()[0].basis),
+        (WakeEvent::Start, Basis::Now)
+    );
+    // Predicted to now: the gap now falls under the minimum while it is held on the prediction,
+    // and from then on it is held on the gap now.
+    let mut s = session();
+    assert_eq!(
+        at_prediction(&mut s, 1, 13_300.0, 12_900.0).basis,
+        Basis::Predicted
+    );
+    let c = at_prediction(&mut s, 2, 12_900.0, 13_100.0);
+    assert_eq!((c.state, c.basis), (CueState::Alert, Basis::Now));
+    let c = at_prediction(&mut s, 3, 13_300.0, 13_100.0);
+    assert_eq!(
+        (c.state, c.basis),
+        (CueState::Caution, Basis::Now),
+        "no longer held on it"
+    );
+    assert_eq!(s.log().len(), 2);
+    assert_eq!(s.log()[0].basis, Basis::Predicted);
+}
+
+/// One frame of the gate's pair: the leader (A388) 3,000 m on the final and the follower (B738)
+/// 3,000 m behind it, the follower `lateral_m` to one side and at `altitude_ft`.
+fn gate_pair(s: &mut WakeSession, t: i64, lateral_m: f64, altitude_ft: i32) -> WakeFrame {
+    gate_frame(
+        s,
+        t,
+        &[
+            track_v(2, 6_000.0, altitude_ft, 0.0, lateral_m),
+            track_v(1, 3_000.0, 3_000, 0.0, 0.0),
+        ],
+    )
+}
+
+// A pair paired on the last scan stays paired until it is clearly outside the gate; a new pair
+// enters only inside it.
+// REQ: OA-DSP-172
+#[test]
+fn a_paired_pair_leaves_the_gate_only_100_m_or_100_ft_past_it() {
+    use crate::wake_session::{gate, Gated};
+    let lead = member_at(1, 0.0, 3_000, A388);
+    let e = member_at(1, 0.0, 3_000, *b"B752");
+    let f = |lateral, alt| member_at(2, lateral, alt, B738);
+    // Lateral, was paired: 862 m is in, a unit over is out; a new pair's edge is 762 m.
+    assert_eq!(gate(&lead, &f(862.0, 3_000), true), None);
+    assert_eq!(
+        gate(&lead, &f(above(862.0), 3_000), true),
+        Some(Gated::Lateral)
+    );
+    assert_eq!(gate(&lead, &f(-862.0, 3_000), true), None);
+    assert_eq!(
+        gate(&lead, &f(-above(862.0), 3_000), true),
+        Some(Gated::Lateral)
+    );
+    assert_eq!(gate(&lead, &f(762.0, 3_000), false), None);
+    assert_eq!(
+        gate(&lead, &f(above(762.0), 3_000), false),
+        Some(Gated::Lateral)
+    );
+    assert_eq!(gate(&lead, &f(800.0, 3_000), false), Some(Gated::Lateral));
+    // Vertical, was paired: 1,099 ft below is in, 1,100 is out; a new pair's edge is 1,000.
+    assert_eq!(gate(&lead, &f(0.0, 1_901), true), None);
+    assert_eq!(gate(&lead, &f(0.0, 1_900), true), Some(Gated::Vertical));
+    assert_eq!(gate(&lead, &f(0.0, 2_001), false), None);
+    assert_eq!(gate(&lead, &f(0.0, 2_000), false), Some(Gated::Vertical));
+    assert_eq!(gate(&lead, &f(0.0, 1_950), false), Some(Gated::Vertical));
+    // Category E: 599 below is in, 600 is out, once paired; 500 for a new pair.
+    assert_eq!(gate(&e, &f(0.0, 2_401), true), None);
+    assert_eq!(gate(&e, &f(0.0, 2_400), true), Some(Gated::Vertical));
+    assert_eq!(gate(&e, &f(0.0, 2_501), false), None);
+    assert_eq!(gate(&e, &f(0.0, 2_500), false), Some(Gated::Vertical));
+    // The lateral reason is still first.
+    assert_eq!(gate(&lead, &f(900.0, 0), true), Some(Gated::Lateral));
+}
+
+// Through frames: a pair at the edge of the gate that jitters across it keeps one alert, one start
+// and no end, laterally and vertically; one that has left the gate clearly is out until it is
+// inside the gate again; and a pair that was not there on the last scan is new.
+// REQ: OA-DSP-172
+#[test]
+fn a_pair_jittering_at_the_edge_of_the_gate_keeps_one_alert_and_one_that_left_is_new_again() {
+    // 760 and 764 m either side of the 762 m edge.
+    let mut s = wide_session();
+    for (t, lateral) in [760.0, 764.0, 760.0, 764.0, 764.0, 760.0]
+        .into_iter()
+        .enumerate()
+    {
+        let f = gate_pair(&mut s, t as i64 + 1, lateral, 3_000);
+        assert_eq!(f.cues.len(), 1, "{lateral}");
+        assert_eq!(f.tally.gated_lateral, 0, "{lateral}");
+    }
+    assert_eq!(s.log().len(), 1);
+    assert_eq!(s.log()[0].event, WakeEvent::Start);
+    // 900 and 1,000 ft below the leader's 3,000 ft, either side of the 1,000 ft edge.
+    let mut s = wide_session();
+    for (t, alt) in [2_100, 2_000, 2_100, 2_000, 2_000, 2_100]
+        .into_iter()
+        .enumerate()
+    {
+        let f = gate_pair(&mut s, t as i64 + 1, 0.0, alt);
+        assert_eq!(f.cues.len(), 1, "{alt}");
+        assert_eq!(f.tally.gated_vertical, 0, "{alt}");
+    }
+    assert_eq!(s.log().len(), 1);
+    // A pair first seen over the edge is not paired, however it came: 764 m, then 1,000 ft.
+    let mut s = wide_session();
+    let f = gate_pair(&mut s, 1, 764.0, 3_000);
+    assert_eq!((f.cues.len(), f.tally.gated_lateral), (0, 1));
+    let f = gate_pair(&mut s, 2, 0.0, 2_000);
+    assert_eq!((f.cues.len(), f.tally.gated_vertical), (0, 1));
+    assert!(s.log().is_empty());
+    // Clearly out (900 m) ends the alert; then 800 m is a new pair and is refused; 760 is paired.
+    let mut s = wide_session();
+    gate_pair(&mut s, 1, 760.0, 3_000);
+    let f = gate_pair(&mut s, 2, 900.0, 3_000);
+    assert_eq!((f.cues.len(), f.tally.gated_lateral), (0, 1));
+    assert_eq!(s.log().len(), 2);
+    assert_eq!(s.log()[1].event, WakeEvent::End(EndReason::NoCue));
+    let f = gate_pair(&mut s, 3, 800.0, 3_000);
+    assert_eq!((f.cues.len(), f.tally.gated_lateral), (0, 1));
+    let f = gate_pair(&mut s, 4, 760.0, 3_000);
+    assert_eq!(f.cues.len(), 1);
+    assert_eq!(s.log().len(), 3);
+    // A frame without the pair forgets it: after 760, nobody, then 800 is a new pair and refused.
+    let mut s = wide_session();
+    gate_pair(&mut s, 1, 760.0, 3_000);
+    gate_frame(&mut s, 2, &[]);
+    let f = gate_pair(&mut s, 3, 800.0, 3_000);
+    assert_eq!((f.cues.len(), f.tally.gated_lateral), (0, 1));
+    // And 860 m and 1,090 ft are kept when paired (and the same pairs are refused when new).
+    let mut s = wide_session();
+    gate_pair(&mut s, 1, 760.0, 3_000);
+    assert_eq!(gate_pair(&mut s, 2, 860.0, 3_000).cues.len(), 1);
+    assert_eq!(gate_pair(&mut s, 3, 864.0, 3_000).cues.len(), 0);
+    let mut s = wide_session();
+    gate_pair(&mut s, 1, 0.0, 2_100);
+    assert_eq!(gate_pair(&mut s, 2, 0.0, 1_910).cues.len(), 1);
+    assert_eq!(gate_pair(&mut s, 3, 0.0, 1_899).cues.len(), 0);
+}
+
+// The pair lists hold every pair of a full frame: 120 pairs of 16 aircraft on a final, on
+// the 8 finals 960, and the session reserves exactly that so that a frame allocates nothing.
+// REQ: OA-DSP-172
+#[test]
+fn the_pair_lists_are_reserved_for_every_pair_of_a_full_frame() {
+    use crate::wake_session::MAX_PAIRS;
+    use oa_terminal_aids::in_trail::MAX_AIRCRAFT;
+    assert_eq!(MAX_PAIRS, 960);
+    assert_eq!(
+        MAX_PAIRS,
+        MAX_FINALS * (MAX_AIRCRAFT * (MAX_AIRCRAFT - 1) / 2)
+    );
+    let s = session();
+    let b = s.buffers();
+    assert!(b[4].1 >= 960 && b[5].1 >= 960, "{b:?}");
+    assert!(b[4].1 < 2 * 960 && b[5].1 < 2 * 960, "{b:?}");
+}
+
+// The pairs that passed the gate are kept within the list's reserve and never grow it: with room
+// for one, two pairs keep the first and the list is not reallocated.
+// REQ: OA-DSP-172
+#[test]
+fn the_passed_pairs_never_grow_the_list_past_its_reserve() {
+    let r = required_of(&[(0, 2, 5_000.0), (1, 2, 4_000.0)]);
+    let m = [
+        Member {
+            distance_m: 0.0,
+            ..member_at(10, 0.0, 3_000, A388)
+        },
+        Member {
+            distance_m: 1_000.0,
+            ..member_at(11, 0.0, 3_000, B744)
+        },
+        Member {
+            distance_m: 9_000.0,
+            ..member_at(12, 0.0, 3_000, B738)
+        },
+    ];
+    let mut now = Vec::with_capacity(1);
+    let (cap, ptr) = (now.capacity(), now.as_ptr());
+    let b = binding_leader(
+        &Ahead {
+            members: &m,
+            required: &r,
+            order: &[0, 1],
+            follower: 2,
+            adjacent_ok: true,
+            held: None,
+            margin_m: MARGIN_M,
+            final_index: 0,
+            paired: &[],
+        },
+        &mut in_trail::RefusalCounts::default(),
+        &mut Tally::default(),
+        &mut now,
+    );
+    assert!(b.is_some());
+    assert_eq!((now.len(), now.capacity(), now.as_ptr()), (1, cap, ptr));
+    // With room for both, both are kept.
+    let mut now = Vec::with_capacity(2);
+    let _ = binding_leader(
+        &Ahead {
+            members: &m,
+            required: &r,
+            order: &[0, 1],
+            follower: 2,
+            adjacent_ok: true,
+            held: None,
+            margin_m: MARGIN_M,
+            final_index: 0,
+            paired: &[],
+        },
+        &mut in_trail::RefusalCounts::default(),
+        &mut Tally::default(),
+        &mut now,
+    );
+    assert_eq!(now.len(), 2);
 }

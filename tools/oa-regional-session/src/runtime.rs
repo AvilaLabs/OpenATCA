@@ -630,6 +630,24 @@ impl RegionalRuntime {
         surveillance::rate_disagrees(&self.surveillance)
     }
 
+    /// The seconds in which the hold raised the feed's expected interval to 1 s, lowered it to
+    /// 15 s, and in which a figure was read at all (row w2-62).
+    pub fn feed_hold_counts(&self) -> (u64, u64, u64) {
+        surveillance::feed_hold_counts(&self.surveillance)
+    }
+
+    /// The histograms of the change of a reported rate and of the gap between reports (row w2-62).
+    pub fn rate_stats(&self) -> &crate::rate_stats::RateStats {
+        surveillance::rate_stats(&self.surveillance)
+    }
+
+    /// The expected report interval of the surveillance feed now, nanoseconds (zero while the
+    /// configured one stands), and the seconds in which the hold to 1 to 15 s changed it
+    /// (row w2-62).
+    pub fn feed_expected_interval(&self) -> (i64, u64) {
+        surveillance::feed_expected_interval(&self.surveillance)
+    }
+
     /// Reads the size of every structure the runtime holds, for the scale tool's memory report.
     /// Read only; nothing in the runtime uses it.
     pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
@@ -5516,13 +5534,35 @@ pub fn regional_new_with_final_monitor_and_profile(
     profile: RegionalRunProfile,
     adaptation: &[u8],
 ) -> Result<RegionalRuntime, String> {
+    regional_new_with_final_monitor_for_facility(
+        "ZAU",
+        model,
+        snapshot_sha256,
+        centre,
+        cfg,
+        profile,
+        adaptation,
+    )
+}
+
+/// [`regional_new_with_final_monitor_and_profile`] for the named facility: `adaptation` is the
+/// `OAFM-1` body for `facility`, which the parser checks against its own `facility=` line.
+pub fn regional_new_with_final_monitor_for_facility(
+    facility: &str,
+    model: Model,
+    snapshot_sha256: [u8; 32],
+    centre: [u8; 4],
+    cfg: SurveillanceConfig,
+    profile: RegionalRunProfile,
+    adaptation: &[u8],
+) -> Result<RegionalRuntime, String> {
     regional_new_with_source_identity_and_checkpoint(
         RegionalModelSource {
             model,
             expected_snapshot_sha256: snapshot_sha256,
             issued_manifest_sha256: None,
             ca_preset: None,
-            final_monitor: issued_final_monitor("ZAU", Some(adaptation))?,
+            final_monitor: issued_final_monitor(facility, Some(adaptation))?,
         },
         centre,
         cfg,
@@ -5573,9 +5613,9 @@ pub fn regional_region_redraw_room(runtime: &RegionalRuntime) -> (usize, usize) 
     surveillance::surveillance_region_redraw_room(&runtime.surveillance)
 }
 
-/// A test gives the scope another centre and range between two frames.
-#[cfg(test)]
-pub(crate) fn regional_set_scope_view_for_test(
+/// The scope takes another centre and range between two frames (`measure_access::set_scope_view`).
+#[cfg(feature = "measure")]
+pub(crate) fn regional_set_scope_view(
     runtime: &mut RegionalRuntime,
     centre_lat_e7: i32,
     centre_lon_e7: i32,

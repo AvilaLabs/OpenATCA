@@ -284,6 +284,7 @@ dependencies = [
  "oa-awc",
  "oa-build-info",
  "oa-ca",
+ "oa-deflate",
  "oa-display",
  "oa-display-present",
  "oa-dof",

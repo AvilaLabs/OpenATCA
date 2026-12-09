@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-033",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "A flyout drawn over a conflict alert, the conflict list or an alert text would hide an alert from the controller while a clearance is being chosen."
+}

@@ -18,8 +18,11 @@
 //! type of its flight (OA-FLT-072) and never anything else; one that is missing or not in the
 //! table is never read as small. An aircraft whose position the tracker does not vouch for stays
 //! in the order, but is never the leader or the follower of a checked pair. A pair's state is
-//! held (OA-DSP-170): entered at its bound, left only past the bound plus a release margin. The
-//! caution margin, the release margin and every limit here are our own, not FAA values.
+//! held (OA-DSP-170): entered at its bound, left only past the bound plus a release margin. A pair
+//! is paired only inside the lateral and vertical gate of 5-5-4g (OA-DSP-172), and also raises an
+//! alert when the gap predicted at the leader's threshold crossing is under the minimum, 5-5-4h
+//! (OA-DSP-171). The caution margin, the release margin and every limit here are our own, not FAA
+//! values, unless a paragraph is named.
 
 use crate::crda_session::{
     approach_line, clip, degrees_e7, integer, refusal_name, stopped_for, ApproachSpec, Stopped,
@@ -27,10 +30,14 @@ use crate::crda_session::{
 use crate::sectors::name_text;
 use crate::surveillance::ObservedTrack;
 use oa_display::core::wake_cue::CueState;
-use oa_runway::plane::{plane_new, to_geo, to_local, Geo, Local, Plane, EXTENT_M};
+use oa_runway::plane::{
+    plane_new, to_geo, to_local, true_velocity_to_local, Geo, Local, Plane, EXTENT_M,
+};
 use oa_terminal_aids::crda::{self, Approach, Mode, Outcome, Point, REFUSALS};
 use oa_terminal_aids::in_trail::{self, Aircraft, Required, MAX_AIRCRAFT};
-use oa_terminal_aids::wake::{self, pair_wake, PairWake, TypeUnknown, METRES_PER_NM};
+use oa_terminal_aids::wake::{
+    self, category_of, pair_wake, Category, PairWake, TypeUnknown, METRES_PER_NM,
+};
 use oa_track_core::{to_e7, NONE_I32};
 
 /// The largest config file, bytes: the CRDA config's.
@@ -39,6 +46,8 @@ pub const MAX_CONFIG_BYTES: usize = crate::crda_session::MAX_CONFIG_BYTES;
 pub const MAX_FINALS: usize = 8;
 /// The most cues one frame keeps: every pair of every final at capacity.
 pub const MAX_CUES: usize = MAX_FINALS * (MAX_AIRCRAFT - 1);
+/// The most pairs a frame can gate: every aircraft with every one ahead of it on every final.
+pub(crate) const MAX_PAIRS: usize = MAX_FINALS * (MAX_AIRCRAFT * (MAX_AIRCRAFT - 1) / 2);
 const _: () = assert!(MAX_CUES <= oa_display::core::wake_cue::MAX_CUES);
 /// The most alert starts and ends the log holds. Our own choice; the rest are counted and the
 /// status row says so.
@@ -49,6 +58,26 @@ pub const MAX_MARGIN_M: u32 = 20_000;
 /// figure the cue shows (OA-DSP-157), so a state is never given up before the figure has moved by
 /// one step. Our own choice, not an FAA value.
 pub const RELEASE_M: f64 = 185.2;
+/// The lateral gate, metres: 2,500 ft (JO 7110.65BB 5-5-4g subparagraphs 1 and 2, "within 2,500
+/// feet"; the note to TBL 5-5-2 makes parallel runways under that apart one runway). A follower
+/// whose lateral offset from the leader differs by more than this is not paired with it.
+pub const LATERAL_GATE_M: f64 = 762.0;
+/// The vertical gate, feet, for a leader of category A to D: a follower this far or further below
+/// the leader's altitude is not paired with it (5-5-4g1, "less than 1,000 feet below").
+pub const VERTICAL_GATE_FT: i32 = 1_000;
+/// The vertical gate for a leader of category E, feet (5-5-4g2, "less than 500 feet below").
+pub const VERTICAL_GATE_E_FT: i32 = 500;
+/// How far past the lateral gate a pair that was paired on the last scan stays paired, metres. Ours
+/// (OA-DSP-172): the tracker's lateral scatter on one aircraft is of this order, so a pair at the
+/// edge does not enter and leave with it.
+pub const GATE_HOLD_LATERAL_M: f64 = 100.0;
+/// How far past the vertical gate a pair that was paired on the last scan stays paired, feet. Ours
+/// (OA-DSP-172): one step of Mode C altitude.
+pub const GATE_HOLD_VERTICAL_FT: i32 = 100;
+/// The slowest leader a crossing is predicted for, metres per second. Ours.
+pub const MIN_LEADER_SPEED_MPS: f64 = 20.0;
+/// The longest time to the leader's crossing a gap is predicted over, seconds. Ours.
+pub const PREDICTION_HORIZON_S: f64 = 120.0;
 /// The least caution margin a config may state, metres: the least whole number not under
 /// [`RELEASE_M`]. The release bound of an alert (the required distance plus [`RELEASE_M`]) then
 /// lies under the caution bound (the required distance plus the margin), so a gap that opens by
@@ -350,6 +379,43 @@ pub fn tenths_nm_round(metres: f64) -> u16 {
     clamp_tenths((metres * 10.0 / METRES_PER_NM).round())
 }
 
+/// What a cue's state is on.
+// A7.2: cold enum, size guard waived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Basis {
+    /// The gap now.
+    Now,
+    /// An alert from the gap predicted at the leader's crossing of the threshold alone.
+    Predicted,
+}
+
+impl Basis {
+    /// The name in the alert log.
+    pub fn name(self) -> &'static str {
+        match self {
+            Basis::Now => "NOW",
+            Basis::Predicted => "PREDICTED",
+        }
+    }
+}
+
+/// Pairs the gate refused and crossings not predicted, over one frame, each pair of a follower
+/// and an aircraft ahead of it counted once.
+// A7.2: cold struct, size guard waived; one per frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Pairs refused for a lateral offset over [`LATERAL_GATE_M`].
+    pub gated_lateral: u32,
+    /// Pairs refused for a follower [`VERTICAL_GATE_FT`] (or [`VERTICAL_GATE_E_FT`]) or more below.
+    pub gated_vertical: u32,
+    /// Crossings not predicted: an aircraft of the pair has no velocity.
+    pub no_velocity: u32,
+    /// Crossings not predicted: the leader is under [`MIN_LEADER_SPEED_MPS`] or moving away.
+    pub slow_leader: u32,
+    /// Crossings not predicted: the leader is more than [`PREDICTION_HORIZON_S`] from it.
+    pub over_horizon: u32,
+}
+
 /// One cue kept: a trailing aircraft, the aircraft ahead of it and where the pair stands.
 // A7.2: cold struct, size guard waived; at most MAX_CUES per frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -360,8 +426,12 @@ pub struct WakeCue {
     pub follower: u32,
     pub leader: u32,
     pub state: CueState,
+    /// What the state is on: the gap now, or the predicted gap for an alert from it alone.
+    pub basis: Basis,
     /// The distance between them along the final, metres, and the wake distance required.
     pub gap_m: f64,
+    /// The gap the state is on: [`Self::gap_m`], or for [`Basis::Predicted`] the predicted gap.
+    pub basis_gap_m: f64,
     pub required_m: f64,
     /// The trailing aircraft's position.
     pub from_lat_e7: i32,
@@ -387,6 +457,8 @@ pub struct WakeFrame {
     pub log_lost: u32,
     /// Cues whose binding leader is not the aircraft next ahead (OA-DSP-156).
     pub non_adjacent: u32,
+    /// Pairs the gate refused and crossings not predicted (OA-DSP-171, OA-DSP-172).
+    pub tally: Tally,
     /// The frame had no track product, so no aircraft was looked at.
     pub tracks_unavailable: bool,
 }
@@ -402,6 +474,7 @@ impl Clone for WakeFrame {
             trail: self.trail,
             log_lost: self.log_lost,
             non_adjacent: self.non_adjacent,
+            tally: self.tally,
             tracks_unavailable: self.tracks_unavailable,
         }
     }
@@ -416,6 +489,7 @@ impl WakeFrame {
             trail: in_trail::RefusalCounts::default(),
             log_lost: 0,
             non_adjacent: 0,
+            tally: Tally::default(),
             tracks_unavailable: false,
         }
     }
@@ -426,6 +500,7 @@ impl WakeFrame {
         self.region = crda::RefusalCounts::default();
         self.trail = in_trail::RefusalCounts::default();
         self.non_adjacent = 0;
+        self.tally = Tally::default();
         self.tracks_unavailable = false;
     }
 
@@ -450,12 +525,15 @@ impl WakeFrame {
 
     /// The text for the track-loss row, only when something is wrong: a pair had no cue, a check
     /// was refused, the log is full, a cue kept was outside the picture, or the tracks were
-    /// unavailable. It is [`Self::status_text`] and, for cues outside the picture, ` OFF PICTURE
+    /// unavailable, or a crossing was not predicted for want of a velocity (a degradation; the
+    /// gate's refusals and a slow or distant leader are normal and are on the status row alone,
+    /// OA-DSP-158). It is [`Self::status_text`] and, for cues outside the picture, ` OFF PICTURE
     /// n`. `None` otherwise: when every cue is drawn the cues are the status.
     pub fn strip_text(&self, off_picture: u32) -> Option<String> {
         if !self.tracks_unavailable
             && self.not_drawn() == 0
             && self.log_lost == 0
+            && self.tally.no_velocity == 0
             && off_picture == 0
         {
             return None;
@@ -502,6 +580,11 @@ impl WakeFrame {
         }
         add("ALERT LOG FULL", self.log_lost);
         add("BINDING NOT ADJACENT", self.non_adjacent);
+        add("GATED LATERAL", self.tally.gated_lateral);
+        add("GATED VERTICAL", self.tally.gated_vertical);
+        add("PREDICTION NO VELOCITY", self.tally.no_velocity);
+        add("PREDICTION LEADER SLOW", self.tally.slow_leader);
+        add("PREDICTION OVER HORIZON", self.tally.over_horizon);
         text
     }
 }
@@ -535,8 +618,10 @@ pub struct WakeLogEntry {
     pub follower: u32,
     pub leader: u32,
     pub event: WakeEvent,
+    /// The gap the alert was on (the predicted gap for a predicted alert) and the distance required.
     pub gap_m: f64,
     pub required_m: f64,
+    pub basis: Basis,
 }
 
 /// An alert in force.
@@ -547,6 +632,7 @@ pub(crate) struct OpenAlert {
     leader: u32,
     gap_m: f64,
     required_m: f64,
+    basis: Basis,
 }
 
 impl OpenAlert {
@@ -568,6 +654,7 @@ impl OpenAlertForTests {
             leader: 1,
             gap_m: 1.0,
             required_m: 2.0,
+            basis: Basis::Now,
         })
     }
 }
@@ -579,6 +666,31 @@ pub(crate) struct HeldPair {
     follower: u32,
     leader: u32,
     state: CueState,
+    /// What the state was on, so that an alert held on the gap now is not held on the prediction.
+    basis: Basis,
+}
+
+/// A pair that passed the gate on a scan (OA-DSP-172).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PairKey {
+    final_index: u8,
+    follower: u32,
+    leader: u32,
+}
+
+/// The pairs that passed the gate on the last scan and on this one, each reserved at [`MAX_PAIRS`].
+struct Paired {
+    last: Vec<PairKey>,
+    now: Vec<PairKey>,
+}
+
+impl Paired {
+    fn new() -> Self {
+        Self {
+            last: Vec::with_capacity(MAX_PAIRS),
+            now: Vec::with_capacity(MAX_PAIRS),
+        }
+    }
 }
 
 /// The leader a follower was held to on the last scan, if it had a cue.
@@ -588,17 +700,17 @@ fn held_leader(held: &[HeldPair], final_index: u8, follower: u32) -> Option<u32>
         .map(|h| h.leader)
 }
 
-/// The state a pair held on the last scan: normal for a pair that held none, which includes one
-/// that has just formed.
-fn held_state(held: &[HeldPair], final_index: u8, follower: u32, leader: u32) -> CueState {
+/// The state a pair held on the last scan and what it was on: normal on the gap now for a pair that
+/// held none, which includes one that has just formed.
+fn held_state(held: &[HeldPair], final_index: u8, follower: u32, leader: u32) -> (CueState, Basis) {
     held.iter()
         .find(|h| (h.final_index, h.follower, h.leader) == (final_index, follower, leader))
-        .map_or(CueState::Normal, |h| h.state)
+        .map_or((CueState::Normal, Basis::Now), |h| (h.state, h.basis))
 }
 
 /// One final with its plane (about the threshold) and the library's inputs, made once.
 #[derive(Clone, Copy)]
-struct FinalGeometry {
+pub(crate) struct FinalGeometry {
     plane: Plane,
     approach: Approach,
     floor_ft: i32,
@@ -607,7 +719,7 @@ struct FinalGeometry {
     cos: f64,
 }
 
-fn geometry(index: usize, spec: &ApproachSpec) -> Result<FinalGeometry, String> {
+pub(crate) fn geometry(index: usize, spec: &ApproachSpec) -> Result<FinalGeometry, String> {
     let label = format!("wake final {} ({})", index + 1, name_text(&spec.name));
     let plane = plane_new(degrees_e7(spec.lat_e7), degrees_e7(spec.lon_e7))
         .ok_or_else(|| format!("{label} has no local plane at its threshold"))?;
@@ -651,6 +763,11 @@ pub(crate) struct Member {
     pub(crate) lat_e7: i32,
     pub(crate) lon_e7: i32,
     pub(crate) ty: [u8; 4],
+    /// The pressure altitude, feet; only read where the aircraft has one (`trouble` says when not).
+    pub(crate) altitude_ft: i32,
+    /// The speed toward the threshold along the final, metres per second: the tracker's filtered
+    /// ground velocity along the course. `None` when the track has no velocity (exactly zero).
+    pub(crate) speed_mps: Option<f64>,
     /// Why a pair holding this aircraft cannot be checked, if it cannot.
     pub(crate) trouble: Option<NotChecked>,
 }
@@ -662,6 +779,8 @@ pub(crate) const EMPTY_MEMBER: Member = Member {
     lat_e7: 0,
     lon_e7: 0,
     ty: [0; 4],
+    altitude_ft: 0,
+    speed_mps: None,
     trouble: None,
 };
 
@@ -699,6 +818,8 @@ pub struct WakeSession {
     frame: WakeFrame,
     /// The pairs with a cue after the last frame, reserved at [`MAX_CUES`].
     held: Vec<HeldPair>,
+    /// The pairs that passed the gate on the last scan, and the scan being made (OA-DSP-172).
+    paired: Paired,
     open: Vec<OpenAlert>,
     scratch: Vec<OpenAlert>,
     log: Vec<WakeLogEntry>,
@@ -713,6 +834,8 @@ impl Clone for WakeSession {
         finals.extend_from_slice(&self.finals);
         let mut held = Vec::with_capacity(MAX_CUES);
         held.extend_from_slice(&self.held);
+        let mut paired = Paired::new();
+        paired.last.extend_from_slice(&self.paired.last);
         let mut open = Vec::with_capacity(MAX_CUES);
         open.extend_from_slice(&self.open);
         let mut log = Vec::with_capacity(MAX_LOG);
@@ -725,6 +848,7 @@ impl Clone for WakeSession {
             finals,
             frame: self.frame.clone(),
             held,
+            paired,
             open,
             scratch: Vec::with_capacity(MAX_CUES),
             log,
@@ -750,6 +874,7 @@ impl WakeSession {
             finals,
             frame: WakeFrame::new(),
             held: Vec::with_capacity(MAX_CUES),
+            paired: Paired::new(),
             open: Vec::with_capacity(MAX_CUES),
             scratch: Vec::with_capacity(MAX_CUES),
             log: Vec::with_capacity(MAX_LOG),
@@ -769,7 +894,7 @@ impl WakeSession {
     /// The address and room of every buffer a frame writes, for the tests: a frame that
     /// allocated would move one or grow it.
     #[cfg(test)]
-    pub(crate) fn buffers(&self) -> [(usize, usize); 4] {
+    pub(crate) fn buffers(&self) -> [(usize, usize); 6] {
         #[allow(clippy::ptr_arg)]
         fn of<T>(v: &Vec<T>) -> (usize, usize) {
             (v.as_ptr() as usize, v.capacity())
@@ -777,7 +902,17 @@ impl WakeSession {
         // The two alert lists swap places each frame, so they are given in order of address.
         let mut lists = [of(&self.open), of(&self.scratch)];
         lists.sort_unstable();
-        [of(&self.frame.cues), of(&self.held), lists[0], lists[1]]
+        // The two pair lists swap places each frame, too.
+        let mut pairs = [of(&self.paired.last), of(&self.paired.now)];
+        pairs.sort_unstable();
+        [
+            of(&self.frame.cues),
+            of(&self.held),
+            lists[0],
+            lists[1],
+            pairs[0],
+            pairs[1],
+        ]
     }
 
     /// The room of the reserved types buffer, for the tests.
@@ -833,10 +968,11 @@ impl WakeSession {
 
     /// The alert log as the run's `wake-alerts.tsv`: a header, then one line for each start and
     /// end in the order they happened. The time is the frame's, nanoseconds; the addresses are hex;
-    /// the gap and the required distance are metres to a decimetre.
+    /// the gap and the required distance are metres to a decimetre; the basis is `NOW` or
+    /// `PREDICTED` (OA-DSP-171).
     pub fn log_tsv(&self) -> String {
         let mut text = String::from(
-            "OA_REGIONAL_WAKE_ALERTS\t1\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\n",
+            "OA_REGIONAL_WAKE_ALERTS\t2\ntime_ns\tfinal\tfollower\tleader\tevent\tend_reason\tgap_m\trequired_m\tbasis\n",
         );
         for entry in &self.log {
             let name = self
@@ -849,8 +985,13 @@ impl WakeSession {
                 WakeEvent::End(EndReason::NoCue) => ("END", "NO CUE"),
             };
             text.push_str(&format!(
-                "{}\t{name}\t{:06X}\t{:06X}\t{event}\t{reason}\t{:.1}\t{:.1}\n",
-                entry.time_ns, entry.follower, entry.leader, entry.gap_m, entry.required_m
+                "{}\t{name}\t{:06X}\t{:06X}\t{event}\t{reason}\t{:.1}\t{:.1}\t{}\n",
+                entry.time_ns,
+                entry.follower,
+                entry.leader,
+                entry.gap_m,
+                entry.required_m,
+                entry.basis.name()
             ));
         }
         text
@@ -869,6 +1010,7 @@ impl WakeSession {
         types: &[(u32, [u8; 4])],
     ) {
         self.frame.clear();
+        self.paired.now.clear();
         if !available {
             self.frame.tracks_unavailable = true;
         } else {
@@ -883,6 +1025,7 @@ impl WakeSession {
                         types,
                     },
                     &self.held,
+                    &mut self.paired,
                     &mut self.frame,
                 );
             }
@@ -894,7 +1037,9 @@ impl WakeSession {
             follower: cue.follower,
             leader: cue.leader,
             state: cue.state,
+            basis: cue.basis,
         }));
+        std::mem::swap(&mut self.paired.last, &mut self.paired.now);
         self.update_log(time_ns);
     }
 
@@ -911,8 +1056,9 @@ impl WakeSession {
                     final_index: cue.final_index,
                     follower: cue.follower,
                     leader: cue.leader,
-                    gap_m: cue.gap_m,
+                    gap_m: cue.basis_gap_m,
                     required_m: cue.required_m,
+                    basis: cue.basis,
                 }),
         );
         now.sort_unstable_by_key(OpenAlert::key);
@@ -1001,6 +1147,7 @@ pub(crate) fn push_log(
         event,
         gap_m: alert.gap_m,
         required_m: alert.required_m,
+        basis: alert.basis,
     });
 }
 
@@ -1061,11 +1208,40 @@ fn members_of(
             lat_e7: track.lat_e7,
             lon_e7: track.lon_e7,
             ty: type_of(inputs.types, track.address),
+            altitude_ft: track.altitude_ft,
+            speed_mps: along_speed(fin, geo, track.east_mmps, track.north_mmps),
             trouble,
         };
         n += 1;
     }
     (members, n, extra)
+}
+
+/// The speed toward the threshold along the final, metres per second, from the tracker's filtered
+/// ground velocity in millimetres per second at `geo`, mapped to the final's plane as the final
+/// monitor does (`true_velocity_to_local`) so that both read one velocity. A velocity of exactly
+/// zero east and north is no velocity, and so is one the plane cannot map.
+pub(crate) fn along_speed(
+    fin: &FinalGeometry,
+    geo: Geo,
+    east_mmps: i32,
+    north_mmps: i32,
+) -> Option<f64> {
+    if east_mmps == 0 && north_mmps == 0 {
+        return None;
+    }
+    let local = true_velocity_to_local(
+        &fin.plane,
+        geo,
+        f64::from(east_mmps) / 1000.0,
+        f64::from(north_mmps) / 1000.0,
+    )?;
+    Some(project_speed(fin.sin, fin.cos, local.east_m, local.north_m))
+}
+
+/// A local velocity along the course: east times the sine of the course plus north times its cosine.
+pub(crate) fn project_speed(sin: f64, cos: f64, east_mps: f64, north_mps: f64) -> f64 {
+    east_mps * sin + north_mps * cos
 }
 
 /// The required wake distance of every ordered pair, by position in `members`; zero where there is
@@ -1114,6 +1290,103 @@ pub(crate) struct Binding {
     pub(crate) required_m: f64,
     /// Whether the leader is the aircraft next ahead.
     pub(crate) adjacent: bool,
+    /// The gap predicted at the leader's crossing of the threshold, when it is predicted.
+    pub(crate) predicted_m: Option<f64>,
+}
+
+/// Why a pair is refused by the gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gated {
+    Lateral,
+    Vertical,
+}
+
+/// Whether the follower is outside the gate of the leader's flight path (OA-DSP-172): lateral
+/// offsets more than [`LATERAL_GATE_M`] apart, or the follower [`VERTICAL_GATE_FT`] (a category E
+/// leader, [`VERTICAL_GATE_E_FT`]) or more below the leader's altitude. A pair paired on the last
+/// scan (`was_paired`) is refused only past the gate by [`GATE_HOLD_LATERAL_M`] or
+/// [`GATE_HOLD_VERTICAL_FT`]. The lateral reason comes first.
+pub(crate) fn gate(leader: &Member, follower: &Member, was_paired: bool) -> Option<Gated> {
+    let (hold_m, hold_ft) = if was_paired {
+        (GATE_HOLD_LATERAL_M, GATE_HOLD_VERTICAL_FT)
+    } else {
+        (0.0, 0)
+    };
+    if (follower.lateral_m - leader.lateral_m).abs() > LATERAL_GATE_M + hold_m {
+        return Some(Gated::Lateral);
+    }
+    let limit = match category_of(&leader.ty) {
+        Ok(Category::E) => VERTICAL_GATE_E_FT,
+        _ => VERTICAL_GATE_FT,
+    } + hold_ft;
+    if i64::from(leader.altitude_ft) - i64::from(follower.altitude_ft) >= i64::from(limit) {
+        return Some(Gated::Vertical);
+    }
+    None
+}
+
+/// What the gap at the leader's crossing of the threshold is, or why it is not predicted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Prediction {
+    /// The predicted gap, metres.
+    Gap(f64),
+    NoVelocity,
+    LeaderSlow,
+    OverHorizon,
+}
+
+/// The gap at the moment the leader crosses the threshold (JO 7110.65BB 5-5-4h), from both
+/// aircraft's speeds along the final, held constant (OA-DSP-171). A leader at the threshold has
+/// crossed: the gap is the gap now. Otherwise the crossing is `leader_m / leader_mps` seconds away
+/// and the follower, at its speed (taken as zero when it is moving away), is that much nearer.
+/// Not predicted when either has no velocity, when the leader is under [`MIN_LEADER_SPEED_MPS`]
+/// (or moving away), or when the crossing is more than [`PREDICTION_HORIZON_S`] seconds away.
+pub(crate) fn predicted_gap(
+    leader_m: f64,
+    leader_mps: Option<f64>,
+    follower_m: f64,
+    follower_mps: Option<f64>,
+) -> Prediction {
+    if leader_m <= 0.0 {
+        return Prediction::Gap(follower_m - leader_m);
+    }
+    let (Some(vl), Some(vf)) = (leader_mps, follower_mps) else {
+        return Prediction::NoVelocity;
+    };
+    if vl < MIN_LEADER_SPEED_MPS {
+        return Prediction::LeaderSlow;
+    }
+    if leader_m > PREDICTION_HORIZON_S * vl {
+        return Prediction::OverHorizon;
+    }
+    Prediction::Gap(follower_m - vf.max(0.0) * (leader_m / vl))
+}
+
+/// The state of a pair and what it is on: [`cue_state_held`] from the gap now, raised to an alert
+/// when the predicted gap is under the required distance (entered), or while it is under the
+/// required distance plus [`RELEASE_M`] with an alert held (OA-DSP-171). The state from the gap
+/// now is never lowered by the prediction.
+pub fn cue_state_predicted(
+    held: CueState,
+    held_basis: Basis,
+    gap_m: f64,
+    predicted_m: Option<f64>,
+    required_m: f64,
+    margin_m: f64,
+) -> (CueState, Basis) {
+    let now = cue_state_held(held, gap_m, required_m, margin_m);
+    // Only an alert that entered or was last raised on the prediction is held on it.
+    let kept_on_prediction = held == CueState::Alert && held_basis == Basis::Predicted;
+    if now == CueState::Alert {
+        return (now, Basis::Now);
+    }
+    let raised = predicted_m
+        .is_some_and(|p| p < required_m || (kept_on_prediction && p < required_m + RELEASE_M));
+    if raised {
+        (CueState::Alert, Basis::Predicted)
+    } else {
+        (now, Basis::Now)
+    }
 }
 
 /// What `binding_leader` reads: the members of a final, the required distance of each ordered
@@ -1129,6 +1402,9 @@ pub(crate) struct Ahead<'a> {
     pub(crate) adjacent_ok: bool,
     pub(crate) held: Option<u32>,
     pub(crate) margin_m: f64,
+    /// The final, and the pairs that passed the gate on the last scan (OA-DSP-172).
+    pub(crate) final_index: u8,
+    pub(crate) paired: &'a [PairKey],
 }
 
 /// How severe a pair is on its own, from nothing to an alert.
@@ -1142,8 +1418,11 @@ fn severity(state: CueState) -> u8 {
 
 /// The binding leader of a follower among the aircraft ahead of it (OA-DSP-156, OA-DSP-170). An
 /// aircraft ahead is a candidate when the pair can be checked (the adjacent one only when
-/// `adjacent_ok`) and its minimum is a distance the check takes; one whose minimum is not is left
-/// out and counted in `trail`, by the library's own reason. The most severe candidate binds (alert
+/// `adjacent_ok`), the follower is inside the leader's gate ([`gate`]; a pair refused is counted in
+/// `tally`) and its minimum is a distance the check takes; one whose minimum is not is left
+/// out and counted in `trail`, by the library's own reason. A predicted gap under the minimum (OA-DSP-171)
+/// makes a candidate an alert and its shortfall the greater of the two; a crossing not predicted is
+/// counted in `tally`. The most severe candidate binds (alert
 /// over caution over normal, each as [`cue_state`] gives it from the pair alone), and among
 /// candidates of that severity the largest shortfall, the minimum less the gap, the nearer leader
 /// on a tie and then the lower address. The leader the follower was held to on the last scan stays
@@ -1152,6 +1431,8 @@ fn severity(state: CueState) -> u8 {
 pub(crate) fn binding_leader(
     a: &Ahead<'_>,
     trail: &mut in_trail::RefusalCounts,
+    tally: &mut Tally,
+    now: &mut Vec<PairKey>,
 ) -> Option<Binding> {
     let f = a.members.get(a.follower)?;
     // The binding candidate, its shortfall and its severity; and the held leader's.
@@ -1162,6 +1443,30 @@ pub(crate) fn binding_leader(
         let l = a.members.get(index)?;
         if (adjacent && !a.adjacent_ok) || (!adjacent && wake_of(l, f).is_err()) {
             continue;
+        }
+        let key = PairKey {
+            final_index: a.final_index,
+            follower: f.address,
+            leader: l.address,
+        };
+        // A pair paired on the last scan stays paired a little past the gate (OA-DSP-172).
+        let was = gate(l, f, false).is_some() && a.paired.contains(&key);
+        match gate(l, f, was) {
+            Some(Gated::Lateral) => {
+                tally.gated_lateral = tally.gated_lateral.saturating_add(1);
+                continue;
+            }
+            Some(Gated::Vertical) => {
+                tally.gated_vertical = tally.gated_vertical.saturating_add(1);
+                continue;
+            }
+            None => {
+                // Within the reserve, so that a frame allocates nothing; a pair with no room is
+                // gated afresh on the next scan.
+                if now.len() < now.capacity() {
+                    now.push(key);
+                }
+            }
         }
         let required_m = a
             .required
@@ -1181,13 +1486,36 @@ pub(crate) fn binding_leader(
             continue;
         }
         let gap_m = f.distance_m - l.distance_m;
-        let shortfall = required_m - gap_m;
-        let rank = severity(cue_state(gap_m, required_m, a.margin_m));
+        let predicted_m = match predicted_gap(l.distance_m, l.speed_mps, f.distance_m, f.speed_mps)
+        {
+            Prediction::Gap(g) => Some(g),
+            Prediction::NoVelocity => {
+                tally.no_velocity = tally.no_velocity.saturating_add(1);
+                None
+            }
+            Prediction::LeaderSlow => {
+                tally.slow_leader = tally.slow_leader.saturating_add(1);
+                None
+            }
+            Prediction::OverHorizon => {
+                tally.over_horizon = tally.over_horizon.saturating_add(1);
+                None
+            }
+        };
+        // The prediction only adds: the shortfall and the severity are those of the gap now, raised
+        // by the predicted gap when that is the shorter.
+        let mut shortfall = required_m - gap_m;
+        let mut rank = severity(cue_state(gap_m, required_m, a.margin_m));
+        if let Some(p) = predicted_m.filter(|p| *p < required_m) {
+            rank = rank.max(severity(CueState::Alert));
+            shortfall = shortfall.max(required_m - p);
+        }
         let this = Binding {
             leader: index,
             gap_m,
             required_m,
             adjacent,
+            predicted_m,
         };
         if kept.is_none() && a.held == Some(l.address) {
             kept = Some((this, shortfall, rank));
@@ -1222,6 +1550,7 @@ fn evaluate_final(
     margin_m: f64,
     inputs: Inputs<'_>,
     held: &[HeldPair],
+    paired: &mut Paired,
     frame: &mut WakeFrame,
 ) {
     let (members, n, extra) = members_of(fin, inputs, frame);
@@ -1292,8 +1621,10 @@ fn evaluate_final(
                 adjacent_ok,
                 held: before,
                 margin_m,
+                final_index: u8::try_from(index).unwrap_or(u8::MAX),
+                paired: &paired.last,
             };
-            binding_leader(&search, &mut frame.trail)
+            binding_leader(&search, &mut frame.trail, &mut frame.tally, &mut paired.now)
         }) else {
             continue;
         };
@@ -1311,13 +1642,26 @@ fn evaluate_final(
         if !bound.adjacent {
             frame.non_adjacent = frame.non_adjacent.saturating_add(1);
         }
-        let before = held_state(held, final_index, follower.address, leader.address);
+        let (before, held_basis) = held_state(held, final_index, follower.address, leader.address);
+        let (state, basis) = cue_state_predicted(
+            before,
+            held_basis,
+            bound.gap_m,
+            bound.predicted_m,
+            bound.required_m,
+            margin_m,
+        );
         frame.cues.push(WakeCue {
             final_index,
             follower: follower.address,
             leader: leader.address,
-            state: cue_state_held(before, bound.gap_m, bound.required_m, margin_m),
+            state,
+            basis,
             gap_m: bound.gap_m,
+            basis_gap_m: match (basis, bound.predicted_m) {
+                (Basis::Predicted, Some(p)) => p,
+                _ => bound.gap_m,
+            },
             required_m: bound.required_m,
             from_lat_e7: follower.lat_e7,
             from_lon_e7: follower.lon_e7,

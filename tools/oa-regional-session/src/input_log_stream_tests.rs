@@ -59,20 +59,8 @@ fn product_sources() -> Vec<(&'static str, &'static str)> {
             include_str!("bin/regional-console.rs"),
         ),
         (
-            "bin/regional-recovery-worker.rs",
-            include_str!("bin/regional-recovery-worker.rs"),
-        ),
-        (
             "bin/regional-recording-import.rs",
             include_str!("bin/regional-recording-import.rs"),
-        ),
-        (
-            "bin/regional-nuisance.rs",
-            include_str!("bin/regional-nuisance.rs"),
-        ),
-        (
-            "bin/regional-scale-load.rs",
-            include_str!("bin/regional-scale-load.rs"),
         ),
     ]
 }

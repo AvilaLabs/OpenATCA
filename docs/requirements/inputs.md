@@ -1153,7 +1153,7 @@ Everything else is refused with a typed error. Pure core.
   `acAddress`, `status`) and flight-plan field (`acid`, `acType`, both beacon codes, both altitudes,
   `airport`, `runway`, both flight-rule fields, `ECID`, `sfpn`, `ptdTime`, entry and exit fix, `type`,
   `status`, `delete`, `suspended`) in fixed integer units named in the field (1e-7 degree, Unix ms, feet,
-  cm/s, feet per minute); no floating point is used.
+  hundredths of a knot, feet per minute); no floating point is used.
 - **OA-STD-004** A field absent from a record clears only its own presence bit and is no error; a
   position or velocity half without a readable partner is refused as an incomplete pair.
 - **OA-STD-005** A field that is present but malformed (syntax, range, empty, too long) is a counted
@@ -1225,6 +1225,13 @@ Everything else is refused with a typed error. Pure core.
   range is a field error), TAIS flight-plan `delete` and `suspended` decode as booleans, and every other
   skipped path is counted per path.
 - **OA-STD-047** A Mode S address is exactly six hex digits; any other length is a counted field error.
+- **OA-STD-048** The units of the TAIS track fields were checked against the same aircraft's ADS-B (matched by
+  Mode S address, on a recorded day) and are: `lat` and `lon` WGS-84 degrees, `mrtTime` ISO-8601 UTC,
+  `acAddress` the 24-bit Mode S address in hexadecimal (`000000` for none), `reportedAltitude` feet (whole
+  hundreds), `vx` and `vy` knots east and north (not metres per second), `vVert` feet per minute. The parser
+  keeps `vx` and `vy` in hundredths of a knot (`vx_kt_e2`, `vy_kt_e2`). `vxRaw`, `vyRaw` and `vVertRaw` are
+  not read and their unit is unknown. The comparison numbers come from FAA data and are not in the
+  repository (crates/oa-stdds/README.md).
 - **OA-STD-028** The TAIS record header decodes: `recType`, `recSrc`, `recSTARSSrcID` as codes,
   `recSTARSTimestamp` as milliseconds since midnight (ASSUMED from the observed digits; range 0 to 24 h) and
   `recSAFAReceiptTime` as ISO-8601. The stats count the latency (receipt time of day minus STARS time of

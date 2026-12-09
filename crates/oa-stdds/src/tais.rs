@@ -13,15 +13,19 @@
 //! the STARS Cartesian position by a point-of-tangency calculation; either way the published
 //! position is geodetic, so no site-relative x/y is read here.
 //!
-//! Units (the FIXM mapping converts velocity from m/s to km/h, so the native unit is m/s;
-//! the FIXM sample shows altitude in feet and vertical rate in feet per minute):
-//! * `lat`, `lon`: decimal degrees, kept as 1e-7 degree. ASSUMED WGS-84 degrees.
-//! * `mrtTime`: ISO-8601 UTC, kept as Unix milliseconds. ASSUMED `xs:dateTime` with `Z`.
-//! * `reportedAltitude` and the plan altitudes: feet. ASSUMED feet, not hundreds of feet.
-//! * `vx`, `vy`: metres per second east and north, kept as centimetres per second. ASSUMED m/s
-//!   and ASSUMED x east, y north (the FIXM mapping calls them track velocity x and y).
-//! * `vVert`: feet per minute. ASSUMED.
-//! * `acAddress`: the 24-bit Mode S address as hexadecimal. ASSUMED hex text.
+//! Units, checked against the same aircraft's ADS-B on 9 Dec 2026 (README, "Units checked against
+//! ADS-B", OA-STD-048). The FIXM mapping converts velocity from m/s to km/h, but the native
+//! STDDS values are not m/s:
+//! * `lat`, `lon`: WGS-84 decimal degrees, kept as 1e-7 degree. CHECKED.
+//! * `mrtTime`: ISO-8601 UTC (`xs:dateTime` with `Z`), kept as Unix milliseconds. CHECKED.
+//! * `reportedAltitude` and the plan altitudes: feet, not hundreds of feet. CHECKED for the
+//!   reported altitude (always whole hundreds of feet); the plan altitudes are read the same way,
+//!   not checked.
+//! * `vx`, `vy`: KNOTS, east and north, kept as hundredths of a knot. CHECKED (speed equals the
+//!   ADS-B ground speed, bearing equals the ADS-B track). `vxRaw`, `vyRaw` and `vVertRaw` are
+//!   not read; their unit is unknown.
+//! * `vVert`: feet per minute. CHECKED.
+//! * `acAddress`: the 24-bit Mode S address as hexadecimal; `000000` is sent for none. CHECKED.
 //! * beacon codes: four octal digits, kept as the digits read as a decimal number.
 //! * `trackNum`: the STARS track number, decimal.
 //!
@@ -136,6 +140,7 @@ const ALT: Val = Val::Int {
     lo: -2_000,
     hi: 100_000,
 };
+/// Knots in hundredths: 3,000 kt either way is far past any aircraft.
 const VEL: Val = Val::Scaled {
     scale: 2,
     lo: -300_000,
@@ -355,10 +360,10 @@ pub struct TaisRecord {
     pub requested_alt_ft: Option<i32>,
     /// `flightPlan/assignedAltitude` in feet (ASSUMED feet).
     pub assigned_alt_ft: Option<i32>,
-    /// `track/vx` in centimetres per second (ASSUMED published in m/s, east).
-    pub vx_cmps: Option<i32>,
-    /// `track/vy` in centimetres per second (ASSUMED published in m/s, north).
-    pub vy_cmps: Option<i32>,
+    /// `track/vx` in hundredths of a knot, east (checked against ADS-B ground speed, OA-STD-048).
+    pub vx_kt_e2: Option<i32>,
+    /// `track/vy` in hundredths of a knot, north (checked against ADS-B ground speed, OA-STD-048).
+    pub vy_kt_e2: Option<i32>,
     /// `track/vVert` in feet per minute (ASSUMED).
     pub vvert_ftmin: Option<i32>,
     /// `track/trackNum`.
@@ -628,8 +633,8 @@ fn record(
         reported_alt_ft: i32_of(TaisField::ReportedAltitude),
         requested_alt_ft: i32_of(TaisField::RequestedAltitude),
         assigned_alt_ft: i32_of(TaisField::AssignedAltitude),
-        vx_cmps: i32_of(TaisField::Vx),
-        vy_cmps: i32_of(TaisField::Vy),
+        vx_kt_e2: i32_of(TaisField::Vx),
+        vy_kt_e2: i32_of(TaisField::Vy),
         vvert_ftmin: i32_of(TaisField::VVert),
         track_num: u32_of(TaisField::TrackNum),
         sfpn: u32_of(TaisField::Sfpn),

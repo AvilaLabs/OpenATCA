@@ -5,12 +5,14 @@ mod ord_map;
 
 pub mod desk;
 pub mod drill;
+pub mod flyout;
 pub mod guide;
 pub mod handoff;
 pub mod jobs;
 pub mod script;
 pub mod select;
 pub mod terrain;
+pub mod textsize;
 
 extern crate alloc;
 use alloc::string::String;
@@ -27,7 +29,9 @@ use oa_display::core::{
         DisplayList, ListCaps, ALIGN_LEFT, ALIGN_RIGHT,
     },
     project::{project, projection_new, Projection},
-    raster::{frame_len, rasterize_in, render_in, FrameSpec, RenderError},
+    raster::{
+        frame_digest, frame_len, rasterize_in, rasterize_over_in, render_in, FrameSpec, RenderError,
+    },
     traffic::{
         caps_add, targets_clear, targets_new, targets_push, traffic_caps, BlockDestination,
         BlockOwnership, Target, TargetSet, TrafficError, TrafficStats, DEFAULT_STYLE,
@@ -39,6 +43,8 @@ use oa_display::core::{
 
 use handoff::{Handoff, HandoffTable};
 use oa_display::core::console::{DemoUnit, HandoffEntry};
+use oa_display::core::entry_line::EntryLine;
+use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_flight::{
     flight_get, flights_apply, flights_new, key_gufi, op_new, Alt, FlightConfig, FlightKey,
     FlightTable, Outcome, ALT_SIMPLE, OP_ADDRESS, OP_IDENTITY, OP_REQUEST, OP_SET_PLAN, ST_ACTIVE,
@@ -639,10 +645,23 @@ pub struct DemoEngine {
     ca_closed: oa_ca::AlertLog,
     ca_events: oa_ca::EventLog,
     safety_inhibits: InhibitTable,
-    input: [u8; 96],
-    input_len: usize,
+    /// The entry line: what is typed and not yet entered, its cursor and mode, and the line to recall.
+    line: EntryLine,
+    /// The flyout open on an aircraft's block, if one is, and the entries the fourth line and the reported altitude hold.
+    flyout: flyout::FlyoutState,
+    /// The flyout and the notes under the blocks, drawn over the frame from a list of their own.
+    overlay: DisplayList,
     /// How the position draws: the ERAM look for the recorded demo, whose sector is in an en route centre.
     look: Look,
+    /// The scope's text size, percent of today's (OA-DEMO-031), and every size it draws at.
+    text_percent: u16,
+    sizes: TextSizes,
+    /// The room of the display list at 100 percent; larger text adds [`HEADER_LINES_MAX`] lines of header text to it.
+    base_caps: ListCaps,
+    /// The area of the sector's interior the conflict alert banner covered in the last frame, pixels.
+    banner_cover: u32,
+    /// The height of the header band in the last frame, pixels.
+    header_height: u32,
     /// The destination each aircraft's full block names, in address order, from the flight plans.
     destinations: Vec<BlockDestination>,
     /// The view that fits the position worked: the centre of its ring and the range that holds it.
@@ -926,6 +945,7 @@ impl DemoEngine {
             fit_centre.0,
             fit_centre.1,
             f64::from(position.range_nm),
+            DEMO_HEADER_PX,
         )?;
         let style = DEMO_STYLE;
         let t_caps = traffic_caps(cap, &style)?;
@@ -973,10 +993,8 @@ impl DemoEngine {
             }
             MapKind::Custom(data) => data.caps(),
         };
-        let display_list = list_new(caps_add(
-            &caps_add(&caps, &map_caps)?,
-            &drill::notice_caps(),
-        )?)?;
+        let list_caps = caps_add(&caps_add(&caps, &map_caps)?, &drill::notice_caps())?;
+        let display_list = list_new(list_caps)?;
         let target_set = targets_new(cap)?;
         let target_views = Vec::with_capacity(cap);
         let target_positions = Vec::with_capacity(cap);
@@ -1060,13 +1078,19 @@ impl DemoEngine {
             ca_closed: oa_ca::alert_log_new(cap * (cap - 1) / 2).map_err(EngineError::Config)?,
             ca_events: oa_ca::event_log_new(cap).map_err(EngineError::Config)?,
             safety_inhibits: inhibits_new(),
-            input: [0; 96],
-            input_len: 0,
+            line: EntryLine::new(),
+            flyout: flyout::FlyoutState::new(),
+            overlay: list_new(flyout::overlay_caps())?,
             look: if config.recorded {
                 Look::Eram
             } else {
                 Look::Product
             },
+            text_percent: 100,
+            sizes: TEXT_SIZES_TODAY,
+            base_caps: list_caps,
+            banner_cover: 0,
+            header_height: DEMO_HEADER_PX,
             destinations: Vec::new(),
             fit_centre,
             fit_range_nm,
@@ -1147,6 +1171,9 @@ impl DemoEngine {
         if !down || repeat {
             return Ok(());
         }
+        if self.apply_entry_key(hid_usage, modifiers) {
+            return Ok(());
+        }
         if modifiers == 0 && self.apply_view_key(hid_usage)? {
             return Ok(());
         }
@@ -1154,25 +1181,15 @@ impl DemoEngine {
             return self.submit_entry();
         }
         if hid_usage == 0x2A {
-            if self.input_len > 0 {
-                self.input_len -= 1;
-                if let Some(byte) = self.input.get_mut(self.input_len) {
-                    *byte = 0;
-                }
-            }
+            self.line.backspace();
             return Ok(());
         }
         let Some(ch) = hid_ascii(hid_usage, modifiers) else {
             self.counters.input_keys_unmapped = self.counters.input_keys_unmapped.saturating_add(1);
             return Ok(());
         };
-        if self.input_len >= self.input.len() {
+        if self.line.type_char(ch).is_err() {
             self.counters.input_buffer_full = self.counters.input_buffer_full.saturating_add(1);
-            return Ok(());
-        }
-        if let Some(slot) = self.input.get_mut(self.input_len) {
-            *slot = ch;
-            self.input_len += 1;
         }
         Ok(())
     }
@@ -1317,13 +1334,53 @@ impl DemoEngine {
 
     /// What has been typed in the entry line and not yet entered.
     pub fn entry_text(&self) -> &str {
-        ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default()).unwrap_or("")
+        self.line.text()
     }
 
-    /// Empties the entry line.
+    /// Empties the entry line. The line to recall is kept.
     pub fn clear_entry(&mut self) {
-        self.input.fill(0);
-        self.input_len = 0;
+        self.line.clear();
+    }
+
+    /// The traffic style of the scope at the text size chosen: the demo's own, with the data block at its size.
+    pub(super) fn demo_style(&self) -> oa_display::core::traffic::TrafficStyle {
+        oa_display::core::traffic::TrafficStyle {
+            block_px: self.sizes.block,
+            ..DEMO_STYLE
+        }
+    }
+
+    /// Draws the display list, and the overlay over it when there is one, into the pixels; the digest of the frame.
+    fn rasterize_frame(&mut self, overlaid: bool) -> Result<[u8; 32], EngineError> {
+        Ok(if self.frame_digests && !overlaid {
+            render_in(
+                &self.display_list,
+                &self.frame_spec,
+                &mut self.pixels,
+                eram::palette_of(self.look),
+            )?
+        } else {
+            rasterize_in(
+                &self.display_list,
+                &self.frame_spec,
+                &mut self.pixels,
+                eram::palette_of(self.look),
+            )?;
+            // The flyout and the notes under the blocks come from a list of their own, over the frame of the scope.
+            if overlaid {
+                rasterize_over_in(
+                    &self.overlay,
+                    &self.frame_spec,
+                    &mut self.pixels,
+                    eram::palette_of(self.look),
+                )?;
+            }
+            if self.frame_digests {
+                frame_digest(&self.frame_spec, &self.pixels)?
+            } else {
+                [0; 32]
+            }
+        })
     }
 
     /// Builds the workstation frame with the actual CA state and explicit unconfigured nets.
@@ -1333,14 +1390,26 @@ impl DemoEngine {
         self.rebuild_targets()?;
         self.own_sector_blocks();
         list_clear(&mut self.display_list);
+        // Above 100 percent the header band takes the height its rows need; at 100 it is today's constant.
+        let plan = (self.config.recorded && self.text_percent > 100)
+            .then(|| self.header_plan(self.text_percent));
+        let header_px = plan.as_ref().map_or(DEMO_HEADER_PX, |p| p.height);
+        self.header_height = header_px;
         self.projection = demo_projection(
             self.config.recorded,
             self.view_centre_lat_e7,
             self.view_centre_lon_e7,
             f64::from(self.position.range_nm),
+            header_px,
         )?;
-        draw_map(&mut self.display_list, &self.projection, &self.map)?;
+        draw_map(
+            &mut self.display_list,
+            &self.projection,
+            &self.map,
+            self.text_percent,
+        )?;
         let alert_marks = self.ca_block_marks();
+        let demo_style = self.demo_style();
         let interaction_frame = &self.interaction;
         let drawn = build_r_side(
             &mut self.display_list,
@@ -1349,18 +1418,22 @@ impl DemoEngine {
                 ellipsoid: &self.ellipsoid,
                 position: &self.position,
                 targets: &self.target_set,
-                traffic_style: &DEMO_STYLE,
+                traffic_style: &demo_style,
                 interaction: interaction_frame,
                 entry_receipt: self.receipt.as_ref(),
                 ownership: &self.ownership,
                 alerts: &alert_marks,
                 look: self.look,
                 destinations: &self.destinations,
+                text_percent: self.text_percent,
+                status_percent: self.text_percent.min(textsize::HEADER_CAP_PERCENT),
             },
         )?;
         self.last_traffic = drawn.traffic;
         self.draw_raw_picture()?;
-        if self.config.recorded {
+        if let Some(plan) = &plan {
+            textsize::place_interaction_rows(&mut self.display_list, plan);
+        } else if self.config.recorded {
             lift_interaction_text(&mut self.display_list);
         }
         let mut block_boxes = Vec::with_capacity(self.target_positions.len());
@@ -1370,6 +1443,7 @@ impl DemoEngine {
             &self.target_positions,
             oa_display::core::traffic::targets_columns(&self.target_set).callsign,
             !self.config.recorded,
+            self.sizes.block,
             &mut block_boxes,
         )?;
         self.note_drawn(&block_boxes);
@@ -1377,7 +1451,9 @@ impl DemoEngine {
         self.counters.label_overlap_pairs = overlaps as u64;
         self.counters.label_overlap_pairs_outside_terminal = outside_overlaps as u64;
         self.counters.label_overlap_pairs_inside_terminal = inside_overlaps as u64;
-        if self.config.recorded {
+        if let Some(plan) = &plan {
+            self.draw_status_rows_scaled(plan)?;
+        } else if self.config.recorded {
             self.draw_recorded_status()?;
         } else {
             draw_demo_safety_status(
@@ -1386,6 +1462,7 @@ impl DemoEngine {
                 &self.safety_inhibits,
                 self.current_ns,
                 (self.counters.ca_open_alerts, self.counters.ca_cycles),
+                &self.sizes,
             )?;
         }
         self.draw_drill_notices()?;
@@ -1402,34 +1479,21 @@ impl DemoEngine {
             push_text(
                 &mut self.display_list,
                 (900 * 16, 28 * 16),
-                12,
+                self.sizes.legend,
                 ALIGN_LEFT,
                 oa_display::core::palette::DIM_TEXT,
                 15,
                 oa_display::core::text::text_str(&range_text),
             )?;
         }
+        let mut overlaid = false;
         if self.config.recorded {
             self.draw_entry_lines()?;
             self.retitle_selection()?;
             self.draw_selection_marks()?;
+            overlaid = self.draw_overlay()?;
         }
-        self.digest = if self.frame_digests {
-            render_in(
-                &self.display_list,
-                &self.frame_spec,
-                &mut self.pixels,
-                eram::palette_of(self.look),
-            )?
-        } else {
-            rasterize_in(
-                &self.display_list,
-                &self.frame_spec,
-                &mut self.pixels,
-                eram::palette_of(self.look),
-            )?;
-            [0; 32]
-        };
+        self.digest = self.rasterize_frame(overlaid)?;
         self.counters.frames_rendered = self.counters.frames_rendered.saturating_add(1);
         self.view_sequence = self
             .view_sequence
@@ -1535,7 +1599,7 @@ impl DemoEngine {
         };
         let (w, h) = (self.frame_spec.width as i32, self.frame_spec.height as i32);
         let top = if self.config.recorded {
-            DEMO_HEADER_PX as i32
+            self.header_px() as i32
         } else {
             SCOPE_TOP_PX
         };
@@ -1591,15 +1655,21 @@ impl DemoEngine {
             });
             lines.push(line);
         }
-        let pitch =
-            i32::try_from(alert_list::pitch_px(alert_list::SIZE).unwrap_or(16)).unwrap_or(16);
+        let size = self.sizes.alert_list;
+        let pitch = i32::try_from(alert_list::pitch_px(size).unwrap_or(16)).unwrap_or(16);
         let x = (self.frame_spec.width as i32 - alert_list::MARGIN_PX) * 16;
+        // Under the header band when the text is larger, which grows; at 100 percent where it always stood.
+        let top = if self.text_percent > 100 && self.config.recorded {
+            self.header_px() as i32 + 8
+        } else {
+            CA_LIST_TOP_PX
+        };
         for (n, line) in lines.iter().enumerate() {
-            let y = (CA_LIST_TOP_PX + n as i32 * pitch) * 16;
+            let y = (top + n as i32 * pitch) * 16;
             push_text(
                 &mut self.display_list,
                 (x, y),
-                alert_list::SIZE,
+                size,
                 ALIGN_RIGHT,
                 palette::ALERT,
                 oa_display::core::safety::LAYER_BANNER,
@@ -1623,13 +1693,20 @@ impl DemoEngine {
             .map(|(row, _)| row.split_once('/').unwrap_or((row.as_str(), "")))
             .collect();
         let more = order.len().saturating_sub(rows.len());
-        let origin = (BANNER_LEFT_PX, DEMO_HEADER_PX as i32 + BANNER_GAP_PX);
-        self.banner_box = Some(eram::push_conflict_banner(
+        let mut origin = (BANNER_LEFT_PX, self.header_px() as i32 + BANNER_GAP_PX);
+        self.banner_cover = 0;
+        if self.text_percent > 100 && self.config.recorded {
+            let (spot, cover) = self.banner_spot(rows.len(), more);
+            origin = spot;
+            self.banner_cover = cover;
+        }
+        self.banner_box = Some(eram::push_conflict_banner_at(
             &mut self.display_list,
             origin,
             &rows,
             more,
             oa_display::core::safety::LAYER_BANNER_BG - 1,
+            self.sizes.banner,
         )?);
         Ok(())
     }
@@ -1748,12 +1825,17 @@ impl DemoEngine {
     /// The entry being typed and the answer to the last one, under the scope.
     fn draw_entry_lines(&mut self) -> Result<(), EngineError> {
         use oa_display::core::palette;
-        let typed = ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default())
-            .unwrap_or_default();
+        let typed = self.line.text().to_ascii_uppercase();
         let mut entry = String::from("> ");
-        entry.push_str(&typed.to_ascii_uppercase());
-        // The font has no underscore glyph, so the cursor is a bar.
+        // The font has no underscore glyph, so the cursor is a bar, where the next character goes.
+        let (before, after) = typed.split_at(self.line.cursor().min(typed.len()));
+        entry.push_str(before);
         entry.push('|');
+        entry.push_str(after);
+        // Insert is the mode that is not the default, and says so.
+        if !self.line.overstrike() {
+            entry.push_str("  INS");
+        }
         push_text(
             &mut self.display_list,
             (
@@ -1780,13 +1862,11 @@ impl DemoEngine {
         )?;
         // The header band is opaque and above the map, as the console band is below it: the status rows and the
         // readout stand on it, and no map line that runs out of the map area is seen through them.
+        let header_bottom = self.header_px() as i32 * 16;
         push_rect(
             &mut self.display_list,
             (0, 0),
-            (
-                self.frame_spec.width as i32 * 16,
-                DEMO_HEADER_PX as i32 * 16,
-            ),
+            (self.frame_spec.width as i32 * 16, header_bottom),
             palette::BACKGROUND,
             14,
         )?;
@@ -2105,8 +2185,8 @@ impl DemoEngine {
             .checked_add(1)
             .ok_or(EngineError::Workstation("input sequence exhausted"))?;
         self.counters.input_commands = self.counters.input_commands.saturating_add(1);
-        let input = ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default())
-            .map_err(|_| EngineError::Workstation("entry buffer is not UTF-8"))?;
+        let typed = self.line.take();
+        let input = typed.as_str();
         let selected = interaction::selected_address(&self.interaction)
             .and_then(|addr| self.index_of_address(addr));
         let key = selected.map_or_else(
@@ -2137,8 +2217,6 @@ impl DemoEngine {
             self.counters.input_command_refused =
                 self.counters.input_command_refused.saturating_add(1);
         }
-        self.input.fill(0);
-        self.input_len = 0;
         Ok(())
     }
 
@@ -2250,11 +2328,9 @@ impl DemoEngine {
             .checked_add(1)
             .ok_or(EngineError::Workstation("input sequence exhausted"))?;
         self.counters.input_commands = self.counters.input_commands.saturating_add(1);
-        let line = ::core::str::from_utf8(self.input.get(..self.input_len).unwrap_or_default())
-            .map_err(|_| EngineError::Workstation("entry buffer is not UTF-8"))?
-            .to_ascii_uppercase();
-        self.input.fill(0);
-        self.input_len = 0;
+        // The line entered is the one the recall key puts back, in capitals as the log keeps it.
+        let line = self.line.take().to_ascii_uppercase();
+        self.line.remember(&line);
         let answer = match self.apply_recorded_entry(&line) {
             Ok(text) => text,
             Err(text) => {
@@ -2317,8 +2393,12 @@ impl DemoEngine {
             What::Accept(unit) => self.accept_handoff(address, unit),
             What::Offer(unit) => {
                 self.require_owned(address)?;
+                self.free_text_blocks_handoff(address)?;
                 self.offer_handoff(address, unit)
             }
+            What::FreeText(text) => self.apply_free_text(address, Some(&text)),
+            What::FreeTextClear => self.apply_free_text(address, None),
+            What::ReportedAltitude(hundreds) => self.apply_reported_altitude(address, hundreds),
             What::Clearance(clearance) => {
                 self.require_owned(address)?;
                 self.clear_aircraft(address, clearance)
@@ -2338,7 +2418,8 @@ impl DemoEngine {
         let unit_word = unit_of;
         // How many words follow the verb before the identifier.
         let arity = |verb: &str| match verb {
-            "ASSIGNED" | "QZ" | "HEADING" | "SPEED" | "HO_OFFER" | "HO_ACCEPT" | "HO" => Some(1),
+            "ASSIGNED" | "QZ" | "HEADING" | "SPEED" | "HO_OFFER" | "HO_ACCEPT" | "HO" | "QS"
+            | "REPORTED" => Some(1),
             "RESUME" | "ACCEPT" => Some(0),
             _ => None,
         };
@@ -2351,6 +2432,9 @@ impl DemoEngine {
             }
             _ => (words, None),
         };
+        if let Some(read) = Self::read_note_entry(head) {
+            return read.map(|what| Entry::new(what, flid));
+        }
         match head {
             ["SELECT", word] => {
                 return Ok(match self.resolve_flid(word) {
@@ -3256,6 +3340,12 @@ enum What {
     /// A flight identifier alone.
     Bare,
     Clearance(Clearance),
+    /// `QS` and a word: free text on the fourth line (OA-UI-036).
+    FreeText(String),
+    /// `QS CLEAR`: the text off the fourth line.
+    FreeTextClear,
+    /// `REPORTED` and hundreds of feet: a pilot-reported altitude for an aircraft with no Mode C (OA-UI-037).
+    ReportedAltitude(u32),
     Offer(DemoUnit),
     Accept(Option<DemoUnit>),
 }
@@ -3524,6 +3614,7 @@ fn draw_demo_safety_status(
     inhibits: &InhibitTable,
     now_ns: i64,
     (alerts, ca_cycles): (u64, u64),
+    sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
     use oa_display::core::palette;
     // Before the first scan the net has not reported, and that is a start, not a fault.
@@ -3541,16 +3632,24 @@ fn draw_demo_safety_status(
             }
         );
     if starting {
-        oa_display::core::safety::build_ca_starting(list, (8 * 16, 50 * 16), ALIGN_LEFT)?;
+        oa_display::core::safety::build_ca_starting_with(
+            list,
+            (8 * 16, 50 * 16),
+            ALIGN_LEFT,
+            sizes,
+        )?;
     } else {
-        oa_display::core::safety::build_ca_status(
+        oa_display::core::safety::build_ca_status_with(
             list,
             states,
             inhibits,
             now_ns,
             alerts,
-            (8 * 16, 50 * 16),
-            ALIGN_LEFT,
+            oa_display::core::safety::CaStatusPlace {
+                at: (8 * 16, 50 * 16),
+                align: ALIGN_LEFT,
+            },
+            sizes,
         )?;
     }
     let lines = [
@@ -3562,7 +3661,7 @@ fn draw_demo_safety_status(
         push_text(
             list,
             (8 * 16, (68 + n as i32 * 14) * 16),
-            10,
+            sizes.status_area,
             ALIGN_LEFT,
             palette::DIM_TEXT,
             15,
@@ -3612,7 +3711,7 @@ fn text_bounds(list: &DisplayList, start: usize, end: usize) -> LabelBounds {
         chars,
         (end - start) as u32,
         if end - start > 1 {
-            14
+            oa_display::core::traffic::block_pitch(size) as u32
         } else {
             u32::from(size) + 2
         },
@@ -3808,8 +3907,15 @@ fn declutter_labels(
     positions: &[(i32, i32)],
     callsigns: &[[u8; 8]],
     ord: bool,
+    block_px: u8,
     drawn: &mut Vec<(usize, LabelBounds)>,
 ) -> Result<(usize, usize, usize, usize), DisplayError> {
+    // A block hangs 14 px right of its symbol and half its nominal height (30 px at size 10) above it, its rows a pitch
+    // apart; the height and the pitch grow with the text.
+    let (above, pitch) = (
+        30 * i32::from(block_px) / i32::from(oa_display::core::traffic::BLOCK_SIZE),
+        oa_display::core::traffic::block_pitch(block_px),
+    );
     // The block of the ERAM look has a fourth row, the destination; the preview's has three.
     let max_rows = if ord { 3 } else { 4 };
     let mut origin = [0usize; ENGINE_CAPACITY];
@@ -3845,7 +3951,7 @@ fn declutter_labels(
     let mut block_count = 0;
     for (source, &center) in targets.iter().enumerate() {
         let old_x = center.0 + 14 * 16;
-        let old_y = center.1 - 30 * 16;
+        let old_y = center.1 - above * 16;
         let Some(start) = (cursor..list.texts.x.len()).find(|&n| {
             list.texts.layer.get(n) == Some(&10)
                 && list.texts.x.get(n) == Some(&old_x)
@@ -3861,7 +3967,7 @@ fn declutter_labels(
                 .texts
                 .y
                 .get(end)
-                .is_some_and(|&y| y == old_y + (end - start) as i32 * 14 * 16)
+                .is_some_and(|&y| y == old_y + (end - start) as i32 * pitch * 16)
         {
             end += 1;
         }
@@ -4113,7 +4219,7 @@ fn fit_ring(ring: &[(i32, i32)], lat: i32, lon: i32) -> ((i32, i32), u16) {
         ((i64::from(lo0) + i64::from(lo1)) / 2) as i32,
     );
     const PROBE_NM: f64 = 100.0;
-    let Ok(probe) = demo_projection(true, centre.0, centre.1, PROBE_NM) else {
+    let Ok(probe) = demo_projection(true, centre.0, centre.1, PROBE_NM, DEMO_HEADER_PX) else {
         return fallback;
     };
     let (cx, cy) = (probe.cx16, probe.cy16);
@@ -4156,6 +4262,7 @@ fn demo_projection(
     lat_e7: i32,
     lon_e7: i32,
     range_nm: f64,
+    header_px: u32,
 ) -> Result<Projection, DisplayError> {
     if recorded {
         projection_new(
@@ -4164,7 +4271,7 @@ fn demo_projection(
             range_nm,
             SCOPE_FRAME_PX,
             DEMO_CONSOLE_TOP_PX,
-            DEMO_HEADER_PX,
+            header_px,
         )
     } else {
         projection_new(
@@ -4298,7 +4405,9 @@ fn draw_sector_overlay(
     list: &mut DisplayList,
     projection: &Projection,
     data: &MapData,
+    percent: u16,
 ) -> Result<(), DisplayError> {
+    let label_px = textsize::scaled(percent, 9);
     use oa_display::core::palette;
     for line in &data.airways {
         let mut previous = None;
@@ -4322,7 +4431,7 @@ fn draw_sector_overlay(
             push_text(
                 list,
                 (at.0 + if west { -9 * 16 } else { 9 * 16 }, at.1 - 4 * 16),
-                9,
+                label_px,
                 if west { ALIGN_RIGHT } else { ALIGN_LEFT },
                 colour,
                 6,
@@ -4337,7 +4446,7 @@ fn draw_sector_overlay(
             push_text(
                 list,
                 at,
-                9,
+                label_px,
                 if west { ALIGN_RIGHT } else { ALIGN_LEFT },
                 palette::NEIGHBOUR_HIGH,
                 7,
@@ -4360,10 +4469,12 @@ fn draw_map(
     list: &mut DisplayList,
     projection: &Projection,
     map: &MapKind,
+    percent: u16,
 ) -> Result<(), DisplayError> {
     use oa_display::core::palette;
+    let label_px = textsize::scaled(percent, 9);
     match map {
-        MapKind::Ord => draw_public_map(list, projection),
+        MapKind::Ord => draw_public_map(list, projection, percent),
         MapKind::Custom(data) => {
             for line in &data.polylines {
                 let mut previous = None;
@@ -4375,7 +4486,7 @@ fn draw_map(
                     previous = at;
                 }
             }
-            draw_sector_overlay(list, projection, data)?;
+            draw_sector_overlay(list, projection, data, percent)?;
             let mut ring = None;
             for &(lat, lon) in &data.sector {
                 let at = project(projection, lat, lon);
@@ -4390,7 +4501,7 @@ fn draw_map(
                     push_text(
                         list,
                         (at.0 + 5 * 16, at.1 + 5 * 16),
-                        9,
+                        label_px,
                         ALIGN_LEFT,
                         palette::DIM_TEXT,
                         6,
@@ -4400,10 +4511,10 @@ fn draw_map(
             }
             for (lat, lon, name) in &data.notes {
                 if let Some(at) = project(projection, *lat, *lon) {
-                    push_text(list, at, 9, ALIGN_LEFT, palette::DIM_TEXT, 6, name)?;
+                    push_text(list, at, label_px, ALIGN_LEFT, palette::DIM_TEXT, 6, name)?;
                 }
             }
-            if let Some(label) = &data.label {
+            if let Some(label) = data.label.as_ref().filter(|_| percent == 100) {
                 // Two rows: whose the sector is, and the position and the centre it is inside.
                 let (whose, position) = label.split_once("  POSITION ").unwrap_or((label, ""));
                 let mut rows = [(whose, 0_usize), ("", 1)];
@@ -4420,7 +4531,7 @@ fn draw_map(
                     push_text(
                         list,
                         (8 * 16, STATUS_ROWS_PX.get(n).copied().unwrap_or(0) * 16),
-                        9,
+                        label_px,
                         ALIGN_LEFT,
                         palette::DIM_TEXT,
                         15,
@@ -4434,7 +4545,7 @@ fn draw_map(
                     push_text(
                         list,
                         (at.0 + 6 * 16, at.1 + 6 * 16),
-                        9,
+                        label_px,
                         ALIGN_LEFT,
                         palette::AIRPORT,
                         6,
@@ -4448,8 +4559,13 @@ fn draw_map(
 }
 
 /// Fixed map primitives use only the source-pinned public CIFP constant table.
-fn draw_public_map(list: &mut DisplayList, projection: &Projection) -> Result<(), DisplayError> {
+fn draw_public_map(
+    list: &mut DisplayList,
+    projection: &Projection,
+    percent: u16,
+) -> Result<(), DisplayError> {
     use oa_display::core::palette;
+    let (small, kord) = (textsize::scaled(percent, 9), textsize::scaled(percent, 10));
     for route in ord_map::ROUTES {
         let mut previous = None;
         for &(lat, lon, name, synthetic_direct) in *route {
@@ -4482,7 +4598,7 @@ fn draw_public_map(list: &mut DisplayList, projection: &Projection) -> Result<()
                     push_text(
                         list,
                         (at.0 + 4 * 16, at.1 + 4 * 16),
-                        9,
+                        small,
                         ALIGN_LEFT,
                         palette::DIM_TEXT,
                         4,
@@ -4505,7 +4621,7 @@ fn draw_public_map(list: &mut DisplayList, projection: &Projection) -> Result<()
                 push_text(
                     list,
                     (a.0 + 4 * 16, a.1 - 14 * 16),
-                    9,
+                    small,
                     ALIGN_LEFT,
                     palette::AIRPORT,
                     6,
@@ -4519,7 +4635,7 @@ fn draw_public_map(list: &mut DisplayList, projection: &Projection) -> Result<()
         push_text(
             list,
             (at.0 + 7 * 16, at.1 + 7 * 16),
-            10,
+            kord,
             ALIGN_LEFT,
             palette::AIRPORT,
             6,
@@ -4889,6 +5005,7 @@ mod tests {
                 &[(419_800_000, -878_000_000)],
                 &[*b"ABC1\0\0\0\0"],
                 ord,
+                10,
                 &mut drawn,
             )?;
             assert_eq!(counts.0, 1);
@@ -6500,6 +6617,54 @@ mod tests {
         Ok(())
     }
 
+    // A pilot-reported altitude is taken for an aircraft the surveillance gives no altitude for, and for no other. The cut has
+    // none of the first kind (every report has an altitude), so the altitude is taken off the frame's table here.
+    // REQ: OA-UI-037
+    #[test]
+    #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+    fn a_reported_altitude_is_taken_for_an_aircraft_with_no_mode_c_and_is_only_a_note(
+    ) -> Result<(), super::EngineError> {
+        let mut engine = cleared_engine()?;
+        type_line(&mut engine, "select a30001")?;
+        type_line(&mut engine, "reported 110")?;
+        assert!(
+            engine.response.contains("HAS A MODE C ALTITUDE"),
+            "{}",
+            engine.response
+        );
+        assert_eq!(engine.reported_altitude_of(0xA3_0001), None);
+        // No Mode C: the aircraft's altitude is not known to the display.
+        let ix = engine
+            .target_views
+            .iter()
+            .position(|v| v.address == 0xA3_0001)
+            .unwrap();
+        engine.target_alts[ix] = super::NO_ALT;
+        type_line(&mut engine, "reported 110")?;
+        assert_eq!(engine.response, "ACCEPTED");
+        assert_eq!(engine.reported_altitude_of(0xA3_0001), Some(11_000));
+        // Entered again it is the new value, and `ASSIGNED` is the pilot's own clearance, left as it was.
+        type_line(&mut engine, "reported 125 dal530")?;
+        assert_eq!(engine.reported_altitude_of(0xA3_0001), Some(12_500));
+        assert_eq!(engine.counters.pilot_clearances, 0);
+        // The flyout of an aircraft with no Mode C offers assigned and reported altitudes, the reported first.
+        engine.drawn_aircraft.iter_mut().for_each(|a| {
+            a.block = a.block.or(Some([300, 300, 360, 340]));
+            a.alt_row = a.block.map(|b| [b[0], b[1] + 10, b[2], b[1] + 20]);
+        });
+        assert!(engine.open_flyout(super::flyout::Kind::Altitude, 0xA3_0001));
+        let view = engine.flyout_view().unwrap();
+        let words: Vec<&str> = view.rows.iter().map(|r| r.1.as_str()).collect();
+        assert_eq!(&words[..2], ["ASG", "RPT"]);
+        assert_eq!(words[2], "UP");
+        assert_eq!(words[words.len() - 1], "DOWN");
+        assert_eq!(
+            engine.choice_entry(0xA3_0001, super::flyout::Choice::Reported(110)),
+            "REPORTED 110 DAL530"
+        );
+        Ok(())
+    }
+
     // REQ: OA-DEMO-008
     #[test]
     fn a_selected_aircraft_flies_the_clearance_and_the_pilot_reads_it_back(
@@ -6697,8 +6862,7 @@ mod tests {
             assert!(session.enter(line).is_err(), "{line}");
             // Nothing was typed, nothing was submitted, nothing was drawn and nothing was logged.
             let engine = session.engine();
-            assert_eq!(engine.input_len, 0, "{line}");
-            assert!(engine.input.iter().all(|&b| b == 0), "{line}");
+            assert_eq!(engine.line.len(), 0, "{line}");
             assert_eq!(engine.counters, before, "{line}");
             assert_eq!(engine.response, "DAL530 120", "{line}");
             assert_eq!(session.log().entries.len(), 1, "{line}");

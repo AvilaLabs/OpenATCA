@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 //! CLI shell for normalized regional-session input staging and composed offline execution.
+//!
+//! Program class: offline tool (it reads files and writes files; no operator works at it).
 
 use std::env;
 use std::fs::{self, OpenOptions};

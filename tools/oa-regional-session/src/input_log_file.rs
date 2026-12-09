@@ -4,16 +4,19 @@
 
 use crate::fill_monitor::FillSample;
 use crate::input_log::{
-    defers_digest, replay_stream, Applied, Evidence, InputSide, LogFault, LogInput, LogStop,
-    SessionLog,
+    defers_digest, replay_stream, Applied, Durable, Evidence, InputSide, LogFault, LogInput,
+    LogStop, SessionLog,
 };
 use crate::runtime::{
     regional_defer_digests, regional_held_digests, regional_take_held_digests, RegionalRuntime,
 };
+use crate::scale_memory::{Bytes, Rows};
 use oa_display::core::raster_inc::HELD_MAX;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// Records and bytes one file-backed log may hold (an hour of ticks is well inside both).
 const MAX_RECORDS: u64 = 1 << 24;
@@ -59,6 +62,228 @@ pub(crate) fn create_new(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
+/// Where a log's bytes go: one file, or the rolling window of compressed chunks.
+// A7.2: cold enum, size guard waived; one per run.
+enum Sink {
+    Plain(File),
+    Rolling(Box<Rolling>),
+}
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Sink::Plain(file) => file.write(buf),
+            Sink::Rolling(rolling) => rolling.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Sink::Plain(file) => file.flush(),
+            Sink::Rolling(rolling) => rolling.flush(),
+        }
+    }
+}
+
+impl Durable for Sink {
+    fn make_durable(&mut self) -> std::io::Result<()> {
+        match self {
+            Sink::Plain(file) => file.sync_data(),
+            Sink::Rolling(rolling) => rolling.make_durable(),
+        }
+    }
+}
+
+/// How the rolling log is kept. A7.2: cold struct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RollingConfig {
+    /// An existing directory the chunks go in: `log-000000.gz`, `log-000001.gz` and so on.
+    pub dir: PathBuf,
+    /// Cutoffs (fsyncs of the log) in one chunk.
+    pub chunk_syncs: u32,
+    /// Chunks kept on disk, the one being written included; the chunk before them is deleted
+    /// each time a new one is started.
+    pub keep: u32,
+}
+
+/// The log as a run of gzip files, each of `chunk_syncs` cutoffs, compressed with `oa-deflate` at
+/// its fastest level. The first chunk begins with the log header, so the kept chunks are a
+/// window of the log, not a log that replays from its start. Every cutoff is a sync flush, so a
+/// crash loses at most the inputs since the last cutoff.
+// A7.2: cold struct, size guard waived; one per run.
+struct Rolling {
+    config: RollingConfig,
+    gz: oa_deflate::GzipWriter,
+    file: File,
+    index: u32,
+    syncs: u32,
+    /// Compressed bytes written to every chunk, deleted ones included.
+    written: Arc<AtomicU64>,
+    /// The number of the chunk being written, for the evidence that rolls with it.
+    chunk: Arc<AtomicU32>,
+}
+
+/// Where the evidence lines go: one file, or the chunks of the rolling window, which follow the
+/// log's chunk number.
+// A7.2: cold enum, size guard waived; one per run.
+enum EvidenceSink {
+    Plain(File),
+    Rolling(Box<RollingEvidence>),
+}
+
+impl EvidenceSink {
+    fn sync_all(&self) -> std::io::Result<()> {
+        match self {
+            EvidenceSink::Plain(file) => file.sync_all(),
+            EvidenceSink::Rolling(rolling) => rolling.file.sync_all(),
+        }
+    }
+}
+
+impl Write for EvidenceSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            EvidenceSink::Plain(file) => file.write(buf),
+            EvidenceSink::Rolling(rolling) => rolling.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            EvidenceSink::Plain(file) => file.flush(),
+            EvidenceSink::Rolling(rolling) => rolling.flush(),
+        }
+    }
+}
+
+// A7.2: cold struct, size guard waived; one per run.
+struct RollingEvidence {
+    dir: PathBuf,
+    keep: u32,
+    gz: oa_deflate::GzipWriter,
+    file: File,
+    index: u32,
+    chunk: Arc<AtomicU32>,
+}
+
+fn evidence_chunk_path(dir: &Path, index: u32) -> PathBuf {
+    dir.join(format!("evidence-{index:06}.gz"))
+}
+
+impl RollingEvidence {
+    fn create(config: &RollingConfig, chunk: Arc<AtomicU32>) -> Result<Self, String> {
+        Ok(Self {
+            dir: config.dir.clone(),
+            keep: config.keep,
+            gz: oa_deflate::GzipWriter::new(1),
+            file: create_new(&evidence_chunk_path(&config.dir, 0))?,
+            index: 0,
+            chunk,
+        })
+    }
+
+    /// Moves to the log's chunk when the log has moved on, and drops the chunk that left the window.
+    fn follow(&mut self) -> std::io::Result<()> {
+        let now = self.chunk.load(Ordering::Relaxed);
+        while self.index < now {
+            let file = &mut self.file;
+            self.gz.finish(&mut |bytes| file.write_all(bytes))?;
+            self.index += 1;
+            self.gz = oa_deflate::GzipWriter::new(1);
+            self.file = create_new(&evidence_chunk_path(&self.dir, self.index))
+                .map_err(std::io::Error::other)?;
+            if let Some(old) = self.index.checked_sub(self.keep) {
+                std::fs::remove_file(evidence_chunk_path(&self.dir, old))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Write for RollingEvidence {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.follow()?;
+        let file = &mut self.file;
+        self.gz.write(buf, &mut |bytes| file.write_all(bytes))?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let file = &mut self.file;
+        self.gz.flush(&mut |bytes| file.write_all(bytes))
+    }
+}
+
+impl Rolling {
+    fn create(config: RollingConfig) -> Result<Self, String> {
+        let file = create_new(&chunk_path(&config.dir, 0))?;
+        Ok(Self {
+            config,
+            gz: oa_deflate::GzipWriter::new(1),
+            file,
+            index: 0,
+            syncs: 0,
+            written: Arc::new(AtomicU64::new(0)),
+            chunk: Arc::new(AtomicU32::new(0)),
+        })
+    }
+
+    fn emit(file: &mut File, written: &AtomicU64, bytes: &[u8]) -> std::io::Result<()> {
+        written.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        file.write_all(bytes)
+    }
+
+    /// Ends the chunk, starts the next, and deletes the one that has left the window.
+    fn roll(&mut self) -> std::io::Result<()> {
+        let (file, written) = (&mut self.file, &self.written);
+        self.gz
+            .finish(&mut |bytes| Self::emit(file, written, bytes))?;
+        self.file.sync_data()?;
+        self.index += 1;
+        self.chunk.store(self.index, Ordering::Relaxed);
+        self.syncs = 0;
+        self.gz = oa_deflate::GzipWriter::new(1);
+        self.file =
+            create_new(&chunk_path(&self.config.dir, self.index)).map_err(std::io::Error::other)?;
+        if let Some(old) = self.index.checked_sub(self.config.keep) {
+            std::fs::remove_file(chunk_path(&self.config.dir, old))?;
+        }
+        Ok(())
+    }
+}
+
+fn chunk_path(dir: &Path, index: u32) -> PathBuf {
+    dir.join(format!("log-{index:06}.gz"))
+}
+
+impl Write for Rolling {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let (file, written) = (&mut self.file, &self.written);
+        self.gz
+            .write(buf, &mut |bytes| Self::emit(file, written, bytes))?;
+        Ok(buf.len())
+    }
+
+    /// Nothing: the cutoff, not each record, flushes.
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Durable for Rolling {
+    fn make_durable(&mut self) -> std::io::Result<()> {
+        let (file, written) = (&mut self.file, &self.written);
+        self.gz
+            .flush(&mut |bytes| Self::emit(file, written, bytes))?;
+        self.file.sync_data()?;
+        self.syncs += 1;
+        if self.syncs >= self.config.chunk_syncs {
+            self.roll()?;
+        }
+        Ok(())
+    }
+}
+
 /// What a finished run wrote.
 // A7.2: cold struct, size guard waived; one per run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,8 +318,8 @@ impl LogSummary {
 /// A session's log on disk and its evidence file.
 // A7.2: cold struct, size guard waived; one per run.
 pub struct FileLog {
-    session: SessionLog<File>,
-    evidence: BufWriter<File>,
+    session: SessionLog<Sink>,
+    evidence: BufWriter<EvidenceSink>,
     /// The evidence line for a stop is written once, when the stop is first seen.
     stop_written: bool,
     /// Whether control redraws are hashed after the frame is shown (see [`FileLog::defer_digests`]).
@@ -111,13 +336,101 @@ pub struct FileLog {
 }
 
 impl FileLog {
+    /// The bytes the log's and the evidence's compressors hold; 0 for a plain log.
+    fn compressor_bytes(&self) -> (u64, u64) {
+        let log = match self.session.sink() {
+            Sink::Rolling(rolling) => rolling.gz.reserved_bytes() as u64,
+            Sink::Plain(_) => 0,
+        };
+        let evidence = match self.evidence.get_ref() {
+            EvidenceSink::Rolling(rolling) => rolling.gz.reserved_bytes() as u64,
+            EvidenceSink::Plain(_) => 0,
+        };
+        (log, evidence)
+    }
+
+    /// What the log holds beside its files, for the memory series: the settled digests, the
+    /// evidence writer's buffer and the two compressors of a rolling log. The session log's own
+    /// buffers (`SessionLog`) are not itemised.
+    pub fn memory_rows(&self, rows: &mut Rows) {
+        rows.vec(
+            "run",
+            "input log settled digests (FileLog.settled)",
+            &self.settled,
+        );
+        let evidence = self.evidence.capacity() as u64;
+        rows.counted(
+            "run",
+            "input log evidence writer buffer (BufWriter)",
+            Bytes {
+                reserved: evidence,
+                used: evidence,
+            },
+        );
+        let (log_gz, evidence_gz) = self.compressor_bytes();
+        for (name, bytes) in [
+            ("input log compressor (GzipWriter, fixed)", log_gz),
+            (
+                "input log evidence compressor (GzipWriter, fixed)",
+                evidence_gz,
+            ),
+        ] {
+            rows.counted(
+                "run",
+                name,
+                Bytes {
+                    reserved: bytes,
+                    used: bytes,
+                },
+            );
+        }
+    }
+
     /// Creates `path` and `<path>.evidence`, both new, and writes the header. A log that cannot
     /// be created refuses the run before it starts; once it runs, nothing the log does stops it.
     pub fn create(path: &Path, adaptation: [u8; 32]) -> Result<Self, String> {
         let log = create_new(path)?;
         let evidence = create_new(&evidence_path(path))?;
         let (max_records, max_bytes) = limits();
-        let session = SessionLog::durable(adaptation, log, max_records, max_bytes)
+        Self::with_sink(
+            Sink::Plain(log),
+            EvidenceSink::Plain(evidence),
+            adaptation,
+            (max_records, max_bytes),
+        )
+    }
+
+    /// As [`FileLog::create`], but the log is written compressed in chunks of
+    /// `rolling.chunk_syncs` cutoffs, of which only the newest `rolling.keep` stay on disk (see
+    /// [`Rolling`]). Returns the log and the count of compressed bytes written so far.
+    pub fn create_rolling(
+        adaptation: [u8; 32],
+        rolling: RollingConfig,
+    ) -> Result<(Self, Arc<AtomicU64>), String> {
+        let sink = Rolling::create(rolling)?;
+        let written = sink.written.clone();
+        // The evidence rolls with the log: its chunk of the same number, the same window.
+        let evidence = EvidenceSink::Rolling(Box::new(RollingEvidence::create(
+            &sink.config,
+            sink.chunk.clone(),
+        )?));
+        // The bytes bound is of the whole log as it is written, which a day outgrows.
+        let log = Self::with_sink(
+            Sink::Rolling(Box::new(sink)),
+            evidence,
+            adaptation,
+            (MAX_RECORDS, 1 << 40),
+        )?;
+        Ok((log, written))
+    }
+
+    fn with_sink(
+        sink: Sink,
+        evidence: EvidenceSink,
+        adaptation: [u8; 32],
+        (max_records, max_bytes): (u64, u64),
+    ) -> Result<Self, String> {
+        let session = SessionLog::durable(adaptation, sink, max_records, max_bytes)
             .map_err(|error| error.text())?;
         Ok(Self {
             session,
@@ -549,3 +862,7 @@ mod summary_tests;
 #[cfg(test)]
 #[path = "input_log_file_defer_tests.rs"]
 mod defer_tests;
+
+#[cfg(test)]
+#[path = "input_log_file_rolling_tests.rs"]
+mod rolling_tests;

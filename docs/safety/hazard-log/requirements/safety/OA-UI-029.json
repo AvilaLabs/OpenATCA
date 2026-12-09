@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-029",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "An entry line that edits a character other than the one the cursor shows, or takes a character in a mode the controller did not see, would send a clearance that was not the one typed."
+}

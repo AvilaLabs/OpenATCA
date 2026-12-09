@@ -32,6 +32,11 @@ impl GzipWriter {
         }
     }
 
+    /// Bytes the writer holds for its whole life (see [`Compressor::reserved_bytes`]).
+    pub fn reserved_bytes(&self) -> usize {
+        self.comp.reserved_bytes()
+    }
+
     /// The header is written lazily, so even an empty member carries one.
     fn start<E>(&mut self, out: &mut dyn FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
         if self.started {

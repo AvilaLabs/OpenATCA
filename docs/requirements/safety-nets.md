@@ -442,7 +442,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     altitude, and the conflict alert read the rate as unknown in 16.7 % of track-frames. The time more than 21 s
     after the last report, where a rate reported at 2 ft/s grows to 5 ft/s at the climb model's 1 ft^2/s^3,
     is only 2.3 % of the time, so the growth of the rate variance over a gap does not account for the 16.7 %.
-    What sets the rest was not isolated in this run (the tracker output carries no rate variance). When the
+    What sets the rest was not isolated in this run (the tracker output carries no rate variance); it is split by
+    cause, with the rows held to a margin by the aircraft's own report named apart, in OA-CA-065. When the
     rate is unknown with a known altitude, the cycle tests the pair on the horizontal alone (`crates/oa-ca/src/cycle.rs`,
     where the rate-unknown flag is set). Of the alerts, 380,053 (85.1 %) carry rate
     unknown at some cycle, and 77.8 % of those are nuisance, against 18.5 % to 39.7 % of the 66,393 that carry
@@ -690,7 +691,8 @@ FAA value.
   aircraft itself reported one. When the tracker's rate for a track is unknown (the track is coasting between reports,
   or the rate's variance is too high) and the aircraft has an own rate (below) from its newest accepted barometric
   altitude report at most 25 s older than the cycle (inclusive; 25 s so that the 12 s scans of a radar fall inside
-  it), and the altitudes do not disagree with it (below), the range of the unknown rate is
+  it twice over, and above the 99th percentile of the gap between consecutive reports of one aircraft, below), and the
+  altitudes do not disagree with it (below), the range of the unknown rate is
   `[min(r - m, 0), max(r + m, 0)]` in feet per minute, `r` the own rate and
   `m = max(1,000, 0.25 |r|) + 500 age`, `age` the age of the report in seconds, rounded up to a whole foot a minute;
   the first two terms are equal at `|r|` of 4,000 ft/min, the third is the growth of the margin with the age of the
@@ -714,8 +716,33 @@ FAA value.
   from it by more than `max(1,000, 0.5 |r|)` ft/min (inclusive); a rate with no span to check it against is given
   unchecked. A rate that disagrees is not given, and the session counts it when the report is taken
   (`rate_disagrees`, a session total apart from the frame, whose text the recorded digests hash). The verdict is
-  stored nowhere, it is worked out from the evidence when it is read. The values 1,000 ft/min, 0.25, 500 ft/min a
-  second, 25 s and 0.5 are Avila Labs' own development values, not an FAA value.
+  stored nowhere, it is worked out from the evidence when it is read. The values 1,000 ft/min, 0.25 and 0.5 are Avila Labs'
+  own development values, not an FAA value. The 500 ft/min a second and the 25 s are Avila Labs' own, and the hour
+  below is the reason for them (row w2-62, `regional-nuisance`, 17 November 2026): over 2,777,225 pairs of consecutive
+  reports of one aircraft that both carried a rate and were at least 1 s apart, the change of the reported rate per
+  second is 20 ft/min at the median, 380 at the 99th percentile (500 is above it), 1,310 at the 99.9th (the upper edge
+  of its 10 ft/min per s bin), 3,680 at the 99.99th and 25,600 at most; by the gap between the two reports the 99th
+  percentile is 730 up to 2 s, 230 over 2 to 6 s, 90 over 6 to 12 s and 40 over 12 s. Over all 4,053,960 pairs of
+  consecutive reports the gap is 4 s at the median, 20 s at the 99th percentile (25 s is above it), 43 s at the 99.9th
+  and 60 s at the 99.99th; 13,371 gaps were over 25 s and 270 over 60 s. Taking the 99.9th percentiles instead, 1,310
+  ft/min a second and 43 s with the margin held to what is left of the default bound, was tried on the same hour with
+  the default bound at 10,000 ft/min: 477,719 alerts against 416,538, 333,016 nuisance against 272,898 (60,118 more) and
+  325,771 with the recorded altitudes 6,000 ft or more apart against 237,057, with the lead on a1f109/a9ed9a still 6 s
+  and none of the 20,510 onset alerts of the run with no bound lost either way. It is not adopted.
+  Which rows are held and which are unknown, on the same hour (10,000 ft/min default, the report given for 25 s): of
+  the 25,989,981 track-frames, the conflict alert read the tracker's vertical rate as unknown in 4,348,439 (16.73 %).
+  In 3,489,261 of them (80.24 % of the unknown rows, 13.43 % of the track-frames) the aircraft's own report gives a
+  range, the rate it reported with the margin above, held with a margin and not unknown. In the other 859,178 (19.76 %
+  of the unknown rows, 3.31 % of the track-frames) the range is the default bound of OA-CA-064: 779,272 (3.00 %) where
+  the newest report carried no rate or is older than 25 s, 55,554 (0.21 %) where the aircraft has no altitude evidence,
+  11,759 (0.05 %) where the altitudes disagree with the reported rate, 1,080 (0.00 %) where the reported rate is too
+  fast to be trusted to narrow the range, and 11,513 (0.04 %) where the bound is widened on a fast reported rate.
+  By when the newest report was and what it carried (the same rows, points of the track-frames): 11.83 are 1 to 21 s
+  after a report that carried a rate (the tracker takes a rate as known at a standard deviation of 5 ft/s or less, and
+  the deviation grows between reports), 1.17 are over 21 s after one, 0.49 are within 1 s of one, 2.98 are after a
+  report that carried no rate, 0.20 have no altitude, and 0.05 are the rest. The 2.3 % of time more than 21 s after a
+  report is too little to account for them, so the cause is the 5 ft/s rule on the rate's deviation applied between
+  reports, and the own rate of the aircraft is what holds most of those rows to a margin.
   Residual risk (hazard log, `OA-CA-065`): an aircraft whose rate changes by more than the margin since its report is
   no longer covered where the default bound covered it.
   Measured on the 17 November 2026 public hour (`.github/workflows/measure.yml`, `regional-nuisance`, each step
@@ -759,9 +786,24 @@ FAA value.
   11 s). The first version of this requirement, with none of the four changes, took nuisance to 167,797 (19.5 %
   fewer); the margin that covers the five lost onsets keeps most of that back. The bar of no onset alert lost
   against a04b88e is met only when the margin grows with age.
-  HOLES (revisit: true): the interval cannot recover the lead on a1f109/a9ed9a (6 s against 11 s on main), because the
-  loss comes before the first fast report and the interval is given only from a report. Recovering it needs onset
-  detection from the altitude reports themselves, which is not built.
+  HOLES (revisit: true): the lead on a1f109/a9ed9a is 6 s against 11 s before OA-CA-064 and OA-CA-065 landed, and no
+  bound at or under 20,000 ft/min recovers it. The 11 s was measured on the code before they landed (8f25595, the
+  parent of fb14630, run on the same hour): the alert on the pair opened at 1794950533, 11 s before the onset at
+  1794950544, with the effective vertical limit not a number (the vertical test not made), the rate unknown and the
+  tracks coasting and uncertain, so it was the horizontal test alone: the earlier lead came from a wide interval that
+  also produced the nuisance OA-CA-064 and OA-CA-065 removed. Today the alert opens at 1794950538: followed second by
+  second from 20 s before the loss (`nuisance-probe.txt`), the upper aircraft holds a known level rate of 3 ft/min with
+  a drift of 500 ft/min and an altitude 4 to 13 s old, the lower aircraft's rate is bounded by its own report, and the
+  vertical separation is about 5,000 ft; the most the pair can close at is 2,400 to 10,500 ft/min, which takes 23 to
+  100 s to reach the 1,000 ft minimum, and no alert is open at any of those seconds. The descent of the upper aircraft
+  (19,264 ft/min) is first reported 6 s before the onset, and its bound is widened to 23,117 ft/min by that report
+  (OA-CA-064): the alert opens that second, so the 6 s is when the aircraft's own descent is first reported. To open
+  earlier the alert would have to treat a level aircraft as able to close at about 15,000 ft/min before any report
+  says so, which no default bound at or under 20,000 ft/min does (15,000 and 20,000 were run: the lead stays 6 s). The
+  run with the bound at 59,000 has a lead of 0 s on this pair, not more, because there the 19,264 ft/min report is not
+  a fast one and is given as an interval; that run was not traced.
+  The default bound stays 10,000 ft/min. Above it, a rate is bounded once it is reported: the widening of OA-CA-064
+  on a fast reported rate (1.2 times it; 23,117 ft/min on this pair) is how rates above 10,000 ft/min are bounded.
   Tested in `the_range_of_an_unknown_rate_is_the_reported_rate_plus_or_minus_its_margin` (every
   edge: no rate, level, 3,996 / 4,000 / 4,004 and the negatives, 8,000, one step either side of none, the kept
   bound, the default, the range holding zero, the growth a foot at a time),
@@ -942,6 +984,23 @@ FAA value.
   after passing it, so the terrain and obstacle lookups of its later points are made on the far
   side. A longitude inside -180 to 180 is not changed, so a path that does not cross gives the points
   it gave before, and 180 and -180 stay as given.
+  - **Lookups.** The obstacle index and the corridor index treat the columns of longitude as a ring, so a lookup circle or
+    box that passes 180 degrees reads the cells on the far side; a longitude difference is taken the shorter way round (the
+    corridor hit tests, the obstacle distance, the corridor reach), and the coverage cells of the obstacle files are folded the
+    same way. A lookup that does not reach the line is the one it was before. Tested on both sides of the line, in both
+    directions, with a seeded sweep of corridors across it against the same corridors away from it. The gap fill of the obstacle
+    coverage does not join cells across the line, so a gap there reads as no coverage and is counted, never clear.
+    The clearance areas of the regional session (`Area::holds`, `Area::overlaps` in `msaw_provider/floors.rs`: boxes,
+    circles and polygons) and the airport areas (`apt_at`) take the longitude difference the shorter way round as well: a
+    box, circle or polygon on one side of the line holds and overlaps a lookup circle on the other by the true distance,
+    and a polygon with vertices on both sides is one polygon (under half a turn wide). The grid over the clearance areas
+    (`area_grid.rs`) has no cell across the line: an area whose box reaches past 180 either way is checked always, and a
+    lookup whose box does is the linear scan, so the answer is the scan's.
+  - **Limits.** The poles are out of scope: a corridor whose threshold is so near a pole that the width of its box in
+    longitude passes 200 degrees has the cells of its box held to that range (`cells_of` clamps the cells at 2,000 either
+    way), which is the whole ring, so it is found from every longitude and judged by the exact test; an area or
+    corridor that is a polygon of more than half a turn of longitude is not held as one piece. No such corridor or area
+    exists in the data this was measured on.
   - **Far side.** The terrain tiles are 3DEP tiles of the western hemisphere only: a point west of
     the line reads its tile, and a point or lookup box east of it has no tile, which is no terrain
     coverage, counted and listed by OA-MSAW-004 and never read as clear. A corridor whose threshold

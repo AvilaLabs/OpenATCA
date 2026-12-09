@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-038",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "A response area that shows the flight plan of an aircraft other than the selected one would give the controller another flight's route and type."
+}

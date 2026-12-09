@@ -1490,8 +1490,7 @@ frame of their feed has been fed (as the ADS-B table is).
     only (`pairs_horizontal_only`). A pair is formed only when the untracked target can reach the controlled one (within
     the horizontal limit plus the controlled track's 95 % radius and the largest 95 % radius among the frame's untracked
     targets, each held to 5,000 m, plus what both can travel in the look-ahead and a metre of margin, held to the library's coordinate
-    range so a pair is never formed beyond it; the hold delays a pair that closes faster than about 667 m/s over the
-    longest look-ahead), found by latitude band. A formed pair is then screened on its own: when its distance now is
+    range so a pair is never formed beyond it, and the range is the solver's own 1,000 km, so the largest reach, 958 km, is never held), found by latitude band, a pair first dropped without trigonometry when its longitude difference at the least east scale of the band is already past the reach (the pairs formed are those of the exact plane, tested on a seeded sweep across 180 degrees). A formed pair is then screened on its own: when its distance now is
     more than the limit plus its two radii plus its relative speed times the look-ahead plus a metre of margin it cannot come inside, and it
     is counted screened out and not predicted. Pairs formed, screened out and predicted are counted apart, and the
     pairs per controlled track-frame in the report are the predicted ones; alerts come in controlled-track
@@ -1500,9 +1499,10 @@ frame of their feed has been fed (as the ADS-B table is).
     the Aleutians is the true distance); the poles are out of scope. The error of this plane grows with the square of
     the separation and was not measured beyond 100 km. The trigonometry is `oa_math`'s, so a pair at a boundary is
     the same on every machine. Per frame at most 200,000 pairs are formed, screened out or not (our own choice; the measurement
-    predicted 951 a frame on average) and the controlled tracks not reached (an ambiguous one included) are counted `PairBudget` with the frame counted; the
-    budget is checked before each controlled track, so a frame can overshoot it by one track's pairs, and the tracks
-    are taken in table order and not by risk; at most
+    predicted 951 a frame on average) and the controlled tracks not reached (an ambiguous one included) are counted `PairBudget` with the frame counted, and the untracked targets in their reach are counted `SkippedNeighbour`; the
+    budget is checked before each controlled track, so a frame can overshoot it by one track's pairs. The tracks are taken in table
+    order while the untracked targets in the reach of all of them are no more than the budget; when they are more, the tracks
+    with the most untracked targets in reach come first, ties to the lower address (and the alerts then come in that order), so the budget is spent where the exposure is; at most
     256 alerts are kept and the rest counted; an episode is a pair newly in alert. The report gives the counts of
     each side with every reason, the pairs predicted and the pairs per controlled track-frame.
   - **Volumes.** Class B and C airspace is not the alert. The first version judged an untracked target inside a
@@ -1554,12 +1554,19 @@ frame of their feed has been fed (as the ADS-B table is).
     (`MCI-CLIMB-ABOVE-BASE`); an intruder with no altitude is never alerted (`MCI-NO-ALTITUDE-INTRUDER`); an unknown
     velocity is judged as standing still (`MCI-UNKNOWN-VELOCITY-STILL`); a speed over 500 m/s is not judged
     (`MCI-SPEED-LIMIT-500`); and the checkpoint does not hold the alert's state (`MCI-CHECKPOINT-STATE`). Further holes: the pair budget
-    takes controlled tracks in table order and not by risk (`MCI-BUDGET-ORDER`, by the table's order) and can overshoot by one track's
-    pairs (`MCI-BUDGET-OVERSHOOT`); an untracked target near a skipped track is reported clear
-    (`MCI-SKIPPED-NEIGHBOUR-CLEAR`, and `Clear` for an untracked target near only skipped tracks too); a lowered
-    mode with the tracker's product unavailable counts every frame `tracks_unavailable` and judges nothing
-    (`MCI-TRACKS-UNAVAILABLE-LOWERED`); the cost of about 6 % of the step (`MCI-COST`); the reach clamp delays a very fast pair (`MCI-REACH-CLAMP`); the 5,000 m cap on
-    a 95 % radius under-covers a long coast (`MCI-R95-CAP`).
+    can overshoot by one track's
+    pairs (`MCI-BUDGET-OVERSHOOT`); the cost of about 6 % of the step (`MCI-COST`); the 5,000 m cap on
+    an untracked target's 95 % radius under-covers a long coast (`MCI-R95-CAP`).
+  - **Targets near a track not judged.** A controlled track that is not judged (the tracker's flags, no flag row, a refusal of the
+    library, a radius over the cap, or the pair budget) is kept placed, and every untracked target inside its reach box (its limit,
+    its own radius not held to the cap, the widest untracked radius, what both can travel, a metre) is counted not judged,
+    `SkippedNeighbour`, unless a judged track alerts on it: it is never counted clear. A controlled track whose 95 % radius is over
+    5,000 m is judged on all of it, never on less than the cap (a radius that is not a number or is negative is judged on the
+    cap), so its alerts are those the cap gave and more; it is counted (`over_cap_judged`), with the alert pairs of such tracks
+    and the ones the cap's radius would not have given. Its reach is held to the range of the solver (1,000 km): an untracked
+    target in the part of the reach beyond it is not judged (`PositionOutOfRange`) and never clear. The report gives the marks, the count of controlled and untracked radii over the cap, and the
+    radius at the 99th and 99.9th percentile and the largest of each side (bins of 100 m). A frame whose tracker output could not
+    be built is `tracks_unavailable`, in every mode; a lowered mode reads the withheld rows, and the report counts the unavailable frames.
   - **Tests.** `crates/oa-terminal-aids/tests/mci.rs` (the edges, every refusal, and a seeded sweep against the solver
     and a stepping reference), the unit tests of `mci_session` (the pairs, the reach with the two radii set apart and
     held to 5,000 m, the screen at its edge and with the relative velocity, a seeded sweep that the reach and the
@@ -1790,19 +1797,15 @@ frame of their feed has been fed (as the ADS-B table is).
     same runway" by the TBL 5-5-2 minima, which is read here as any aircraft ahead of it and not only the next. The
     shortfall and the choice of one binding leader for the cue are ours, so that one cue is drawn per follower.
   - **Limits.** A follower with no checkable leader at all has no cue, and a follower whose only checkable leader is
-    not the one that binds in the field is not clear of all wake. The cue has no look-ahead: the
-    gap now against the requirement now, with a closure horizon of zero. JO 7110.65BB paragraph 5-5-4h asks for the
-    TBL 5-5-2 minimum to exist at the time the preceding aircraft is over the landing threshold; the cue shows the
-    gap now, not the gap at that crossing, so a compression of the pair on final is not predicted. A pair ends when
+    not the one that binds in the field is not clear of all wake. The cue's figures are the gap
+    now against the requirement now; JO 7110.65BB paragraph 5-5-4h asks for the TBL 5-5-2 minimum to exist at the
+    time the preceding aircraft is over the landing threshold, which OA-DSP-171 adds as an alert on the predicted
+    gap, with its own limits. A pair ends when
     its leader crosses the threshold: an aircraft at 0 m still leads and one just past it is not on the final. A final
     holds at most 16 aircraft and a frame at most 120 cues (8 finals of 15 pairs).
-  - **No pair gate.** The pairs are those of the order of distance alone: there is no lateral or vertical gate
-    between the two aircraft of a pair. Aircraft on parallel finals inside one wide region, and aircraft stacked at
-    different altitudes on one final, are paired as if one behind the other, so such a config alerts more and never
-    less. The note to TBL 5-5-2 (JO 7110.65BB, parallel runways less than 2,500 feet apart are a single runway
-    because of the possible effects of wake turbulence) is the config's to apply: parallel runways closer than that
-    are one final of one region, and a final whose region holds both runways further apart is a config the author
-    has chosen.
+  - **Pair gate.** A follower is paired with an aircraft ahead only inside the gate of OA-DSP-172: lateral and
+    vertical, so that aircraft on parallel finals inside one wide region, and aircraft stacked at different altitudes
+    on one final, are not paired as if one behind the other. A pair the gate refuses is counted (OA-DSP-158).
   - **Altitude band.** An aircraft inside the region on the map and outside the final's altitude limits is not on the
     final. It is left out of every pair and counted, by aircraft, as `OUT OF ALT BAND` (OA-DSP-158).
   - **Tests.** `wake_session_tests.rs` (each reason once, the input order, the binding leader at its ties and at each
@@ -1820,7 +1823,9 @@ frame of their feed has been fed (as the ADS-B table is).
     the bounds a state is entered at; a state is left by the bounds of OA-DSP-170. The
     states are told apart by form and not by colour alone: normal is a solid one-pixel line in the dim text colour;
     caution is a dashed one-pixel line in the alert colour with `C` before the figures; alert is a solid two-pixel
-    line in the alert colour with `W` before the figures, as the alert markers write caution and warning.
+    line in the alert colour with `W` before the figures, as the alert markers write caution and warning. An alert
+    raised by the gap predicted at the leader's crossing alone (OA-DSP-171) is the same line with `P` in place of `W`,
+    and its figures are the predicted gap against the required distance.
   - **Figures.** The gap is rounded down to a tenth (a shortfall is never shown as the requirement, and exactly 2.0 NM is
     shown as 2.0), and the required distance is the table's own tenths. A figure past 99.9 is shown as 99.9.
     The far end is at the follower's own lateral offset and may lie past the threshold.
@@ -1852,19 +1857,26 @@ frame of their feed has been fed (as the ADS-B table is).
   in the alert log.
   - **Status.** After the CRDA notice on the track-loss row, `WAKE n CUES, m NOT DRAWN` and each reason by name with
     its count (`NO TYPE`, `TYPE NOT IN TABLE`, `NO WAKE MINIMUM`, the position reasons, `NOT PLACED`, `OVER CAPACITY`,
-    `OUT OF ALT BAND` (aircraft, not pairs), the library refusals), then `OFF PICTURE n` for cues off the picture, `ALERT LOG FULL n` for records the log had no
+    `OUT OF ALT BAND` (aircraft, not pairs), the library refusals), then `GATED LATERAL n` and `GATED VERTICAL n` for pairs the gate
+    refused (OA-DSP-172) and `PREDICTION NO VELOCITY n`, `PREDICTION LEADER SLOW n` and `PREDICTION OVER HORIZON n` for pairs
+    whose crossing is not predicted (OA-DSP-171), each shown only when not zero, then `OFF PICTURE n` for cues off the picture, `ALERT LOG FULL n` for records the log had no
     room for and `FIGURES NOT PLACED n` for cues drawn without their figures (OA-DSP-157). When every cue is drawn the cues are the status and the row shows nothing. Without a track product the
     row says `WAKE NO TRACK PRODUCT, NO CUES`. The notice gives way before any other, as the CRDA notice does.
+    Of these, only `PREDICTION NO VELOCITY` is a degradation (the pair is not checked ahead for want of a velocity) and
+    it reaches the track-loss row by itself when it is not zero. `GATED LATERAL`, `GATED VERTICAL`,
+    `PREDICTION LEADER SLOW` and `PREDICTION OVER HORIZON` are normal operation: a pair outside the gate or a slow or
+    distant leader is not a fault, and they are on the status text and never bring the track-loss row up alone.
   - **Alert log.** An alert is a pair (final, follower, leader) in the alert state. Each scan, a start is recorded
     for a pair newly in alert, and an end for a pair that was in alert and is not, with its reason: `CLEARED`
     when the follower still has a cue, `NO CUE` when it has none (an aircraft left the region, the pair cannot be
     checked, or the frame had no tracks). A new leader ends the alert behind the old one and starts one behind the new.
     A state held under OA-DSP-170 is in force: an alert held between the required distance and the release bound is
-    one alert, with one start and one end.
+    one alert, with one start and one end; an alert that changes basis (gap now, predicted) while held is the same alert.
     Ends come before starts, each in order of final, follower and leader. A start holds the gap and the requirement of
     the scan it began on and an end those of the last scan the alert was in force. The log holds 65,536 records; one
     past that is counted (`ALERT LOG FULL`). The run writes it as `wake-alerts.tsv` (listed in the manifest) when it
-    was given a config.
+    was given a config. The file is version 2: its last column is the basis, `NOW` for an alert on the gap now and
+    `PREDICTED` for one raised by the predicted gap alone (OA-DSP-171), the figures being those of that basis.
   - **Limits.** The log is of the cue's alert state, which is ours (OA-DSP-157), and not a record of a loss of
     separation. No other safety net reads it.
   - **Tests.** `wake_session_tests.rs` (the status text with every count, silence when drawn, no track product, the
@@ -1913,6 +1925,65 @@ frame of their feed has been fed (as the ADS-B table is).
     `a_held_leader_never_hides_a_more_severe_pair` (a caution held with an alert elsewhere, a normal held with a
     caution elsewhere, at the margin, and through the session with the start logged);
     `a_frame_of_a_full_final_allocates_nothing`).
+- **OA-DSP-171** The cue also alerts on the gap predicted at the moment the leader crosses the threshold (JO 7110.65BB
+  5-5-4h), from both aircraft's speeds along the final.
+  - **Rule.** The leader's time to the threshold is its distance along the final over its speed along the final. The
+    predicted gap is the follower's distance less the follower's speed times that time (a follower not closing is
+    taken as holding its distance). A leader at or past the threshold has crossed and the predicted gap is the gap
+    now. The speeds are the tracker's filtered ground velocity along the course. A predicted gap under the required
+    distance is an alert, on the basis `PREDICTED`, entered at that bound and held under OA-DSP-170 until the
+    predicted gap is at least the required distance plus the release margin. The prediction only adds: the state
+    from the gap now (OA-DSP-157, OA-DSP-170) is computed as without it and is never lowered, and an alert on the gap
+    now has the basis `NOW`. The binding leader is chosen as OA-DSP-156 with the shortfall the greater of the two.
+  - **Not predicted.** The crossing is not predicted, and the pair is counted under its own reason on the status row
+    (OA-DSP-158), when either aircraft has no velocity (exactly zero east and north), when the leader's speed is
+    under 20 m/s or it is moving away, or when the leader is more than 120 s from the threshold. The 20 m/s and the
+    120 s are ours, with no FAA source (UK-013): a leader under 20 m/s is taken as not on a final approach, and
+    beyond 120 s a speed held constant is too long an extrapolation to trust.
+    The reasons are said in this order, no velocity first.
+  - **Display and log.** `P` in place of `W` and the predicted gap in the figures (OA-DSP-157); the basis column of
+    the alert log (OA-DSP-158).
+  - **Limits.** The speeds are held constant to the crossing, so the leader slowing on final is ignored: the leader
+    crosses later than predicted, so the predicted crossing is early. A follower decelerating on final makes the
+    predicted gap at the crossing smaller than it will be, an early alert and at worst a false one. A predicted alert
+    drops with no hold when the velocity becomes unknown or the leader falls under 20 m/s, since the pair is then not
+    predicted. Exactly zero east and north is read as no velocity because the track carries no velocity-valid flag, so
+    a real stationary aircraft is also read so. The velocity is the tracker's, mapped to the final's plane at the
+    aircraft as the final monitor maps it, and carries its error. An alert held on the gap now is released as without
+    the prediction: only an alert that entered or was last raised on the prediction is held on it.
+  - **Tests.** `wake_session_tests.rs` (`the_gap_at_the_crossing_is_predicted_and_each_refusal_is_its_own`,
+    `a_predicted_alert_is_entered_at_the_minimum_held_to_the_release_and_never_lowers_the_gap_now`,
+    `a_gap_that_will_be_short_at_the_crossing_is_an_alert_on_the_prediction_and_logged_so`,
+    `the_prediction_never_drops_an_alert_on_the_gap_now`, `a_predicted_alert_is_held_and_the_log_holds_it_once`,
+    `an_alert_held_on_the_gap_now_is_not_held_on_the_prediction`,
+    `the_basis_of_a_held_alert_decides_whether_the_prediction_holds_it`,
+    `the_speed_is_the_velocity_mapped_to_the_plane_at_the_aircraft`,
+    `a_crossing_not_predicted_is_counted_by_reason_and_only_no_velocity_reaches_the_track_loss_row`), `wake_cue.rs`.
+- **OA-DSP-172** A follower is paired with an aircraft ahead only inside the gate of JO 7110.65BB 5-5-4g and the note to
+  TBL 5-5-2.
+  - **Rule.** Lateral: the two aircraft's lateral offsets from the final differ by at most 762 m (2,500 ft),
+    inclusive. Parallel runways less than 2,500 ft apart are one runway and so one final of the config. Vertical: the
+    follower is less than 1,000 ft below the leader's pressure altitude, or less than 500 ft for a leader of
+    category E. A follower above the leader is never refused. A refused pair is counted on the status row (OA-DSP-158),
+    the lateral reason first, and is no candidate for the binding leader.
+  - **Hold.** A pair that passed the gate on the last scan stays paired until it is clearly outside: the lateral
+    offsets differ by more than 862 m (762 m plus 100 m), or the follower is 1,100 ft or more below the leader (1,000 ft
+    plus 100 ft; 600 ft for a category E leader). A pair not paired on the last scan, including one new on this scan,
+    enters only inside 762 m and above the limit, and a pair absent from a scan is new again. Both 100s are ours, with
+    the reason that the tracker's lateral scatter on one aircraft is of that order and 100 ft is one step of Mode C
+    altitude, so a pair at the edge does not enter and leave with each scan; no FAA value gives them.
+  - **Source.** 5-5-4g1 and 5-5-4g2 name the 2,500 ft, the 1,000 ft for category A to D and the 500 ft for category E.
+    Taking the leader's current altitude as its flight path is ours.
+  - **Limits.** The path of a descending leader is below its current altitude, so a same-runway follower more than
+    1,000 ft below a high leader is not paired until it is inside the gate, and today it would be. This gate can
+    remove an alert that exists without it. The lateral offset is of the aircraft now and not along the path, and
+    a final's region has the config's own altitude limits (a floor and a ceiling, required for each final) and
+    nothing else keeps an overflight inside them out of the region.
+  - **Tests.** `wake_session_tests.rs` (`the_gate_refuses_at_762_m_and_at_1000_ft_below_and_500_for_category_e`,
+    `the_gate_counts_each_refused_pair_once_and_only_a_pair_that_could_be_checked`,
+    `aircraft_on_parallel_lines_in_one_region_are_paired_only_inside_the_gate`,
+    `a_paired_pair_leaves_the_gate_only_100_m_or_100_ft_past_it`,
+    `a_pair_jittering_at_the_edge_of_the_gate_keeps_one_alert_and_one_that_left_is_new_again`).
 - **OA-DSP-140** The number of tracks not eligible for 3 NM separation inside a 3 NM area (OA-CA-070) is shown as `ISR n` on
   the status strip's track-loss row, after the stop lines (INPUT LOG STOPPED, ALERT END NOT AUDITED) and before every other notice (route, ALT, hold, CRDA, codes), never dropped or cut (the other notices give way, last first), and the selected aircraft has a 3 NM ring only where 3 NM separation applies to it: inside a
   3 NM area and eligible. The ring is the controller's halo tool at 3.0 NM, drawn without entering a tool; an aircraft marked ISR
@@ -1984,6 +2055,87 @@ frame of their feed has been fed (as the ADS-B table is).
     point-out between facilities (POI, PLA, POA and POJ, NAS-IC-21009205 Rev G 3.7.1 to 3.7.4, in `oa-nam`). An adapter
     (OA-A7-010) applies those messages to these entries, but the session does not call it yet, so it takes
     point-outs between its own positions only.
+
+- **OA-UI-029** The entry line is edited in place. It holds 96 characters and a cursor; a typed character replaces the one
+  under the cursor (overstrike, the default) or, in insert mode, goes in at the cursor and pushes the rest right; the insert
+  key toggles the mode and the line shows `INS` while in insert mode; the cursor moves by Ctrl+Left and Ctrl+Right and by the
+  End key to the end of the line, is drawn on the line, and Backspace takes off the character before it and closes the gap. A
+  full line refuses an added character, and overstrike still replaces in it.
+  - **Sources.** The recall key and the editing keys are vNAS ERAM's, which this follows as a community emulation of the
+    R-side's keys, not an FAA document. Ours, marked: the 96-character line, the End key as the way to the end of the line
+    and Ctrl+Left and Ctrl+Right as the cursor keys.
+  - **Tests.** `crates/oa-display/src/core/entry_line.rs` (appending, overstrike and insert, Backspace, a full line) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`overstrike_is_the_default_insert_toggles_it_and_the_cursor_moves_by_ctrl_arrows`).
+- **OA-UI-030** Ctrl+R puts the last line entered back on the entry line, once the line has been emptied or replaced, without
+  sending it; the controller sees it, may edit it and sends it with Enter. A click on a block does not replace the recalled
+  line. Only a line that was entered is remembered, and the one before it is lost.
+  - **Sources.** vNAS ERAM's recall key (community emulation, as OA-UI-029). Ours, marked: Ctrl+R as the key.
+  - **Tests.** `crates/oa-display/src/core/entry_line.rs` (`the_line_entered_is_recalled_after_the_line_is_emptied`) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`ctrl_r_recalls_the_last_line_entered_and_a_click_does_not_replace_it`).
+- **OA-UI-031** A click on the altitude field of a data block of an aircraft the position works selects the aircraft and opens
+  a flyout of altitudes beside the block: the aircraft's present altitude in the middle, steps of 1,000 ft, the sector's
+  stratum and one step beyond each end, an UP and a DOWN row at the ends that scroll it, and the arrow keys and the End key
+  scroll it too. A click on the fourth line opens a flyout of three sections, heading, speed and text. Escape, or a click
+  outside the flyout, shuts it. A click on any other part of a block, or on a symbol, only selects. The flyout of an
+  aircraft with no Mode C altitude has an ASG and a RPT tab (OA-UI-037).
+  - **Sources.** FAA TC-TN06/04 Table 8 (the pointing entries, 68.2 percent of the entries a controller makes) and FEWS II
+    1.2.2.4 (entry by pointing at the field the entry changes). Ours, marked: the steps, the seven rows, the tabs, the UP and
+    DOWN rows and the keys that scroll.
+  - **Tests.** `crates/oa-display/src/core/flyout.rs` (the altitudes offered, scrolling) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`a_click_on_the_altitude_field_opens_the_altitude_flyout_and_selects_the_aircraft`,
+    `a_click_on_the_fourth_line_opens_heading_speed_and_text_and_escape_or_a_click_off_shuts_it`,
+    `the_arrow_keys_and_the_end_arrows_scroll_the_altitudes_a_thousand_feet`).
+- **OA-UI-032** A choice in a flyout writes the line a keyboard would type for it, the aircraft named last (`ASSIGNED 11000
+  UAL2064`, `HEADING 270 UAL2064`, `SPEED 250 UAL2064`), onto the entry line, where it is previewed and shown in the result
+  area; Enter, or a second click on the same choice, sends it. What is sent, logged and answered is byte-identical to the
+  same line typed: the same input log, the same encoded entry, the same response and the same frames.
+  - **Sources.** FAA TC-TN06/04 Table 8 and FEWS II 1.2.2.4. Ours, marked: sending on a second click on the same choice.
+  - **Tests.** `crates/oa-display/src/core/flyout.rs` (`a_choice_is_the_line_a_keyboard_would_type_with_the_aircraft_named`) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`a_choice_is_a_preview_and_is_sent_exactly_as_the_typed_entry_is`,
+    `heading_and_speed_choices_write_the_pilot_words_with_the_aircraft_named`).
+- **OA-UI-033** A flyout stands beside its block on the side away from the nearest alert, and never covers a conflict alert,
+  the conflict list, an alert text, or another block or symbol; when no place satisfies this the flyout is not opened and the
+  response area says so (`NO ROOM FOR A FLYOUT ON <aircraft> CLEAR OF THE ALERTS AND OTHER AIRCRAFT. TYPE THE ENTRY, OR USE
+  SMALLER TEXT`). It is drawn over the frame as a separate display list, so a frame without a flyout is the frame without
+  the feature.
+  - **Sources.** Ours, unsourced: the placement, and the rule that no flyout hides an alert.
+  - **Tests.** `crates/oa-display/src/core/flyout.rs` (`a_flyout_opens_on_the_side_away_from_the_alert_and_never_over_an_alert`)
+    and `crates/oa-demo-engine/tests/flyout.rs` (`no_flyout_hides_an_alert_in_the_frame`, the demo's conflict scenario with
+    both alerting aircraft, at every pan and text size the test steps through, checked on the pixels of the frame).
+- **OA-UI-034** A click on the block of an aircraft that is offered to the position accepts the handoff, and is the entry the
+  callsign typed alone is: the same log and the same answer. A hover that dwells on a block marks it in the frame.
+  - **Sources.** FAA TC-TN06/04 Table 8 (accepting a handoff by pointing). Ours, marked: the mark of the dwell.
+  - **Tests.** `crates/oa-demo-engine/tests/flyout.rs`
+    (`a_click_on_an_offered_aircrafts_block_accepts_it_as_typing_its_callsign_does`).
+- **OA-UI-035** A pointer that has dwelt on a block keeps it, highlighted, while it stays within 6 px of the block's box, and
+  not farther; a pointer that leaves the frame clears it.
+  - **Sources.** TC-10/06 p.60 (a short dwell mark and a margin that holds it). Ours, marked: the 6 px margin.
+  - **Tests.** `crates/oa-display/src/core/flyout.rs` (`the_dwell_margin_holds_a_pointer_just_outside_the_box_and_no_farther`) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`the_dwell_mark_is_in_the_frame_and_held_within_the_margin`).
+- **OA-UI-036** The fourth line of a block carries free text of 1 to 16 letters or digits, entered as `QS text aircraft`,
+  taken off by `QS CLEAR aircraft`, and shown under the block. A text of another length is refused as `FOURTH LINE TEXT TAKES 1
+  TO 16 CHARACTERS`, one with another character as `FOURTH LINE TEXT TAKES LETTERS AND DIGITS ONLY`, and a handoff offer on
+  an aircraft that holds text is refused as `REMOVE THE FOURTH LINE TEXT BEFORE THE HANDOFF: QS CLEAR`. A refused entry
+  changes nothing. The TXT section of the flyout writes `QS ` on the entry line, for the controller to finish.
+  - **Sources.** JO 7110.65 5-4-10 (a controller's free text and its removal before the handoff). Ours, marked: the entry form
+    `QS`, the 16-character limit and the three refusal texts.
+  - **Tests.** `crates/oa-display/src/core/flyout.rs` (`free_text_is_one_to_sixteen_letters_or_digits`) and
+    `crates/oa-demo-engine/tests/flyout.rs` (`fourth_line_text_has_its_limits_shows_under_the_block_and_goes_before_a_handoff`).
+- **OA-UI-037** A reported altitude, entered as `REPORTED hundreds aircraft` (10 to 450), is taken only for an aircraft that has
+  no Mode C altitude, is shown as a note on its block and never as its altitude, and is not a clearance: nothing is sent to a
+  pilot and the assigned altitude is left as it was. An aircraft that has a Mode C altitude is refused as `<aircraft> HAS A
+  MODE C ALTITUDE. A REPORTED ALTITUDE IS ENTERED ONLY FOR AN AIRCRAFT WITH NONE`, a value outside the range as `REPORTED TAKES
+  10 TO 450, HUNDREDS OF FEET`, and a table that is full as `TOO MANY REPORTED ALTITUDES`.
+  - **Sources.** JO 7110.65 5-13-4 (an altitude reported by the pilot of an aircraft with no Mode C). Ours, marked: the entry
+    form `REPORTED` and the three refusal texts.
+  - **Tests.** `crates/oa-demo-engine/tests/flyout.rs`
+    (`a_reported_altitude_is_refused_for_an_aircraft_that_has_mode_c_and_outside_its_range`) and
+    `crates/oa-demo-engine/src/core/mod.rs` (`a_reported_altitude_is_taken_for_an_aircraft_with_no_mode_c_and_is_only_a_note`).
+- **OA-UI-038** The response area shows the flight plan of the selected aircraft from the session's flight data: its identity,
+  origin, destination, type, requested altitude, route and departure and arrival, as the flight data lines of the console.
+  - **Sources.** FEWS II 1.2.2.4 (a response area for what the entry concerns). The lines are the existing flight data of
+    OA-DEMO-030; this row only holds them to the selected aircraft.
+  - **Tests.** `crates/oa-demo-engine/tests/flyout.rs` (`the_response_area_reads_out_the_flight_plan_of_the_selected_aircraft`).
 
 ## Experimental workstation core (oa-workstation)
 

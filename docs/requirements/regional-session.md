@@ -544,14 +544,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `surveillance/tests/frame_index_tests.rs`, the callsign rows and marks buffer tests in
     `surveillance.rs`, `tools/test_alloc_sites.py`, and the check's own tests.
 - **OA-REG-082** A limit on the console refuses the one entry that meets it; the session goes on. Three limits
-  did end it: 4,096 numbered entries, the presentation budget of 8,192 console redraws, and the 16 MiB operator
-  journal. Each is now checked before the entry starts, so a refused entry changes nothing and writes no input
+  did end it: 4,096 numbered entries, the presentation budget of 8,192 console redraws (now a window of the
+  last 64 frames, below), and the 16 MiB operator journal. Each is now checked before the entry starts, so a refused entry changes nothing and writes no input
   to the input log.
   - **Actions.** The 4,097th entry and each after it is refused; the console row reads `ACTION LIMIT 4096
     REACHED; N REFUSED; QUIT AND START A NEW SESSION`. A QUIT is never held back by a limit.
-  - **Presentation.** An entry starts only while 8,048 or fewer redraws are used (it makes at most 16); the last
-    128 redraws are kept for refusal rows and input-loss notices. A typed key is refused, and the line it was
-    part of dropped, when its echo could not be drawn. With all 8,192 used a refusal goes to the terminal only.
+  - **Presentation.** The limit is on the redraws made in the last 64 frames, never on the session. An entry
+    starts only while 8,048 or fewer of those are used (it makes at most 16); the last 128 are kept for
+    refusal rows and input-loss notices. A typed key is refused, and the line it was part of dropped, when its
+    echo could not be drawn. With all 8,192 used a refusal goes to the terminal only. Each frame that passes
+    releases the redraws of the frame 64 behind it, so a full window reopens after at most 64 frames and a
+    session never ends on it. The window is a ring of 64 counters (`redraw_window.rs`, 272 bytes), the same
+    size after two hours or seventy-two, and its clock is the frame sequence, so replaying the input log
+    counts the same. The scope's own count (`max_presentation_updates` in the settings text, 8,192) is the
+    same window over its frames. At the one-second cadence a normal session makes about one redraw a frame,
+    1 in 128 of the window's rate; the window bounds a burst of input, not a long session.
   - **Journal.** An entry starts only with 266,240 bytes (262,144 for the entry, 4,096 for the closing QUIT)
     free; otherwise it is refused, not applied and not logged, and the row reads `JOURNAL FULL; N REFUSED, NOT
     LOGGED; ROTATE THE JOURNAL`. The technician rotates the journal (ends the session and starts a new one);
@@ -867,6 +874,56 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     apart) placed under four busy approach areas so that recorded traffic reaches them; they are not any airport's
     runways. The Mode C limits (60 s, 1,000 ft base, 5,000 m, 1,000 ft) and the route limits (5 km, 3 updates to raise,
     3 to end, 256 flights an update) are made up for the measurement. The report prints which of these each net ran on.
+  - **One-times pace on a real adaptation (row w2-66).** `--pace` makes each update wait for its own second on the wall
+    clock (the first update of the clip is second zero), `--snapshot FILE` builds the runtime from an adaptation snapshot
+    of the area (centre code `ZJX1`, the Jacksonville Center view at 330 NM) with the parallel pairs read from that
+    snapshot's own landing thresholds (every airport and runway number with both an L and an R threshold, at most eight,
+    a pair the monitor refuses being left out and named on the error stream; the pair values are the development ones
+    above), and `--hourly FILE` appends one line per hour of updates as the run goes. An update's margin is the second
+    less how late it began and its step; a negative margin is a missed deadline, the report gives its spread and the
+    count, and `--gate` fails on any. A missed update is also said on the error stream at once (`MISSED DEADLINE`).
+    `--record DIR` (an existing directory) appends `hourly.tsv`, `updates.csv` and, when paced, `margins.csv` as the
+    run goes, each full hour of updates and the rest at the end, so a stopped run loses at most an hour. `--daily` is
+    the report mode of the daily replay: a net that could not do its work is written `NOT RUN` with its reason (no
+    terrain for the area, development CA settings, no flight plans) in the report and in `not-run.txt`, and the run
+    still completes; only a missed deadline or a scope not drawn on every update fails it. `--gate` is unchanged.
+    Without these options nothing changes.
+  - **Commands through the day (row w2-66).** `--commands DIR` (an existing directory; needs `--pace` and `--record`)
+    puts every cutoff through the session's file-backed input log, as the console does, and delivers one command every
+    ten seconds of the run, rotating through the query (the list of holds), a refused entry, a display-only tool entry
+    and an audited entry, at an instant drawn from `--command-seed` inside its ten seconds and recorded in
+    `commands.csv`. Each command goes through the console's own parser and logged inputs and is timed as the input
+    response is (OA-REG-080): from its delivery instant to the changed pixels, then the console's copy toward the
+    display and the bound of one refresh, which is not measured. No command changes a track or an alert: the audited
+    entry names two addresses that are in no feed and is refused and recorded on the entry audit chain, and the
+    display-only entry draws a line that is cleared before the next. An accepted audited command that changes an
+    output is not run, so its response is not measured, and the report says so. The run's response part fails when any
+    command was not seen or any kind's screen time at the 95th percentile is 250 ms or over. The log is written as
+    ten-minute gzip chunks compressed with `oa-deflate` and only the newest 13 chunks (two hours and the one being
+    written) stay on disk; `input-log.tsv` records the compressed bytes written and the window on disk each hour.
+    `--safety-digest` chains a digest of the tracks and every alert list of each frame (printed as `safety digest`);
+    a run with commands and the same run without give the same digest, which a test checks.
+  - **Files for the grader (row w2-66).** `--grade-files` (needs `--record DIR`) writes `tracks-HHHH.bin.gz`, one file
+    for each hour of updates, compressed with `oa-deflate`: for every update a 16-byte header (update number,
+    frame time in Unix ns, track count) and a 28-byte record for each live track (address, position in 1e-7 degree,
+    altitude in feet, east and north velocity in millimetres a second, the tracker's flags), and `alerts.tsv`, a line
+    for each conflict-alert episode the session closed and, at the end, each still open. Terrain, final-monitor and
+    Mode C alerts are not in it yet. It changes no output of the run, which a test checks by the safety digest.
+  - **Where the harness lives (row w2-66).** The scale load, the whole-NAS replay, the input-response and nuisance
+    measurements and the memory series are in `tools/oa-regional-measure`, which depends on this crate and is
+    depended on by no program of it; `.github/scripts/check_product_dependencies.py` fails CI when a product
+    program's dependency tree holds it, a crate under `validation/` or `fuzz/`, or a demo crate. The few items
+    of the session it reaches are in `measure_access.rs`, built only with the `measure` feature that crate turns
+    on. The file names in this section without a path (`whole_nas.rs`, `scale_clip.rs`, `whole_nas_frames.rs`,
+    `scale_response*.rs`) are in that crate's `src/`.
+  - **Memory series (row w2-66).** `--memory-series` (needs `--record DIR`) appends to `memory-series.tsv`, once every 60
+    updates, one line for the process (`VmRSS`, `VmHWM`) and one for each structure the session itemises: the runtime's
+    tables as `--memory` reads them, and what the run holds beside them (the per-update records, the command runner's
+    display buffers and samples, the input log's compressors and digests, the grader files' buffers). The file is
+    written as the run goes and nothing in the run grows with it. It changes no output of the run, which a test
+    checks by the safety digest. A validation tool, `validation/oa-whole-memory-check`, links a counting allocator
+    that adds the live heap to each sample and names the big buffers alive at the last one; it is a separate
+    program, so the product binary carries no allocator hook.
   - **Without flight plans.** Flight plans do not exist in this phase, so the conflict probe runs its cycle over no
     flights and probes no pair, route conformance counts every track as having no flight, the Mode C alert has no
     controlled track and forms no pair, and the level bust alert has no assigned altitude to hold a track to and looks

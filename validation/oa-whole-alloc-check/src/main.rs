@@ -15,10 +15,10 @@
 //! Without it the run fails (`FAIL_CONTROL`), so a missing hook can never read as zero.
 mod allocator;
 
+use oa_regional_measure::scale_clip::{Ticker, STOP};
 use oa_regional_session::recordings_reader::RecordingSource;
 use oa_regional_session::recordings_stream::{stream_normalized_events, StreamInput};
 use oa_regional_session::runtime::regional_step;
-use oa_regional_session::scale_clip::{Ticker, STOP};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
 use oa_regional_session::session::ReceiptBatch;

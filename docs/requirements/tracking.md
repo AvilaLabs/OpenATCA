@@ -55,6 +55,30 @@
 - **OA-TRK-012** A silent track is flagged coasting from the first tick more than 3 expected intervals
   after its last update (104 s for a last update at 100 s) and dropped, logged and its slot freed at the
   first tick more than 60 s after it (no tick after 160 s).
+  - **Expected interval of a feed** (`tools/oa-regional-session/src/feed_interval.rs`, row w2-62). In the default
+    timing profile the regional session reads the expected interval of the surveillance feed it reports on: the
+    median gap between the consecutive applied reports of one aircraft, over every aircraft of the feed, in the last 60 s of
+    receipt time (one-second slots of 125 ms bins, 0 to 20 s and one for longer), read once a second from at least 100
+    gaps, held to 1 to 15 s. The figure is the lower edge of the bin that holds the median, so a feed whose gaps are a whole
+    number of eighths of a second reads exactly that (1 s as 1 s, 3.125 s, 5 s) and any other is read at most one bin low. The
+    seconds in which the hold changes the figure are counted. With fewer gaps the configured interval (1 s) stands. The
+    figure is the feed's and not the aircraft's, so one aircraft fading out cannot teach the scope to expect its own gaps.
+    The session's counters give the figure and the hold count (`feed_expected_interval`, `feed_hold_counts`). The Avila
+    Labs' own values are the 60 s window (four reports at the longest interval), the 100 gaps and the 1 to 15 s (a gap over
+    15 s is a track going away).
+    The figure changes the coasting label only: the scope and the counts take a track as coasting after
+    `coast_after_intervals` of the feed's figure without a report (`coasting_label`), and nothing is given to the tracker, so
+    its confirm window, the decision of a move, the rollback and the uncertain and unconfirmed-move flags read the configured
+    interval, or the radar fusion's own, exactly as without the figure. The conflict alert and the terrain warning take a
+    track as coasting by the age of its last report against the configured interval (`coasting_by_report_age`), as before.
+    Measured on the 17 November 2026 hour (`regional-nuisance`, the interval on and off on the same commit, run
+    48279751446): coasting falls from 64.37 % to 29.62 % of track-frames (the figure ends at 3,000 ms, raised to 1 s in 3
+    of 3,599 seconds and never lowered to 15 s); the alerts raised (416,538), the nuisance (272,898), those with the recorded
+    altitudes 6,000 ft or more apart (237,057), the alert list and the events list are the same, byte for byte, with it on
+    and off, and none of the 20,510 onset alerts of the run with the bound at 59,000 is lost. Tests:
+    `the_feeds_interval_changes_the_coasting_label_and_nothing_the_tracker_decides` (a thinned feed with a move the gate
+    refuses: the tracker holds an interval of its own for no track, and its moves and flags are those of a run without
+    the figure) and `a_feed_of_one_three_and_an_eighth_or_five_seconds_reads_exactly_that_and_a_jittered_one_at_most_a_bin_low`.
 - **OA-TRK-013** The fixed-rate output is a row per confirmed track at every whole second, one second
   apart; update rows carry the reports' own times.
 - **OA-TRK-014** The same measurements give the same output bytes (the output digest and every column are

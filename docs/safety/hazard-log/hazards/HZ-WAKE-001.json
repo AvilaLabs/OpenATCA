@@ -14,7 +14,9 @@
     "OA-DSP-156",
     "OA-DSP-157",
     "OA-DSP-158",
-    "OA-DSP-170"
+    "OA-DSP-170",
+    "OA-DSP-171",
+    "OA-DSP-172"
   ],
   "source_refs": [
     {
@@ -31,7 +33,7 @@
     },
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DSP-155 to OA-DSP-158, OA-DSP-170"
+      "locator": "OA-DSP-155 to OA-DSP-158, OA-DSP-170 to OA-DSP-172"
     },
     {
       "document": "docs/UNKNOWNS.md",
@@ -427,6 +429,91 @@
       "requirement_id": "OA-DSP-156",
       "file": "tools/oa-regional-session/src/wake_session_tests.rs",
       "test_name": "a_candidate_past_the_next_with_a_minimum_the_check_cannot_take_is_counted"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_gap_at_the_crossing_is_predicted_and_each_refusal_is_its_own"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_predicted_alert_is_entered_at_the_minimum_held_to_the_release_and_never_lowers_the_gap_now"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_gap_that_will_be_short_at_the_crossing_is_an_alert_on_the_prediction_and_logged_so"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_prediction_never_drops_an_alert_on_the_gap_now"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_predicted_alert_is_held_and_the_log_holds_it_once"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_crossing_not_predicted_is_counted_by_reason_and_only_no_velocity_reaches_the_track_loss_row"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_gate_refuses_at_762_m_and_at_1000_ft_below_and_500_for_category_e"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_gate_counts_each_refused_pair_once_and_only_a_pair_that_could_be_checked"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "aircraft_on_parallel_lines_in_one_region_are_paired_only_inside_the_gate"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "an_alert_held_on_the_gap_now_is_not_held_on_the_prediction"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_basis_of_a_held_alert_decides_whether_the_prediction_holds_it"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_speed_is_the_velocity_mapped_to_the_plane_at_the_aircraft"
+    },
+    {
+      "requirement_id": "OA-DSP-171",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_speed_along_the_final_is_the_velocity_on_the_course"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_paired_pair_leaves_the_gate_only_100_m_or_100_ft_past_it"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_pair_jittering_at_the_edge_of_the_gate_keeps_one_alert_and_one_that_left_is_new_again"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_pair_lists_are_reserved_for_every_pair_of_a_full_frame"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_passed_pairs_never_grow_the_list_past_its_reserve"
     }
   ],
   "proof_refs": []

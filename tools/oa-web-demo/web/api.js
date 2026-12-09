@@ -16,6 +16,11 @@ export function hidOf(code, shift) {
   if (code === 'Equal' && !shift) return [0x2e, 0];
   if (code === 'Backspace') return [0x2a, 0];
   if (code === 'Home') return [0x4a, 0];
+  // The keys of the message composition area: Escape closes a flyout or empties the line, Insert toggles overstrike, End
+  // puts the cursor at the end of the line.
+  if (code === 'Escape') return [0x29, 0];
+  if (code === 'Insert') return [0x49, 0];
+  if (code === 'End') return [0x4d, 0];
   const arrows = {ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51, ArrowUp: 0x52};
   return code in arrows ? [arrows[code], 0] : null;
 }
@@ -110,7 +115,7 @@ export function progressLine(received, total) {
 export const REQUIRED_EXPORTS = [
   'memory', 'ws_click', 'ws_digest_word', 'ws_drill', 'ws_drills', 'ws_end_s', 'ws_entry_len', 'ws_guide', 'ws_hover', 'ws_key',
   'ws_licence', 'ws_log', 'ws_now_s', 'ws_reference_log', 'ws_render', 'ws_replay_byte', 'ws_replay_reset', 'ws_replay_run',
-  'ws_start', 'ws_step', 'ws_submit', 'ws_text',
+  'ws_set_text_percent', 'ws_start', 'ws_step', 'ws_submit', 'ws_text', 'ws_text_percent',
 ];
 
 // The body as bytes, read in pieces so that `onProgress(received, total)` can say how far it is. A body that
@@ -218,6 +223,17 @@ export class Demo {
     this.ok(this.x.ws_hover(x, y), 'hover');
   }
 
+  // Sets the scope's text size, percent of today's (100, 125, 150, 175 or 200). True when set; false when the engine
+  // refuses the step because its layout does not fit the frame. Page state: nothing is logged.
+  setTextPercent(percent) {
+    return this.x.ws_set_text_percent(percent) === 0;
+  }
+
+  // The scope's text size, percent of today's.
+  textPercent() {
+    return this.x.ws_text_percent();
+  }
+
   // Switches a failure drill on or off; it is logged as an entry, so a log replays it.
   drill(kind, on) {
     this.ok(this.x.ws_drill(kind, on ? 1 : 0), 'drill');
@@ -277,6 +293,24 @@ export class Demo {
 
   brief(choice) {
     return this.text(this.x.ws_text(1, choice));
+  }
+
+  // The entry line as typed and not yet entered, and the answer to the last entry; the page shows both in its own entry area.
+  entryText() {
+    return this.text(this.x.ws_text(3, 0));
+  }
+
+  response() {
+    return this.text(this.x.ws_text(4, 0));
+  }
+
+  earlierResponse() {
+    return this.text(this.x.ws_text(5, 0));
+  }
+
+  // The selected aircraft's flight data, four lines, or '' with none selected.
+  flightLines() {
+    return this.text(this.x.ws_text(6, 0));
   }
 
   // The running session's input log, encoded; a copy.

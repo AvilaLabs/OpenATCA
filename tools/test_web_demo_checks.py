@@ -169,7 +169,7 @@ class Checks(unittest.TestCase):
     def test_the_page_has_a_loading_panel_with_a_bar_and_waiting_controls_and_the_build_writes_the_module_size(self):
         html = (build.WEB / 'index.html').read_text()
         page = (build.WEB / 'demo.js').read_text()
-        for needle in ('id="startup-line"', '<progress id="startup-bar"', 'id="startup-plain"', '<aside class="rail" aria-label="Console" inert aria-busy="true">',
+        for needle in ('id="startup-line"', '<progress id="startup-bar"', 'id="startup-plain"', '<aside class="rail" id="rail" aria-label="Console" inert aria-busy="true">',
                        'id="about-open" class="key" type="button" aria-haspopup="dialog" disabled', 'id="feedback-open" class="key" type="button" aria-haspopup="dialog" disabled'):
             self.assertEqual(html.count(needle), 1, needle)
         self.assertEqual(page.count(build.SIZE_MARK), 1)
@@ -196,6 +196,38 @@ class Checks(unittest.TestCase):
             self.assertIn(f"  {stage}: '", api, stage)
         # a failure leaves About and Feedback working
         self.assertLess(page.index('} catch (error) {'), page.index('openHelp();', page.index('} catch (error) {')))
+
+    # REQ: OA-DEMO-028
+    def test_the_page_has_a_panel_column_of_at_most_300_px_that_folds_and_a_backslash_key(self):
+        html = (build.WEB / 'index.html').read_text()
+        css = (build.WEB / 'demo.css').read_text()
+        page = (build.WEB / 'demo.js').read_text()
+        self.assertEqual(html.count('id="panel-toggle"'), 1)
+        self.assertEqual(html.count('id="scope-area"'), 1)
+        self.assertIn('--rail: clamp(240px, 19vw, 300px);', css)
+        self.assertIn('function setPanel(folded)', page)
+        self.assertIn("'Backslash'", page)
+        self.assertIn('folded', css)
+
+    # REQ: OA-DEMO-029
+    def test_the_full_screen_button_asks_the_scope_area_and_is_hidden_where_the_browser_has_no_api(self):
+        html = (build.WEB / 'index.html').read_text()
+        page = (build.WEB / 'demo.js').read_text()
+        self.assertEqual(html.count('id="fullscreen"'), 1)
+        self.assertRegex(html, r'<button id="fullscreen"[^>]* hidden')
+        self.assertIn('scopeArea.requestFullscreen()', page)
+        self.assertIn('document.fullscreenEnabled', page)
+
+    # REQ: OA-DEMO-031
+    def test_the_page_has_the_text_size_buttons_and_the_five_steps_and_stores_nothing_for_them(self):
+        html = (build.WEB / 'index.html').read_text()
+        page = (build.WEB / 'demo.js').read_text()
+        api = (build.WEB / 'api.js').read_text()
+        for needle in ('aria-label="Smaller scope text"', 'aria-label="Larger scope text"', 'id="text-value"'):
+            self.assertEqual(html.count(needle), 1, needle)
+        self.assertIn('const TEXT_STEPS = [100, 125, 150, 175, 200];', page)
+        self.assertIn('ws_set_text_percent', api)
+        self.assertNotIn('localStorage.setItem(TEXT', page)
 
     # REQ: OA-DEMO-027
     def test_a_built_site_reads_back_by_logical_names_and_passes_the_static_checks(self):

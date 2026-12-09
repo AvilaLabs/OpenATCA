@@ -9,9 +9,9 @@
 )]
 
 use oa_msaw::calc::{
-    alt_floor_ft, corridor_hit_ft, corridor_hit_linear, deg_to_e7, grade_of, lowest_alt_ft,
-    predicted_alt_ft, sample_points, sample_span_s, sample_time_s, violation_time_s, wrap_lon_deg,
-    PathStart,
+    alt_floor_ft, corridor_hit_ft, corridor_hit_linear, deg_to_e7, grade_of, lon_diff_e7,
+    lowest_alt_ft, predicted_alt_ft, sample_points, sample_span_s, sample_time_s, violation_time_s,
+    wrap_lon_deg, PathStart,
 };
 use oa_msaw::*;
 use oa_safety::inhibit::{
@@ -1810,6 +1810,94 @@ fn the_corridor_index_gives_the_answer_of_looking_at_every_corridor() {
     assert!(
         inside > 500 && outside > 500,
         "{inside} inside, {outside} outside"
+    );
+}
+
+// REQ: OA-MSAW-093
+#[test]
+fn the_corridor_index_and_hit_are_those_of_the_same_geometry_away_from_the_line_across_180() {
+    let mut state = 987_654_321u64;
+    let mut rnd = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 11) as f64) / ((1u64 << 53) as f64)
+    };
+    // Longitudes (1e-7 degree) within 0.3 degree of the line, wrapped; `plain` moves them to the
+    // same geometry 180 degrees from the line, where no wrap exists.
+    let wrap = |l: i64| -> i32 {
+        let l = if l > 1_800_000_000 {
+            l - 3_600_000_000
+        } else {
+            l
+        };
+        l as i32
+    };
+    let plain = |l: i32| -> i32 {
+        let l = if l < 0 {
+            i64::from(l) + 3_600_000_000
+        } else {
+            i64::from(l)
+        };
+        (l - 1_800_000_000) as i32
+    };
+    let (mut c, mut p_cfg) = (cfg(), cfg());
+    for k in 0..200 {
+        let lon = 1_800_000_000 + (rnd() * 6.0e6) as i64 - 3_000_000;
+        let base = Corridor {
+            kind: [CK_APPROACH, CK_RUNWAY, CK_DEPARTURE][k % 3],
+            thr_lat_e7: 400_000_000 + (rnd() * 4.0e6) as i32 - 2_000_000,
+            thr_lon_e7: wrap(lon),
+            out_bearing_deg: rnd() * 360.0,
+            length_m: 1000.0 + rnd() * 20_000.0,
+            near_half_width_m: 100.0 + rnd() * 600.0,
+            far_half_width_m: 100.0 + rnd() * 2000.0,
+            thr_elev_ft: (rnd() * 3000.0) as i32,
+            faf_alt_ft: (rnd() * 6000.0) as i32,
+            land_from_m: 0.0,
+            pave_half_m: 0.0,
+            far_elev_ft: 0,
+            path_angle_deg: 3.0,
+            tch_ft: 50,
+        };
+        put_corridor(&mut c, k, base);
+        put_corridor(
+            &mut p_cfg,
+            k,
+            Corridor {
+                thr_lon_e7: plain(base.thr_lon_e7),
+                ..base
+            },
+        );
+    }
+    set_corridor_count(&mut c, 200);
+    set_corridor_count(&mut p_cfg, 200);
+    let (ix, p_ix) = (
+        corridor_index_new(&c).unwrap(),
+        corridor_index_new(&p_cfg).unwrap(),
+    );
+    let (mut across, mut hits) = (0u32, 0u32);
+    for _ in 0..20_000 {
+        let lon = wrap(1_800_000_000 + (rnd() * 8.0e6) as i64 - 4_000_000);
+        let p = SamplePoint {
+            lat_e7: 400_000_000 + (rnd() * 4.0e6) as i32 - 2_000_000,
+            lon_e7: lon,
+            radius_m: (rnd() * 700.0) as f32,
+            track_deg: (rnd() * 361.0) as i16 - 1,
+        };
+        let q = SamplePoint {
+            lon_e7: plain(lon),
+            ..p
+        };
+        let (fast, slow) = (corridor_hit_at(&c, &ix, &p), corridor_hit_linear(&c, &p));
+        assert_eq!(fast, slow, "{p:?}");
+        assert_eq!(fast, corridor_hit_at(&p_cfg, &p_ix, &q), "{p:?}");
+        across += u32::from(lon < 0);
+        hits += u32::from(slow.is_some());
+    }
+    assert!(
+        across > 5000 && across < 15_000 && hits > 300,
+        "{across} west of the line, {hits} hits"
     );
 }
 
@@ -3812,4 +3900,20 @@ fn a_level_own_rate_does_not_lower_a_climbing_known_track() {
     assert_eq!(conservative_vrate_fpm(2_000.0, 0.0, true, Some(0)), 2_000.0);
     assert_eq!(conservative_vrate_fpm(2_000.0, 0.0, true, Some(1)), 2_000.0);
     assert_eq!(conservative_vrate_fpm(2_000.0, 0.0, true, Some(-1)), -2.0);
+}
+
+// REQ: OA-MSAW-093
+#[test]
+fn a_longitude_difference_is_the_shorter_way_round_and_exactly_half_a_turn_is_as_it_is() {
+    // Inside half a turn: the plain difference.
+    assert_eq!(lon_diff_e7(10, 4), 6.0);
+    assert_eq!(lon_diff_e7(4, 10), -6.0);
+    // Across the line: -179.99 is 0.02 degree east of 179.99.
+    assert_eq!(lon_diff_e7(-1_799_900_000, 1_799_900_000), 200_000.0);
+    assert_eq!(lon_diff_e7(1_799_900_000, -1_799_900_000), -200_000.0);
+    // Exactly half a turn either way is the plain difference, one 1e-7 degree more is the other way.
+    assert_eq!(lon_diff_e7(900_000_000, -900_000_000), 1.8e9);
+    assert_eq!(lon_diff_e7(-900_000_000, 900_000_000), -1.8e9);
+    assert_eq!(lon_diff_e7(900_000_001, -900_000_000), -1_799_999_999.0);
+    assert_eq!(lon_diff_e7(-900_000_001, 900_000_000), 1_799_999_999.0);
 }

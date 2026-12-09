@@ -147,7 +147,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Measure 10,000 aircraft, CONUS, 600 s, no render
         env:
           SIDE: ${{ matrix.side }}
@@ -296,7 +296,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Input-to-screen response time, three runs at each size
         run: |
           set -uo pipefail
@@ -358,7 +358,7 @@ jobs:
         run: |
           set -euo pipefail
           for t in x86_64-unknown-linux-gnu x86_64-unknown-linux-musl; do
-            cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load --target "$t"
+            cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load --target "$t"
           done
       - name: Three runs each, alternating, 10,000 aircraft, CONUS, 600 s
         run: |
@@ -407,7 +407,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -441,6 +441,16 @@ jobs:
           # The alert draws nothing and changes nothing: the report without its own lines is the same.
           timing='^MCI|wall|real-time factor|RSS|frame compute|frame on-CPU|frame run-queue'
           diff <(grep -vE "$timing" "$RUNNER_TEMP/mci.out") <(grep -vE "$timing" "$RUNNER_TEMP/plain.out") && echo 'the run is otherwise the same' | tee -a "$GITHUB_STEP_SUMMARY" || echo 'THE RUN DIFFERS beyond the MCI lines' | tee -a "$GITHUB_STEP_SUMMARY"
+          # The cost of the alert by the step's stage clock (MCI-COST): the final monitor and CRDA stage,
+          # which is the alert alone, with the alert on and off.
+          target/release/regional-scale-load --clip "$CLIP" --mci-config "$RUNNER_TEMP/mci.cfg" --stages > "$RUNNER_TEMP/stages-on.out" 2>/dev/null
+          target/release/regional-scale-load --clip "$CLIP" --stages > "$RUNNER_TEMP/stages-off.out" 2>/dev/null
+          {
+            echo 'step stages of the real hour, the Mode C intruder alert on and then off (the final monitor and CRDA row is the alert alone)'
+            echo '```'
+            for f in stages-on stages-off; do echo "== $f"; grep -iE 'stage|final monitor|crda|frame compute' "$RUNNER_TEMP/$f.out" | head -30; done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Row w2-18: the live step-down to a raw picture. The tracker is made to take nothing for a stated run
   # of seconds, on the synthetic load (here) and on the real recorded hour (the real-hour job below). The
@@ -468,7 +478,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Drill the synthetic load
         env:
           DRILL: ${{ inputs.inject_failure }}
@@ -514,7 +524,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -592,7 +602,7 @@ jobs:
   nuisance:
     if: ${{ inputs.nuisance }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -611,7 +621,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the nuisance measurement
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-nuisance
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-nuisance
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -643,12 +653,55 @@ jobs:
             cat nuisance-table.txt
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure the same hour without the feed's expected interval, for the before of the change
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          target/release/regional-nuisance --clip "$CLIP" --msaw --no-feed-interval --list nuisance-before-alerts.tsv --events nuisance-before-events.tsv > nuisance-before-report.txt
+          {
+            echo 'coasting and alerts, before (configured 1 s interval) and after (the feed expected interval), same commit'
+            echo '```'
+            for f in nuisance-before-report.txt nuisance-report.txt; do
+              echo "== $f"
+              grep -E '^(track-frames|conflict alerts raised|expected report interval|default bound|nuisance\t|loss\t|near\t|unverifiable\t)' "$f"
+            done
+            echo '```'
+          } | tee nuisance-before-after.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Sweep the default bound on an unknown vertical rate
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+          REFERENCE: '59000'
+        run: |
+          set -euo pipefail
+          # The runs to compare, one line in .github/data/nuisance-sweep.txt (none: no sweep): a bound
+          # in ft/min, and with the suffix -feed the same bound with the feed's expected interval on.
+          # The reference and the others without the suffix are run without it.
+          [ -s .github/data/nuisance-sweep.txt ] || exit 0
+          BOUNDS=$(head -n 1 .github/data/nuisance-sweep.txt)
+          for run in $REFERENCE $BOUNDS; do
+            bound=${run%-feed}
+            extra=(--no-feed-interval)
+            [[ "$run" == *-feed ]] && extra=()
+            target/release/regional-nuisance --clip "$CLIP" --msaw "${extra[@]}" --vrate-bound "$bound" \
+              --events "sweep-$run-events.tsv" > "sweep-$run-report.txt"
+            sed -n '/^== nuisance measurement/,$p' "sweep-$run-report.txt" > "sweep-$run-table.txt"
+          done
+          {
+            echo '```'
+            python3 -I .github/scripts/vbound_compare.py . "$REFERENCE" a1f109 a9ed9a $BOUNDS
+            echo '```'
+          } | tee sweep-compare.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Attach the table
+        if: always()
         # Pinned to the commit the CI workflow uses.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuisance-table
           path: |
+            sweep-*.txt
+            sweep-*.tsv
+            nuisance-before-*
             nuisance-report.txt
             nuisance-table.txt
             nuisance-alerts.tsv
@@ -720,7 +773,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -777,7 +830,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -844,7 +897,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -919,7 +972,7 @@ jobs:
           for side in base head; do
             ref_var="${side^^}_REF"
             git worktree add --detach "$RUNNER_TEMP/$side" "$(git rev-parse --verify "origin/${!ref_var}^{commit}" 2>/dev/null || git rev-parse --verify "${!ref_var}^{commit}")"
-            (cd "$RUNNER_TEMP/$side" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$side" cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load)
+            (cd "$RUNNER_TEMP/$side" && export CARGO_TARGET_DIR="$RUNNER_TEMP/target-$side" && { cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load || cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load; })
             cp "$RUNNER_TEMP/target-$side/release/regional-scale-load" "$RUNNER_TEMP/bin-$side"
             echo "$side: $(git -C "$RUNNER_TEMP/$side" log -1 --oneline)" | tee -a "$GITHUB_STEP_SUMMARY"
           done
@@ -1062,7 +1115,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bin"
           resolve() { git rev-parse --verify "origin/$1^{commit}" 2>/dev/null || git rev-parse --verify "$1^{commit}"; }
-          build() { (cd "$RUNNER_TEMP/$1" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$1" cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load) && cp "$RUNNER_TEMP/target-$1/release/regional-scale-load" "$RUNNER_TEMP/bin/$2"; }
+          build() { (cd "$RUNNER_TEMP/$1" && export CARGO_TARGET_DIR="$RUNNER_TEMP/target-$1" && { cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load || cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load; }) && cp "$RUNNER_TEMP/target-$1/release/regional-scale-load" "$RUNNER_TEMP/bin/$2"; }
           git worktree add --detach "$RUNNER_TEMP/old" "$(resolve "$OLD_REF")"
           git worktree add --detach "$RUNNER_TEMP/head" "$(resolve "$HEAD_REF")"
           build old old

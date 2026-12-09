@@ -1,0 +1,24 @@
+[package]
+name = "oa-whole-memory-check"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[workspace]
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[dependencies]
+# F1: validation-only path to the regional session whose whole-NAS run is measured; no outside crate.
+oa-regional-session = { path = "../../tools/oa-regional-session" }
+# F1: validation-only path to the measurement crate that holds the whole-NAS run and its memory series.
+oa-regional-measure = { path = "../../tools/oa-regional-measure" }
+
+[profile.release]
+debug = 1
+overflow-checks = true

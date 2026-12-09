@@ -6,6 +6,7 @@
 //! clock.
 
 use crate::core::drill::Drill;
+use crate::core::flyout::FlyoutView;
 use crate::core::jobs::JobCounts;
 use crate::core::script::{Input, InputLog, Scenario, Session, SCENARIOS};
 use crate::core::select::AircraftMark;
@@ -187,6 +188,22 @@ impl WebDemo {
         self.session.hover(x, y);
     }
 
+    /// Sets the scope's text size, percent of today's (100, 125, 150, 175 or 200); a step that does not fit the frame is
+    /// refused. Page state: nothing is logged and the session's log replays at any size.
+    pub fn set_text_percent(&mut self, percent: u16) -> Result<(), EngineError> {
+        self.session.set_text_percent(percent)
+    }
+
+    /// The area of the sector's interior the conflict alert banner covered in the last frame, pixels.
+    pub const fn banner_cover_px(&self) -> u32 {
+        self.session.banner_cover_px()
+    }
+
+    /// The scope's text size, percent of today's.
+    pub const fn text_percent(&self) -> u16 {
+        self.session.text_percent()
+    }
+
     /// Where each aircraft of the last frame was drawn, for the tests of the clicks: address, symbol, block box.
     pub fn aircraft_marks(&self) -> Vec<AircraftMark> {
         self.session.engine().drawn_aircraft()
@@ -262,6 +279,68 @@ impl WebDemo {
         self.session.engine().drills()
     }
 
+    /// The answer before [`WebDemo::response`], also on the screen.
+    pub fn earlier_response(&self) -> &str {
+        self.session.engine().earlier_response()
+    }
+
+    /// The four lines of the selected aircraft's flight data in the console band, one per line, or nothing when no
+    /// aircraft with a flight plan is selected.
+    pub fn flight_lines(&self) -> String {
+        let engine = self.session.engine();
+        engine
+            .selected_address()
+            .and_then(|address| engine.flight_data(address))
+            .map(|lines| lines.join("\n"))
+            .unwrap_or_default()
+    }
+
+    /// The flyout open on a block, as the last frame drew it: whose, where, and each row that can be pressed.
+    pub fn flyout(&self) -> Option<FlyoutView> {
+        self.session.engine().flyout_view()
+    }
+
+    /// The box of an aircraft's altitude field and of its fourth line in the last frame, when it has them.
+    pub fn field_boxes(&self, address: u32) -> (Option<[i32; 4]>, Option<[i32; 4]>) {
+        self.session.engine().field_boxes(address)
+    }
+
+    /// The fourth-line free text an aircraft holds, and the altitude a pilot reported for it, feet.
+    pub fn notes_of(&self, address: u32) -> (Option<String>, Option<i32>) {
+        let engine = self.session.engine();
+        (
+            engine.free_text_of(address),
+            engine.reported_altitude_of(address),
+        )
+    }
+
+    /// What a flyout keeps clear of in the last frame: every alert text and the conflict banner, and the blocks and symbols of
+    /// the aircraft that hold an alert.
+    pub fn alert_regions(&self) -> Vec<[i32; 4]> {
+        self.session.engine().alert_regions()
+    }
+
+    /// The altitude of an aircraft of the last frame, feet, or the display crate's `NO_ALT` when it has no Mode C.
+    pub fn altitude_of(&self, address: u32) -> i32 {
+        self.session.engine().altitude_of(address)
+    }
+
+    /// The cursor of the entry line, and whether a typed character replaces the one under it (the default) or is
+    /// inserted.
+    pub fn entry_cursor(&self) -> (usize, bool) {
+        self.session.engine().entry_cursor()
+    }
+
+    /// The line the recall key puts back: the last one entered, or empty.
+    pub fn recall_text(&self) -> &str {
+        self.session.engine().recall_text()
+    }
+
+    /// The characters of the entry line typed and not yet entered.
+    pub fn entry_text(&self) -> &str {
+        self.session.engine().entry_text()
+    }
+
     /// How many characters of the entry line are typed and not yet entered.
     pub fn entry_len(&self) -> usize {
         self.session.engine().entry_text().len()
@@ -285,6 +364,21 @@ impl WebDemo {
     /// The pixel place of each text of the last frame drawn, in the order of `scope_texts`.
     pub fn scope_text_places(&self) -> Vec<(i32, i32)> {
         self.session.engine().frame_text_places()
+    }
+
+    /// The height of the header band of the last frame drawn, pixels: the map starts under it.
+    pub fn scope_header_px(&self) -> u32 {
+        self.session.engine().frame_header_px()
+    }
+
+    /// The alignment of each text of the last frame drawn (0 left, 1 centre, 2 right), in the order of `scope_texts`.
+    pub fn scope_text_aligns(&self) -> Vec<u8> {
+        self.session.engine().frame_text_aligns()
+    }
+
+    /// The size of each text of the last frame drawn, pixels, in the order of `scope_texts`.
+    pub fn scope_text_sizes(&self) -> Vec<u8> {
+        self.session.engine().frame_text_sizes()
     }
 
     /// Where each part of the scope is in the last frame drawn, for the page's guide layer.

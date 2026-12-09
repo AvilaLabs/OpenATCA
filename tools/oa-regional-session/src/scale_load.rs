@@ -272,6 +272,11 @@ fn build_plan(spec: &LoadSpec, index: usize) -> Plan {
     }
 }
 
+/// An aircraft of the load flies a straight leg of this many milliseconds and then starts it again from
+/// its first position, so a load of many hours stays inside valid coordinates (a straight line at
+/// 450 knots leaves them in about nine hours). No leg of an hour or less is changed.
+const LEG_MS: i64 = 3_600_000;
+
 /// One report of a plan at `t_ms` after the load's start, as `(lat_e7, lon_e7, alt_ft, vrate_fpm)`.
 /// A 5 m deterministic jitter on each horizontal axis stands in for receiver noise.
 fn report_state(p: &Plan, t_ms: i64, frame: u32) -> (i32, i32, i32, i32) {
@@ -335,7 +340,8 @@ impl ScaleLoad {
             let latency_ms = mix.range(50, 750);
             let receipt_ns = i64::from(second) * SECOND_NS;
             let source_ns = receipt_ns - latency_ms * 1_000_000;
-            let (lat, lon, alt, vrate) = report_state(plan, source_ns / 1_000_000, second);
+            let (lat, lon, alt, vrate) =
+                report_state(plan, (source_ns / 1_000_000) % LEG_MS, second);
             let callsign = String::from_utf8_lossy(&plan.callsign).into_owned();
             rows.push((
                 source_ns,
@@ -417,6 +423,33 @@ mod tests {
         let cos = cos_series(f64::from(CLUSTER_LAT_E7) / 1.0e7 * PI / 180.0);
         let dlon = f64::from(lon_e7 - CLUSTER_LON_E7) / 1.0e7 * 60.0 * cos;
         (dlat * dlat + dlon * dlon).sqrt()
+    }
+
+    // Derivation: a straight leg is repeated every LEG_MS, so a report at 40,000 s (11 h) is made of a
+    // position inside the leg and parses, where a straight line at 450 knots would have left valid
+    // coordinates; and a report one leg later has the same position, to the jitter's 5 m a side.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_load_of_many_hours_stays_inside_valid_coordinates() {
+        let load = ScaleLoad::new(spec(LoadVariant::Conus, 200));
+        let mut seen = 0;
+        for second in [40_000u32, 40_001, 79_999, 80_000] {
+            for line in load.lines(second) {
+                let (lat, lon, _) = position(&line);
+                assert!(
+                    lat.abs() < 900_000_000 && lon.abs() < 1_800_000_000,
+                    "{line}"
+                );
+                seen += 1;
+            }
+            assert!(load.batch(second).is_ok());
+        }
+        assert!(seen > 0);
+        let plan = &load.plans[0];
+        let near = |a: i32, b: i32| (i64::from(a) - i64::from(b)).abs() < 2_000;
+        let (la, lo, _, _) = report_state(plan, 90_000 % LEG_MS, 1);
+        let (lb, lp, _, _) = report_state(plan, (90_000 + 3 * LEG_MS) % LEG_MS, 1);
+        assert!(near(la, lb) && near(lo, lp));
     }
 
     // REQ: OA-REG-061

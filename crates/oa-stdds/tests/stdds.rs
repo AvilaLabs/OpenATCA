@@ -125,6 +125,21 @@ fn unknown_kinds_are_counted_with_their_root_and_are_not_errors() {
     );
 }
 
+// REQ: OA-STD-048
+#[test]
+fn tais_velocity_is_knots_east_and_north_kept_in_hundredths() {
+    // The real feed prints whole knots (checked against ADS-B ground speed and track). The
+    // expected values are the printed values times 100, worked from the text, not read back from
+    // the parser: 368 kt east and -122 kt south of east, and one printed with a fraction.
+    let xml = text("tais_full.xml")
+        .replace("<vx>123.45</vx>", "<vx>368</vx>")
+        .replace("<vy>-67.89</vy>", "<vy>-122</vy>");
+    let r = &tais(xml.as_bytes()).records[0];
+    assert_eq!((r.vx_kt_e2, r.vy_kt_e2), (Some(36_800), Some(-12_200)));
+    let xml = text("tais_full.xml").replace("<vx>123.45</vx>", "<vx>0.07</vx>");
+    assert_eq!(tais(xml.as_bytes()).records[0].vx_kt_e2, Some(7));
+}
+
 // REQ: OA-STD-003
 #[test]
 fn a_full_tais_message_parses_every_field_in_its_unit() {
@@ -144,7 +159,7 @@ fn a_full_tais_message_parses_every_field_in_its_unit() {
         (Some(401_234_567), Some(-747_654_321))
     );
     assert_eq!(r.reported_alt_ft, Some(8500));
-    assert_eq!((r.vx_cmps, r.vy_cmps), (Some(12_345), Some(-6_789)));
+    assert_eq!((r.vx_kt_e2, r.vy_kt_e2), (Some(12_345), Some(-6_789)));
     assert_eq!(r.vvert_ftmin, Some(-86));
     assert_eq!(r.reported_beacon, Some(1200));
     assert_eq!(r.mode_s_addr, Some(0xA1_B2C3));
@@ -274,7 +289,7 @@ fn a_malformed_field_is_a_named_error_with_its_offset_and_the_record_is_kept() {
         assert_eq!(r.present & (1 << i), 0, "{field}");
     }
     // Every field of the record is refused, the two pair halves included.
-    assert_eq!((r.lon_e7, r.vy_cmps), (None, None));
+    assert_eq!((r.lon_e7, r.vy_kt_e2), (None, None));
     assert_eq!(r.present, 0);
     assert!(format!("{}", m.errors[2]).contains("track/lat out of range at byte"));
     assert_eq!(ERROR_KIND_NAMES.len(), ERROR_KIND_COUNT);
@@ -363,7 +378,7 @@ fn values_are_range_and_syntax_checked_exactly() {
     assert_eq!(ok.records[0].lat_e7, Some(900_000_000));
     assert_eq!(ok.records[0].lon_e7, Some(-1_800_000_000));
     assert_eq!(
-        (ok.records[0].vx_cmps, ok.records[0].vy_cmps),
+        (ok.records[0].vx_kt_e2, ok.records[0].vy_kt_e2),
         (Some(300_000), Some(-300_000))
     );
     let bad = one("<lat>90.0000001</lat><lon>180.0000001</lon><reportedAltitude>100001</reportedAltitude><vx>3000.01</vx><vy>-3000.01</vy><vVert>-30001</vVert>");
@@ -1889,7 +1904,7 @@ fn a_field_absent_from_a_record_is_none_never_zero_or_false() {
     let r = &t.records[0];
     assert_eq!(r.track_num, Some(7));
     assert_eq!(
-        (r.lat_e7, r.lon_e7, r.vx_cmps, r.vy_cmps, r.vvert_ftmin),
+        (r.lat_e7, r.lon_e7, r.vx_kt_e2, r.vy_kt_e2, r.vvert_ftmin),
         (None, None, None, None, None)
     );
     assert_eq!(
@@ -1977,7 +1992,7 @@ fn a_position_or_velocity_with_one_half_not_ok_keeps_neither_half() {
     );
     // Velocity is a pair as well: vx good, vy out of range (3001 m/s).
     let v = tais_rec("<track><vx>5</vx><vy>3001</vy></track>");
-    assert_eq!((v.records[0].vx_cmps, v.records[0].vy_cmps), (None, None));
+    assert_eq!((v.records[0].vx_kt_e2, v.records[0].vy_kt_e2), (None, None));
     assert_eq!(v.errors[1].kind, FieldErrorKind::PairIncomplete);
     assert_eq!(v.errors[1].field, "track/vx");
     // SMES: the same for both pairs.

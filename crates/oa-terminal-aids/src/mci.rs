@@ -32,8 +32,10 @@
 use oa_ca::solve::{predict, Vertical};
 use oa_ca::COAST_V_ALLOWANCE_FT;
 
-/// The largest distance of a point from the plane's origin, either axis, metres.
-pub const MAX_COORD_M: f64 = 400_000.0;
+/// The largest distance of a point from the plane's origin, either axis, metres: the range of the
+/// solver the prediction calls (`oa_ca::solve::MAX_COORD_M`), so a pair that closes at the fastest
+/// speeds over the longest look-ahead is still inside it (the reach of such a pair is 958 km).
+pub const MAX_COORD_M: f64 = 1_000_000.0;
 /// The lowest and highest altitude, feet, a target may state.
 pub const MIN_ALT_FT: i32 = -2_000;
 /// See [`MIN_ALT_FT`].
@@ -78,8 +80,9 @@ pub struct Target {
     pub has_plan: bool,
     /// The track squawks a VFR code.
     pub code_vfr: bool,
-    /// The track's 95 % position radius, metres; a value that is not finite or is negative is held
-    /// to [`MAX_R95_M`], as is a larger one.
+    /// The track's 95 % position radius, metres. An untracked target's value that is not finite or
+    /// is negative is held to [`MAX_R95_M`], as is a larger one. A controlled track is judged on
+    /// its full radius, never a smaller one than the cap ([`controlled_r95`]).
     pub r95_m: f64,
     /// The track is coasting or uncertain: the vertical limit grows by conflict alert's allowance.
     pub poor: bool,
@@ -137,10 +140,13 @@ pub enum Reason {
     PairBudget,
     /// More than one flying flight claims the track's address, so which plan it flies is not known.
     AmbiguousFlight,
+    /// An untracked target within the reach of a controlled track that was not judged: it is judged
+    /// against the other tracks only, so it is never read as clear.
+    SkippedNeighbour,
 }
 
 /// Every reason, in the order of [`Counts::not_judged`].
-pub const REASONS: [Reason; 20] = [
+pub const REASONS: [Reason; 21] = [
     Reason::NotControlled,
     Reason::UnderControl,
     Reason::NoAltitude,
@@ -161,6 +167,7 @@ pub const REASONS: [Reason; 20] = [
     Reason::NoFlags,
     Reason::PairBudget,
     Reason::AmbiguousFlight,
+    Reason::SkippedNeighbour,
 ];
 
 /// The slot of a reason in [`Counts::not_judged`].
@@ -251,11 +258,10 @@ pub fn check_params(p: &Params) -> Result<(), Reason> {
 pub fn screen_controlled(t: &Target, p: &Params) -> Result<(), Reason> {
     check_params(p)?;
     check_target(t)?;
-    if t.controlled() {
-        Ok(())
-    } else {
-        Err(Reason::NotControlled)
+    if !t.controlled() {
+        return Err(Reason::NotControlled);
     }
+    Ok(())
 }
 
 /// Screens an untracked target: the reason it is not judged, if any. The base altitude applies
@@ -283,6 +289,23 @@ pub fn held_r95(r95_m: f64) -> f64 {
     }
 }
 
+/// The 95 % radius a controlled track is judged on: its own, whole, when it is a number that is not
+/// negative (a track with a radius over [`MAX_R95_M`] is judged on all of it, so that its alerts
+/// are those of the cap and more), and [`MAX_R95_M`] when it is not a number or is negative.
+pub fn controlled_r95(r95_m: f64) -> f64 {
+    if r95_m.is_finite() && r95_m >= 0.0 {
+        r95_m
+    } else {
+        MAX_R95_M
+    }
+}
+
+/// Whether a controlled track's radius is over [`MAX_R95_M`] or not a number: judged on more than
+/// the cap, or on the cap for want of a number.
+pub fn r95_over_cap(r95_m: f64) -> bool {
+    !(r95_m.is_finite() && (0.0..=MAX_R95_M).contains(&r95_m))
+}
+
 /// The limits of a pair as conflict alert widens them for poor tracks: the horizontal limit by
 /// both 95 % radii and the vertical limit by its allowance for each coasting or uncertain track.
 fn effective_limits(a: &Target, b: &Target, params: &Params) -> (f64, f64) {
@@ -292,7 +315,7 @@ fn effective_limits(a: &Target, b: &Target, params: &Params) -> (f64, f64) {
             v += COAST_V_ALLOWANCE_FT;
         }
     }
-    (params.h_m + held_r95(a.r95_m) + held_r95(b.r95_m), v)
+    (params.h_m + controlled_r95(a.r95_m) + held_r95(b.r95_m), v)
 }
 
 /// Judges one pair. The positions are in one plane, metres, the second relative to nothing in

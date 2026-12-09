@@ -1,0 +1,24 @@
+[package]
+name = "oa-fresh-day"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The tools of the fresh-day row (w2-66): the compact copy of a day's STDDS tracks and, later, the grader.
+oa-stdds = { path = "../../crates/oa-stdds" }
+oa-xml = { path = "../../crates/oa-xml" }
+oa-feed = { path = "../../crates/oa-feed" }
+oa-zip = { path = "../../crates/oa-zip" }
+oa-deflate = { path = "../../crates/oa-deflate" }
+oa-sealed = { path = "../../crates/oa-sealed" }
+oa-sha256 = { path = "../../crates/oa-sha256" }
+oa-math = { path = "../../crates/oa-math" }
+
+[package.metadata.openatca]
+class = "shell"

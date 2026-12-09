@@ -834,6 +834,32 @@ pub fn rasterize_in(
     Ok(())
 }
 
+/// [`rasterize_in`] without the clearing: the list is drawn over what the buffer already holds. The browser demo draws
+/// its flyouts and the notes under its data blocks this way, from a list of their own over the frame of the scope, so the
+/// scope's list and its pinned room are untouched. The same checks are made, and an error leaves the buffer untouched.
+pub fn rasterize_over_in(
+    l: &DisplayList,
+    spec: &FrameSpec,
+    buf: &mut [u8],
+    table: &[u32; PALETTE_LEN],
+) -> Result<(), RenderError> {
+    prepare(l, spec, buf.len())?;
+    let mut c = Canvas {
+        buf,
+        w: i64::from(spec.width),
+        h: i64::from(spec.height),
+        stride: i64::from(spec.stride),
+        lo: 0,
+        hi: i64::from(spec.height),
+    };
+    for layer in 0..MAX_LAYERS as u8 {
+        if l.layers_used & (1 << layer) != 0 {
+            draw_layer(&mut c, l, layer, table);
+        }
+    }
+    Ok(())
+}
+
 /// Sets every visible pixel to palette entry 0; the padding at the end of a row is not touched.
 pub(crate) fn clear_frame(spec: &FrameSpec, buf: &mut [u8], table: &[u32; PALETTE_LEN]) {
     let (width, stride, height) = (

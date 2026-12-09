@@ -35,12 +35,20 @@
     "OA-DEMO-004",
     "OA-DEMO-007",
     "OA-FLT-067",
-    "OA-DEMO-013"
+    "OA-DEMO-013",
+    "OA-UI-029",
+    "OA-UI-030",
+    "OA-UI-031",
+    "OA-UI-032",
+    "OA-UI-034",
+    "OA-UI-035",
+    "OA-UI-036",
+    "OA-UI-037"
   ],
   "source_refs": [
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-UI-005 through OA-UI-018, OA-UI-021 through OA-UI-026"
+      "locator": "OA-UI-005 through OA-UI-018, OA-UI-021 through OA-UI-026, OA-UI-029 through OA-UI-038"
     }
   ],
   "verification_refs": [
@@ -618,6 +626,116 @@
       "requirement_id": "OA-DEMO-013",
       "file": "crates/oa-demo-engine/src/core/mod.rs",
       "test_name": "the_briefing_says_the_conflict_alert_runs_only_after_its_first_cycle"
+    },
+    {
+      "requirement_id": "OA-UI-029",
+      "file": "crates/oa-display/src/core/entry_line.rs",
+      "test_name": "typing_at_the_end_appends_in_either_mode"
+    },
+    {
+      "requirement_id": "OA-UI-029",
+      "file": "crates/oa-display/src/core/entry_line.rs",
+      "test_name": "overstrike_replaces_the_character_under_the_cursor_and_insert_pushes_the_rest_right"
+    },
+    {
+      "requirement_id": "OA-UI-029",
+      "file": "crates/oa-display/src/core/entry_line.rs",
+      "test_name": "backspace_takes_off_the_character_before_the_cursor_and_closes_the_gap"
+    },
+    {
+      "requirement_id": "OA-UI-029",
+      "file": "crates/oa-display/src/core/entry_line.rs",
+      "test_name": "a_full_line_refuses_an_added_character_and_overstrike_still_replaces"
+    },
+    {
+      "requirement_id": "OA-UI-029",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "overstrike_is_the_default_insert_toggles_it_and_the_cursor_moves_by_ctrl_arrows"
+    },
+    {
+      "requirement_id": "OA-UI-030",
+      "file": "crates/oa-display/src/core/entry_line.rs",
+      "test_name": "the_line_entered_is_recalled_after_the_line_is_emptied"
+    },
+    {
+      "requirement_id": "OA-UI-030",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "ctrl_r_recalls_the_last_line_entered_and_a_click_does_not_replace_it"
+    },
+    {
+      "requirement_id": "OA-UI-031",
+      "file": "crates/oa-display/src/core/flyout.rs",
+      "test_name": "the_altitudes_offered_are_the_strata_thousands_and_one_step_beyond"
+    },
+    {
+      "requirement_id": "OA-UI-031",
+      "file": "crates/oa-display/src/core/flyout.rs",
+      "test_name": "scrolling_moves_one_step_and_stops_at_the_ends_of_a_line"
+    },
+    {
+      "requirement_id": "OA-UI-031",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "a_click_on_the_altitude_field_opens_the_altitude_flyout_and_selects_the_aircraft"
+    },
+    {
+      "requirement_id": "OA-UI-031",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "a_click_on_the_fourth_line_opens_heading_speed_and_text_and_escape_or_a_click_off_shuts_it"
+    },
+    {
+      "requirement_id": "OA-UI-031",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "the_arrow_keys_and_the_end_arrows_scroll_the_altitudes_a_thousand_feet"
+    },
+    {
+      "requirement_id": "OA-UI-032",
+      "file": "crates/oa-display/src/core/flyout.rs",
+      "test_name": "a_choice_is_the_line_a_keyboard_would_type_with_the_aircraft_named"
+    },
+    {
+      "requirement_id": "OA-UI-032",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "a_choice_is_a_preview_and_is_sent_exactly_as_the_typed_entry_is"
+    },
+    {
+      "requirement_id": "OA-UI-032",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "heading_and_speed_choices_write_the_pilot_words_with_the_aircraft_named"
+    },
+    {
+      "requirement_id": "OA-UI-034",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "a_click_on_an_offered_aircrafts_block_accepts_it_as_typing_its_callsign_does"
+    },
+    {
+      "requirement_id": "OA-UI-035",
+      "file": "crates/oa-display/src/core/flyout.rs",
+      "test_name": "the_dwell_margin_holds_a_pointer_just_outside_the_box_and_no_farther"
+    },
+    {
+      "requirement_id": "OA-UI-035",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "the_dwell_mark_is_in_the_frame_and_held_within_the_margin"
+    },
+    {
+      "requirement_id": "OA-UI-036",
+      "file": "crates/oa-display/src/core/flyout.rs",
+      "test_name": "free_text_is_one_to_sixteen_letters_or_digits"
+    },
+    {
+      "requirement_id": "OA-UI-036",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "fourth_line_text_has_its_limits_shows_under_the_block_and_goes_before_a_handoff"
+    },
+    {
+      "requirement_id": "OA-UI-037",
+      "file": "crates/oa-demo-engine/tests/flyout.rs",
+      "test_name": "a_reported_altitude_is_refused_for_an_aircraft_that_has_mode_c_and_outside_its_range"
+    },
+    {
+      "requirement_id": "OA-UI-037",
+      "file": "crates/oa-demo-engine/src/core/mod.rs",
+      "test_name": "a_reported_altitude_is_taken_for_an_aircraft_with_no_mode_c_and_is_only_a_note"
     }
   ],
   "proof_refs": []

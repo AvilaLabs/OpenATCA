@@ -189,7 +189,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-176 | `command outcome presentation exceeds receipt work budget; REPORT TO TECHNICIAN` | the outcomes of one receipt batch exceed the work budget | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-177 | `command refusal count overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-178 | `connector id must be positive` | --connector is not above zero | the text gives the value | `tools/oa-regional-session/src/operator.rs` |
-| MSG-179 | `console presentation update budget exhausted; QUIT and start a new session` | the 8,192 console redraws of a session are used (OA-REG-082) | QUIT and start a new session | `tools/oa-regional-session/src/operator.rs` |
+| MSG-179 | `console presentation update window full; try again after the next frames` | the console redraws in the last 64 frames reach 8,192 (OA-REG-082) | try again after the next frames | `tools/oa-regional-session/src/operator.rs` |
 | MSG-180 | `console redraw counter overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-181 | `device mode requires --connector` | device mode without --connector | the text names the option | `tools/oa-regional-session/src/operator.rs` |
 | MSG-182 | `device mode requires --drm` | device mode without --drm | the text names the option | `tools/oa-regional-session/src/operator.rs` |
@@ -269,7 +269,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-256 | `source row outside frame; REPORT TO TECHNICIAN` | an internal row lies outside its frame | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-257 | `verified adaptation model did not activate; no runtime started: {reason}; REPORT TO TECHNICIAN` | the verified adaptation model does not activate | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-258 | `{error}; KMS cleanup failed ({close_error:?}); dedicated owner process must terminate; REPORT TO TECHNICIAN` | the display cleanup failed after an error | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
-| MSG-259 | `PRESENTATION BUDGET FULL; {refused} REFUSED; QUIT AND START A NEW SESSION` | the console has used its redraw budget (OA-REG-082) | QUIT and start a new session | `tools/oa-regional-session/src/operator.rs` |
+| MSG-259 | `PRESENTATION WINDOW FULL; {refused} REFUSED; TRY AGAIN SHORTLY` | the console redraws in the last 64 frames reach the limit (OA-REG-082) | try again after the next frames | `tools/oa-regional-session/src/operator.rs` |
 | MSG-260 | `JOURNAL FULL; {refused} REFUSED, NOT LOGGED; ROTATE THE JOURNAL` | the operator journal is full (OA-REG-082) | rotate the journal | `tools/oa-regional-session/src/operator.rs` |
 | MSG-261 | `LOOK {} FROM NEXT FRAME` | a LOOK entry takes effect at the next frame | none: not a failure | `tools/oa-regional-session/src/operator.rs` |
 | MSG-262 | `SELECT then issue command` | an entry is made with nothing selected | the text says to SELECT first | `tools/oa-regional-session/src/operator.rs` |

@@ -7,6 +7,9 @@
 //! and then rebuilds the session from the adaptation and the log alone and compares every record's
 //! evidence and the final state and pixel digests with the bundle's. Exit 0 for a good bundle, 1
 //! for a refusal or a difference (the reason is on the error stream), 2 for a usage error.
+//!
+//! Program class: offline tool (it works on a run's files; whether a facility runs it is Unknown: no
+//! record in the repository says who runs it).
 
 use oa_regional_session::bundle::{self, BuildPolicy};
 use std::path::PathBuf;

@@ -179,8 +179,13 @@ jobs:
           python3 .github/scripts/test_check_portability.py
           python3 .github/scripts/test_before_after.py
           python3 .github/scripts/test_check_frame_p99.py
+          python3 .github/scripts/test_vbound_compare.py
           python3 .github/scripts/test_check_tag_audit.py
           python3 .github/scripts/check_workflow_pins.py
+      - name: No product program links the measurement harness, a validation crate or a demo crate
+        run: |
+          python3 .github/scripts/test_check_product_dependencies.py
+          python3 .github/scripts/check_product_dependencies.py
       - name: B9 ratchet only shrinks
         run: |
           set -euo pipefail
@@ -242,13 +247,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/test_web_demo_checks.py
-          node --test tools/oa-web-demo/ci/test_slides.mjs tools/oa-web-demo/ci/test_entry.mjs
+          node --test tools/oa-web-demo/ci/test_slides.mjs tools/oa-web-demo/ci/test_entry.mjs tools/oa-web-demo/ci/test_browser.mjs
           python3 .github/scripts/test_demo_sector.py
           python3 .github/scripts/test_demo_cut.py
           python3 .github/scripts/test_demo_terrain.py
           python3 .github/scripts/test_demo_types.py
           python3 tools/check_web_demo_parity.py --out "$RUNNER_TEMP/web-demo-parity"
-          OA_WEB_SITE="$RUNNER_TEMP/web-demo-parity/site" node --test tools/oa-web-demo/ci/test_startup.mjs
+          OA_WEB_SITE="$RUNNER_TEMP/web-demo-parity/site" node --test tools/oa-web-demo/ci/test_startup.mjs tools/oa-web-demo/ci/test_layout.mjs
       - name: Native C and Python FFI vectors (x86_64)
         run: |
           set -euo pipefail

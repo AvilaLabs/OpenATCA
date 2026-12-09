@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 # The fuzz crate is its own workspace (it alone may use libfuzzer-sys); see docs/FUZZING.md.
-exclude = ["fuzz", "validation/oa-alloc-check", "validation/oa-feed-work-check", "validation/oa-session-alloc-check", "validation/oa-whole-alloc-check", "validation/oa-vectors"]
+exclude = ["fuzz", "validation/oa-alloc-check", "validation/oa-feed-work-check", "validation/oa-session-alloc-check", "validation/oa-whole-alloc-check", "validation/oa-whole-memory-check", "validation/oa-vectors"]
 members = [
     "crates/oa-csv",
     "crates/oa-geo",
@@ -78,7 +78,9 @@ members = [
     "tools/oa-ppb",
     "tools/oa-certification",
     "tools/oa-regional-input",
+    "tools/oa-fresh-day",
     "tools/oa-regional-session",
+    "tools/oa-regional-measure",
     "tools/oa-trace",
     "validation/oa-cov-check",
 ]

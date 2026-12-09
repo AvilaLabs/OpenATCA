@@ -162,6 +162,42 @@ fn cell_of(deg: f64, size: f64) -> i32 {
     (deg / size).floor() as i32
 }
 
+/// A column index carried across the antimeridian: the columns of a whole turn of longitude are
+/// one ring, so a column past the last (east of 180) is the same column west of -180 (OA-MSAW-093).
+/// A column inside the ring is unchanged.
+fn fold_col(col: i32, size: f64) -> i32 {
+    let ring = (360.0 / size).round() as i32;
+    let half = ring / 2;
+    (col + half).rem_euclid(ring) - half
+}
+
+/// The columns of the cells that the longitudes `lon - dlon` to `lon + dlon` touch, each folded
+/// across the antimeridian and none twice (a span of a whole turn or more is the whole ring).
+fn cols_of(lon: f64, dlon: f64, size: f64) -> impl Iterator<Item = i32> {
+    let (c0, c1) = (cell_of(lon - dlon, size), cell_of(lon + dlon, size));
+    let ring = (360.0 / size).round() as i32;
+    let last = c1.min(c0.saturating_add(ring - 1));
+    (c0..=last).map(move |c| fold_col(c, size))
+}
+
+/// The difference of two longitudes in degrees by the shorter way round, `to - from` (OA-MSAW-093).
+fn lon_diff_deg(to: f64, from: f64) -> f64 {
+    let d = to - from;
+    if d > 180.0 {
+        d - 360.0
+    } else if d < -180.0 {
+        d + 360.0
+    } else {
+        d
+    }
+}
+
+/// The copy of the longitude `lon` (a whole number of turns from it) nearest the longitude
+/// `centre`: the one to compare with an area that is about `centre` (OA-MSAW-093).
+fn near_lon(lon: f64, centre: f64) -> f64 {
+    centre + lon_diff_deg(lon, centre)
+}
+
 /// How far, in cells, an obstacle cell must lie on each side of an empty cell for it to count as an
 /// interior gap.
 const GAP_CELLS: i32 = 4;
@@ -185,7 +221,7 @@ fn cover_cells(points: impl Iterator<Item = (i32, i32)>) -> CellSet<(i32, i32)> 
     for (la, lo) in points {
         have.insert((
             cell_of(f64::from(la) / 1e7, COVER_CELL_DEG),
-            cell_of(f64::from(lo) / 1e7, COVER_CELL_DEG),
+            fold_col(cell_of(f64::from(lo) / 1e7, COVER_CELL_DEG), COVER_CELL_DEG),
         ));
     }
     let (Some(a0), Some(a1), Some(b0), Some(b1)) = (
@@ -285,7 +321,7 @@ impl ObstacleIndex {
             let cos = (lat.abs() + dlat).min(89.99).to_radians().cos().max(0.01);
             let dlon = f64::from(h_m) / (M_PER_DEG_LAT_MIN * cos);
             for a in cell_of(lat - dlat, OBST_CELL_DEG)..=cell_of(lat + dlat, OBST_CELL_DEG) {
-                for b in cell_of(lon - dlon, OBST_CELL_DEG)..=cell_of(lon + dlon, OBST_CELL_DEG) {
+                for b in cols_of(lon, dlon, OBST_CELL_DEG) {
                     ix.cells
                         .entry((a, b))
                         .or_default()
@@ -327,7 +363,7 @@ impl ObstacleIndex {
         ] {
             let key = (
                 cell_of(lat + a * dlat, COVER_CELL_DEG),
-                cell_of(lon + b * dlon, COVER_CELL_DEG),
+                fold_col(cell_of(lon + b * dlon, COVER_CELL_DEG), COVER_CELL_DEG),
             );
             if seen.iter().take(held).any(|k| *k == key) {
                 continue;
@@ -385,11 +421,11 @@ impl ObstacleIndex {
         );
         let mut best: Option<(i32, u32, f64)> = None;
         for a in cell_of(lat - dlat, OBST_CELL_DEG)..=cell_of(lat + dlat, OBST_CELL_DEG) {
-            for b in cell_of(lon - dlon, OBST_CELL_DEG)..=cell_of(lon + dlon, OBST_CELL_DEG) {
+            for b in cols_of(lon, dlon, OBST_CELL_DEG) {
                 for &(la, lo, top, rec, h_m) in self.cells.get(&(a, b)).map_or(&[][..], |v| &v[..])
                 {
                     let dy = (f64::from(la) / 1e7 - lat) * M_PER_DEG_LAT_MIN;
-                    let dx = (f64::from(lo) / 1e7 - lon) * M_PER_DEG_LAT_MIN * cos;
+                    let dx = lon_diff_deg(f64::from(lo) / 1e7, lon) * M_PER_DEG_LAT_MIN * cos;
                     let d = (dx * dx + dy * dy).sqrt();
                     if d <= radius_m + f64::from(h_m) && best.is_none_or(|(t, _, _)| top > t) {
                         best = Some((top, rec, d));
@@ -417,10 +453,10 @@ impl ObstacleIndex {
         );
         let mut best = FLOOR_NONE;
         for a in cell_of(lat - dlat, OBST_CELL_DEG)..=cell_of(lat + dlat, OBST_CELL_DEG) {
-            for b in cell_of(lon - dlon, OBST_CELL_DEG)..=cell_of(lon + dlon, OBST_CELL_DEG) {
+            for b in cols_of(lon, dlon, OBST_CELL_DEG) {
                 for &(la, lo, top, _, h_m) in self.cells.get(&(a, b)).map_or(&[][..], |v| &v[..]) {
                     let dy = (f64::from(la) / 1e7 - lat) * M_PER_DEG_LAT_MIN;
-                    let dx = (f64::from(lo) / 1e7 - lon) * M_PER_DEG_LAT_MIN * cos;
+                    let dx = lon_diff_deg(f64::from(lo) / 1e7, lon) * M_PER_DEG_LAT_MIN * cos;
                     let reach = radius_m + f64::from(h_m);
                     if dx * dx + dy * dy <= reach * reach && top > best && keep(la, lo, top) {
                         best = top;
@@ -440,19 +476,15 @@ impl ObstacleIndex {
             cell_of(lat - dlat, OBST_CELL_DEG),
             cell_of(lat + dlat, OBST_CELL_DEG),
         );
-        let (b0, b1) = (
-            cell_of(lon - dlon, OBST_CELL_DEG),
-            cell_of(lon + dlon, OBST_CELL_DEG),
-        );
         let mut best = FLOOR_NONE;
         for a in a0..=a1 {
-            for b in b0..=b1 {
+            for b in cols_of(lon, dlon, OBST_CELL_DEG) {
                 let Some(v) = self.cells.get(&(a, b)) else {
                     continue;
                 };
                 for &(la, lo, top, _, h_m) in v {
                     let dy = (f64::from(la) / 1e7 - lat) * M_PER_DEG_LAT_MIN;
-                    let dx = (f64::from(lo) / 1e7 - lon) * M_PER_DEG_LAT_MIN * cos;
+                    let dx = lon_diff_deg(f64::from(lo) / 1e7, lon) * M_PER_DEG_LAT_MIN * cos;
                     let reach = radius_m + f64::from(h_m);
                     if dx * dx + dy * dy <= reach * reach && top > best {
                         best = top;
@@ -496,17 +528,30 @@ impl Area {
 
     pub fn holds(&self, lat: f64, lon: f64) -> bool {
         match self {
-            Area::Box(s, n, w, e) => lat >= *s && lat <= *n && lon >= *w && lon <= *e,
+            Area::Box(s, n, w, e) => {
+                let lon = near_lon(lon, (w + e) / 2.0);
+                lat >= *s && lat <= *n && lon >= *w && lon <= *e
+            }
             Area::Circle(la, lo, r) => {
                 let dy = (lat - la) * 111_194.926_644_558_74;
-                let dx = (lon - lo) * 111_194.926_644_558_74 * la.to_radians().cos();
+                let dx = lon_diff_deg(lon, *lo) * 111_194.926_644_558_74 * la.to_radians().cos();
                 dx * dx + dy * dy <= r * r
             }
             Area::Polygon(v) => {
+                // The vertices as one piece: each the copy of its longitude nearest the first
+                // vertex's (a polygon is under half a turn wide), and the query the copy nearest
+                // the middle of them, so a polygon across the antimeridian is a polygon.
+                let first = v.first().map_or(0.0, |p| p.1);
+                let near = |x: f64| first + lon_diff_deg(x, first);
+                let (lo_x, hi_x) = v.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &(_, x)| {
+                    (lo.min(near(x)), hi.max(near(x)))
+                });
+                let lon = near_lon(lon, (lo_x + hi_x) / 2.0);
                 let mut inside = false;
                 let mut j = v.len().saturating_sub(1);
                 for (i, &(yi, xi)) in v.iter().enumerate() {
                     let (yj, xj) = v.get(j).copied().unwrap_or((yi, xi));
+                    let (xi, xj) = (near(xi), near(xj));
                     if (yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi {
                         inside = !inside;
                     }
@@ -527,13 +572,14 @@ impl Area {
         let cos = lat.to_radians().cos().max(0.01);
         match self {
             Area::Box(s, n, w, e) => {
+                let lon = near_lon(lon, (w + e) / 2.0);
                 let (ny, nx) = (lat.clamp(*s, *n), lon.clamp(*w, *e));
                 let (dy, dx) = ((lat - ny) * M, (lon - nx) * M * cos);
                 dx * dx + dy * dy <= radius_m * radius_m
             }
             Area::Circle(la, lo, r) => {
                 let dy = (lat - la) * M;
-                let dx = (lon - lo) * M * la.to_radians().cos();
+                let dx = lon_diff_deg(lon, *lo) * M * la.to_radians().cos();
                 (dx * dx + dy * dy).sqrt() <= r + radius_m
             }
             Area::Polygon(v) => {
@@ -541,7 +587,7 @@ impl Area {
                     return true;
                 }
                 if v.iter().any(|&(vy, vx)| {
-                    let (dy, dx) = ((vy - lat) * M, (vx - lon) * M * cos);
+                    let (dy, dx) = ((vy - lat) * M, lon_diff_deg(vx, lon) * M * cos);
                     dx * dx + dy * dy <= radius_m * radius_m
                 }) {
                     return true;
@@ -731,7 +777,7 @@ pub(crate) struct TerrainServiceLimits {
 fn reaches(c: &Corridor, lat: f64, lon: f64, radius_m: f64) -> bool {
     let (tlat, tlon) = (f64::from(c.thr_lat_e7) / 1e7, f64::from(c.thr_lon_e7) / 1e7);
     let dy = (lat - tlat) * 111_200.0;
-    let dx = (lon - tlon) * 111_200.0 * tlat.to_radians().cos();
+    let dx = lon_diff_deg(lon, tlon) * 111_200.0 * tlat.to_radians().cos();
     let b = c.out_bearing_deg.to_radians();
     let along = dx * b.sin() + dy * b.cos();
     let across = (dx * b.cos() - dy * b.sin()).abs();
@@ -1086,7 +1132,7 @@ impl Floors {
         for a in self.airports.get(from..to).unwrap_or(&[]) {
             let (dy, dx) = (
                 (a.lat - clat) * M,
-                (a.lon - clon) * M * a.lat.to_radians().cos(),
+                lon_diff_deg(a.lon, clon) * M * a.lat.to_radians().cos(),
             );
             if (dx * dx + dy * dy).sqrt() + radius_m <= a.radius_m {
                 best = Some(match best {
@@ -2578,7 +2624,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         for a in f.airports.get(from..to).unwrap_or(&[]) {
             let (dy, dx) = (
                 (a.lat - clat) * M,
-                (a.lon - clon) * M * a.lat.to_radians().cos(),
+                lon_diff_deg(a.lon, clon) * M * a.lat.to_radians().cos(),
             );
             if (dx * dx + dy * dy).sqrt() + radius_m <= a.radius_m {
                 best = Some(match best {
@@ -3602,5 +3648,131 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         assert_eq!(grew, (true, true, true));
         assert!(f.stats.ns_tile_read > 0);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // REQ: OA-MSAW-093
+    /// An obstacle on one side of the antimeridian is found by a lookup on the other, by the
+    /// true distance, in every lookup of the index; one beyond the radius is not.
+    #[test]
+    fn an_obstacle_is_found_across_the_antimeridian_by_its_true_distance() {
+        // 0.002 degree of longitude at 60 degrees north is 110.5 m: the two sides are that far
+        // apart across the line.
+        for (own, other) in [(1_799_990_000, -179.999), (-1_799_990_000, 179.999)] {
+            let ix = ObstacleIndex::from_points(std::iter::once((600_000_000, own, 900)));
+            assert_eq!(ix.highest_within(60.0, other, 120.0), 900, "{other}");
+            assert_eq!(ix.highest_within(60.0, other, 100.0), FLOOR_NONE, "{other}");
+            let (top, record, d) = ix.highest_record_within(60.0, other, 120.0).unwrap();
+            assert_eq!((top, record), (900, 0));
+            assert!((d - 110.5).abs() < 0.5, "{d}");
+            assert_eq!(ix.highest_record_within(60.0, other, 100.0), None);
+            assert_eq!(
+                ix.highest_where(60.0, other, 120.0, &|_, _, t| t > 800),
+                900
+            );
+            assert_eq!(
+                ix.highest_where(60.0, other, 120.0, &|_, _, t| t < 800),
+                FLOOR_NONE
+            );
+            assert_eq!(
+                ix.highest_where(60.0, other, 100.0, &|_, _, _| true),
+                FLOOR_NONE
+            );
+            // A lookup far from the line is as before.
+            assert_eq!(ix.highest_within(60.0, 0.0, 5000.0), FLOOR_NONE);
+        }
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn a_clearance_area_holds_and_overlaps_across_the_antimeridian_by_the_shorter_way_round() {
+        // 0.02 degree of longitude at 11 degrees north is 2.2 km: the two sides are that far apart.
+        let boxed = Area::Box(10.0, 12.0, -180.0, -179.9);
+        assert!(boxed.holds(11.0, -179.95));
+        assert!(!boxed.holds(11.0, 179.99));
+        assert!(boxed.overlaps(11.0, 179.99, 1_200.0));
+        assert!(!boxed.overlaps(11.0, 179.99, 1_000.0));
+        assert!(!boxed.overlaps(11.0, 179.5, 5_000.0));
+        // A box that stands east of the line the other way: the same by symmetry.
+        let east = Area::Box(10.0, 12.0, 179.9, 180.0);
+        assert!(east.holds(11.0, 179.95));
+        assert!(east.overlaps(11.0, -179.99, 1_200.0));
+        assert!(!east.overlaps(11.0, -179.99, 1_000.0));
+        assert!(!east.holds(11.0, -179.99));
+        let circle = Area::Circle(11.0, -179.99, 3_000.0);
+        assert!(circle.holds(11.0, 179.995));
+        assert!(!circle.holds(11.0, 179.9));
+        assert!(circle.overlaps(11.0, 179.99, 100.0));
+        assert!(!circle.overlaps(11.0, 179.9, 100.0));
+        // A polygon of one piece across the line, vertices on both sides of it.
+        let poly = Area::Polygon(vec![
+            (10.0, 179.9),
+            (12.0, 179.9),
+            (12.0, -179.9),
+            (10.0, -179.9),
+        ]);
+        for lon in [179.95, 179.99, 180.0, -179.99, -179.95] {
+            assert!(poly.holds(11.0, lon), "{lon}");
+        }
+        for lon in [0.0, 179.5, -179.5, 100.0] {
+            assert!(!poly.holds(11.0, lon), "{lon}");
+        }
+        assert!(poly.overlaps(11.0, 179.85, 8_000.0));
+        assert!(!poly.overlaps(11.0, 179.5, 8_000.0));
+        // An airport area across the line holds a lookup circle on the other side.
+        let mut f = Floors::new(None, None, None);
+        f.set_airports(vec![AirportArea {
+            lat: 11.0,
+            lon: -179.99,
+            radius_m: 10_000.0,
+            ceiling_ft: 3_000,
+            clearance_ft: 200,
+        }]);
+        assert_eq!(f.apt_at(11.0, 179.995, 1_000.0), (200, 3_000));
+        assert_eq!(f.apt_at(11.0, 179.5, 1_000.0), (FLOOR_NONE, FLOOR_NONE));
+        // The same areas through the grid: a query across the line is the linear scan.
+        let mut g = Floors::new(None, None, None);
+        g.set_areas(vec![(boxed, 400), (circle, 300)]);
+        assert_eq!(g.gtm_at(11.0, 179.99, 1_200.0), 400);
+        assert_eq!(g.gtm_at(11.0, -179.99, 1_200.0), 400);
+        assert_eq!(g.gtm_at(11.0, 179.995, 100.0), 300);
+        assert_eq!(g.gtm_at(11.0, 179.995, 600.0), 400);
+        assert_eq!(g.gtm_at(11.0, 100.0, 1_200.0), FLOOR_NONE);
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn obstacle_coverage_and_a_corridor_reach_hold_across_the_antimeridian() {
+        let mut ix = ObstacleIndex::from_points(std::iter::once((600_000_000, 1_799_990_000, 700)));
+        ix.coverage = Some(cover_cells(
+            [(600_000_000, 1_799_990_000), (600_000_000, -1_799_990_000)].into_iter(),
+        ));
+        assert!(ix.covers(60.1, 179.995, 100.0));
+        assert!(ix.covers(60.1, -179.995, 100.0));
+        assert!(!ix.covers(60.1, 100.0, 100.0));
+        let c = Corridor {
+            kind: oa_msaw::CK_APPROACH,
+            thr_lat_e7: 600_000_000,
+            thr_lon_e7: 1_799_990_000,
+            out_bearing_deg: 90.0,
+            length_m: 5000.0,
+            near_half_width_m: 200.0,
+            far_half_width_m: 400.0,
+            thr_elev_ft: 0,
+            faf_alt_ft: 0,
+            land_from_m: 0.0,
+            pave_half_m: 0.0,
+            far_elev_ft: 0,
+            path_angle_deg: 3.0,
+            tch_ft: 50,
+        };
+        // 1 km east of the threshold along the bearing is across the line (0.018 degree).
+        assert!(reaches(&c, 60.0, -179.992, 100.0));
+        assert!(!reaches(&c, 60.0, -179.5, 100.0));
+        assert!(reaches(&c, 60.0, 179.9985, 100.0));
+        assert_eq!(fold_col(1800, 0.1), -1800);
+        assert_eq!(fold_col(-1801, 0.1), 1799);
+        assert_eq!(fold_col(5, 0.1), 5);
+        assert!((lon_diff_deg(-179.99, 179.99) - 0.02).abs() < 1e-9);
+        assert!((lon_diff_deg(10.0, -20.0) - 30.0).abs() < 1e-12);
     }
 }
