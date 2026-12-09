@@ -892,7 +892,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `--safety-digest` chains a digest of the tracks and every alert list of each frame (printed as `safety digest`);
     a run with commands and the same run without give the same digest, which a test checks.
   - **Files for the grader (row w2-66).** `--grade-files` (needs `--record DIR`) writes `tracks-HHHH.bin.gz`, one file
-    a UTC-agnostic hour of updates, compressed with `oa-deflate`: for every update a 16-byte header (update number,
+    for each hour of updates, compressed with `oa-deflate`: for every update a 16-byte header (update number,
     frame time in Unix ns, track count) and a 28-byte record for each live track (address, position in 1e-7 degree,
     altitude in feet, east and north velocity in millimetres a second, the tracker's flags), and `alerts.tsv`, a line
     for each conflict-alert episode the session closed and, at the end, each still open. Terrain, final-monitor and
