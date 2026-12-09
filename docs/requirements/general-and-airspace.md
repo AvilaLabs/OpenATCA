@@ -796,6 +796,32 @@ This check is a library. No product binary runs it yet, and it has been run only
   from the manifest or a reference left under a fixed name fails them.
   - **Sources.** Ours, unsourced.
   - **Tests.** `tools/test_web_demo_checks.py` (reading a built site, the stale reference, the hash, two builds), `tools/oa-web-demo/ci/test_startup.mjs` (the build's names and references, and that two builds are the same).
+- **OA-DEMO-028** On a desktop window the panel of the web demo is a column of at most 300 px, and the scope area takes the
+  rest of the width; the scope in it is as large as the area allows at the frame's square shape, beside its console
+  (OA-DEMO-030), and is never stretched. One button at the top of the panel, or the backslash key, folds the panel to a thin
+  rail that reads "Show panel", and back. The choice is stored in the browser and kept over a reload, and the scope redraws to
+  the room it has. The backslash is on no other key of the demo and never reaches the entry line.
+  - **Sources.** Ours, unsourced: Connor's play test of 9 Dec on a 1366 by 768 laptop, where the panel took over half the
+    width and could not be made smaller. Next: a play test with a controller.
+  - **Tests.** `tools/oa-web-demo/ci/test_layout.mjs` (the widths, the fold and its storage, the backslash, the scope growing
+    into the room a folded panel leaves on a narrow window, the square frame).
+- **OA-DEMO-029** A "Full screen" button at the top of the console puts the scope area, the scope with its console, over the
+  whole screen through the browser's Fullscreen API, and Esc leaves it as the browser does. Where the browser has no
+  Fullscreen API the button is not shown. The button is never on the map.
+  - **Sources.** Ours, unsourced: the same play test, where the scope was limited by the window's height and had no way to be
+    larger.
+  - **Tests.** `tools/oa-web-demo/ci/test_layout.mjs` (the button asks the scope area to go full screen; no button without the API).
+- **OA-DEMO-030** The page shows the lines of the frame's console band in a console of its own, in the scope's monospace and
+  colours at 16 px or more, growing with the window: the selected aircraft's flight data (four lines), the answer before the
+  last, the answer to the last entry and the entry line, in that order from the top, the entry line last and clear of the
+  screen's edges. Typed text shows as capitals with a cursor, and before any answer the answer line says, dimmed, to type an
+  entry and press Enter. The console stands beside the scope in the width the square scope leaves, and goes under the scope
+  when less than 300 px is left; on a phone it is under the scope. Its text is exactly the engine's, read through `ws_text`
+  (kinds 3 to 6) each time the frame is drawn, and the frame's own console band is unchanged.
+  - **Sources.** Ours, unsourced: the same play test, where the entry line was small text against the bottom edge of the
+    screen. The frame's console band is drawn at the frame's scale, about 6 px high on a 1366 by 768 laptop.
+  - **Tests.** `tools/oa-web-demo/ci/test_layout.mjs` (the size at 1366 and at 1920, the order of the lines, the edges, typed
+    text, an answer and a selected aircraft's flight data from the engine, the console under the scope on a narrow window).
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
   other attributes.
   - **Fails** when a requirement has no test, proof or data run, or a tag names an unknown

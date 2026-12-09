@@ -13,8 +13,11 @@
   --lamp: #f0b03c;
   --cap: #272b31;
   --text: #e3dfd2;
-  --head: 44px;
-  --rail: 300px;
+  --head: 34px;
+  --rail: clamp(240px, 19vw, 300px);
+  --eram-bg: #06080c;
+  --eram-dim: #808478;
+  --eram-text: #e0f080;
   --ratio: 1;
   --sans: 'B612', system-ui, sans-serif;
   --mono: 'B612 Mono', ui-monospace, monospace;
@@ -26,7 +29,7 @@ button { font: inherit; color: inherit; border-radius: 0; }
 code { padding: 0 3px; background: var(--room); border: 1px solid var(--bevel); font: 13px var(--mono); }
 
 /* Header */
-.top { display: flex; align-items: center; gap: 16px; height: var(--head); padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--bevel); }
+.top { display: flex; align-items: center; gap: 16px; height: var(--head); padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--bevel); }
 .top p { margin: 0; }
 .brand { font-weight: 700; letter-spacing: 0.04em; }
 .sub { min-width: 0; overflow: hidden; color: var(--placard); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
@@ -43,13 +46,38 @@ kbd { padding: 0 4px; border: 1px solid var(--bevel); background: var(--room); c
 .link { padding: 0; border: 0; background: none; color: var(--placard); text-decoration: underline; cursor: pointer; }
 .link:hover { color: var(--text); }
 
-/* Console: the scope fills the height under the header; the rail takes the rest of the width. */
-.console { display: flex; align-items: flex-start; height: calc(100dvh - var(--head)); }
-.scope { position: relative; flex: none; height: min(100%, calc((100vw - var(--rail)) / var(--ratio))); aspect-ratio: var(--ratio); background: #000; }
+/* Console: the scope area takes the width the panel leaves, and the scope in it is as large as that area allows,
+   at the frame's shape. The area is also what goes full screen, so the scope sizes itself from the area it is in. */
+.console { display: flex; align-items: stretch; height: calc(100dvh - var(--head)); }
+.scope-area { display: flex; flex: 1; align-items: center; justify-content: center; min-width: 0; container-type: size; background: #000; }
+.scope { position: relative; flex: none; width: min(100cqw, calc(100cqh * var(--ratio))); aspect-ratio: var(--ratio); container-type: inline-size; background: #000; }
 canvas { display: block; width: 100%; height: 100%; background: #000; }
 canvas:focus-visible { outline-offset: -2px; }
 canvas.crisp { image-rendering: pixelated; }
 /* The phone's entry input lies over the entry line of the scope: there to take the keyboard, not to be seen. */
+/* The entry area covers the frame's own entry rows, from row 840 down, with text of its own: bigger than the
+   frame's, and always at least 16 px. The answer to the last entry sits right above the entry line. */
+/* The console beside the scope: the selected aircraft's flight data, the answer before the last, the answer to the last
+   entry and the entry line, the same lines as the frame's own console band, in text a controller can read at a glance. It
+   uses the width the square scope leaves; where too little is left it goes under the scope (class "below"). */
+.entry-area { display: flex; flex: 0 1 440px; flex-direction: column; justify-content: flex-end; gap: 0.3em; align-self: stretch; min-width: 0; padding: 12px 16px 16px; border-left: 1px solid #1c2027; background: var(--eram-bg); color: var(--eram-dim); font: 400 clamp(16px, 1.25vw, 22px)/1.3 var(--mono); }
+.entry-area p, .flight-lines { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.flight-lines { min-height: 5.2em; color: var(--eram-text); font: inherit; }
+.earlier { min-height: 1.3em; }
+.response { min-height: 1.3em; color: var(--eram-text); }
+.response.hint { color: #4d5149; }
+.entryrow { display: flex; align-items: baseline; gap: 0.6em; margin-top: 0.4em !important; padding-top: 0.4em; border-top: 1px solid #1c2027; color: var(--eram-text); }
+.entry-label { flex: none; color: #5d6158; font: 400 0.6em/1 var(--mono); letter-spacing: 0.12em; }
+.prompt { flex: none; margin-right: -0.3em; }
+.entry-text { text-transform: uppercase; overflow-wrap: anywhere; }
+.cursor { flex: none; align-self: center; width: 0.6em; height: 1.05em; margin-left: -0.45em; background: var(--eram-text); animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+#fullscreen { align-self: flex-end; margin-bottom: auto; min-height: 28px; padding: 2px 10px; font: 13px/20px var(--sans); }
+.scope-area.below { flex-direction: column; }
+.scope-area.below .scope { width: min(100cqw, calc((100cqh - 13.5em) * var(--ratio))); font-size: clamp(16px, 1.25vw, 22px); }
+.scope-area.below .entry-area { flex: none; align-self: center; width: min(100%, calc((100cqh - 13.5em) * var(--ratio))); height: auto; border-left: 0; border-top: 1px solid #1c2027; }
+.scope-area:fullscreen .scope { border: 0; }
+#fullscreen[hidden] { display: none; }
 #entry-input { position: absolute; left: 0; top: 87.5%; width: 45%; height: 6%; padding: 0; border: 0; background: transparent; color: transparent; caret-color: transparent; font-size: 16px; opacity: 0.02; }
 #entry-input:focus { outline: none; }
 #mobile-note { display: none; margin: 0; color: var(--placard); font-size: 12px; line-height: 18px; }
@@ -75,36 +103,48 @@ progress::-moz-progress-bar { background: var(--lamp); }
 #startup-fail[hidden] { display: none; }
 #startup-detail { font-family: var(--mono); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
 
-/* Rail */
+/* Panel: a narrow column beside the scope, which one button folds into a thin rail. */
+.side { display: flex; flex: none; flex-direction: column; width: var(--rail); min-width: 0; background: var(--panel); border-left: 1px solid var(--bevel); }
+#panel-toggle { flex: none; justify-content: flex-start; min-height: 26px; margin: 6px 8px 0; padding: 2px 8px; font-size: 12px; }
+@media (min-width: 901px) {
+  .console.folded .side { width: 34px; }
+  .console.folded #panel-toggle { flex: 1; justify-content: center; margin: 0; padding: 10px 0; border: 0; border-radius: 0; writing-mode: vertical-rl; }
+  .console.folded .rail, .console.folded #panel-toggle kbd, .console.folded .toggle-glyph { display: none; }
+  
+}
 .rail[inert] { opacity: 0.5; }
-.rail { display: flex; flex: 1; flex-direction: column; gap: 14px; align-self: stretch; min-width: 0; padding: 12px; overflow-x: hidden; overflow-y: auto; background: var(--panel); border-left: 1px solid var(--bevel); }
+.rail { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; min-width: 0; padding: 8px; overflow-x: hidden; overflow-y: auto; }
 .group { margin: 0; }
-.placard { margin: 0 0 6px; color: var(--placard); font: 700 11px/16px var(--sans); letter-spacing: 0.08em; text-transform: uppercase; }
-.keys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-#speeds { display: flex; gap: 4px; }
-#speeds .key { flex: 1; padding: 4px 2px; }
-.clockrow { display: flex; flex-direction: column; gap: 8px; }
-#clock { font: 700 20px/24px var(--mono); }
+.placard { margin: 0 0 3px; color: var(--placard); font: 700 10px/14px var(--sans); letter-spacing: 0.08em; text-transform: uppercase; }
+.keys { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.rail .key { min-height: 26px; padding: 2px 6px; font-size: 13px; }
+.clockrow { display: flex; align-items: center; gap: 8px; }
+#clock { flex: none; font: 700 15px/20px var(--mono); }
+#speeds { display: flex; flex: 1; min-width: 0; gap: 3px; }
+#speeds .key { flex: 1; min-width: 0; padding: 2px 0; }
 .tools #drills, #save-log { grid-column: 1 / -1; }
 #drills summary { display: flex; list-style: none; }
+.tools { align-items: start; }
 #drills summary::-webkit-details-marker { display: none; }
 #drills[open] summary { border-color: var(--lamp); }
-.drills { display: grid; gap: 6px; margin-top: 6px; }
+.drills { display: grid; gap: 4px; margin-top: 4px; }
 .small { color: var(--placard); font-size: 12px; line-height: 18px; }
 .drills .small { margin: 0 0 4px; }
-#position-note { margin: 6px 0 0; color: var(--lamp); font-size: 12px; line-height: 18px; }
+#position-note { margin: 4px 0 0; color: var(--lamp); font-size: 11px; line-height: 15px; }
 #position-note:empty { display: none; }
-#brief { margin: 8px 0 0; color: var(--placard); font-size: 12px; line-height: 18px; }
-.credit { margin: auto 0 0; color: var(--placard); font-size: 12px; line-height: 18px; }
+#brief { margin: 4px 0 0; color: var(--placard); font-size: 11px; line-height: 15px; }
+.credit { margin: auto 0 0; color: var(--placard); font-size: 11px; line-height: 15px; }
 
-/* The strip bay: buff paper strips ruled into fields. The active strip is cocked out of line. */
-.bay { display: grid; gap: 4px; padding-left: 14px; }
-.strip { display: grid; grid-template-columns: 8px 1fr auto; min-height: 44px; padding: 0; border: 1px solid #9c8f66; border-radius: 0; background: var(--strip); color: var(--strip-ink); cursor: pointer; text-align: left; transition: transform 120ms; }
+/* The strip bay: buff paper strips ruled into fields, one line each: the name, then the aircraft in small type
+   (on a second line only where the two do not fit). The active strip is cocked out of line. */
+.bay { display: grid; gap: 3px; padding-left: 10px; }
+.strip { display: grid; grid-template-columns: 6px 1fr; min-height: 26px; padding: 0; border: 1px solid #9c8f66; border-radius: 0; background: var(--strip); color: var(--strip-ink); cursor: pointer; text-align: left; transition: transform 120ms; }
 .strip:hover { background: #efe3bd; }
 .strip .stub { border-right: 1px solid rgba(43, 37, 25, 0.45); background: #d2c493; }
-.strip .name { padding: 4px 8px; font: 700 12px/16px var(--sans); letter-spacing: 0.04em; text-transform: uppercase; align-self: center; }
-.strip .ids { white-space: pre-line; display: flex; flex-direction: column; justify-content: center; min-width: 6.5em; padding: 4px 8px; border-left: 1px solid rgba(43, 37, 25, 0.45); font: 12px/16px var(--mono); }
-.strip[aria-pressed="true"] { transform: translateX(-14px); box-shadow: inset 3px 0 0 var(--lamp); }
+.strip .line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; padding: 3px 6px; }
+.strip .name { font: 700 11px/16px var(--sans); letter-spacing: 0.03em; text-transform: uppercase; }
+.strip .ids { font: 10px/14px var(--mono); }
+.strip[aria-pressed="true"] { transform: translateX(-10px); box-shadow: inset 3px 0 0 var(--lamp); }
 
 /* Dialogs and the opening slides */
 dialog { width: min(560px, calc(100vw - 24px)); padding: 20px 22px; border: 1px solid var(--bevel); border-top-color: #484d56; border-radius: 0; background: var(--panel); color: var(--text); }
@@ -126,12 +166,17 @@ dialog.long { max-height: calc(100dvh - 24px); overflow-y: auto; }
   .top { flex-wrap: wrap; height: auto; padding: 8px 12px; gap: 4px 16px; }
   .sub { order: 3; flex: 1 0 100%; white-space: normal; }
   .console { display: block; height: auto; }
-  .scope { width: 100%; height: auto; }
-  .rail { border-left: 0; border-top: 1px solid var(--bevel); }
+  .scope-area { display: block; container-type: normal; }
+  .entry-area { border-left: 0; border-top: 1px solid #1c2027; }
+  .scope { width: 100%; }
+  .side { width: auto; border-left: 0; border-top: 1px solid var(--bevel); }
+  #panel-toggle { display: none; }
+  .rail { padding: 12px; }
   .credit { margin-top: 0; }
   #mobile-note { display: block; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .strip, .slide, .slide.current { transition: none; }
+  .cursor { animation: none; }
 }

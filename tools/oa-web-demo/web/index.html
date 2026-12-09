@@ -17,6 +17,7 @@
 </div>
 </header>
 <main class="console">
+<div class="scope-area" id="scope-area">
 <div class="scope">
 <canvas id="scope" width="960" height="960" tabindex="0" aria-label="Controller scope"></canvas>
 <div id="startup" class="startup" role="status">
@@ -38,7 +39,17 @@
 <p id="guide-note">Plain-language guide by OpenATCA. It is not FAA material or training.</p>
 </div>
 </div>
-<aside class="rail" aria-label="Console" inert aria-busy="true">
+<section class="entry-area" id="entry-area" aria-label="Console">
+<button id="fullscreen" class="key" type="button" hidden title="Show the scope and the console over the whole screen. Esc leaves it.">Full screen</button>
+<pre id="flight-lines" class="flight-lines"></pre>
+<p id="earlier" class="earlier"></p>
+<p id="response" class="response" role="status"></p>
+<p class="entryrow"><span class="entry-label" aria-hidden="true">ENTRY</span><span class="prompt" aria-hidden="true">&gt;</span><span id="entry-text" class="entry-text"></span><span class="cursor" aria-hidden="true"></span></p>
+</section>
+</div>
+<div class="side" id="side">
+<button id="panel-toggle" class="key" type="button" aria-controls="rail" aria-expanded="true" title="Hide the panel (\ key)"><span class="toggle-glyph" aria-hidden="true">&#9656;</span><span class="toggle-text">Hide panel <kbd>\</kbd></span></button>
+<aside class="rail" id="rail" aria-label="Console" inert aria-busy="true">
 <p id="mobile-note">Built for a desktop with a keyboard and mouse. On a phone, tap the entry line to type.</p>
 <section class="group" aria-labelledby="g-position">
 <h2 id="g-position" class="placard">Position</h2>
@@ -71,6 +82,7 @@
 </section>
 <p class="credit"><span id="licence"></span> <button id="data-open" class="link" type="button" aria-haspopup="dialog">About this data</button></p>
 </aside>
+</div>
 <dialog id="report" aria-labelledby="report-title">
 <h2 id="report-title">Report a problem</h2>
 <p>Tell us what you saw and what you expected. The demo is paused while this is open.</p>
@@ -82,7 +94,7 @@
 <h2 id="data-title">About this data</h2>
 <p>One sector over recorded real traffic, in this browser. Choose a position of our own sector, LOW (9,000 ft to below FL240) or HIGH (FL240 to FL450), north-west or south-east of a dividing line, select an aircraft, type an entry, and watch the simulated pilot and the safety nets answer. Airline traffic at 9,000 ft and above, from public ADS-B.</p>
 <p>Airline traffic at 9,000 ft and above, from public ADS-B: one recorded hour, 17 November 2026, 21:00 to 22:00 UTC, over the Colorado Front Range. The sector drawn is our own and is split by altitude and by a line between two of its corners into four positions; the aircraft of the other position have a limited block (callsign and altitude). It is inside the Denver Center boundary, and is not an FAA sector. Its corners, fixes and airways are FAA NASR data of 29 October 2026, which is public. The flight plans are synthetic, made by us from the recorded tracks and the FAA's published preferred and coded departure routes where one fits; none was filed by anyone. The aircraft type is the one the ADS-B archive carries, and the airports of a callsign are from the Virtual Radar Server standing data (CC0) where it has them.</p>
-<p>Click an aircraft, its symbol or anywhere on its data block, to select it. Type an entry such as <code>ASSIGNED 11000</code> and press Enter, or name the aircraft last, by callsign or by the three-character ID in its block: <code>QZ 110 UAL2064</code>. Only an aircraft your position owns takes an entry. A flight named alone accepts a handoff offered to you, and a unit and a flight, <code>EAST UAL2064</code>, hand it off. The minus and equals keys, the arrow keys and Home change the range and the view; the mouse wheel never moves the scope. The four positions are units 1 to 4 (LOW NW, LOW SE, HIGH NW, HIGH SE) and ALPHA holds the one you work: try <code>RELIEF 1 BRAVO</code>, then <code>BRIEF 1 1</code> for the first page of the briefing and <code>ACCEPT RELIEF 1 BRAVO</code>. <code>SIGNIN</code>, <code>SIGNOUT</code> and <code>CANCEL RELIEF</code> are the operated console's own entries. G turns the guide on and off when nothing is typed; ? opens the problem report.</p>
+<p>Click an aircraft, its symbol or anywhere on its data block, to select it. Type an entry such as <code>ASSIGNED 11000</code> and press Enter, or name the aircraft last, by callsign or by the three-character ID in its block: <code>QZ 110 UAL2064</code>. Only an aircraft your position owns takes an entry. A flight named alone accepts a handoff offered to you, and a unit and a flight, <code>EAST UAL2064</code>, hand it off. The minus and equals keys, the arrow keys and Home change the range and the view; the mouse wheel never moves the scope. The four positions are units 1 to 4 (LOW NW, LOW SE, HIGH NW, HIGH SE) and ALPHA holds the one you work: try <code>RELIEF 1 BRAVO</code>, then <code>BRIEF 1 1</code> for the first page of the briefing and <code>ACCEPT RELIEF 1 BRAVO</code>. <code>SIGNIN</code>, <code>SIGNOUT</code> and <code>CANCEL RELIEF</code> are the operated console's own entries. G turns the guide on and off when nothing is typed; ? opens the problem report; the backslash key folds the panel to a thin rail and back. The console beside the scope (under it on a narrow window) shows the selected aircraft's flight data, the last two answers and the entry line in large type. The Full screen button puts the scope and the console over the whole screen, and Esc leaves it.</p>
 <p>This demo is a prototype and makes no ERAM or STARS claim. It runs entirely in your browser and sends nothing anywhere.</p>
 <div class="row"><button id="data-close" class="key" type="button">Close</button></div>
 </dialog>

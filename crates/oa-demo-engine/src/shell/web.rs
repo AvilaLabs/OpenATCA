@@ -262,6 +262,27 @@ impl WebDemo {
         self.session.engine().drills()
     }
 
+    /// The answer before [`WebDemo::response`], also on the screen.
+    pub fn earlier_response(&self) -> &str {
+        self.session.engine().earlier_response()
+    }
+
+    /// The four lines of the selected aircraft's flight data in the console band, one per line, or nothing when no
+    /// aircraft with a flight plan is selected.
+    pub fn flight_lines(&self) -> String {
+        let engine = self.session.engine();
+        engine
+            .selected_address()
+            .and_then(|address| engine.flight_data(address))
+            .map(|lines| lines.join("\n"))
+            .unwrap_or_default()
+    }
+
+    /// The characters of the entry line typed and not yet entered.
+    pub fn entry_text(&self) -> &str {
+        self.session.engine().entry_text()
+    }
+
     /// How many characters of the entry line are typed and not yet entered.
     pub fn entry_len(&self) -> usize {
         self.session.engine().entry_text().len()

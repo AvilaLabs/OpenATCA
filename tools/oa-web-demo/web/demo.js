@@ -28,6 +28,15 @@ const FRAME_WIDTH = 960;
 const ENTRY_TOP = 842;
 const entryInput = document.getElementById('entry-input');
 const INTRO_KEY = 'openatca-demo-intro-v1';
+const PANEL_KEY = 'openatca-demo-panel-v1';
+const consoleEl = document.querySelector('.console');
+const scopeArea = document.getElementById('scope-area');
+const panelToggle = document.getElementById('panel-toggle');
+const fullscreenButton = document.getElementById('fullscreen');
+const responseEl = document.getElementById('response');
+const entryTextEl = document.getElementById('entry-text');
+const flightEl = document.getElementById('flight-lines');
+const earlierEl = document.getElementById('earlier');
 const introBox = document.getElementById('intro');
 const dataBox = document.getElementById('data');
 const startup = document.getElementById('startup');
@@ -57,10 +66,75 @@ function hold(name, on) {
 
 // The scope is as big as the window leaves it; the page takes its shape from the frame the engine makes.
 // Where the frame is drawn at a whole number of device pixels the browser keeps its pixels square.
+// The console goes under the scope when the square scope leaves it less than CONSOLE_MIN_PX of the width beside it.
+const CONSOLE_MIN_PX = 300;
+const desktop = window.matchMedia('(min-width: 901px)');
 function fitScope() {
-  document.documentElement.style.setProperty('--ratio', String(canvas.width / canvas.height));
+  const ratio = canvas.width / canvas.height;
+  document.documentElement.style.setProperty('--ratio', String(ratio));
+  const left = scopeArea.clientWidth - Math.min(scopeArea.clientWidth, scopeArea.clientHeight * ratio);
+  scopeArea.classList.toggle('below', desktop.matches && left < CONSOLE_MIN_PX);
   const scale = (canvas.clientWidth * window.devicePixelRatio) / canvas.width;
   canvas.classList.toggle('crisp', scale >= 1 && Math.abs(scale - Math.round(scale)) < 0.02);
+}
+
+// The console shows what the engine's console band holds: the selected aircraft's flight data, the two latest answers
+// and the line typed.
+function syncEntry() {
+  const typed = state.demo.entryText();
+  if (entryTextEl.textContent !== typed) entryTextEl.textContent = typed;
+  const flight = state.demo.flightLines();
+  if (flightEl.textContent !== flight) flightEl.textContent = flight;
+  const earlier = state.demo.earlierResponse();
+  if (earlierEl.textContent !== earlier) earlierEl.textContent = earlier;
+  // With no answer yet the line says what to do, dimmed, so the entry area never reads as a blank strip.
+  const answer = state.demo.response() || (typed ? '' : 'TYPE AN ENTRY AND PRESS ENTER');
+  if (responseEl.textContent !== answer) responseEl.textContent = answer;
+  responseEl.classList.toggle('hint', !state.demo.response());
+}
+
+// The panel is open or folded to a thin rail; the choice is the second thing the page stores.
+function panelFolded() {
+  try {
+    return localStorage.getItem(PANEL_KEY) === 'folded';
+  } catch {
+    return false;
+  }
+}
+
+function setPanel(folded, remember = true) {
+  consoleEl.classList.toggle('folded', folded);
+  panelToggle.setAttribute('aria-expanded', String(!folded));
+  panelToggle.setAttribute('aria-label', folded ? 'Show the panel' : 'Hide the panel');
+  panelToggle.title = folded ? 'Show the panel (\\ key)' : 'Hide the panel (\\ key)';
+  panelToggle.querySelector('.toggle-text').firstChild.textContent = folded ? 'Show panel ' : 'Hide panel ';
+  if (remember) {
+    try {
+      localStorage.setItem(PANEL_KEY, folded ? 'folded' : 'open');
+    } catch {
+      // Storage is off: the panel keeps the state for this page load only.
+    }
+  }
+  if (state.demo) {
+    fitScope();
+    state.dirty = true;
+  }
+}
+
+// Full screen is for the scope area, the scope and its entry line; a browser without the call has no button.
+function wireFullscreen() {
+  if (!document.fullscreenEnabled || !scopeArea.requestFullscreen) return;
+  fullscreenButton.hidden = false;
+  fullscreenButton.addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else scopeArea.requestFullscreen();
+    canvas.focus();
+  });
+  document.addEventListener('fullscreenchange', () => {
+    fullscreenButton.textContent = document.fullscreenElement === scopeArea ? 'Exit full screen' : 'Full screen';
+    fitScope();
+    state.dirty = true;
+  });
 }
 
 function show(seconds) {
@@ -267,6 +341,7 @@ function frame(time) {
   if (state.dirty && time - state.lastDraw >= 1000 / MAX_DRAW_HZ) {
     demo.draw(context);
     if (state.guide) renderGuide(demo.guide());
+    syncEntry();
     show(demo.nowS);
     state.lastDraw = time;
     state.dirty = false;
@@ -320,7 +395,10 @@ function wire() {
     const button = document.createElement('button');
     button.className = 'strip';
     button.dataset.choice = String(choice);
-    button.append(strip('stub', ''), strip('name', state.demo.title(choice)), strip('ids', stripIds(choice)));
+    const line = document.createElement('span');
+    line.className = 'line';
+    line.append(strip('name', state.demo.title(choice)), strip('ids', stripIds(choice).replaceAll('\n', ' ')));
+    button.append(strip('stub', ''), line);
     button.addEventListener('click', () => { begin(choice); canvas.focus(); });
     choices.append(button);
   }
@@ -362,6 +440,10 @@ function wire() {
   document.getElementById('report-cancel').addEventListener('click', () => reportBox.close());
   reportBox.addEventListener('close', () => { hold('report', false); canvas.focus(); });
   window.addEventListener('resize', () => { fitScope(); state.dirty = true; });
+  // The scope area changes size without the window doing so when the panel folds or the area goes full screen.
+  new ResizeObserver(() => { fitScope(); state.dirty = true; }).observe(scopeArea);
+  panelToggle.addEventListener('click', () => { setPanel(!consoleEl.classList.contains('folded')); canvas.focus(); });
+  wireFullscreen();
   canvas.addEventListener('pointerdown', (event) => {
     const box = canvas.getBoundingClientRect();
     const x = Math.min(Math.max(Math.floor(((event.clientX - box.left) * canvas.width) / box.width), 0), canvas.width - 1);
@@ -395,6 +477,12 @@ function wire() {
     if (event.target === entryInput) return;
     // A focused key or summary takes Enter and Space itself.
     if (event.target.closest('button, summary') && (event.code === 'Enter' || event.code === 'Space')) return;
+    // The backslash folds and unfolds the panel; no entry character and no view key is on it.
+    if (event.code === 'Backslash' && !event.shiftKey) {
+      setPanel(!consoleEl.classList.contains('folded'));
+      event.preventDefault();
+      return;
+    }
     // G is for the guide only when nothing is typed: no entry word starts with it. ? is not an entry character.
     if (event.code === 'KeyG' && !event.shiftKey && state.demo.entryLength === 0) {
       setGuide(!state.guide);
@@ -550,6 +638,7 @@ function openHelp() {
   for (const id of ['about-open', 'feedback-open']) document.getElementById(id).disabled = false;
 }
 
+setPanel(panelFolded(), false);
 const slowTimer = setTimeout(() => { startupSlow.hidden = false; }, SLOW_MS);
 try {
   state.demo = await load('demo.wasm', {onProgress: showProgress, expectedBytes: WASM_BYTES});
@@ -562,6 +651,7 @@ try {
   fitScope();
   // The first frame is drawn now, not on the next animation frame, so the scope is never seen black once the module is in.
   state.demo.draw(context);
+  syncEntry();
   show(state.demo.nowS);
   clearTimeout(slowTimer);
   showReady();

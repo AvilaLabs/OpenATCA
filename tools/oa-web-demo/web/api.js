@@ -279,6 +279,24 @@ export class Demo {
     return this.text(this.x.ws_text(1, choice));
   }
 
+  // The entry line as typed and not yet entered, and the answer to the last entry; the page shows both in its own entry area.
+  entryText() {
+    return this.text(this.x.ws_text(3, 0));
+  }
+
+  response() {
+    return this.text(this.x.ws_text(4, 0));
+  }
+
+  earlierResponse() {
+    return this.text(this.x.ws_text(5, 0));
+  }
+
+  // The selected aircraft's flight data, four lines, or '' with none selected.
+  flightLines() {
+    return this.text(this.x.ws_text(6, 0));
+  }
+
   // The running session's input log, encoded; a copy.
   log() {
     return this.bytes(this.x.ws_log()).slice();

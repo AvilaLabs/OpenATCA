@@ -53,6 +53,7 @@ struct State {
     demo: Option<Box<WebDemo>>,
     log_bytes: Vec<u8>,
     guide_text: String,
+    flight_text: String,
     replay_bytes: Vec<u8>,
     digests: Vec<[u8; 32]>,
 }
@@ -63,6 +64,7 @@ thread_local! {
             demo: None,
             log_bytes: Vec::new(),
             guide_text: String::new(),
+            flight_text: String::new(),
             replay_bytes: Vec::new(),
             digests: Vec::new(),
         })
@@ -248,13 +250,23 @@ pub extern "C" fn ws_licence() -> u64 {
 }
 
 /// The title (kind 0), the brief (kind 1) or the position name (kind 2) of a choice, as text at a packed offset
-/// and length.
+/// and length. Kinds 3 to 6 are the running session's console band for the page's own console: the entry line as
+/// typed (3), the answer to the last entry (4), the answer before it (5) and the selected aircraft's flight data, four
+/// lines (6); `choice` is then not read.
 #[no_mangle]
 pub extern "C" fn ws_text(kind: u32, choice: u32) -> u64 {
     match kind {
         0 => packed_str(web::title(choice)),
         1 => packed_str(web::brief(choice)),
         2 => packed_str(web::position_name(choice)),
+        3 => with_state(|state| state.demo.as_ref().map_or(0, |demo| packed_str(demo.entry_text()))).unwrap_or(0),
+        4 => with_state(|state| state.demo.as_ref().map_or(0, |demo| packed_str(demo.response()))).unwrap_or(0),
+        5 => with_state(|state| state.demo.as_ref().map_or(0, |demo| packed_str(demo.earlier_response()))).unwrap_or(0),
+        6 => with_state(|state| {
+            state.flight_text = state.demo.as_ref().map(|demo| demo.flight_lines()).unwrap_or_default();
+            packed_str(&state.flight_text)
+        })
+        .unwrap_or(0),
         _ => 0,
     }
 }
