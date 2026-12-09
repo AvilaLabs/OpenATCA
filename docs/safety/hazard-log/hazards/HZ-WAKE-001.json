@@ -417,6 +417,16 @@
       "requirement_id": "OA-DSP-170",
       "file": "tools/oa-regional-session/src/wake_session_tests.rs",
       "test_name": "leaders_trading_the_largest_shortfall_do_not_swap_the_cue_or_the_log"
+    },
+    {
+      "requirement_id": "OA-DSP-170",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_held_leader_never_hides_a_more_severe_pair"
+    },
+    {
+      "requirement_id": "OA-DSP-156",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "a_candidate_past_the_next_with_a_minimum_the_check_cannot_take_is_counted"
     }
   ],
   "proof_refs": []

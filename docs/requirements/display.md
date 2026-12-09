@@ -1704,7 +1704,8 @@ frame of their feed has been fed (as the ADS-B table is).
   runs no wake check and draws no cue without it (HZ-WAKE-001). Every region size, limit and the caution margin are our own,
   not FAA values.
   - **Config.** Strict text of at most 4,096 bytes, read through the guard, in the form of the CRDA config (OA-FLT-064): one
-    line `caution_margin_m METRES` (186 to 20,000; a margin under the release margin of OA-DSP-170 is refused with its line number), then at most 8 lines `final NAME lat_e7=N lon_e7=N course_mdeg=N length_m=N
+    line `caution_margin_m METRES` (186 to 20,000, whole metres; a margin under the release margin of OA-DSP-170 is refused
+    with its line number), then at most 8 lines `final NAME lat_e7=N lon_e7=N course_mdeg=N length_m=N
     half_width_m=N floor_ft=N ceiling_ft=N`, with the same keys, units, ranges and refusals as the CRDA approach line. The
     reference point of a final is its threshold and the course is the direction of flight on final, degrees TRUE. The
     margin comes first and is given once. A repeated, missing, misplaced or out-of-range line, a repeated name, a ninth
@@ -1728,13 +1729,17 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Binding leader.** For each follower the candidates are the aircraft ahead of it in the order whose pair can be
     checked (below) and whose minimum is a distance the in-trail check takes (0 to 100,000 m). The shortfall of a
     candidate is its minimum less its gap along the final to the follower, metres, so a negative shortfall is a
-    margin. The candidate with the largest shortfall is the binding leader. On equal shortfalls the nearer leader
-    binds, and when two leaders are at one distance, the one with the lower address. The cue is drawn for the binding
-    leader and its state comes from that pair. A leader past the one next ahead binds only when its minimum less the
+    margin. The severity of a candidate is the state OA-DSP-157 gives its pair alone (alert, caution or normal). The
+    most severe candidate is the binding leader, and among those of that severity the one with the largest shortfall.
+    On equal shortfalls the nearer leader binds, and when two leaders are at one distance, the one with the lower
+    address. The cue is drawn for the binding leader and its state comes from that pair, so the cue is never less
+    severe than any candidate's. A candidate whose minimum the in-trail check cannot take (not finite, or outside 0
+    to 100,000 m) is left out and counted, by the library's reason (`REQUIRED NOT FINITE`, `REQUIRED OUT OF RANGE`,
+    OA-DSP-158), as an adjacent pair's is. A leader past the one next ahead binds only when its minimum less the
     gap the aircraft between give is more than that aircraft's own minimum: a Heavy (A388), a Small (B738) 7,000 m
     behind it and a Small (C172) 7,500 m behind that is short of the Heavy's 14,816 m (14,500 m) and is held to
-    the Heavy, but at a gap of 7,408 m or more behind the B738 it is held to the B738, and at 7,408 m they tie and the
-    nearer binds. Cost: the pairs of a final are at most 15 x 16 / 2 = 120, in fixed arrays, nothing allocated.
+    the Heavy, but at a gap of more than 7,408 m of the B738 behind the Heavy it is held to the B738, and at 7,408 m they
+    tie and the nearer binds. Cost: the pairs of a final are at most 15 x 16 / 2 = 120, in fixed arrays, nothing allocated.
   - **Count.** A cue whose binding leader is not the aircraft next ahead is counted in `WakeFrame::non_adjacent` and
     shown on the status row as `BINDING NOT ADJACENT n` (OA-DSP-158). It is for the report: the row shows nothing
     when every cue is drawn.
@@ -1851,9 +1856,11 @@ frame of their feed has been fed (as the ADS-B table is).
     a release bound exactly is leaving; being under it is holding.
   - **Release margin.** 185.2 m, one tenth of a nautical mile (`wake_session::RELEASE_M`). Ours, not an FAA value
     (UK-013): the figure the cue shows is in tenths of a nautical mile (OA-DSP-157), so a state is not given up before
-    the figure has moved by one step, and a gap that wanders by less than that does not change the state. A config whose caution margin is under 185.2 m (the
-    least whole number of metres it may state is 186, `wake_session::MIN_MARGIN_M`) is refused when it is read, so that
-    an alert is never left for normal without passing caution.
+    the figure has moved by one step, and a gap that wanders by less than that does not change the state.
+    A config whose caution margin is under 185.2 m is refused when it is read. The least whole number of metres it may
+    state is 186 (`wake_session::MIN_MARGIN_M`), so that the release bound of an alert (the required distance plus
+    185.2 m) is under the caution bound (the required distance plus the margin) and a gap that opens gradually leaves
+    an alert for caution. A gap that opens past both bounds in one scan goes from alert to normal.
   - **Held per pair.** The state is held for the pair (final, follower, leader) in `WakeSession`, from the cues of the
     last frame that were in alert or caution. A pair with no cue on a scan (an aircraft left the region or the final,
     the pair cannot be checked, the follower has another binding leader, or the frame had no tracks) holds nothing on
@@ -1861,11 +1868,15 @@ frame of their feed has been fed (as the ADS-B table is).
     at the capacity of the cues and a frame allocates nothing.
   - **Source.** Ours. JO 7110.65BB gives the minimum and no display rule for a spacing cue (UK-013), so neither the
     states nor the hold between them is the FAA's.
-  - **Held leader.** The leader a follower was held to on the last scan stays its binding leader (OA-DSP-156) while
-    it is still a candidate, until another leader's shortfall is at least the release margin (185.2 m) more than its
-    own; reaching that margin exactly is changing. A follower whose two leaders trade the largest shortfall by less
-    than the release margin keeps one cue, one alert and one start in the log. The hold is lost when the held leader
-    leaves the final or its pair cannot be checked, and the best candidate binds. Ours, like the release margin.
+  - **Held leader.** The leader a follower was held to on the last scan stays its binding leader (OA-DSP-156) only
+    while its pair is at least as severe (alert over caution over normal, as OA-DSP-157 gives the pair alone) as the
+    most severe candidate. A candidate of greater severity binds at once, whatever the margin between the shortfalls,
+    so a leader held at a caution or a normal never hides another in alert or caution, and a new alert is logged.
+    Among candidates of the severity of the held leader, it stays until another's shortfall is at least the release
+    margin (185.2 m) more than its own; reaching that margin exactly is changing. A follower whose two leaders trade
+    the largest shortfall by less than the release margin at one severity keeps one cue, one alert and one start in
+    the log. The hold is lost when the held leader leaves the final or its pair cannot be checked, and the best
+    candidate binds. Ours, like the release margin.
   - **Limits.** When the binding leader of a follower does change, the pair with the new leader is a new pair and is
     entered at the bounds, and the alert behind the old leader ends in the log and one behind the new leader starts
     when it is in alert.
@@ -1874,6 +1885,8 @@ frame of their feed has been fed (as the ADS-B table is).
     the entry bound and across the caution bound, and the log; `a_pair_that_dissolves_holds_nothing`;
     `a_held_leader_stays_binding_until_another_exceeds_it_by_the_release_margin` at the release margin and a unit
     either side; `leaders_trading_the_largest_shortfall_do_not_swap_the_cue_or_the_log`;
+    `a_held_leader_never_hides_a_more_severe_pair` (a caution held with an alert elsewhere, a normal held with a
+    caution elsewhere, at the margin, and through the session with the start logged);
     `a_frame_of_a_full_final_allocates_nothing`).
 - **OA-DSP-140** The number of tracks not eligible for 3 NM separation inside a 3 NM area (OA-CA-070) is shown as `ISR n` on
   the status strip's track-loss row, after the stop lines (INPUT LOG STOPPED, ALERT END NOT AUDITED) and before every other notice (route, ALT, hold, CRDA, codes), never dropped or cut (the other notices give way, last first), and the selected aircraft has a 3 NM ring only where 3 NM separation applies to it: inside a

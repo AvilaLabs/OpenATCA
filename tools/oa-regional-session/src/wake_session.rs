@@ -50,7 +50,10 @@ pub const MAX_MARGIN_M: u32 = 20_000;
 /// one step. Our own choice, not an FAA value.
 pub const RELEASE_M: f64 = 185.2;
 /// The least caution margin a config may state, metres: the least whole number not under
-/// [`RELEASE_M`], so that an alert is never left for normal without passing caution (OA-DSP-170).
+/// [`RELEASE_M`]. The release bound of an alert (the required distance plus [`RELEASE_M`]) then
+/// lies under the caution bound (the required distance plus the margin), so a gap that opens by
+/// less than a scan's step leaves an alert for caution and not for normal (OA-DSP-170). A gap that
+/// opens past both bounds in one scan still goes to normal.
 pub const MIN_MARGIN_M: u32 = 186;
 const _: () = assert!(MIN_MARGIN_M as f64 >= RELEASE_M && ((MIN_MARGIN_M - 1) as f64) < RELEASE_M);
 
@@ -132,19 +135,14 @@ pub fn parse_config(bytes: &[u8]) -> Result<WakeConfig, String> {
                     return Err(fail("caution_margin_m is repeated; give it once".into()));
                 }
                 let value = integer(metres)
-                    .filter(|v| (1..=i64::from(MAX_MARGIN_M)).contains(v))
+                    .filter(|v| (i64::from(MIN_MARGIN_M)..=i64::from(MAX_MARGIN_M)).contains(v))
                     .and_then(|v| u32::try_from(v).ok())
                     .ok_or_else(|| {
                         fail(format!(
-                            "caution_margin_m {} is not a whole number of metres from 1 to {MAX_MARGIN_M}",
+                            "caution_margin_m {} is not a whole number of metres from {MIN_MARGIN_M} to {MAX_MARGIN_M}",
                             clip(metres)
                         ))
                     })?;
-                if value < MIN_MARGIN_M {
-                    return Err(fail(format!(
-                        "caution_margin_m {value} is under the release margin; give {MIN_MARGIN_M} to {MAX_MARGIN_M}"
-                    )));
-                }
                 margin = Some(value);
             }
             ["final", ..] => {
@@ -1118,67 +1116,103 @@ pub(crate) struct Binding {
     pub(crate) adjacent: bool,
 }
 
-/// The binding leader of `follower` among the aircraft ahead of it, `ahead` being their positions
-/// in the members from nearest the threshold to nearest the follower (OA-DSP-156). An aircraft
-/// ahead is a candidate when the pair can be checked (the adjacent one only when `adjacent_ok`)
-/// and its minimum is a distance the check takes. The largest shortfall, the minimum less the gap,
-/// binds; on a tie the nearer leader, then the lower address. The leader the follower was held to
-/// on the last scan (`held`, an address) stays binding while it is a candidate, unless another
-/// leader's shortfall is at least [`RELEASE_M`] more than its own (OA-DSP-170). `None` when no
-/// aircraft ahead is a candidate.
+/// What `binding_leader` reads: the members of a final, the required distance of each ordered
+/// pair, the positions of the aircraft ahead of `follower` from nearest the threshold to nearest
+/// the follower, whether the pair with the nearest can be checked, the address of the leader the
+/// follower was held to on the last scan and the caution margin.
+#[derive(Clone, Copy)]
+pub(crate) struct Ahead<'a> {
+    pub(crate) members: &'a [Member],
+    pub(crate) required: &'a Required,
+    pub(crate) order: &'a [usize],
+    pub(crate) follower: usize,
+    pub(crate) adjacent_ok: bool,
+    pub(crate) held: Option<u32>,
+    pub(crate) margin_m: f64,
+}
+
+/// How severe a pair is on its own, from nothing to an alert.
+fn severity(state: CueState) -> u8 {
+    match state {
+        CueState::Normal => 0,
+        CueState::Caution => 1,
+        CueState::Alert => 2,
+    }
+}
+
+/// The binding leader of a follower among the aircraft ahead of it (OA-DSP-156, OA-DSP-170). An
+/// aircraft ahead is a candidate when the pair can be checked (the adjacent one only when
+/// `adjacent_ok`) and its minimum is a distance the check takes; one whose minimum is not is left
+/// out and counted in `trail`, by the library's own reason. The most severe candidate binds (alert
+/// over caution over normal, each as [`cue_state`] gives it from the pair alone), and among
+/// candidates of that severity the largest shortfall, the minimum less the gap, the nearer leader
+/// on a tie and then the lower address. The leader the follower was held to on the last scan stays
+/// binding only while it is as severe as the most severe candidate and no other candidate's
+/// shortfall is [`RELEASE_M`] or more past its own. `None` when no aircraft ahead is a candidate.
 pub(crate) fn binding_leader(
-    members: &[Member],
-    required: &Required,
-    ahead: &[usize],
-    follower: usize,
-    adjacent_ok: bool,
-    held: Option<u32>,
+    a: &Ahead<'_>,
+    trail: &mut in_trail::RefusalCounts,
 ) -> Option<Binding> {
-    let f = members.get(follower)?;
-    let mut best: Option<(Binding, f64)> = None;
-    let mut kept: Option<(Binding, f64)> = None;
-    for (place, &index) in ahead.iter().rev().enumerate() {
+    let f = a.members.get(a.follower)?;
+    // The binding candidate, its shortfall and its severity; and the held leader's.
+    let mut best: Option<(Binding, f64, u8)> = None;
+    let mut kept: Option<(Binding, f64, u8)> = None;
+    for (place, &index) in a.order.iter().rev().enumerate() {
         let adjacent = place == 0;
-        let l = members.get(index)?;
-        if (adjacent && !adjacent_ok) || (!adjacent && wake_of(l, f).is_err()) {
+        let l = a.members.get(index)?;
+        if (adjacent && !a.adjacent_ok) || (!adjacent && wake_of(l, f).is_err()) {
             continue;
         }
-        let required_m = required
+        let required_m = a
+            .required
             .get(index)
-            .and_then(|row| row.get(follower))
+            .and_then(|row| row.get(a.follower))
             .copied()
             .unwrap_or(f64::NAN);
         if !(0.0..=in_trail::MAX_REQUIRED_M).contains(&required_m) {
+            let why = if required_m.is_finite() {
+                in_trail::Refusal::RequiredOutOfRange
+            } else {
+                in_trail::Refusal::RequiredNotFinite
+            };
+            if let Some(slot) = trail.refused.get_mut(in_trail::refusal_index(why)) {
+                *slot = slot.saturating_add(1);
+            }
             continue;
         }
         let gap_m = f.distance_m - l.distance_m;
         let shortfall = required_m - gap_m;
+        let rank = severity(cue_state(gap_m, required_m, a.margin_m));
         let this = Binding {
             leader: index,
             gap_m,
             required_m,
             adjacent,
         };
-        if kept.is_none() && held == Some(l.address) {
-            kept = Some((this, shortfall));
+        if kept.is_none() && a.held == Some(l.address) {
+            kept = Some((this, shortfall, rank));
         }
-        let takes = best.is_none_or(|(b, short)| {
-            let held = members.get(b.leader);
-            shortfall > short
-                || (shortfall == short
-                    && held.is_some_and(|h| h.distance_m == l.distance_m && l.address < h.address))
+        let takes = best.is_none_or(|(b, short, held_rank)| {
+            let at = a.members.get(b.leader);
+            rank > held_rank
+                || (rank == held_rank
+                    && (shortfall > short
+                        || (shortfall == short
+                            && at.is_some_and(|h| {
+                                h.distance_m == l.distance_m && l.address < h.address
+                            }))))
         });
         if takes {
-            best = Some((this, shortfall));
+            best = Some((this, shortfall, rank));
         }
     }
     match (best, kept) {
-        (Some((b, short)), Some((k, held_short)))
-            if b.leader != k.leader && short < held_short + RELEASE_M =>
+        (Some((b, short, rank)), Some((k, held_short, held_rank)))
+            if b.leader != k.leader && held_rank >= rank && short < held_short + RELEASE_M =>
         {
             Some(k)
         }
-        (b, _) => b.map(|(b, _)| b),
+        (b, _) => b.map(|(b, _, _)| b),
     }
 }
 
@@ -1250,7 +1284,16 @@ fn evaluate_final(
             .ok()
             .and_then(|final_index| held_leader(held, final_index, follower.address));
         let Some(bound) = order.get(..=rank).and_then(|ahead| {
-            binding_leader(members, &required, ahead, row.follower, adjacent_ok, before)
+            let search = Ahead {
+                members,
+                required: &required,
+                order: ahead,
+                follower: row.follower,
+                adjacent_ok,
+                held: before,
+                margin_m,
+            };
+            binding_leader(&search, &mut frame.trail)
         }) else {
             continue;
         };

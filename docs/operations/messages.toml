@@ -6970,9 +6970,9 @@ technician = false
 
 [[message]]
 id = "MSG-521"
-text = "caution_margin_m {} is not a whole number of metres from 1 to {MAX_MARGIN_M}"
+text = "caution_margin_m {} is not a whole number of metres from {MIN_MARGIN_M} to {MAX_MARGIN_M}"
 condition = "the wake config's caution margin is not a whole number of metres in range"
-next_action = "give a whole number of metres from 1 to 20000"
+next_action = "give a whole number of metres from 186 to 20000"
 source = "tools/oa-regional-session/src/wake_session.rs"
 failure = true
 in_text = true
@@ -7091,19 +7091,6 @@ id = "MSG-530"
 text = "wake table {} is not the one the log was written under, {}; replay with the build the log was written under"
 condition = "a replay is started under a build whose wake table differs from the log's"
 next_action = "replay with the build the log was written under"
-source = "tools/oa-regional-session/src/wake_session.rs"
-failure = true
-in_text = true
-changed = false
-no_action = false
-held = false
-technician = false
-
-[[message]]
-id = "MSG-531"
-text = "caution_margin_m {value} is under the release margin; give {MIN_MARGIN_M} to {MAX_MARGIN_M}"
-condition = "the wake config's caution margin is under the release margin of the held cue state"
-next_action = "give a caution margin of 186 to 20000 metres"
 source = "tools/oa-regional-session/src/wake_session.rs"
 failure = true
 in_text = true

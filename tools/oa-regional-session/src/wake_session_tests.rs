@@ -8,9 +8,9 @@ use crate::surveillance::ObservedTrack;
 use crate::wake_session::table_sha256;
 use crate::wake_session::{
     binding_leader, cue_state, cue_state_held, not_checked_name, parse_config, push_log,
-    tenths_nm_floor, tenths_nm_round, trail_refusal_name, Binding, EndReason, Member, NotChecked,
-    OpenAlertForTests, WakeConfig, WakeCue, WakeEvent, WakeFrame, WakeLogEntry, WakeSession,
-    EMPTY_MEMBER, MAX_CUES, MAX_FINALS, MAX_LOG, MIN_MARGIN_M, NOT_CHECKED, RELEASE_M,
+    tenths_nm_floor, tenths_nm_round, trail_refusal_name, Ahead, Binding, EndReason, Member,
+    NotChecked, OpenAlertForTests, WakeConfig, WakeCue, WakeEvent, WakeFrame, WakeLogEntry,
+    WakeSession, EMPTY_MEMBER, MAX_CUES, MAX_FINALS, MAX_LOG, MIN_MARGIN_M, NOT_CHECKED, RELEASE_M,
 };
 use oa_display::core::wake_cue::CueState;
 use oa_runway::plane::{plane_new, to_geo, to_local, Geo, Local};
@@ -178,8 +178,8 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
         (format!("caution_margin_m 200\n{A}\n{A}\n"), "wake config line 3: final A is repeated; name each final once"),
         ("caution_margin_m\n".to_owned(), "wake config line 1: not caution_margin_m"),
         ("caution_margin_m 9 9\n".to_owned(), "wake config line 1: not caution_margin_m"),
-        (format!("caution_margin_m 0\n{A}\n"), "wake config line 1: caution_margin_m 0 is not a whole number of metres from 1 to 20000"),
-        (format!("caution_margin_m 20001\n{A}\n"), "wake config line 1: caution_margin_m 20001 is not a whole number of metres from 1 to 20000"),
+        (format!("caution_margin_m 0\n{A}\n"), "wake config line 1: caution_margin_m 0 is not a whole number of metres from 186 to 20000"),
+        (format!("caution_margin_m 20001\n{A}\n"), "wake config line 1: caution_margin_m 20001 is not a whole number of metres from 186 to 20000"),
         (format!("caution_margin_m +9\n{A}\n"), "wake config line 1: caution_margin_m +9 is not a whole number"),
         (format!("caution_margin_m 9.5\n{A}\n"), "wake config line 1: caution_margin_m 9.5 is not a whole number"),
         (format!("caution_margin_m -9\n{A}\n"), "wake config line 1: caution_margin_m -9 is not a whole number"),
@@ -248,7 +248,8 @@ fn eight_finals_are_read_and_a_ninth_is_refused_and_the_margin_bounds_are_inclus
         20_000
     );
     // The least a config may state is the least whole number of metres not under the release
-    // margin (185.2 m): 186 is read, 185 is refused, so that an alert is never left for normal.
+    // margin (185.2 m): 186 is read, 185 is refused, so that the release bound of an alert lies
+    // under the caution bound.
     assert_eq!(MIN_MARGIN_M, 186);
     assert!(f64::from(MIN_MARGIN_M) >= RELEASE_M && f64::from(MIN_MARGIN_M - 1) < RELEASE_M);
     assert_eq!(
@@ -260,11 +261,11 @@ fn eight_finals_are_read_and_a_ninth_is_refused_and_the_margin_bounds_are_inclus
     let under = refusal(&format!("caution_margin_m 185\n{A}\n"));
     assert_eq!(
         under,
-        "wake config line 1: caution_margin_m 185 is under the release margin; give 186 to 20000"
+        "wake config line 1: caution_margin_m 185 is not a whole number of metres from 186 to 20000"
     );
     for margin in [1, 100, 184] {
         assert!(refusal(&format!("caution_margin_m {margin}\n{A}\n"))
-            .contains("is under the release margin; give 186 to 20000"));
+            .contains("is not a whole number of metres from 186 to 20000"));
     }
     // A comment line and blank lines are skipped, and the numbers of later lines count them.
     let text = format!("# one\n\ncaution_margin_m 200\n\n# two\n{A}\nbad\n");
@@ -1825,11 +1826,55 @@ fn a_leader_past_the_next_one_binds_only_when_it_needs_more_than_the_aircraft_be
         assert_eq!(c.required_m, if far_binds { A_I_M } else { F_I_M }, "{g12}");
         assert_eq!(frame.non_adjacent, u32::from(far_binds), "{g12}");
     }
+    // At exactly 7,408 m the shortfalls tie (14,816 less 14,908 and 7,408 less 7,500, both -92 m)
+    // and the nearer leader, the B738, binds. The frame's positions are rounded to a centimetre
+    // and cannot be put on a tie, so the members are given exact distances.
+    let tie = [
+        member(1, 500.0, A388),
+        member(2, 500.0 + 7_408.0, B738),
+        member(3, 500.0 + 7_408.0 + 7_500.0, C172),
+    ];
+    let r = required_of(&[(0, 2, A_I_M), (1, 2, F_I_M)]);
+    let b = bl(&tie, &r, &[0, 1], 2, true, None).unwrap();
+    assert_eq!((b.leader, b.adjacent), (1, true));
+    assert_eq!((b.gap_m, b.required_m), (7_500.0, F_I_M));
+    // A metre either side of it the far leader and the near leader bind.
+    for (g12, far) in [(7_407.0, true), (7_409.0, false)] {
+        let m = [
+            member(1, 500.0, A388),
+            member(2, 500.0 + g12, B738),
+            member(3, 500.0 + g12 + 7_500.0, C172),
+        ];
+        assert_eq!(bl(&m, &r, &[0, 1], 2, true, None).unwrap().leader == 0, far);
+    }
     // The binding leader is the largest shortfall even where no pair is short: a far leader
     // 184 m from its minimum is the cue over an adjacent one 592 m from its own.
     let frame = heavy_small_small(7_000.0, 8_000.0);
     assert_eq!(frame.cues[1].leader, 1);
     assert_eq!(frame.cues[1].state, CueState::Caution);
+}
+
+/// `binding_leader` with the config's margin and the counts thrown away.
+fn bl(
+    members: &[Member],
+    required: &oa_terminal_aids::in_trail::Required,
+    order: &[usize],
+    follower: usize,
+    adjacent_ok: bool,
+    held: Option<u32>,
+) -> Option<Binding> {
+    binding_leader(
+        &Ahead {
+            members,
+            required,
+            order,
+            follower,
+            adjacent_ok,
+            held,
+            margin_m: MARGIN_M,
+        },
+        &mut in_trail::RefusalCounts::default(),
+    )
 }
 
 fn member(address: u32, distance_m: f64, ty: [u8; 4]) -> Member {
@@ -1864,7 +1909,7 @@ fn the_binding_leader_is_the_largest_shortfall_then_the_nearer_then_the_lower_ad
         ]
     };
     let pick = |m: &[Member], r: &oa_terminal_aids::in_trail::Required, ok: bool| {
-        binding_leader(m, r, &[0, 1], 2, ok, None)
+        bl(m, r, &[0, 1], 2, ok, None)
     };
     // Gaps 3,000 (leader 0) and 2,000 (leader 1). Minima 5,000 and 4,000: shortfalls 2,000 and
     // 2,000, a tie: the nearer, leader 1.
@@ -1954,7 +1999,7 @@ fn the_binding_leader_is_the_largest_shortfall_then_the_nearer_then_the_lower_ad
     // Both clear by their whole gap; the smaller gap is the larger shortfall.
     assert_eq!((b.leader, b.required_m), (1, 0.0));
     // Nothing ahead.
-    assert_eq!(binding_leader(&m, &r, &[], 2, true, None), None);
+    assert_eq!(bl(&m, &r, &[], 2, true, None), None);
 }
 
 // The state a pair holds: entered at its bound, left past the bound plus the release margin, and
@@ -2017,7 +2062,8 @@ fn a_held_state_is_left_only_past_the_release_bound_exactly() {
         st(CueState::Caution, above(req + margin + RELEASE_M)),
         CueState::Normal
     );
-    // A caution margin under the release margin does not change the release bounds: with 100 m,
+    // A caution margin under the release margin, outside the range a config may state (the pure
+    // function is tested out there): the release bounds do not change. With 100 m,
     // an alert is left at 185.2 m (past the caution bound, so for normal) and a caution at 285.2 m.
     let small = |held, gap| cue_state_held(held, gap, req, 100.0);
     assert_eq!(
@@ -2261,9 +2307,7 @@ fn a_held_leader_stays_binding_until_another_exceeds_it_by_the_release_margin() 
         member(12, 3_000.0, B738),
     ];
     let pick = |r: &oa_terminal_aids::in_trail::Required, held: Option<u32>| {
-        binding_leader(&m, r, &[0, 1], 2, true, held)
-            .unwrap()
-            .leader
+        bl(&m, r, &[0, 1], 2, true, held).unwrap().leader
     };
     // Held to the adjacent 11 (shortfall 2,000 against the far one's).
     let exact = least_required(3_000.0, 2_000.0 + RELEASE_M);
@@ -2298,21 +2342,151 @@ fn a_held_leader_stays_binding_until_another_exceeds_it_by_the_release_margin() 
     assert_eq!(pick(&r, Some(12)), 0);
     let mut gone = m;
     gone[1].ty = NONE;
-    assert_eq!(
-        binding_leader(&gone, &r, &[0, 1], 2, true, Some(11))
-            .unwrap()
-            .leader,
-        0
-    );
+    assert_eq!(bl(&gone, &r, &[0, 1], 2, true, Some(11)).unwrap().leader, 0);
     let mut troubled = m;
     troubled[0].trouble = Some(NotChecked::Coasting);
     let r = required_of(&[(0, 2, 5_000.0), (1, 2, 1.0)]);
     assert_eq!(
-        binding_leader(&troubled, &r, &[0, 1], 2, true, Some(10))
+        bl(&troubled, &r, &[0, 1], 2, true, Some(10))
             .unwrap()
             .leader,
         1
     );
+}
+
+// The cue of a follower is never less severe than any candidate's: a leader held at a caution
+// or a normal gives way to one that is in alert or caution, whatever the margin between their
+// shortfalls, and the one that gives way to it is a new alert in the log.
+// REQ: OA-DSP-170, OA-DSP-156
+#[test]
+fn a_held_leader_never_hides_a_more_severe_pair() {
+    let r = required_of(&[(0, 2, A_I_M), (1, 2, F_I_M)]);
+    let at = |d1: f64, d2: f64| {
+        [
+            member(10, 0.0, A388),
+            member(11, d1, B738),
+            member(12, d2, C172),
+        ]
+    };
+    // Held to the B738 at a caution (7,458 m against 7,408 m: shortfall -50 m); the A388 is in
+    // alert (14,716 m against 14,816 m: +100 m). 100 m is less than the release margin over -50 m,
+    // and the A388 binds all the same.
+    let m = at(7_258.0, 14_716.0);
+    assert_eq!(bl(&m, &r, &[0, 1], 2, true, Some(11)).unwrap().leader, 0);
+    assert_eq!(bl(&m, &r, &[0, 1], 2, true, None).unwrap().leader, 0);
+    // Held to the A388 at an alert, the B738 at a caution does not take the cue.
+    let m = at(7_208.0, 14_716.0);
+    assert_eq!(bl(&m, &r, &[0, 1], 2, true, Some(10)).unwrap().leader, 0);
+    // Held to the B738 at a normal (8,408 m: shortfall -1,000 m, past the 926 m margin) and the
+    // A388 at a caution (15,716 m: -900 m): the A388 binds although -900 is under -1,000 + 185.2.
+    let m = at(7_308.0, 15_716.0);
+    let b = bl(&m, &r, &[0, 1], 2, true, Some(11)).unwrap();
+    assert_eq!(b.leader, 0);
+    assert_eq!(
+        cue_state(b.gap_m, b.required_m, MARGIN_M),
+        CueState::Caution
+    );
+    // At the margin exactly a pair is a normal and not a caution: held to the B738 at -1,000 m,
+    // the A388 at -926 m (a normal) is no more severe, and 74 m is under the release margin.
+    let m = at(7_308.0, 14_816.0 + 926.0);
+    assert_eq!(bl(&m, &r, &[0, 1], 2, true, Some(11)).unwrap().leader, 1);
+    // One metre short of it the A388 is a caution and binds.
+    let m = at(7_308.0, 14_816.0 + 925.0);
+    assert_eq!(bl(&m, &r, &[0, 1], 2, true, Some(11)).unwrap().leader, 0);
+    // Through the session: the C172 is held to the B738 at a caution, then the gap to the A388
+    // closes into an alert and the alert is logged as a start.
+    let mut s = session();
+    let scan = |s: &mut WakeSession, t: i64, g12: f64| {
+        run(
+            s,
+            t,
+            &[
+                track(3, 0, 500.0 + g12 + 7_458.0, 3_000),
+                track(2, 0, 500.0 + g12, 3_000),
+                track(1, 0, 500.0, 3_000),
+            ],
+            &[(1, A388), (2, B738), (3, C172)],
+        )
+    };
+    let f = scan(&mut s, 1, 7_608.0);
+    let c = f.cues.iter().find(|c| c.follower == 3).unwrap();
+    assert_eq!((c.leader, c.state), (2, CueState::Caution));
+    assert!(s.log().iter().all(|e| e.follower != 3));
+    let f = scan(&mut s, 2, 7_258.0);
+    let c = f.cues.iter().find(|c| c.follower == 3).unwrap();
+    assert_eq!((c.leader, c.state), (1, CueState::Alert));
+    let starts: Vec<_> = s
+        .log()
+        .iter()
+        .filter(|e| e.follower == 3)
+        .map(|e| (e.leader, e.event))
+        .collect();
+    assert_eq!(starts, [(1, WakeEvent::Start)]);
+}
+
+// A candidate whose minimum the in-trail check cannot take is left out and counted by the
+// library's reason, as an adjacent pair is.
+// REQ: OA-DSP-156
+#[test]
+fn a_candidate_past_the_next_with_a_minimum_the_check_cannot_take_is_counted() {
+    let m = [
+        member(10, 0.0, A388),
+        member(11, 1_000.0, B744),
+        member(12, 3_000.0, B738),
+    ];
+    for (value, reason) in [
+        (f64::NAN, in_trail::Refusal::RequiredNotFinite),
+        (f64::INFINITY, in_trail::Refusal::RequiredNotFinite),
+        (-1.0, in_trail::Refusal::RequiredOutOfRange),
+        (
+            above(in_trail::MAX_REQUIRED_M),
+            in_trail::Refusal::RequiredOutOfRange,
+        ),
+    ] {
+        let r = required_of(&[(0, 2, value), (1, 2, 4_000.0)]);
+        let mut counts = in_trail::RefusalCounts::default();
+        let b = binding_leader(
+            &Ahead {
+                members: &m,
+                required: &r,
+                order: &[0, 1],
+                follower: 2,
+                adjacent_ok: true,
+                held: None,
+                margin_m: MARGIN_M,
+            },
+            &mut counts,
+        )
+        .unwrap();
+        assert_eq!(b.leader, 1);
+        for other in in_trail::REFUSALS {
+            let want = u32::from(other == reason);
+            assert_eq!(
+                in_trail::refusal_count(&counts, other),
+                want,
+                "{value} {other:?}"
+            );
+        }
+        assert_eq!(counts.accepted, 0);
+    }
+    // The least and the greatest minimum it takes are not counted.
+    for value in [0.0, in_trail::MAX_REQUIRED_M] {
+        let r = required_of(&[(0, 2, value), (1, 2, 4_000.0)]);
+        let mut counts = in_trail::RefusalCounts::default();
+        let _ = binding_leader(
+            &Ahead {
+                members: &m,
+                required: &r,
+                order: &[0, 1],
+                follower: 2,
+                adjacent_ok: true,
+                held: None,
+                margin_m: MARGIN_M,
+            },
+            &mut counts,
+        );
+        assert_eq!(counts, in_trail::RefusalCounts::default(), "{value}");
+    }
 }
 
 fn three_scan(s: &mut WakeSession, t: i64, g12: f64) -> (u32, usize) {
