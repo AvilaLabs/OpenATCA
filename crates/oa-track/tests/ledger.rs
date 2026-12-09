@@ -14,9 +14,9 @@ mod network_world;
 use common::{frame0, measure, Manoeuvre, Rng};
 use network_world::*;
 use oa_track::fusion::{
-    fusion_adsb, fusion_adsb_unaccounted, fusion_advance, fusion_config, fusion_finish, fusion_new,
-    fusion_plots_unaccounted, fusion_set_apply_drill, fusion_stats, fusion_tracker_config,
-    tracker_report_mark, Fusion,
+    fusion_adsb, fusion_adsb_unaccounted, fusion_advance, fusion_apply_drill, fusion_config,
+    fusion_finish, fusion_new, fusion_plots_unaccounted, fusion_set_apply_drill, fusion_stats,
+    fusion_tracker_config, tracker_report_mark, Fusion,
 };
 use oa_track::fusion_params::MAX_PENDING;
 use oa_track::radar::RadarSite;
@@ -269,4 +269,16 @@ fn the_mark_moves_for_exactly_the_counters_that_account_for_a_report() {
             "{n}"
         );
     }
+}
+
+// The drill's rate reads back as set, and is off by default.
+// REQ: OA-DSP-146
+#[test]
+fn the_drills_rate_reads_back_as_set() {
+    let (mut f, _) = adsb_fusion();
+    assert_eq!(fusion_apply_drill(&f), 0);
+    fusion_set_apply_drill(&mut f, 7);
+    assert_eq!(fusion_apply_drill(&f), 7);
+    fusion_set_apply_drill(&mut f, 0);
+    assert_eq!(fusion_apply_drill(&f), 0);
 }
