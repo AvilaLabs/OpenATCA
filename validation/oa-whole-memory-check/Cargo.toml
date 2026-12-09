@@ -16,6 +16,8 @@ indexing_slicing = "deny"
 [dependencies]
 # F1: validation-only path to the regional session whose whole-NAS run is measured; no outside crate.
 oa-regional-session = { path = "../../tools/oa-regional-session" }
+# F1: validation-only path to the measurement crate that holds the whole-NAS run and its memory series.
+oa-regional-measure = { path = "../../tools/oa-regional-measure" }
 
 [profile.release]
 debug = 1

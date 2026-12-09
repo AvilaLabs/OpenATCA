@@ -271,6 +271,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-regional-measure"
+version = "0.0.1"
+dependencies = [
+ "oa-airspace",
+ "oa-audit-log",
+ "oa-ca",
+ "oa-deflate",
+ "oa-display",
+ "oa-feed",
+ "oa-flight",
+ "oa-geo",
+ "oa-hold",
+ "oa-msaw",
+ "oa-regional-input",
+ "oa-regional-session",
+ "oa-runway",
+ "oa-safety",
+ "oa-scope-replay",
+ "oa-sealed",
+ "oa-sha256",
+ "oa-sha256-ni",
+ "oa-track",
+ "oa-track-core",
+ "oa-zip",
+]
+
+[[package]]
 name = "oa-regional-session"
 version = "0.0.1"
 dependencies = [
@@ -495,6 +522,7 @@ dependencies = [
 name = "oa-whole-memory-check"
 version = "0.0.0"
 dependencies = [
+ "oa-regional-measure",
  "oa-regional-session",
 ]
 

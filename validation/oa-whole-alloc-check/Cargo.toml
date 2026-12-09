@@ -16,6 +16,8 @@ indexing_slicing = "deny"
 [dependencies]
 # F1: validation-only path to the regional session whose frame loop is counted; no outside crate.
 oa-regional-session = { path = "../../tools/oa-regional-session" }
+# F1: validation-only path to the measurement crate that holds the paced clock (`scale_clip`).
+oa-regional-measure = { path = "../../tools/oa-regional-measure" }
 # F1: the frame digests of a run are folded into one hash printed with the counts.
 oa-sha256 = { path = "../../crates/oa-sha256" }
 

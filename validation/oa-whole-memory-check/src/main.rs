@@ -12,17 +12,17 @@
 //! the given limits (default 1,024 KiB each); the verdict line is `SOAK PASS` or `SOAK FAIL`.
 mod allocator;
 
-use oa_regional_session::memory_series::{
+use oa_regional_measure::memory_series::{
     growth_after, process_series, row_growth, set_heap_probe, set_sample_hook,
 };
+use oa_regional_measure::whole_nas::{
+    run_whole_nas_events, run_whole_nas_file, WholeNasConfig, FRAME_SIZE,
+};
+use oa_regional_measure::whole_nas_commands::{CommandConfig, EVERY_S};
+use oa_regional_measure::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
 use oa_regional_session::parse_event_line;
 use oa_regional_session::recordings_stream::NormalizedStreamSummary;
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
-use oa_regional_session::whole_nas::{
-    run_whole_nas_events, run_whole_nas_file, WholeNasConfig, FRAME_SIZE,
-};
-use oa_regional_session::whole_nas_commands::{CommandConfig, EVERY_S};
-use oa_regional_session::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
 use oa_regional_session::NormalizedEvent;
 use std::path::PathBuf;
 use std::process::ExitCode;
