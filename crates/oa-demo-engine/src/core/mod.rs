@@ -1347,6 +1347,39 @@ impl DemoEngine {
         }
     }
 
+    /// Draws the display list, and the overlay over it when there is one, into the pixels; the digest of the frame.
+    fn rasterize_frame(&mut self, overlaid: bool) -> Result<[u8; 32], EngineError> {
+        Ok(if self.frame_digests && !overlaid {
+            render_in(
+                &self.display_list,
+                &self.frame_spec,
+                &mut self.pixels,
+                eram::palette_of(self.look),
+            )?
+        } else {
+            rasterize_in(
+                &self.display_list,
+                &self.frame_spec,
+                &mut self.pixels,
+                eram::palette_of(self.look),
+            )?;
+            // The flyout and the notes under the blocks come from a list of their own, over the frame of the scope.
+            if overlaid {
+                rasterize_over_in(
+                    &self.overlay,
+                    &self.frame_spec,
+                    &mut self.pixels,
+                    eram::palette_of(self.look),
+                )?;
+            }
+            if self.frame_digests {
+                frame_digest(&self.frame_spec, &self.pixels)?
+            } else {
+                [0; 32]
+            }
+        })
+    }
+
     /// Builds the workstation frame with the actual CA state and explicit unconfigured nets.
     pub fn render_frame(&mut self) -> Result<FrameView<'_>, EngineError> {
         // Who is handed what comes first: the altitude filter always draws those aircraft.
@@ -1457,35 +1490,7 @@ impl DemoEngine {
             self.draw_selection_marks()?;
             overlaid = self.draw_overlay()?;
         }
-        self.digest = if self.frame_digests && !overlaid {
-            render_in(
-                &self.display_list,
-                &self.frame_spec,
-                &mut self.pixels,
-                eram::palette_of(self.look),
-            )?
-        } else {
-            rasterize_in(
-                &self.display_list,
-                &self.frame_spec,
-                &mut self.pixels,
-                eram::palette_of(self.look),
-            )?;
-            // The flyout and the notes under the blocks come from a list of their own, over the frame of the scope.
-            if overlaid {
-                rasterize_over_in(
-                    &self.overlay,
-                    &self.frame_spec,
-                    &mut self.pixels,
-                    eram::palette_of(self.look),
-                )?;
-            }
-            if self.frame_digests {
-                frame_digest(&self.frame_spec, &self.pixels)?
-            } else {
-                [0; 32]
-            }
-        };
+        self.digest = self.rasterize_frame(overlaid)?;
         self.counters.frames_rendered = self.counters.frames_rendered.saturating_add(1);
         self.view_sequence = self
             .view_sequence

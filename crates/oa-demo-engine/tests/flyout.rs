@@ -473,6 +473,74 @@ fn rgba_of(entry: u8) -> [u8; 4] {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]
 }
 
+// On every aircraft of the frame that can be pointed at, wherever its block stands, among them those beside the banner, the
+// list and the tags: a flyout never covers an alert pixel.
+fn every_pointable_aircraft_keeps_the_alerts_clear(demo: &mut WebDemo, alert: [u8; 4]) {
+    demo.key(ESCAPE, 0).unwrap();
+    let (mut tried, mut refused) = (0, 0);
+    // The view is panned about so that blocks stand in every place about the alerts, and the text size is stepped.
+    let pans = [
+        0x4f, 0x4f, 0x51, 0x51, 0x50, 0x50, 0x50, 0x50, 0x52, 0x52, 0x52, 0x52, 0x4f, 0x4f, 0x51,
+        0x51,
+    ];
+    let mut near_alerts = 0;
+    for (n, pan) in pans.into_iter().enumerate() {
+        demo.key(pan, 0).unwrap();
+        if n >= pans.len() - 4 {
+            demo.set_text_percent([125, 150, 175, 200][n - (pans.len() - 4)])
+                .unwrap();
+        }
+        step(demo, 3);
+        demo.render().unwrap();
+        let regions = demo.alert_regions();
+        for (address, block, alt, fourth) in pointable(demo) {
+            // Blocks that stand within a flyout's width of an alert are the ones the placement has to be careful of.
+            near_alerts += usize::from(regions.iter().any(|r| {
+                r[0] < block[2] + 200
+                    && block[0] < r[2] + 200
+                    && r[1] < block[3] + 200
+                    && block[1] < r[3] + 200
+                    && !(r[0] <= block[0]
+                        && block[2] <= r[2]
+                        && r[1] <= block[1]
+                        && block[3] <= r[3])
+            }));
+            for (kind, field) in [(Kind::Altitude, alt), (Kind::Fourth, fourth)] {
+                demo.key(ESCAPE, 0).unwrap();
+                let (_, symbol, _) = demo
+                    .aircraft_marks()
+                    .into_iter()
+                    .find(|m| m.0 == address)
+                    .unwrap();
+                demo.click(0, 0).unwrap();
+                demo.click(symbol.0, symbol.1).unwrap();
+                let base = demo.render().unwrap().to_vec();
+                let (x, y) = inside(field);
+                demo.click(x, y).unwrap();
+                let frame = demo.render().unwrap().to_vec();
+                tried += 1;
+                if demo.flyout().is_none() {
+                    refused += 1;
+                    continue;
+                }
+                for (n, (b, f)) in base.chunks_exact(4).zip(frame.chunks_exact(4)).enumerate() {
+                    assert!(
+                    *b != alert || *f == alert,
+                    "an alert pixel at ({}, {}) is covered by the {kind:?} flyout of {address:06X}",
+                    n % 960,
+                    n / 960
+                );
+                }
+            }
+        }
+    }
+    assert!(
+        tried >= 100 && refused * 2 < tried,
+        "{tried} tried, {refused} with no room"
+    );
+    assert!(near_alerts >= 10, "{near_alerts} blocks near an alert");
+}
+
 // With the conflict alert open, a flyout opened on each of its two aircraft, altitude and fourth line, leaves every pixel of
 // every alert as it was: the banner, the tags on the blocks and every other alert text.
 // REQ: OA-UI-033
@@ -593,71 +661,7 @@ fn no_flyout_hides_an_alert_in_the_frame() {
             }
         }
         assert_eq!(opened, 4);
-        // And on every other aircraft of the frame that can be pointed at, wherever its block stands, among them those
-        // beside the banner, the list and the tags: a flyout never covers an alert pixel.
-        demo.key(ESCAPE, 0).unwrap();
-        let (mut tried, mut refused) = (0, 0);
-        // The view is panned about so that blocks stand in every place about the alerts, and the text size is stepped.
-        let pans = [
-            0x4f, 0x4f, 0x51, 0x51, 0x50, 0x50, 0x50, 0x50, 0x52, 0x52, 0x52, 0x52, 0x4f, 0x4f,
-            0x51, 0x51,
-        ];
-        let mut near_alerts = 0;
-        for (n, pan) in pans.into_iter().enumerate() {
-            demo.key(pan, 0).unwrap();
-            if n >= pans.len() - 4 {
-                demo.set_text_percent([125, 150, 175, 200][n - (pans.len() - 4)])
-                    .unwrap();
-            }
-            step(&mut demo, 3);
-            demo.render().unwrap();
-            let regions = demo.alert_regions();
-            for (address, block, alt, fourth) in pointable(&demo) {
-                // Blocks that stand within a flyout's width of an alert are the ones the placement has to be careful of.
-                near_alerts += usize::from(regions.iter().any(|r| {
-                    r[0] < block[2] + 200
-                        && block[0] < r[2] + 200
-                        && r[1] < block[3] + 200
-                        && block[1] < r[3] + 200
-                        && !(r[0] <= block[0]
-                            && block[2] <= r[2]
-                            && r[1] <= block[1]
-                            && block[3] <= r[3])
-                }));
-                for (kind, field) in [(Kind::Altitude, alt), (Kind::Fourth, fourth)] {
-                    demo.key(ESCAPE, 0).unwrap();
-                    let (_, symbol, _) = demo
-                        .aircraft_marks()
-                        .into_iter()
-                        .find(|m| m.0 == address)
-                        .unwrap();
-                    demo.click(0, 0).unwrap();
-                    demo.click(symbol.0, symbol.1).unwrap();
-                    let base = demo.render().unwrap().to_vec();
-                    let (x, y) = inside(field);
-                    demo.click(x, y).unwrap();
-                    let frame = demo.render().unwrap().to_vec();
-                    tried += 1;
-                    if demo.flyout().is_none() {
-                        refused += 1;
-                        continue;
-                    }
-                    for (n, (b, f)) in base.chunks_exact(4).zip(frame.chunks_exact(4)).enumerate() {
-                        assert!(
-                        *b != alert || *f == alert,
-                        "an alert pixel at ({}, {}) is covered by the {kind:?} flyout of {address:06X}",
-                        n % 960,
-                        n / 960
-                    );
-                    }
-                }
-            }
-        }
-        assert!(
-            tried >= 100 && refused * 2 < tried,
-            "{tried} tried, {refused} with no room"
-        );
-        assert!(near_alerts >= 10, "{near_alerts} blocks near an alert");
+        every_pointable_aircraft_keeps_the_alerts_clear(&mut demo, alert);
     });
 }
 
