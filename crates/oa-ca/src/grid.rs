@@ -674,11 +674,12 @@ fn keep_nearest(v: &mut alloc::vec::Vec<Cand>, cap: usize, c: Cand) -> bool {
     false
 }
 
-/// The most work one track's search may spend in a cycle (OA-CA-073): a stack of tracks on one spot
-/// finds each other at a cost that grows with the square of the stack, and a track past this stops
-/// and is counted unscanned. Every track is reached within `ceil(tracks x TRACK_WORK_CAP / work
-/// budget)` cycles, since each cycle takes at least `work budget / TRACK_WORK_CAP` of them.
-pub(crate) const TRACK_WORK_CAP: u64 = 4_096;
+/// The most work one track's search may spend in a cycle (OA-CA-073), 10 times the 672 units of the
+/// busiest track of the 17 Nov whole-US hour (p99 512): a stack of tracks on one spot finds each
+/// other at a cost that grows with the square of the stack, and a track past this stops and is
+/// counted unscanned. Every track is visited within `ceil(tracks x TRACK_WORK_CAP / work budget)`
+/// cycles, since each cycle takes at least `work budget / TRACK_WORK_CAP` of them.
+pub(crate) const TRACK_WORK_CAP: u64 = 6_720;
 
 /// The exact pair radius, metres: beyond it two tracks cannot be inside the largest minimum and
 /// both 95 % radii at any time in the look-ahead, with a margin of 1 % for the scale of the
