@@ -12204,6 +12204,59 @@ mod tests {
         assert!(check_measurement_vrate_bound_fpm(0).is_err());
     }
 
+    // REQ: OA-CA-065
+    #[test]
+    fn the_measurement_trace_keeps_the_rows_of_the_traced_addresses_only_and_to_a_bound() {
+        let ca = |addr: u32| CaTrack {
+            lat_deg: 60.0,
+            lon_deg: 30.0,
+            addr,
+            vel_east_mps: 1.0,
+            vel_north_mps: 2.0,
+            r95_m: 3.0,
+            alt_ft: 5_000.0,
+            vrate_fpm: -600.0,
+            flags: 3,
+            ground: 0,
+            alt_age_ds: 7,
+            bound_fpm: 900,
+            report_rate_q4: -150,
+        };
+        set_measurement_trace(&[0x00f0_0d02, 0x00f0_0d01, 0x00f0_0d02]);
+        assert!(TRACE_ON.load(core::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            TRACE.lock().map(|held| held.0.clone()).unwrap_or_default(),
+            [0x00f0_0d01, 0x00f0_0d02]
+        );
+        trace_note(5, &ca(0x00f0_0d02), 3);
+        trace_note(6, &ca(0x00f0_0d09), 1);
+        assert_eq!(
+            take_measurement_trace(),
+            [TraceRow {
+                time_ns: 5,
+                address: 0x00f0_0d02,
+                alt_ft: 5_000.0,
+                rate_fpm: -600.0,
+                flags: 3,
+                alt_age_ds: 7,
+                bound_fpm: 900,
+                report_rate_q4: -150,
+                outcome: 3,
+            }]
+        );
+        assert!(take_measurement_trace().is_empty());
+        // The rows kept are bounded at a million, and the next one is left out.
+        for time in 0..1_000_001_i64 {
+            trace_note(time, &ca(0x00f0_0d01), 0);
+        }
+        assert_eq!(take_measurement_trace().len(), 1_000_000);
+        // No address is no trace.
+        set_measurement_trace(&[]);
+        assert!(!TRACE_ON.load(core::sync::atomic::Ordering::Relaxed));
+        trace_note(1, &ca(0x00f0_0d01), 0);
+        assert!(take_measurement_trace().is_empty());
+    }
+
     // REQ: OA-CA-064
     #[test]
     fn a_reported_rate_widens_the_bound_on_its_aircraft_to_one_and_a_fifth_of_itself(
