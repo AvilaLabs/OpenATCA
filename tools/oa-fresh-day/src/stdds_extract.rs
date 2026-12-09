@@ -149,7 +149,7 @@ pub fn source_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// A reader of gzip data: what the file holds, decoded as it is read.
-struct GzRead<R: Read> {
+pub(crate) struct GzRead<R: Read> {
     src: R,
     gz: GzipReader,
     ready: Vec<u8>,
@@ -159,7 +159,7 @@ struct GzRead<R: Read> {
 }
 
 impl<R: Read> GzRead<R> {
-    fn new(src: R) -> Self {
+    pub(crate) fn new(src: R) -> Self {
         Self {
             src,
             gz: GzipReader::new(InflateLimits {
@@ -176,7 +176,7 @@ impl<R: Read> GzRead<R> {
 
     /// How the stream was cut off, when it was: a capture file whose writer was stopped keeps the
     /// frames flushed before the stop and has no gzip trailer.
-    fn cut(&self) -> Option<oa_zip::Truncated> {
+    pub(crate) fn cut(&self) -> Option<oa_zip::Truncated> {
         self.gz.finish().truncated
     }
 }
@@ -498,4 +498,32 @@ mod tests {
         assert!(!in_box(BOX_LAT_E7.0 - 1, BOX_LON_E7.0));
         assert!(!in_box(BOX_LAT_E7.1, BOX_LON_E7.1 + 1));
     }
+}
+
+/// Every track of the extract in `dir`, in file order.
+pub fn read_tracks(dir: &Path) -> Result<Vec<Track>, String> {
+    let file = oa_sealed::open(&dir.join("tracks.bin.gz")).map_err(|e| e.to_string())?;
+    let mut gz = GzRead::new(file);
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; RECORD_LEN * 4096];
+    let mut held = 0usize;
+    loop {
+        let n = gz
+            .read(buf.get_mut(held..).unwrap_or(&mut []))
+            .map_err(|e| format!("tracks.bin.gz: {e}"))?;
+        held += n;
+        let whole = held / RECORD_LEN * RECORD_LEN;
+        for rec in buf.get(..whole).unwrap_or(&[]).chunks_exact(RECORD_LEN) {
+            out.push(Track::decode(rec).ok_or("a record does not decode")?);
+        }
+        buf.copy_within(whole..held, 0);
+        held -= whole;
+        if n == 0 {
+            break;
+        }
+    }
+    if held != 0 {
+        return Err("tracks.bin.gz ends inside a record".into());
+    }
+    Ok(out)
 }
