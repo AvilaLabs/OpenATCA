@@ -614,3 +614,80 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
     assert!((50..60).contains(&open), "{events}");
     assert_eq!((columns[12], columns[13]), ("0", ""), "{events}");
 }
+
+fn trace_row(
+    address: u32,
+    alt_ft: f32,
+    rate_fpm: f32,
+    bound_fpm: u16,
+    report_rate_q4: i16,
+) -> crate::surveillance::TraceRow {
+    crate::surveillance::TraceRow {
+        time_ns: 0,
+        address,
+        alt_ft,
+        rate_fpm,
+        flags: 0,
+        alt_age_ds: 30,
+        bound_fpm,
+        report_rate_q4,
+        outcome: 0,
+    }
+}
+
+// REQ: OA-CA-065
+#[test]
+fn the_trace_of_a_pair_gives_the_ranges_the_closing_and_the_time_to_the_minimum() {
+    // B 5,000 ft above A. A holds a known 1,000 ft/min with the 500 drift, so it may climb at 1,500;
+    // B has no rate known and reported -300 ft/min (q4 -75) with 3,930 of margin growth: its range is
+    // -300 - 1,000 - 3,930 to -300 + 1,000 + 3,930, so it may descend at 5,230. Together 6,730 ft/min.
+    let rows = [
+        trace_row(1, 4_000.0, 1_000.0, 500, oa_ca::NO_REPORT_RATE),
+        trace_row(2, 9_000.0, f32::NAN, 3_930, -75),
+    ];
+    let line = trace_line("id", 3, (1, 2), &rows, None);
+    assert!(
+        line.contains("A[alt 4000 known_rate 1000 drift 500 range 500..1500"),
+        "{line}"
+    );
+    assert!(
+        line.contains("B[alt 9000 rate_unknown range -5230..4630"),
+        "{line}"
+    );
+    assert!(line.contains("reported -300 margin_growth 3930"), "{line}");
+    assert!(line.contains("dz 5000 fastest_closing_fpm 6730"), "{line}");
+    // 4,000 ft to go at 6,730 ft/min is 35.6 s.
+    assert!(line.contains("s_to_1000ft 35.6"), "{line}");
+    assert!(line.ends_with("alert[none]\n"), "{line}");
+    // Two aircraft that cannot close: never. A pair with a row missing says so.
+    let level = [
+        trace_row(1, 4_000.0, 0.0, 0, oa_ca::NO_REPORT_RATE),
+        trace_row(2, 9_000.0, 0.0, 0, oa_ca::NO_REPORT_RATE),
+    ];
+    assert!(trace_line("id", 0, (1, 2), &level, None).contains("s_to_1000ft never"));
+    assert!(trace_line("id", 0, (1, 3), &level, None).contains("no row for one of the pair"));
+}
+
+// REQ: OA-CA-065
+#[test]
+fn the_rate_statistics_text_names_each_figure_and_none_for_an_empty_session() {
+    let empty = rate_stats_text(&crate::rate_stats::RateStats::default());
+    assert!(
+        empty.contains("0 pairs of reports of one aircraft"),
+        "{empty}"
+    );
+    assert!(
+        empty.contains("all gaps\t0\tnone\tnone\tnone\tnone\t0"),
+        "{empty}"
+    );
+    let mut r = crate::rate_stats::RateStats::default();
+    r.note_pair(0, Some(0), 5 * S, Some(500));
+    let text = rate_stats_text(&r);
+    // 100 ft/min per s is the bin 10: its upper edge is 110.
+    assert!(
+        text.contains("all gaps\t1\t110\t110\t110\t110\t100"),
+        "{text}"
+    );
+    assert!(text.contains("gap over 2 s to 6 s\t1\t110"), "{text}");
+    assert!(text.contains("p50 6 p90 6 p99 6 p99.9 6"), "{text}");
+}

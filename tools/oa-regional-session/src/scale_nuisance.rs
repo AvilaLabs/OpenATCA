@@ -204,10 +204,74 @@ pub fn run_clip_probed(
     ))
 }
 
+/// What the session gave the conflict alert for each aircraft of a pair at one frame, and what that
+/// allows the pair to close by in the vertical (row w2-62): the rate it read (known or unknown),
+/// the range an unknown rate was given, the margin of the report it came from and its age, then
+/// the fastest the separation could close and the time that takes to reach the 1,000 ft minimum,
+/// and whether an alert of the pair was open.
+pub(crate) fn trace_line(
+    id: &str,
+    rel: i64,
+    pair: (u32, u32),
+    rows: &[crate::surveillance::TraceRow],
+    alert: Option<&Alert>,
+) -> String {
+    let default = crate::surveillance::ca_vrate_bound_fpm();
+    let view = |addr: u32| {
+        let row = rows.iter().find(|r| r.address == addr)?;
+        let known = row.rate_fpm.is_finite();
+        let (lo, hi) = if known {
+            let drift = f64::from(row.bound_fpm);
+            (
+                f64::from(row.rate_fpm) - drift,
+                f64::from(row.rate_fpm) + drift,
+            )
+        } else {
+            oa_ca::solve::unknown_rate_range(default, row.bound_fpm, row.report_rate_q4)
+        };
+        let text = format!(
+            "alt {:.0} {} range {lo:.0}..{hi:.0} reported {} margin_growth {} alt_age_ds {} coast {} outcome [{}]",
+            row.alt_ft,
+            if known {
+                format!("known_rate {:.0} drift {}", row.rate_fpm, row.bound_fpm)
+            } else {
+                "rate_unknown".to_string()
+            },
+            if row.report_rate_q4 == oa_ca::NO_REPORT_RATE {
+                "none".to_string()
+            } else {
+                (i32::from(row.report_rate_q4) * 4).to_string()
+            },
+            row.bound_fpm,
+            row.alt_age_ds,
+            row.flags & oa_ca::F_COAST != 0,
+            crate::surveillance::rate_outcome_name(row.outcome),
+        );
+        Some((f64::from(row.alt_ft), lo, hi, text))
+    };
+    let (Some(va), Some(vb)) = (view(pair.0), view(pair.1)) else {
+        return format!("{id} TRACE rel {rel}s no row for one of the pair\n");
+    };
+    let dz = vb.0 - va.0;
+    // The upper aircraft descending and the lower climbing close the separation.
+    let closing_fpm = if dz >= 0.0 { va.2 - vb.1 } else { vb.2 - va.1 }.max(0.0);
+    let to_minimum_s = if closing_fpm > 0.0 {
+        ((dz.abs() - 1_000.0).max(0.0) / (closing_fpm / 60.0)).to_string()
+    } else {
+        "never".to_string()
+    };
+    format!(
+        "{id} TRACE rel {rel}s A[{}] B[{}] dz {dz:.0} fastest_closing_fpm {closing_fpm:.0} s_to_1000ft {to_minimum_s} alert[{}]\n",
+        va.3,
+        vb.3,
+        alert.map_or("none".into(), |x| format!("ttl_first {:.1}", x.ttl_first_s)),
+    )
+}
+
 /// How the reported rate of an aircraft ages in the feed, from its consecutive reports (row w2-62,
 /// [`crate::rate_stats`]): the change of the rate per second, over all gaps and by the class of the
 /// gap, and the gap between reports.
-fn rate_stats_text(r: &crate::rate_stats::RateStats) -> String {
+pub(crate) fn rate_stats_text(r: &crate::rate_stats::RateStats) -> String {
     let (pairs, rate_pairs) = r.pairs();
     let q = |class: Option<usize>, num: u64, den: u64| {
         r.change_quantile(class, num, den)
@@ -1064,6 +1128,8 @@ impl Nuisance {
             .iter()
             .map(|&(a, b, s)| (a, b, s * SECOND_NS))
             .collect();
+        let addresses: Vec<u32> = probes.iter().flat_map(|&(a, b, _)| [a, b]).collect();
+        crate::surveillance::set_measurement_trace(&addresses);
     }
 
     /// The text of the probes.
@@ -1098,12 +1164,20 @@ impl Nuisance {
     ) {
         let probes = self.probes.clone();
         let lag = time_ns - JUDGE_LAG_NS;
+        let trace = crate::surveillance::take_measurement_trace();
         for (a, b, first) in probes {
             let rel = (time_ns - first) / SECOND_NS;
             if !(-2..=135).contains(&rel) {
                 continue;
             }
             let id = format!("{a:06x}/{b:06x}@{first_s}", first_s = first / SECOND_NS);
+            if (-2..=40).contains(&rel) {
+                let alert = open.iter().find(|x| {
+                    (x.addr_a.min(x.addr_b), x.addr_a.max(x.addr_b)) == (a.min(b), a.max(b))
+                });
+                self.probe_text
+                    .push_str(&trace_line(&id, rel, (a, b), &trace, alert));
+            }
             // The CA's view, in the frames around the first cycle.
             if (-1..=1).contains(&rel) {
                 let view = |addr: u32| {

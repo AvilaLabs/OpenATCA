@@ -1918,14 +1918,19 @@ fn rate_to_q4(rate_fpm: i32) -> i16 {
 }
 
 /// The longest age of the newest report at which the aircraft's own rate gives the interval of
-/// OA-CA-065, nanoseconds (inclusive): 25 s, so that the 12 s scans of a radar fall inside it twice
-/// over (Avila Labs' own value).
-const REPORT_RATE_GIVEN_NS: i64 = 25_000_000_000;
+/// OA-CA-065, nanoseconds (inclusive): 43 s, the upper edge of the one-second bin that holds the
+/// 99.9th percentile of the gap between consecutive reports of one aircraft on the 17 November 2026
+/// hour (4,053,960 pairs, `regional-nuisance`, [`crate::rate_stats`]; the 99th percentile is 20 s,
+/// 13,371 gaps were over 25 s). It was 25 s, a guess. Avila Labs' own value.
+const REPORT_RATE_GIVEN_NS: i64 = 43_000_000_000;
 
 /// What the margin round a reported vertical rate grows by for each second of the age of the report,
-/// feet per minute (OA-CA-065, ours): a climb or descent may be taken up or given up in the seconds
-/// since the report.
-const REPORT_RATE_GROWTH_FPM_PER_S: i64 = 500;
+/// feet per minute (OA-CA-065): a climb or descent may be taken up or given up in the seconds
+/// since the report. 1,310, the upper edge of the 10 ft/min per s bin that holds the 99.9th
+/// percentile of the change of the reported rate per second between consecutive reports of one
+/// aircraft, gaps of at least 1 s, on the 17 November 2026 hour (2,777,225 pairs; the 99th
+/// percentile is 380, the largest 25,600). It was 500, a guess. Avila Labs' own value.
+const REPORT_RATE_GROWTH_FPM_PER_S: i64 = 1_310;
 
 /// What [`reported_rate_outcome`] made of the aircraft's own report, as it is counted for the rows
 /// of an unknown rate ([`rate_outcome_name`]): the rate is given, the aircraft has no evidence, no
@@ -1957,13 +1962,15 @@ fn reported_rate_outcome(s: &Surveillance, address: u32, time_ns: i64) -> ((i16,
     }
     let age = time_ns.saturating_sub(known.source_ns());
     let growth = (REPORT_RATE_GROWTH_FPM_PER_S * age + 999_999_999) / 1_000_000_000;
-    (
-        (
-            rate_to_q4(rate_fpm),
-            u16::try_from(growth).unwrap_or(u16::MAX),
-        ),
-        0,
-    )
+    let q4 = rate_to_q4(rate_fpm);
+    // The held interval is never wider than the default bound it stands in for: the margin stops
+    // growing where the interval reaches it (OA-CA-065), and an interval that already reaches it
+    // is given no growth.
+    let r = f64::from(q4) * oa_ca::solve::REPORT_RATE_STEP_FPM;
+    let base =
+        oa_ca::solve::RATE_INTERVAL_FLOOR_FPM.max(oa_ca::solve::RATE_INTERVAL_FRACTION * r.abs());
+    let room = (ca_vrate_bound_fpm() - r.abs() - base).max(0.0).floor() as i64;
+    ((q4, u16::try_from(growth.min(room)).unwrap_or(u16::MAX)), 0)
 }
 
 /// The words for an outcome index of [`reported_rate_outcome`].
@@ -1977,6 +1984,65 @@ pub fn rate_outcome_name(outcome: usize) -> &'static str {
         5 => "the bound is widened on a fast reported rate",
         _ => "",
     }
+}
+
+/// What the session gave the conflict alert for a traced address at one frame (row w2-62): for a
+/// measurement that follows a pair second by second. Never set by a live session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TraceRow {
+    pub time_ns: i64,
+    pub address: u32,
+    pub alt_ft: f32,
+    /// The tracker's rate as the alert read it; not a number when it was unknown.
+    pub rate_fpm: f32,
+    pub flags: u8,
+    pub alt_age_ds: u16,
+    pub bound_fpm: u16,
+    pub report_rate_q4: i16,
+    /// What was made of the aircraft's own report ([`rate_outcome_name`]).
+    pub outcome: usize,
+}
+
+static TRACE_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static TRACE: std::sync::Mutex<(Vec<u32>, Vec<TraceRow>)> =
+    std::sync::Mutex::new((Vec::new(), Vec::new()));
+
+/// Has the sessions of this process keep what they give the conflict alert for `addresses`, for
+/// [`take_measurement_trace`] to return (row w2-62). For a measurement only.
+pub fn set_measurement_trace(addresses: &[u32]) {
+    if let Ok(mut held) = TRACE.lock() {
+        held.0 = addresses.to_vec();
+        held.0.sort_unstable();
+        held.0.dedup();
+        held.1.clear();
+    }
+    TRACE_ON.store(!addresses.is_empty(), core::sync::atomic::Ordering::Relaxed);
+}
+
+fn trace_note(time_ns: i64, ca: &CaTrack, outcome: usize) {
+    if let Ok(mut held) = TRACE.lock() {
+        if held.0.binary_search(&ca.addr).is_ok() && held.1.len() < 1_000_000 {
+            held.1.push(TraceRow {
+                time_ns,
+                address: ca.addr,
+                alt_ft: ca.alt_ft,
+                rate_fpm: ca.vrate_fpm,
+                flags: ca.flags,
+                alt_age_ds: ca.alt_age_ds,
+                bound_fpm: ca.bound_fpm,
+                report_rate_q4: ca.report_rate_q4,
+                outcome,
+            });
+        }
+    }
+}
+
+/// The rows kept since the last call, in the order the frames gave them.
+pub fn take_measurement_trace() -> Vec<TraceRow> {
+    TRACE
+        .lock()
+        .map(|mut held| std::mem::take(&mut held.1))
+        .unwrap_or_default()
 }
 
 /// Keeps the newest measured altitude of `address`, and the vertical rate its report carried (if
@@ -5357,6 +5423,11 @@ fn append_current_track_row(
         },
         report_rate_q4: reported.0,
     });
+    if TRACE_ON.load(core::sync::atomic::Ordering::Relaxed) {
+        if let Some(ca) = prepared.ca_rows.last() {
+            trace_note(time_ns, ca, outcome);
+        }
+    }
     if s.msaw.is_some() {
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
     }
@@ -11864,9 +11935,9 @@ mod tests {
         // A report that carried no rate (the altitudes are too close to give one).
         note_baro_evidence(&mut s, 5, t0 - 2 * SECOND_NS, 5_000, None);
         assert_eq!(reported_rate_outcome(&s, 5, t0).1, 2);
-        // A newer report with a rate, 1 s old: given, with 500 ft/min of growth for the second.
+        // A newer report with a rate, 1 s old: given, with 1,310 ft/min of growth for the second.
         note_baro_evidence(&mut s, 5, t0 - SECOND_NS, 5_000, Some(100));
-        assert_eq!(reported_rate_outcome(&s, 5, t0).0 .1, 500);
+        assert_eq!(reported_rate_outcome(&s, 5, t0).0 .1, 1_310);
         assert_eq!(reported_rate_outcome(&s, 5, t0).1, 0);
         // A fast rate is not given.
         note_baro_evidence(&mut s, 6, t0 - SECOND_NS, 9_000, Some(-9_500));
@@ -15391,22 +15462,26 @@ mod tests {
 
     // REQ: OA-CA-065
     #[test]
-    fn the_own_rate_reaches_the_alert_for_twenty_five_seconds_inclusive_and_never_a_fast_one() {
+    fn the_own_rate_reaches_the_alert_for_forty_three_seconds_inclusive_and_never_a_fast_one() {
         let mut s = new_surveillance();
         let base = 1_893_456_780 * SECOND_NS + 100 * SECOND_NS;
         let none = oa_ca::NO_REPORT_RATE;
         rated(&mut s, 7, base, -4_000);
         let at = |s: &Surveillance, offset_ns: i64| reported_rate_q4(s, 7, base + offset_ns);
         assert_eq!(at(&s, 0), -1_000);
-        // The margin grows 500 ft/min for each second of the age of the report, rounded up.
+        // The margin grows 1,310 ft/min for each second of the age of the report, rounded up, and
+        // stops where the interval (4,000 either way of nothing, plus the margin of 1,000)
+        // reaches the 10,000 default: 5,000 more.
         let growth = |offset_ns: i64| reported_rate_outcome(&s, 7, base + offset_ns).0 .1;
         assert_eq!(growth(0), 0);
         assert_eq!(growth(1), 1);
-        assert_eq!(growth(SECOND_NS), 500);
-        assert_eq!(growth(SECOND_NS + 1), 501);
-        assert_eq!(growth(25 * SECOND_NS), 12_500);
-        assert_eq!(at(&s, 25 * SECOND_NS), -1_000);
-        assert_eq!(at(&s, 25 * SECOND_NS + 1), none);
+        assert_eq!(growth(SECOND_NS), 1_310);
+        assert_eq!(growth(SECOND_NS + 1), 1_311);
+        assert_eq!(growth(3 * SECOND_NS), 3_930);
+        assert_eq!(growth(4 * SECOND_NS), 5_000);
+        assert_eq!(growth(43 * SECOND_NS), 5_000);
+        assert_eq!(at(&s, 43 * SECOND_NS), -1_000);
+        assert_eq!(at(&s, 43 * SECOND_NS + 1), none);
         assert_eq!(at(&s, -1), none);
         assert_eq!(reported_rate_q4(&s, 8, base), none);
         // A later altitude without a rate replaces the reported one; the rate of the altitudes
@@ -15543,17 +15618,14 @@ mod tests {
             Ok(prepared.ca_rows[0])
         };
         // The tracker's rate is unknown (a large variance): the reported one goes with the row, at
-        // 25 seconds and not after.
-        let unknown = row_of(&s, 180.0, base + 25 * SECOND_NS)?;
+        // 43 seconds and not after, with the margin that reaches the default bound.
+        let unknown = row_of(&s, 180.0, base + 43 * SECOND_NS)?;
         assert!(unknown.vrate_fpm.is_nan());
-        assert_eq!(
-            (unknown.report_rate_q4, unknown.bound_fpm),
-            (-1_000, 12_500)
-        );
-        let late = row_of(&s, 180.0, base + 25 * SECOND_NS + 1)?;
+        assert_eq!((unknown.report_rate_q4, unknown.bound_fpm), (-1_000, 5_000));
+        let late = row_of(&s, 180.0, base + 43 * SECOND_NS + 1)?;
         assert_eq!(late.report_rate_q4, oa_ca::NO_REPORT_RATE);
         // The tracker's rate is known: the row has none of it.
-        let known = row_of(&s, 1.0, base + 25 * SECOND_NS)?;
+        let known = row_of(&s, 1.0, base + 43 * SECOND_NS)?;
         assert_eq!(known.vrate_fpm, -600.0);
         assert_eq!(known.report_rate_q4, oa_ca::NO_REPORT_RATE);
         // An aircraft the shell has widened the bound of keeps the bound and no interval.
