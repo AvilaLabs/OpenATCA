@@ -3489,7 +3489,7 @@ fn init_runner_with_holds(
         recent_results: Vec::new(),
         current_frame: None,
         journal: operator_journal_new(),
-        frames: crate::operator_frames::FrameRing::new(&output),
+        frames: crate::operator_frames::FrameRing::new(output),
         output: output.to_path_buf(),
         settings_sha256,
         console_redraws: crate::redraw_window::RedrawWindow::new(),
