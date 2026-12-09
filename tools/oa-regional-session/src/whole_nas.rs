@@ -686,9 +686,10 @@ impl Stepper<'_> {
             append_record(
                 &dir.join("input-log.tsv"),
                 &format!(
-                    "{head}{}\t{}\t{files}\t{window}\n",
+                    "{head}{}\t{}\t{files}\t{window}\t{}\n",
                     self.hourly_written,
-                    commands.log_bytes()
+                    commands.log_bytes(),
+                    commands.audit_bytes()
                 ),
             )?;
         }
@@ -885,7 +886,8 @@ impl MsawEvidence {
 
 /// The chain of frame digests after one more frame: SHA-256 of the chain so far (32 zero bytes
 /// before the first frame) followed by that frame's digest.
-const LOG_HEADER: &str = "first_update\tcompressed_bytes_total\twindow_files\twindow_bytes\n";
+const LOG_HEADER: &str =
+    "first_update\tcompressed_bytes_total\twindow_files\twindow_bytes\taudit_chain_bytes\n";
 
 fn chain_frame(chain: &[u8; 32], frame: &[u8; 32]) -> [u8; 32] {
     let mut joined = chain.to_vec();

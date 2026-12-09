@@ -80,6 +80,8 @@ pub struct CommandsRun {
     pub delivered_ns: Vec<u64>,
     /// Compressed bytes of the input log written, the deleted chunks included.
     pub log_bytes: u64,
+    /// The entry audit chain's size at the end, bytes. It is kept whole: see [`report_lines`].
+    pub audit_bytes: u64,
     /// Seconds between two commands.
     pub every_s: u64,
     /// The log's records, and why it stopped if it did.
@@ -116,7 +118,6 @@ impl Commands {
     ) -> Result<Self, String> {
         regional_enable_holds(runtime, HOLDS)?;
         let (mut log, written) = FileLog::create_rolling(
-            &config.dir.join("session.oalog"),
             regional_adaptation_sha256(runtime),
             RollingConfig {
                 dir: config.dir.clone(),
@@ -297,6 +298,12 @@ impl Commands {
         self.written.load(Ordering::Relaxed)
     }
 
+    /// The entry audit chain's size now, bytes.
+    pub fn audit_bytes(&self) -> u64 {
+        std::fs::metadata(self.config.dir.join(crate::scale_response::AUDIT_FILE))
+            .map_or(0, |m| m.len())
+    }
+
     /// The chunks on disk now and their bytes.
     pub fn window(&self) -> (u64, u64) {
         let Ok(dir) = std::fs::read_dir(&self.config.dir) else {
@@ -311,11 +318,13 @@ impl Commands {
     /// Closes the log and gives what the commands did.
     pub fn finish(self) -> CommandsRun {
         let log_bytes = self.written.load(Ordering::Relaxed);
+        let audit_bytes = self.audit_bytes();
         let summary = self.log.finish();
         CommandsRun {
             samples: self.samples,
             delivered_ns: self.delivered_ns,
             log_bytes,
+            audit_bytes,
             every_s: self.config.every_s,
             log_line: summary.line(),
         }
@@ -366,8 +375,14 @@ pub fn report_lines(run: &CommandsRun) -> String {
     ));
     out.push_str("not measured\taccepted audited commands that change a track or an alert (a suppression or inhibit of a real alert); the audited entry here is refused by the session and recorded on the audit chain\n");
     out.push_str(&format!(
-        "input log\t{} compressed bytes written in the run; a rolling window of {KEEP_CHUNKS} chunks of {} s stays on disk\n",
+        "input log\t{} compressed bytes written in the run; a rolling window of {KEEP_CHUNKS} chunks of {} s stays on disk, with the evidence lines of the same chunks\n",
         run.log_bytes, CHUNK_SYNCS
+    ));
+    // The chain is verified from its first record: deleting its start would leave the rest
+    // unverifiable, so it is kept whole and measured.
+    out.push_str(&format!(
+        "entry audit chain\t{} bytes, kept whole (a hash chain is verified from its first record)\n",
+        run.audit_bytes
     ));
     out
 }

@@ -28,6 +28,8 @@ const MAX_SNAPSHOT_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_PAIRS: usize = 8;
 /// Updates in one record line: an hour of one-second updates.
 pub const HOUR_UPDATES: usize = 3_600;
+/// A step longer than this is counted as a stall in the report, nanoseconds.
+const STALL_NS: u64 = 100_000_000;
 
 /// The pair values of the synthetic whole-NAS adaptation, which the real run also uses: our
 /// development settings, not FAA values.
@@ -288,9 +290,21 @@ pub fn report_lines(updates: &[UpdateSample]) -> String {
             .copied()
             .unwrap_or(0)
     };
+    // Stalls show here even when no deadline is missed: the steps over 100 ms and the worst one.
+    let slow = updates.iter().filter(|u| u.step_ns > STALL_NS).count();
+    let worst = updates.iter().max_by_key(|u| u.step_ns);
+    let worst_text = worst.map_or_else(String::new, |u| {
+        format!(
+            "worst step {} ms at second {}, margin {} ms there",
+            ms(u.step_ns),
+            u.second,
+            signed_ms(sample_margin_ns(u))
+        )
+    });
     format!(
         "# one-times pace: margin is the second less lateness and step, per update\n\
-         paced updates {}, missed deadlines {missed}, margin min {} p1 {} p50 {} ms, lateness p50 {} p99 {} max {} ms\n",
+         paced updates {}, missed deadlines {missed}, margin min {} p1 {} p50 {} ms, lateness p50 {} p99 {} max {} ms\n\
+         steps over 100 ms {slow}; {worst_text}\n",
         updates.len(),
         signed_ms(sorted.first().copied().unwrap_or(0)),
         signed_ms(at(1)),
@@ -337,7 +351,9 @@ mod tests {
             hour_line(3600, &updates),
             "3600\t3\t7\t100.00\t900.00\t900.00\t-100.00\t200.00\t1\t2\n"
         );
-        assert!(report_lines(&updates).contains("missed deadlines 1, margin min -100.00"));
+        let text = report_lines(&updates);
+        assert!(text.contains("missed deadlines 1, margin min -100.00"));
+        assert!(text.contains("steps over 100 ms 1; worst step"), "{text}");
     }
 
     // REQ: OA-REG-097

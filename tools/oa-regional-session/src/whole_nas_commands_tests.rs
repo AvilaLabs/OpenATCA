@@ -76,6 +76,7 @@ fn commands_every_second_leave_every_track_and_alert_and_every_net_count_unchang
     );
     // The log kept its chunks and the audit chain has the audited entries.
     assert!(dir.join("log-000000.gz").is_file());
+    assert!(dir.join("evidence-000000.gz").is_file());
     assert!(dir.join(crate::scale_response::AUDIT_FILE).is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
