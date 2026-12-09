@@ -49,6 +49,7 @@
     "OA-STD-045",
     "OA-STD-046",
     "OA-STD-047",
+    "OA-STD-048",
     "OA-STD-009",
     "OA-STD-010",
     "OA-STD-011",
@@ -897,6 +898,11 @@
       "requirement_id": "OA-STD-047",
       "file": "crates/oa-stdds/tests/stdds.rs",
       "test_name": "a_mode_s_address_is_exactly_six_hex_digits"
+    },
+    {
+      "requirement_id": "OA-STD-048",
+      "file": "crates/oa-stdds/tests/stdds.rs",
+      "test_name": "tais_velocity_is_knots_east_and_north_kept_in_hundredths"
     },
     {
       "requirement_id": "OA-TBFM-026",
