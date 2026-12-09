@@ -3616,6 +3616,19 @@ fn text_bounds(list: &DisplayList, start: usize, end: usize) -> LabelBounds {
     )
 }
 
+/// The box of a data block as the controller sees it: its rows, and the alert tag above them when it has one.
+fn block_bounds(list: &DisplayList, start: usize, end: usize, tag: Option<usize>) -> LabelBounds {
+    let rows = text_bounds(list, start, end);
+    let Some(t) = tag else { return rows };
+    let tag_box = text_bounds(list, t, t + 1);
+    LabelBounds {
+        x0: rows.x0.min(tag_box.x0),
+        y0: rows.y0.min(tag_box.y0),
+        x1: rows.x1.max(tag_box.x1),
+        y1: rows.y1.max(tag_box.y1),
+    }
+}
+
 fn target_bounds(center: (i32, i32)) -> LabelBounds {
     LabelBounds {
         x0: center.0 / 16 - 9,
@@ -3911,16 +3924,7 @@ fn declutter_labels(
         // The alert tag above the rows is part of what the controller reads, so it is placed with them: a tag that
         // took no room was drawn over the next block.
         let tag = tag_rows.get(source).copied().flatten();
-        let mut old = text_bounds(list, start, end);
-        if let Some(t) = tag {
-            let tag_box = text_bounds(list, t, t + 1);
-            old = LabelBounds {
-                x0: old.x0.min(tag_box.x0),
-                y0: old.y0.min(tag_box.y0),
-                x1: old.x1.max(tag_box.x1),
-                y1: old.y1.max(tag_box.y1),
-            };
-        }
+        let old = block_bounds(list, start, end, tag);
         let size = (old.x1 - old.x0, old.y1 - old.y0);
         let (mut bounds, _) = choose_label_bounds(
             center,
@@ -3982,16 +3986,7 @@ fn declutter_labels(
             }
         }
         // Where a click on the block lands, and the room it takes: its rows and the alert tag above them.
-        let mut hit = text_bounds(list, start, end);
-        if let Some(t) = tag {
-            let tag_box = text_bounds(list, t, t + 1);
-            hit = LabelBounds {
-                x0: hit.x0.min(tag_box.x0),
-                y0: hit.y0.min(tag_box.y0),
-                x1: hit.x1.max(tag_box.x1),
-                y1: hit.y1.max(tag_box.y1),
-            };
-        }
+        let hit = block_bounds(list, start, end, tag);
         drawn.push((origin.get(source).copied().unwrap_or(0), hit));
         if let (Some(slot), Some(near)) = (
             placed.get_mut(placed_count),
@@ -4915,9 +4910,43 @@ mod tests {
             assert_eq!(drawn.len(), 1);
             let rows = super::text_bounds(&list, 0, moved + 1);
             assert_eq!(drawn[0].1, rows);
+            // The place is chosen for the tag and the rows together: the step is the same for every row, and is what
+            // it is for their whole height (a block without the tag would sit lower).
+            assert_eq!(step[0], if ord { 256 } else { 144 }, "{ord}");
             // It is the tag and the rows: the tag's top is the box's top.
             assert_eq!(drawn[0].1.y0, super::text_bounds(&list, 0, 1).y0);
         }
+        Ok(())
+    }
+    // The box of a block is its rows and the tag above them: as wide as the wider, as high as both.
+    // REQ: OA-DEMO-022
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn the_box_of_a_block_takes_in_the_tag_above_it() -> Result<(), super::DisplayError> {
+        let mut list = super::list_new(super::ListCaps {
+            lines: 4,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 4,
+            text_bytes: 64,
+        })?;
+        super::push_text(&mut list, (1_600, 1_000), 10, 0, 1, 10, "CALLSIGN")?;
+        super::push_text(&mut list, (1_600, 1_224), 10, 0, 1, 10, "R")?;
+        super::push_text(&mut list, (1_600, 1_448), 10, 0, 1, 10, "R")?;
+        let rows = super::text_bounds(&list, 1, 3);
+        let tag = super::text_bounds(&list, 0, 1);
+        assert!(
+            tag.x1 > rows.x1 && tag.y0 < rows.y0,
+            "the tag is wider and higher"
+        );
+        let whole = super::block_bounds(&list, 1, 3, Some(0));
+        assert_eq!(
+            (whole.x0, whole.y0, whole.x1, whole.y1),
+            (rows.x0.min(tag.x0), tag.y0, tag.x1, rows.y1.max(tag.y1))
+        );
+        assert_eq!(super::block_bounds(&list, 1, 3, None), rows);
         Ok(())
     }
     // The row of the scenario's pair is the two callsigns in either order, and a row with one of them is not.
