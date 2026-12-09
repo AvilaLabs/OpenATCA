@@ -186,7 +186,7 @@ fn every_bad_value_is_refused_by_name_and_counted() {
     );
     refused(
         &c,
-        &with(&|x| x.position.y_m = 400_000.1),
+        &with(&|x| x.position.y_m = MAX_COORD_M + 0.1),
         &p,
         Reason::PositionOutOfRange,
     );
@@ -686,4 +686,84 @@ fn the_held_radius_is_the_radius_up_to_the_cap_and_the_cap_otherwise() {
     assert_eq!(held_r95(f64::INFINITY), MAX_R95_M);
     assert_eq!(held_r95(f64::NAN), MAX_R95_M);
     assert_eq!(held_r95(-0.001), MAX_R95_M);
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn the_solver_is_right_at_the_edge_of_the_coordinate_range_and_one_over_it_is_refused() {
+    assert_eq!(MAX_COORD_M, 1_000_000.0);
+    let p = Params {
+        look_ahead_s: 600.0,
+        base_ft: 1_000,
+        h_m: 100_000.0,
+        v_ft: 1_000.0,
+    };
+    let c = Target {
+        vx_mps: 500.0,
+        vy_mps: 500.0,
+        ..controlled(0.0, 0.0, 5_000)
+    };
+    // The fastest closing the library admits, on the diagonal, from the far reach: 500 m/s on each
+    // axis of both aircraft is 1,414.2 m/s between them. From (640,000, 640,000) the pair is
+    // 905,097 m apart and comes inside the 100,000 m limit after (905,097 - 100,000) / 1,414.2 s.
+    let far = |x: f64, y: f64| Target {
+        vx_mps: -500.0,
+        vy_mps: -500.0,
+        ..target(x, y, 5_000)
+    };
+    let expected = ((640_000.0_f64 * 2.0_f64.sqrt()) - 100_000.0) / (1_000.0 * 2.0_f64.sqrt());
+    match judge_pair(&c, &far(640_000.0, 640_000.0), &p) {
+        Judgement::Alert(a) => match a.state {
+            State::Entering { in_s } => assert!((in_s - expected).abs() < 1e-6, "{in_s}"),
+            State::Inside => panic!("not inside now"),
+        },
+        other => panic!("{other:?}"),
+    }
+    // A pair that does not close inside the look-ahead is clear at the same range.
+    let mut slow = far(640_000.0, 640_000.0);
+    slow.vx_mps = 0.0;
+    slow.vy_mps = 0.0;
+    assert_eq!(judge_pair(&c, &slow, &p), Judgement::Clear);
+    // The edge itself is inside the range and judged; one step over is refused, both axes.
+    for (x, y) in [(MAX_COORD_M, 0.0), (0.0, MAX_COORD_M), (-MAX_COORD_M, -MAX_COORD_M)] {
+        assert!(
+            !matches!(judge_pair(&c, &far(x, y), &p), Judgement::NotJudged(_)),
+            "{x} {y}"
+        );
+    }
+    for (x, y) in [(MAX_COORD_M + 0.001, 0.0), (0.0, -MAX_COORD_M - 0.001)] {
+        assert_eq!(
+            judge_pair(&c, &far(x, y), &p),
+            Judgement::NotJudged(Reason::PositionOutOfRange),
+            "{x} {y}"
+        );
+    }
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn a_controlled_track_with_a_radius_over_the_cap_is_not_judged_and_one_at_it_is() {
+    let p = params();
+    let t = target(1_000.0, 0.0, 5_000);
+    for r in [MAX_R95_M, 0.0, 123.4] {
+        let mut c = controlled(0.0, 0.0, 5_000);
+        c.r95_m = r;
+        assert!(state_of(judge_pair(&c, &t, &p)).is_some(), "{r}");
+        assert_eq!(screen_controlled(&c, &p), Ok(()), "{r}");
+    }
+    for r in [MAX_R95_M + 0.001, 1.0e9, f64::INFINITY, f64::NAN, -0.001] {
+        let mut c = controlled(0.0, 0.0, 5_000);
+        c.r95_m = r;
+        assert_eq!(
+            judge_pair(&c, &t, &p),
+            Judgement::NotJudged(Reason::R95OverCap),
+            "{r}"
+        );
+        assert_eq!(screen_controlled(&c, &p), Err(Reason::R95OverCap), "{r}");
+    }
+    // The untracked side is still held to the cap, not refused.
+    let mut far = target(1_000.0, 0.0, 5_000);
+    far.r95_m = 1.0e9;
+    assert!(state_of(judge_pair(&controlled(0.0, 0.0, 5_000), &far, &p)).is_some());
+    assert_eq!(REASONS.len(), 22);
 }

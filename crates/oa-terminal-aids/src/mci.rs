@@ -32,8 +32,10 @@
 use oa_ca::solve::{predict, Vertical};
 use oa_ca::COAST_V_ALLOWANCE_FT;
 
-/// The largest distance of a point from the plane's origin, either axis, metres.
-pub const MAX_COORD_M: f64 = 400_000.0;
+/// The largest distance of a point from the plane's origin, either axis, metres: the range of the
+/// solver the prediction calls (`oa_ca::solve::MAX_COORD_M`), so a pair that closes at the fastest
+/// speeds over the longest look-ahead is still inside it (the reach of such a pair is 958 km).
+pub const MAX_COORD_M: f64 = 1_000_000.0;
 /// The lowest and highest altitude, feet, a target may state.
 pub const MIN_ALT_FT: i32 = -2_000;
 /// See [`MIN_ALT_FT`].
@@ -78,8 +80,9 @@ pub struct Target {
     pub has_plan: bool,
     /// The track squawks a VFR code.
     pub code_vfr: bool,
-    /// The track's 95 % position radius, metres; a value that is not finite or is negative is held
-    /// to [`MAX_R95_M`], as is a larger one.
+    /// The track's 95 % position radius, metres. An untracked target's value that is not finite or
+    /// is negative is held to [`MAX_R95_M`], as is a larger one; a controlled track with such a
+    /// value, or a negative one, is not judged ([`Reason::R95OverCap`]).
     pub r95_m: f64,
     /// The track is coasting or uncertain: the vertical limit grows by conflict alert's allowance.
     pub poor: bool,
@@ -137,10 +140,16 @@ pub enum Reason {
     PairBudget,
     /// More than one flying flight claims the track's address, so which plan it flies is not known.
     AmbiguousFlight,
+    /// An untracked target within the reach of a controlled track that was not judged: it is judged
+    /// against the other tracks only, so it is never read as clear.
+    SkippedNeighbour,
+    /// The controlled track's 95 % radius is above [`MAX_R95_M`] or not a number: the pair would be
+    /// judged on a radius clipped to the cap, which is less uncertainty than the track has.
+    R95OverCap,
 }
 
 /// Every reason, in the order of [`Counts::not_judged`].
-pub const REASONS: [Reason; 20] = [
+pub const REASONS: [Reason; 22] = [
     Reason::NotControlled,
     Reason::UnderControl,
     Reason::NoAltitude,
@@ -161,6 +170,8 @@ pub const REASONS: [Reason; 20] = [
     Reason::NoFlags,
     Reason::PairBudget,
     Reason::AmbiguousFlight,
+    Reason::SkippedNeighbour,
+    Reason::R95OverCap,
 ];
 
 /// The slot of a reason in [`Counts::not_judged`].
@@ -251,11 +262,15 @@ pub fn check_params(p: &Params) -> Result<(), Reason> {
 pub fn screen_controlled(t: &Target, p: &Params) -> Result<(), Reason> {
     check_params(p)?;
     check_target(t)?;
-    if t.controlled() {
-        Ok(())
-    } else {
-        Err(Reason::NotControlled)
+    if !t.controlled() {
+        return Err(Reason::NotControlled);
     }
+    // A controlled track is not judged on a radius clipped to the cap (a radius that is not a
+    // number is unknown, not small).
+    if !(t.r95_m.is_finite() && t.r95_m >= 0.0 && t.r95_m <= MAX_R95_M) {
+        return Err(Reason::R95OverCap);
+    }
+    Ok(())
 }
 
 /// Screens an untracked target: the reason it is not judged, if any. The base altitude applies
