@@ -888,6 +888,12 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
             let to = from + text[from..].find(|c: char| !c.is_ascii_digit()).unwrap();
             text.replace_range(i..to, "gw: X");
         }
+        // The causes of an unknown rate are a new frame field (row w2-62), not a change of any
+        // recorded output: the digest is taken without it.
+        while let Some(i) = text.find("ca_rate_unknown_causes: [") {
+            let to = i + text[i..].find("], ").unwrap() + "], ".len();
+            text.replace_range(i..to, "");
+        }
         // The first-report counters are new frame fields, not a change of any recorded output:
         // the digest is taken without them.
         while let Some(i) = text.find("first_reports: FirstReportStats") {
