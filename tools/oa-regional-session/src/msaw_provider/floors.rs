@@ -3775,4 +3775,120 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         assert!((lon_diff_deg(-179.99, 179.99) - 0.02).abs() < 1e-9);
         assert!((lon_diff_deg(10.0, -20.0) - 30.0).abs() < 1e-12);
     }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn the_longitude_helpers_are_exact_at_the_edges_and_for_a_whole_turn() {
+        // A ring of an odd number of columns: the fold is by half of it, rounded down.
+        let size = 360.0 / 7.0;
+        assert_eq!(fold_col(0, size), 0);
+        assert_eq!(fold_col(3, size), 3);
+        assert_eq!(fold_col(4, size), -3);
+        assert_eq!(fold_col(-4, size), 3);
+        // Exactly half a turn is half a turn either way round.
+        assert_eq!(lon_diff_deg(180.0, 0.0), 180.0);
+        assert_eq!(lon_diff_deg(-180.0, 0.0), -180.0);
+        // The copy of a longitude nearest a centre across the line.
+        assert!((near_lon(179.0, -179.0) - -181.0).abs() < 1e-12);
+        assert!((near_lon(-179.0, 179.0) - 181.0).abs() < 1e-12);
+        // A span of a whole turn or more is the whole ring, each column once; a short one is not.
+        for dlon in [180.0, 400.0] {
+            let cols: Vec<i32> = cols_of(0.0, dlon, 0.5).collect();
+            let unique: std::collections::BTreeSet<i32> = cols.iter().copied().collect();
+            assert_eq!((cols.len(), unique.len()), (720, 720), "{dlon}");
+        }
+        assert_eq!(cols_of(10.0, 0.6, 0.5).count(), 4);
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn a_box_across_the_antimeridian_holds_and_overlaps_by_its_middle() {
+        let b = Area::Box(10.0, 20.0, 170.0, 190.0);
+        assert!(b.holds(15.0, -175.0));
+        assert!(b.holds(15.0, 175.0));
+        assert!(!b.holds(15.0, -150.0));
+        assert!(b.overlaps(15.0, -175.0, 100.0));
+        assert!(!b.overlaps(15.0, -150.0, 100.0));
+        // At 60 degrees a hundredth of a degree of longitude is 556 m, of latitude 1,112 m, and the
+        // box's own edge is the nearest point.
+        let b = Area::Box(59.0, 60.0, 30.0, 40.0);
+        assert!(b.overlaps(60.0, 40.01, 600.0));
+        assert!(!b.overlaps(60.0, 40.01, 500.0));
+        assert!(b.overlaps(60.01, 35.0, 1_200.0));
+        assert!(!b.overlaps(60.01, 35.0, 1_000.0));
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn a_circle_holds_and_overlaps_by_metres_in_both_axes_across_the_line() {
+        let c = Area::Circle(60.0, 179.9, 20_000.0);
+        // 0.15 degree of longitude at 60 degrees is 8,340 m; 0.3 is 16,679 m; 0.5 is 27,799 m.
+        assert!(c.holds(60.0, -179.95));
+        assert!(c.holds(60.0, -179.8));
+        assert!(!c.holds(60.0, -179.5));
+        // A tenth of a degree of latitude is 11,119 m, 0.3 is 33,358 m.
+        assert!(c.holds(60.1, 179.9));
+        assert!(!c.holds(60.3, 179.9));
+        assert!(!c.holds(60.1, -179.5));
+        assert!(c.overlaps(60.0, -179.7, 3_000.0));
+        assert!(!c.overlaps(60.0, -179.7, 2_000.0));
+        assert!(c.overlaps(60.3, 179.9, 14_000.0));
+        assert!(!c.overlaps(60.3, 179.9, 12_000.0));
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn a_polygon_is_reached_by_a_vertex_inside_the_radius_when_no_other_test_finds_it() {
+        // A thin triangle 250 m east of the point at 60 degrees: the point is outside it, and so
+        // are the 16 points of the circle's edge at 400 m (the triangle is under 20 m across).
+        let east = |m: f64| 60.0_f64.to_radians().cos().recip() * m / 111_194.926_644_558_74;
+        let lon0 = 30.0;
+        let p = Area::Polygon(vec![
+            (60.0, lon0 + east(250.0)),
+            (60.0 + 10.0 / 111_194.9, lon0 + east(250.0)),
+            (60.0 + 5.0 / 111_194.9, lon0 + east(260.0)),
+        ]);
+        assert!(!p.holds(60.0, lon0));
+        assert!(p.overlaps(60.0, lon0, 400.0));
+        assert!(!p.overlaps(60.0, lon0, 200.0));
+        // North of the point by 250 m, the same.
+        let n = |m: f64| m / 111_194.926_644_558_74;
+        let p = Area::Polygon(vec![
+            (60.0 + n(250.0), lon0),
+            (60.0 + n(260.0), lon0 + east(5.0)),
+            (60.0 + n(250.0), lon0 + east(10.0)),
+        ]);
+        assert!(p.overlaps(60.0, lon0, 400.0));
+        assert!(!p.overlaps(60.0, lon0, 200.0));
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn a_corridor_is_reached_along_and_across_by_metres_at_its_own_latitude() {
+        let mut c = Corridor {
+            kind: oa_msaw::CK_APPROACH,
+            thr_lat_e7: 600_000_000,
+            thr_lon_e7: 300_000_000,
+            out_bearing_deg: 0.0,
+            length_m: 10_000.0,
+            near_half_width_m: 200.0,
+            far_half_width_m: 400.0,
+            thr_elev_ft: 0,
+            faf_alt_ft: 0,
+            land_from_m: 0.0,
+            pave_half_m: 0.0,
+            far_elev_ft: 0,
+            path_angle_deg: 3.0,
+            tch_ft: 50,
+        };
+        // North: 0.05 degree is 5,560 m, inside; 0.3 degree is 33,360 m, outside.
+        assert!(reaches(&c, 60.05, 30.0, 100.0));
+        assert!(!reaches(&c, 60.3, 30.0, 100.0));
+        // East, on a corridor that runs east and is 20 km long: 0.3 degree of longitude at 60
+        // degrees is 16,680 m along it, inside; 0.5 degree is 27,800 m, outside.
+        c.out_bearing_deg = 90.0;
+        c.length_m = 20_000.0;
+        assert!(reaches(&c, 60.0, 30.3, 100.0));
+        assert!(!reaches(&c, 60.0, 30.5, 100.0));
+    }
 }
