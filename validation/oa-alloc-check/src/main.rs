@@ -27,7 +27,7 @@ use oa_track::radar::{plot_convert, radar_geom, RadarPlot, RadarSite, NONE_CODE,
 use oa_track::{
     output_clear, output_len, output_new, tracker_advance, tracker_counts, tracker_flush,
     tracker_log, tracker_new, tracker_predict, tracker_stats, tracker_update, Measurement, OutRow,
-    TrackOutput, Tracker, TrackerConfig, DEFAULT_CONFIG, M_HAS_VEL, NONE_I32, NO_ADDR, NO_IDENT,
+    TrackOutput, Tracker, TrackerConfig, DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL, NONE_I32, NO_ADDR, NO_IDENT,
     O_COAST, RADAR_KEY_BASE,
 };
 
@@ -579,14 +579,20 @@ fn default_capacity_window(inject: bool) -> Result<DefaultCapacityEvidence, &'st
         tracker_new(&cfg).map_err(|_| "default-capacity tracker configuration refused")?;
     let mut out = output_new(cfg.out_capacity);
     let mut reports = Vec::with_capacity(DEFAULT_CONFIG.max_tracks * 2);
+    // The window fills the table with aircraft something backs: an unbacked flood stops at the reserve
+    // (OA-TRK-450), and this window is about the full table, not about the flood rule.
+    let backed = |mut m: Measurement| {
+        m.flags |= M_CORROBORATED;
+        m
+    };
     for slot in 0..DEFAULT_CONFIG.max_tracks {
         let key = 0xB00000_u32 + slot as u32;
         let lat = 400_000_000 + slot as i32 * 10;
-        reports.push(measurement(key, 0, lat, -870_000_000));
-        reports.push(measurement(key, S, lat + 1, -870_000_000));
+        reports.push(backed(measurement(key, 0, lat, -870_000_000)));
+        reports.push(backed(measurement(key, S, lat + 1, -870_000_000)));
     }
-    let overflow = measurement(0xB10000, S, 410_000_000, -870_000_000);
-    let recovery = measurement(0xB00000, 2 * S, 400_000_002, -870_000_000);
+    let overflow = backed(measurement(0xB10000, S, 410_000_000, -870_000_000));
+    let recovery = backed(measurement(0xB00000, 2 * S, 400_000_002, -870_000_000));
     let mut history = Vec::with_capacity(RING_DEPTH + 2);
     for ix in 0..RING_DEPTH + 2 {
         let mut report = measurement(
