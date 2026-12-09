@@ -64,12 +64,14 @@
     teach the tracker to expect its own gaps. The session's counters give the figure and the hold count
     (`feed_expected_interval`); the archived profile (10 s fixed) and a track the radar fusion sets the interval of are not
     changed. The 60 s window, 100 gaps and 1 to 15 s are Avila Labs' own values: 60 s holds four reports at the longest
-    interval, and a gap over 15 s is a track going away. Measured on the 17 November 2026
-    hour (`regional-nuisance`, the interval on and off on the same commit): coasting falls from 64.37 % to 28.94 % of
-    track-frames and the alerts raised from 416,538 to 403,156; the figure ends at 3,125 ms, raised to 1 s in 3 of 3,599
-    seconds and never lowered to 15 s. 27 of the 20,510 onset alerts of the run with no bound are not open at their
-    onset second with the interval on (none with it off): see the hazard log item `TRK-FEED-INTERVAL-MEASURED`. The
-    two hold counts are given by `feed_hold_counts`.
+    interval, and a gap over 15 s is a track going away. Only the label changes: the conflict alert and the terrain warning take a track as
+    coasting by the age of its last report against the configured interval and `coast_after_intervals`, as they did
+    without the feed's figure (`coasting_by_report_age`), so a thinned feed is no longer called coasting by the scope
+    and the counts while the safety nets widen between its reports as before. Measured on the 17 November 2026 hour
+    (`regional-nuisance`, the interval on and off on the same commit): coasting falls from 64.37 % to 28.94 % of
+    track-frames; the alerts raised are 416,538 off and 416,543 on, and none of the 20,510 onset alerts of the run with
+    the bound at 59,000 is lost with it on. The figure ends at 3,125 ms, raised to 1 s in 3 of 3,599 seconds and never
+    lowered to 15 s (`feed_hold_counts`). See the hazard log item `TRK-FEED-INTERVAL-MEASURED`.
 - **OA-TRK-013** The fixed-rate output is a row per confirmed track at every whole second, one second
   apart; update rows carry the reports' own times.
 - **OA-TRK-014** The same measurements give the same output bytes (the output digest and every column are

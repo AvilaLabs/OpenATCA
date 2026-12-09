@@ -1,6 +1,6 @@
 {
   "type": "UNMET",
   "id": "TRK-FEED-INTERVAL-MEASURED",
-  "revisit": true,
-  "detail": "OA-TRK-012: the expected interval of a feed (feed_interval.rs) takes coasting on the 17 November 2026 hour from 64.37 % to 28.94 % of track-frames (alerts raised 416,538 to 403,156), the interval settling at 3,125 ms, raised to 1 s in 3 of 3,599 seconds and never lowered to 15 s. 27 of the 20,510 onset alerts of the run with no bound are not open at their onset second with it on (0 with it off); 26 of the 27 open 1 to 6 s after onset (14 at 1 s), one does not open again within the event. A track no longer coasting between reports of a thinned feed is not widened by the coasting flag, so a pair that the wider alert caught by luck is caught later. Not accepted: the bar is none lost."
+  "revisit": false,
+  "detail": "OA-TRK-012: the expected interval of a feed (feed_interval.rs) takes coasting on the 17 November 2026 hour from 64.37 % to 28.94 % of track-frames; the conflict alert and the terrain warning take a track as coasting by the age of its last report against the configured interval as before (surveillance.rs, coasting_by_report_age), so the interval changes the label of the scope and the counts only. Alerts raised 416,538 with the interval off and 416,543 on, nuisance 272,898 and 272,900, with the recorded altitudes 6,000 ft or more apart 237,057 and 237,061; 0 of the 20,510 onset alerts of the run with the bound at 59,000 are lost with it on (the first version, which gave the alert the label, lost 27). The figure ends at 3,125 ms, raised to 1 s in 3 of 3,599 seconds, never lowered to 15 s."
 }

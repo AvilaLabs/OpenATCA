@@ -659,7 +659,7 @@
     {
       "requirement_id": "OA-CA-065",
       "file": "tools/oa-regional-session/src/surveillance.rs",
-      "test_name": "the_own_rate_reaches_the_alert_for_forty_three_seconds_inclusive_and_never_a_fast_one"
+      "test_name": "the_own_rate_reaches_the_alert_for_twenty_five_seconds_inclusive_and_never_a_fast_one"
     },
     {
       "requirement_id": "OA-CA-065",
