@@ -1851,8 +1851,8 @@ frame of their feed has been fed (as the ADS-B table is).
     a release bound exactly is leaving; being under it is holding.
   - **Release margin.** 185.2 m, one tenth of a nautical mile (`wake_session::RELEASE_M`). Ours, not an FAA value
     (UK-013): the figure the cue shows is in tenths of a nautical mile (OA-DSP-157), so a state is not given up before
-    the figure has moved by one step, and a gap that wanders by less than that does not change the state. A caution margin the config states that
-    is under 185.2 m is the release margin instead, so a release bound never lies past the bound above it.
+    the figure has moved by one step, and a gap that wanders by less than that does not change the state. It is the same whatever caution margin the config
+    states: with a margin under 185.2 m an alert is held past the caution bound and left for normal.
   - **Held per pair.** The state is held for the pair (final, follower, leader) in `WakeSession`, from the cues of the
     last frame that were in alert or caution. A pair with no cue on a scan (an aircraft left the region or the final,
     the pair cannot be checked, the follower has another binding leader, or the frame had no tracks) holds nothing on

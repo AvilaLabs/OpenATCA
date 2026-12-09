@@ -47,7 +47,7 @@ pub const MAX_LOG: usize = 65_536;
 pub const MAX_MARGIN_M: u32 = 20_000;
 /// The release margin of a held state, metres: one tenth of a nautical mile, the step of the
 /// figure the cue shows (OA-DSP-157), so a state is never given up before the figure has moved by
-/// one step. Our own choice, not an FAA value; a caution margin below it is the limit instead.
+/// one step. Our own choice, not an FAA value.
 pub const RELEASE_M: f64 = 185.2;
 
 /// The config file, read and checked. Fixed capacity, so the option is plain `Copy` data in the
@@ -302,21 +302,14 @@ pub fn cue_state(gap_m: f64, required_m: f64, margin_m: f64) -> CueState {
 
 /// The state of a pair given the state it held on the last scan (OA-DSP-170). A state is entered
 /// at its bound exactly as [`cue_state`] gives it. An alert is left only at or past the required
-/// distance plus the release margin, and a caution only at or past the required distance plus the
-/// caution margin plus the release margin; reaching a release bound is leaving. The release margin
-/// is [`RELEASE_M`], or the caution margin when that is less, so a release bound never lies past
-/// the bound above it.
+/// distance plus the release margin [`RELEASE_M`], and a caution only at or past the required
+/// distance plus the caution margin plus the release margin; reaching a release bound is leaving.
 pub fn cue_state_held(held: CueState, gap_m: f64, required_m: f64, margin_m: f64) -> CueState {
-    let release_m = if margin_m < RELEASE_M {
-        margin_m
-    } else {
-        RELEASE_M
-    };
     let entered = cue_state(gap_m, required_m, margin_m);
     match held {
-        CueState::Alert if gap_m < required_m + release_m => CueState::Alert,
+        CueState::Alert if gap_m < required_m + RELEASE_M => CueState::Alert,
         CueState::Caution
-            if entered == CueState::Normal && gap_m < required_m + margin_m + release_m =>
+            if entered == CueState::Normal && gap_m < required_m + margin_m + RELEASE_M =>
         {
             CueState::Caution
         }

@@ -1887,6 +1887,15 @@ fn the_binding_leader_is_the_largest_shortfall_then_the_nearer_then_the_lower_ad
         let b = pick(&m, &r, true).unwrap();
         assert_eq!(m[b.leader].address, 10, "{a0} {a1}");
     }
+    // The same address at one distance and one shortfall (not a case the session gives, as it
+    // refuses a duplicate address): the nearer, the adjacent one, is kept.
+    let m = [
+        member(10, 1_000.0, A388),
+        member(10, 1_000.0, B744),
+        member(12, 3_000.0, B738),
+    ];
+    let r = required_of(&[(0, 2, 4_000.0), (1, 2, 4_000.0)]);
+    assert!(pick(&m, &r, true).unwrap().adjacent);
     // At one distance with different shortfalls the larger binds, whatever the address.
     let m = [
         member(10, 1_000.0, A388),
@@ -1995,37 +2004,29 @@ fn a_held_state_is_left_only_past_the_release_bound_exactly() {
         st(CueState::Caution, above(req + margin + RELEASE_M)),
         CueState::Normal
     );
-    // A margin under the release margin is the release margin: with 100 m, an alert is left at
-    // 100 m and a caution at 200 m. At exactly the release margin, the same.
+    // A caution margin under the release margin does not change the release bounds: with 100 m,
+    // an alert is left at 185.2 m (past the caution bound, so for normal) and a caution at 285.2 m.
     let small = |held, gap| cue_state_held(held, gap, req, 100.0);
-    assert_eq!(small(CueState::Alert, below(req + 100.0)), CueState::Alert);
-    assert_eq!(small(CueState::Alert, req + 100.0), CueState::Normal);
     assert_eq!(
-        small(CueState::Caution, below(req + 200.0)),
-        CueState::Caution
-    );
-    assert_eq!(small(CueState::Caution, req + 200.0), CueState::Normal);
-    let exact = |held, gap| cue_state_held(held, gap, req, RELEASE_M);
-    assert_eq!(
-        exact(CueState::Alert, below(req + RELEASE_M)),
+        small(CueState::Alert, below(req + RELEASE_M)),
         CueState::Alert
     );
-    assert_eq!(exact(CueState::Alert, req + RELEASE_M), CueState::Normal);
+    assert_eq!(small(CueState::Alert, req + RELEASE_M), CueState::Normal);
     assert_eq!(
-        exact(CueState::Caution, below(req + RELEASE_M + RELEASE_M)),
+        small(CueState::Caution, below(req + 100.0 + RELEASE_M)),
         CueState::Caution
     );
     assert_eq!(
-        exact(CueState::Caution, req + RELEASE_M + RELEASE_M),
+        small(CueState::Caution, req + 100.0 + RELEASE_M),
         CueState::Normal
     );
-    // A margin of one metre: released at one metre.
+    // A margin of one metre, the least a config states.
     assert_eq!(
-        cue_state_held(CueState::Alert, req + 0.5, req, 1.0),
+        cue_state_held(CueState::Alert, below(req + RELEASE_M), req, 1.0),
         CueState::Alert
     );
     assert_eq!(
-        cue_state_held(CueState::Alert, req + 1.0, req, 1.0),
+        cue_state_held(CueState::Alert, req + RELEASE_M, req, 1.0),
         CueState::Normal
     );
 }
