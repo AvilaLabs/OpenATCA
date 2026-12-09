@@ -846,7 +846,9 @@ This check is a library. No product binary runs it yet, and it has been run only
   by 1000 and at 1366 by 650 with the text size the page chooses.
   - **Sources.** Ours, unsourced: the page's keys, from the keys of OA-UI-029.
   - **Tests.** `tools/oa-web-demo/ci/test_pointing.mjs` (the keys; both flyouts, a choice, its send, Escape, Insert and End,
-    at both window sizes).
+    at both window sizes) and, for the engine the page's keys reach, `crates/oa-demo-engine/tests/flyout.rs`
+    (`a_click_on_the_fourth_line_opens_heading_speed_and_text_and_escape_or_a_click_off_shuts_it`,
+    `overstrike_is_the_default_insert_toggles_it_and_the_cursor_moves_by_ctrl_arrows`).
   - **Holes.** The Ctrl chords of the product's keyboard (Ctrl+R to recall, Ctrl with the left and right arrows for the cursor,
     OA-UI-029 and OA-UI-030), and the page's own drawing of the cursor and the insert label, are not in the page: they need
     `ws_key` to take Ctrl and `ws_text` to give the cursor, a change to `tools/oa-web-demo/src/abi.rs`, whose source is pinned

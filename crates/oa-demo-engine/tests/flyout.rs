@@ -240,6 +240,7 @@ fn a_click_on_the_altitude_field_opens_the_altitude_flyout_and_selects_the_aircr
 
 // A click on the fourth line opens a flyout with sections for heading, speed and free text; Escape, or a click off the
 // flyout, shuts it.
+// REQ: OA-DEMO-032
 // REQ: OA-UI-031
 #[test]
 fn a_click_on_the_fourth_line_opens_heading_speed_and_text_and_escape_or_a_click_off_shuts_it() {
@@ -800,6 +801,7 @@ fn press(demo: &mut WebDemo, usage: u32, modifiers: u32) {
 
 // Overstrike is the default: a typed character replaces the one under the cursor. Insert pushes the rest right. Insert toggles
 // the two, End takes the cursor to the end of the line, and Ctrl with the arrows moves it.
+// REQ: OA-DEMO-032
 // REQ: OA-UI-029
 #[test]
 fn overstrike_is_the_default_insert_toggles_it_and_the_cursor_moves_by_ctrl_arrows() {
