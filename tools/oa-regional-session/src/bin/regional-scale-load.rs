@@ -19,12 +19,13 @@ use oa_regional_session::scale_run::{
 };
 use oa_regional_session::scale_stages::stage_table;
 use oa_regional_session::stage_clock;
+use oa_regional_session::whole_nas_commands::CommandConfig;
 use oa_regional_session::whole_nas_frames::{FramesConfig, FramesView};
 use oa_regional_session::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -85,6 +86,10 @@ struct Args {
     record: Option<PathBuf>,
     /// The daily report mode: nets with nothing to evaluate are written NOT RUN, not failed.
     daily: bool,
+    /// A directory for the rolling input log: the cutoffs go through it and a command is delivered every ten seconds.
+    commands: Option<PathBuf>,
+    command_seed: u64,
+    safety_digest: bool,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -132,6 +137,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         snapshot: None,
         record: None,
         daily: false,
+        commands: None,
+        command_seed: 1,
+        safety_digest: false,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -189,6 +197,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                 out.snapshot = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
             }
             "--daily" => out.daily = true,
+            "--commands" => {
+                out.commands = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
+            }
+            "--command-seed" => out.command_seed = number(args.next())?,
+            "--safety-digest" => out.safety_digest = true,
             "--record" => {
                 out.record = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
             }
@@ -222,6 +235,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             pace: out.pace,
             snapshot: out.snapshot.is_some(),
             record: out.record.is_some(),
+            commands: out.commands.is_some(),
+            safety_digest: out.safety_digest,
         },
     )?;
     if let Some(dir) = &out.frames_dir {
@@ -417,6 +432,12 @@ fn whole_nas(args: &Args) -> ExitCode {
         eprintln!("regional-scale-load: --whole-nas needs --clip FILE");
         return ExitCode::from(2);
     };
+    if let Some(dir) = &args.commands {
+        if !dir.is_dir() {
+            eprintln!("regional-scale-load: --commands needs an existing directory");
+            return ExitCode::from(2);
+        }
+    }
     if let Some(dir) = &args.record {
         if !dir.is_dir() {
             eprintln!("regional-scale-load: --record needs an existing directory");
@@ -430,6 +451,12 @@ fn whole_nas(args: &Args) -> ExitCode {
         }),
         pace: args.pace,
         record: args.record.clone(),
+        commands: args.commands.as_ref().map(|dir| CommandConfig {
+            dir: dir.clone(),
+            seed: args.command_seed,
+            every_s: oa_regional_session::whole_nas_commands::EVERY_S,
+        }),
+        safety_digest: args.safety_digest,
         from_s: args.clip.from_s,
         to_s: args.clip.to_s,
         size: args.clip.size.unwrap_or(FRAME_SIZE),

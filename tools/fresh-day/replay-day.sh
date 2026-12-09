@@ -3,7 +3,7 @@
 # adaptation snapshot (row w2-66). A whole day takes a day: run it as a user unit, see
 # fresh-day-replay.service.example.
 #
-# usage: replay-day.sh --day YYYY.MM.DD [--seconds N] [--root DIR] [--snapshot FILE] [--bin FILE]
+# usage: replay-day.sh --day YYYY.MM.DD [--seconds N] [--root DIR] [--snapshot FILE] [--bin FILE] [--no-commands]
 #
 # Reads <root>/raw/adsblol/<day>/zjx-<day>.oaf (made by fetch-adsblol-day.sh) and writes a new
 # folder <root>/derived/fresh-day/<day>[-<n>s] holding the binary's SHA-256, the snapshot's,
@@ -18,6 +18,7 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 bin=$repo/target/release/regional-scale-load
 snapshot=""
 day=""
+commands=1
 seconds=""
 while [ $# -gt 0 ]; do
     case $1 in
@@ -26,6 +27,7 @@ while [ $# -gt 0 ]; do
         --root) root=${2:?--root needs a value}; shift 2 ;;
         --snapshot) snapshot=${2:?--snapshot needs a value}; shift 2 ;;
         --bin) bin=${2:?--bin needs a value}; shift 2 ;;
+        --no-commands) commands=0; shift ;;
         *) echo "replay-day: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -52,9 +54,12 @@ git -C "$repo" rev-parse HEAD > "$out/source-commit.txt" 2>/dev/null || true
 
 export OPENATCA_DATA=$root
 status=0
+# One command every ten seconds, with the input log kept as a rolling two-hour window (row w2-66).
+cmd_args=()
+if [ "$commands" = 1 ]; then mkdir "$out/input-log"; cmd_args=(--commands "$out/input-log"); fi
 "$out/regional-scale-load" --whole-nas --daily --pace --progress \
     --clip "$clip" --snapshot "$snapshot" ${seconds:+--to "$seconds"} \
-    --record "$out" > "$out/report.txt" 2> "$out/run.log" &
+    --record "$out" "${cmd_args[@]}" > "$out/report.txt" 2> "$out/run.log" &
 child=$!
 # The unit's stop reaches this shell only: pass it on, so the replay is not left running.
 trap 'kill "$child" 2>/dev/null || true' TERM INT

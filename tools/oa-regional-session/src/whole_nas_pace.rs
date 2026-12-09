@@ -135,6 +135,11 @@ pub struct Pacer {
 }
 
 impl Pacer {
+    /// The instant of second zero, once the first update has waited.
+    pub fn zero(&self) -> Option<Instant> {
+        self.zero
+    }
+
     /// Sleeps until update `index` is due and returns how late it began, nanoseconds: zero is
     /// not claimed, the overshoot of the sleep counts.
     pub fn wait(&mut self, index: u32) -> u64 {
@@ -226,7 +231,10 @@ pub fn not_run_text(run: &WholeNasRun) -> String {
 /// Whether a daily run failed: an update missed its deadline or the scope was not drawn on every
 /// update. A net not run does not fail it.
 pub fn daily_failed(run: &WholeNasRun) -> bool {
-    run.updates.is_empty()
+    run.commands
+        .as_ref()
+        .is_some_and(|c| !crate::whole_nas_commands::passes(c))
+        || run.updates.is_empty()
         || run.nets.scope_frames != run.updates.len() as u64
         || run.updates.iter().any(|u| sample_margin_ns(u) < 0)
 }

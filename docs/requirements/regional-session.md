@@ -876,6 +876,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     terrain for the area, development CA settings, no flight plans) in the report and in `not-run.txt`, and the run
     still completes; only a missed deadline or a scope not drawn on every update fails it. `--gate` is unchanged.
     Without these options nothing changes.
+  - **Commands through the day (row w2-66).** `--commands DIR` (an existing directory; needs `--pace` and `--record`)
+    puts every cutoff through the session's file-backed input log, as the console does, and delivers one command every
+    ten seconds of the run, rotating through the query (the list of holds), a refused entry, a display-only tool entry
+    and an audited entry, at an instant drawn from `--command-seed` inside its ten seconds and recorded in
+    `commands.csv`. Each command goes through the console's own parser and logged inputs and is timed as the input
+    response is (OA-REG-080): from its delivery instant to the changed pixels, then the console's copy toward the
+    display and the bound of one refresh, which is not measured. No command changes a track or an alert: the audited
+    entry names two addresses that are in no feed and is refused and recorded on the entry audit chain, and the
+    display-only entry draws a line that is cleared before the next. An accepted audited command that changes an
+    output is not run, so its response is not measured, and the report says so. The run's response part fails when any
+    command was not seen or any kind's screen time at the 95th percentile is 250 ms or over. The log is written as
+    ten-minute gzip chunks compressed with `oa-deflate` and only the newest 13 chunks (two hours and the one being
+    written) stay on disk; `input-log.tsv` records the compressed bytes written and the window on disk each hour.
+    `--safety-digest` chains a digest of the tracks and every alert list of each frame (printed as `safety digest`);
+    a run with commands and the same run without give the same digest, which a test checks.
   - **Without flight plans.** Flight plans do not exist in this phase, so the conflict probe runs its cycle over no
     flights and probes no pair, route conformance counts every track as having no flight, the Mode C alert has no
     controlled track and forms no pair, and the level bust alert has no assigned altitude to hold a track to and looks

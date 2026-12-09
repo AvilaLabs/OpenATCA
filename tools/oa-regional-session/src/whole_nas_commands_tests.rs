@@ -1,0 +1,95 @@
+//! Commands through a paced run (row w2-66).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use super::{passes, report_lines, CommandConfig};
+use crate::input::NormalizedEvent;
+use crate::recordings_stream::NormalizedStreamSummary;
+use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
+use crate::scale_response::KINDS;
+use crate::whole_nas::{run_whole_nas_events, WholeNasConfig, WholeNasRun};
+
+fn events_at(second: u32) -> Vec<NormalizedEvent> {
+    let spec = LoadSpec {
+        seed: 7,
+        aircraft: 30,
+        variant: LoadVariant::Conus,
+    };
+    ScaleLoad::new(spec).batch(second).unwrap().events
+}
+
+fn run(commands: Option<CommandConfig>) -> WholeNasRun {
+    let config = WholeNasConfig {
+        pace: true,
+        safety_digest: true,
+        commands,
+        ..WholeNasConfig::default()
+    };
+    run_whole_nas_events(&config, |sink| -> Result<Option<NormalizedStreamSummary>, String> {
+        for second in 1..=12 {
+            for event in events_at(second) {
+                sink(event)?;
+            }
+        }
+        Ok(None)
+    })
+    .unwrap()
+}
+
+// REQ: OA-REG-097
+#[test]
+fn commands_every_second_leave_every_track_and_alert_and_every_net_count_unchanged() {
+    let dir = std::env::temp_dir().join(format!("oa-commands-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = run(None);
+    let with = run(Some(CommandConfig {
+        dir: dir.clone(),
+        seed: 3,
+        every_s: 1,
+    }));
+    assert_ne!(plain.safety_sha256, [0; 32]);
+    assert_eq!(with.safety_sha256, plain.safety_sha256);
+    assert_eq!(with.nets, plain.nets);
+    assert_eq!(with.msaw, plain.msaw);
+    assert_eq!(with.updates.len(), plain.updates.len());
+    // The commands ran, and every kind of them was seen.
+    let commands = with.commands.as_ref().unwrap();
+    assert!(commands.samples.len() >= 4, "{}", commands.samples.len());
+    assert!(commands.samples.iter().all(|s| s.seen), "{:?}", commands.samples);
+    for kind in KINDS {
+        assert!(commands.samples.iter().any(|s| s.kind == kind));
+    }
+    assert!(passes(commands));
+    assert_eq!(commands.delivered_ns.len(), commands.samples.len());
+    let text = report_lines(commands);
+    assert!(text.contains("response\tPASS"), "{text}");
+    assert!(text.contains("not measured\taccepted audited commands"), "{text}");
+    // The log kept its chunks and the audit chain has the audited entries.
+    assert!(dir.join("log-000000.gz").is_file());
+    assert!(dir.join(crate::scale_response::AUDIT_FILE).is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// REQ: OA-REG-097
+#[test]
+fn a_command_not_seen_or_a_screen_time_over_the_limit_fails_the_response_part() {
+    let dir = std::env::temp_dir().join(format!("oa-commands-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let with = run(Some(CommandConfig {
+        dir: dir.clone(),
+        seed: 3,
+        every_s: 1,
+    }));
+    let mut commands = with.commands.unwrap();
+    assert!(passes(&commands));
+    commands.samples[0].seen = false;
+    assert!(!passes(&commands));
+    commands.samples[0].seen = true;
+    commands.samples[1].compute_ns = 300_000_000;
+    let kind = commands.samples[1].kind;
+    // One slow command among the few of its kind moves that kind's 95th percentile over the limit.
+    let n = commands.samples.iter().filter(|s| s.kind == kind).count();
+    assert_eq!(passes(&commands), n > 20);
+    let _ = std::fs::remove_dir_all(&dir);
+}

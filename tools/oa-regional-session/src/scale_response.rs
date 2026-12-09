@@ -413,7 +413,7 @@ pub fn clock_resolution_ns() -> u64 {
 }
 
 /// Sleeps until `at`, when it is still ahead.
-fn sleep_until(at: Instant) {
+pub(crate) fn sleep_until(at: Instant) {
     let now = Instant::now();
     if at > now {
         std::thread::sleep(at - now);
@@ -528,20 +528,20 @@ fn printable_row(text: &str) -> String {
 }
 
 /// The session a run drives: the runtime behind its input log, as the console holds them.
-struct Console {
-    runtime: crate::runtime::RegionalRuntime,
-    log: FileLog,
+pub(crate) struct Console<'a> {
+    pub(crate) runtime: &'a mut crate::runtime::RegionalRuntime,
+    pub(crate) log: &'a mut FileLog,
     /// The newest frame's time, which the audited entry carries.
-    time_ns: i64,
+    pub(crate) time_ns: i64,
     /// The pixels before the command being measured.
-    baseline: Vec<u8>,
+    pub(crate) baseline: Vec<u8>,
     /// Whether the last tool entry changed the pixels before its row was redrawn.
-    tool_drawn: Option<bool>,
+    pub(crate) tool_drawn: Option<bool>,
     /// An aircraft on the newest frame's scope, which the tool entry draws to.
-    target: Option<u32>,
-    fault: Fault,
+    pub(crate) target: Option<u32>,
+    pub(crate) fault: Fault,
     /// What each input cost since the list was last cleared.
-    trace: Vec<InputCost>,
+    pub(crate) trace: Vec<InputCost>,
 }
 
 /// A deliberate fault in the measuring path, so a test can drive a command whose effect is missing
@@ -557,9 +557,9 @@ pub enum Fault {
     DigestsFail,
 }
 
-impl Console {
+impl Console<'_> {
     /// One logged input, as `SessionRunner::input` applies it.
-    fn input(&mut self, input: &LogInput) -> crate::input_log::Applied {
+    pub(crate) fn input(&mut self, input: &LogInput) -> crate::input_log::Applied {
         use crate::stage_clock::{self, stage_index, Stage};
         stage_clock::begin_step();
         let began = Instant::now();
@@ -579,7 +579,7 @@ impl Console {
     }
 
     /// Redraws the console row with `text`; the refusal text is an error.
-    fn row(&mut self, text: &str) -> Result<String, String> {
+    pub(crate) fn row(&mut self, text: &str) -> Result<String, String> {
         let safe = printable_row(text);
         match self.input(&LogInput::Console(safe.clone())).evidence {
             Evidence::Control(_) => Ok(safe),
@@ -589,7 +589,7 @@ impl Console {
     }
 
     /// A tool entry: the row says what it did, or why it was refused.
-    fn tool(&mut self, command: oa_display::core::ctl_tools::CtlCommand) -> Result<String, String> {
+    pub(crate) fn tool(&mut self, command: oa_display::core::ctl_tools::CtlCommand) -> Result<String, String> {
         let applied = if self.fault == Fault::ToolNotApplied {
             Evidence::Control([0; 32])
         } else {
@@ -608,7 +608,7 @@ impl Console {
     }
 
     /// The command line as the console takes it, and the text it puts on the row.
-    fn take(&mut self, line: &str, first: u32) -> Result<String, String> {
+    pub(crate) fn take(&mut self, line: &str, first: u32) -> Result<String, String> {
         let action = match parse_action(line) {
             Ok(action) => action,
             Err(reason) => return self.row(&reason),
@@ -711,8 +711,8 @@ pub fn measure_with(
         },
     )?;
     let mut console = Console {
-        runtime,
-        log,
+        runtime: &mut runtime,
+        log: &mut log,
         time_ns: 0,
         baseline: Vec::new(),
         tool_drawn: None,
@@ -720,7 +720,7 @@ pub fn measure_with(
         fault,
         trace: Vec::new(),
     };
-    let step = |console: &mut Console, second: u32| -> Result<(u64, [u64; STAGE_COUNT]), String> {
+    let step = |console: &mut Console<'_>, second: u32| -> Result<(u64, [u64; STAGE_COUNT]), String> {
         let stamp = crate::scale_recovery::second_stamp(second);
         let batch = load.batch(second)?;
         crate::stage_clock::begin_step();
@@ -811,7 +811,8 @@ pub fn measure_with(
         }
         samples.push(sample);
     }
-    let audit_records = close_log(&console.runtime, console.log, dir)?;
+    drop(console);
+    let audit_records = close_log(&runtime, log, dir)?;
     setups.sort_unstable();
     Ok(ResponseReport {
         variant: run.load.variant.name(),
@@ -826,7 +827,7 @@ pub fn measure_with(
         native: native_size,
         samples,
         steps,
-        redraws: crate::runtime::regional_redraw_counts(&console.runtime),
+        redraws: crate::runtime::regional_redraw_counts(&runtime),
         digests_after: config.digests_after,
         settles,
         digest_failures,
@@ -858,7 +859,7 @@ fn close_log(
 
 /// Times what the console does with a changed frame before the flip: the copy into the centre of
 /// the native frame, and the copy of that into the display's second buffer.
-fn time_present(
+pub(crate) fn time_present(
     runtime: &crate::runtime::RegionalRuntime,
     scope: (u32, u32),
     native: &mut [u8],
@@ -885,7 +886,7 @@ fn fits_list_row(shown: usize, text: usize) -> bool {
 /// Setup, outside the command and before the slot, so the thread is not busy with it when a
 /// command is delivered: a row no command shows and no tool left from the last one. Returns its
 /// wall time.
-fn prepare(console: &mut Console, kind: Kind, k: u32) -> Result<u64, String> {
+pub(crate) fn prepare(console: &mut Console<'_>, kind: Kind, k: u32) -> Result<u64, String> {
     let began = Instant::now();
     if kind == Kind::DisplayOnly {
         console.tool(oa_display::core::ctl_tools::CtlCommand::Clear(

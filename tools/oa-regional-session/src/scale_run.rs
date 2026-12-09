@@ -465,11 +465,23 @@ pub fn measure_step(
     second: u32,
     previous_rows: &mut u64,
 ) -> Result<(FrameSample, RegionalFrame), String> {
+    measure_step_with(runtime, batch, second, previous_rows, regional_step)
+}
+
+/// [`measure_step`] with the cutoff taken by `take`, which a run with an input log uses to put
+/// the step through the log. The time of `take` is the step's time.
+pub fn measure_step_with(
+    runtime: &mut RegionalRuntime,
+    batch: &ReceiptBatch,
+    second: u32,
+    previous_rows: &mut u64,
+    take: impl FnOnce(&mut RegionalRuntime, &ReceiptBatch) -> Result<RegionalFrame, String>,
+) -> Result<(FrameSample, RegionalFrame), String> {
     let events = u32::try_from(batch.events.len()).unwrap_or(u32::MAX);
     let (cpu_before, wait_before) = thread_times_ns();
     stage_clock::begin_step();
     let before = Instant::now();
-    let frame = regional_step(runtime, batch)?;
+    let frame = take(runtime, batch)?;
     let step_ns = u64::try_from(before.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let stage_ns = stage_clock::take();
     let pass_counts = stage_clock::take_passes();

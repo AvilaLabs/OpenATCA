@@ -70,6 +70,8 @@ oa-display-present = { path = "../../crates/oa-display-present" }
 # OAF bounded frame parsing and gzip inflation; import site: recordings_reader.rs.
 oa-feed = { path = "../../crates/oa-feed" }
 oa-zip = { path = "../../crates/oa-zip" }
+# Compresses the rolling input log of a day's run (row w2-66).
+oa-deflate = { path = "../../crates/oa-deflate" }
 # ADS-B binary payload and FIXM XML source decoder; import sites: recordings.rs.
 oa-adsb = { path = "../../crates/oa-adsb" }
 oa-fixm = { path = "../../crates/oa-fixm" }

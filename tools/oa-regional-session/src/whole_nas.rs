@@ -37,7 +37,10 @@ use crate::runtime::{
 use crate::scale_clip::Ticker;
 use crate::scale_load::LoadVariant;
 use crate::scale_memory::MemorySampler;
-use crate::scale_run::{centre_for, measure_step, peak_rss_kib, percentile, profile_for};
+use crate::scale_run::{
+    centre_for, measure_step, measure_step_with, peak_rss_kib, percentile, profile_for,
+};
+use crate::whole_nas_commands::{chain_safety, CommandConfig, Commands, CommandsRun};
 use crate::session::ReceiptBatch;
 use crate::stage_clock::{self, STAGE_COUNT, STAGE_NAMES};
 use crate::surveillance::SurveillanceConfig;
@@ -400,6 +403,11 @@ pub struct WholeNasConfig {
     /// `margins.csv` are appended to as the run goes, each hour of updates and the rest at the
     /// end, so a stopped run loses at most an hour.
     pub record: Option<PathBuf>,
+    /// Put the cutoffs through the session's input log and deliver a command every ten seconds
+    /// (needs `pace` and `record`; row w2-66).
+    pub commands: Option<CommandConfig>,
+    /// Chain a digest of the tracks and alerts of every frame, whether or not commands run.
+    pub safety_digest: bool,
 }
 
 impl Default for WholeNasConfig {
@@ -416,6 +424,8 @@ impl Default for WholeNasConfig {
             real: None,
             pace: false,
             record: None,
+            commands: None,
+            safety_digest: false,
         }
     }
 }
@@ -585,6 +595,10 @@ pub struct WholeNasRun {
     pub snapshot: Option<PathBuf>,
     /// Parallel pairs the final monitor ran on when `snapshot` is set.
     pub real_pairs: usize,
+    /// The commands of the run and their timing; `None` when none were delivered.
+    pub commands: Option<CommandsRun>,
+    /// The chain of the tracks and alerts of every frame (zero when not asked for).
+    pub safety_sha256: [u8; 32],
 }
 
 struct Stepper<'a> {
@@ -605,6 +619,8 @@ struct Stepper<'a> {
     pacer: Pacer,
     /// Parallel pairs the final monitor runs on in a real-adaptation run; 0 otherwise.
     real_pairs: usize,
+    commands: Option<Commands>,
+    safety: [u8; 32],
     /// Updates already written to the hourly record.
     hourly_written: usize,
     /// When the update before finished its bookkeeping: the feed's time is counted from here.
@@ -660,6 +676,22 @@ impl Stepper<'_> {
             };
             append_record(&dir.join(name), &text)?;
         }
+        if let Some(commands) = self.commands.as_mut() {
+            let rows = commands.new_rows();
+            if !rows.is_empty() {
+                append_record(&dir.join("commands.csv"), &rows)?;
+            }
+            let (files, window) = commands.window();
+            let head = if fresh { LOG_HEADER } else { "" };
+            append_record(
+                &dir.join("input-log.tsv"),
+                &format!(
+                    "{head}{}\t{}\t{files}\t{window}\n",
+                    self.hourly_written,
+                    commands.log_bytes()
+                ),
+            )?;
+        }
         self.hourly_written = written;
         Ok(())
     }
@@ -672,7 +704,7 @@ impl Stepper<'_> {
             .msaw_inputs
             .as_deref()
             .map(|manifest| (manifest, first_ns / (SECOND_NS / 1_000)));
-        let (runtime, local, pairs) = whole_nas_runtime_with_pairs(
+        let (mut runtime, local, pairs) = whole_nas_runtime_with_pairs(
             self.config.size,
             msaw,
             self.config.keep_background_cache,
@@ -682,6 +714,9 @@ impl Stepper<'_> {
             let mut sampler = MemorySampler::new();
             sampler.stage("after the runtime is built");
             self.sampler = Some(sampler);
+        }
+        if let Some(config) = &self.config.commands {
+            self.commands = Some(Commands::start(config, &mut runtime, self.config.size)?);
         }
         self.runtime = Some(runtime);
         self.local = local;
@@ -713,14 +748,32 @@ impl Stepper<'_> {
         };
         let index = u32::try_from(second - self.config.from_s).unwrap_or(u32::MAX);
         let feed_ns = u64::try_from(self.mark.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        // The commands due before this second's cutoff are delivered in the time left before it.
+        if let (Some(commands), Some(zero)) = (self.commands.as_mut(), self.pacer.zero()) {
+            commands.zero(zero);
+            let due = zero + std::time::Duration::from_secs(u64::from(index));
+            commands.run_due(runtime, due)?;
+        }
         // A paced run waits here, after the feed's time is read and before the step's clock starts.
         let late_ns = if self.config.pace {
             self.pacer.wait(index)
         } else {
             0
         };
-        let (sample, frame) = measure_step(runtime, &batch, index, &mut self.previous_rows)
-            .map_err(|text| format!("second {second}: {text}"))?;
+        let stepped = match self.commands.as_mut() {
+            Some(commands) => measure_step_with(
+                runtime,
+                &batch,
+                index,
+                &mut self.previous_rows,
+                |runtime, batch| commands.step(runtime, batch, index),
+            ),
+            None => measure_step(runtime, &batch, index, &mut self.previous_rows),
+        };
+        let (sample, frame) = stepped.map_err(|text| format!("second {second}: {text}"))?;
+        if self.config.safety_digest || self.commands.is_some() {
+            self.safety = chain_safety(&self.safety, &frame);
+        }
         self.frames_sha256 = chain_frame(&self.frames_sha256, &frame.surveillance.frame_sha256);
         if let Some(cycle) = &frame.surveillance.msaw {
             self.msaw.add(cycle);
@@ -832,6 +885,8 @@ impl MsawEvidence {
 
 /// The chain of frame digests after one more frame: SHA-256 of the chain so far (32 zero bytes
 /// before the first frame) followed by that frame's digest.
+const LOG_HEADER: &str = "first_update\tcompressed_bytes_total\twindow_files\twindow_bytes\n";
+
 fn chain_frame(chain: &[u8; 32], frame: &[u8; 32]) -> [u8; 32] {
     let mut joined = chain.to_vec();
     joined.extend_from_slice(frame);
@@ -866,6 +921,8 @@ pub fn run_whole_nas_events(
         first_receipt_ns: None,
         pacer: Pacer::default(),
         real_pairs: 0,
+        commands: None,
+        safety: [0; 32],
         hourly_written: 0,
         mark: Instant::now(),
         started,
@@ -934,6 +991,8 @@ pub fn run_whole_nas_events(
         paced: config.pace,
         snapshot: config.real.as_ref().map(|real| real.snapshot.clone()),
         real_pairs: stepper.real_pairs,
+        commands: stepper.commands.take().map(Commands::finish),
+        safety_sha256: stepper.safety,
     })
 }
 
@@ -1219,6 +1278,12 @@ fn paced_lines(run: &WholeNasRun) -> String {
     if run.paced {
         out.push_str(&report_lines(&run.updates));
     }
+    if let Some(commands) = &run.commands {
+        out.push_str(&crate::whole_nas_commands::report_lines(commands));
+    }
+    if run.safety_sha256 != [0; 32] {
+        out.push_str(&format!("safety digest\t{}\n", hex(&run.safety_sha256)));
+    }
     if let Some(snapshot) = &run.snapshot {
         out.push_str(&format!(
             "adaptation snapshot: {} (the real area; the parallel pairs come from its thresholds, with development pair values)\n",
@@ -1422,6 +1487,8 @@ pub struct OptionsGiven {
     pub pace: bool,
     pub snapshot: bool,
     pub record: bool,
+    pub commands: bool,
+    pub safety_digest: bool,
 }
 
 /// The reason an option is refused, or `Ok`: the whole-NAS options mean nothing without
@@ -1438,11 +1505,15 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
             ("--pace", given.pace),
             ("--snapshot", given.snapshot),
             ("--record", given.record),
+            ("--commands", given.commands),
+            ("--safety-digest", given.safety_digest),
         ] {
             if set {
                 return Err(format!("regional-scale-load: {name} needs --whole-nas"));
             }
         }
+    } else if given.commands && !(given.pace && given.record) {
+        return Err("regional-scale-load: --commands needs --pace and --record DIR".to_string());
     } else if given.frames_every && !given.frames_dir {
         return Err("regional-scale-load: --frames-every needs --frames-dir DIR".to_string());
     } else if given.frames_view && !given.frames_dir {
@@ -1629,6 +1700,8 @@ mod tests {
             paced: false,
             snapshot: None,
             real_pairs: 0,
+            commands: None,
+            safety_sha256: [0; 32],
         }
     }
 
@@ -1990,6 +2063,8 @@ mod tests {
             real: None,
             pace: false,
             record: None,
+            commands: None,
+            safety_digest: false,
         };
         let run = run_whole_nas_events(&config, feed_seconds(&[1, 2, 3, 4, 5, 6])).unwrap();
         let seconds: Vec<u32> = run.updates.iter().map(|u| u.second).collect();
