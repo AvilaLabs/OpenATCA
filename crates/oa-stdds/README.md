@@ -21,12 +21,30 @@ message, then checked against the first recorded day. Every element of the TAIS 
 plan and of the SMES position report now parses, apart from runway text with damaged encoding,
 which is refused.
 
-## What is not yet confirmed
+## Units checked against ADS-B (row w2-66, 9 Dec 2026)
 
-That check confirms the element names, the text forms and the value ranges. It does not confirm
-**units**. A field whose doc comment still says ASSUMED is confirmed only by comparing its values
-with an independent source, such as the same aircraft's ADS-B, and nothing downstream trusts it
-before then. No such comparison is built yet.
+The TAIS units were compared with the same aircraft's ADS-B (adsb.lol history of the same UTC
+day), matched by the Mode S address, on one recorded day in the ZJX area. The field names are those
+of the FAA's public FIXM-mediated STDDS data overview v2 (section 2.3.4); that document gives no
+units for the native fields, so the units below are measured, not read from the schema. The numbers
+of the comparison come from FAA data and stay local; this page keeps the findings only.
+
+| Field | Result |
+|---|---|
+| `lat`, `lon` | Decimal degrees, WGS-84. The two positions agree to tens of metres, which is the scatter of the radar measurement and the ADS-B interpolation. |
+| `mrtTime` | ISO-8601 UTC. The positions agree at that time to a fraction of a second, so no hour, zone or epoch shift is present. |
+| `recSTARSTimestamp` | Milliseconds since midnight UTC, always a little after `mrtTime` of the same record. |
+| `acAddress` | The 24-bit Mode S address in hexadecimal; `000000` means none. |
+| `reportedAltitude` | Feet, in steps of 100 ft (pressure altitude, not hundreds of feet). It differs from the ADS-B barometric altitude by up to about one step, larger at low altitude and near zero high up, so it is not a unit effect. |
+| `vx`, `vy` | **Knots**, east and north. The speed from them equals the ADS-B ground speed and the bearing equals the ADS-B track; they are **not metres per second** as this crate reads them. |
+| `vVert` | Feet per minute (sign and size agree with the ADS-B vertical rate, which is itself noisy). |
+| `vxRaw`, `vyRaw`, `vVertRaw` | Not read by this crate; a different native unit (a nearly fixed multiple of `vx`; not identified). |
+| `track/adsb` | `true` tracks sit on the ADS-B position far more closely than `false` ones (small sample of the latter), which fits a track whose position comes from ADS-B and so is not an independent radar measurement. This is a finding to confirm in the grader design, not a unit. |
+
+The crate's `vx_cmps` and `vy_cmps` (and the SMES fields of the same name, not checked) therefore
+hold knots times 100, not centimetres per second. Nothing in the workspace reads them yet. The
+fix (knots in a field named for knots, with the test values and `OA-STD-003` moved with it) is
+proposed to the coordinator, not made here.
 
 ## Interface rules (`docs/INTERFACES.md`)
 

@@ -14,7 +14,11 @@
 //! position is geodetic, so no site-relative x/y is read here.
 //!
 //! Units (the FIXM mapping converts velocity from m/s to km/h, so the native unit is m/s;
-//! the FIXM sample shows altitude in feet and vertical rate in feet per minute):
+//! the FIXM sample shows altitude in feet and vertical rate in feet per minute). Checked against
+//! the same aircraft's ADS-B on 9 Dec 2026 (README, "Units checked against ADS-B"): position, time,
+//! address, altitude (feet, steps of 100) and vertical rate are as read below, but `vx` and `vy`
+//! are KNOTS, not m/s, so `vx_cmps` and `vy_cmps` hold knots times 100 until the fix proposed in
+//! the README is made:
 //! * `lat`, `lon`: decimal degrees, kept as 1e-7 degree. ASSUMED WGS-84 degrees.
 //! * `mrtTime`: ISO-8601 UTC, kept as Unix milliseconds. ASSUMED `xs:dateTime` with `Z`.
 //! * `reportedAltitude` and the plan altitudes: feet. ASSUMED feet, not hundreds of feet.
