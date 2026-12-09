@@ -161,13 +161,13 @@
     },
     {
       "requirement_id": "OA-DEMO-025",
-      "file": "tools/oa-web-demo/ci/test_startup.mjs",
-      "test_name": "the line, the bar and the waiting controls show while the module downloads"
+      "file": "tools/test_web_demo_checks.py",
+      "test_name": "test_the_page_has_a_loading_panel_with_a_bar_and_waiting_controls_and_the_build_writes_the_module_size"
     },
     {
       "requirement_id": "OA-DEMO-026",
-      "file": "tools/oa-web-demo/ci/test_startup.mjs",
-      "test_name": "each way startup fails has its own stage and plain words"
+      "file": "tools/test_web_demo_checks.py",
+      "test_name": "test_the_page_says_what_failed_what_to_do_that_a_load_is_slow_and_that_scripts_are_needed"
     },
     {
       "requirement_id": "OA-DEMO-027",

@@ -165,6 +165,38 @@ class Checks(unittest.TestCase):
         with self.assertRaises(ValueError):
             w.strip_custom_sections(head + b'\x01' + leb(50) + b'\x00')
 
+    # REQ: OA-DEMO-025
+    def test_the_page_has_a_loading_panel_with_a_bar_and_waiting_controls_and_the_build_writes_the_module_size(self):
+        html = (build.WEB / 'index.html').read_text()
+        page = (build.WEB / 'demo.js').read_text()
+        for needle in ('id="startup-line"', '<progress id="startup-bar"', 'id="startup-plain"', '<aside class="rail" aria-label="Console" inert aria-busy="true">',
+                       'id="about-open" class="key" type="button" aria-haspopup="dialog" disabled', 'id="feedback-open" class="key" type="button" aria-haspopup="dialog" disabled'):
+            self.assertEqual(html.count(needle), 1, needle)
+        self.assertEqual(page.count(build.SIZE_MARK), 1)
+        self.assertIn('progressLine', page)
+        self.assertIn("rail.removeAttribute('inert')", page)
+        self.assertLess(page.index('state.demo.draw(context)'), page.index('  showReady();'))
+        with tempfile.TemporaryDirectory() as scratch:
+            site = Path(scratch) / 'site'
+            build.assemble(site, self.module(scratch))
+            names = json.loads((site / w.MANIFEST).read_text())['names']
+            self.assertIn('const WASM_BYTES = 8;', (site / names['demo.js']).read_text())
+
+    # REQ: OA-DEMO-026
+    def test_the_page_says_what_failed_what_to_do_that_a_load_is_slow_and_that_scripts_are_needed(self):
+        html = (build.WEB / 'index.html').read_text()
+        page = (build.WEB / 'demo.js').read_text()
+        api = (build.WEB / 'api.js').read_text()
+        for needle in ('The demo did not start', 'Reload the page to try again', 'Feedback button', 'connor@avilalabs.org', 'id="startup-detail"', 'still loading',
+                       '<noscript>', 'The demo needs JavaScript', 'turn JavaScript on'):
+            self.assertIn(needle, html, needle)
+        self.assertIn('const SLOW_MS = 10000;', page)
+        self.assertIn('showFailure(error)', page)
+        for stage in ('download', 'http', 'module', 'abi', 'init'):
+            self.assertIn(f"  {stage}: '", api, stage)
+        # a failure leaves About and Feedback working
+        self.assertLess(page.index('} catch (error) {'), page.index('openHelp();', page.index('} catch (error) {')))
+
     # REQ: OA-DEMO-027
     def test_a_built_site_reads_back_by_logical_names_and_passes_the_static_checks(self):
         with tempfile.TemporaryDirectory() as scratch:

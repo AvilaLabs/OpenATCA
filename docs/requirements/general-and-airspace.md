@@ -780,7 +780,7 @@ This check is a library. No product binary runs it yet, and it has been run only
   bar and a plain line that the scope appears when the download is done. The panel controls are inert until the module is
   ready, and the first frame is drawn the moment it is.
   - **Sources.** Ours, unsourced. Next: tune the wording with visitors on slow connections.
-  - **Tests.** `tools/oa-web-demo/ci/test_startup.mjs` (the loader, the progress line, the page in Chrome, the real module's first frame).
+  - **Tests.** `tools/test_web_demo_checks.py` (the panel, the waiting controls, the size written by the build) and `tools/oa-web-demo/ci/test_startup.mjs` (the loader, the progress line, the page in Chrome, the real module's first frame).
 - **OA-DEMO-026** If anything in the demo's startup fails (the download, the server's answer, the browser's start of the module,
   a module that lacks a call the page makes, or an exception in setting up), the scope area says in plain words what failed,
   shows the error text in small type, and says to reload the page and, if it keeps happening, to report it through Feedback or
