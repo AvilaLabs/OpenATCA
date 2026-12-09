@@ -240,7 +240,7 @@
     hold forged tracks only as far as the reserve: the table less 512 places (an eighth under 2,048).
   - **Table sizing.** A table of N places holds at most N - R aircraft that nothing backs (R as above), however few the
     sources: table >= peak + R. The scale profile's 12,288 places hold the 7,300 aircraft of the busiest hour with
-    4,988 to spare; a table of exactly the peak refuses the last R aircraft that nothing backs and says so (FLOOD HELD,
+    4,476 to spare above the reserve; a table of exactly the peak refuses the last R aircraft that nothing backs and says so (FLOOD HELD,
     OA-REG-037). Past the first 120 s a single source is held to its pool, so more than a quarter of the table
     unbacked needs several sources or a backing plan or plot.
   - **Figures and their sources.** All ours; no standard sets an admission quota for a tracker. 32 a second and 128:
