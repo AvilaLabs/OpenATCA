@@ -1150,7 +1150,7 @@ fn members_of(
             lon_e7: track.lon_e7,
             ty: type_of(inputs.types, track.address),
             altitude_ft: track.altitude_ft,
-            speed_mps: along_speed(fin, track.east_mmps, track.north_mmps),
+            speed_mps: along_speed(fin.sin, fin.cos, track.east_mmps, track.north_mmps),
             trouble,
         };
         n += 1;
@@ -1161,11 +1161,11 @@ fn members_of(
 /// The speed toward the threshold along the final, metres per second, from the tracker's filtered
 /// ground velocity in millimetres per second: east times the sine of the course plus north times
 /// its cosine. A velocity of exactly zero east and north is no velocity.
-fn along_speed(fin: &FinalGeometry, east_mmps: i32, north_mmps: i32) -> Option<f64> {
+pub(crate) fn along_speed(sin: f64, cos: f64, east_mmps: i32, north_mmps: i32) -> Option<f64> {
     if east_mmps == 0 && north_mmps == 0 {
         return None;
     }
-    Some((f64::from(east_mmps) * fin.sin + f64::from(north_mmps) * fin.cos) / 1000.0)
+    Some((f64::from(east_mmps) * sin + f64::from(north_mmps) * cos) / 1000.0)
 }
 
 /// The required wake distance of every ordered pair, by position in `members`; zero where there is
@@ -1277,8 +1277,7 @@ pub(crate) fn predicted_gap(
     if leader_m > PREDICTION_HORIZON_S * vl {
         return Prediction::OverHorizon;
     }
-    let vf = if vf > 0.0 { vf } else { 0.0 };
-    Prediction::Gap(follower_m - vf * (leader_m / vl))
+    Prediction::Gap(follower_m - vf.max(0.0) * (leader_m / vl))
 }
 
 /// The state of a pair and what it is on: [`cue_state_held`] from the gap now, raised to an alert

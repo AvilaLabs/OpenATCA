@@ -3168,3 +3168,75 @@ fn a_crossing_not_predicted_is_counted_by_reason_and_said_on_the_row() {
         "WAKE 1 CUES, 0 NOT DRAWN PREDICTION OVER HORIZON 1"
     );
 }
+
+// The speed along the final is the east and north velocity projected on the course, and exactly
+// zero east and north is no velocity.
+// REQ: OA-DSP-171
+#[test]
+fn the_speed_along_the_final_is_the_velocity_on_the_course() {
+    use crate::wake_session::along_speed;
+    // A course with sin 0.6 and cos 0.8: east 1,000 and north 2,000 mm/s is 2.2 m/s along it.
+    let v = along_speed(0.6, 0.8, 1_000, 2_000).unwrap();
+    assert!((v - 2.2).abs() < 1e-12, "{v}");
+    let v = along_speed(0.6, 0.8, -1_000, 2_000).unwrap();
+    assert!((v - 1.0).abs() < 1e-12, "{v}");
+    let v = along_speed(0.6, 0.8, 1_000, -2_000).unwrap();
+    assert!((v + 1.0).abs() < 1e-12, "{v}");
+    // Either component alone is a velocity; both zero is none.
+    assert!((along_speed(0.6, 0.8, 5_000, 0).unwrap() - 3.0).abs() < 1e-12);
+    assert!((along_speed(0.6, 0.8, 0, 5_000).unwrap() - 4.0).abs() < 1e-12);
+    assert_eq!(along_speed(0.6, 0.8, 0, 0), None);
+}
+
+// The prediction makes a candidate an alert and its shortfall the greater of the two: the leader
+// that binds is the one with the greatest shortfall at the crossing, and a predicted gap exactly at
+// the minimum is no alert.
+// REQ: OA-DSP-171
+#[test]
+fn the_binding_leader_is_the_greater_shortfall_at_the_crossing_and_a_gap_at_the_minimum_is_none() {
+    let moving = |address, distance_m, speed_mps| Member {
+        distance_m,
+        speed_mps: Some(speed_mps),
+        ..member_at(address, 0.0, 3_000, if address == 12 { B738 } else { A388 })
+    };
+    let bind = |m: &[Member], r: &[(usize, usize, f64)]| {
+        let required = required_of(r);
+        binding_leader(
+            &Ahead {
+                members: m,
+                required: &required,
+                order: &[0, 1],
+                follower: 2,
+                adjacent_ok: true,
+                held: None,
+                margin_m: MARGIN_M,
+            },
+            &mut in_trail::RefusalCounts::default(),
+            &mut Tally::default(),
+        )
+        .unwrap()
+    };
+    // The follower at 14,000 m and 100 m/s, the leaders at 50 m/s, normal now. Leader 0 will be
+    // 1,000 m short (8,000 against 9,000) and leader 1 900 m short (3,100 against 4,000), but the
+    // ratio of the two figures is the other way about.
+    let m = [
+        moving(10, 3_000.0, 50.0),
+        moving(11, 5_450.0, 50.0),
+        moving(12, 14_000.0, 100.0),
+    ];
+    let b = bind(&m, &[(0, 2, 9_000.0), (1, 2, 4_000.0)]);
+    assert_eq!(b.leader, 0);
+    assert!((b.predicted_m.unwrap() - 8_000.0).abs() < 1e-9);
+    // A predicted gap exactly the minimum is no alert and so no more severe than a caution now:
+    // leader 1 is 8,000 at the crossing against 8,000 and leader 0 is in caution now.
+    let m = [
+        moving(10, 500.0, 50.0),
+        moving(11, 3_000.0, 50.0),
+        moving(12, 14_000.0, 100.0),
+    ];
+    let b = bind(&m, &[(0, 2, 12_900.0), (1, 2, 8_000.0)]);
+    assert_eq!(b.leader, 0);
+    // A unit under the minimum is an alert and binds.
+    let b = bind(&m, &[(0, 2, 12_900.0), (1, 2, above(8_000.0))]);
+    assert_eq!(b.leader, 1);
+}
