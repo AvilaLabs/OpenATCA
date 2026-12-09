@@ -416,6 +416,8 @@ fn rolling_back_a_backed_track_does_not_enter_a_pool() {
     let transaction = track_txn(&t, slot);
     offer(&mut t, &backed(report(0x100000, 1, 1.0)));
     restore_track_txn(&mut t, slot, transaction);
+    // Neither the source of the report nor the one a stale pool source would name holds a place.
     assert_eq!(tracker_source_pool(&t, 1), 0);
+    assert_eq!(tracker_source_pool(&t, 0), 0);
     assert_eq!(col(&t.code_conflict, slot, 0) & MARK_POOLED, 0);
 }

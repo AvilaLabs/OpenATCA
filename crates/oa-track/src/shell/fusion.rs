@@ -9458,6 +9458,7 @@ mod tests {
         dy: f64,
         report_flags: u8,
         report_alt_ft: i32,
+        plot_alt_ft: i32,
     ) -> bool {
         let mut f = make_fusion(|c| c.tracker.max_tracks = 256);
         let mut out = output_new(1 << 18);
@@ -9488,7 +9489,7 @@ mod tests {
             time_ns: 140 * NS_PER_S,
             range_m: rho,
             az_deg: az,
-            alt_ft: 20_000,
+            alt_ft: plot_alt_ft,
             addr: plot_addr,
             label: plot_addr,
             mode_a: NONE_CODE,
@@ -9520,7 +9521,7 @@ mod tests {
             (-h, -h),
         ] {
             assert!(
-                radar_backing_trial(ADDR, dx, dy, 0, 20_000),
+                radar_backing_trial(ADDR, dx, dy, 0, 20_000, 20_000),
                 "inside at {dx} {dy}"
             );
         }
@@ -9533,21 +9534,25 @@ mod tests {
             (-g, -g),
         ] {
             assert!(
-                !radar_backing_trial(ADDR, dx, dy, 0, 20_000),
+                !radar_backing_trial(ADDR, dx, dy, 0, 20_000, 20_000),
                 "outside at {dx} {dy}"
             );
         }
         // Another address on the spot backs nothing; a report with no altitude is still backed.
-        assert!(!radar_backing_trial(0xA10001, 0.0, 0.0, 0, 20_000));
-        assert!(radar_backing_trial(ADDR, 100.0, 100.0, 0, NONE_I32));
+        assert!(!radar_backing_trial(0xA10001, 0.0, 0.0, 0, 20_000, 20_000));
+        assert!(radar_backing_trial(ADDR, 100.0, 100.0, 0, NONE_I32, 20_000));
         // A report already marked keeps its mark when a plot backs it (the mark is set, not toggled).
         assert!(radar_backing_trial(
             ADDR,
             100.0,
             100.0,
             crate::types::M_CORROBORATED,
+            20_000,
             20_000
         ));
+        // A plot with no altitude is placed at the report's: backed when near, not when far.
+        assert!(radar_backing_trial(ADDR, 0.0, 5_463.0, 0, 20_000, NONE_ALT));
+        assert!(!radar_backing_trial(ADDR, 0.0, 5_649.0, 0, 20_000, NONE_ALT));
     }
 
     // REQ: OA-TRK-172
