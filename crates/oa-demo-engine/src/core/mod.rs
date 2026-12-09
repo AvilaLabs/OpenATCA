@@ -6613,6 +6613,7 @@ mod tests {
     // none of the first kind (every report has an altitude), so the altitude is taken off the frame's table here.
     // REQ: OA-UI-037
     #[test]
+    #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
     fn a_reported_altitude_is_taken_for_an_aircraft_with_no_mode_c_and_is_only_a_note(
     ) -> Result<(), super::EngineError> {
         let mut engine = cleared_engine()?;
