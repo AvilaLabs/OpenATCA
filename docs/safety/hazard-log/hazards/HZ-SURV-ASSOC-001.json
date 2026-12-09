@@ -84,7 +84,9 @@
     "OA-DSP-131",
     "OA-TRK-431",
     "OA-TRK-443",
-    "OA-TRK-445"
+    "OA-TRK-445",
+    "OA-TRK-448",
+    "OA-TRK-449"
   ],
   "source_refs": [
     {
@@ -892,6 +894,46 @@
       "requirement_id": "OA-TRK-445",
       "file": "crates/oa-scope-replay/tests/outage_drill.rs",
       "test_name": "a_radar_whose_registration_is_not_converging_appears_on_a_fresh_scope_with_its_count"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_book.rs",
+      "test_name": "an_address_claim_is_a_jump_and_a_jump_back_within_30_s_and_lasts_60_s"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_book.rs",
+      "test_name": "a_jump_needs_over_a_nautical_mile_and_over_1000_knots"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_book.rs",
+      "test_name": "a_callsign_that_changes_back_within_60_s_is_a_claim_for_60_s"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_book.rs",
+      "test_name": "two_live_addresses_with_one_usable_callsign_show_cs2_unless_a_formation"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_book.rs",
+      "test_name": "a_full_book_counts_the_address_it_cannot_keep_and_prune_frees_the_quiet"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_claims.rs",
+      "test_name": "the_callsign_shapes_are_accepted_at_their_edges_and_refused_outside_them"
+    },
+    {
+      "requirement_id": "OA-TRK-448",
+      "file": "tools/oa-regional-session/src/identity_claims.rs",
+      "test_name": "a_formation_is_two_military_addresses_within_five_nautical_miles"
+    },
+    {
+      "requirement_id": "OA-TRK-449",
+      "file": "crates/oa-track-core/src/types.rs",
+      "test_name": "the_icao_window_is_the_drop_age_of_sixty_seconds_and_the_live_window_twenty"
     }
   ],
   "proof_refs": [
