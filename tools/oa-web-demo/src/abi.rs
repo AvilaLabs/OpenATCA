@@ -132,13 +132,13 @@ pub extern "C" fn ws_step() -> i32 {
     .unwrap_or(ABI_STATE_ERROR)
 }
 
-/// One key of the entry line or a view key; `modifiers` is the engine's own, bit 0 Shift and bit 1 Ctrl (0 to 3).
+/// One key of the entry line or a view key; `shift` is 0 or 1.
 #[no_mangle]
-pub extern "C" fn ws_key(hid_usage: u32, modifiers: u32) -> i32 {
-    if modifiers > 3 {
+pub extern "C" fn ws_key(hid_usage: u32, shift: u32) -> i32 {
+    if shift > 1 {
         return ABI_INPUT_ERROR;
     }
-    with_demo(|demo| demo.key(hid_usage, modifiers))
+    with_demo(|demo| demo.key(hid_usage, shift))
 }
 
 /// Enter on the entry line.
@@ -278,11 +278,9 @@ pub extern "C" fn ws_licence() -> u64 {
 }
 
 /// The title (kind 0), the brief (kind 1) or the position name (kind 2) of a choice, as text at a packed offset
-/// and length. Kinds 3 to 8 are the running session's console band for the page's own console: the entry line as
-/// typed (3), the answer to the last entry (4), the answer before it (5), the selected aircraft's flight data, four
-/// lines (6), the entry line's mode, `OVR` or `INS` (7), the place of its cursor, decimal (8), and the flyout that is open
-/// (9), one line of its kind and box, then one line of box and words for each row that can be pressed, empty with none
-/// open; `choice` is then not read.
+/// and length. Kinds 3 to 6 are the running session's console band for the page's own console: the entry line as
+/// typed (3), the answer to the last entry (4), the answer before it (5) and the selected aircraft's flight data, four
+/// lines (6); `choice` is then not read.
 #[no_mangle]
 pub extern "C" fn ws_text(kind: u32, choice: u32) -> u64 {
     match kind {
@@ -315,37 +313,6 @@ pub extern "C" fn ws_text(kind: u32, choice: u32) -> u64 {
                 .demo
                 .as_ref()
                 .map(|demo| demo.flight_lines())
-                .unwrap_or_default();
-            packed_str(&state.flight_text)
-        })
-        .unwrap_or(0),
-        7 => with_state(|state| {
-            state.demo.as_ref().map_or(0, |demo| {
-                packed_str(if demo.entry_cursor().1 { "OVR" } else { "INS" })
-            })
-        })
-        .unwrap_or(0),
-        8 => with_state(|state| {
-            state.flight_text = state
-                .demo
-                .as_ref()
-                .map(|demo| demo.entry_cursor().0.to_string())
-                .unwrap_or_default();
-            packed_str(&state.flight_text)
-        })
-        .unwrap_or(0),
-        9 => with_state(|state| {
-            state.flight_text = state
-                .demo
-                .as_ref()
-                .and_then(|demo| demo.flyout())
-                .map(|view| {
-                    let mut out = format!("{:?}", view.kind);
-                    for (r, words) in &view.rows {
-                        out.push_str(&format!("\n{} {} {} {} {words}", r[0], r[1], r[2], r[3]));
-                    }
-                    out
-                })
                 .unwrap_or_default();
             packed_str(&state.flight_text)
         })

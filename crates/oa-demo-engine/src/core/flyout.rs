@@ -13,8 +13,9 @@ use super::{callsign_text, text_at, text_bounds, DemoEngine, What, NO_ALT, SCOPE
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use oa_display::core::flyout;
 use oa_display::core::flyout::{
-    self as pure, altitude_scale, Rect, Scale, FREE_TEXT_BEFORE_HANDOFF, FREE_TEXT_CLEAR, HEADINGS,
+    altitude_scale, Rect, Scale, FREE_TEXT_BEFORE_HANDOFF, FREE_TEXT_CLEAR, HEADINGS,
     REPORTED_MAX_HUNDREDS, REPORTED_MIN_HUNDREDS, ROWS, SPEEDS,
 };
 use oa_display::core::list::{
@@ -114,7 +115,7 @@ struct Open {
 #[derive(Clone, Copy, Debug)]
 struct Note {
     address: u32,
-    text: [u8; pure::FREE_TEXT_MAX],
+    text: [u8; flyout::FREE_TEXT_MAX],
     text_len: usize,
     reported_hundreds: u32,
 }
@@ -276,10 +277,10 @@ impl DemoEngine {
     pub fn choice_entry(&self, address: u32, choice: Choice) -> String {
         let flid = self.flid_of(address);
         match choice {
-            Choice::Altitude(ft) => pure::assigned_altitude_entry(&flid, ft),
-            Choice::Reported(h) => pure::reported_altitude_entry(&flid, h),
-            Choice::Heading(d) => pure::heading_entry(&flid, d),
-            Choice::Speed(k) => pure::speed_entry(&flid, k),
+            Choice::Altitude(ft) => flyout::assigned_altitude_entry(&flid, ft),
+            Choice::Reported(h) => flyout::reported_altitude_entry(&flid, h),
+            Choice::Heading(d) => flyout::heading_entry(&flid, d),
+            Choice::Speed(k) => flyout::speed_entry(&flid, k),
             Choice::TextEntry => String::from("QS "),
             Choice::TextClear => format!("QS {FREE_TEXT_CLEAR} {flid}"),
         }
@@ -491,7 +492,7 @@ impl DemoEngine {
                     at,
                     Note {
                         address,
-                        text: [0; pure::FREE_TEXT_MAX],
+                        text: [0; flyout::FREE_TEXT_MAX],
                         text_len: 0,
                         reported_hundreds: 0,
                     },
@@ -521,7 +522,7 @@ impl DemoEngine {
     pub(super) fn read_note_entry(words: &[&str]) -> Option<Result<What, String>> {
         match words {
             ["QS", text] => Some(
-                pure::check_free_text(text)
+                flyout::check_free_text(text)
                     .map(|()| {
                         if *text == FREE_TEXT_CLEAR {
                             What::FreeTextClear
@@ -531,7 +532,7 @@ impl DemoEngine {
                     })
                     .map_err(String::from),
             ),
-            ["QS", ..] => Some(Err(String::from(pure::FREE_TEXT_LENGTH))),
+            ["QS", ..] => Some(Err(String::from(flyout::FREE_TEXT_LENGTH))),
             ["REPORTED", n] => Some(
                 n.parse::<u32>()
                     .ok()
@@ -565,11 +566,11 @@ impl DemoEngine {
         };
         match text {
             Some(text) => {
-                note.text = [0; pure::FREE_TEXT_MAX];
+                note.text = [0; flyout::FREE_TEXT_MAX];
                 for (slot, byte) in note.text.iter_mut().zip(text.bytes()) {
                     *slot = byte.to_ascii_uppercase();
                 }
-                note.text_len = text.len().min(pure::FREE_TEXT_MAX);
+                note.text_len = text.len().min(flyout::FREE_TEXT_MAX);
             }
             None => note.text_len = 0,
         }
@@ -681,7 +682,7 @@ impl DemoEngine {
             crowded.extend(a.block.map(|b| grown(&b, 2)));
             crowded.push(grown(&symbol_box(a), 1));
         }
-        let Some(rect) = pure::place(&anchor, (width, height), &crowded, &bounds, nearest) else {
+        let Some(rect) = flyout::place(&anchor, (width, height), &crowded, &bounds, nearest) else {
             return false;
         };
         let mut hits = Vec::new();

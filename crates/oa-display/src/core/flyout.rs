@@ -69,10 +69,8 @@ pub const SPEEDS: Scale = Scale {
 pub fn altitude_scale(floor_ft: i32, ceiling_ft: i32) -> Scale {
     let step = 1_000;
     // First thousand at or above the floor, last at or below the ceiling, then one step beyond.
-    let lo = (floor_ft.saturating_add(step - 1))
-        .div_euclid(step)
-        .saturating_mul(step);
-    let hi = ceiling_ft.div_euclid(step).saturating_mul(step);
+    let lo = i32::div_euclid(floor_ft.saturating_add(step - 1), step).saturating_mul(step);
+    let hi = i32::div_euclid(ceiling_ft, step).saturating_mul(step);
     Scale {
         lo: lo.saturating_sub(step),
         hi: hi.saturating_add(step),
@@ -85,11 +83,8 @@ impl Scale {
     /// The value of the list nearest `value`, a multiple of the step inside the list.
     pub fn snap(&self, value: i32) -> i32 {
         let half = self.step / 2;
-        let near = value
-            .saturating_add(half)
-            .div_euclid(self.step)
-            .saturating_mul(self.step);
-        near.clamp(self.lo, self.hi)
+        let near = i32::div_euclid(value.saturating_add(half), self.step).saturating_mul(self.step);
+        i32::clamp(near, self.lo, self.hi)
     }
 
     /// The centre after one step up (`up`) or down: a circle goes round, a line stops at its end.
@@ -102,13 +97,13 @@ impl Scale {
         if self.wrap {
             self.wrapped(next)
         } else {
-            next.clamp(self.lo, self.hi)
+            i32::clamp(next, self.lo, self.hi)
         }
     }
 
     fn wrapped(&self, value: i32) -> i32 {
         let span = self.hi - self.lo + self.step;
-        (value - self.lo).rem_euclid(span) + self.lo
+        i32::rem_euclid(value - self.lo, span) + self.lo
     }
 
     /// The rows of the flyout, highest first, `centre` in the middle one: `None` where the list has ended.

@@ -1,23 +1,17 @@
 // REQ: OA-DEMO-032 - in the page, a click on a data block's altitude field or fourth line opens a flyout; a choice is written on
-// the entry line and sent by Enter or a second click; Escape shuts the flyout; Ctrl+R recalls the last line entered and
-// Insert toggles overstrike. REQ: OA-UI-031 - the flyouts at the window sizes of a laptop and of a desk screen.
+// the entry line and sent by Enter or a second click on it; Escape shuts the flyout and a second Escape empties the line.
 // Chrome over its DevTools protocol on a site built from the real module (OA_WEB_SITE); skipped without one. OA_SHOTS=DIR
-// saves a screenshot of each flyout open there.
+// saves a screenshot of each flyout open there, at 1920 by 1000 and at 1366 by 650.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {after, before, describe, test} from 'node:test';
-import {ctrlChordOf, hidOf} from '../web/api.js';
+import {hidOf} from '../web/api.js';
 import {launch, serve} from './browser.mjs';
 
-test('the keys of the message composition area have their usages and the Ctrl chords are only three', () => {
+test('the keys of the message composition area have their usages and no Ctrl chord is sent', () => {
   assert.deepEqual(hidOf('Escape', false), [0x29, 0]);
   assert.deepEqual(hidOf('Insert', false), [0x49, 0]);
   assert.deepEqual(hidOf('End', false), [0x4d, 0]);
-  assert.deepEqual(ctrlChordOf('KeyR'), [0x15, 2]);
-  assert.deepEqual(ctrlChordOf('ArrowLeft'), [0x50, 2]);
-  assert.deepEqual(ctrlChordOf('ArrowRight'), [0x4f, 2]);
-  // Any other Ctrl key is the browser's own: Ctrl+W, Ctrl+T, Ctrl+L and the rest are not taken.
-  for (const code of ['KeyW', 'KeyT', 'KeyL', 'KeyA', 'ArrowUp', 'Enter', 'Backspace']) assert.equal(ctrlChordOf(code), null, code);
 });
 
 const real = process.env.OA_WEB_SITE ? describe : describe.skip;
@@ -80,11 +74,6 @@ real('entry by pointing in the page', () => {
   })()`);
   const marks = async (page) => (await packed(page, 'x.ws_guide()')).split('\n').map((line) => line.split(' ')).filter((f) => f.length > 7)
     .map((f) => ({kind: f[0], x: +f[1], y: +f[2], w: +f[3], h: +f[4], text: f.slice(7).join(' ')}));
-  // The flyout that is open: its kind and the rows that can be pressed, with their boxes.
-  const flyout = async (page) => {
-    const [kind, ...rows] = (await packed(page, 'x.ws_text(9, 0)')).split('\n');
-    return kind ? {kind, rows: rows.map((line) => { const [x0, y0, x1, y1, ...words] = line.split(' '); return {box: [+x0, +y0, +x1, +y1], words: words.join(' ')}; })} : null;
-  };
 
   // Runs the free play fast and holds it, and returns where the fields of each full data block are, in pixels of the 960 by 960 frame:
   // a point inside its altitude field and one inside its fourth line.
@@ -101,27 +90,36 @@ real('entry by pointing in the page', () => {
     return found.sort((p, q) => Math.abs(p.x - 480) + Math.abs(p.y - 481) - Math.abs(q.x - 480) - Math.abs(q.y - 481));
   }
 
-  // Clicks down each block in turn until the flyout of the kind wanted opens, and returns it with the frame before and after.
+  // Clicks down each block in turn until the flyout of the kind wanted opens; the kind is told by what its middle choice writes on
+  // the entry line. Returns the box the flyout drew, from the frame before and after, with the choice's place; the choice is
+  // then on the entry line and the flyout is open.
   async function openOne(page, list, want) {
     const wait = (ms) => new Promise((done) => setTimeout(done, ms));
     for (const block of list.slice(0, 40)) {
       for (const row of [1.5, 3.5, 2.5, 4.5]) {
         const at = [block.x + block.w / 3, block.y + block.pitch * row];
         await key(page, 'Escape');
+        await key(page, 'Escape');
         await click(page, ...at);
         await wait(250);
-        const first = await flyout(page);
-        if (!first || first.kind !== want) continue;
         // The first click selected the aircraft, so that what the second draws is the flyout alone.
         await key(page, 'Escape');
         await wait(250);
         const before = await pixels(page);
         await click(page, ...at);
         await wait(350);
-        return {at, before, after: await pixels(page), view: await flyout(page)};
+        const after = await pixels(page);
+        const box = diff(before, after);
+        if (!box || box[3] - box[1] < 80) continue;
+        // Rows of the flyout are even down it: its title, then its choices; the choice at the middle of the heading section
+        // or of the altitudes is a row away from the middle.
+        const choice = [(box[0] + box[2]) / 2, box[1] + ((box[3] - box[1]) * 5.5) / (want === 'ASSIGNED' ? 10 : 11)];
+        await click(page, ...choice);
+        await wait(250);
+        if (new RegExp(`^${want} `).test(await text(page, 'entry-text'))) return {box, choice, before, after};
       }
     }
-    throw new Error(`no block had room for a ${want} flyout`);
+    throw new Error(`no block had room for a flyout of ${want}`);
   }
 
   for (const [w, h] of [[1920, 1000], [1366, 650]]) {
@@ -131,64 +129,50 @@ real('entry by pointing in the page', () => {
         const list = await blocks(page);
         assert.ok(list.length >= 5, `${list.length} data blocks`);
         const wait = (ms) => new Promise((done) => setTimeout(done, ms));
-        const middle = (box) => [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
-        // A click on the altitude field opens the altitude flyout, beside the block and with its rows to press.
-        const altitude = await openOne(page, list, 'Altitude');
-        const fly = diff(altitude.before, altitude.after);
-        assert.ok(fly && fly[2] - fly[0] > 40 && fly[3] - fly[1] > 80, `the click drew ${fly}`);
-        assert.equal(altitude.view.rows[0].words, 'UP');
-        assert.equal(altitude.view.rows.at(-1).words, 'DOWN');
+        // A click on the altitude field opens the altitude flyout beside the block, and a click on one of its choices writes
+        // the entry on the entry line as it would be typed, with the aircraft named, and sends nothing.
+        const altitude = await openOne(page, list, 'ASSIGNED');
+        assert.ok(altitude.box[2] - altitude.box[0] > 40, `the flyout is ${altitude.box}`);
+        assert.match(await text(page, 'entry-text'), /^ASSIGNED \d+ \S+$/);
+        assert.doesNotMatch(await text(page, 'response'), /^(ACCEPTED|REFUSED)/, 'nothing was sent');
         if (process.env.OA_SHOTS) await page.screenshot(path.join(process.env.OA_SHOTS, `flyout-altitude-${w}x${h}.png`));
-        // A choice is written on the entry line as it would be typed, and nothing is sent.
-        const logged = await text(page, 'response');
-        const choice = altitude.view.rows.find((r) => /^\d+$/.test(r.words));
-        await click(page, ...middle(choice.box));
-        await page.waitFor(`/^ASSIGNED ${choice.words}\\d* \\S+$/.test(document.getElementById('entry-text').textContent.replace('|', ''))`, 'the choice on the entry line');
-        assert.equal(await text(page, 'response'), logged, 'nothing was sent');
         // A second click on the same choice sends it: the line is empty and the answer is new.
-        await click(page, ...middle(choice.box));
+        await click(page, ...altitude.choice);
         await page.waitFor(`document.getElementById('entry-text').textContent === ''`, 'the entry sent');
-        assert.notEqual(await text(page, 'response'), logged);
-        assert.equal(await flyout(page), null, 'a send shuts the flyout');
-        // Escape shuts a flyout, and the line stays.
-        const again = await openOne(page, list, 'Altitude');
-        await click(page, ...middle(again.view.rows.find((r) => /^\d+$/.test(r.words)).box));
+        assert.match(await text(page, 'response'), /^(ACCEPTED|REFUSED)/);
+        // Escape shuts a flyout and the line stays; a second Escape empties it.
+        const again = await openOne(page, list, 'ASSIGNED');
         await key(page, 'Escape');
         await wait(300);
-        assert.equal(await flyout(page), null);
         assert.match(await text(page, 'entry-text'), /^ASSIGNED/);
+        assert.ok(diff(again.after, await pixels(page)), 'the flyout went');
         await key(page, 'Escape');
         await page.waitFor(`document.getElementById('entry-text').textContent === ''`, 'Escape emptied the line');
-        // The fourth line: heading, speed and text sections.
-        const fourth = await openOne(page, list, 'Fourth');
-        assert.deepEqual(fourth.view.rows.slice(0, 3).map((r) => r.words), ['HDG', 'SPD', 'TXT']);
+        // The fourth line opens heading, speed and text, and its middle choice is a heading.
+        const fourth = await openOne(page, list, 'HEADING');
+        assert.match(await text(page, 'entry-text'), /^HEADING \d+ \S+$/);
         if (process.env.OA_SHOTS) await page.screenshot(path.join(process.env.OA_SHOTS, `flyout-fourth-heading-${w}x${h}.png`));
-        await click(page, ...middle(fourth.view.rows[1].box));
+        // The speed and text sections by their tabs, along the second row of the flyout.
+        const tab = (share) => [fourth.box[0] + (fourth.box[2] - fourth.box[0]) * share, fourth.box[1] + ((fourth.box[3] - fourth.box[1]) * 1.5) / 11];
+        await click(page, ...tab(0.5));
         await wait(300);
+        await click(page, ...[(fourth.box[0] + fourth.box[2]) / 2, fourth.choice[1]]);
+        await page.waitFor(`/^SPEED \\d+ \\S+$/.test(document.getElementById('entry-text').textContent)`, 'a speed choice');
         if (process.env.OA_SHOTS) await page.screenshot(path.join(process.env.OA_SHOTS, `flyout-fourth-speed-${w}x${h}.png`));
-        await click(page, ...middle(fourth.view.rows[2].box));
+        await click(page, ...tab(0.85));
         await wait(300);
-        assert.ok((await flyout(page)).rows.some((r) => r.words === 'ENTER TEXT'));
         if (process.env.OA_SHOTS) await page.screenshot(path.join(process.env.OA_SHOTS, `flyout-fourth-text-${w}x${h}.png`));
+        // Insert and End are keys the entry line takes; the line is the engine's, so typing goes on as before.
         await key(page, 'Escape');
-        // The keys of the message composition area through the page: typed text, Insert, Ctrl+Left, Ctrl+R.
-        for (const code of ['KeyQ', 'KeyZ', 'Space', 'Digit1', 'Digit1', 'Digit0']) await key(page, code);
-        await page.waitFor(`document.getElementById('entry-text').textContent === 'qz 110'`, 'the typed text');
-        await key(page, 'ArrowLeft', ', ctrlKey: true');
-        await page.waitFor(`document.getElementById('entry-text').textContent === 'qz 11|0'`, 'the cursor in the line');
+        await key(page, 'Escape');
+        await key(page, 'Escape');
         await key(page, 'Insert');
-        await page.waitFor(`document.querySelector('.entry-label').textContent === 'ENTRY INS'`, 'insert said on the label');
+        for (const code of ['KeyQ', 'KeyZ']) await key(page, code);
+        await key(page, 'End');
+        await page.waitFor(`document.getElementById('entry-text').textContent === 'qz'`, 'the typed text');
         await key(page, 'Insert');
-        assert.equal(await text(page, 'entry-text'), 'qz 11|0');
         await key(page, 'Escape');
         await page.waitFor(`document.getElementById('entry-text').textContent === ''`, 'Escape emptied the line');
-        // An entry, then Ctrl+R: the line comes back, and the browser's own Ctrl+R (a reload) does not happen.
-        for (const code of ['KeyQ', 'KeyZ', 'Space', 'Digit1', 'Digit1', 'Digit0']) await key(page, code);
-        await key(page, 'Enter');
-        await page.waitFor(`document.getElementById('entry-text').textContent === ''`, 'the line entered');
-        await key(page, 'KeyR', ', ctrlKey: true');
-        await page.waitFor(`document.getElementById('entry-text').textContent.toUpperCase() === 'QZ 110'`, 'the line recalled');
-        assert.equal(await page.eval(`performance.getEntriesByType('navigation').length`), 1);
       } finally {
         await page.close();
       }
