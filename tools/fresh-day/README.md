@@ -21,3 +21,12 @@ seen), `input-log.tsv` (compressed bytes of the log written and the window on di
 in `input-log/` (ten-minute gzip chunks, the newest 13 kept). The report's `commands` table gives p50, p95 and maximum of
 the response and of the screen time per kind; the response part fails when a command is not seen or a kind's screen p95 is
 250 ms or over. The 7 December run was started before this and has none.
+
+## The STDDS reference
+
+`extract-day.sh --day YYYYMMDD` copies the day's STDDS capture out of the prune's reach (a real copy, since the
+sealed-data guard refuses an input with more than one name), makes `stdds-extract/DAY/tracks.bin.gz` and `extract.meta`
+with `extract-stdds` (the TAIS tracks inside the ZJX box, 48 bytes each, with the source files' sizes and SHA-256, the
+counts and the SHA-256 of the records), checks the extract by parsing the capture again and decoding the file, and then
+deletes the copy. A capture file that ends without a gzip trailer (a restart of the capture) keeps its flushed frames and
+is named in the meta on a `cut` line. Run it as soon as a day has ended.

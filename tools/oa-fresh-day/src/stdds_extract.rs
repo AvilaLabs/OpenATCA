@@ -123,6 +123,9 @@ pub struct Counts {
     pub outside_box: u64,
     pub in_box: u64,
     pub unreadable_messages: u64,
+    /// Capture files that ended without a gzip trailer, with where they were cut and the bytes
+    /// recovered after the last whole flush; their last frame is counted in `damaged_frames`.
+    pub cut_files: Vec<String>,
     pub first_ms: Option<i64>,
     pub last_ms: Option<i64>,
     /// The SHA-256 of the records, in order, as hex.
@@ -171,9 +174,10 @@ impl<R: Read> GzRead<R> {
         }
     }
 
-    /// Whether the stream ended whole.
-    fn whole(&self) -> bool {
-        self.gz.finish().truncated.is_none()
+    /// How the stream was cut off, when it was: a capture file whose writer was stopped keeps the
+    /// frames flushed before the stop and has no gzip trailer.
+    fn cut(&self) -> Option<oa_zip::Truncated> {
+        self.gz.finish().truncated
     }
 }
 
@@ -290,8 +294,14 @@ pub fn run(
         if let Some(f) = failure.take() {
             return Err(f);
         }
-        if !gz.whole() {
-            return Err(format!("{}: the gzip stream is cut off", path.display()));
+        if let Some(cut) = gz.cut() {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            counts.cut_files.push(format!(
+                "{}\t{:?}\t{}",
+                name.unwrap_or_default(),
+                cut.stage,
+                cut.tail_bytes
+            ));
         }
     }
     counts.records_sha256 = oa_sha256::to_hex(&hash.finalize());
@@ -327,6 +337,9 @@ fn meta_text(files: &[PathBuf], counts: &Counts) -> Result<String, String> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         out.push_str(&format!("source\t{name}\t{len}\t{sha}\n"));
+    }
+    for cut in &counts.cut_files {
+        out.push_str(&format!("cut\t{cut}\n"));
     }
     for (k, v) in [
         ("frames", counts.frames),
@@ -420,7 +433,7 @@ pub fn check(input: &Path, out: &Path) -> Result<Vec<String>, String> {
         let _ = hash.update(&buf);
         records += 1;
     }
-    if !gz.whole() {
+    if gz.cut().is_some() {
         return Err("tracks.bin.gz is cut off".into());
     }
     let sha = oa_sha256::to_hex(&hash.finalize());
