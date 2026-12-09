@@ -505,9 +505,9 @@ fn the_reach_adds_the_controlled_radius_and_the_widest_untracked_radius() {
         (0, 4_000, 9_000.0),
         (1_000, 4_000, 10_000.0),
         (4_000, 1_000, 10_000.0),
-        (9_000, 0, 10_000.0),
+        (5_000, 0, 10_000.0),
         (0, 9_000, 10_000.0),
-        (9_000, 9_000, 15_000.0),
+        (5_000, 9_000, 15_000.0),
     ] {
         let tracks = [north_of(1, 0.0, rc), north_of(2, limit - 100.0, ru)];
         let f = run(&mut s, &tracks, &[0, 0], &[1]);
@@ -517,6 +517,13 @@ fn the_reach_adds_the_controlled_radius_and_the_widest_untracked_radius() {
         let f = run(&mut s, &tracks, &[0, 0], &[1]);
         assert_eq!(f.pairs_formed, 0, "{rc} {ru}: just past the reach");
     }
+    // A controlled radius over the 5,000 m cap is not held to it: the track is not judged (its
+    // pairs would be on a clipped radius) and its neighbour is marked, not clear.
+    let tracks = [north_of(1, 0.0, 9_000), north_of(2, 10_000.0, 0)];
+    let f = run(&mut s, &tracks, &[0, 0], &[1]);
+    assert_eq!(f.pairs_formed, 0);
+    assert_eq!(f.controlled.count(Reason::R95OverCap), 1);
+    assert_eq!(f.untracked.count(Reason::SkippedNeighbour), 1);
     // The reach has a metre of margin too: with no radius the limit is 5,000 m, a pair 5,000.5 m
     // north is in the box (formed, predicted, clear) and one 5,001.5 m north is past it.
     let f = run(
@@ -1051,4 +1058,220 @@ fn an_unbuilt_frame_is_unavailable_to_the_alert_in_every_mode() {
             );
         }
     }
+}
+
+/// `at` with the 95 % radius `r95_m` metres, `north_m` metres north of the reference.
+fn radius_at(address: u32, north_m: f64, r95_m: u32) -> ObservedTrack {
+    north_of(address, north_m, r95_m)
+}
+
+// A target near a controlled track that was not judged is not read as clear: the tracker's
+// flags, the library's refusal of the radius, and the edge of the reach of the skipped track.
+// REQ: OA-DSP-134
+#[test]
+fn an_untracked_target_near_a_track_not_judged_is_never_clear() {
+    use oa_terminal_aids::mci::Reason::{R95OverCap, SkippedNeighbour, TrackUnreliable};
+    // Reach of the skipped track: the 5,000 m limit, its own 50 m, the untracked 50 m and a metre.
+    let (inside, outside) = (5_100.0, 5_103.0);
+    for flag in [O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES] {
+        let mut s = MciSession::new(&config(), 0);
+        let tracks = [at(1, 0, 5_000), radius_at(2, inside, 50), radius_at(3, outside, 50)];
+        let f = run(&mut s, &tracks, &[flag, 0, 0], &[1]);
+        assert_eq!(f.controlled.count(TrackUnreliable), 1);
+        assert_eq!(f.untracked.count(SkippedNeighbour), 1, "{flag}");
+        assert_eq!(f.untracked.clear, 1, "the one beyond the reach is judged clear");
+        assert_eq!((f.skipped_neighbour_marks, f.over_cap_neighbour_marks), (1, 0));
+    }
+    // No flag row: the same.
+    let mut s = MciSession::new(&config(), 0);
+    let f = run(&mut s, &[radius_at(2, inside, 50), at(1, 0, 5_000)], &[0], &[1]);
+    assert_eq!(f.untracked.count(SkippedNeighbour), 1);
+    assert_eq!(f.untracked.clear, 0);
+    // A radius over the cap: not judged, and its reach is its own radius, not the cap.
+    let mut s = MciSession::new(&config(), 0);
+    let mut big = at(1, 0, 5_000);
+    big.r95_mm = 20_000_000;
+    let tracks = [big, radius_at(2, 24_000.0, 50), radius_at(3, 25_200.0, 50)];
+    let f = run(&mut s, &tracks, &[0, 0, 0], &[1]);
+    assert_eq!(f.controlled.count(R95OverCap), 1);
+    assert_eq!(f.controlled.judged(), 0);
+    assert_eq!(f.untracked.count(SkippedNeighbour), 1);
+    assert_eq!(f.untracked.clear, 1);
+    assert_eq!((f.skipped_neighbour_marks, f.over_cap_neighbour_marks), (1, 1));
+    // Near a skipped and a judged track: an alert stays an alert, no alert is not clear.
+    let mut s = MciSession::new(&config(), 0);
+    let tracks = [
+        at(1, 0, 5_000),
+        radius_at(2, 1_000.0, 50),
+        at(4, 4_000_000 + north_e7(0.0), 5_000),
+    ];
+    let f = run(&mut s, &tracks, &[O_RADAR_DISAGREES, 0, 0], &[1, 4]);
+    assert_eq!(f.untracked.count(SkippedNeighbour), 1);
+    let mut s = MciSession::new(&config(), 0);
+    let tracks = [at(1, 0, 5_000), at(2, 0, 5_000), radius_at(3, 1_000.0, 50)];
+    let f = run(&mut s, &tracks, &[O_RADAR_DISAGREES, 0, 0], &[1, 2]);
+    assert_eq!(f.alerts.len(), 1, "judged track alerts");
+    assert_eq!(f.untracked.count(SkippedNeighbour), 0, "its alert outranks the mark");
+    assert_eq!(f.untracked.inside + f.untracked.entering, 1);
+}
+
+// The budget goes to the track with most untracked targets in reach, ties to the lower address,
+// whatever the table's order; a track the budget does not reach marks its neighbours.
+// REQ: OA-DSP-134
+#[test]
+fn a_budget_that_binds_is_spent_on_the_most_exposed_track_first() {
+    use oa_terminal_aids::mci::Reason::{PairBudget, SkippedNeighbour};
+    // Quiet track (address 1) first in the table with one target near it, busy (address 2) with six.
+    let busy_north = 200_000.0;
+    let mut tracks = vec![at(1, 0, 5_000), radius_at(2, busy_north, 50)];
+    tracks.push(radius_at(100, 1_000.0, 50));
+    tracks.extend((0..6).map(|i| radius_at(200 + i, busy_north + 1_000.0, 50)));
+    let flags = vec![0; tracks.len()];
+    let mut s = MciSession::new(&config(), 0);
+    s.set_pair_budget(5);
+    let f = run(&mut s, &tracks, &flags, &[1, 2]);
+    assert!(f.budget_hit);
+    assert_eq!(f.pairs, 6, "the busy track is judged first");
+    assert_eq!(f.controlled.count(PairBudget), 1);
+    assert_eq!(f.controlled.judged(), 1);
+    assert_eq!(f.alerts.len(), 6);
+    assert!(f.alerts.iter().all(|a| a.controlled == 2));
+    assert_eq!(f.untracked.count(SkippedNeighbour), 1, "the quiet track's neighbour is not clear");
+    assert_eq!(f.untracked.clear, 0);
+    // The budget not binding: the table's order, and nothing marked.
+    let mut s = MciSession::new(&config(), 0);
+    s.set_pair_budget(7);
+    let f = run(&mut s, &tracks, &flags, &[1, 2]);
+    assert!(!f.budget_hit);
+    assert_eq!(f.alerts.first().map(|a| a.controlled), Some(1));
+    // Equal exposure: the lower address first, the table's order reversed.
+    let mut tracks = vec![radius_at(9, 0.0, 50), radius_at(2, 100_000.0, 50)];
+    tracks.extend((0..3).map(|i| radius_at(300 + i, 1_000.0, 50)));
+    tracks.extend((0..3).map(|i| radius_at(400 + i, 101_000.0, 50)));
+    let flags = vec![0; tracks.len()];
+    let mut s = MciSession::new(&config(), 0);
+    s.set_pair_budget(3);
+    let f = run(&mut s, &tracks, &flags, &[9, 2]);
+    assert!(f.budget_hit);
+    assert_eq!(f.alerts.len(), 3);
+    assert!(f.alerts.iter().all(|a| a.controlled == 2), "{:?}", f.alerts);
+    assert_eq!(f.controlled.count(PairBudget), 1);
+    assert_eq!(f.untracked.count(SkippedNeighbour), 3);
+}
+
+// The rejection by the longitude bound drops no pair the exact test forms: the pairs formed are
+// those of the plane of each pair, on a seeded sweep across 180 degrees, at the equator and high up.
+// REQ: OA-DSP-134
+#[test]
+fn the_cheap_rejection_forms_exactly_the_pairs_of_the_exact_plane() {
+    let mut state = 20_261_209_u64;
+    let mut rnd = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 11) as f64) / ((1u64 << 53) as f64)
+    };
+    let mut formed_total = 0u64;
+    for (lat0, lon0) in [(60.0, 179.7), (0.0, 0.0), (80.0, -179.9), (-45.0, 90.0)] {
+        let mut tracks: Vec<ObservedTrack> = Vec::new();
+        let mut planned = Vec::new();
+        for k in 0..400u32 {
+            let controlled = k < 40;
+            let lat = lat0 + (rnd() - 0.5) * 1.6;
+            let mut lon = lon0 + (rnd() - 0.5) * 1.6 / (lat.to_radians().cos().max(0.05));
+            if lon > 180.0 {
+                lon -= 360.0;
+            } else if lon < -180.0 {
+                lon += 360.0;
+            }
+            let mut t = track(
+                k + 1,
+                (lat * 1.0e7) as i32,
+                (lon * 1.0e7) as i32,
+                5_000 + (rnd() * 800.0) as i32,
+            );
+            t.east_mmps = ((rnd() - 0.5) * 500_000.0) as i32;
+            t.north_mmps = ((rnd() - 0.5) * 500_000.0) as i32;
+            t.r95_mm = (rnd() * 4_000_000.0) as u32;
+            if controlled {
+                planned.push(k + 1);
+            }
+            tracks.push(t);
+        }
+        let flags = vec![0; tracks.len()];
+        let mut s = MciSession::new(&config(), 0);
+        let f = run(&mut s, &tracks, &flags, &planned);
+        // The reference: every pair, in the plane of the midpoint latitude, against the reach.
+        let held = |t: &ObservedTrack| (f64::from(t.r95_mm) / 1000.0).min(5_000.0);
+        let speed = |t: &ObservedTrack| {
+            oa_math::hypot(
+                f64::from(t.east_mmps) / 1000.0,
+                f64::from(t.north_mmps) / 1000.0,
+            )
+        };
+        let (ctl, unt) = tracks.split_at(40);
+        let fastest = unt.iter().map(speed).fold(0.0, f64::max);
+        let widest = unt.iter().map(held).fold(0.0, f64::max);
+        let m = 6_371_008.8 * std::f64::consts::PI / 180.0;
+        let mut formed = 0u32;
+        for c in ctl {
+            let reach = (5_000.0 + held(c) + widest + (speed(c) + fastest) * 60.0 + 1.0)
+                .min(oa_terminal_aids::mci::MAX_COORD_M);
+            for u in unt {
+                let (cl, ul) = (f64::from(c.lat_e7) / 1e7, f64::from(u.lat_e7) / 1e7);
+                let (co, uo) = (f64::from(c.lon_e7) / 1e7, f64::from(u.lon_e7) / 1e7);
+                let mut dlon = uo - co;
+                if dlon > 180.0 {
+                    dlon -= 360.0;
+                } else if dlon < -180.0 {
+                    dlon += 360.0;
+                }
+                let (_, cos) = oa_math::sin_cos((cl + ul) / 2.0 * std::f64::consts::PI / 180.0);
+                let scale = cos.abs().max(0.05);
+                let (east, north) = (dlon * scale * m, (ul - cl) * m);
+                if east.abs() <= reach && north.abs() <= reach {
+                    formed += 1;
+                }
+            }
+        }
+        assert_eq!(f.pairs_formed, formed, "{lat0} {lon0}");
+        formed_total += u64::from(formed);
+    }
+    assert!(formed_total > 500, "{formed_total}");
+}
+
+// A frame whose tracks are unavailable judges nothing and the report says how many.
+// REQ: OA-DSP-134
+#[test]
+fn an_unavailable_frame_judges_nothing_and_is_counted_in_the_report() {
+    let mut s = MciSession::new(&config(), 0);
+    s.evaluate_rows(false, &[at(1, 0, 5_000), at(2, 0, 5_000)], &[0, 0], &[1 << 8]);
+    assert!(s.frame().tracks_unavailable);
+    assert_eq!(s.frame().controlled.total() + s.frame().untracked.total(), 0);
+    s.evaluate_rows(false, &[], &[], &[]);
+    assert_eq!(s.totals().unavailable_frames, 2);
+    assert!(report(s.totals()).contains("product unavailable frames 2"));
+}
+
+// The distribution of the radii the cap is judged against: quantiles by 100 m bin, the largest
+// seen, and the count over the cap, for each side.
+// REQ: OA-DSP-134
+#[test]
+fn the_radius_distribution_names_its_quantiles_and_the_count_over_the_cap() {
+    let mut tracks: Vec<ObservedTrack> = (0..98).map(|i| radius_at(100 + i, 100_000.0 + f64::from(i), 50)).collect();
+    tracks.push(radius_at(300, 0.0, 1_234));
+    tracks.push(radius_at(301, 0.0, 250_000));
+    let mut s = MciSession::new(&config(), 0);
+    let flags = vec![0; tracks.len()];
+    run(&mut s, &tracks, &flags, &[]);
+    let t = s.totals();
+    assert_eq!(t.r95_quantile_m(1, 0.99), Some(1_300.0));
+    assert_eq!(t.r95_quantile_m(1, 0.999), Some(250_000.0));
+    assert_eq!(t.r95_quantile_m(1, 0.5), Some(100.0));
+    assert_eq!(t.r95_quantile_m(0, 0.5), None);
+    assert_eq!((t.r95_above(1, 5_000.0), t.r95_above(1, 1_100.0)), (1, 2));
+    assert_eq!(t.r95_max_m, [0.0, 250_000.0]);
+    let text = report(t);
+    assert!(text.contains("untracked 95 % radius, metres (bins of 100): p99 1300 p99.9 250000 max 250000"), "{text}");
+    assert!(text.contains("controlled 95 % radius, metres (bins of 100): p99 none"), "{text}");
 }
