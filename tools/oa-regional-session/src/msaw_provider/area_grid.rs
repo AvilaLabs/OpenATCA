@@ -525,6 +525,18 @@ mod tests {
         assert_eq!(e + PAD_DEG, 180.0);
         assert!(area_box(&Area::Box(10.0, 12.0, 100.0, e)).is_some());
         assert_eq!(area_box(&Area::Box(10.0, 12.0, 100.0, e.next_up())), None);
+        // And the least west edge whose padded edge is exactly -180 degrees.
+        let mut w = -180.0 + PAD_DEG;
+        for _ in 0..16 {
+            if w - PAD_DEG > -180.0 {
+                w = w.next_down();
+            } else if w - PAD_DEG < -180.0 {
+                w = w.next_up();
+            }
+        }
+        assert_eq!(w - PAD_DEG, -180.0);
+        assert!(area_box(&Area::Box(10.0, 12.0, w, 100.0)).is_some());
+        assert_eq!(area_box(&Area::Box(10.0, 12.0, w.next_down(), 100.0)), None);
         // A query whose box ends exactly on the line, either side of it.
         let (lat, rad) = (11.0_f64, 5_000.0_f64);
         let cos = lat.to_radians().cos().clamp(0.01, MIN_CIRCLE_COS);
