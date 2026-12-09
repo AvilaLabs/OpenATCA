@@ -746,6 +746,14 @@ impl Stepper<'_> {
             stage_ns: sample.stage_ns,
             peak_rss_kib: sample.peak_rss_kib,
         };
+        // A paced update past its deadline is said at once, not only in the hourly record.
+        if self.config.pace && sample_margin_ns(&update) < 0 {
+            eprintln!(
+                "MISSED DEADLINE second {second} late {} ms step {} ms",
+                ms(update.late_ns),
+                ms(update.step_ns)
+            );
+        }
         if self.config.progress && index % 10 == 0 {
             eprintln!(
                 "second {second} wall {:.0} s tracks {} events {} update {} ms rss {} MiB",
