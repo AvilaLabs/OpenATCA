@@ -1594,6 +1594,15 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
         let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
         text.replace_range(i..to, "");
     }
+    // The rate-outcome counters (row w2-62) are new frame fields the same way: an array each, cut
+    // with its line.
+    for name in ["ca_rate_unknown_causes: [", "ca_rate_outcomes: ["] {
+        if let Some(at) = text.find(name) {
+            let i = text[..at].rfind('\n').map_or(0, |n| n + 1);
+            let to = at + text[at..].find("],\n").unwrap() + "],\n".len();
+            text.replace_range(i..to, "");
+        }
+    }
     (
         oa_sha256::to_hex(&oa_sha256::sha256(text.as_bytes())),
         oa_sha256::to_hex(&frame.surveillance.frame_sha256),
