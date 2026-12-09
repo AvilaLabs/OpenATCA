@@ -132,7 +132,7 @@ pub const SCENARIOS: [Scenario; 3] = [
     Scenario {
         id: "handoff",
         title: "Handoff",
-        brief: "WEST offers UAL499. Enter UAL499 to accept it; later enter EAST UAL499 to hand it off. EAST takes it 10 s later.",
+        brief: "WEST offers UAL499 about 3 minutes in (4x gets there sooner). When the offer shows, enter UAL499 to accept it; later enter EAST UAL499 to hand it off. EAST takes it 10 s later.",
         // UAL499 is on the scope from 718 s. WEST offers it at 750 s; EAST takes it 10 s after the
         // controller's offer at 1830 s.
         first_event_ms: 750_000,
