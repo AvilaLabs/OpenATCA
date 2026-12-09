@@ -112,3 +112,26 @@ fn the_breakdown_text_is_exact() {
         "TRACKS NOT SHOWN 4294967295 TABLE FULL 4294967295 FLOOD HELD 4294967295"
     );
 }
+
+// Derivation: the identity claims book is read as a lower bound of 8 entries of (u32, u64) per
+// address, 16 bytes each, 128 bytes an address ("about 64 bytes an address" in the row's note is the
+// map's node cost for the key and record, which the row does not see). Three addresses reporting
+// give 3 elements of 128 bytes, 384 bytes.
+// REQ: OA-REG-098
+#[test]
+fn the_identity_book_row_counts_128_bytes_an_address() {
+    let mut s = session(256);
+    frame(
+        &mut s,
+        &[(0x500001, true), (0x500002, true), (0x500003, true)],
+    );
+    let mut rows = crate::scale_memory::Rows::default();
+    memory_rows(&s, &mut rows);
+    let row = rows
+        .rows()
+        .iter()
+        .find(|row| row.name == "identity claims book")
+        .expect("the book is a row");
+    assert_eq!(row.elem_bytes, 128);
+    assert_eq!(row.reserved_bytes, 3 * 128);
+}

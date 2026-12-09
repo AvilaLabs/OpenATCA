@@ -158,7 +158,6 @@ impl Measure {
                     last_lat_e7: latitude_e7,
                     last_lon_e7: longitude_e7,
                     jumped_at_ns: i64::MIN,
-                    changed_at_ns: i64::MIN,
                     callsign_at_ns: i64::MIN,
                     ..Aircraft::default()
                 },
@@ -538,6 +537,12 @@ mod tests {
         assert_eq!((out.cs2_track_seconds, out.cs2_tracks), (100, 2));
         assert_eq!(out.examples.len(), 1);
         assert_eq!(out.examples[0].1.addresses, vec![1, 2]);
+        // One report of the second address while the first held the callsign, and 100 track-seconds.
+        assert_eq!(
+            (out.examples[0].1.reports, out.examples[0].1.track_seconds),
+            (1, 100)
+        );
+        assert_eq!(out.reports, 3);
         assert!((out.examples[0].1.apart_m - 1_111_949.0).abs() < 2_000.0);
     }
 
@@ -572,6 +577,61 @@ mod tests {
             ),
             (0, 1, 1)
         );
+    }
+
+    // Derivation: 0.0167 degree of latitude is 1,857 m, over 1 nm (1,852 m), and 0.0166 degree is
+    // 1,846 m, under it. 1,857 m in 3 s is 619 m/s, over 1,000 kt (514.4 m/s), and in 4 s is 464 m/s,
+    // under it. So only the first of (3 s, 1,857 m), (4 s, 1,857 m), (1 s, 1,846 m) is a jump. A report
+    // with the time of the last one is not newer: its far position is no jump and is not kept, so the
+    // report after it, 1 s later, is the one jump (55.6 km in 1 s) from the position kept.
+    // REQ: OA-TRK-448
+    #[test]
+    fn a_jump_needs_over_a_nautical_mile_and_over_1000_knots_and_a_newer_report() {
+        let mut m = Measure {
+            warmup_ns: 0,
+            ..Measure::default()
+        };
+        for (addr, t, lat) in [(1, 3, 167_000), (2, 4, 167_000), (3, 1, 166_000)] {
+            m.push(&ev(addr, 0, 0, 0, None));
+            m.push(&ev(addr, t, lat, 0, None));
+        }
+        assert_eq!(m.out.impossible_jumps, 1);
+        for (t, lat) in [(0, 0), (1, 0), (1, 5_000_000), (2, 5_000_000)] {
+            m.push(&ev(9, t, lat, 0, None));
+        }
+        let out = m.finish();
+        assert_eq!(out.impossible_jumps, 2);
+        assert_eq!(out.reports, 6 + 4);
+    }
+
+    // Derivation: UAL123, then UAL124 at 100 s, then UAL123 at 161 s is 61 s after the change, over
+    // the 60 s window: two changes and no change back. The same at 160 s is 60 s, inside it: one
+    // change back. Two addresses reporting one callsign 30 s apart (at 100 s and 130 s) share it; the
+    // pair 70 s apart (0 s and 70 s) does not.
+    // REQ: OA-TRK-448
+    #[test]
+    fn the_windows_of_a_change_back_and_of_a_shared_callsign_are_60_s_inclusive() {
+        let (u3, u4) = (b"UAL123\0\0", b"UAL124\0\0");
+        let mut m = Measure {
+            warmup_ns: 0,
+            ..Measure::default()
+        };
+        for (addr, back_at) in [(1, 161), (2, 160)] {
+            m.push(&ev(addr, 0, 0, 0, Some(u3)));
+            m.push(&ev(addr, 100, 0, 0, Some(u4)));
+            m.push(&ev(addr, back_at, 0, 0, Some(u3)));
+        }
+        let out = m.out.clone();
+        assert_eq!((out.callsign_changes, out.callsign_change_backs), (4, 1));
+        let before = out.shared_callsign_reports;
+        let w = b"DAL777\0\0";
+        m.push(&ev(5, 100, 0, 0, Some(w)));
+        m.push(&ev(6, 130, 0, 0, Some(w)));
+        let x = b"AAL888\0\0";
+        m.push(&ev(7, 0, 0, 0, Some(x)));
+        m.push(&ev(8, 70, 0, 0, Some(x)));
+        let out = m.finish();
+        assert_eq!(out.shared_callsign_reports - before, 1);
     }
 
     #[test]

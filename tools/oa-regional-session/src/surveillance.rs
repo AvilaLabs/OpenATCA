@@ -3853,7 +3853,11 @@ fn raw_outcome(before: &TrackerStats, after: &TrackerStats) -> Offer {
         Offer::Late
     } else if after.time_held > before.time_held
         || after.time_future_dropped > before.time_future_dropped
+        || after.pool_refused > before.pool_refused
     {
+        // A new address the flood rule refused (its source's pool is full, or the free places are at
+        // the reserve for backed aircraft: OA-TRK-450) is a counted, deliberate disposition and the
+        // tracker is doing what it is built to do, so it is not a refusal that steps the scope down.
         Offer::Held
     } else {
         Offer::Refused
@@ -11221,6 +11225,7 @@ mod tests {
     use crate::track_counts::NotShownBasis;
 
     mod flood_notice_tests;
+    mod flood_raw_tests;
     mod frame_index_tests;
     mod furniture_tests;
     mod identity_claims_tests;

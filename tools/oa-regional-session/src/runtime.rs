@@ -3602,6 +3602,22 @@ fn issued_final_monitor(
     Ok(Some((adaptation, oa_sha256::sha256(bytes))))
 }
 
+/// The fewest track places an operational (issued-package) runtime may have. A table of fewer is a
+/// test, demo or toy profile: the flood rule (OA-TRK-450) has no pool limit and no reserve for it, so
+/// an operational runtime with one would have no defence against a flood of forged addresses.
+pub const MIN_OPERATIONAL_TRACKS: usize = 256;
+
+/// Startup refusal text for an operational profile whose track table is under
+/// [`MIN_OPERATIONAL_TRACKS`].
+pub fn operational_profile_refusal(profile: &RegionalRunProfile) -> Option<String> {
+    (profile.surveillance.max_tracks < MIN_OPERATIONAL_TRACKS).then(|| {
+        format!(
+            "operational profile has {} track places; at least {MIN_OPERATIONAL_TRACKS} are needed for the flood rule",
+            profile.surveillance.max_tracks
+        )
+    })
+}
+
 /// Startup refusal text for an issued package that carries no CA preset.
 const ISSUED_PACKAGE_WITHOUT_CA_PRESET: &str =
     "issued package carries no CA preset; conflict alert will not start on development settings";
@@ -3641,6 +3657,11 @@ fn regional_new_with_source_identity_and_checkpoint(
     }
     if session_namespace == 0 {
         return Err("session namespace must be nonzero".into());
+    }
+    if issued_manifest_sha256.is_some() {
+        if let Some(refusal) = operational_profile_refusal(&profile) {
+            return Err(refusal);
+        }
     }
     if profile.max_flights == 0
         || profile.max_flights > crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS
@@ -7196,6 +7217,53 @@ mod transaction_tests {
             .expect("regional raster carries traffic block accounting");
         assert_eq!(traffic.full_blocks, 1);
         assert_eq!(traffic.altitude_only_blocks, 0);
+    }
+
+    // Derivation: every profile an operator or a recorded run uses keeps at least 256 track places
+    // (the smallest is the 4,096 of `recorded_peak`); the historic 32-place test profile is under it and
+    // is refused as an operational one, as is a profile at 255, while 256 passes.
+    // REQ: OA-TRK-450
+    #[test]
+    fn an_operational_profile_under_256_track_places_is_refused() {
+        let mut named = vec![
+            ("default", DEFAULT_REGIONAL_RUN_PROFILE),
+            ("operator", OPERATOR_REGIONAL_RUN_PROFILE),
+            (
+                "operator at a size",
+                operator_run_profile(Some((1200, 900))),
+            ),
+            ("recorded_peak", RegionalRunProfile::recorded_peak()),
+            (
+                "recorded_peak_rendered",
+                RegionalRunProfile::recorded_peak_rendered(),
+            ),
+            ("scale_tracks", RegionalRunProfile::scale_tracks()),
+            (
+                "scale_tracks_rendered",
+                RegionalRunProfile::scale_tracks_rendered(),
+            ),
+            (
+                "recorded_hour_rendered",
+                RegionalRunProfile::recorded_hour_rendered(),
+            ),
+            (
+                "flight_plan_capacity",
+                RegionalRunProfile::flight_plan_capacity(),
+            ),
+        ];
+        for (name, profile) in &named {
+            assert_eq!(operational_profile_refusal(profile), None, "{name}");
+            assert!(profile.surveillance.max_tracks >= 4_096, "{name}");
+        }
+        let mut small = SMALL_EDGE_TEST_PROFILE;
+        assert_eq!(small.surveillance.max_tracks, 32);
+        assert!(operational_profile_refusal(&small)
+            .is_some_and(|text| text.contains("32 track places")));
+        small.surveillance.max_tracks = MIN_OPERATIONAL_TRACKS - 1;
+        assert!(operational_profile_refusal(&small).is_some());
+        small.surveillance.max_tracks = MIN_OPERATIONAL_TRACKS;
+        assert_eq!(operational_profile_refusal(&small), None);
+        named.clear();
     }
 
     #[test]
