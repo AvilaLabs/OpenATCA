@@ -2247,7 +2247,7 @@ pub fn claim_tags_text(b: &mut TextBuf, claims: u8) {
 
 /// True when the tag line of a block has anything to say: [`doubt_tags_present`] or an identity claim.
 pub fn doubt_or_claim_present(flags: u16, claims: u8) -> bool {
-    doubt_tags_present(flags) || claims & (CLAIM_ADDRESS | CLAIM_CALLSIGN) != 0
+    doubt_tags_present(flags) || claims & CLAIM_ADDRESS != 0 || claims & CLAIM_CALLSIGN != 0
 }
 
 /// The tags [`tags_text`] can write, in its order, then the point-out tag the block adds.
