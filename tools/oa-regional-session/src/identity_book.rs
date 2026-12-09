@@ -210,8 +210,8 @@ impl IdentityBook {
                 shared = true;
             }
         }
-        match own.or(free) {
-            Some(i) => h[i] = (address, at_ns),
+        match own.or(free).and_then(|i| h.get_mut(i)) {
+            Some(place) => *place = (address, at_ns),
             None => self.counts.holders_full += 1,
         }
         if shared && !callsign_usable(&call) {
@@ -233,7 +233,7 @@ impl IdentityBook {
         if now_ns <= r.back_until_ns {
             claims |= CLAIM_CS_CHANGED;
         }
-        if let Some(call) = r.callsign.filter(|c| callsign_usable(c)) {
+        if let Some(call) = r.callsign.filter(callsign_usable) {
             if now_ns - r.callsign_at_ns <= CLAIM_WINDOW_NS
                 && self.shares(address, r, &call, now_ns)
             {

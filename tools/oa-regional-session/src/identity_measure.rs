@@ -323,7 +323,7 @@ impl Measure {
         self.out.never_second = self.air.values().filter(|a| !a.second_seen).count() as u64;
         self.out.births_per_second = self.births.values().copied().collect();
         let mut peak = 0;
-        for (&s, _) in &self.births {
+        for &s in self.births.keys() {
             let sum: u64 = self.births.range(s..s + 5).map(|(_, &n)| n).sum();
             peak = peak.max(sum);
         }
@@ -341,9 +341,8 @@ pub fn quantiles(values: &[u64]) -> [u64; 4] {
     v.sort_unstable();
     let at = |p: usize| {
         let n = v.len();
-        (n > 0)
-            .then(|| v[(((n * p).div_ceil(100)).max(1) - 1).min(n - 1)])
-            .unwrap_or(0)
+        let rank = ((n * p).div_ceil(100)).max(1) - 1;
+        v.get(rank.min(n.saturating_sub(1))).copied().unwrap_or(0)
     };
     [at(50), at(95), at(99), v.last().copied().unwrap_or(0)]
 }

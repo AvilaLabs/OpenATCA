@@ -15,7 +15,7 @@ pub const FORMATION_M: f64 = 5.0 * 1_852.0;
 /// The callsign's text, up to the first NUL, trailing spaces removed.
 fn text(callsign: &[u8; 8]) -> &[u8] {
     let n = callsign.iter().position(|&b| b == 0).unwrap_or(8);
-    let mut t = &callsign[..n];
+    let mut t = callsign.get(..n).unwrap_or_default();
     while let [rest @ .., b' '] = t {
         t = rest;
     }
