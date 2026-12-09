@@ -949,6 +949,17 @@ FAA value.
     same way. A lookup that does not reach the line is the one it was before. Tested on both sides of the line, in both
     directions, with a seeded sweep of corridors across it against the same corridors away from it. The gap fill of the obstacle
     coverage does not join cells across the line, so a gap there reads as no coverage and is counted, never clear.
+    The clearance areas of the regional session (`Area::holds`, `Area::overlaps` in `msaw_provider/floors.rs`: boxes,
+    circles and polygons) and the airport areas (`apt_at`) take the longitude difference the shorter way round as well: a
+    box, circle or polygon on one side of the line holds and overlaps a lookup circle on the other by the true distance,
+    and a polygon with vertices on both sides is one polygon (under half a turn wide). The grid over the clearance areas
+    (`area_grid.rs`) has no cell across the line: an area whose box reaches past 180 either way is checked always, and a
+    lookup whose box does is the linear scan, so the answer is the scan's.
+  - **Limits.** The poles are out of scope: a corridor whose threshold is so near a pole that the width of its box in
+    longitude passes 200 degrees has the cells of its box held to that range (`cells_of` clamps the cells at 2,000 either
+    way), which is the whole ring, so it is found from every longitude and judged by the exact test; an area or
+    corridor that is a polygon of more than half a turn of longitude is not held as one piece. No such corridor or area
+    exists in the data this was measured on.
   - **Far side.** The terrain tiles are 3DEP tiles of the western hemisphere only: a point west of
     the line reads its tile, and a point or lookup box east of it has no tile, which is no terrain
     coverage, counted and listed by OA-MSAW-004 and never read as clear. A corridor whose threshold

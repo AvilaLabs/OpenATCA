@@ -1550,8 +1550,10 @@ frame of their feed has been fed (as the ADS-B table is).
     library, a radius over the cap, or the pair budget) is kept placed, and every untracked target inside its reach box (its limit,
     its own radius not held to the cap, the widest untracked radius, what both can travel, a metre) is counted not judged,
     `SkippedNeighbour`, unless a judged track alerts on it: it is never counted clear. A controlled track whose 95 % radius is over
-    5,000 m or is not a number is not judged (`R95OverCap`): a pair is not judged on a radius clipped to the cap, which would be
-    less uncertainty than the track has. The report gives the marks, the count of controlled and untracked radii over the cap, and the
+    5,000 m is judged on all of it, never on less than the cap (a radius that is not a number or is negative is judged on the
+    cap), so its alerts are those the cap gave and more; it is counted (`over_cap_judged`), with the alert pairs of such tracks
+    and the ones the cap's radius would not have given. Its reach is held to the range of the solver (1,000 km): an untracked
+    target in the part of the reach beyond it is not judged (`PositionOutOfRange`) and never clear. The report gives the marks, the count of controlled and untracked radii over the cap, and the
     radius at the 99th and 99.9th percentile and the largest of each side (bins of 100 m). A frame whose tracker output could not
     be built is `tracks_unavailable`, in every mode; a lowered mode reads the withheld rows, and the report counts the unavailable frames.
   - **Tests.** `crates/oa-terminal-aids/tests/mci.rs` (the edges, every refusal, and a seeded sweep against the solver

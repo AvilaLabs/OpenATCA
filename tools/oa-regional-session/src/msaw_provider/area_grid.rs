@@ -5,8 +5,9 @@
 //!
 //! The grid boxes come from the region `overlaps` can return true for, for a query circle of
 //! radius `rad` at (`lat`, `lon`), with `M` the metres per degree and `cos` the query's cosine of
-//! latitude, floored at 0.01 (no longitude wrap exists in `overlaps`: longitudes are compared as
-//! plain numbers, so the antimeridian is only a place where the numbers keep going past 180):
+//! latitude, floored at 0.01 (`overlaps` takes the longitude difference the shorter way round, so
+//! the antimeridian is not an edge of the grid: an area whose box reaches past 180 either way is
+//! checked always, and a query whose box does is the linear scan, OA-MSAW-093):
 //!
 //! * `Box(s, n, w, e)`: true needs `|lat - clamp(lat, s, n)| <= rad / M` and
 //!   `|lon - clamp(lon, w, e)| <= rad / (M * cos)`, so the query's box
@@ -107,7 +108,13 @@ fn area_box(area: &Area) -> Option<(f64, f64, f64, f64)> {
             (s, n, w, e)
         }
     };
-    Some((s - PAD_DEG, n + PAD_DEG, w - PAD_DEG, e + PAD_DEG))
+    let (s, n, w, e) = (s - PAD_DEG, n + PAD_DEG, w - PAD_DEG, e + PAD_DEG);
+    // A box that reaches across the antimeridian (or past it, as a longitude given beyond 180 is)
+    // is met by queries on the other side, which the grid has no cell for: checked always.
+    if w < -180.0 || e > 180.0 {
+        return None;
+    }
+    Some((s, n, w, e))
 }
 
 /// True if a circle whose centre has this |cosine of latitude| may be gridded.
@@ -258,6 +265,11 @@ fn query_span(n_areas: usize, lat: f64, lon: f64, rad: f64) -> Option<Span> {
     let cos = lat.to_radians().cos().clamp(0.01, MIN_CIRCLE_COS);
     let half_lat = rad / M + PAD_DEG;
     let half_lon = rad / (M * cos) + PAD_DEG;
+    // A query whose box reaches across the antimeridian meets areas on the other side of it: the
+    // linear scan, which `overlaps` answers by the shorter way round.
+    if lon - half_lon < -180.0 || lon + half_lon > 180.0 {
+        return None;
+    }
     let sp = span(
         lat - half_lat,
         lat + half_lat,
@@ -318,6 +330,38 @@ mod tests {
             area_box(&Area::Polygon(vec![(1.0, 2.0)])),
             Some((1.0 - p, 1.0 + p, 2.0 - p, 2.0 + p))
         );
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn an_area_across_the_antimeridian_is_checked_always_and_a_query_across_it_is_the_linear_scan()
+    {
+        // A box that reaches past 180 either way, and a circle whose box does, have no box.
+        assert_eq!(area_box(&Area::Box(10.0, 12.0, 179.9, 180.5)), None);
+        assert_eq!(area_box(&Area::Box(10.0, 12.0, -180.5, -179.9)), None);
+        assert_eq!(area_box(&Area::Circle(11.0, 179.995, 5_000.0)), None);
+        assert!(area_box(&Area::Circle(11.0, 100.0, 5_000.0)).is_some());
+        // A query within reach of the line is no span; one far from it is.
+        assert_eq!(query_span(100, 11.0, 179.99, 5_000.0), None);
+        assert_eq!(query_span(100, 11.0, -179.99, 5_000.0), None);
+        assert!(query_span(100, 11.0, 100.0, 5_000.0).is_some());
+        // The grid agrees with the scan across the line: an area on the west side, a query on the
+        // east side.
+        let areas = vec![
+            (Area::Box(10.0, 12.0, -180.0, -179.9), 400),
+            (Area::Circle(11.0, -179.99, 3_000.0), 300),
+            (Area::Box(10.0, 12.0, 0.0, 1.0), 100),
+        ];
+        let g = AreaGrid::build(&areas);
+        for (lat, lon, rad, want) in [
+            (11.0, 179.99, 1_200.0, 400),
+            (11.0, 179.995, 100.0, 300),
+            (11.0, 179.995, 600.0, 400),
+            (11.0, 0.5, 100.0, 100),
+            (11.0, 100.0, 1_200.0, FLOOR_NONE),
+        ] {
+            assert_eq!(g.highest(&areas, lat, lon, rad), want, "{lat} {lon} {rad}");
+        }
     }
 
     // REQ: OA-MSAW-058

@@ -16,10 +16,11 @@
 
 /// Seconds of receipt time the window holds.
 pub const WINDOW_S: usize = 60;
-/// The width of a gap bin, nanoseconds.
-pub const BIN_NS: i64 = 250_000_000;
+/// The width of a gap bin, nanoseconds: an eighth of a second, so that a feed of 1, 3.125 or 5 s
+/// has a gap that is the lower edge of its bin.
+pub const BIN_NS: i64 = 125_000_000;
 /// Bins: 0 to 20 s in steps of [`BIN_NS`], and one for every longer gap.
-pub const BINS: usize = 81;
+pub const BINS: usize = 161;
 /// The fewest gaps in the window for a figure.
 pub const MIN_GAPS: u32 = 100;
 /// The least expected interval, nanoseconds.
@@ -41,6 +42,9 @@ pub struct FeedInterval {
     held_high: u64,
     reads: u64,
     gaps: u64,
+    /// Taking no gaps: the figure stays zero (a run that measures the session without the feed's
+    /// figure, and a test of what the figure changes).
+    off: bool,
 }
 
 impl Default for FeedInterval {
@@ -54,6 +58,7 @@ impl Default for FeedInterval {
             held_high: 0,
             reads: 0,
             gaps: 0,
+            off: false,
         }
     }
 }
@@ -78,6 +83,12 @@ impl FeedInterval {
     /// was lowered to the greatest, and the seconds in which a figure was read at all.
     pub fn hold_counts(&self) -> (u64, u64, u64) {
         (self.held_low, self.held_high, self.reads)
+    }
+
+    /// Stops taking gaps: the figure is zero from now on.
+    pub fn switch_off(&mut self) {
+        self.off = true;
+        self.interval_ns = 0;
     }
 
     /// The gaps taken since the start.
@@ -118,7 +129,7 @@ impl FeedInterval {
     /// Takes one gap between consecutive reports of an aircraft, nanoseconds, at the receipt time
     /// `receipt_ns`. A gap that is not positive is not a gap.
     pub fn note_gap(&mut self, receipt_ns: i64, gap_ns: i64) {
-        if gap_ns <= 0 {
+        if gap_ns <= 0 || self.off {
             return;
         }
         self.advance(receipt_ns);
@@ -133,8 +144,9 @@ impl FeedInterval {
         }
     }
 
-    /// The figure: the middle of the bin that holds the median gap, held to 1 to 15 s; zero for a
-    /// window with too few gaps.
+    /// The figure: the lower edge of the bin that holds the median gap (so that a feed whose gaps
+    /// are a whole number of eighths of a second reads exactly that, 1 s as 1 s, and any other is
+    /// read at most one bin low), held to 1 to 15 s; zero for a window with too few gaps.
     fn read(&mut self) {
         let n: u32 = self.total.iter().sum();
         if n < MIN_GAPS {
@@ -151,11 +163,7 @@ impl FeedInterval {
                 break;
             }
         }
-        let raw = if median_bin == BINS - 1 {
-            (BINS as i64) * BIN_NS
-        } else {
-            median_bin as i64 * BIN_NS + BIN_NS / 2
-        };
+        let raw = median_bin as i64 * BIN_NS;
         let held = raw.clamp(MIN_INTERVAL_NS, MAX_INTERVAL_NS);
         self.held_low += u64::from(raw < MIN_INTERVAL_NS);
         self.held_high += u64::from(raw > MAX_INTERVAL_NS);
@@ -178,18 +186,40 @@ mod tests {
 
     // REQ: OA-TRK-012
     #[test]
-    fn no_figure_until_the_window_holds_enough_gaps_and_then_the_middle_of_the_median_bin() {
+    fn no_figure_until_the_window_holds_enough_gaps_and_then_the_lower_edge_of_the_median_bin() {
         let mut w = FeedInterval::default();
         fed(&mut w, 0, 5 * S, MIN_GAPS - 1);
         w.advance(S);
         assert_eq!((w.interval_ns(), w.in_window()), (0, MIN_GAPS - 1));
         fed(&mut w, 1, 5 * S, 1);
         w.advance(2 * S);
-        // 5 s is the bin 20 (5.0 to 5.25 s): the middle is 5.125 s.
-        assert_eq!(w.interval_ns(), 5_125_000_000);
+        // 5 s is the lower edge of its bin (5.0 to 5.125 s).
+        assert_eq!(w.interval_ns(), 5 * S);
         assert_eq!(w.gaps(), u64::from(MIN_GAPS));
         assert_eq!(w.clamped(), 0);
         assert_eq!(w.hold_counts(), (0, 0, 1));
+    }
+
+    // REQ: OA-TRK-012
+    #[test]
+    fn a_feed_of_one_three_and_an_eighth_or_five_seconds_reads_exactly_that_and_a_jittered_one_at_most_a_bin_low(
+    ) {
+        for gap_ns in [S, 3_125_000_000, 5 * S, 14 * S] {
+            let mut w = FeedInterval::default();
+            fed(&mut w, 0, gap_ns, MIN_GAPS);
+            w.advance(S);
+            assert_eq!(w.interval_ns(), gap_ns);
+        }
+        // 3.1 s is read at the edge below it, 3 s, one bin low at most.
+        let mut w = FeedInterval::default();
+        fed(&mut w, 0, 3_100_000_000, MIN_GAPS);
+        w.advance(S);
+        assert_eq!(w.interval_ns(), 3 * S);
+        // A feed a hair under 1 s is held to the least interval.
+        let mut w = FeedInterval::default();
+        fed(&mut w, 0, 990_000_000, MIN_GAPS);
+        w.advance(S);
+        assert_eq!((w.interval_ns(), w.clamped()), (S, 1));
     }
 
     // REQ: OA-TRK-012
@@ -200,11 +230,11 @@ mod tests {
         // An aircraft fading out reports at 15 s: a hundred of its gaps among 300 of 5 s.
         fed(&mut w, 1, 14 * S, 100);
         w.advance(2 * S);
-        assert_eq!(w.interval_ns(), 5_125_000_000);
+        assert_eq!(w.interval_ns(), 5 * S);
         // The median moves only when the long gaps are the majority.
         fed(&mut w, 2, 14 * S, 300);
         w.advance(3 * S);
-        assert_eq!(w.interval_ns(), 14_125_000_000);
+        assert_eq!(w.interval_ns(), 14 * S);
     }
 
     // REQ: OA-TRK-012
@@ -230,11 +260,11 @@ mod tests {
             (0, 1, 1),
             "the long hold is counted apart from the short"
         );
-        // Exactly 1 s is in bin 4 (1.0 to 1.25 s), whose middle is 1.125 s: not held.
+        // Exactly 1 s is the lower edge of its bin: read as 1 s, not held.
         let mut w = FeedInterval::default();
         fed(&mut w, 0, S, MIN_GAPS);
         w.advance(S);
-        assert_eq!((w.interval_ns(), w.clamped()), (1_125_000_000, 0));
+        assert_eq!((w.interval_ns(), w.clamped()), (S, 0));
     }
 
     // REQ: OA-TRK-012
@@ -243,11 +273,11 @@ mod tests {
         let mut w = FeedInterval::default();
         fed(&mut w, 0, 5 * S, MIN_GAPS);
         w.advance(S);
-        assert_eq!(w.interval_ns(), 5_125_000_000);
+        assert_eq!(w.interval_ns(), 5 * S);
         w.advance(59 * S);
         assert_eq!(
             w.interval_ns(),
-            5_125_000_000,
+            5 * S,
             "second 0 is still in the window at 59"
         );
         w.advance(60 * S);

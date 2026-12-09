@@ -746,28 +746,46 @@ fn the_solver_is_right_at_the_edge_of_the_coordinate_range_and_one_over_it_is_re
 
 // REQ: OA-DSP-134
 #[test]
-fn a_controlled_track_with_a_radius_over_the_cap_is_not_judged_and_one_at_it_is() {
+fn a_controlled_track_with_a_radius_over_the_cap_is_judged_on_all_of_it_and_never_on_less_than_the_cap(
+) {
     let p = params();
-    let t = target(1_000.0, 0.0, 5_000);
-    for r in [MAX_R95_M, 0.0, 123.4] {
+    // The effective horizontal limit of a pair is the limit and both radii.
+    let near = target(1_000.0, 0.0, 5_000);
+    let mut at_cap = controlled(0.0, 0.0, 5_000);
+    at_cap.r95_m = MAX_R95_M;
+    let mut over = at_cap;
+    over.r95_m = 20_000.0;
+    assert_eq!(screen_controlled(&over, &p), Ok(()));
+    assert!(r95_over_cap(over.r95_m) && !r95_over_cap(MAX_R95_M));
+    // A pair the cap alerts on is alerted on the larger radius too, and sooner or as soon.
+    assert!(state_of(judge_pair(&at_cap, &near, &p)).is_some());
+    assert!(state_of(judge_pair(&over, &near, &p)).is_some());
+    // A target 15,000 m away, between the limit with the cap (10,000 m) and the limit with the
+    // larger radius (25,000 m): alerted only by the full radius.
+    let h = p.h_m;
+    let between = target(h + MAX_R95_M + 5_000.0, 0.0, 5_000);
+    assert_eq!(judge_pair(&at_cap, &between, &p), Judgement::Clear);
+    assert!(state_of(judge_pair(&over, &between, &p)).is_some());
+    // Not a number or negative: judged on the cap, as it was before the cap was a refusal.
+    for r in [f64::INFINITY, f64::NAN, -0.001, -1.0e9] {
         let mut c = controlled(0.0, 0.0, 5_000);
         c.r95_m = r;
-        assert!(state_of(judge_pair(&c, &t, &p)).is_some(), "{r}");
-        assert_eq!(screen_controlled(&c, &p), Ok(()), "{r}");
-    }
-    for r in [MAX_R95_M + 0.001, 1.0e9, f64::INFINITY, f64::NAN, -0.001] {
-        let mut c = controlled(0.0, 0.0, 5_000);
-        c.r95_m = r;
+        assert_eq!(controlled_r95(r), MAX_R95_M, "{r}");
+        assert!(r95_over_cap(r), "{r}");
         assert_eq!(
-            judge_pair(&c, &t, &p),
-            Judgement::NotJudged(Reason::R95OverCap),
+            judge_pair(&c, &near, &p),
+            judge_pair(&at_cap, &near, &p),
             "{r}"
         );
-        assert_eq!(screen_controlled(&c, &p), Err(Reason::R95OverCap), "{r}");
+        assert_eq!(judge_pair(&c, &between, &p), Judgement::Clear, "{r}");
+    }
+    for r in [0.0, 123.4, MAX_R95_M] {
+        assert_eq!(controlled_r95(r), r);
+        assert!(!r95_over_cap(r), "{r}");
     }
     // The untracked side is still held to the cap, not refused.
     let mut far = target(1_000.0, 0.0, 5_000);
     far.r95_m = 1.0e9;
     assert!(state_of(judge_pair(&controlled(0.0, 0.0, 5_000), &far, &p)).is_some());
-    assert_eq!(REASONS.len(), 22);
+    assert_eq!(REASONS.len(), 21);
 }

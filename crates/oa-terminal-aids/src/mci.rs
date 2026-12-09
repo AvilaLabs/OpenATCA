@@ -81,8 +81,8 @@ pub struct Target {
     /// The track squawks a VFR code.
     pub code_vfr: bool,
     /// The track's 95 % position radius, metres. An untracked target's value that is not finite or
-    /// is negative is held to [`MAX_R95_M`], as is a larger one; a controlled track with such a
-    /// value, or a negative one, is not judged ([`Reason::R95OverCap`]).
+    /// is negative is held to [`MAX_R95_M`], as is a larger one. A controlled track is judged on
+    /// its full radius, never a smaller one than the cap ([`controlled_r95`]).
     pub r95_m: f64,
     /// The track is coasting or uncertain: the vertical limit grows by conflict alert's allowance.
     pub poor: bool,
@@ -143,13 +143,10 @@ pub enum Reason {
     /// An untracked target within the reach of a controlled track that was not judged: it is judged
     /// against the other tracks only, so it is never read as clear.
     SkippedNeighbour,
-    /// The controlled track's 95 % radius is above [`MAX_R95_M`] or not a number: the pair would be
-    /// judged on a radius clipped to the cap, which is less uncertainty than the track has.
-    R95OverCap,
 }
 
 /// Every reason, in the order of [`Counts::not_judged`].
-pub const REASONS: [Reason; 22] = [
+pub const REASONS: [Reason; 21] = [
     Reason::NotControlled,
     Reason::UnderControl,
     Reason::NoAltitude,
@@ -171,7 +168,6 @@ pub const REASONS: [Reason; 22] = [
     Reason::PairBudget,
     Reason::AmbiguousFlight,
     Reason::SkippedNeighbour,
-    Reason::R95OverCap,
 ];
 
 /// The slot of a reason in [`Counts::not_judged`].
@@ -265,11 +261,6 @@ pub fn screen_controlled(t: &Target, p: &Params) -> Result<(), Reason> {
     if !t.controlled() {
         return Err(Reason::NotControlled);
     }
-    // A controlled track is not judged on a radius clipped to the cap (a radius that is not a
-    // number is unknown, not small).
-    if !(t.r95_m.is_finite() && t.r95_m >= 0.0 && t.r95_m <= MAX_R95_M) {
-        return Err(Reason::R95OverCap);
-    }
     Ok(())
 }
 
@@ -298,6 +289,23 @@ pub fn held_r95(r95_m: f64) -> f64 {
     }
 }
 
+/// The 95 % radius a controlled track is judged on: its own, whole, when it is a number that is not
+/// negative (a track with a radius over [`MAX_R95_M`] is judged on all of it, so that its alerts
+/// are those of the cap and more), and [`MAX_R95_M`] when it is not a number or is negative.
+pub fn controlled_r95(r95_m: f64) -> f64 {
+    if r95_m.is_finite() && r95_m >= 0.0 {
+        r95_m
+    } else {
+        MAX_R95_M
+    }
+}
+
+/// Whether a controlled track's radius is over [`MAX_R95_M`] or not a number: judged on more than
+/// the cap, or on the cap for want of a number.
+pub fn r95_over_cap(r95_m: f64) -> bool {
+    !(r95_m.is_finite() && (0.0..=MAX_R95_M).contains(&r95_m))
+}
+
 /// The limits of a pair as conflict alert widens them for poor tracks: the horizontal limit by
 /// both 95 % radii and the vertical limit by its allowance for each coasting or uncertain track.
 fn effective_limits(a: &Target, b: &Target, params: &Params) -> (f64, f64) {
@@ -307,7 +315,7 @@ fn effective_limits(a: &Target, b: &Target, params: &Params) -> (f64, f64) {
             v += COAST_V_ALLOWANCE_FT;
         }
     }
-    (params.h_m + held_r95(a.r95_m) + held_r95(b.r95_m), v)
+    (params.h_m + controlled_r95(a.r95_m) + held_r95(b.r95_m), v)
 }
 
 /// Judges one pair. The positions are in one plane, metres, the second relative to nothing in

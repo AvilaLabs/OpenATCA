@@ -192,6 +192,12 @@ fn lon_diff_deg(to: f64, from: f64) -> f64 {
     }
 }
 
+/// The copy of the longitude `lon` (a whole number of turns from it) nearest the longitude
+/// `centre`: the one to compare with an area that is about `centre` (OA-MSAW-093).
+fn near_lon(lon: f64, centre: f64) -> f64 {
+    centre + lon_diff_deg(lon, centre)
+}
+
 /// How far, in cells, an obstacle cell must lie on each side of an empty cell for it to count as an
 /// interior gap.
 const GAP_CELLS: i32 = 4;
@@ -522,17 +528,30 @@ impl Area {
 
     pub fn holds(&self, lat: f64, lon: f64) -> bool {
         match self {
-            Area::Box(s, n, w, e) => lat >= *s && lat <= *n && lon >= *w && lon <= *e,
+            Area::Box(s, n, w, e) => {
+                let lon = near_lon(lon, (w + e) / 2.0);
+                lat >= *s && lat <= *n && lon >= *w && lon <= *e
+            }
             Area::Circle(la, lo, r) => {
                 let dy = (lat - la) * 111_194.926_644_558_74;
-                let dx = (lon - lo) * 111_194.926_644_558_74 * la.to_radians().cos();
+                let dx = lon_diff_deg(lon, *lo) * 111_194.926_644_558_74 * la.to_radians().cos();
                 dx * dx + dy * dy <= r * r
             }
             Area::Polygon(v) => {
+                // The vertices as one piece: each the copy of its longitude nearest the first
+                // vertex's (a polygon is under half a turn wide), and the query the copy nearest
+                // the middle of them, so a polygon across the antimeridian is a polygon.
+                let first = v.first().map_or(0.0, |p| p.1);
+                let near = |x: f64| first + lon_diff_deg(x, first);
+                let (lo_x, hi_x) = v.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &(_, x)| {
+                    (lo.min(near(x)), hi.max(near(x)))
+                });
+                let lon = near_lon(lon, (lo_x + hi_x) / 2.0);
                 let mut inside = false;
                 let mut j = v.len().saturating_sub(1);
                 for (i, &(yi, xi)) in v.iter().enumerate() {
                     let (yj, xj) = v.get(j).copied().unwrap_or((yi, xi));
+                    let (xi, xj) = (near(xi), near(xj));
                     if (yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi {
                         inside = !inside;
                     }
@@ -553,13 +572,14 @@ impl Area {
         let cos = lat.to_radians().cos().max(0.01);
         match self {
             Area::Box(s, n, w, e) => {
+                let lon = near_lon(lon, (w + e) / 2.0);
                 let (ny, nx) = (lat.clamp(*s, *n), lon.clamp(*w, *e));
                 let (dy, dx) = ((lat - ny) * M, (lon - nx) * M * cos);
                 dx * dx + dy * dy <= radius_m * radius_m
             }
             Area::Circle(la, lo, r) => {
                 let dy = (lat - la) * M;
-                let dx = (lon - lo) * M * la.to_radians().cos();
+                let dx = lon_diff_deg(lon, *lo) * M * la.to_radians().cos();
                 (dx * dx + dy * dy).sqrt() <= r + radius_m
             }
             Area::Polygon(v) => {
@@ -567,7 +587,7 @@ impl Area {
                     return true;
                 }
                 if v.iter().any(|&(vy, vx)| {
-                    let (dy, dx) = ((vy - lat) * M, (vx - lon) * M * cos);
+                    let (dy, dx) = ((vy - lat) * M, lon_diff_deg(vx, lon) * M * cos);
                     dx * dx + dy * dy <= radius_m * radius_m
                 }) {
                     return true;
@@ -1112,7 +1132,7 @@ impl Floors {
         for a in self.airports.get(from..to).unwrap_or(&[]) {
             let (dy, dx) = (
                 (a.lat - clat) * M,
-                (a.lon - clon) * M * a.lat.to_radians().cos(),
+                lon_diff_deg(a.lon, clon) * M * a.lat.to_radians().cos(),
             );
             if (dx * dx + dy * dy).sqrt() + radius_m <= a.radius_m {
                 best = Some(match best {
@@ -2604,7 +2624,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         for a in f.airports.get(from..to).unwrap_or(&[]) {
             let (dy, dx) = (
                 (a.lat - clat) * M,
-                (a.lon - clon) * M * a.lat.to_radians().cos(),
+                lon_diff_deg(a.lon, clon) * M * a.lat.to_radians().cos(),
             );
             if (dx * dx + dy * dy).sqrt() + radius_m <= a.radius_m {
                 best = Some(match best {
@@ -3660,6 +3680,63 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             // A lookup far from the line is as before.
             assert_eq!(ix.highest_within(60.0, 0.0, 5000.0), FLOOR_NONE);
         }
+    }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn a_clearance_area_holds_and_overlaps_across_the_antimeridian_by_the_shorter_way_round() {
+        // 0.02 degree of longitude at 11 degrees north is 2.2 km: the two sides are that far apart.
+        let boxed = Area::Box(10.0, 12.0, -180.0, -179.9);
+        assert!(boxed.holds(11.0, -179.95));
+        assert!(!boxed.holds(11.0, 179.99));
+        assert!(boxed.overlaps(11.0, 179.99, 1_200.0));
+        assert!(!boxed.overlaps(11.0, 179.99, 1_000.0));
+        assert!(!boxed.overlaps(11.0, 179.5, 5_000.0));
+        // A box that stands east of the line the other way: the same by symmetry.
+        let east = Area::Box(10.0, 12.0, 179.9, 180.0);
+        assert!(east.holds(11.0, 179.95));
+        assert!(east.overlaps(11.0, -179.99, 1_200.0));
+        assert!(!east.overlaps(11.0, -179.99, 1_000.0));
+        assert!(!east.holds(11.0, -179.99));
+        let circle = Area::Circle(11.0, -179.99, 3_000.0);
+        assert!(circle.holds(11.0, 179.995));
+        assert!(!circle.holds(11.0, 179.9));
+        assert!(circle.overlaps(11.0, 179.99, 100.0));
+        assert!(!circle.overlaps(11.0, 179.9, 100.0));
+        // A polygon of one piece across the line, vertices on both sides of it.
+        let poly = Area::Polygon(vec![
+            (10.0, 179.9),
+            (12.0, 179.9),
+            (12.0, -179.9),
+            (10.0, -179.9),
+        ]);
+        for lon in [179.95, 179.99, 180.0, -179.99, -179.95] {
+            assert!(poly.holds(11.0, lon), "{lon}");
+        }
+        for lon in [0.0, 179.5, -179.5, 100.0] {
+            assert!(!poly.holds(11.0, lon), "{lon}");
+        }
+        assert!(poly.overlaps(11.0, 179.85, 8_000.0));
+        assert!(!poly.overlaps(11.0, 179.5, 8_000.0));
+        // An airport area across the line holds a lookup circle on the other side.
+        let mut f = Floors::new(None, None, None);
+        f.set_airports(vec![AirportArea {
+            lat: 11.0,
+            lon: -179.99,
+            radius_m: 10_000.0,
+            ceiling_ft: 3_000,
+            clearance_ft: 200,
+        }]);
+        assert_eq!(f.apt_at(11.0, 179.995, 1_000.0), (200, 3_000));
+        assert_eq!(f.apt_at(11.0, 179.5, 1_000.0), (FLOOR_NONE, FLOOR_NONE));
+        // The same areas through the grid: a query across the line is the linear scan.
+        let mut g = Floors::new(None, None, None);
+        g.set_areas(vec![(boxed, 400), (circle, 300)]);
+        assert_eq!(g.gtm_at(11.0, 179.99, 1_200.0), 400);
+        assert_eq!(g.gtm_at(11.0, -179.99, 1_200.0), 400);
+        assert_eq!(g.gtm_at(11.0, 179.995, 100.0), 300);
+        assert_eq!(g.gtm_at(11.0, 179.995, 600.0), 400);
+        assert_eq!(g.gtm_at(11.0, 100.0, 1_200.0), FLOOR_NONE);
     }
 
     // REQ: OA-MSAW-093

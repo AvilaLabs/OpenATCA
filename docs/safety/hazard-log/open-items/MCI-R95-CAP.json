@@ -2,5 +2,5 @@
   "type": "UNMET",
   "id": "MCI-R95-CAP",
   "revisit": true,
-  "detail": "A controlled track whose 95 % position radius is over 5,000 m (or not a number) is no longer judged: it is counted R95OverCap and the untracked targets near it are counted SkippedNeighbour, never clear. The 5,000 m cap on an untracked target's radius is still our own and still under-covers a long coast. Revisit after 0.1.0: set the cap from the distribution the report prints (p99, p99.9, max of both sides) and judge an untracked target on its full radius."
+  "detail": "A controlled track whose 95 % position radius is over 5,000 m is judged on all of it (a radius that is not a number or is negative, on the cap), so its alerts are a superset of those of the cap, and it is counted with the alert pairs it adds. Its reach is held to the 1,000 km range of the solver and a target in the part beyond is counted not judged, PositionOutOfRange, never clear. The 5,000 m cap on an untracked target's radius is still our own and still under-covers a long coast. Revisit after 0.1.0: set the cap from the distribution the report prints (p99, p99.9, max of both sides) and judge an untracked target on its full radius."
 }

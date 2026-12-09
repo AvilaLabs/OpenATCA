@@ -517,13 +517,32 @@ fn the_reach_adds_the_controlled_radius_and_the_widest_untracked_radius() {
         let f = run(&mut s, &tracks, &[0, 0], &[1]);
         assert_eq!(f.pairs_formed, 0, "{rc} {ru}: just past the reach");
     }
-    // A controlled radius over the 5,000 m cap is not held to it: the track is not judged (its
-    // pairs would be on a clipped radius) and its neighbour is marked, not clear.
-    let tracks = [north_of(1, 0.0, 9_000), north_of(2, 10_000.0, 0)];
+    // A controlled radius over the 5,000 m cap is not held to it: the track is judged on all of it, so
+    // a neighbour 12,000 m away is inside its limit of 14,000 m (the cap's would be 10,000 m): an
+    // alert the cap would not have given, counted.
+    let tracks = [north_of(1, 0.0, 9_000), north_of(2, 12_000.0, 0)];
     let f = run(&mut s, &tracks, &[0, 0], &[1]);
-    assert_eq!(f.pairs_formed, 0);
-    assert_eq!(f.controlled.count(Reason::R95OverCap), 1);
-    assert_eq!(f.untracked.count(Reason::SkippedNeighbour), 1);
+    assert_eq!((f.pairs_formed, f.alerts.len()), (1, 1));
+    assert_eq!(
+        (
+            f.over_cap_judged,
+            f.over_cap_alerts,
+            f.over_cap_extra_alerts
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(f.controlled.judged(), 1);
+    // A neighbour the cap's radius alerts on is an alert of the over-cap track and not an extra one.
+    let tracks = [north_of(1, 0.0, 9_000), north_of(2, 8_000.0, 0)];
+    let f = run(&mut s, &tracks, &[0, 0], &[1]);
+    assert_eq!(
+        (
+            f.over_cap_judged,
+            f.over_cap_alerts,
+            f.over_cap_extra_alerts
+        ),
+        (1, 1, 0)
+    );
     // The reach has a metre of margin too: with no radius the limit is 5,000 m, a pair 5,000.5 m
     // north is in the box (formed, predicted, clear) and one 5,001.5 m north is past it.
     let f = run(
@@ -1070,7 +1089,7 @@ fn radius_at(address: u32, north_m: f64, r95_m: u32) -> ObservedTrack {
 // REQ: OA-DSP-134
 #[test]
 fn an_untracked_target_near_a_track_not_judged_is_never_clear() {
-    use oa_terminal_aids::mci::Reason::{R95OverCap, SkippedNeighbour, TrackUnreliable};
+    use oa_terminal_aids::mci::Reason::{SkippedNeighbour, TrackUnreliable};
     // Reach of the skipped track: the 5,000 m limit, its own 50 m, the untracked 50 m and a metre.
     let (inside, outside) = (5_100.0, 5_103.0);
     for flag in [O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES] {
@@ -1087,10 +1106,7 @@ fn an_untracked_target_near_a_track_not_judged_is_never_clear() {
             f.untracked.clear, 1,
             "the one beyond the reach is judged clear"
         );
-        assert_eq!(
-            (f.skipped_neighbour_marks, f.over_cap_neighbour_marks),
-            (1, 0)
-        );
+        assert_eq!((f.skipped_neighbour_marks, f.over_cap_judged), (1, 0));
     }
     // No flag row: the same.
     let mut s = MciSession::new(&config(), 0);
@@ -1102,20 +1118,18 @@ fn an_untracked_target_near_a_track_not_judged_is_never_clear() {
     );
     assert_eq!(f.untracked.count(SkippedNeighbour), 1);
     assert_eq!(f.untracked.clear, 0);
-    // A radius over the cap: not judged, and its reach is its own radius, not the cap.
+    // A radius over the cap is judged, on all of it: a target 24,000 m away is inside 5,000 m, the
+    // 20,000 m of the radius and 50 m of its own, and one 25,200 m away is outside it.
     let mut s = MciSession::new(&config(), 0);
     let mut big = at(1, 0, 5_000);
     big.r95_mm = 20_000_000;
     let tracks = [big, radius_at(2, 24_000.0, 50), radius_at(3, 25_200.0, 50)];
     let f = run(&mut s, &tracks, &[0, 0, 0], &[1]);
-    assert_eq!(f.controlled.count(R95OverCap), 1);
-    assert_eq!(f.controlled.judged(), 0);
-    assert_eq!(f.untracked.count(SkippedNeighbour), 1);
+    assert_eq!(f.controlled.judged(), 1);
+    assert_eq!((f.over_cap_judged, f.skipped_neighbour_marks), (1, 0));
+    assert_eq!(f.alerts.len(), 1);
+    assert_eq!(f.alerts[0].untracked, 2);
     assert_eq!(f.untracked.clear, 1);
-    assert_eq!(
-        (f.skipped_neighbour_marks, f.over_cap_neighbour_marks),
-        (1, 1)
-    );
     // Near a skipped and a judged track: an alert stays an alert, no alert is not clear.
     let mut s = MciSession::new(&config(), 0);
     let tracks = [
@@ -1264,6 +1278,163 @@ fn the_cheap_rejection_forms_exactly_the_pairs_of_the_exact_plane() {
         formed_total += u64::from(formed);
     }
     assert!(formed_total > 500, "{formed_total}");
+}
+
+// The marks of the neighbours of a track not judged are those of the exact plane, with the
+// rejection by the longitude bound before the trigonometry; on a seeded case that binds the
+// budget, across 180 degrees and high up, the marks equal the unfiltered loop's count, and the
+// calls of the trigonometry fall to the neighbours that can be in reach.
+// REQ: OA-DSP-134
+#[test]
+fn the_marks_of_the_neighbours_of_a_skipped_track_equal_the_unfiltered_loops_with_fewer_trig_calls()
+{
+    let mut state = 20_261_210_u64;
+    let mut rnd = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 11) as f64) / ((1u64 << 53) as f64)
+    };
+    let (mut before_calls, mut after_calls, mut marks_total) = (0u64, 0u64, 0u64);
+    for (lat0, lon0) in [(60.0, 179.7), (0.0, 0.0), (80.0, -179.9), (-45.0, 90.0)] {
+        let mut tracks: Vec<ObservedTrack> = Vec::new();
+        let mut planned = Vec::new();
+        for k in 0..600u32 {
+            let controlled = k < 40;
+            // The band is wide in latitude (the lookup is by latitude) and the whole turn of
+            // longitude: most of what the latitude lets through is far away to the east.
+            let lat = lat0 + (rnd() - 0.5) * 1.0;
+            let lon = if controlled {
+                let l = lon0 + (rnd() - 0.5) * 0.4 / lat.to_radians().cos().max(0.05);
+                if l > 180.0 {
+                    l - 360.0
+                } else if l < -180.0 {
+                    l + 360.0
+                } else {
+                    l
+                }
+            } else {
+                rnd() * 360.0 - 180.0
+            };
+            let mut t = track(
+                k + 1,
+                (lat * 1.0e7) as i32,
+                (lon * 1.0e7) as i32,
+                5_000 + (rnd() * 800.0) as i32,
+            );
+            t.east_mmps = ((rnd() - 0.5) * 500_000.0) as i32;
+            t.north_mmps = ((rnd() - 0.5) * 500_000.0) as i32;
+            t.r95_mm = (rnd() * 4_000_000.0) as u32;
+            if controlled {
+                planned.push(k + 1);
+            }
+            tracks.push(t);
+        }
+        // Every controlled track is skipped (the tracker has an unconfirmed move on it).
+        let flags: Vec<u16> = (0..tracks.len())
+            .map(|k| if k < 40 { O_MOVE_UNCONFIRMED } else { 0 })
+            .collect();
+        let mut s = MciSession::new(&config(), 0);
+        crate::mci_session::OFFSET_CALLS.with(|n| n.set(0));
+        let f = run(&mut s, &tracks, &flags, &planned);
+        let calls = crate::mci_session::OFFSET_CALLS.with(|n| n.get());
+        // The reference: every target in the latitude range of each skipped track, in the plane
+        // of the midpoint latitude, against the reach of that track (its own radius, uncapped).
+        let held = |t: &ObservedTrack| (f64::from(t.r95_mm) / 1000.0).min(5_000.0);
+        let speed = |t: &ObservedTrack| {
+            oa_math::hypot(
+                f64::from(t.east_mmps) / 1000.0,
+                f64::from(t.north_mmps) / 1000.0,
+            )
+        };
+        let (ctl, unt) = tracks.split_at(40);
+        let fastest = unt.iter().map(speed).fold(0.0, f64::max);
+        let widest = unt.iter().map(held).fold(0.0, f64::max);
+        let m = 6_371_008.8 * std::f64::consts::PI / 180.0;
+        let (mut marks, mut candidates) = (0u32, 0u64);
+        for c in ctl {
+            let radius = f64::from(c.r95_mm) / 1000.0;
+            let reach = (5_000.0 + radius + widest + (speed(c) + fastest) * 60.0 + 1.0)
+                .min(oa_terminal_aids::mci::MAX_COORD_M);
+            let cl = f64::from(c.lat_e7) / 1e7;
+            for u in unt {
+                let ul = f64::from(u.lat_e7) / 1e7;
+                if (ul - cl).abs() * m > reach {
+                    continue;
+                }
+                candidates += 1;
+                let (co, uo) = (f64::from(c.lon_e7) / 1e7, f64::from(u.lon_e7) / 1e7);
+                let mut dlon = uo - co;
+                if dlon > 180.0 {
+                    dlon -= 360.0;
+                } else if dlon < -180.0 {
+                    dlon += 360.0;
+                }
+                let (_, cos) = oa_math::sin_cos((cl + ul) / 2.0 * std::f64::consts::PI / 180.0);
+                let scale = cos.abs().max(0.05);
+                let (east, north) = (dlon * scale * m, (ul - cl) * m);
+                if east.abs() <= reach && north.abs() <= reach {
+                    marks += 1;
+                }
+            }
+        }
+        assert_eq!(f.skipped_neighbour_marks, marks, "{lat0} {lon0}");
+        // The calls are the candidates the longitude bound lets through, fewer than the
+        // candidates of the unfiltered loop, which called for every one.
+        assert!(
+            calls >= u64::from(marks) && calls < candidates,
+            "{calls} {candidates} {marks}"
+        );
+        before_calls += candidates;
+        after_calls += calls;
+        marks_total += u64::from(marks);
+    }
+    assert!(marks_total > 50, "{marks_total}");
+    // Measured on this seeded case (4 frames of 40 skipped tracks and 560 targets): the calls of
+    // the trigonometry per frame fall from the candidates to those within the longitude bound.
+    eprintln!("MCI-TRIG before {before_calls} after {after_calls} marks {marks_total}");
+    assert!(
+        after_calls * 4 < before_calls,
+        "{after_calls} {before_calls}"
+    );
+}
+
+// A controlled track whose radius makes its reach longer than the range of the solver (1,000 km)
+// is judged on the part within it, and an untracked target in the part beyond is not judged and
+// is never clear; a target beyond the reach is clear.
+// REQ: OA-DSP-134
+#[test]
+fn a_target_beyond_the_range_of_the_solver_but_in_the_reach_of_a_huge_radius_is_not_judged() {
+    use oa_terminal_aids::mci::Reason::PositionOutOfRange;
+    let mut s = MciSession::new(&config(), 0);
+    let mut huge = at(1, 0, 5_000);
+    // The reach: 5,000 m, the 999,000 m radius, the widest untracked 50 m and a metre.
+    huge.r95_mm = 999_000_000;
+    let tracks = [
+        huge,
+        radius_at(2, 500_000.0, 50),
+        radius_at(3, 1_002_000.0, 50),
+        radius_at(4, 1_010_000.0, 50),
+    ];
+    let f = run(&mut s, &tracks, &[0, 0, 0, 0], &[1]);
+    assert_eq!(f.controlled.judged(), 1);
+    assert_eq!(f.over_cap_judged, 1);
+    // The target at 500 km is judged (an alert, inside 1,004,050 m); the one at 1,002 km is in
+    // the reach and past the range: not judged; the one at 1,010 km is past the reach: clear.
+    assert_eq!(f.alerts.len(), 1);
+    assert_eq!(f.alerts[0].untracked, 2);
+    assert_eq!(f.untracked.count(PositionOutOfRange), 1);
+    assert_eq!(f.untracked.clear, 1);
+    assert_eq!(f.untracked.inside + f.untracked.entering, 1);
+    // A track with the radius of the cap has none of it: the same targets are clear.
+    let mut small = at(1, 0, 5_000);
+    small.r95_mm = 5_000_000;
+    let tracks = [small, radius_at(3, 1_002_000.0, 50)];
+    let f = run(&mut s, &tracks, &[0, 0], &[1]);
+    assert_eq!(
+        (f.untracked.count(PositionOutOfRange), f.untracked.clear),
+        (0, 1)
+    );
 }
 
 // A frame whose tracks are unavailable judges nothing and the report says how many.

@@ -56,7 +56,7 @@
   after its last update (104 s for a last update at 100 s) and dropped, logged and its slot freed at the
   first tick more than 60 s after it (no tick after 160 s).
   - **Expected interval of a feed** (`tools/oa-regional-session/src/feed_interval.rs`, row w2-62). In the default
-    timing profile the regional session gives each track the expected interval of the surveillance feed it reports on: the
+    timing profile the regional session reads the expected interval of the surveillance feed it reports on: the
     median gap between the consecutive applied reports of one aircraft, over every aircraft of the feed, in the last 60 s of
     receipt time (one-second slots of 250 ms bins, 0 to 20 s and one for longer), read once a second from at least 100
     gaps, held to 1 to 15 s. The seconds in which the hold changes the figure are counted. With fewer gaps the

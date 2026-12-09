@@ -254,8 +254,14 @@ pub struct MciFrame {
     /// Untracked targets marked not judged because a controlled track near them was not judged
     /// (one per skipped track and target; a target near several counts for each).
     pub skipped_neighbour_marks: u32,
-    /// Of those marks, the ones for a controlled track whose 95 % radius is over the cap.
-    pub over_cap_neighbour_marks: u32,
+    /// Controlled tracks judged on a 95 % radius over the cap (or not a number, taken as the cap):
+    /// judged on all of the radius, never on less than the cap, so their alerts are those of the cap
+    /// and more.
+    pub over_cap_judged: u32,
+    /// Of the alert pairs, those of such a track, and of those the ones the cap's radius would not
+    /// have alerted (the extra).
+    pub over_cap_alerts: u32,
+    pub over_cap_extra_alerts: u32,
 }
 
 /// The run's totals, over every frame evaluated.
@@ -290,9 +296,12 @@ pub struct MciTotals {
     pub episodes_inside: u64,
     pub peak_alerts: u32,
     pub peak_second: u64,
-    /// [`MciFrame::skipped_neighbour_marks`] and [`MciFrame::over_cap_neighbour_marks`], summed.
+    /// [`MciFrame::skipped_neighbour_marks`], [`MciFrame::over_cap_judged`],
+    /// [`MciFrame::over_cap_alerts`] and [`MciFrame::over_cap_extra_alerts`], summed.
     pub skipped_neighbour_marks: u64,
-    pub over_cap_neighbour_marks: u64,
+    pub over_cap_judged: u64,
+    pub over_cap_alerts: u64,
+    pub over_cap_extra_alerts: u64,
     /// The 95 % radius of every track seen, controlled then untracked, in bins of
     /// [`R95_BIN_M`] metres, the last bin everything from [`R95_BINS`] - 1 bins up
     /// (the real hour's distribution for the cap of [`mci::MAX_R95_M`]).
@@ -392,6 +401,8 @@ pub struct MciSession {
 #[derive(Clone, Copy, Debug)]
 struct Band {
     reach_m: f64,
+    /// The reach before it is held to the range of the solver.
+    full_m: f64,
     start: usize,
     end: usize,
 }
@@ -446,9 +457,18 @@ fn speed_of(t: &Target) -> f64 {
     oa_math::hypot(t.vx_mps, t.vy_mps)
 }
 
+// The calls of `offsets_m` (each costs a sine and cosine), counted in tests: the work a
+// rejection before it saves.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OFFSET_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// East and north of `u` from `c`, metres: the longitude difference wrapped to the shorter way
 /// round, scaled by the cosine of the midpoint latitude.
 fn offsets_m(c: &Mover, u: &Mover) -> (f64, f64) {
+    #[cfg(test)]
+    OFFSET_CALLS.with(|n| n.set(n.get() + 1));
     let mut dlon = u.lon - c.lon;
     if dlon > 180.0 {
         dlon -= 360.0;
@@ -474,8 +494,6 @@ struct Mover {
     target: Target,
     /// More than one plan claims the address: counted `AmbiguousFlight` whatever its pairs came to.
     ambiguous: bool,
-    /// A controlled track not judged for a 95 % radius over the cap.
-    over_cap: bool,
 }
 
 /// The smallest east scale any pair of a band can have, from the cosine at the band's highest
@@ -596,7 +614,9 @@ impl MciSession {
         t.alerts_dropped += u64::from(f.alerts_dropped);
         t.unavailable_frames += u64::from(f.tracks_unavailable);
         t.skipped_neighbour_marks += u64::from(f.skipped_neighbour_marks);
-        t.over_cap_neighbour_marks += u64::from(f.over_cap_neighbour_marks);
+        t.over_cap_judged += u64::from(f.over_cap_judged);
+        t.over_cap_alerts += u64::from(f.over_cap_alerts);
+        t.over_cap_extra_alerts += u64::from(f.over_cap_extra_alerts);
         t.inside_frames += inside;
         t.entering_frames += held.saturating_sub(inside);
         t.episodes += new;
@@ -681,14 +701,13 @@ impl MciSession {
                 r95_m: f64::from(track.r95_mm) / 1000.0,
                 poor,
             };
-            let mut mover = Mover {
+            let mover = Mover {
                 address: track.address,
                 lat_e7: track.lat_e7,
                 lat: degrees(track.lat_e7),
                 lon: degrees(track.lon_e7),
                 target,
                 ambiguous,
-                over_cap: false,
             };
             // A controlled track that is not judged is kept placed: the untracked targets near it
             // are then not read as clear.
@@ -710,12 +729,14 @@ impl MciSession {
             self.frame.velocity_unknown += u32::from(still);
             if is_controlled {
                 match mci::screen_controlled(&target, &params) {
-                    Ok(()) => self.controlled.push(mover),
+                    Ok(()) => {
+                        self.frame.over_cap_judged += u32::from(mci::r95_over_cap(target.r95_m));
+                        self.controlled.push(mover);
+                    }
                     Err(why) => {
                         self.frame
                             .controlled
                             .add(&Judgement::NotJudged(unjudged(why)));
-                        mover.over_cap = why == Reason::R95OverCap;
                         self.skipped.push(mover);
                     }
                 }
@@ -730,14 +751,14 @@ impl MciSession {
     }
 
     /// The reach of a controlled track, metres: the horizontal limit plus its radius and the
-    /// widest untracked radius, plus what both can travel in the look-ahead and a metre.
+    /// widest untracked radius, plus what both can travel in the look-ahead and a metre. Not held
+    /// to the range of the solver: the part of it within `MAX_COORD_M` is judged, the rest marked.
     fn reach_of(params: &Params, radius_m: f64, speed_mps: f64, widest: f64, fastest: f64) -> f64 {
-        (params.h_m
+        params.h_m
             + radius_m
             + widest
             + (speed_mps + fastest) * params.look_ahead_s
-            + SCREEN_MARGIN_M)
-            .min(mci::MAX_COORD_M)
+            + SCREEN_MARGIN_M
     }
 
     fn judge_pairs(&mut self) {
@@ -760,13 +781,9 @@ impl MciSession {
         self.bands.clear();
         let mut exposure = 0u64;
         for c in &controlled {
-            let reach_m = Self::reach_of(
-                &params,
-                held_r95(&c.target),
-                speed_of(&c.target),
-                widest,
-                fastest,
-            );
+            let radius_m = mci::controlled_r95(c.target.r95_m);
+            let full_m = Self::reach_of(&params, radius_m, speed_of(&c.target), widest, fastest);
+            let reach_m = full_m.min(mci::MAX_COORD_M);
             let dlat = reach_m / M_PER_DEG;
             let start = untracked.partition_point(|u| u.lat < c.lat - dlat);
             let end = untracked
@@ -775,6 +792,7 @@ impl MciSession {
             exposure += (end - start) as u64;
             self.bands.push(Band {
                 reach_m,
+                full_m,
                 start,
                 end,
             });
@@ -839,7 +857,7 @@ impl MciSession {
                 ) * params.look_ahead_s;
                 if oa_math::hypot(east_m, north_m)
                     > params.h_m
-                        + held_r95(&c.target)
+                        + mci::controlled_r95(c.target.r95_m)
                         + held_r95(&u.target)
                         + closing_m
                         + SCREEN_MARGIN_M
@@ -866,6 +884,17 @@ impl MciSession {
                         }
                     }
                     Judgement::Alert(alert) => {
+                        if mci::r95_over_cap(c.target.r95_m) {
+                            // The cap's radius, which is what the pair was judged on before a
+                            // large radius was judged whole: did it alert on the pair?
+                            let mut clipped = c.target;
+                            clipped.r95_m = held_r95(&c.target);
+                            self.frame.over_cap_alerts += 1;
+                            self.frame.over_cap_extra_alerts += u32::from(!matches!(
+                                mci::judge_pair(&clipped, &target, &params),
+                                Judgement::Alert(_)
+                            ));
+                        }
                         self.keep_alert(c.address, u.address, &alert);
                         best.alert(&alert);
                         if let Some(slot) = self.worst.get_mut(offset) {
@@ -873,6 +902,11 @@ impl MciSession {
                         }
                     }
                 }
+            }
+            // A track whose reach is held to the range of the solver: the untracked targets in the
+            // part of the reach beyond it cannot be judged, and are not clear.
+            if band.full_m > reach_m {
+                self.mark_beyond_range(&untracked, c, band.full_m);
             }
             if c.ambiguous {
                 self.frame
@@ -924,7 +958,20 @@ impl MciSession {
         let end = untracked
             .partition_point(|u| u.lat <= s.lat + dlat)
             .max(start);
+        // As in `judge_pairs`: a target whose longitude difference, at the smallest east scale of
+        // the band, is already beyond the reach cannot pass the exact test, and costs no
+        // trigonometry.
+        let scale_floor = east_scale_floor(s.lat, reach_m);
         for (offset, u) in untracked.iter().enumerate().take(end).skip(start) {
+            let mut dlon = u.lon - s.lon;
+            if dlon > 180.0 {
+                dlon -= 360.0;
+            } else if dlon < -180.0 {
+                dlon += 360.0;
+            }
+            if dlon.abs() * scale_floor * M_PER_DEG > reach_m + SCREEN_MARGIN_M {
+                continue;
+            }
             let (east_m, north_m) = offsets_m(s, u);
             if east_m.abs() > reach_m || north_m.abs() > reach_m {
                 continue;
@@ -933,7 +980,39 @@ impl MciSession {
                 slot.refuse(Reason::SkippedNeighbour);
             }
             self.frame.skipped_neighbour_marks += 1;
-            self.frame.over_cap_neighbour_marks += u32::from(s.over_cap);
+        }
+    }
+
+    /// Marks every untracked target in the reach `full_m` of `c` that is outside the range of the
+    /// solver (`MAX_COORD_M` either way) not judged, [`Reason::PositionOutOfRange`]: it is within what
+    /// the track's radius and motion can reach, and cannot be judged, so it is never read as clear.
+    fn mark_beyond_range(&mut self, untracked: &[Mover], c: &Mover, full_m: f64) {
+        let dlat = full_m / M_PER_DEG;
+        let start = untracked.partition_point(|u| u.lat < c.lat - dlat);
+        let end = untracked
+            .partition_point(|u| u.lat <= c.lat + dlat)
+            .max(start);
+        let scale_floor = east_scale_floor(c.lat, full_m);
+        for (offset, u) in untracked.iter().enumerate().take(end).skip(start) {
+            let mut dlon = u.lon - c.lon;
+            if dlon > 180.0 {
+                dlon -= 360.0;
+            } else if dlon < -180.0 {
+                dlon += 360.0;
+            }
+            if dlon.abs() * scale_floor * M_PER_DEG > full_m + SCREEN_MARGIN_M {
+                continue;
+            }
+            let (east_m, north_m) = offsets_m(c, u);
+            if east_m.abs() > full_m || north_m.abs() > full_m {
+                continue;
+            }
+            if east_m.abs() <= mci::MAX_COORD_M && north_m.abs() <= mci::MAX_COORD_M {
+                continue;
+            }
+            if let Some(slot) = self.worst.get_mut(offset) {
+                slot.refuse(Reason::PositionOutOfRange);
+            }
         }
     }
 
@@ -1037,13 +1116,16 @@ pub fn report(totals: &MciTotals) -> String {
 fn radius_lines(totals: &MciTotals) -> String {
     let mut text = String::new();
     text.push_str(&format!(
-        "MCI: untracked target-frames not judged for a controlled track near them that was not judged (never clear) {} (of them for a radius over the cap {}); \
-         controlled radius over the cap of {} m {}, untracked {}\n",
+        "MCI: untracked target-frames not judged for a controlled track near them that was not judged (never clear) {}; \
+         controlled radius over the cap of {} m {}, untracked {}\n\
+         MCI: controlled tracks judged on a radius over the cap (the whole radius, never less than the cap) {}; alert pairs of them {}, of which the cap's radius would not have alerted {}\n",
         totals.skipped_neighbour_marks,
-        totals.over_cap_neighbour_marks,
         mci::MAX_R95_M,
         totals.r95_above(0, mci::MAX_R95_M),
-        totals.r95_above(1, mci::MAX_R95_M)
+        totals.r95_above(1, mci::MAX_R95_M),
+        totals.over_cap_judged,
+        totals.over_cap_alerts,
+        totals.over_cap_extra_alerts
     ));
     for (side, name) in [(0, "controlled"), (1, "untracked")] {
         let at = |q: f64| {

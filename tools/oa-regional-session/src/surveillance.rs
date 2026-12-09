@@ -50,9 +50,9 @@ use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_config, tracker_counts,
     tracker_last_update_ns, tracker_live_iter, tracker_new, tracker_newest_update_ns,
-    tracker_set_expected_interval, tracker_stats, tracker_update, Measurement, OutRow, TrackOutput,
-    Tracker, TrackerStats, DEFAULT_CONFIG, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST,
-    O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
+    tracker_stats, tracker_update, Measurement, OutRow, TrackOutput, Tracker, TrackerStats,
+    DEFAULT_CONFIG, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT,
+    O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
@@ -4228,10 +4228,12 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
     Ok(())
 }
 
-/// Reads the gap an applied report closed on its track into the feed's expected interval, and gives
-/// the track the feed's figure (row w2-62, OA-TRK-012). Only for the default timing profile, whose
-/// interval is the configured one second, and only for a track the radar fusion does not set the
-/// interval of; a feed with too few gaps leaves the configured interval.
+/// Reads the gap an applied report closed on its track into the feed's expected interval (row
+/// w2-62, OA-TRK-012). Only for the default timing profile, whose interval is the configured one
+/// second; a feed with too few gaps leaves the configured interval. The tracker is given nothing:
+/// the figure is read by [`coasting_label`] for the label of a row, and by no timing of the tracker
+/// (the confirm window, the move decisions and the uncertain rows read the configured interval, or
+/// the fusion's own).
 fn note_feed_gap(
     s: &mut Surveillance,
     event: &NormalizedEvent,
@@ -4250,13 +4252,6 @@ fn note_feed_gap(
         }
     } else {
         s.feed_interval.advance(event.receipt_ns);
-    }
-    if s.fusion.is_none() {
-        tracker_set_expected_interval(
-            &mut s.tracker,
-            event.identity.aircraft_address,
-            s.feed_interval.interval_ns(),
-        );
     }
 }
 
@@ -5346,7 +5341,9 @@ fn append_current_track_row(
         north_mmps: fixed_i32(f64::from(row.vel_north_mps) * 1000.0)?,
         r95_mm: radius_mm as u32,
     });
-    prepared.flags.push(row.flags);
+    prepared
+        .flags
+        .push(coasting_label(s, address, time_ns, row.flags));
     let mut ca_flags = 0;
     if coasting_by_report_age(s, address, time_ns, row.flags) {
         ca_flags |= F_COAST;
@@ -5524,6 +5521,30 @@ fn msaw_vrate(row: &OutRow, own_fpm: Option<i32>) -> (f32, u16) {
     let known = std_fps <= RATE_KNOWN_MAX_STD_FPS;
     let rate = oa_msaw::conservative_vrate_fpm(f64::from(row.vrate_fpm), std_fps, known, own_fpm);
     (rate, if known { 0 } else { oa_msaw::F_RATE_UNKNOWN })
+}
+
+/// The flags of a row as the scope and the counts take them: the tracker's, with the coasting
+/// label judged by the feed's expected interval (row w2-62, OA-TRK-012) in place of the configured
+/// one, when the feed has a figure and the radar fusion is not in the session (it sets the
+/// interval of its own tracks). A track coasts after `coast_after_intervals` of them without a
+/// report. Only the label changes; the tracker's own flags, and the safety nets
+/// ([`coasting_by_report_age`]), are as they were without the figure.
+fn coasting_label(s: &Surveillance, address: u32, time_ns: i64, flags: u16) -> u16 {
+    let interval = s.feed_interval.interval_ns();
+    if interval <= 0 || s.fusion.is_some() {
+        return flags;
+    }
+    let limit = tracker_config(&s.tracker)
+        .coast_after_intervals
+        .saturating_mul(interval);
+    let coasting = tracker_last_update_ns(&s.tracker, address)
+        .and_then(|last| time_ns.checked_sub(last))
+        .is_none_or(|age| age > limit);
+    if coasting {
+        flags | O_COAST
+    } else {
+        flags & !O_COAST
+    }
 }
 
 /// Whether the safety nets treat the track as coasting at `time_ns`: its row says so, or its
@@ -11866,15 +11887,91 @@ mod tests {
     fn a_feed_that_reports_every_five_seconds_does_not_read_as_coasting_between_reports(
     ) -> Result<(), String> {
         // Last report at 61 s: 4 s after it is 65, 14 s is 75, 16 s is 77. The feed's figure is
-        // 5.125 s, so three of them are 15.375 s.
+        // 5 s, so three of them are 15 s.
         let (coasting, feed) = five_second_feed(150, &[65, 75, 77])?;
         assert_eq!(coasting, [false, false, true]);
-        assert_eq!(feed, (5_125_000_000, 0));
+        assert_eq!(feed, (5_000_000_000, 0));
         // Too few gaps in the window for a figure: the configured second stands, so the aircraft
         // is coasting 4 s after its last report, and the feed shows none.
         let (coasting, feed) = five_second_feed(5, &[65, 75])?;
         assert_eq!(coasting, [true, true]);
         assert_eq!(feed, (0, 0));
+        Ok(())
+    }
+
+    /// The track of aircraft 1 in a feed that reports every 5 s, which jumps 0.5 degree north at 36 s,
+    /// is not heard at 41 and 46 s and goes on from there at the new place (a move the gate refuses
+    /// and the confirm window decides, 15 s after it started), second by second to 100 s: its flags without the coasting label, the tracker's counts of moves, and
+    /// the feed's figure at the end. `feed_off` takes no gaps.
+    fn thinned_feed_with_a_jump(
+        feed_off: bool,
+    ) -> Result<(Vec<(i64, u16)>, String, i64, usize), String> {
+        let mut s = surveillance_new(test_model(), test_config(100.0))?;
+        if feed_off {
+            s.feed_interval.switch_off();
+        }
+        let mut sequence = 0u64;
+        let mut rows = Vec::new();
+        let mut last_stats = String::new();
+        for time in 1..=100_i64 {
+            let now = time * SECOND_NS;
+            surveillance_begin(&mut s, now)?;
+            if time <= 96 && (time - 1) % 5 == 0 {
+                for address in 1..=150u32 {
+                    // Aircraft 1 is not heard at 41 and 46.
+                    if address == 1 && (time == 41 || time == 46) {
+                        continue;
+                    }
+                    sequence += 1;
+                    let mut event = position(now, now, address, sequence);
+                    event.identity.flight_gufi = u128::from(address);
+                    if address == 1 && time >= 36 {
+                        if let EventKind::Position { latitude_e7, .. } = &mut event.kind {
+                            *latitude_e7 += 5_000_000;
+                        }
+                    }
+                    surveillance_event(&mut s, &event)?;
+                }
+            }
+            let frame = surveillance_finish(&mut s, None)?;
+            if let Some((_, flags)) = frame
+                .tracks
+                .iter()
+                .zip(&frame.flags)
+                .find(|(track, _)| track.address == 1)
+            {
+                rows.push((time, *flags & !O_COAST));
+            }
+            last_stats = format!("{:?}", frame.tracker_stats);
+        }
+        // The tracks the tracker holds an expected interval of their own for: none (that is the
+        // fusion's, and the confirm window and the other timings read it).
+        let own = oa_track::tracker_buffers(&s.tracker)
+            .expected_ns
+            .iter()
+            .filter(|n| **n != 0)
+            .count();
+        Ok((rows, last_stats, feed_expected_interval(&s).0, own))
+    }
+
+    // REQ: OA-TRK-012
+    #[test]
+    fn the_feeds_interval_changes_the_coasting_label_and_nothing_the_tracker_decides(
+    ) -> Result<(), String> {
+        let (on_rows, on_stats, on_feed, on_own) = thinned_feed_with_a_jump(false)?;
+        let (off_rows, off_stats, off_feed, off_own) = thinned_feed_with_a_jump(true)?;
+        // The figure is in force with it on and not with it off.
+        assert_eq!((on_feed, off_feed), (5 * SECOND_NS, 0));
+        // The move was seen by the tracker, and what it did with it is the same: the moves
+        // confirmed, rolled back and left undecided, every flag but the label, second by second.
+        assert!(
+            on_stats.contains("moves_confirmed") && !off_rows.is_empty(),
+            "{on_stats}"
+        );
+        // No track was given an interval of its own, so the tracker times everything as it did.
+        assert_eq!((on_own, off_own), (0, 0));
+        assert_eq!(on_stats, off_stats);
+        assert_eq!(on_rows, off_rows);
         Ok(())
     }
 
@@ -11909,7 +12006,7 @@ mod tests {
             label = at(&mut s, time)?;
         }
         let label = label.ok_or("the aircraft has no row at 65 s")?;
-        // 4 s after the last report of a feed of 5.125 s: the label is not coasting, the nets'
+        // 4 s after the last report of a feed of 5 s: the label is not coasting, the nets'
         // coasting is, as with the configured second (3 of them, 3 s).
         assert_eq!(label & O_COAST, 0);
         assert!(coasting_by_report_age(&s, 1, 65 * SECOND_NS, label));
