@@ -441,6 +441,22 @@ mod tests {
         assert!(!ix.entries.is_empty());
         // The count taken before the allocation is the count of entries pushed.
         assert_eq!(ix.entries.len(), ix.entries.capacity());
+        // And of each corridor alone, whatever its shape: a count that is short or long by a whole
+        // row of cells leaves the allocation not the size of the entries (a count half of the
+        // true one would not, so the shapes are many).
+        let mut shapes = [0usize; 4];
+        for k in 0..120 {
+            let mut c = random_corridor(&mut r);
+            c.thr_lon_e7 = if k % 3 == 0 {
+                1_799_000_000 + r.pick(2_000_000) as i32
+            } else {
+                c.thr_lon_e7
+            };
+            let (_cfg, one) = index_of(vec![c]);
+            assert_eq!(one.entries.len(), one.entries.capacity(), "{k}: {c:?}");
+            shapes[(one.entries.len() % 4).min(3)] += 1;
+        }
+        assert!(shapes.iter().filter(|n| **n > 0).count() >= 2, "{shapes:?}");
         // The two corridors at the line share cells on both sides of it.
         assert!(ix.entries.iter().any(|&(_, b, _)| b == -1_800));
         assert!(ix.entries.iter().any(|&(_, b, _)| b == 1_799));
