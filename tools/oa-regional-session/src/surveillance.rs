@@ -3459,11 +3459,18 @@ static MEASUREMENT_VRATE_BOUND_FPM: core::sync::atomic::AtomicU32 =
 /// range the conflict alert accepts for it. Not for a live session: the adaptation value is
 /// [`CA_VRATE_BOUND_FPM`].
 pub fn set_measurement_vrate_bound_fpm(fpm: u32) -> Result<(), String> {
+    check_measurement_vrate_bound_fpm(fpm)?;
+    MEASUREMENT_VRATE_BOUND_FPM.store(fpm, core::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// Whether the conflict alert accepts `fpm` as the default bound: from its least bound up to, and
+/// not including, the largest vertical rate a row may carry.
+fn check_measurement_vrate_bound_fpm(fpm: u32) -> Result<(), String> {
     let (low, high) = (oa_ca::MIN_VRATE_BOUND_FPM, oa_ca::MAX_ABS_VRATE_FPM);
     if f64::from(fpm) < low || f64::from(fpm) >= high {
         return Err(format!("the bound {fpm} is outside {low} to {high} ft/min"));
     }
-    MEASUREMENT_VRATE_BOUND_FPM.store(fpm, core::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 
@@ -12116,6 +12123,85 @@ mod tests {
         let (pairs, rate_pairs) = s.rate_stats.pairs();
         assert_eq!((pairs, rate_pairs), (1, 0));
         Ok(())
+    }
+
+    // REQ: OA-CA-065
+    #[test]
+    fn a_reported_rate_that_widens_the_bound_to_exactly_the_default_is_given_and_one_more_is_not(
+    ) -> Result<(), String> {
+        let mut s = surveillance_new(test_model(), test_config(100.0))?;
+        let t0 = 1_000 * SECOND_NS;
+        // 1.2 times 8,333 rounded up is 10,000, the default: given. 8,334 is 10,001: not trusted.
+        note_baro_evidence(&mut s, 5, t0 - SECOND_NS, 5_000, Some(8_333));
+        note_baro_evidence(&mut s, 6, t0 - SECOND_NS, 5_000, Some(8_334));
+        assert_eq!(reported_rate_outcome(&s, 5, t0).1, 0);
+        assert_eq!(reported_rate_outcome(&s, 6, t0).1, 4);
+        Ok(())
+    }
+
+    // REQ: OA-CA-065
+    #[test]
+    fn the_cause_of_an_unknown_rate_reads_its_evidence_and_its_age_apart() {
+        // Cause = altitude * 12 + evidence * 4 + age bucket.
+        assert_eq!(
+            rate_cause_name(5),
+            "no altitude, newest report without a rate, 1 to 5 s"
+        );
+        assert_eq!(
+            rate_cause_name(9),
+            "no altitude, newest report with a rate, 1 to 5 s"
+        );
+        assert_eq!(
+            rate_cause_name(12 + 4),
+            "altitude, newest report without a rate, up to 1 s old"
+        );
+    }
+
+    // REQ: OA-TRK-012
+    #[test]
+    fn a_session_on_a_timing_profile_of_its_own_takes_no_gaps_for_the_feeds_interval(
+    ) -> Result<(), String> {
+        let run = |profile: TrackerTimingProfile| -> Result<Surveillance, String> {
+            let mut s = surveillance_new(test_model(), test_config(100.0))?;
+            s.profile.tracker_timing = profile;
+            let mut sequence = 0u64;
+            for time in 1..=40_i64 {
+                let now = time * SECOND_NS;
+                surveillance_begin(&mut s, now)?;
+                for address in 1..=6u32 {
+                    sequence += 1;
+                    let mut event = position(now, now, address, sequence);
+                    event.identity.flight_gufi = u128::from(address);
+                    surveillance_event(&mut s, &event)?;
+                }
+                surveillance_finish(&mut s, None)?;
+            }
+            Ok(s)
+        };
+        let default = run(TrackerTimingProfile::DefaultV1)?;
+        assert_eq!(feed_expected_interval(&default), (SECOND_NS, 0));
+        let (low, high, reads) = feed_hold_counts(&default);
+        assert_eq!((low, high), (0, 0));
+        assert!(reads >= 10, "{reads}");
+        let (pairs, rate_pairs) = rate_stats(&default).pairs();
+        assert_eq!(pairs, 6 * 39);
+        assert!(rate_pairs <= pairs);
+        let archived = run(TrackerTimingProfile::ArchivedFixed10_30_120V1)?;
+        assert_eq!(feed_expected_interval(&archived), (0, 0));
+        assert_eq!(feed_hold_counts(&archived), (0, 0, 0));
+        assert_eq!(archived.feed_interval.gaps(), 0);
+        assert_eq!(rate_stats(&archived).pairs().0, 6 * 39);
+        Ok(())
+    }
+
+    // REQ: OA-CA-064
+    #[test]
+    fn a_measurement_bound_is_taken_from_the_least_to_just_under_the_largest_rate() {
+        assert!(check_measurement_vrate_bound_fpm(1_999).is_err());
+        assert!(check_measurement_vrate_bound_fpm(2_000).is_ok());
+        assert!(check_measurement_vrate_bound_fpm(59_999).is_ok());
+        assert!(check_measurement_vrate_bound_fpm(60_000).is_err());
+        assert!(check_measurement_vrate_bound_fpm(0).is_err());
     }
 
     // REQ: OA-CA-064

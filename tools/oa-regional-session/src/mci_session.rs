@@ -857,7 +857,7 @@ impl MciSession {
                 } else if dlon < -180.0 {
                     dlon += 360.0;
                 }
-                if dlon.abs() * scale_floor * M_PER_DEG > reach_m + SCREEN_MARGIN_M {
+                if dlon.abs() * scale_floor / M_PER_DEG > reach_m + SCREEN_MARGIN_M {
                     continue;
                 }
                 let mut target = u.target;
