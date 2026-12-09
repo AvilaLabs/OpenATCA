@@ -122,6 +122,7 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             flight_callsign: Some(callsign("UAL4321")),
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,
@@ -132,6 +133,7 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,
@@ -142,6 +144,7 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,
@@ -223,6 +226,7 @@ fn regional_policy_rejects_over_capacity_sorted_complete_input_atomically() {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,
@@ -243,6 +247,7 @@ fn regional_policy_accepts_its_exact_capacity_boundary() {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,
@@ -275,6 +280,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        identity_claims: 0,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,
@@ -287,6 +293,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        identity_claims: 0,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,
@@ -300,6 +307,7 @@ fn regional_policy_rejects_each_detail_that_disagrees_with_target_state() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        identity_claims: 0,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,
@@ -1249,6 +1257,7 @@ fn draw_detail(t: &Target, detail: TrafficBlockDetail) -> (DisplayList, TrafficS
         flight_callsign: matches!(detail, TrafficBlockDetail::Full).then(|| callsign("UAL1")),
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        identity_claims: 0,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,
@@ -1491,6 +1500,17 @@ fn draw_with_doubt(
     ground: TrafficGround,
     flight_plan_in_doubt: bool,
 ) -> (DisplayList, TrafficStats) {
+    draw_with_claims(target, detail, ground, flight_plan_in_doubt, 0)
+}
+
+/// As [`draw_with_doubt`], with the policy's identity claims.
+fn draw_with_claims(
+    target: Target,
+    detail: TrafficBlockDetail,
+    ground: TrafficGround,
+    flight_plan_in_doubt: bool,
+    identity_claims: u8,
+) -> (DisplayList, TrafficStats) {
     let mut set = targets_new(1).unwrap();
     targets_push(&mut set, &target).unwrap();
     let policy = [TrafficBlockPolicy {
@@ -1499,6 +1519,7 @@ fn draw_with_doubt(
         flight_callsign: (detail == TrafficBlockDetail::Full).then(|| callsign("UAL1")),
         ground,
         flight_plan_in_doubt,
+        identity_claims,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,
@@ -1923,6 +1944,7 @@ fn policy_flags_add_only_the_doubt_bit() {
         flight_callsign: None,
         ground,
         flight_plan_in_doubt,
+        identity_claims: 0,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,
@@ -1995,6 +2017,52 @@ fn the_policy_raises_fp_at_every_block_level() {
     let mut bad = measured(1);
     bad.flags = T_FLIGHT_PLAN_DOUBT;
     assert!(targets_push(&mut set, &bad).is_err());
+}
+
+// `ADR?` and `CS2?` come from the block policy's identity claims (OA-TRK-448): after the tags of the
+// flags (and `FP?`) and before the point-out tag, at every block level, one word each, in that order,
+// and nothing when the claims are zero. The target's flags keep their sixteen bits.
+// Derivation: a full block with `ID? LQ` shows `ID? LQ ADR?` with the address claim, `ID? LQ CS2?`
+// with the callsign claim and `ID? LQ ADR? CS2?` with both; an altitude-only block shows the same
+// row; a symbol-only block with no flag shows just the claims, and nothing without them.
+// REQ: OA-DSP-173
+#[test]
+fn the_policy_raises_adr_and_cs2_at_every_block_level_after_the_flag_tags() {
+    let mut t = measured(1);
+    t.flags = T_IDENTITY_UNCONFIRMED | T_LOW_QUALITY;
+    let ground = TrafficGround::NotReported;
+    for (claims, row) in [
+        (0, "ID? LQ"),
+        (CLAIM_ADDRESS, "ID? LQ ADR?"),
+        (CLAIM_CALLSIGN, "ID? LQ CS2?"),
+        (CLAIM_ADDRESS | CLAIM_CALLSIGN, "ID? LQ ADR? CS2?"),
+    ] {
+        let (l, _) = draw_with_claims(t, TrafficBlockDetail::Full, ground, false, claims);
+        assert_eq!(block_lines(&l)[2], row, "full {claims}");
+        let (l, _) = draw_with_claims(t, TrafficBlockDetail::AltitudeOnly, ground, false, claims);
+        assert_eq!(block_lines(&l)[1], row, "altitude only {claims}");
+        assert!(is_tag_line(row));
+    }
+    t.flags = 0;
+    t.alt_ft = NO_ALT;
+    t.vrate_fpm = NO_VRATE;
+    for (claims, row) in [
+        (CLAIM_ADDRESS, "ADR?"),
+        (CLAIM_CALLSIGN, "CS2?"),
+        (CLAIM_ADDRESS | CLAIM_CALLSIGN, "ADR? CS2?"),
+    ] {
+        let (l, _) = draw_with_claims(t, TrafficBlockDetail::SymbolOnly, ground, false, claims);
+        assert_eq!(block_lines(&l), [row], "symbol only {claims}");
+    }
+    let (l, _) = draw_with_claims(t, TrafficBlockDetail::SymbolOnly, ground, false, 0);
+    assert!(block_lines(&l).is_empty());
+    // A bit that is no claim draws nothing.
+    let (l, _) = draw_with_claims(t, TrafficBlockDetail::SymbolOnly, ground, false, 4);
+    assert!(block_lines(&l).is_empty());
+    assert!(doubt_or_claim_present(0, CLAIM_ADDRESS));
+    assert!(doubt_or_claim_present(0, CLAIM_CALLSIGN));
+    assert!(!doubt_or_claim_present(0, 0));
+    assert!(doubt_or_claim_present(T_LOW_QUALITY, 0));
 }
 
 // `doubt_tags_present` is true for exactly the flags of the short line: every bit but the
@@ -2554,6 +2622,7 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        identity_claims: 0,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,
@@ -3156,6 +3225,7 @@ fn a_blocks_own_leader_replaces_the_styles_and_the_line_follows_the_block() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        identity_claims: 0,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,
@@ -3649,6 +3719,7 @@ fn the_span_builder_applies_the_block_policy() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        identity_claims: 0,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,
@@ -3912,6 +3983,7 @@ fn draw_detail_pair(detail: TrafficBlockDetail) -> (DisplayList, TrafficStats) {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,

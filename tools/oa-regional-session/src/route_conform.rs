@@ -917,6 +917,7 @@ mod tests {
             flight_callsign: Some(*name),
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,

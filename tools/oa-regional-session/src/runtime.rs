@@ -4394,6 +4394,7 @@ fn execute(
                 // The session sets the ground state when it takes the policy.
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched),
+                identity_claims: 0,
                 assigned_ft: conformance_levels.0,
                 interim_ft: conformance_levels.1,
                 owner_unit: view.and_then(|row| stated_owner(&row)),

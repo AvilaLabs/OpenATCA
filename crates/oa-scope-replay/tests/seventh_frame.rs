@@ -135,6 +135,7 @@ fn policy_and_notice_size_reach_the_frame_whether_or_not_marks_are_given() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        identity_claims: 0,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,

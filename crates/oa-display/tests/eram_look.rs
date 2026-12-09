@@ -405,6 +405,7 @@ fn the_unknown_owner_mark_is_on_the_callsign_of_a_full_block_and_the_altitude_of
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        identity_claims: 0,
         assigned_ft: None,
         interim_ft: None,
         owner_unit: None,
