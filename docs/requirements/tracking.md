@@ -145,6 +145,47 @@
     `init_window_extended`.
   - **Evidence.** On scored scenarios where a garbled address recurs on a real track in 30% of its
     reports, the window adds no false track.
+- **OA-TRK-448** A track whose address or callsign is claimed from two places says so, for 60 s, on its data
+  block (OA-DSP-173), and nothing else about it changes: no position, association, gate, alert or output row.
+  - **Two sources are not told apart.** A normalized position event carries no source identity (it has the source
+    kind and the centre only) and the session gives every ADS-B measurement sensor 1, so two ADS-B sources, two
+    receivers or two feeds, cannot be told apart today. The claims below are therefore found from the reports
+    themselves, whichever feed carried them. Radar disagreement with an address is `RADAR?` (the
+    fusion), and two radars on one radar-only track are `2AC?` (OA-TRK-429, OA-TRK-431); this requirement adds
+    what neither covers.
+  - **Address, `ADR?`.** A report of the address implies a speed over 1,000 kt and a distance over 1 nm from the
+    address's previous report (a jump), and a later report within 30 s of the jump is within 1 nm of the position
+    before it (the jump back). The claim lasts 60 s from the jump back. One jump alone is a move and stays
+    `MOV?` (OA-TRK-348). Reports are taken in source-time order; a report not newer than the last is ignored.
+  - **Callsign changed, `CS?`.** An address reports callsign A, then B, then A again, the second A within 60 s of
+    the change to B. One change is normal and is not a claim. The claim lasts 60 s from the return; the block shows
+    the address in place of the callsign, as the callsign conflict does, and the tag `CS?`.
+  - **Callsign held twice, `CS2?`.** Two addresses each reported the same callsign within the last 60 s, the
+    callsign has a usable shape, and the pair is not a formation. A usable shape is an airline callsign (three
+    letters, a digit, then up to three letters or digits), a US registration (N, a digit 1 to 9, then up to four
+    letters or digits) or five letters (a foreign registration without its hyphen). Anything else is not a callsign
+    for this rule and is counted (`callsign_not_usable`). A formation is two addresses of the US military block
+    (0xAE0000 to 0xAFFFFF) within 5 nm (9,260 m, inclusive) of each other by their last reports.
+  - **Figures and their sources.** All are ours. 1,000 kt: the repository takes it from RTCA DO-260B, 2.2.3.2.6.1
+    (the airborne ground-speed field maximum, `MAX_TRACK_SPEED_MPS`); the paragraph has not been read against the
+    standard, so the figure is ours until it is. 1 nm: the distance the tag audit already uses for two places of
+    one address. 30 s: inside one confirmation interval (20 s, `ADSB_CONFIRM_WINDOW_NS`) with margin. 60 s: the
+    drop age (OA-TRK-012), so a claim never outlives the track it describes. 5 nm: element spacing measured up to
+    2.6 km on the real hour, with margin; JO 7110.65 treats a standard formation as one aircraft. The shapes and
+    the military block are ours; the block is the US allocation of ICAO Annex 10 Vol III.
+  - **Measured on the real 17 Nov 2026 hour** (`regional-identity-measure`, CI): 2 out-and-back jumps, 120
+    track-seconds on 2 tracks; 9 callsign changes back, 540 track-seconds on 9 tracks; 17 callsigns held by two
+    live addresses in 1,388 reports, of which 16 callsigns (1,374 reports) have no usable shape (00000000, TEST,
+    VFR and the like, and the military element callsigns such as BLEED31 and GOLD41, which have four letters) and
+    one, N898PJ on two addresses 593 m apart, is tagged: `CS2?` 456 track-seconds on 2 tracks.
+  - **Flight plans.** Two live flights claiming one address (`C_ADDRESS_TWICE`) already give `FP?` on that
+    aircraft (`AmbiguousAddress`, OA-DSP-085). Two live flights with one callsign, departure and arrival
+    (`C_TFMS_KEY_TWICE`) are counted in the flight driver's conflict counts and are not yet on the scope.
+  - **Bounds.** The session keeps at most `max_tracks` addresses for the claims and four holders of one callsign.
+    An address or holder that does not fit is counted (`refused_full`, `holders_full`) and gets no claim.
+  - **Tests.** `identity_book.rs`: each edge of the jump (1,846 m and 1,857 m, 464 and 619 m/s), of the 30 s and
+    60 s windows (at, and one nanosecond over), of the change back and of the holders, the formation at 9,251 m and
+    9,274 m, and the full book. `identity_claims.rs`: each shape at its edges.
 - **OA-TRK-449** The 60 s of OA-TRK-418, the longest time a tentative track of an ICAO address waits for
   its second report, is a figure of ours, not one set by a standard. No FAA order, ICAO or EUROCONTROL
   document and no DO-260B paragraph that we have read gives a time after which a first report is

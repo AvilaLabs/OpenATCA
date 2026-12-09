@@ -1286,6 +1286,17 @@ frame of their feed has been fed (as the ADS-B table is).
     notice, which it never pushes out): it is dropped first for room and `+N MORE NOTICES` says so. It is drawn in the
     status strip's colour for that row. A ghost can be up to 20 km from its aircraft, so an aircraft at the picture's
     edge can have a ghost outside it; a test stages that.
+- **OA-DSP-173** The identity claims of OA-TRK-448 are drawn with the other tags of the block, after the tags of the
+  flags and `FP?` and before the point-out tag, at every block level that shows doubt tags: `ADR?` for an
+  address reported from two places, `CS2?` for a usable callsign held by two live addresses. A callsign that
+  changed and changed back shows the callsign-conflict tag `CS?` and the address in place of the callsign. They are
+  carried by the block policy (`TrafficBlockPolicy::identity_claims`), not by a target's flags, whose sixteen bits
+  are all in use, so `Target` (176 bytes) and every digest of targets are unchanged. They are drawn in the block's own
+  ink, never red, change no position, association, symbol or alert, and a frame with no claim is byte for byte the
+  frame it was. A symbol-only block with a claim has the one-line block of a doubt tag
+  (`doubt_or_claim_present`). The words are in the tag words of `is_tag_line`.
+  - **Tests.** `the_policy_raises_adr_and_cs2_at_every_block_level_after_the_flag_tags` and
+    `a_callsign_that_changed_back_raises_the_conflict_bit_through_the_policy`.
 - **OA-DSP-131** A track whose tracker output carries `O_CODE_CONFLICT` (OA-TRK-429: two radars report different
   discrete transponder codes on one radar-only track, so it may be two close aircraft) or `O_RADARS_SPLIT`
   (OA-TRK-431: two radars' plots of one radar-only track follow different paths) carries the tag `2AC?` on its

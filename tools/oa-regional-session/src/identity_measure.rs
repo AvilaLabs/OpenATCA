@@ -186,10 +186,7 @@ impl Measure {
                 }
             }
             let dt = (at - a.last_ns).max(1) as f64 / SECOND_NS as f64;
-            let d = distance_m(
-                (a.last_lat_e7, a.last_lon_e7),
-                (latitude_e7, longitude_e7),
-            );
+            let d = distance_m((a.last_lat_e7, a.last_lon_e7), (latitude_e7, longitude_e7));
             if at > a.last_ns && d > JUMP_MIN_M && d / dt > JUMP_SPEED_MPS {
                 self.out.impossible_jumps += 1;
                 let back = a.jumped_at_ns != i64::MIN
@@ -392,7 +389,13 @@ pub fn report(m: &Measured) -> String {
         let text: String = call
             .iter()
             .take_while(|&&b| b != 0)
-            .map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '?' })
+            .map(|&b| {
+                if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '?'
+                }
+            })
             .collect();
         let addrs: Vec<String> = e.addresses.iter().map(|a| format!("{a:06X}")).collect();
         s.push_str(&format!(
@@ -410,7 +413,12 @@ pub fn report(m: &Measured) -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::*;
     use crate::input::{Identity, PositionAccuracy, SourceKind};
@@ -566,7 +574,14 @@ mod tests {
         let mixed = run(0xAE_0001, 0xA0_0002, 90_000, u);
         assert_eq!(mixed.cs2_track_seconds, 100);
         let test = run(0xA0_0001, 0xA0_0002, 90_000, b"TEST\0\0\0\0");
-        assert_eq!((test.cs2_track_seconds, test.not_usable_reports, test.not_usable_callsigns), (0, 1, 1));
+        assert_eq!(
+            (
+                test.cs2_track_seconds,
+                test.not_usable_reports,
+                test.not_usable_callsigns
+            ),
+            (0, 1, 1)
+        );
     }
 
     #[test]

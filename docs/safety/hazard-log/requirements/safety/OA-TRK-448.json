@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-448",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "An address or callsign claimed from two places could be read as one sound aircraft; the claims say so on the block for 60 s and change nothing the tracker or the nets produce. A tag that fired on normal traffic would be ignored, so each rule was measured on the real hour and the formation, placeholder and shape cases are left out with their counts."
+}

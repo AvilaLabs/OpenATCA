@@ -32,9 +32,9 @@ use oa_display::core::raster::frame_digest_with;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{
-    block_span, doubt_tags_present, flash_at, is_tag_line, policy_flags, targets_columns,
-    AlertState, BlockAlertMark, BlockMarks, BlockSpans, TrafficGround, TrafficStyle, DEFAULT_STYLE,
-    LAYER_BLOCK, LAYER_EMERGENCY, MAX_BLOCK_LINES,
+    block_span, flash_at, is_tag_line, policy_flags, targets_columns, AlertState, BlockAlertMark,
+    BlockMarks, BlockSpans, TrafficGround, TrafficStyle, DEFAULT_STYLE, LAYER_BLOCK,
+    LAYER_EMERGENCY, MAX_BLOCK_LINES,
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
@@ -488,6 +488,8 @@ pub struct Surveillance {
     fast_rates_table_full: u64,
     rate_disagrees: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
+    /// The identity claims of the position reports (OA-TRK-448): `ADR?`, `CS?` and `CS2?`.
+    identity: crate::identity_book::IdentityBook,
     /// The callsign each track last reported, as the scope's targets read it: `track_callsigns`
     /// as a table, kept with it by [`track_callsign_set`] and [`track_callsign_drop`].
     scope_callsigns: Callsigns,
@@ -726,6 +728,13 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         address_entry_bytes::<FastRate>(),
         s.fast_rates.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
+    );
+    rows.lower_bound(
+        RUNTIME,
+        "identity claims book",
+        std::mem::size_of::<(u32, u64)>() * 8,
+        s.identity.len(),
+        "BTreeMap: about 64 bytes an address, node overhead and the callsign holders not visible",
     );
     rows.lower_bound(
         RUNTIME,
@@ -1087,6 +1096,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         fast_rates_table_full: source.fast_rates_table_full,
         rate_disagrees: source.rate_disagrees,
         track_callsigns: source.track_callsigns.clone(),
+        identity: source.identity.clone(),
         scope_callsigns: source.scope_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
         alt_raised: source.alt_raised.clone(),
@@ -2454,6 +2464,7 @@ pub fn surveillance_new_with_profile_and_ca(
         fast_rates_table_full: 0,
         rate_disagrees: 0,
         track_callsigns: BTreeMap::new(),
+        identity: crate::identity_book::IdentityBook::new(profile.max_tracks),
         scope_callsigns: Callsigns::default(),
         alt_conform: BTreeMap::new(),
         alt_raised: BTreeMap::new(),
@@ -3846,6 +3857,7 @@ fn clear_after_time_step_back(s: &mut Surveillance) {
     s.baro_seen.clear();
     s.fast_rates.clear();
     s.track_callsigns.clear();
+    s.identity.clear();
     s.scope_callsigns = Callsigns::default();
     s.alt_conform.clear();
     s.ground_transitions.clear();
@@ -3965,6 +3977,13 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             // A drill makes the tracker take nothing, as a failed one would.
             let at = (event.source_ns, event.receipt_ns, latitude_e7, longitude_e7);
             let injected = s.raw.note_report(event.identity.aircraft_address, at);
+            s.identity.push(
+                event.identity.aircraft_address,
+                event.source_ns,
+                latitude_e7,
+                longitude_e7,
+                track_callsign,
+            );
             let queued = offer_and_answer(s, &measurement, injected, &before, shadow_before);
             let after = *tracker_stats(s.trk());
             s.loss
@@ -5509,6 +5528,7 @@ fn begin_products(
     }
     if !s.unbuilt {
         prune_track_callsigns(s, tracks, time_ns);
+        s.identity.prune(time_ns);
     }
     Ok(())
 }
@@ -5534,6 +5554,7 @@ fn run_frame_products(
                     }
                     policy.ground =
                         ground_for_block(&s.ground_transitions, track.address, context.time_ns);
+                    policy.identity_claims = s.identity.claims(track.address, context.time_ns);
                     policies.push(policy);
                 }
                 policies.sort_unstable_by_key(|policy| policy.address);
@@ -7832,7 +7853,10 @@ fn blockless_targets(
                 .ok()
                 .and_then(|index| policies?.get(index))?;
             (policy.detail == oa_display::core::traffic::TrafficBlockDetail::SymbolOnly
-                && !doubt_tags_present(policy_flags(flags, policy)))
+                && !oa_display::core::traffic::doubt_or_claim_present(
+                    policy_flags(flags, policy),
+                    policy.identity_claims,
+                ))
             .then_some(address)
         })
         .collect();
@@ -20610,7 +20634,9 @@ mod tests {
             &list,
             &block_projection(),
             &targets_columns(&set),
-            &if detail == TrafficBlockDetail::SymbolOnly && !doubt_tags_present(target.flags) {
+            &if detail == TrafficBlockDetail::SymbolOnly
+                && !oa_display::core::traffic::doubt_tags_present(target.flags)
+            {
                 vec![target.addr]
             } else {
                 vec![]

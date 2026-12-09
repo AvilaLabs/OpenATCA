@@ -1577,6 +1577,10 @@ pub const CLAIM_ADDRESS: u8 = 1;
 /// Two live addresses carry one usable callsign and are not a formation (OA-TRK-448); tag `CS2?`.
 pub const CLAIM_CALLSIGN: u8 = 2;
 
+/// A callsign changed and changed back within 60 s (OA-TRK-448): the block shows the address and
+/// the tag `CS?` of the callsign conflict ([`T_CS_CONFLICT`]), which [`policy_flags`] raises.
+pub const CLAIM_CS_CHANGED: u8 = 4;
+
 /// Both ground bits (128 and 256); a test checks it against the two flags.
 const GROUND_FLAGS: u16 = 0b1_1000_0000;
 
@@ -1594,12 +1598,14 @@ pub fn effective_flags(flags: u16, ground: TrafficGround) -> u16 {
 /// The flags a block shows: [`effective_flags`], and [`T_FLIGHT_PLAN_DOUBT`] when the policy says
 /// a flight plan is in doubt.
 pub fn policy_flags(flags: u16, policy: &TrafficBlockPolicy) -> u16 {
-    let flags = effective_flags(flags, policy.ground);
+    let mut flags = effective_flags(flags, policy.ground);
     if policy.flight_plan_in_doubt {
-        flags | T_FLIGHT_PLAN_DOUBT
-    } else {
-        flags
+        flags |= T_FLIGHT_PLAN_DOUBT;
     }
+    if policy.identity_claims & CLAIM_CS_CHANGED != 0 {
+        flags |= T_CS_CONFLICT;
+    }
+    flags
 }
 
 /// True when the short tag line of an altitude-only or symbol-only block has anything to say.

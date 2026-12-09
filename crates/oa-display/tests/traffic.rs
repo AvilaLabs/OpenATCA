@@ -2057,12 +2057,52 @@ fn the_policy_raises_adr_and_cs2_at_every_block_level_after_the_flag_tags() {
     let (l, _) = draw_with_claims(t, TrafficBlockDetail::SymbolOnly, ground, false, 0);
     assert!(block_lines(&l).is_empty());
     // A bit that is no claim draws nothing.
-    let (l, _) = draw_with_claims(t, TrafficBlockDetail::SymbolOnly, ground, false, 4);
+    let (l, _) = draw_with_claims(t, TrafficBlockDetail::SymbolOnly, ground, false, 8);
     assert!(block_lines(&l).is_empty());
     assert!(doubt_or_claim_present(0, CLAIM_ADDRESS));
     assert!(doubt_or_claim_present(0, CLAIM_CALLSIGN));
     assert!(!doubt_or_claim_present(0, 0));
     assert!(doubt_or_claim_present(T_LOW_QUALITY, 0));
+}
+
+// A callsign that changed back (`CLAIM_CS_CHANGED`) raises the callsign-conflict bit through
+// `policy_flags`, so the full block shows the address and the tag `CS?`, as for two callsigns at
+// one instant; nothing else changes, and the claim draws no word of its own.
+// REQ: OA-DSP-173
+#[test]
+fn a_callsign_that_changed_back_raises_the_conflict_bit_through_the_policy() {
+    let policy = |claims| TrafficBlockPolicy {
+        address: 1,
+        detail: TrafficBlockDetail::Full,
+        flight_callsign: None,
+        ground: TrafficGround::NotReported,
+        flight_plan_in_doubt: false,
+        identity_claims: claims,
+        assigned_ft: None,
+        interim_ft: None,
+        owner_unit: None,
+    };
+    assert_eq!(
+        policy_flags(T_COAST, &policy(CLAIM_CS_CHANGED)),
+        T_COAST | T_CS_CONFLICT
+    );
+    assert_eq!(policy_flags(T_COAST, &policy(0)), T_COAST);
+    assert_eq!(
+        policy_flags(T_COAST, &policy(CLAIM_ADDRESS | CLAIM_CALLSIGN)),
+        T_COAST
+    );
+    let mut t = measured(1);
+    t.flags = 0;
+    let (l, _) = draw_with_claims(
+        t,
+        TrafficBlockDetail::Full,
+        TrafficGround::NotReported,
+        false,
+        CLAIM_CS_CHANGED,
+    );
+    let lines = block_lines(&l);
+    assert_eq!(lines[0], "000001", "{lines:?}");
+    assert_eq!(lines[2], "CS?");
 }
 
 // `doubt_tags_present` is true for exactly the flags of the short line: every bit but the
