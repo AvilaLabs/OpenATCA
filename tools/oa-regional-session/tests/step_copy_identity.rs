@@ -121,13 +121,6 @@ fn frame_text(frame: &impl std::fmt::Debug) -> String {
             .expect("the next field follows");
         text.replace_range(i..to, "");
     }
-    // The rate-outcome counters (row w2-62) are new frame fields the same way.
-    for name in ["ca_rate_unknown_causes: [", "ca_rate_outcomes: ["] {
-        if let Some(i) = text.find(name) {
-            let to = i + text[i..].find("], ").expect("the array closes") + "], ".len();
-            text.replace_range(i..to, "");
-        }
-    }
     text
 }
 
