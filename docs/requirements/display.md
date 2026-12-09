@@ -1607,26 +1607,31 @@ frame of their feed has been fed (as the ADS-B table is).
     are the ones the decision above reads (applied, started, re-filtered, restarted, duplicate, late in the window or
     the ring, held by the time gate, dropped ahead of it), the restart or expiry of a tentative candidate by the report
     (`init_implausible`, `init_window_expired`) and every refusal (by validation, a jump, a numerical failure,
-    a full table); no other counter (ticks, rows computed, tracks ended or confirmed) counts. A frame is short when at least 5 of its reports are unexplained and they are at least 1% of the reports
+    a full table, an internal refusal of a move, a rejected move decision); no other counter (ticks, rows computed, tracks ended or confirmed) counts. A frame is short when at least 5 of its reports are unexplained and they are at least 1% of the reports
     offered in it (5 of 500 is short, 5 of 501 is not, 4 of any number is not). The failure is decided when 3 of the
     last 5 frames are short: 2 of 5 do not trip it, the 3rd short frame of 5 does, and an alternating run of short and
     ordinary frames trips it on its 3rd short frame. While the picture is in force a short frame is not healthy, so the
     return needs the 10 frames in a row that are not short; alternating short and ordinary frames neither return nor
     escape detection. The normal refusals (jumps, speed, stale, duplicates, late, held, capacity) each move a counter,
     so they are counted reasons and never make a frame short. Measured on the real recorded hour and on the synthetic
-    loads, the unexplained reports in normal running are 0 in every frame. LIMIT, listed in the hazard log as
+    loads, the unexplained reports in normal running are 0 in every frame. Sensitivity limits of this check, by
+    design: one short frame in five is tolerated; an alternating run of short and ordinary frames keeps the picture
+    in force indefinitely; a tracker that restarts every tentative candidate counts each report as explained
+    (`init_implausible`, `init_window_expired`), so this check cannot see it; and the replay of held reports of other
+    addresses when a time step moves forward can move the applied or `init_*` counters on behalf of a confirming
+    report that was dropped, the same class as the masking by an applied report. LIMIT, listed in the hazard log as
     `RAW-FALLBACK-HOLES`: the radar fusion queues a report and applies it when its time bucket completes, merging
     reports of a target in the bucket, so the count of reports queued is not the count the tracker later takes or
     refuses and a report it silently drops cannot be counted the same way; a session that runs the fusion does not
     detect a partial failure, only the full failures above. The decision is made on counts the session already keeps
     and is replayable from the input log.
   - **Unbuildable output.** When the tracker's output for the frame cannot be built for want of room (the output lost
-    work, a full table, a count that overflowed, the live identity budget), the frame has no rows and the session goes
+    work, a full table, a full snapshot, a count that overflowed, the live identity budget), the frame has no rows and the session goes
     on, counted (`build_faults`). A frame that was to show tracks is drawn as the raw picture with the same notice and
     products (`OUTPUT UNBUILDABLE`), logged with its first error; a frame the mode withheld keeps its own reason, is
     counted, and does not enter the picture. The nets hold their alerts as in the raw picture (every open alert is
     counted as withheld), the callsigns are kept, no rows are held for the mode C intruder alert (which reports the
-    tracks unavailable and keeps its pairs), and the live tracks that have no row are counted as such. A broken
+    tracks unavailable and clears its pairs for the frame, as for any unavailable frame), and the live tracks that have no row are counted as such. A broken
     invariant (an emitted row with no live track, evidence from the future, an invalid radius, a missing column) is
     not a lack of room and ends the session as before, with its own error. The failure is a function of the input, so
     a replay of the input log builds the same frames.

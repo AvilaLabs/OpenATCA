@@ -1477,7 +1477,7 @@ fn update_position_causality(
             .take(s.profile.max_tracks.saturating_add(1))
             .collect();
         if live.len() > s.profile.max_tracks {
-            return Err("tracker live identity budget exceeded".into());
+            return Err(ERR_IDENTITY_BUDGET.into());
         }
         prune_ground_transitions(&mut s.ground_transitions, &live);
     }
@@ -3730,54 +3730,70 @@ fn counters_unmoved(before: &TrackerStats, after: &TrackerStats) -> bool {
         && after.jump_rejected == before.jump_rejected
         && after.numerical_refused == before.numerical_refused
         && after.capacity_refused == before.capacity_refused
+        && after.moves_internal_refused == before.moves_internal_refused
+        && after.moves_decision_rejected == before.moves_decision_rejected
+}
+
+/// The tracker counters other than the disposition ones, one list for both the names and the flags
+/// of [`other_counters_moved`], so the two cannot differ in length or order: what moved for a report
+/// no disposition counter explains (a diagnostic of the scale tool's report, OA-DSP-146).
+macro_rules! other_counters {
+    ($callback:ident) => {
+        $callback!(
+            ident_conflicts,
+            replayed,
+            alt_rejected,
+            alt_geometric_skipped,
+            confirmed,
+            init_implausible,
+            init_window_expired,
+            init_window_extended,
+            speed_implausible,
+            moves_alt_restarted,
+            ticks,
+            ticks_skipped,
+            rows_computed,
+            rows_unrepresentable,
+            rows_uncertain,
+            nan_covariance,
+            velocity_gated,
+            time_steps,
+            time_held_applied,
+            time_steps_back,
+            time_sensor_evicted,
+            moves_unconfirmed,
+            moves_confirmed,
+            moves_rolled_back,
+            moves_undecided,
+            moves_decision_rejected,
+            moves_late,
+            moves_rollback_lost_late,
+            moves_abandoned_ended,
+            moves_abandoned_restarted,
+            moves_abandoned_resync,
+            moves_abandoned_demoted,
+            moves_old_path_votes,
+            moves_old_path_unpredictable,
+            moves_resync_marked,
+            move_no_snapshot,
+            move_widen_failed,
+            moves_internal_refused,
+            moves_peak_active,
+            nis_n,
+            ended,
+        )
+    };
+}
+
+macro_rules! other_counter_names {
+    ($($field:ident),* $(,)?) => {
+        [$(stringify!($field)),*]
+    };
 }
 
 /// Names of the tracker counters other than the disposition ones, in the order
-/// [`other_counters_moved`] reports them: what moved for a report no disposition counter explains
-/// (a diagnostic of the scale tool's report, OA-DSP-146).
-pub(crate) const OTHER_COUNTER_NAMES: [&str; 41] = [
-    "ident_conflicts",
-    "replayed",
-    "alt_rejected",
-    "alt_geometric_skipped",
-    "confirmed",
-    "init_implausible",
-    "init_window_expired",
-    "init_window_extended",
-    "speed_implausible",
-    "moves_alt_restarted",
-    "ticks",
-    "ticks_skipped",
-    "rows_computed",
-    "rows_unrepresentable",
-    "rows_uncertain",
-    "nan_covariance",
-    "velocity_gated",
-    "time_steps",
-    "time_held_applied",
-    "time_steps_back",
-    "time_sensor_evicted",
-    "moves_unconfirmed",
-    "moves_confirmed",
-    "moves_rolled_back",
-    "moves_undecided",
-    "moves_decision_rejected",
-    "moves_late",
-    "moves_rollback_lost_late",
-    "moves_abandoned_ended",
-    "moves_abandoned_restarted",
-    "moves_abandoned_resync",
-    "moves_abandoned_demoted",
-    "moves_old_path_votes",
-    "moves_old_path_unpredictable",
-    "moves_resync_marked",
-    "move_no_snapshot",
-    "move_widen_failed",
-    "moves_internal_refused",
-    "moves_peak_active",
-    "nis_n",
-    "ended",
-];
+/// [`other_counters_moved`] reports them.
+pub(crate) const OTHER_COUNTER_NAMES: [&str; 41] = other_counters!(other_counter_names);
 
 /// Which of [`OTHER_COUNTER_NAMES`] moved between `before` and `after`.
 fn other_counters_moved(
@@ -3787,57 +3803,15 @@ fn other_counters_moved(
     let mut moved = [false; crate::raw_fallback::MOVED_SLOTS];
     let mut at = 0;
     macro_rules! note {
-        ($($field:ident),*) => {$(
+        ($($field:ident),* $(,)?) => {$(
             if let Some(slot) = moved.get_mut(at) {
                 *slot = after.$field != before.$field;
             }
             at += 1;
         )*};
     }
-    note!(
-        ident_conflicts,
-        replayed,
-        alt_rejected,
-        alt_geometric_skipped,
-        confirmed,
-        init_implausible,
-        init_window_expired,
-        init_window_extended,
-        speed_implausible,
-        moves_alt_restarted,
-        ticks,
-        ticks_skipped,
-        rows_computed,
-        rows_unrepresentable,
-        rows_uncertain,
-        nan_covariance,
-        velocity_gated,
-        time_steps,
-        time_held_applied,
-        time_steps_back,
-        time_sensor_evicted,
-        moves_unconfirmed,
-        moves_confirmed,
-        moves_rolled_back,
-        moves_undecided,
-        moves_decision_rejected,
-        moves_late,
-        moves_rollback_lost_late,
-        moves_abandoned_ended,
-        moves_abandoned_restarted,
-        moves_abandoned_resync,
-        moves_abandoned_demoted,
-        moves_old_path_votes,
-        moves_old_path_unpredictable,
-        moves_resync_marked,
-        move_no_snapshot,
-        move_widen_failed,
-        moves_internal_refused,
-        moves_peak_active,
-        nis_n,
-        ended
-    );
-    let _ = at;
+    other_counters!(note);
+    debug_assert_eq!(at, OTHER_COUNTER_NAMES.len());
     moved
 }
 
@@ -4157,7 +4131,7 @@ fn replace_latest_row(
 ) -> Result<bool, String> {
     let replaced = last.contains_key(&address);
     if !replaced && last.len() >= max_tracks {
-        return Err("current track capacity exhausted".into());
+        return Err(ERR_TRACK_CAPACITY.into());
     }
     last.insert(address, index);
     Ok(replaced)
@@ -4250,7 +4224,7 @@ fn index_live_tracks(
         same
     });
     if live.len() > max_tracks {
-        return Err("tracker live identity budget exceeded".into());
+        return Err(ERR_IDENTITY_BUDGET.into());
     }
     Ok(())
 }
@@ -4289,7 +4263,7 @@ fn output_row(o: &TrackOutput, i: usize) -> Result<OutRow, String> {
 
 fn append(o: &mut TrackOutput, r: OutRow) -> Result<(), String> {
     if o.t_ns.len() >= o.capacity {
-        return Err("current tracker snapshot capacity exhausted".into());
+        return Err(ERR_SNAPSHOT_CAPACITY.into());
     }
     o.t_ns.push(r.t_ns);
     o.addr.push(r.addr);
@@ -4902,7 +4876,7 @@ fn build_current_frame_rows(
             .count();
         s.tracks_dropped_in_outage = s
             .tracks_dropped_in_outage
-            .saturating_add(u64::try_from(dropped).map_err(|_| "dropped track count overflow")?);
+            .saturating_add(u64::try_from(dropped).map_err(|_| ERR_DROPPED_COUNT)?);
     }
     let frame_output = &s.drain;
     if s.raw.injects_build_failure() {
@@ -4916,7 +4890,7 @@ fn build_current_frame_rows(
         || s.drain.t_ns.len() > s.profile.max_drain_rows
         || frame_output.overflow != 0
     {
-        return Err("tracker output lost work".into());
+        return Err(ERR_LOST_WORK.into());
     }
     let mut scratch = s
         .frame_scratch
@@ -5027,21 +5001,31 @@ fn build_current_frame_rows(
 
 /// The text of the drill's unbuildable output.
 const DRILL_BUILD_ERROR: &str = "tracker output cannot be built (drill)";
+// The texts of the failures of room, one const each so the place that raises one and the list of the
+// ones that recover cannot drift apart.
+const ERR_LOST_WORK: &str = "tracker output lost work";
+const ERR_TRACK_CAPACITY: &str = "current track capacity exhausted";
+const ERR_SNAPSHOT_CAPACITY: &str = "current tracker snapshot capacity exhausted";
+const ERR_DROPPED_COUNT: &str = "dropped track count overflow";
+const ERR_IDENTITY_BUDGET: &str = "tracker live identity budget exceeded";
+/// The failures of room that step down to the raw picture instead of ending the session.
+pub(crate) const RECOVERABLE_BUILD_ERRORS: [&str; 6] = [
+    ERR_LOST_WORK,
+    ERR_TRACK_CAPACITY,
+    ERR_SNAPSHOT_CAPACITY,
+    ERR_DROPPED_COUNT,
+    ERR_IDENTITY_BUDGET,
+    DRILL_BUILD_ERROR,
+];
 
 /// Whether a failure to build the frame's output is a capacity or overflow failure, which the
 /// session survives as the raw picture (OA-DSP-146), and the fixed text the log keeps for it. Every
 /// other failure (a row with no live track, evidence from the future, an invalid radius, a missing
 /// column) is a broken invariant and ends the session as before.
 fn recoverable_build_error(error: &str) -> Option<&'static str> {
-    [
-        "tracker output lost work",
-        "current track capacity exhausted",
-        "dropped track count overflow",
-        "tracker live identity budget exceeded",
-        DRILL_BUILD_ERROR,
-    ]
-    .into_iter()
-    .find(|text| error == *text)
+    RECOVERABLE_BUILD_ERRORS
+        .into_iter()
+        .find(|text| error == *text)
 }
 
 /// The frame's rows when the tracker's output could not be built: none, with the live tracks
@@ -7590,7 +7574,7 @@ fn surveillance_finish_with_policy(
     let unbuilt = std::mem::take(&mut s.unbuilt);
     if !include_surveillance {
         // No rows were built, so none are held: a reader of them (the mode C intruder alert) is told
-        // the tracks are unavailable and keeps its pairs.
+        // the tracks are unavailable, and clears its pairs for the frame as for any unavailable frame.
         if s.keep_withheld_rows && !unbuilt {
             let (held_tracks, held_flags) = &mut s.withheld_rows;
             held_tracks.clear();

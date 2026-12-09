@@ -549,7 +549,7 @@ fn moved(bump: impl FnOnce(&mut TrackerStats)) -> TrackerStats {
 fn a_report_is_unexplained_only_when_no_counter_of_its_disposition_moved() {
     let before = TrackerStats::default();
     assert!(counters_unmoved(&before, &before));
-    let explained: [fn(&mut TrackerStats); 16] = [
+    let explained: [fn(&mut TrackerStats); 18] = [
         |s| s.applied += 1,
         |s| s.started += 1,
         |s| s.refiltered += 1,
@@ -566,6 +566,8 @@ fn a_report_is_unexplained_only_when_no_counter_of_its_disposition_moved() {
         |s| s.numerical_refused += 1,
         |s| s.capacity_refused += 1,
         |s| s.refused[0] += 1,
+        |s| s.moves_internal_refused += 1,
+        |s| s.moves_decision_rejected += 1,
     ];
     for (n, bump) in explained.into_iter().enumerate() {
         assert!(!counters_unmoved(&before, &moved(bump)), "counter {n}");
@@ -723,6 +725,7 @@ fn only_capacity_and_overflow_failures_of_the_output_recover_and_the_rest_end_th
         "current track capacity exhausted",
         "dropped track count overflow",
         "tracker live identity budget exceeded",
+        "current tracker snapshot capacity exhausted",
     ] {
         let (result, s) = frame_failing_with(room);
         assert!(result.is_ok(), "{room}");
@@ -881,4 +884,95 @@ fn a_withheld_frame_that_cannot_be_built_holds_the_open_alerts() {
         assert_eq!(oa_ca::ca_open(&s.ca).len(), 1, "second {t}");
     }
     assert_eq!(s.raw.counts().build_faults, 3);
+}
+
+// Each text of the failures that recover is the text the place that raises it produces, and no
+// other text recovers: the list and the raising sites share one const each.
+// REQ: OA-DSP-146
+#[test]
+fn each_recoverable_text_is_the_text_its_raising_site_produces() {
+    use crate::surveillance::RECOVERABLE_BUILD_ERRORS;
+    for text in RECOVERABLE_BUILD_ERRORS {
+        assert_eq!(recoverable_build_error(text), Some(text));
+    }
+    assert_eq!(recoverable_build_error("invalid tracker radius"), None);
+    assert_eq!(recoverable_build_error(""), None);
+    // The raising sites, where one can be reached without a tracker.
+    let mut latest = Vec::new();
+    let mut rows = output_new(2);
+    rows.t_ns.extend([5, 5]);
+    rows.addr.extend([1, 2]);
+    let full = index_current_rows(&mut latest, &rows, 5, 1, |_| false);
+    let text = full.expect_err("one address too many");
+    assert_eq!(recoverable_build_error(&text), Some(text.as_str()));
+    let mut live = Vec::new();
+    let text =
+        index_live_tracks(&mut live, [(9, 90), (3, 30)].into_iter(), 1).expect_err("two over one");
+    assert_eq!(recoverable_build_error(&text), Some(text.as_str()));
+    let mut out = output_new(0);
+    let text = append(&mut out, rate_row(0, 0.0, 0.0)).expect_err("no room");
+    assert_eq!(recoverable_build_error(&text), Some(text.as_str()));
+}
+
+// The names of the other counters and the flags of them are one list: as long as the slots allow,
+// each name once, and the ones the flags move for are the ones named.
+// REQ: OA-DSP-146
+#[test]
+fn the_other_counter_names_are_one_list_with_the_flags() {
+    assert!(OTHER_COUNTER_NAMES.len() <= crate::raw_fallback::MOVED_SLOTS);
+    let mut sorted = OTHER_COUNTER_NAMES.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), OTHER_COUNTER_NAMES.len());
+    let before = TrackerStats::default();
+    let mut after = before;
+    after.ended[0] += 1;
+    let last = OTHER_COUNTER_NAMES.len() - 1;
+    assert_eq!(OTHER_COUNTER_NAMES[last], "ended");
+    assert!(other_counters_moved(&before, &after)[last]);
+}
+
+// A frame in a withheld mode whose output cannot be built holds the nets that read tracks as the raw
+// picture does: both say the tracks are unavailable (maintenance) in the state table, and the open
+// alert is counted as withheld, not closed.
+// REQ: OA-DSP-146
+#[test]
+fn an_unbuilt_withheld_mode_frame_reports_the_nets_and_counts_the_withheld_alert() {
+    let mut s = session();
+    for t in 1..=6 {
+        conflict_frame(&mut s, t, false);
+    }
+    assert_eq!(oa_ca::ca_open(&s.ca).len(), 1);
+    surveillance_inject_output_failure(&mut s, true);
+    let t = 7;
+    let time = t * SECOND_NS;
+    surveillance_begin(&mut s, time).expect("begin");
+    for (k, address) in [A, A + 1].into_iter().enumerate() {
+        let mut event = position(
+            time,
+            time,
+            address,
+            u64::try_from(t).unwrap() * 10 + k as u64,
+        );
+        event.identity.flight_gufi = u128::from(address);
+        surveillance_event(&mut s, &event).expect("event");
+    }
+    surveillance_evaluate_tracking(&mut s, time, false);
+    let frame = surveillance_finish_with_visibility(
+        &mut s,
+        None,
+        false,
+        Some(ProductUnavailableReason::OperatorSelectedFlightDataOnly),
+    )
+    .expect("a frame, not an error");
+    let status = oa_safety::net::net_status(&s.states, &s.inhibits, NetId::ConflictAlert, time);
+    assert_eq!(
+        status.state,
+        oa_safety::net::NetState::Unavailable {
+            reason: Reason::Maintenance
+        }
+    );
+    assert_eq!(frame.withheld_alerts, 1);
+    assert!(frame.ca_closed.is_empty());
+    assert_eq!(oa_ca::ca_open(&s.ca).len(), 1);
 }

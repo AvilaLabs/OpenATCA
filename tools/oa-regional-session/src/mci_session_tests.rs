@@ -854,6 +854,26 @@ fn a_pair_at_the_edge_of_the_look_ahead_with_velocity_is_found_only_inside_it() 
     assert_eq!(f.untracked.clear, 1);
 }
 
+// An unavailable frame, which is what a frame whose tracker output cannot be built is to the alert,
+// clears the pairs: the pair in alert before it is a new episode when the tracks come back, as after
+// any unavailable frame.
+// REQ: OA-DSP-146
+#[test]
+fn a_pair_in_alert_before_an_unavailable_frame_is_a_new_episode_after_it() {
+    let mut s = MciSession::new(&config(), 0);
+    let tracks = [at(1, 0, 5_000), at(2, 10_000, 5_000)];
+    for _ in 0..3 {
+        run(&mut s, &tracks, &[0, 0], &[1]);
+    }
+    assert_eq!(s.totals().episodes, 1);
+    s.evaluate_rows(false, &[], &[], &[]);
+    assert!(s.frame().tracks_unavailable);
+    assert!(s.frame().alerts.is_empty());
+    let f = run(&mut s, &tracks, &[0, 0], &[1]);
+    assert_eq!(f.alerts.len(), 1);
+    assert_eq!((s.totals().episodes, s.totals().unavailable_frames), (2, 1));
+}
+
 // REQ: OA-DSP-134
 #[test]
 fn episodes_count_a_pair_newly_in_alert_and_the_cap_is_counted() {
