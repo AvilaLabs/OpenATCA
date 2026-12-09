@@ -509,6 +509,11 @@
       "requirement_id": "OA-DSP-172",
       "file": "tools/oa-regional-session/src/wake_session_tests.rs",
       "test_name": "the_pair_lists_are_reserved_for_every_pair_of_a_full_frame"
+    },
+    {
+      "requirement_id": "OA-DSP-172",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "the_passed_pairs_never_grow_the_list_past_its_reserve"
     }
   ],
   "proof_refs": []

@@ -3613,3 +3613,64 @@ fn the_pair_lists_are_reserved_for_every_pair_of_a_full_frame() {
     assert!(b[4].1 >= 960 && b[5].1 >= 960, "{b:?}");
     assert!(b[4].1 < 2 * 960 && b[5].1 < 2 * 960, "{b:?}");
 }
+
+// The pairs that passed the gate are kept within the list's reserve and never grow it: with room
+// for one, two pairs keep the first and the list is not reallocated.
+// REQ: OA-DSP-172
+#[test]
+fn the_passed_pairs_never_grow_the_list_past_its_reserve() {
+    let r = required_of(&[(0, 2, 5_000.0), (1, 2, 4_000.0)]);
+    let m = [
+        Member {
+            distance_m: 0.0,
+            ..member_at(10, 0.0, 3_000, A388)
+        },
+        Member {
+            distance_m: 1_000.0,
+            ..member_at(11, 0.0, 3_000, B744)
+        },
+        Member {
+            distance_m: 9_000.0,
+            ..member_at(12, 0.0, 3_000, B738)
+        },
+    ];
+    let mut now = Vec::with_capacity(1);
+    let (cap, ptr) = (now.capacity(), now.as_ptr());
+    let b = binding_leader(
+        &Ahead {
+            members: &m,
+            required: &r,
+            order: &[0, 1],
+            follower: 2,
+            adjacent_ok: true,
+            held: None,
+            margin_m: MARGIN_M,
+            final_index: 0,
+            paired: &[],
+        },
+        &mut in_trail::RefusalCounts::default(),
+        &mut Tally::default(),
+        &mut now,
+    );
+    assert!(b.is_some());
+    assert_eq!((now.len(), now.capacity(), now.as_ptr()), (1, cap, ptr));
+    // With room for both, both are kept.
+    let mut now = Vec::with_capacity(2);
+    let _ = binding_leader(
+        &Ahead {
+            members: &m,
+            required: &r,
+            order: &[0, 1],
+            follower: 2,
+            adjacent_ok: true,
+            held: None,
+            margin_m: MARGIN_M,
+            final_index: 0,
+            paired: &[],
+        },
+        &mut in_trail::RefusalCounts::default(),
+        &mut Tally::default(),
+        &mut now,
+    );
+    assert_eq!(now.len(), 2);
+}
