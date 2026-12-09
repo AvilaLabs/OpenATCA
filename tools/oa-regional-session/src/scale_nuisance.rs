@@ -245,7 +245,11 @@ pub(crate) fn trace_line(
             row.bound_fpm,
             row.alt_age_ds,
             row.flags & oa_ca::F_COAST != 0,
-            crate::surveillance::rate_outcome_name(row.outcome),
+            if known {
+                "the tracker's rate is known, the report is not asked"
+            } else {
+                crate::surveillance::rate_outcome_name(row.outcome)
+            },
         );
         Some((f64::from(row.alt_ft), lo, hi, text))
     };
