@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-530 texts, 490 of them failures or refusals: 129 already named a next action, 351 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+535 texts, 495 of them failures or refusals: 129 already named a next action, 356 changed to name one (199 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -203,8 +203,9 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-190 | `missing option; give the option a value and start again` | an option value is missing | give the option a value and start again | `tools/oa-regional-session/src/operator.rs` |
 | MSG-191 | `no recorded receipt group remains; enter QUIT` | NEXT is entered after the last receipt group | enter QUIT | `tools/oa-regional-session/src/operator.rs` |
 | MSG-192 | `operator action ordinal overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
-| MSG-193 | `operator journal exceeds 16 MiB; QUIT and start a new session` | the operator journal has reached 16 MiB (OA-REG-082) | QUIT and start a new session | `tools/oa-regional-session/src/operator.rs` |
-| MSG-194 | `operator journal size overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
+| MSG-193 | `operator journal exceeds 16 MiB; QUIT and start a new session` | the operator journal's 16 MiB window can make no room: the rows waiting for a digest fill it, or older rows cannot be written to the journal log (OA-REG-082) | QUIT and start a new session | `tools/oa-regional-session/src/operator_journal.rs` |
+| MSG-194 | `operator journal size overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator_journal.rs` |
+| MSG-531 | `operator journal digest outside the window; REPORT TO TECHNICIAN` | a deferred digest is filled in for a row no longer held in the journal's window, an internal fault since a row waiting for a digest is never moved | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator_journal.rs` |
 | MSG-195 | `processor ID must be positive` | --processor-id is not above zero | the text gives the value | `tools/oa-regional-session/src/operator.rs` |
 | MSG-196 | `receipt batch plus queued local commands exceeds 256 events; REPORT TO TECHNICIAN` | a receipt batch and the waiting entries exceed 256 events | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-197 | `recording contains no receipt groups; use a recording that holds receipts` | the recording holds no receipts | use a recording that holds receipts | `tools/oa-regional-session/src/operator.rs` |
@@ -539,3 +540,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-528 | `wake config {} is not the one the log was written under, {}; start with the config the log was written under` | a replay is started with another wake config than the log's | start with the config the log was written under | `tools/oa-regional-session/src/wake_session.rs` |
 | MSG-529 | `{label} reaches {reach} m from its threshold, past the plane's {EXTENT_M} m; shorten the final` | a final's region reaches past the local plane | shorten the final | `tools/oa-regional-session/src/wake_session.rs` |
 | MSG-530 | `wake table {} is not the one the log was written under, {}; replay with the build the log was written under` | a replay is started under a build whose wake table differs from the log's | replay with the build the log was written under | `tools/oa-regional-session/src/wake_session.rs` |
+| MSG-532 | `audit chain stopped; a failed write could not be rolled back; REPORT TO TECHNICIAN` | an append after one whose rollback failed: the log could not be cut back to its last whole record, so it holds a partial or extra record and no later entry is taken; each refused entry is counted as lost | REPORT TO TECHNICIAN | `crates/oa-audit-log/src/shell/mod.rs` |
+| MSG-533 | `audit chain bookkeeping is full; REPORT TO TECHNICIAN` | the session writes more audit files than its loss bookkeeping can hold and every one has entries lost that are not yet on its chain; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
+| MSG-534 | `audit chain path is relative or holds .. where nothing exists yet; REPORT TO TECHNICIAN` | the audit file's path is relative or has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
+| MSG-535 | `audit file path is not absolute; REPORT TO TECHNICIAN` | the entry chain was started on an audit file path that could not be made absolute against the working directory, so its file would change with the directory | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |

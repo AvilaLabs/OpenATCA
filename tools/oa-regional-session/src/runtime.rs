@@ -540,13 +540,17 @@ pub fn regional_fill(runtime: &RegionalRuntime) -> crate::fill_monitor::FillSamp
         let (held, capacity) = probe.fill();
         put(Table::ProbeFlights, sample(held, capacity, 0));
     }
-    if let Some(chain) = regional_entry_checkpoint(runtime) {
+    if let Some(audit) = runtime.entry_audit.as_ref() {
+        // The chain has no cap on its record count; what is watched is entries it could not record
+        // (a failed write or a full disk): each new loss raises the table to full at once, and it
+        // clears when the log takes an entry again and the gap is on the chain.
+        let (_, lost_total) = crate::entry_audit::chain_gap(&audit.audit_log);
         put(
             Table::EntryAuditChain,
             FillSample {
-                used: chain.count,
-                capacity: oa_audit_log::shell::MAX_RECORDS,
-                refused: 0,
+                used: audit.checkpoint.count,
+                capacity: crate::fill_monitor::NO_LIMIT,
+                refused: lost_total.saturating_add(crate::entry_audit::uncounted_losses()),
             },
         );
     }
@@ -5233,6 +5237,26 @@ pub fn regional_set_log_stopped(runtime: &mut RegionalRuntime, unlogged: Option<
 /// Where the entry chain stands: the position the session expects its log to be at.
 pub fn regional_entry_checkpoint(runtime: &RegionalRuntime) -> Option<oa_audit_core::Checkpoint> {
     runtime.entry_audit.as_ref().map(|audit| audit.checkpoint)
+}
+
+/// The audit file the entry chain is written to.
+#[cfg(test)]
+pub(crate) fn regional_entry_audit_path(runtime: &RegionalRuntime) -> Option<std::path::PathBuf> {
+    runtime
+        .entry_audit
+        .as_ref()
+        .map(|audit| audit.audit_log.clone())
+}
+
+/// Moves the entry chain's checkpoint, after the session wrote a closing marker the runtime did
+/// not append itself.
+pub(crate) fn regional_set_entry_checkpoint(
+    runtime: &mut RegionalRuntime,
+    checkpoint: oa_audit_core::Checkpoint,
+) {
+    if let Some(audit) = runtime.entry_audit.as_mut() {
+        audit.checkpoint = checkpoint;
+    }
 }
 
 /// The digest of the key changes the last frame applied (OA-REG-100), or none when it applied

@@ -372,6 +372,8 @@ fn a_journal_row_dropped_for_room_leaves_its_digest_taken_and_its_line_written()
     let log = std::env::temp_dir().join(format!("oa-defer-drop-{}.oalog", std::process::id()));
     let (mut runner, output) = logged_runner_with("drop", &log, true);
     runner.defer_digests().unwrap();
+    // A journal with no room; the one that moves rows to a log is tested in its module.
+    runner.journal.without_log();
     let room = MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM;
     let have = operator_journal_bytes(&runner.journal).len();
     operator_journal_push(&mut runner.journal, "X".repeat(room - have)).unwrap();
@@ -455,7 +457,7 @@ fn a_digest_with_no_place_does_not_stop_the_digests_after_it_reaching_theirs() {
     let settled = runner.finish_log();
     assert_eq!(
         settled,
-        Err("a journal digest lies outside the journal".into())
+        Err("operator journal digest outside the window; REPORT TO TECHNICIAN".into())
     );
     let journal = operator_journal_bytes(&runner.journal).to_vec();
     let place = String::from_utf8_lossy(&journal[second..second + 64]).into_owned();
@@ -468,6 +470,54 @@ fn a_digest_with_no_place_does_not_stop_the_digests_after_it_reaching_theirs() {
         "the row holds the digest the evidence has"
     );
     assert!(runner.log.is_none() && runner.later.is_empty());
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
+}
+
+// Derivation: a journal whose window is nearly full when the script starts moves rows to its log
+// as the script's rows come, with the digests of the deferred redraws still to be put in their
+// rows. The log followed by the window is the journal the unbounded run leaves (the script's rows
+// after the filler), and no place holder is left in either.
+// REQ: OA-REG-097
+#[test]
+fn a_journal_that_moves_rows_to_its_log_leaves_the_rows_and_digests_an_unbounded_one_leaves() {
+    let reference = run("window-ref", true, 0, false);
+    let log = std::env::temp_dir().join(format!("oa-defer-window-{}.oalog", std::process::id()));
+    let (mut runner, output) = logged_runner_with("window", &log, true);
+    let window = 300_000;
+    let spill = output.join(crate::operator_journal::JOURNAL_LOG_FILE);
+    let mut journal = crate::operator_journal::OperatorJournal::with_window(window);
+    journal.spill_to(&spill);
+    // The rows the runner started with come first, as they do in the unbounded run.
+    let initial = operator_journal_bytes(&runner.journal).to_vec();
+    operator_journal_push(&mut journal, String::from_utf8(initial.clone()).unwrap()).unwrap();
+    runner.journal = journal;
+    runner.defer_digests().unwrap();
+    // Filler to a few KiB under the window; the script's rows then do not fit without a move.
+    let mut filler = 0;
+    while filler + 100 < window - 3_000 {
+        let row = format!("FILLER\t{}\n", "f".repeat(90));
+        filler += row.len();
+        operator_journal_push(&mut runner.journal, row).unwrap();
+    }
+    for each in script() {
+        step(&mut runner, &each);
+    }
+    runner.finish_log().unwrap();
+    assert!(runner.later.is_empty());
+    let (path, rows, bytes) = {
+        let (path, rows, bytes) = runner.journal.moved().expect("rows were moved to the log");
+        (path.to_path_buf(), rows, bytes)
+    };
+    let mut whole = read_bytes(&path);
+    assert_eq!((whole.len(), rows > 0), (bytes, true));
+    whole.extend_from_slice(operator_journal_bytes(&runner.journal));
+    assert!(operator_journal_bytes(&runner.journal).len() <= window);
+    assert!(!String::from_utf8_lossy(&whole).contains(&"g".repeat(64)));
+    let mut without_filler = initial.clone();
+    without_filler.extend_from_slice(whole.get(initial.len() + filler..).unwrap());
+    assert_eq!(steady(&without_filler), steady(&reference.journal));
     let _ = fs::remove_file(&log);
     let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
     let _ = fs::remove_dir_all(output);

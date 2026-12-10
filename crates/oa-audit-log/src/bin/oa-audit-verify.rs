@@ -287,7 +287,7 @@ fn shared_status_name(status: oa_audit_log::shell::watch::WatchStatus) -> &'stat
 }
 
 #[cfg(test)]
-fn inspect_log(log_path: &Path, config: WatchConfig, max_records: u64) -> WatchSample {
+fn inspect_log(log_path: &Path, config: WatchConfig, _unbounded: u64) -> WatchSample {
     let sample = oa_audit_log::shell::watch::inspect_log(
         log_path,
         oa_audit_log::shell::watch::WatchConfig {
@@ -295,7 +295,6 @@ fn inspect_log(log_path: &Path, config: WatchConfig, max_records: u64) -> WatchS
             checkpoint: config.checkpoint,
             refresh_ms: config.refresh_ms,
         },
-        max_records,
     );
     WatchSample {
         status: match sample.status {

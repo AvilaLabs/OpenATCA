@@ -54,6 +54,7 @@ struct State {
     log_bytes: Vec<u8>,
     guide_text: String,
     flight_text: String,
+    entry_text: String,
     replay_bytes: Vec<u8>,
     digests: Vec<[u8; 32]>,
 }
@@ -65,6 +66,7 @@ thread_local! {
             log_bytes: Vec::new(),
             guide_text: String::new(),
             flight_text: String::new(),
+            entry_text: String::new(),
             replay_bytes: Vec::new(),
             digests: Vec::new(),
         })
@@ -132,13 +134,37 @@ pub extern "C" fn ws_step() -> i32 {
     .unwrap_or(ABI_STATE_ERROR)
 }
 
-/// One key of the entry line or a view key; `shift` is 0 or 1.
+/// One key of the entry line or a view key; `shift` and `ctrl` are each 0 or 1. Ctrl with R recalls the last line entered,
+/// and Ctrl with the left and right arrows moves the cursor.
 #[no_mangle]
-pub extern "C" fn ws_key(hid_usage: u32, shift: u32) -> i32 {
-    if shift > 1 {
+pub extern "C" fn ws_key(hid_usage: u32, shift: u32, ctrl: u32) -> i32 {
+    if shift > 1 || ctrl > 1 {
         return ABI_INPUT_ERROR;
     }
-    with_demo(|demo| demo.key(hid_usage, shift))
+    with_demo(|demo| demo.key(hid_usage, shift | (ctrl << 1)))
+}
+
+/// How much of the toolbar is drawn: 0 off, 1 folded to its row, 2 open. 0 when set; nonzero for another value or with no
+/// session. The page opens it at start; nothing is logged.
+#[no_mangle]
+pub extern "C" fn ws_set_toolbar(mode: u32) -> u32 {
+    with_state(|state| match (state.demo.as_mut(), mode) {
+        (None, _) => 2,
+        (Some(demo), 0) => {
+            demo.set_toolbar_mode(web::ToolbarMode::Off);
+            0
+        }
+        (Some(demo), 1) => {
+            demo.set_toolbar_mode(web::ToolbarMode::Folded);
+            0
+        }
+        (Some(demo), 2) => {
+            demo.set_toolbar_mode(web::ToolbarMode::Open);
+            0
+        }
+        (Some(_), _) => 1,
+    })
+    .unwrap_or(2)
 }
 
 /// Enter on the entry line.
@@ -280,7 +306,9 @@ pub extern "C" fn ws_licence() -> u64 {
 /// The title (kind 0), the brief (kind 1) or the position name (kind 2) of a choice, as text at a packed offset
 /// and length. Kinds 3 to 6 are the running session's console band for the page's own console: the entry line as
 /// typed (3), the answer to the last entry (4), the answer before it (5) and the selected aircraft's flight data, four
-/// lines (6); `choice` is then not read.
+/// lines (6); `choice` is then not read. Kinds 7 to 9 are the entry line's mode and cursor and the flyout: `INS` in insert
+/// mode and empty in overstrike (7), the cursor's place in the line as a decimal number (8), and the flyout that is open
+/// as its kind and the aircraft, empty with none (9).
 #[no_mangle]
 pub extern "C" fn ws_text(kind: u32, choice: u32) -> u64 {
     match kind {
@@ -315,6 +343,15 @@ pub extern "C" fn ws_text(kind: u32, choice: u32) -> u64 {
                 .map(|demo| demo.flight_lines())
                 .unwrap_or_default();
             packed_str(&state.flight_text)
+        })
+        .unwrap_or(0),
+        7..=9 => with_state(|state| {
+            state.entry_text = state
+                .demo
+                .as_ref()
+                .map(|demo| demo.entry_state(kind))
+                .unwrap_or_default();
+            packed_str(&state.entry_text)
         })
         .unwrap_or(0),
         _ => 0,

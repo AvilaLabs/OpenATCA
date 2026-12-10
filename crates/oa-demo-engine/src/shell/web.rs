@@ -13,6 +13,10 @@ use crate::core::select::AircraftMark;
 use crate::core::{DemoEngine, EngineError, SectorPosition, SCOPE_FRAME_PX, SCOPE_FRAME_STRIDE};
 use crate::shell::cut::from_demo_assets_at;
 use crate::shell::sector::parse_demo_sector;
+use oa_display::core::toolbar::{Item, Mode, ToolbarState};
+
+/// How much of the toolbar is drawn, as the page sets it.
+pub use oa_display::core::toolbar::Mode as ToolbarMode;
 use std::string::String;
 use std::vec::Vec;
 
@@ -157,6 +161,12 @@ impl WebDemo {
         })
     }
 
+    /// Sets how much of the toolbar is drawn. The page opens it at start, so a controller finds the controls in the first
+    /// minutes; a session starts with it off, and the frames of a log do not depend on it. Page state: nothing is logged.
+    pub fn set_toolbar_mode(&mut self, mode: Mode) {
+        self.session.set_toolbar_mode(mode);
+    }
+
     /// Runs one second. True when the choice has ended and nothing ran.
     pub fn step(&mut self) -> Result<bool, EngineError> {
         let now = self.session.now_ms();
@@ -263,6 +273,26 @@ impl WebDemo {
         self.session.engine().selected_address()
     }
 
+    /// What the toolbar's controls have set.
+    pub fn toolbar_state(&self) -> ToolbarState {
+        *self.session.engine().toolbar()
+    }
+
+    /// The toolbar's band in the last frame, `[x0, y0, x1, y1]`: empty when it is off.
+    pub fn toolbar_band(&self) -> [i32; 4] {
+        self.session.engine().toolbar_layout().band()
+    }
+
+    /// The range of the view, nautical miles.
+    pub fn range_nm(&self) -> u16 {
+        self.session.engine().range_nm()
+    }
+
+    /// Every item of the toolbar in the last frame: its box, its text and the control it is, if it is one.
+    pub fn toolbar_items(&self) -> Vec<Item> {
+        self.session.engine().toolbar_layout().items.clone()
+    }
+
     /// The line under the scope that answers the last entry.
     pub fn response(&self) -> &str {
         self.session.engine().response()
@@ -329,6 +359,30 @@ impl WebDemo {
     /// inserted.
     pub fn entry_cursor(&self) -> (usize, bool) {
         self.session.engine().entry_cursor()
+    }
+
+    /// What the page shows of the entry line besides its text: `7` the mode (`INS` in insert mode, empty in overstrike), `8` the
+    /// cursor's place as a decimal number, `9` the flyout that is open (its kind and the aircraft) or empty with none.
+    pub fn entry_state(&self, kind: u32) -> String {
+        let engine = self.session.engine();
+        match kind {
+            7 if !engine.entry_cursor().1 => String::from("INS"),
+            8 => engine.entry_cursor().0.to_string(),
+            9 => engine
+                .flyout_open()
+                .map(|(kind, address)| {
+                    format!(
+                        "{} {}",
+                        match kind {
+                            crate::Kind::Altitude => "ALTITUDE",
+                            crate::Kind::Fourth => "FOURTH",
+                        },
+                        engine.callsign_of(address)
+                    )
+                })
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
     }
 
     /// The line the recall key puts back: the last one entered, or empty.

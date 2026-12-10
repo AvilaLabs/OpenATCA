@@ -849,10 +849,18 @@ This check is a library. No product binary runs it yet, and it has been run only
     at both window sizes) and, for the engine the page's keys reach, `crates/oa-demo-engine/tests/flyout.rs`
     (`a_click_on_the_fourth_line_opens_heading_speed_and_text_and_escape_or_a_click_off_shuts_it`,
     `overstrike_is_the_default_insert_toggles_it_and_the_cursor_moves_by_ctrl_arrows`).
-  - **Holes.** The Ctrl chords of the product's keyboard (Ctrl+R to recall, Ctrl with the left and right arrows for the cursor,
-    OA-UI-029 and OA-UI-030), and the page's own drawing of the cursor and the insert label, are not in the page: they need
-    `ws_key` to take Ctrl and `ws_text` to give the cursor, a change to `tools/oa-web-demo/src/abi.rs`, whose source is pinned
-    by `oa-trace`'s A0 check. The scope frame's own entry line shows the cursor and `INS`.
+  - **Holes.** None now: the Ctrl chords and the page's own cursor and insert label are in the page (OA-DEMO-033).
+- **OA-DEMO-033** In the web demo's page the scope opens with the toolbar open (OA-UI-039; the page sets it at each start and
+  nothing is logged), and a click on a control of it is entered as the line a keyboard would type (OA-UI-041). Ctrl+R puts
+  the last line entered back on the entry line without sending it, and Ctrl with the left and right arrows moves the cursor
+  (OA-UI-029, OA-UI-030); the browser does not reload on Ctrl+R, and no other Ctrl key is taken by the page. The page's entry
+  line draws the caret where the engine's cursor is, and `INS` beside it in insert mode, and says which flyout is open. The
+  About text names the toolbar, its typed entries, the chords, and that the default layout and touch entry are unknown
+  (OA-UI-045). The toolbar answers a click in under 250 ms in the page, at 1920 by 1000 and at 1366 by 650.
+  - **Sources.** Ours, unsourced: the page's keys follow the keys of OA-UI-029 and OA-UI-030.
+  - **Tests.** `tools/oa-web-demo/ci/test_toolbar.mjs` (the chords, the caret and `INS`, the toolbar open and folded and a
+    control pointed at in the page at both window sizes, the response time, the About text) and
+    `crates/oa-demo-engine/tests/flyout.rs` for the engine the chords reach.
 
 - **OA-TRC-001** oa-trace reads each `// REQ:` tag onto the next code item, past comments and
   other attributes.

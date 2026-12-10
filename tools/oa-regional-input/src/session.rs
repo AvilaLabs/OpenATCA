@@ -262,7 +262,9 @@ pub struct SessionCursor {
     prior_sequence: [Option<u64>; 5],
     source_clock_regressions: u64,
     total_events: u64,
-    max_events: usize,
+    /// The most events one offline input may hold; none for a continuous session, whose total is
+    /// a u64 count with no cap (row w2-66).
+    max_events: Option<u64>,
     budget: CutoffBudget,
     closed: bool,
 }
@@ -280,7 +282,7 @@ pub fn session_cursor_new() -> SessionCursor {
         prior_sequence: [None; 5],
         source_clock_regressions: 0,
         total_events: 0,
-        max_events: MAX_SESSION_EVENTS,
+        max_events: Some(MAX_SESSION_EVENTS as u64),
         budget,
         closed: false,
     }
@@ -317,10 +319,29 @@ pub fn session_cursor_new_with_budget(
         prior_sequence: [None; 5],
         source_clock_regressions: 0,
         total_events: 0,
-        max_events,
+        max_events: Some(max_events as u64),
         budget,
         closed: false,
     })
+}
+
+/// A cursor for a session that runs until it is stopped (row w2-66): the count of events is a u64
+/// with no cap, and `push_event` refuses only if that count would wrap, which at a million events
+/// a second is after 584,000 years. The bounds of an offline input (`MAX_SESSION_EVENTS`,
+/// `MAX_RECORDED_PROFILE_EVENTS`) are limits on a file, and this cursor is not given one.
+pub fn session_cursor_new_continuous(budget: CutoffBudget) -> SessionCursor {
+    SessionCursor {
+        pending: Vec::with_capacity(budget.limit()),
+        receipt_ns: None,
+        prior_receipt_ns: None,
+        prior_source_ns: [None; 5],
+        prior_sequence: [None; 5],
+        source_clock_regressions: 0,
+        total_events: 0,
+        max_events: None,
+        budget,
+        closed: false,
+    }
 }
 
 /// Returns the number of events admitted to this cursor.
@@ -379,7 +400,10 @@ pub fn push_event(
     {
         return Err(SessionError::ReceiptRegression);
     }
-    if cursor.total_events >= cursor.max_events as u64 {
+    if cursor
+        .max_events
+        .is_some_and(|max| cursor.total_events >= max)
+    {
         return Err(SessionError::SessionFull);
     }
 
@@ -937,6 +961,35 @@ mod profile_limit_tests {
             .map_err(|error| format!("ordinary cursor accepts next receipt: {error:?}"))?
             .ok_or("next receipt flushes the ordinary batch")?;
         assert_eq!(ordinary_batch.events.capacity(), MAX_EVENTS_PER_RECEIPT);
+        Ok(())
+    }
+
+    // A continuous session counts its events in a u64 with no cap (row w2-66): the count passes
+    // the old 10,000,000 and the u32 range, and refuses only at the wrap.
+    // REQ: OA-REG-013
+    #[test]
+    fn a_continuous_cursor_has_no_cap_on_its_total_and_refuses_only_the_wrap(
+    ) -> Result<(), SessionError> {
+        use crate::session::{
+            session_cursor_new_continuous, session_cursor_new_with_budget, CutoffBudget,
+        };
+        let budget = CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT)?;
+        let mut capped = session_cursor_new_with_budget(MAX_RECORDED_PROFILE_EVENTS, budget)?;
+        capped.total_events = MAX_RECORDED_PROFILE_EVENTS as u64;
+        assert_eq!(
+            push_event(&mut capped, event_at(1, 1_000_000_000)),
+            Err(SessionError::SessionFull)
+        );
+        let mut cursor = session_cursor_new_continuous(budget);
+        cursor.total_events = u64::from(u32::MAX) + 5;
+        assert!(push_event(&mut cursor, event_at(1, 1_000_000_000)).is_ok());
+        assert_eq!(session_total_events(&cursor), u64::from(u32::MAX) + 6);
+        cursor.total_events = u64::MAX;
+        assert_eq!(
+            push_event(&mut cursor, event_at(2, 1_000_000_000)),
+            Err(SessionError::EventCountOverflow)
+        );
+        assert_eq!(session_total_events(&cursor), u64::MAX);
         Ok(())
     }
 }

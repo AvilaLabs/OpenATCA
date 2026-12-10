@@ -128,6 +128,7 @@ impl DemoEngine {
         let list = &self.display_list;
         let mut out = String::new();
         self.guide_screen(list, &mut out);
+        self.guide_toolbar(&mut out);
         self.guide_blocks(list, &mut out);
         self.guide_map(&mut out);
         out
@@ -167,6 +168,34 @@ impl DemoEngine {
     /// The size of each text of the last frame drawn, pixels, in the order they were drawn.
     pub fn frame_text_sizes(&self) -> Vec<u8> {
         self.display_list.texts.size.clone()
+    }
+
+    /// The toolbar's band and each of its controls, with what a keyboard types for the control. Nothing when it is off.
+    fn guide_toolbar(&self, out: &mut String) {
+        let bar = &self.bar;
+        if bar.height <= 0 {
+            return;
+        }
+        let at = |r: [i32; 4]| LabelBounds {
+            x0: r[0],
+            y0: r[1],
+            x1: r[2],
+            y1: r[3],
+        };
+        let band = at(bar.band());
+        let word = if self.toolbar.mode == oa_display::core::toolbar::Mode::Open {
+            "open"
+        } else {
+            "folded"
+        };
+        out.push_str(&mark("toolbar", band, (band.x1, band.y1), word));
+        for item in &bar.items {
+            if let Some(control) = item.control {
+                let b = at(item.rect);
+                let line = control.line(&self.toolbar, self.position.range_nm);
+                out.push_str(&mark("control", b, (b.x0, b.y1), &line));
+            }
+        }
     }
 
     /// The status block, the alert list and the entry line.

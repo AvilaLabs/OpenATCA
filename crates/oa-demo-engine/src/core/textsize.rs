@@ -254,7 +254,9 @@ impl DemoEngine {
     /// Whether the scope's layout at `percent` fits the frame: the band of the header, the banner under it and the list.
     fn text_layout_fits(&self, percent: u16, sizes: &TextSizes) -> Result<(), EngineError> {
         let refuse = |why: &'static str| Err(EngineError::Workstation(why));
-        let plan = self.header_plan(percent);
+        let mut plan = self.header_plan(percent);
+        // The toolbar's band, when it is drawn, is part of what stands over the map.
+        plan.height = plan.height.saturating_add(self.bar_height_px(percent));
         let console = i32::try_from(DEMO_CONSOLE_TOP_PX).unwrap_or(i32::MAX);
         if DEMO_CONSOLE_TOP_PX.saturating_sub(plan.height) < MIN_MAP_PX {
             return refuse("the header at this text size leaves the map too little room");

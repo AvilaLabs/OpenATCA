@@ -44,9 +44,6 @@ const RESULT_SHOW_NS: i64 = 5_000_000_000;
 const MAX_RESULTS_SHOWN: usize = 3;
 /// The audit chain of controller entries, written beside the journal.
 pub const ENTRY_AUDIT_FILE: &str = "entry-audit.log";
-/// 128 MiB.
-const MAX_ENTRY_AUDIT_BYTES: usize = 134_217_728;
-pub const MAX_OPERATOR_JOURNAL_BYTES: usize = 16 * 1024 * 1024;
 /// Journal room one entry may need. An entry starts only with this much room left below
 /// [`JOURNAL_CLOSE_ROOM`]'s line, so a full journal refuses the entry rather than let it take
 /// effect unlogged. One entry writes a few rows of at most a few hundred bytes each.
@@ -888,47 +885,10 @@ pub fn prepare_batch(
     })
 }
 
-/// A7.2: cold operator evidence. The only storage is one capped byte vector.
-#[derive(Debug)]
-pub struct OperatorJournal {
-    bytes: Vec<u8>,
-    /// Rows turned away because the journal was at its limit.
-    refused: u64,
-}
-
-pub fn operator_journal_new() -> OperatorJournal {
-    OperatorJournal {
-        bytes: Vec::with_capacity(4096),
-        refused: 0,
-    }
-}
-
-pub fn operator_journal_push(journal: &mut OperatorJournal, row: String) -> Result<(), String> {
-    let next = journal
-        .bytes
-        .len()
-        .checked_add(row.len())
-        .ok_or("operator journal size overflow; REPORT TO TECHNICIAN")?;
-    if next > MAX_OPERATOR_JOURNAL_BYTES {
-        journal.refused = journal.refused.saturating_add(1);
-        return Err("operator journal exceeds 16 MiB; QUIT and start a new session".into());
-    }
-    journal.bytes.extend_from_slice(row.as_bytes());
-    Ok(())
-}
-
-/// The journal's fill for the monitor: bytes held, the limit, and rows refused at the limit.
-pub fn operator_journal_fill(journal: &OperatorJournal) -> crate::fill_monitor::FillSample {
-    crate::fill_monitor::FillSample {
-        used: journal.bytes.len() as u64,
-        capacity: MAX_OPERATOR_JOURNAL_BYTES as u64,
-        refused: journal.refused,
-    }
-}
-
-pub fn operator_journal_bytes(journal: &OperatorJournal) -> &[u8] {
-    &journal.bytes
-}
+pub use crate::operator_journal::{
+    operator_journal_bytes, operator_journal_fill, operator_journal_new, operator_journal_push,
+    OperatorJournal, MAX_OPERATOR_JOURNAL_BYTES,
+};
 
 /// Checks address uniqueness and captures the exact positive flight identity at the current view.
 pub fn selected_target(
@@ -1300,13 +1260,11 @@ impl SessionRunner {
                 Some(digest) => oa_sha256::to_hex(&digest),
                 None => String::from_utf8_lossy(&[FAILED_FILL; 64]).into_owned(),
             };
-            match self.journal.bytes.get_mut(at..at + 64) {
-                Some(place) => place.copy_from_slice(text.as_bytes()),
-                None => {
-                    first_error.get_or_insert("a journal digest lies outside the journal");
-                }
+            if let Err(error) = self.journal.patch(at, text.as_bytes()) {
+                first_error.get_or_insert(error);
             }
         }
+        self.sync_pin();
         first_error.map_or(Ok(()), |error| Err(error.into()))
     }
 
@@ -1351,13 +1309,15 @@ impl SessionRunner {
                     .zip(other.bytes())
                     .position(|(a, b)| a != b)
                     .ok_or("a journal row has no place for its digest; REPORT TO TECHNICIAN")?;
-                let before = self.journal.bytes.len();
+                // A stream position: it stays right when older rows move to the log.
+                let before = self.journal.end();
                 keep(self, held)?;
-                if self.journal.bytes.len() > before {
+                if self.journal.end() > before {
                     if let Some(slot) = self.later.last_mut() {
                         *slot = Some(before + at);
                     }
                 }
+                self.sync_pin();
                 Ok(())
             }
         }
@@ -1418,10 +1378,9 @@ impl SessionRunner {
     /// Dashes in every journal place still waiting for a digest.
     fn dash_waiting(&mut self) {
         for at in self.later.drain(..).flatten() {
-            if let Some(place) = self.journal.bytes.get_mut(at..at + 64) {
-                place.fill(FAILED_FILL);
-            }
+            self.journal.fill(at, 64, FAILED_FILL);
         }
+        self.sync_pin();
     }
 
     /// The limit that stops an entry starting now, if any. A QUIT is never held by a limit.
@@ -1444,10 +1403,15 @@ impl SessionRunner {
     }
 
     fn journal_closing(&self) -> bool {
-        operator_journal_bytes(&self.journal).len()
-            + self.entry_peak.0.max(JOURNAL_ENTRY_ROOM)
-            + JOURNAL_CLOSE_ROOM
-            > MAX_OPERATOR_JOURNAL_BYTES
+        !self
+            .journal
+            .can_hold(self.entry_peak.0.max(JOURNAL_ENTRY_ROOM) + JOURNAL_CLOSE_ROOM)
+    }
+
+    /// The journal keeps in memory every row from the earliest digest still to be filled in.
+    fn sync_pin(&mut self) {
+        let pin = self.later.iter().flatten().next().copied();
+        self.journal.set_pin(pin);
     }
 
     /// Why a QUIT typed now cannot end the session, if it cannot.
@@ -1485,8 +1449,7 @@ impl SessionRunner {
     }
 
     fn journal_event(&mut self, row: String) -> Result<(), String> {
-        let room = MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM;
-        if operator_journal_bytes(&self.journal).len() + row.len() > room {
+        if !self.journal.can_hold(row.len() + JOURNAL_CLOSE_ROOM) {
             self.limits.rows_dropped = self.limits.rows_dropped.saturating_add(1);
             return Ok(());
         }
@@ -1527,15 +1490,10 @@ impl SessionRunner {
     /// One console entry. What it writes to the journal and how many redraws it makes are
     /// measured, so the room the gate leaves is never less than the largest entry seen.
     fn action(&mut self, action: Action, stamp: ClockStamp) -> Result<bool, String> {
-        let before = (
-            operator_journal_bytes(&self.journal).len(),
-            self.console_redraws.used(),
-        );
+        let before = (self.journal.end(), self.console_redraws.used());
         let quit = self.entry(action, stamp)?;
         let used = (
-            operator_journal_bytes(&self.journal)
-                .len()
-                .saturating_sub(before.0),
+            self.journal.end().saturating_sub(before.0),
             self.console_redraws.used().saturating_sub(before.1),
         );
         self.entry_peak = (self.entry_peak.0.max(used.0), self.entry_peak.1.max(used.1));
@@ -3289,7 +3247,10 @@ fn start_entry_audit(
     output: &Path,
 ) -> Result<InputSide, String> {
     let mut side = InputSide::none();
-    side.entry_audit_path = Some(output.join(ENTRY_AUDIT_FILE));
+    // Resolved here, once, against the working directory the session starts in.
+    let audit_path = std::path::absolute(output.join(ENTRY_AUDIT_FILE))
+        .map_err(|e| format!("audit file path: {e}"))?;
+    side.entry_audit_path = Some(audit_path);
     // Every entry is recorded here before it takes effect; the file exists once one is recorded.
     let audit = LogInput::SetAudit {
         registry: crate::entry_audit::local_unit_registry_text().to_vec(),
@@ -3488,7 +3449,11 @@ fn init_runner_with_holds(
         last_entry: None,
         recent_results: Vec::new(),
         current_frame: None,
-        journal: operator_journal_new(),
+        journal: {
+            let mut journal = operator_journal_new();
+            journal.spill_to(&output.join(crate::operator_journal::JOURNAL_LOG_FILE));
+            journal
+        },
         frames: crate::operator_frames::FrameRing::new(output),
         output: output.to_path_buf(),
         settings_sha256,
@@ -3512,7 +3477,7 @@ fn init_runner_with_holds(
 }
 
 fn close_output(
-    runner: &SessionRunner,
+    runner: &mut SessionRunner,
     input_sha: [u8; 32],
     model_sha: [u8; 32],
     executable_sha: [u8; 32],
@@ -3532,12 +3497,55 @@ fn close_output(
         oa_sha256::to_hex(&oa_sha256::sha256(operator_journal_bytes(&runner.journal))),
         oa_sha256::to_hex(&oa_sha256::sha256(runner.processor_report.as_bytes())),
         oa_sha256::to_hex(&script_sha));
+    // A session longer than the journal's window: the rows moved out are in the log, which is
+    // named here with its hash; operator.tsv holds the newest window.
+    if let Some((log_path, rows, bytes)) = runner.journal.moved() {
+        let file = oa_sealed::open(log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
+        let hash = oa_sha256::sha256_reader(file).map_err(|e| e.to_string())?;
+        manifest.push_str(&format!(
+            "operator_journal_log\t{}\t{}\t{rows}\t{bytes}\n",
+            crate::operator_journal::JOURNAL_LOG_FILE,
+            oa_sha256::to_hex(&hash)
+        ));
+    }
     let audit_path = runner.output.join(ENTRY_AUDIT_FILE);
+    // A gap still open is closed by a last marker if the log takes one; what is lost, and any
+    // gap that stays open, is in the manifest (the exit leaves no other record of it). The marker
+    // moves the end of the chain, so the final position is named and carried by the runtime.
+    if let Some(checkpoint) = crate::runtime::regional_entry_checkpoint(&runner.runtime) {
+        let close = crate::entry_audit::close_chain(&audit_path, checkpoint);
+        if close.lost_total > 0 {
+            manifest.push_str(&format!("entry_audit_lost\t{}\n", close.lost_total));
+        }
+        if close.gap.alarm() {
+            manifest.push_str(&format!(
+                "entry_audit_open_gap\t{}\t{}\t{}\n",
+                close.gap.lost(),
+                close.gap.first_ns(),
+                close.gap.last_ns()
+            ));
+        }
+        if close.checkpoint != checkpoint {
+            crate::runtime::regional_set_entry_checkpoint(&mut runner.runtime, close.checkpoint);
+            manifest.push_str(&format!(
+                "entry_audit_final\t{}\t{}\n",
+                close.checkpoint.count,
+                oa_sha256::to_hex(&close.checkpoint.tail)
+            ));
+        }
+    }
+    let uncounted = crate::entry_audit::uncounted_losses();
+    if uncounted > 0 {
+        manifest.push_str(&format!("entry_audit_uncounted\t{uncounted}\n"));
+    }
     if audit_path.exists() {
-        let audit_bytes = crate::cli::read_guarded(&audit_path, MAX_ENTRY_AUDIT_BYTES)?;
+        // Streamed: the chain has no size limit and is never held whole in memory.
+        let (audit_file, _) =
+            oa_sealed::open_regular(&audit_path).map_err(|e| format!("guarded input: {e}"))?;
+        let audit_hash = oa_sha256::sha256_reader(audit_file).map_err(|e| e.to_string())?;
         manifest.push_str(&format!(
             "entry_audit\t{ENTRY_AUDIT_FILE}\t{}\n",
-            oa_sha256::to_hex(&oa_sha256::sha256(&audit_bytes))
+            oa_sha256::to_hex(&audit_hash)
         ));
     }
     manifest.push_str(&runner.frames.manifest()?);
@@ -3831,7 +3839,13 @@ pub fn run_script_session_with_files(
     let inventory = finish_processor_inventory(&mut runner);
     runner.close_on_error(inventory)?;
     runner.finish_log()?;
-    close_output(&runner, input_sha, model_sha, executable_sha, script_sha)
+    close_output(
+        &mut runner,
+        input_sha,
+        model_sha,
+        executable_sha,
+        script_sha,
+    )
 }
 
 /// Clears `buffer` (a native frame of `width` by `height` pixels) and copies the regional frame,
@@ -4492,7 +4506,7 @@ pub fn run_device_session_with_files(
     runner.close_on_error(inventory)?;
     runner.finish_log()?;
     close_output(
-        &runner,
+        &mut runner,
         input_sha,
         model_sha,
         executable_sha,
@@ -5301,7 +5315,11 @@ mod entry_console_tests {
     }
 
     /// `runner` over the rows received up to `until_ns`, then `extra` recorded rows.
-    fn runner_with_rows(name: &str, until_ns: u64, extra: &str) -> (SessionRunner, PathBuf) {
+    pub(super) fn runner_with_rows(
+        name: &str,
+        until_ns: u64,
+        extra: &str,
+    ) -> (SessionRunner, PathBuf) {
         let source = fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
         )
@@ -6497,6 +6515,8 @@ mod entry_console_tests {
     }
 
     fn pad_journal_to(runner: &mut SessionRunner, bytes: usize) {
+        // These tests are of a journal with no room; the one with a log is tested in its module.
+        runner.journal.without_log();
         let have = operator_journal_bytes(&runner.journal).len();
         assert!(have <= bytes);
         operator_journal_push(&mut runner.journal, "X".repeat(bytes - have)).unwrap();
@@ -6802,12 +6822,6 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(output);
     }
 
-    // REQ: OA-UI-026
-    #[test]
-    fn the_entry_audit_file_may_grow_to_128_mebibytes() {
-        assert_eq!(MAX_ENTRY_AUDIT_BYTES, 128 * 1024 * 1024);
-    }
-
     // The run hashes its own executable, which a debug test build makes large, and reads a snapshot.
     // REQ: OA-REG-008
     #[test]
@@ -6979,5 +6993,116 @@ mod relief_page_tests {
                 assert!(shown.len() <= MAX_ACTION_BYTES);
             }
         }
+    }
+
+    /// An entry the chain could not take: a directory stands where the audit file belongs.
+    #[allow(clippy::unwrap_used)]
+    fn lose_entries_then_free_the_path(audit: &std::path::Path, times: &[u64]) {
+        let (target, target_len) = oa_audit_core::target(b"ENTRY close").unwrap();
+        let (details, details_len) = oa_audit_core::details(b"close").unwrap();
+        fs::create_dir(audit).unwrap();
+        for &time_ns in times {
+            let event = oa_audit_core::Event {
+                principal: 1,
+                role: oa_audit_core::Role::Operate,
+                action: oa_audit_core::Action::ControllerEntry,
+                target,
+                target_len,
+                time_ns,
+                details,
+                details_len,
+            };
+            assert!(
+                crate::entry_audit::append_receipt(audit, oa_audit_core::genesis(), event).is_err()
+            );
+        }
+        fs::remove_dir(audit).unwrap();
+    }
+
+    #[allow(clippy::unwrap_used)]
+    fn closed_manifest(runner: &mut SessionRunner) -> String {
+        close_output(runner, [1; 32], [2; 32], [3; 32], [4; 32]).unwrap();
+        fs::read_to_string(runner.output.join("manifest.tsv")).unwrap()
+    }
+
+    // A session that ends with entries lost: the final marker is written, and the manifest
+    // names the count and no open gap.
+    // REQ: OA-AUDIT-006
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn closing_a_session_with_a_gap_writes_a_last_marker_and_the_loss_count_in_the_manifest() {
+        let (mut runner, output) =
+            super::entry_console_tests::runner_with_rows("close-gap", 5_000_000_000, "");
+        let audit = output.join(ENTRY_AUDIT_FILE);
+        crate::runtime::regional_set_entry_audit(
+            &mut runner.runtime,
+            crate::alert_control::AlertControlAudit {
+                audit_log: audit.clone(),
+                checkpoint: oa_audit_core::genesis(),
+                registry: crate::entry_audit::local_unit_registry().unwrap(),
+            },
+        );
+        lose_entries_then_free_the_path(&audit, &[10, 20]);
+        let manifest = closed_manifest(&mut runner);
+        assert!(manifest.contains("\nentry_audit_lost\t2\n"), "{manifest}");
+        assert!(!manifest.contains("entry_audit_open_gap"), "{manifest}");
+        assert!(manifest.contains("\nentry_audit_final\t1\t"), "{manifest}");
+        assert_eq!(
+            crate::runtime::regional_entry_checkpoint(&runner.runtime).map(|c| c.count),
+            Some(1),
+            "the runtime carries the position the marker left"
+        );
+        assert!(manifest.contains("\nentry_audit\tentry-audit.log\t"));
+        let mut actions = Vec::new();
+        let end = oa_audit_core::Checkpoint {
+            count: 1,
+            ..oa_audit_core::genesis()
+        };
+        let _ = oa_audit_log::shell::read_records(&audit, end, &mut |record| {
+            actions.push(record.event.action);
+        });
+        assert_eq!(actions, [oa_audit_core::Action::ChainGap]);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // The log cannot take the marker (it is not where the session thinks): the open gap stays
+    // and the manifest carries its count and times.
+    // REQ: OA-AUDIT-006
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn closing_a_session_whose_gap_cannot_be_closed_names_it_in_the_manifest() {
+        let (mut runner, output) =
+            super::entry_console_tests::runner_with_rows("close-open-gap", 5_000_000_000, "");
+        let audit = output.join(ENTRY_AUDIT_FILE);
+        crate::runtime::regional_set_entry_audit(
+            &mut runner.runtime,
+            crate::alert_control::AlertControlAudit {
+                audit_log: audit.clone(),
+                checkpoint: oa_audit_core::genesis(),
+                registry: crate::entry_audit::local_unit_registry().unwrap(),
+            },
+        );
+        lose_entries_then_free_the_path(&audit, &[10, 20]);
+        // Another writer put a record on the chain: the session's checkpoint no longer matches.
+        let (target, target_len) = oa_audit_core::target(b"OTHER").unwrap();
+        let (details, details_len) = oa_audit_core::details(b"x").unwrap();
+        let event = oa_audit_core::Event {
+            principal: 1,
+            role: oa_audit_core::Role::Operate,
+            action: oa_audit_core::Action::ControllerEntry,
+            target,
+            target_len,
+            time_ns: 5,
+            details,
+            details_len,
+        };
+        oa_audit_log::shell::append(&audit, oa_audit_core::genesis(), event).unwrap();
+        let manifest = closed_manifest(&mut runner);
+        assert!(manifest.contains("\nentry_audit_lost\t2\n"), "{manifest}");
+        assert!(
+            manifest.contains("\nentry_audit_open_gap\t2\t10\t20\n"),
+            "{manifest}"
+        );
+        let _ = fs::remove_dir_all(output);
     }
 }

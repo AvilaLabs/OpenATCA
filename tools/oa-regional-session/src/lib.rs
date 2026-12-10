@@ -78,6 +78,7 @@ pub mod nam_handoff;
 pub mod nam_pointout;
 pub mod operator;
 mod operator_frames;
+mod operator_journal;
 pub mod performance;
 pub mod probe_cycle;
 mod probe_grid;
@@ -140,9 +141,9 @@ pub use runtime::{
     DEFAULT_REGIONAL_RUN_PROFILE,
 };
 pub use session::{
-    flush_receipt_group, push_event, session_cursor_new, session_cursor_new_with_limit,
-    session_cursor_new_with_profile_limits, session_total_events, summarize_input_batch,
-    summarize_input_batch_with_limit, CutoffAudit, FrameEvidence, ReceiptBatch, SessionCursor,
-    SessionError, MAX_EVENTS_PER_RECEIPT, MAX_RECORDED_PROFILE_EVENTS, MAX_SESSION_EVENTS,
-    RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+    flush_receipt_group, push_event, session_cursor_new, session_cursor_new_continuous,
+    session_cursor_new_with_limit, session_cursor_new_with_profile_limits, session_total_events,
+    summarize_input_batch, summarize_input_batch_with_limit, CutoffAudit, FrameEvidence,
+    ReceiptBatch, SessionCursor, SessionError, MAX_EVENTS_PER_RECEIPT, MAX_RECORDED_PROFILE_EVENTS,
+    MAX_SESSION_EVENTS, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
 };

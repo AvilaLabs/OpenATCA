@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-043",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "A group dimmed below the floor, or an alert dimmed with its group, would be drawn too dim for its background and an alert could be missed."
+}

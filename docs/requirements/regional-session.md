@@ -627,10 +627,25 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     | Conflict probe flights | the flight table's 8,192 | a flight beyond it is refused by the session before the probe sees it | none |
     | Conflict alert onset open table | the open-alert capacity | the closed alert is counted | `overflow_closed` |
     | Conflict alert onset records | 262,144 | the record is counted | `records_dropped` |
-    | Entry audit chain | 65,536 records | the entry is refused with a log-limit error and not applied | none |
+    | Entry audit chain | no cap on records | an entry the log cannot write (a failed write or a full disk) is refused, not applied and counted; the table raises full at once and a gap record with the count and the times is written ahead of the next entry the log takes | entries lost since the session began |
 
-    The entry audit file has a write cap, 65,536 records, set by the chain, not only a read-back
-    limit. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
+    The entry audit file has no cap on its record count and is hashed for the manifest by streaming, never held
+    whole (row w2-66); the safety nets do not depend on it and carry on while it is in alarm. A write that fails
+    part way is rolled back, so the file stays at its checkpoint. A full disk is not checked for ahead of a write
+    (the crates forbid unsafe code and std has no free-space call); that design is chosen: the failed write, the
+    gap record and the full status on the technician's line cover it. The status line reads NO LIMIT for this table.
+    If the cut that undoes a failed write also fails, the log holds a partial record: the process stops writing it,
+    refuses each later entry with the cause (MSG-532) and counts it as lost. The loss count and any gap still open
+    when the session ends are written to the manifest (`entry_audit_lost`, `entry_audit_open_gap`), after a last
+    marker is tried; that marker moves the end of the chain, so the manifest names the final position
+    (`entry_audit_final`, count and tail). Entries refused where no slot could count them (the bookkeeping is
+    full, or the path has a `..` where nothing exists yet) are counted for the whole process, shown on the fill
+    line and written as `entry_audit_uncounted`. A different file under the audit path in mid-session is not taken
+    for a new chain: the open gap stays and the change counts as one loss; only a genesis append over a missing or
+    empty file starts the count again. The independent watcher verifies the records added since its last poll and
+    re-verifies the chain from genesis in chunks of its record bound per poll, so a record changed after it was
+    verified is found within one cycle of count divided by the chunk, rounded up, polls; its first poll, and every poll after an error, walks the whole chain, and any other poll reads the new records and at most one chunk. A relative audit path is made absolute against the working directory when the audit input arrives (one that cannot be is refused, MSG-535), so the bookkeeping, which is by path for the whole process, cannot be made stale by a change of working directory; one session per process is assumed. A session that recorded a gap cannot be reproduced byte for byte by replay, because the
+    replay's chain has no marker. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
     session and is not monitored; its full state is counted per source as `queue_full_manual_events`.
     The first-report, alert-log, alert-marker and conflict-probe rows share their count with other
     causes; the monitor reports the figure as given.
@@ -934,6 +949,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     writes no log and its manifest is as before. The native console has no limit on its length either: the
     1,800 s stop is gone, and the poll budget is a rate (3,000 charged passes in any 60 s window, against the
     2,400 the 25 ms wait allows), which a three-day run of charged passes never reaches.
+  - **The journal is a window (row w2-66).** The operator journal keeps its newest 16 MiB in memory. When a row
+    would not fit, whole rows from the front are appended to `operator-journal.log` beside the output, and the
+    log followed by the window is the journal an unbounded one would hold, byte for byte (a test compares them,
+    with digests filled in late). The window keeps every row from the earliest deferred digest not yet filled in,
+    so a digest is always put in a row still in memory; if that leaves no room the entry is refused as at a full
+    journal. A session that never fills the window writes no log and its operator.tsv and manifest are as before;
+    otherwise operator.tsv holds the window and the manifest names the log with its SHA-256, rows and bytes.
   - **Where the harness lives (row w2-66).** The scale load, the whole-NAS replay, the input-response and nuisance
     measurements and the memory series are in `tools/oa-regional-measure`, which depends on this crate and is
     depended on by no program of it; `.github/scripts/check_product_dependencies.py` fails CI when a product

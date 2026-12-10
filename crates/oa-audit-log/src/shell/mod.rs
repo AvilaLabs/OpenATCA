@@ -99,9 +99,6 @@ impl From<AuditError> for LogError {
 
 /// Verify every entry and require the supplied trusted tail/count, including for truncated logs.
 pub fn verify(path: &Path, expected: Checkpoint) -> Result<Checkpoint, LogError> {
-    if expected.count > MAX_RECORDS {
-        return Err(LogError::Audit(AuditError::LogLimitReached));
-    }
     let mut file = open_log_read(path)?;
     verify_file(&mut file, expected, &mut |_| {})
 }
@@ -111,15 +108,76 @@ fn verify_file(
     expected: Checkpoint,
     visitor: &mut impl FnMut(Record),
 ) -> Result<Checkpoint, LogError> {
-    let mut actual = oa_audit_core::genesis();
+    verify_from(file, Verified::genesis(), expected, None, visitor)
+        .map(|verified| verified.checkpoint)
+}
+
+/// A verified prefix of a log: the checkpoint after its last record and the byte length it covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Verified {
+    pub checkpoint: Checkpoint,
+    pub bytes: u64,
+}
+
+impl Verified {
+    pub fn genesis() -> Self {
+        Self {
+            checkpoint: oa_audit_core::genesis(),
+            bytes: 0,
+        }
+    }
+}
+
+/// Verifies the records after `start` up to `expected`, and returns the prefix verified. The
+/// record that ends `start` is read again and must carry the start's tail digest, so a resumed walk
+/// refuses a log whose verified prefix has been replaced at its end; records before it are not
+/// re-read (the full walk from genesis is `verify`). With `at_most` set, the walk stops after that
+/// many records and returns the prefix reached, which is not yet `expected`.
+pub fn verify_from(
+    file: &mut File,
+    start: Verified,
+    expected: Checkpoint,
+    at_most: Option<u64>,
+    visitor: &mut impl FnMut(Record),
+) -> Result<Verified, LogError> {
+    let mut actual = start.checkpoint;
+    let mut offset = start.bytes;
+    if start.checkpoint.count > 0 {
+        let record_bytes = u64::try_from(RECORD_BYTES).map_err(|_| LogError::CheckpointMismatch)?;
+        let anchor = offset
+            .checked_sub(record_bytes)
+            .ok_or(LogError::CheckpointMismatch)?;
+        file.seek(SeekFrom::Start(anchor))?;
+        let mut bytes = [0u8; RECORD_BYTES];
+        file.read_exact(&mut bytes)
+            .map_err(|_| LogError::Truncated {
+                sequence: start.checkpoint.count,
+            })?;
+        let sequence = start.checkpoint.count;
+        let record = decode(&bytes).map_err(|error| LogError::BrokenRecord { sequence, error })?;
+        if record.sequence != sequence || record.digest != start.checkpoint.tail {
+            return Err(LogError::CheckpointMismatch);
+        }
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut walked = 0u64;
     loop {
+        if at_most.is_some_and(|most| walked >= most) {
+            return Ok(Verified {
+                checkpoint: actual,
+                bytes: offset,
+            });
+        }
         let mut bytes = [0u8; RECORD_BYTES];
         let mut read = 0usize;
         while read < RECORD_BYTES {
             match file.read(bytes.get_mut(read..).ok_or(LogError::CheckpointMismatch)?)? {
                 0 if read == 0 => {
                     return if actual == expected {
-                        Ok(actual)
+                        Ok(Verified {
+                            checkpoint: actual,
+                            bytes: offset,
+                        })
                     } else if actual.count < expected.count {
                         Err(LogError::Truncated {
                             sequence: actual.count.saturating_add(1),
@@ -154,15 +212,18 @@ fn verify_file(
             });
         }
         actual = checkpoint(&record);
+        offset = offset.saturating_add(u64::try_from(RECORD_BYTES).unwrap_or(u64::MAX));
         if actual.count > expected.count {
             return Err(LogError::CheckpointMismatch);
         }
         visitor(record);
+        walked = walked.saturating_add(1);
     }
 }
 
 /// Durably append one validated event only when the current log matches its trusted checkpoint.
 pub fn append(path: &Path, expected: Checkpoint, event: Event) -> Result<Checkpoint, LogError> {
+    refuse_chain_gap(&event)?;
     let record = append_record(path, expected, event)?;
     Ok(checkpoint(&record))
 }
@@ -173,6 +234,7 @@ pub fn append_receipt(
     expected: Checkpoint,
     event: Event,
 ) -> Result<(Checkpoint, AuditReceipt), LogError> {
+    refuse_chain_gap(&event)?;
     let record = append_record(path, expected, event)?;
     Ok((
         checkpoint(&record),
@@ -183,6 +245,15 @@ pub fn append_receipt(
             record.event,
         ),
     ))
+}
+
+/// A `ChainGap` record states what the log lost, so only the log writes one (the resume path and
+/// [`append_gap_marker`]); a caller's event of that action is refused.
+fn refuse_chain_gap(event: &Event) -> Result<(), LogError> {
+    if event.action == oa_audit_core::Action::ChainGap {
+        return Err(LogError::Audit(AuditError::InvalidEvent));
+    }
+    Ok(())
 }
 
 /// Append one record after checking the log against its trusted checkpoint.
@@ -199,16 +270,34 @@ pub fn append_receipt(
 ///
 /// Only the first append (the one that creates the file) syncs the parent directory; the file
 /// itself is synced on every append, so each record is durable before it is returned.
+///
+/// The log has no cap on its record count (row w2-66). A write that fails part way is rolled back:
+/// the file is cut to the length of the checkpoint, so the next append finds the log as it was.
 fn append_record(path: &Path, expected: Checkpoint, event: Event) -> Result<Record, LogError> {
-    if expected.count > MAX_RECORDS {
-        return Err(LogError::Audit(AuditError::LogLimitReached));
-    }
+    append_chain(path, expected, None, event).map(|(_, record)| record)
+}
+
+/// As [`append_record`], with an optional record before `event` written in the same append: the
+/// pair is verified, written and synced as one, and rolled back together.
+fn append_chain(
+    path: &Path,
+    expected: Checkpoint,
+    first: Option<Event>,
+    event: Event,
+) -> Result<(Option<Record>, Record), LogError> {
     // Refuse invalid principals/roles/actions before opening or creating any filesystem entry.
+    if let Some(first) = &first {
+        validate_event(first)?;
+    }
     validate_event(&event)?;
     let parent = path
         .parent()
         .filter(|candidate| !candidate.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    let poison_key = poison_key_of(path, parent);
+    if is_poisoned(&poison_key) {
+        return Err(io::Error::other(POISONED_TEXT).into());
+    }
     let directory = open_directory(parent)?;
     let mut file = open_log_append_at(path, &directory)?;
     match file.try_lock() {
@@ -219,15 +308,247 @@ fn append_record(path: &Path, expected: Checkpoint, event: Event) -> Result<Reco
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
     verify_tail(&mut file, expected)?;
-    let record = chain(expected, event)?;
-    let mut bytes = [0u8; RECORD_BYTES];
-    encode(&record, &mut bytes)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
+    let (first_record, record) = match first {
+        Some(first) => {
+            let marker = chain(expected, first)?;
+            let record = chain(checkpoint(&marker), event)?;
+            (Some(marker), record)
+        }
+        None => (None, chain(expected, event)?),
+    };
+    let want = expected
+        .count
+        .checked_mul(u64::try_from(RECORD_BYTES).map_err(|_| LogError::CheckpointMismatch)?)
+        .ok_or(LogError::CheckpointMismatch)?;
+    // The directory entry is made durable before any record is written: a failure here leaves
+    // the log empty, as it was, and there is nothing to roll back.
     if creates_directory_entry(expected) {
+        #[cfg(test)]
+        if tests::DIRECTORY_SYNC_FAILS.with(std::cell::Cell::get) {
+            return Err(io::Error::other("directory sync refused by the test").into());
+        }
         directory.sync_all()?;
     }
-    Ok(record)
+    // The marker and the entry go down in one write, so a crash leaves both or neither whole
+    // records but never the entry without its marker at a record boundary.
+    let mut bytes = Vec::with_capacity(RECORD_BYTES * 2);
+    for record in first_record.iter().chain(std::iter::once(&record)) {
+        let mut one = [0u8; RECORD_BYTES];
+        encode(record, &mut one).map_err(|error| io::Error::other(format!("{error:?}")))?;
+        bytes.extend_from_slice(&one);
+    }
+    write_rolling_back(&mut file, want, &mut |file| {
+        #[cfg(test)]
+        if tests::WRITE_FAILS.with(std::cell::Cell::get) {
+            file.write_all(bytes.get(..10).unwrap_or(&[]))?;
+            return Err(io::Error::other("write refused by the test"));
+        }
+        file.write_all(&bytes)?;
+        file.sync_all()
+    })
+    .map_err(|failure| {
+        if failure.cut_failed {
+            poison(&poison_key);
+        }
+        LogError::Io(failure.error)
+    })?;
+    Ok((first_record, record))
+}
+
+/// The write of an append failed: the error, and whether the cut that should have restored the
+/// log to its checkpoint failed too, which leaves a partial or extra record in the file.
+struct WriteFailure {
+    error: io::Error,
+    cut_failed: bool,
+}
+
+/// Runs `write` on the log; when it fails, cuts the file back to `want` bytes (the checkpoint's
+/// length) so a partly written record cannot stand in the way of the next append. The error of the
+/// write is the one returned; a cut that failed is reported with it.
+fn write_rolling_back(
+    file: &mut File,
+    want: u64,
+    write: &mut dyn FnMut(&mut File) -> io::Result<()>,
+) -> Result<(), WriteFailure> {
+    write_rolling_back_with(file, want, write, &mut |file, want| {
+        #[cfg(test)]
+        if tests::CUT_FAILS.with(std::cell::Cell::get) {
+            return Err(io::Error::other("cut refused by the test"));
+        }
+        file.set_len(want).and_then(|()| file.sync_all())
+    })
+}
+
+fn write_rolling_back_with(
+    file: &mut File,
+    want: u64,
+    write: &mut dyn FnMut(&mut File) -> io::Result<()>,
+    cut: &mut dyn FnMut(&mut File, u64) -> io::Result<()>,
+) -> Result<(), WriteFailure> {
+    match write(file) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(WriteFailure {
+            error,
+            cut_failed: cut(file, want).is_err(),
+        }),
+    }
+}
+
+/// Logs whose rollback failed in this process, by canonical path. A log in this state holds a
+/// partial or extra record and every later append would fail on it, so the process refuses them
+/// with the cause until the log is repaired and the process started again.
+static POISONED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// What an append to a poisoned log is refused with.
+const POISONED_TEXT: &str =
+    "audit chain stopped; a failed write could not be rolled back; REPORT TO TECHNICIAN";
+
+fn poison_key_of(path: &Path, directory: &Path) -> PathBuf {
+    let parent = directory
+        .canonicalize()
+        .unwrap_or_else(|_| directory.to_path_buf());
+    parent.join(path.file_name().unwrap_or_default())
+}
+
+fn poison(key: &Path) {
+    let mut poisoned = POISONED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !poisoned.iter().any(|known| known == key) {
+        poisoned.push(key.to_path_buf());
+    }
+}
+
+fn is_poisoned(key: &Path) -> bool {
+    POISONED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|known| known == key)
+}
+
+/// Entries the log could not record, kept by the caller beside the chain's position: how many,
+/// and the times of the first and last. While `lost` is not zero the chain is in alarm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gap {
+    lost: u64,
+    first_ns: u64,
+    last_ns: u64,
+}
+
+impl Gap {
+    /// The entries lost.
+    pub const fn lost(&self) -> u64 {
+        self.lost
+    }
+
+    /// The time of the first entry lost.
+    pub const fn first_ns(&self) -> u64 {
+        self.first_ns
+    }
+
+    /// The time of the last entry lost.
+    pub const fn last_ns(&self) -> u64 {
+        self.last_ns
+    }
+
+    /// Counts an entry at `time_ns` that could not be recorded. Only the log's own failure path
+    /// does this, so a gap on the chain always stands for entries it really lost.
+    fn lose(&mut self, time_ns: u64) {
+        if self.lost == 0 {
+            self.first_ns = time_ns;
+        }
+        self.lost = self.lost.saturating_add(1);
+        self.last_ns = time_ns;
+    }
+
+    /// Whether the chain is missing entries it has not yet recorded the gap of.
+    pub fn alarm(&self) -> bool {
+        self.lost > 0
+    }
+}
+
+/// The record that closes a gap, written before the first entry the log takes again: it carries
+/// the count of entries lost and the times of the first and last, and the time of the resumption.
+fn gap_event(gap: Gap, next: &Event) -> Result<Event, AuditError> {
+    let text = format!(
+        "CHAIN-GAP-V1\nlost\t{}\nfirst_ns\t{}\nlast_ns\t{}\nresumed_ns\t{}\n",
+        gap.lost, gap.first_ns, gap.last_ns, next.time_ns
+    );
+    let (target, target_len) = oa_audit_core::target(b"CHAIN-GAP")?;
+    let (details, details_len) = oa_audit_core::details(text.as_bytes())?;
+    Ok(Event {
+        principal: next.principal,
+        role: next.role,
+        action: oa_audit_core::Action::ChainGap,
+        target,
+        target_len,
+        time_ns: next.time_ns,
+        details,
+        details_len,
+    })
+}
+
+/// As [`append_receipt`], keeping the account of entries the log could not record. A write or I/O
+/// failure counts the entry in `gap` and is returned; the entry is not recorded and the caller
+/// must not apply it, as for any append error. When the log takes an entry again with entries
+/// lost, a `ChainGap` record with the count and the times is written ahead of it in the same
+/// append, and `gap` is cleared. A refusal that is not an I/O failure (a changed log, a broken
+/// tail, an invalid event) is not a gap: it is returned as it is, `gap` unchanged, because the
+/// chain cannot be resumed past it.
+pub fn append_receipt_resuming(
+    path: &Path,
+    expected: Checkpoint,
+    event: Event,
+    gap: &mut Gap,
+) -> Result<(Checkpoint, AuditReceipt), LogError> {
+    refuse_chain_gap(&event)?;
+    let marker = if gap.alarm() {
+        Some(gap_event(*gap, &event)?)
+    } else {
+        None
+    };
+    match append_chain(path, expected, marker, event) {
+        Ok((_, record)) => {
+            *gap = Gap::default();
+            Ok((
+                checkpoint(&record),
+                receipt_claim(
+                    record.sequence,
+                    record.digest,
+                    record.previous,
+                    record.event,
+                ),
+            ))
+        }
+        Err(error @ LogError::Io(_)) => {
+            gap.lose(event.time_ns);
+            Err(error)
+        }
+        Err(other) => Err(other),
+    }
+}
+
+/// Writes the record that closes `gap` with no entry after it, for a session that ends with the
+/// gap open. `like` supplies the principal, role and time the record carries (the last entry that
+/// was lost). With no gap open nothing is written. A failure leaves `gap` open and is returned.
+pub fn append_gap_marker(
+    path: &Path,
+    expected: Checkpoint,
+    like: &Event,
+    gap: &mut Gap,
+) -> Result<Checkpoint, LogError> {
+    if !gap.alarm() {
+        return Ok(expected);
+    }
+    let marker = gap_event(*gap, like)?;
+    match append_chain(path, expected, None, marker) {
+        Ok((_, record)) => {
+            *gap = Gap::default();
+            Ok(checkpoint(&record))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether an append may have created the log's directory entry, so the directory must be synced:
@@ -304,9 +625,6 @@ pub fn read_records(
     expected: Checkpoint,
     visitor: &mut impl FnMut(Record),
 ) -> Result<Checkpoint, LogError> {
-    if expected.count > MAX_RECORDS {
-        return Err(LogError::Audit(AuditError::LogLimitReached));
-    }
     let mut file = open_log_read(path)?;
     verify_file(&mut file, expected, visitor)
 }
@@ -452,6 +770,12 @@ fn open_directory(path: &Path) -> io::Result<File> {
     clippy::indexing_slicing
 )]
 mod tests {
+    thread_local! {
+        pub(super) static CUT_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static WRITE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static DIRECTORY_SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     use super::*;
     use oa_audit_core::{details, target, Action, Role, DETAILS_CAPACITY};
 
@@ -931,35 +1255,143 @@ mod tests {
         let _ = std::fs::remove_file(file);
     }
 
+    // The log has no cap on its record count (row w2-66): a checkpoint far past the old 65,536 is
+    // checked against the file like any other, so an empty log is short of it, never refused for
+    // its size; and a count that would wrap the sequence is the one refusal left.
     // REQ: OA-AUDIT-004
     #[test]
-    fn the_record_limit_refuses_only_a_count_above_it() {
+    fn the_log_has_no_cap_on_its_record_count_and_refuses_only_the_wrap() {
         let file = path("record-limit");
         let at = |count| Checkpoint {
             count,
             tail: [0; 32],
         };
-        for (count, limited) in [
-            (MAX_RECORDS, false),
-            (MAX_RECORDS + 1, true),
-            (MAX_RECORDS + 2, true),
+        for count in [
+            MAX_RECORDS,
+            MAX_RECORDS + 1,
+            MAX_RECORDS * 1_000,
+            u64::from(u32::MAX) + 1,
         ] {
             let _ = std::fs::remove_file(&file);
             let result = append(&file, at(count), numbered_event(1));
-            assert_eq!(
-                matches!(result, Err(LogError::Audit(AuditError::LogLimitReached))),
-                limited,
+            assert!(
+                matches!(result, Err(LogError::Truncated { sequence: 1 })),
                 "count {count}: {result:?}"
             );
-            if !limited {
-                // At the limit the length check runs: the empty log is short of the checkpoint.
-                assert!(
-                    matches!(result, Err(LogError::Truncated { sequence: 1 })),
-                    "{result:?}"
-                );
-            }
+            let result = verify(&file, at(count));
+            assert!(
+                matches!(result, Err(LogError::Truncated { sequence: 1 })),
+                "count {count}: {result:?}"
+            );
         }
+        // At the largest count the multiplication of its length overflows and the checkpoint is
+        // refused as not matching any file; nothing wraps.
+        let _ = std::fs::remove_file(&file);
+        let result = append(&file, at(u64::MAX), numbered_event(1));
+        assert!(
+            matches!(result, Err(LogError::CheckpointMismatch)),
+            "{result:?}"
+        );
         let _ = std::fs::remove_file(file);
+    }
+
+    // A write that fails part way leaves no partial record behind: the file is cut back to the
+    // checkpoint's length and the next append goes through.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_write_that_fails_part_way_is_rolled_back_so_the_next_append_goes_through() {
+        let file = path("rollback");
+        let _ = std::fs::remove_file(&file);
+        let first = append(&file, oa_audit_core::genesis(), numbered_event(0)).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let mut handle = OpenOptions::new().append(true).open(&file).unwrap();
+        let want = before.len() as u64;
+        let result = write_rolling_back(&mut handle, want, &mut |file| {
+            file.write_all(&[7u8; 1_000])?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(matches!(
+            result,
+            Err(WriteFailure {
+                cut_failed: false,
+                ..
+            })
+        ));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let second = append(&file, first, numbered_event(1)).unwrap();
+        assert_eq!(second.count, 2);
+        verify(&file, second).unwrap();
+        let _ = std::fs::remove_file(file);
+    }
+
+    // Entries the log could not record are counted with their times; when it takes one again a
+    // gap record with the count and the times is written ahead of it in the same append, and the
+    // chain verifies whole.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_failed_append_is_counted_and_the_next_good_one_is_preceded_by_a_gap_record() {
+        let dir = std::env::temp_dir().join(format!("oa-audit-gap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("chain.log");
+        let mut gap = Gap::default();
+        assert!(!gap.alarm());
+        // The directory is missing: the append fails with an I/O error, twice.
+        for index in [3, 4] {
+            let result = append_receipt_resuming(
+                &file,
+                oa_audit_core::genesis(),
+                numbered_event(index),
+                &mut gap,
+            );
+            assert!(matches!(result, Err(LogError::Io(_))), "{result:?}");
+        }
+        assert!(gap.alarm());
+        assert_eq!(
+            gap,
+            Gap {
+                lost: 2,
+                first_ns: numbered_event(3).time_ns,
+                last_ns: numbered_event(4).time_ns
+            }
+        );
+        // An error that is not an I/O failure is not counted.
+        let mut bad = numbered_event(5);
+        bad.principal = 0;
+        let before = gap;
+        assert!(append_receipt_resuming(&file, oa_audit_core::genesis(), bad, &mut gap).is_err());
+        assert_eq!(gap, before);
+        // The directory is back.
+        std::fs::create_dir_all(&dir).unwrap();
+        let resume = numbered_event(9);
+        let (checkpoint, receipt) =
+            append_receipt_resuming(&file, oa_audit_core::genesis(), resume, &mut gap).unwrap();
+        assert!(!gap.alarm());
+        assert_eq!(checkpoint.count, 2);
+        assert_eq!(receipt.sequence(), 2);
+        let mut seen = Vec::new();
+        read_records(&file, checkpoint, &mut |record| seen.push(record)).unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].event.action, Action::ChainGap);
+        let text = String::from_utf8_lossy(
+            &seen[0].event.details[..usize::from(seen[0].event.details_len)],
+        )
+        .into_owned();
+        assert_eq!(
+            text,
+            format!(
+                "CHAIN-GAP-V1\nlost\t2\nfirst_ns\t{}\nlast_ns\t{}\nresumed_ns\t{}\n",
+                numbered_event(3).time_ns,
+                numbered_event(4).time_ns,
+                resume.time_ns
+            )
+        );
+        assert_eq!(seen[1].event, resume);
+        // A later append carries no marker.
+        let (third, _) =
+            append_receipt_resuming(&file, checkpoint, numbered_event(10), &mut gap).unwrap();
+        assert_eq!(third.count, 3);
+        verify(&file, third).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // REQ: OA-AUDIT-003
@@ -1105,5 +1537,139 @@ mod tests {
             start.elapsed() / 1000
         );
         let _ = std::fs::remove_file(&file);
+    }
+
+    fn dir_path(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("oa-audit-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    // A cut that fails leaves a partial record in the log, so the log is poisoned: every later
+    // append is refused with the cause, as a loss the caller counts, and nothing more is written.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_rollback_that_fails_poisons_the_log_and_later_appends_state_the_cause() {
+        let dir = dir_path("poison");
+        let file = dir.join("chain.log");
+        let first = append(&file, oa_audit_core::genesis(), numbered_event(0)).unwrap();
+        let mut gap = Gap::default();
+        WRITE_FAILS.with(|flag| flag.set(true));
+        CUT_FAILS.with(|flag| flag.set(true));
+        let failed = append_receipt_resuming(&file, first, numbered_event(1), &mut gap);
+        WRITE_FAILS.with(|flag| flag.set(false));
+        CUT_FAILS.with(|flag| flag.set(false));
+        assert!(matches!(failed, Err(LogError::Io(_))));
+        assert!(std::fs::metadata(&file).unwrap().len() > RECORD_BYTES as u64);
+        // The cut now works, but the process still refuses: the log is not known to be repaired.
+        let refused = append_receipt_resuming(&file, first, numbered_event(2), &mut gap);
+        let Err(LogError::Io(error)) = refused else {
+            panic!("expected a refusal naming the cause")
+        };
+        assert!(error.to_string().contains("could not be rolled back"));
+        assert_eq!(gap.lost(), 2, "both entries are counted as lost");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // A failed cut that did not happen (the usual rollback) poisons nothing.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_rollback_that_works_does_not_poison_the_log() {
+        let dir = dir_path("no-poison");
+        let file = dir.join("chain.log");
+        let first = append(&file, oa_audit_core::genesis(), numbered_event(0)).unwrap();
+        WRITE_FAILS.with(|flag| flag.set(true));
+        let failed = append(&file, first, numbered_event(1));
+        WRITE_FAILS.with(|flag| flag.set(false));
+        assert!(matches!(failed, Err(LogError::Io(_))));
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), RECORD_BYTES as u64);
+        append(&file, first, numbered_event(1)).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // The directory entry is synced before the first record is written, so a failed sync leaves
+    // the log empty and the genesis append can be tried again.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_failed_directory_sync_at_genesis_leaves_no_record() {
+        let dir = dir_path("dir-sync");
+        let file = dir.join("chain.log");
+        DIRECTORY_SYNC_FAILS.with(|flag| flag.set(true));
+        let failed = append(&file, oa_audit_core::genesis(), numbered_event(0));
+        DIRECTORY_SYNC_FAILS.with(|flag| flag.set(false));
+        assert!(matches!(failed, Err(LogError::Io(_))));
+        assert_eq!(std::fs::metadata(&file).map_or(0, |m| m.len()), 0);
+        let again = append(&file, oa_audit_core::genesis(), numbered_event(0)).unwrap();
+        assert_eq!(again.count, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // The marker and the entry that follows it are one write.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn the_marker_and_the_entry_are_one_write() {
+        let dir = dir_path("one-write");
+        let file = dir.join("chain.log");
+        let first = append(&file, oa_audit_core::genesis(), numbered_event(0)).unwrap();
+        let mut gap = Gap::default();
+        gap.lose(5);
+        WRITE_FAILS.with(|flag| flag.set(true));
+        let failed = append_receipt_resuming(&file, first, numbered_event(1), &mut gap);
+        WRITE_FAILS.with(|flag| flag.set(false));
+        assert!(failed.is_err());
+        // The failed write cut back to the checkpoint: neither the marker nor the entry stayed.
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), RECORD_BYTES as u64);
+        assert_eq!(gap.lost(), 2);
+        let (after, _) =
+            append_receipt_resuming(&file, first, numbered_event(2), &mut gap).unwrap();
+        assert_eq!(after.count, 3, "the entry, with the marker before it");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Only the log writes a gap record: the public appends refuse the action.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_caller_cannot_write_a_chain_gap_record() {
+        let dir = dir_path("gap-refused");
+        let file = dir.join("chain.log");
+        let mut event = numbered_event(0);
+        event.action = oa_audit_core::Action::ChainGap;
+        assert!(matches!(
+            append(&file, oa_audit_core::genesis(), event),
+            Err(LogError::Audit(AuditError::InvalidEvent))
+        ));
+        assert!(matches!(
+            append_receipt(&file, oa_audit_core::genesis(), event),
+            Err(LogError::Audit(AuditError::InvalidEvent))
+        ));
+        let mut gap = Gap::default();
+        assert!(matches!(
+            append_receipt_resuming(&file, oa_audit_core::genesis(), event, &mut gap),
+            Err(LogError::Audit(AuditError::InvalidEvent))
+        ));
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // A session that ends with a gap open writes the marker alone.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_gap_still_open_at_the_end_is_closed_by_a_marker_with_no_entry_after_it() {
+        let dir = dir_path("final-marker");
+        let file = dir.join("chain.log");
+        let first = append(&file, oa_audit_core::genesis(), numbered_event(0)).unwrap();
+        let mut gap = Gap::default();
+        gap.lose(7);
+        let end = append_gap_marker(&file, first, &numbered_event(7), &mut gap).unwrap();
+        assert_eq!(end.count, 2);
+        assert!(!gap.alarm());
+        verify(&file, end).unwrap();
+        // Nothing open: nothing written.
+        assert_eq!(
+            append_gap_marker(&file, end, &numbered_event(8), &mut gap).unwrap(),
+            end
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -26,7 +26,12 @@
     "OA-UI-038",
     "OA-CA-074",
     "OA-CA-075",
-    "OA-DSP-174"
+    "OA-DSP-174",
+    "OA-UI-039",
+    "OA-UI-040",
+    "OA-UI-042",
+    "OA-UI-044",
+    "OA-UI-043"
   ],
   "source_refs": [
     {
@@ -251,6 +256,106 @@
       "requirement_id": "OA-DSP-174",
       "file": "tools/oa-regional-session/src/surveillance.rs",
       "test_name": "the_row_the_label_and_the_block_tags_carry_the_one_grade"
+    },
+    {
+      "requirement_id": "OA-UI-039",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "the_open_toolbar_holds_every_control_and_each_one_is_inside_the_band_and_clear_of_the_others"
+    },
+    {
+      "requirement_id": "OA-UI-039",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "a_larger_text_flows_to_more_rows_and_no_control_leaves_the_frame"
+    },
+    {
+      "requirement_id": "OA-UI-039",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "the_folded_toolbar_is_one_row_with_the_master_toggle_the_map_name_and_the_range"
+    },
+    {
+      "requirement_id": "OA-UI-039",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "a_pointer_finds_the_control_under_it_and_a_miss_in_the_band_finds_none"
+    },
+    {
+      "requirement_id": "OA-UI-039",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "the_band_is_drawn_inside_its_room_and_a_list_without_the_room_is_refused"
+    },
+    {
+      "requirement_id": "OA-UI-039",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "the_map_starts_under_the_band_and_the_band_covers_no_block_symbol_or_alert"
+    },
+    {
+      "requirement_id": "OA-UI-039",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "the_band_covers_nothing_with_the_view_panned_and_every_aircraft_in_free_play"
+    },
+    {
+      "requirement_id": "OA-UI-039",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "the_toolbar_names_the_map_and_the_range_open_or_folded"
+    },
+    {
+      "requirement_id": "OA-UI-040",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "each_entry_of_the_toolbar_is_read_and_a_word_of_another_entry_is_left_alone"
+    },
+    {
+      "requirement_id": "OA-UI-040",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "an_entry_out_of_range_or_incomplete_is_refused_with_its_reason"
+    },
+    {
+      "requirement_id": "OA-UI-040",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "an_entry_sets_the_state_and_answers_in_words"
+    },
+    {
+      "requirement_id": "OA-UI-040",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "every_control_has_a_typed_entry_a_keyboard_takes_and_a_refused_one_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-UI-042",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "a_map_group_hidden_leaves_the_frame_and_shown_again_restores_it_byte_for_byte"
+    },
+    {
+      "requirement_id": "OA-UI-042",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "the_toolbar_names_the_map_and_the_range_open_or_folded"
+    },
+    {
+      "requirement_id": "OA-UI-042",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "an_entry_sets_the_state_and_answers_in_words"
+    },
+    {
+      "requirement_id": "OA-UI-044",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "the_vector_length_draws_the_velocity_leaders_and_zero_takes_them_off"
+    },
+    {
+      "requirement_id": "OA-UI-044",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "a_list_or_view_hidden_says_so_and_the_conflict_alert_is_never_taken_off_the_scope"
+    },
+    {
+      "requirement_id": "OA-UI-044",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "a_control_answers_in_under_250_ms_at_the_95th_percentile"
+    },
+    {
+      "requirement_id": "OA-UI-043",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "the_brightness_of_a_group_dims_its_own_entries_and_never_the_alert_colour"
+    },
+    {
+      "requirement_id": "OA-UI-043",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "a_group_dimmed_is_drawn_in_its_dimmer_colour_alone_and_the_alert_colour_is_never_dimmed"
     }
   ],
   "proof_refs": []
