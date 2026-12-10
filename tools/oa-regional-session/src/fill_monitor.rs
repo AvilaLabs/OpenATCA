@@ -98,6 +98,10 @@ impl Table {
     }
 }
 
+/// The capacity of a table with no limit (the entry audit chain, row w2-66): the status line says
+/// NO LIMIT in place of the figure and no percentage.
+pub const NO_LIMIT: u64 = u64::MAX;
+
 /// What one table reports in one frame: entries held, entries it can hold, and the entries it has
 /// turned away since start (cumulative).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,16 +135,24 @@ pub struct FillChange {
 impl FillChange {
     /// The technician status line. Percentages are truncated, so 79.9 % never reads as 80.
     pub fn line(&self) -> String {
-        let percent = self
-            .used
-            .saturating_mul(100)
-            .checked_div(self.capacity)
-            .unwrap_or(0);
         let head = match self.state {
             FillState::Normal => "fill clear",
             FillState::Warning => "fill WARNING",
             FillState::Full => "fill FULL",
         };
+        if self.capacity == NO_LIMIT {
+            return format!(
+                "{head}: {} {} (NO LIMIT) refused={}",
+                self.table.name(),
+                self.used,
+                self.refused
+            );
+        }
+        let percent = self
+            .used
+            .saturating_mul(100)
+            .checked_div(self.capacity)
+            .unwrap_or(0);
         format!(
             "{head}: {} {}/{} ({percent}%) refused={}",
             self.table.name(),
@@ -464,5 +476,36 @@ mod tests {
         }
         .line();
         assert_eq!(line, "fill FULL: lost alerting tracks 8/8 (100%) refused=3");
+    }
+
+    // A table with no limit reads NO LIMIT, never the largest number, and the same sample still
+    // raises the table to full when an entry is refused.
+    // REQ: OA-REG-083
+    #[test]
+    fn a_table_with_no_limit_reads_no_limit_and_still_goes_full_on_a_refusal() {
+        let mut monitor = FillMonitor::default();
+        let sample = |used, refused| FillSample {
+            used,
+            capacity: NO_LIMIT,
+            refused,
+        };
+        assert_eq!(monitor.observe(Table::EntryAuditChain, sample(5, 0)), None);
+        let change = monitor
+            .observe(Table::EntryAuditChain, sample(5, 1))
+            .expect("a refusal raises the table");
+        assert_eq!(change.state, FillState::Full);
+        let line = change.line();
+        assert_eq!(
+            line,
+            "fill FULL: entry audit chain records 5 (NO LIMIT) refused=1"
+        );
+        assert!(!line.contains("18446744073709551615"));
+        let clear = monitor
+            .observe(Table::EntryAuditChain, sample(7, 1))
+            .expect("the next sample with no new refusal clears it");
+        assert_eq!(
+            clear.line(),
+            "fill clear: entry audit chain records 7 (NO LIMIT) refused=1"
+        );
     }
 }

@@ -631,7 +631,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 
     The entry audit file has no cap on its record count and is hashed for the manifest by streaming, never held
     whole (row w2-66); the safety nets do not depend on it and carry on while it is in alarm. A write that fails
-    part way is rolled back, so the file stays at its checkpoint. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
+    part way is rolled back, so the file stays at its checkpoint. A full disk is not checked for ahead of a write
+    (the crates forbid unsafe code and std has no free-space call); that design is chosen: the failed write, the
+    gap record and the full status on the technician's line cover it. The status line reads NO LIMIT for this table. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
     session and is not monitored; its full state is counted per source as `queue_full_manual_events`.
     The first-report, alert-log, alert-marker and conflict-probe rows share their count with other
     causes; the monitor reports the figure as given.

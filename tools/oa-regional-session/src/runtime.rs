@@ -549,7 +549,7 @@ pub fn regional_fill(runtime: &RegionalRuntime) -> crate::fill_monitor::FillSamp
             Table::EntryAuditChain,
             FillSample {
                 used: audit.checkpoint.count,
-                capacity: u64::MAX,
+                capacity: crate::fill_monitor::NO_LIMIT,
                 refused: lost_total,
             },
         );
