@@ -425,6 +425,119 @@ pub fn net_also_line(b: &mut TextBuf, s: &NetStatus) -> bool {
     true
 }
 
+/// One notice of a feed that is not live: the text of its banner line and what it means. The
+/// handbook's feed-notice table is written from these rows (`tools/gen_handbook_ref.py`);
+/// `tests/feed_table.rs` draws every [`FeedState`] and holds its line to its row, so the table
+/// cannot differ from the code. In `shown`, `<name>` is the feed's name, `<age>` its age in
+/// seconds to a tenth and an S, `<count>` and `<events>` a count and `<radars>` a number of radars. Rows
+/// are kept in the shape that script reads: one literal for each const, strings on one line.
+// A7.2: cold struct (a const table of documentation), size guard waived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeedNoticeDoc {
+    /// The [`FeedState`] variant.
+    pub state: &'static str,
+    pub shown: &'static str,
+    pub means: &'static str,
+    pub req: &'static str,
+}
+
+pub const FEED_SLOW: FeedNoticeDoc = FeedNoticeDoc {
+    state: "Slow",
+    shown: "FEED <name> SLOW - REPORT TO TECHNICIAN, AGE <age>",
+    means: "No message for the age shown, in seconds, but the feed is not yet lost.",
+    req: "OA-DSP-064",
+};
+pub const FEED_LOST: FeedNoticeDoc = FeedNoticeDoc {
+    state: "Lost",
+    shown: "FEED <name> LOST - REPORT TO TECHNICIAN, AGE <age>",
+    means: "No message for the age shown, in seconds: the feed is lost.",
+    req: "OA-DSP-064",
+};
+pub const FEED_NO_MESSAGE_SEEN: FeedNoticeDoc = FeedNoticeDoc {
+    state: "NoMessageSeen",
+    shown: "FEED <name> NO MESSAGE SEEN - REPORT TO TECHNICIAN",
+    means:
+        "No framed message is present in the health snapshot; status heartbeats do not imply data.",
+    req: "OA-DSP-064",
+};
+pub const FEED_REJECTED_INPUT: FeedNoticeDoc = FeedNoticeDoc {
+    state: "RejectedInput",
+    shown: "FEED <name> REJECTED - REPORT TO TECHNICIAN, COUNT <count>",
+    means: "Source frames were rejected and the frame reader accepted no message.",
+    req: "OA-DSP-064",
+};
+pub const FEED_CLOCK_MISMATCH: FeedNoticeDoc = FeedNoticeDoc {
+    state: "ClockMismatch",
+    shown: "FEED <name> CLOCK MISMATCH - REPORT TO TECHNICIAN",
+    means: "The latest message timestamp is later than the time it is compared with.",
+    req: "OA-DSP-064",
+};
+pub const FEED_SLOW_AGE_OVERFLOW: FeedNoticeDoc = FeedNoticeDoc {
+    state: "SlowAgeOverflow",
+    shown: "FEED <name> SLOW >49D - REPORT TO TECHNICIAN",
+    means: "A slow feed's age is over the legacy millisecond field: more than 49 days.",
+    req: "OA-DSP-064",
+};
+pub const FEED_LOST_AGE_OVERFLOW: FeedNoticeDoc = FeedNoticeDoc {
+    state: "LostAgeOverflow",
+    shown: "FEED <name> LOST >49D - REPORT TO TECHNICIAN",
+    means: "A lost feed's age is over the legacy millisecond field: more than 49 days.",
+    req: "OA-DSP-064",
+};
+pub const FEED_DISCONNECTED: FeedNoticeDoc = FeedNoticeDoc {
+    state: "Disconnected",
+    shown: "FEED <name> DISCONNECTED - REPORT TO TECHNICIAN",
+    means: "The bridge reports a disconnected or reconnecting transport.",
+    req: "OA-DSP-064",
+};
+pub const FEED_COVERAGE_LIMITED: FeedNoticeDoc = FeedNoticeDoc {
+    state: "CoverageLimited",
+    shown: "FEED <name> COVERAGE LIMITED - REPORT TO TECHNICIAN",
+    means: "Surveillance processing omitted work during the reported interval.",
+    req: "OA-DSP-073",
+};
+pub const FEED_INVALID_HEALTH: FeedNoticeDoc = FeedNoticeDoc {
+    state: "InvalidHealth",
+    shown: "FEED <name> HEALTH INCONSISTENT - REPORT TO TECHNICIAN",
+    means: "The supplied health evidence is inconsistent.",
+    req: "OA-DSP-064",
+};
+pub const FEED_REGISTRATION_SUSPECT: FeedNoticeDoc = FeedNoticeDoc {
+    state: "RegistrationSuspect",
+    shown: "REG SUSPECT - REPORT TO TECHNICIAN, <name> <events>",
+    means: "A radar's registration is held on its last good estimate because references that disagree with it have orphaned plots into radar-only tracks; events is the count raised.",
+    req: "OA-DSP-144",
+};
+pub const FEED_REGISTRATION_NOT_CONVERGING: FeedNoticeDoc = FeedNoticeDoc {
+    state: "RegistrationNotConverging",
+    shown: "REG NOT CONVERGING - REPORT TO TECHNICIAN, <name> <events>",
+    means: "A radar has taken no ADS-B reference though its prior has widened to its largest; events is the count raised.",
+    req: "OA-DSP-144",
+};
+pub const FEED_REGISTRATION_MORE: FeedNoticeDoc = FeedNoticeDoc {
+    state: "RegistrationMore",
+    shown: "REG NOTICES +<radars> MORE RADARS - REPORT TO TECHNICIAN",
+    means: "More radars have a registration notice than the feed lines have room for; radars is how many are not named.",
+    req: "OA-DSP-144",
+};
+/// Every notice of a feed that is not live, in the order of the [`FeedState`] variants; a live feed
+/// has none.
+pub const FEED_NOTICES: [FeedNoticeDoc; 13] = [
+    FEED_SLOW,
+    FEED_LOST,
+    FEED_NO_MESSAGE_SEEN,
+    FEED_REJECTED_INPUT,
+    FEED_CLOCK_MISMATCH,
+    FEED_SLOW_AGE_OVERFLOW,
+    FEED_LOST_AGE_OVERFLOW,
+    FEED_DISCONNECTED,
+    FEED_COVERAGE_LIMITED,
+    FEED_INVALID_HEALTH,
+    FEED_REGISTRATION_SUSPECT,
+    FEED_REGISTRATION_NOT_CONVERGING,
+    FEED_REGISTRATION_MORE,
+];
+
 /// The banner line of a feed that is not live (empty for a live one).
 pub fn feed_line(b: &mut TextBuf, f: &FeedStatus) {
     text_clear(b);

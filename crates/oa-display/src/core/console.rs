@@ -1285,7 +1285,10 @@ mod tests {
             "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH",
         ),
         ("HO_ACCEPT 0", "handoff unit must be 1 or 2"),
-        ("HO_ACCEPT up", "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH"),
+        (
+            "HO_ACCEPT up",
+            "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH",
+        ),
         ("HO_TAKE 3", "handoff unit must be 1 or 2"),
         ("HO_CANCEL 3", "handoff unit must be 1 or 2"),
         ("PO_REQUEST 3", "handoff unit must be 1 or 2"),
@@ -1363,8 +1366,11 @@ mod tests {
         );
         assert!(WORD_HO_OFFER.refusals.contains(&HANDOFF_UNIT_REFUSAL));
         assert_eq!(
-            WORD_HALO.refusals[1],
-            format!("HALO radius must be 0.1 to {} NM", MAX_HALO_TENTHS / 10)
+            WORD_HALO.refusals.get(1).copied(),
+            Some(&*format!(
+                "HALO radius must be 0.1 to {} NM",
+                MAX_HALO_TENTHS / 10
+            ))
         );
     }
 

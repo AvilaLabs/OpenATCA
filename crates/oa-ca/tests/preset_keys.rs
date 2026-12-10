@@ -1,7 +1,12 @@
 //! The key table of a facility preset and `ca_preset_parse` agree: each range of the table is the
 //! range the parser enforces, at both sides of each end, and the keys stand in the order of the
 //! table. Every preset value here is a SYNTHETIC TEST VALUE.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use oa_ca::keys::{
     CA_PRESET_KEYS, PRESET_FACILITY, PRESET_INHIBIT_MAX_DURATION_NS, PRESET_INHIBIT_MAX_EXTENT_E7,

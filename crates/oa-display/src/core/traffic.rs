@@ -2282,6 +2282,247 @@ const TAG_WORDS: [&str; 20] = [
     POINT_OUT_TAG,
 ];
 
+/// One tag of a data block: what it says and when. The handbook's tag table is written from
+/// these rows (`tools/gen_handbook_ref.py`); `tests/tag_table.rs` draws each row's tag from its bit
+/// or its own condition and holds the state tags to the order [`tags_text`] writes them, so the
+/// table cannot differ from the code. Rows are kept in the shape that script reads: one literal for
+/// each const, strings on one line.
+// A7.2: cold struct (a const table of documentation), size guard waived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TagDoc {
+    /// The text drawn.
+    pub tag: &'static str,
+    /// `state`, `claim`, `coordination` or `alert`.
+    pub kind: &'static str,
+    /// The [`Target::flags`] bit that sets it; 0 for a tag with another condition.
+    pub bit: u16,
+    pub means: &'static str,
+    /// The requirement that states the tag.
+    pub req: &'static str,
+}
+
+pub const TAG_CST: TagDoc = TagDoc {
+    tag: "CST",
+    kind: "state",
+    bit: T_COAST,
+    means: "The track is coasting: expected reports have been missed.",
+    req: "OA-DSP-085",
+};
+pub const TAG_OLD: TagDoc = TagDoc {
+    tag: "OLD nn",
+    kind: "state",
+    bit: T_MEASUREMENT_OLD,
+    means: "The newest measurement is 30 s old or more; nn is the age in whole seconds, 99+ from 100 s.",
+    req: "OA-DSP-099",
+};
+pub const TAG_OLD_UNKNOWN: TagDoc = TagDoc {
+    tag: "OLD?",
+    kind: "state",
+    bit: T_MEASUREMENT_AGE_UNKNOWN,
+    means: "The age of the newest measurement is not known; it is never read as fresh.",
+    req: "OA-DSP-099",
+};
+pub const TAG_UNC: TagDoc = TagDoc {
+    tag: "UNC",
+    kind: "state",
+    bit: T_UNCERTAIN,
+    means: "The position is uncertain: its 95 % radius is over the tracker's limit.",
+    req: "OA-DSP-085",
+};
+pub const TAG_CS_CONFLICT: TagDoc = TagDoc {
+    tag: "CS?",
+    kind: "state",
+    bit: T_CS_CONFLICT,
+    means: "Two different callsigns were heard for the address at one instant; the address is shown in place of the callsign.",
+    req: "OA-DSP-085",
+};
+pub const TAG_RADAR_DISAGREES: TagDoc = TagDoc {
+    tag: "RADAR?",
+    kind: "state",
+    bit: T_RADAR_DISAGREES,
+    means: "A radar plot contradicted the track; the track is kept and neither source is declared correct.",
+    req: "OA-DSP-085",
+};
+pub const TAG_MOVE_UNCONFIRMED: TagDoc = TagDoc {
+    tag: "MOV?",
+    kind: "state",
+    bit: T_MOVE_UNCONFIRMED,
+    means: "The last position moved further than the prediction allows and no second report has confirmed it.",
+    req: "OA-DSP-085",
+};
+pub const TAG_IDENTITY_UNCONFIRMED: TagDoc = TagDoc {
+    tag: "ID?",
+    kind: "state",
+    bit: T_IDENTITY_UNCONFIRMED,
+    means: "The track's key is a radar handle without a confirmed aircraft address.",
+    req: "OA-DSP-098",
+};
+pub const TAG_TWO_AIRCRAFT: TagDoc = TagDoc {
+    tag: "2AC?",
+    kind: "state",
+    bit: T_TWO_AIRCRAFT,
+    means:
+        "Two radars report different codes on a radar-only track, so it may be two close aircraft.",
+    req: "OA-DSP-131",
+};
+pub const TAG_FLIGHT_PLAN_DOUBT: TagDoc = TagDoc {
+    tag: "FP?",
+    kind: "state",
+    bit: T_FLIGHT_PLAN_DOUBT,
+    means: "A flight plan claims the aircraft but is not shown.",
+    req: "OA-DSP-098",
+};
+pub const TAG_LOW_QUALITY: TagDoc = TagDoc {
+    tag: "LQ",
+    kind: "state",
+    bit: T_LOW_QUALITY,
+    means: "The latest report applied to the track fails the 14 CFR 91.227 bar.",
+    req: "OA-DSP-085",
+};
+pub const TAG_ON_GROUND: TagDoc = TagDoc {
+    tag: "GND",
+    kind: "state",
+    bit: T_ON_GROUND,
+    means: "The aircraft is reported on the ground.",
+    req: "OA-DSP-088",
+};
+pub const TAG_GROUND_UNKNOWN: TagDoc = TagDoc {
+    tag: "GND?",
+    kind: "state",
+    bit: T_GROUND_UNKNOWN,
+    means: "Whether the aircraft is on the ground is not known.",
+    req: "OA-DSP-088",
+};
+pub const TAG_CA_INHIBITED: TagDoc = TagDoc {
+    tag: "CI",
+    kind: "state",
+    bit: T_CA_INHIBITED,
+    means: "A controller suppressed conflict alert for a pair this aircraft is in; on both blocks of the pair.",
+    req: "OA-CA-004",
+};
+pub const TAG_R95_CLAMPED: TagDoc = TagDoc {
+    tag: "RCAP",
+    kind: "state",
+    bit: T_R95_CLAMPED,
+    means: "Conflict alert held the aircraft's 95 % radius to its cap.",
+    req: "OA-CA-004",
+};
+pub const TAG_DUPLICATE_CODE: TagDoc = TagDoc {
+    tag: "DUP",
+    kind: "state",
+    bit: T_DUPLICATE_CODE,
+    means: "Another track of the frame squawks the same discrete code, observed within 30 s.",
+    req: "OA-DSP-119",
+};
+pub const TAG_R95_UNKNOWN: TagDoc = TagDoc {
+    tag: "R95?",
+    kind: "state",
+    bit: 0,
+    means: "The aircraft is uncertain and its 95 % radius is unknown or cannot be drawn.",
+    req: "OA-DSP-085",
+};
+pub const TAG_REACQUIRED: TagDoc = TagDoc {
+    tag: "REACQ",
+    kind: "state",
+    bit: 0,
+    means: "The track was reacquired after a loss; a ring is also drawn at the symbol for a few seconds.",
+    req: "OA-DSP-085",
+};
+pub const TAG_CLAIM_ADDRESS: TagDoc = TagDoc {
+    tag: "ADR?",
+    kind: "claim",
+    bit: 0,
+    means: "The aircraft's address is claimed from two places; shown for 60 s.",
+    req: "OA-DSP-173",
+};
+pub const TAG_CLAIM_CALLSIGN: TagDoc = TagDoc {
+    tag: "CS2?",
+    kind: "claim",
+    bit: 0,
+    means: "The aircraft's callsign is claimed from two places; shown for 60 s.",
+    req: "OA-DSP-173",
+};
+pub const TAG_POINT_OUT: TagDoc = TagDoc {
+    tag: "PO",
+    kind: "coordination",
+    bit: 0,
+    means: "A point-out is open between this position and another; not an alert.",
+    req: "OA-DSP-141",
+};
+pub const TAG_CA: TagDoc = TagDoc {
+    tag: "CA",
+    kind: "alert",
+    bit: 0,
+    means: "Conflict alert: the aircraft is in an open alert of the least grade, or of an ungraded alert.",
+    req: "OA-DSP-174",
+};
+pub const TAG_CA_BANG: TagDoc = TagDoc {
+    tag: "CA!",
+    kind: "alert",
+    bit: 0,
+    means: "Conflict alert of the next grade.",
+    req: "OA-DSP-174",
+};
+pub const TAG_CA_BANG2: TagDoc = TagDoc {
+    tag: "CA!!",
+    kind: "alert",
+    bit: 0,
+    means: "Conflict alert of the highest grade.",
+    req: "OA-DSP-174",
+};
+pub const TAG_LA: TagDoc = TagDoc {
+    tag: "LA",
+    kind: "alert",
+    bit: 0,
+    means: "Terrain warning: the aircraft has an open minimum safe altitude alert.",
+    req: "OA-DSP-095",
+};
+pub const TAG_ALT: TagDoc = TagDoc {
+    tag: "ALT",
+    kind: "alert",
+    bit: 0,
+    means: "Altitude deviation: the aircraft was level at its assigned or interim altitude and left it.",
+    req: "OA-DSP-118",
+};
+pub const TAG_RTE: TagDoc = TagDoc {
+    tag: "RTE",
+    kind: "alert",
+    bit: 0,
+    means: "Route deviation: the aircraft's route conformance alert is raised.",
+    req: "OA-DSP-126",
+};
+/// Every tag of a data block: the state tags in the order [`tags_text`] writes them, then the
+/// identity claims, the point-out tag and the alert tags.
+pub const TAG_DOCS: [TagDoc; 27] = [
+    TAG_CST,
+    TAG_OLD,
+    TAG_OLD_UNKNOWN,
+    TAG_UNC,
+    TAG_CS_CONFLICT,
+    TAG_RADAR_DISAGREES,
+    TAG_MOVE_UNCONFIRMED,
+    TAG_IDENTITY_UNCONFIRMED,
+    TAG_TWO_AIRCRAFT,
+    TAG_FLIGHT_PLAN_DOUBT,
+    TAG_LOW_QUALITY,
+    TAG_ON_GROUND,
+    TAG_GROUND_UNKNOWN,
+    TAG_CA_INHIBITED,
+    TAG_R95_CLAMPED,
+    TAG_DUPLICATE_CODE,
+    TAG_R95_UNKNOWN,
+    TAG_REACQUIRED,
+    TAG_CLAIM_ADDRESS,
+    TAG_CLAIM_CALLSIGN,
+    TAG_POINT_OUT,
+    TAG_CA,
+    TAG_CA_BANG,
+    TAG_CA_BANG2,
+    TAG_LA,
+    TAG_ALT,
+    TAG_RTE,
+];
+
 /// True when `word` is the age that follows `OLD`: whole seconds 30 to 99, or `99+`.
 fn is_old_age_word(word: &str) -> bool {
     match word.as_bytes() {

@@ -88,6 +88,25 @@ pub const WORD_ANY: WordDoc = WordDoc {
 };
 pub const CONSOLE_WORDS: [WordDoc; 2] = [WORD_A, WORD_ANY];
 """
+TRAFFIC_RS = """\
+pub const TAG_A: TagDoc = TagDoc {
+    tag: "A?",
+    kind: "state",
+    bit: T_A,
+    means: "Says a | b.",
+    req: "OA-AAA-001",
+};
+pub const TAG_DOCS: [TagDoc; 1] = [TAG_A];
+"""
+SAFETY_RS = """\
+pub const FEED_A: FeedNoticeDoc = FeedNoticeDoc {
+    state: "Slow",
+    shown: "FEED <name> SLOW",
+    means: "Late.",
+    req: "OA-AAA-001",
+};
+pub const FEED_NOTICES: [FeedNoticeDoc; 1] = [FEED_A];
+"""
 LIM_RS = "pub const BIG: usize = 60 * SMALL;\nconst SMALL: usize = 1_000;\n"
 STATE_RS = "use crate::keys::{P}_A;\n\nfn check() {\n    {P}_A.require(1.0);\n}\n"
 
@@ -102,6 +121,8 @@ class Fixture:
         self.write("docs/requirements/safety-nets.md", REQS)
         self.write("docs/requirements/RETIRED.txt", "# c\nOA-OLD-001\n")
         self.write("crates/oa-display/src/core/console.rs", CONSOLE_RS)
+        self.write("crates/oa-display/src/core/traffic.rs", TRAFFIC_RS)
+        self.write("crates/oa-display/src/core/safety.rs", SAFETY_RS)
         for crate, p in (("oa-ca", "CA"), ("oa-msaw", "MSAW")):
             self.write(f"crates/{crate}/src/keys.rs", KEYS_RS.replace("{P}", p))
             self.write(f"crates/{crate}/src/lim.rs", LIM_RS)
@@ -304,6 +325,37 @@ class Tests(unittest.TestCase):
             f = self.fx()
             f.write(path, CONSOLE_RS.replace(old, new))
             self.assertEqual(f.run(), [msg], (old, new))
+
+    def test_tag_and_feed_tables_rows_and_drift(self):
+        f = self.fx()
+        f.run()
+        ref = f.root / "docs/guide/reference"
+        self.assertIn(
+            "| `A?` | state | Says a \\| b. | OA-AAA-001 | `crates/oa-display/src/core/traffic.rs:1` |",
+            (ref / "tags.md").read_text(),
+        )
+        self.assertIn(
+            "| `Slow` | `FEED <name> SLOW` | Late. | OA-AAA-001 | `crates/oa-display/src/core/safety.rs:1` |",
+            (ref / "feeds.md").read_text(),
+        )
+        self.assertEqual(f.run(check=True), [])
+        f.write("crates/oa-display/src/core/traffic.rs", TRAFFIC_RS.replace('"A?"', '"B?"'))
+        f.write("crates/oa-display/src/core/safety.rs", SAFETY_RS.replace("Late.", "Later."))
+        self.assertEqual(
+            f.run(check=True),
+            [
+                "docs/guide/reference/tags.md: out of date, run python3 tools/gen_handbook_ref.py",
+                "docs/guide/reference/feeds.md: out of date, run python3 tools/gen_handbook_ref.py",
+            ],
+        )
+        f.write("crates/oa-display/src/core/traffic.rs", TRAFFIC_RS.replace('req: "OA-AAA-001"', 'req: "OA-AAA-002"'))
+        f.write("crates/oa-display/src/core/safety.rs", SAFETY_RS.replace("FEED_NOTICES", "OTHER"))
+        self.assertEqual(
+            f.run(),
+            ["crates/oa-display/src/core/traffic.rs: TAG_A: requirement OA-AAA-002 is withdrawn"],
+        )
+        f.write("crates/oa-display/src/core/traffic.rs", TRAFFIC_RS)
+        self.assertEqual(f.run(), ["crates/oa-display/src/core/safety.rs: table FEED_NOTICES not found"])
 
     def test_key_table_refusals(self):
         keys = "crates/oa-ca/src/keys.rs"
