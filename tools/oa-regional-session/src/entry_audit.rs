@@ -316,10 +316,11 @@ pub enum EntryResult<'a> {
     Ended(&'a str),
     Undone,
     /// The entry met a console limit and was never read. It names no flight and no intent (the
-    /// record's intent and identity are unused). `unit` and `controller` are the position and the
-    /// controller signed on at it, `None` when nobody is; `row` is the console row's text.
+    /// record's intent and identity are unused). `unit` is the position the console was set to
+    /// and `controller` the one signed on at it, `None` when nobody is; `row` is the console
+    /// row's text.
     LimitRefused {
-        unit: Option<u32>,
+        unit: u32,
         controller: Option<[u8; 8]>,
         row: &'a str,
     },
@@ -387,7 +388,6 @@ fn result_text(result: EntryResult<'_>) -> String {
             controller,
             row,
         } => {
-            let unit = unit.map_or_else(|| "none".to_owned(), |unit| unit.to_string());
             let controller = controller.map_or_else(
                 || "none".to_owned(),
                 |name| clean(&String::from_utf8_lossy(&name), 8),
