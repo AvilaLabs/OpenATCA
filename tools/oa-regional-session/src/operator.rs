@@ -3247,7 +3247,10 @@ fn start_entry_audit(
     output: &Path,
 ) -> Result<InputSide, String> {
     let mut side = InputSide::none();
-    side.entry_audit_path = Some(output.join(ENTRY_AUDIT_FILE));
+    // Resolved here, once, against the working directory the session starts in.
+    let audit_path = std::path::absolute(output.join(ENTRY_AUDIT_FILE))
+        .map_err(|e| format!("audit file path: {e}"))?;
+    side.entry_audit_path = Some(audit_path);
     // Every entry is recorded here before it takes effect; the file exists once one is recorded.
     let audit = LogInput::SetAudit {
         registry: crate::entry_audit::local_unit_registry_text().to_vec(),

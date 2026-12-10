@@ -7488,8 +7488,22 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 
 [[message]]
 id = "MSG-534"
-text = "audit chain path holds .. where nothing exists yet; REPORT TO TECHNICIAN"
-condition = "the audit file's path has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept"
+text = "audit chain path is relative or holds .. where nothing exists yet; REPORT TO TECHNICIAN"
+condition = "the audit file's path is relative or has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_audit.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-535"
+text = "audit file path is not absolute; REPORT TO TECHNICIAN"
+condition = "the entry chain was started on a relative audit file path, which would mean another file after the working directory changed"
 next_action = "REPORT TO TECHNICIAN"
 source = "tools/oa-regional-session/src/entry_audit.rs"
 failure = true

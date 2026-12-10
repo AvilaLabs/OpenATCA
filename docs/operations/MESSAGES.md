@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-534 texts, 494 of them failures or refusals: 129 already named a next action, 355 changed to name one (198 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+535 texts, 495 of them failures or refusals: 129 already named a next action, 356 changed to name one (199 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -542,4 +542,5 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-530 | `wake table {} is not the one the log was written under, {}; replay with the build the log was written under` | a replay is started under a build whose wake table differs from the log's | replay with the build the log was written under | `tools/oa-regional-session/src/wake_session.rs` |
 | MSG-532 | `audit chain stopped; a failed write could not be rolled back; REPORT TO TECHNICIAN` | an append after one whose rollback failed: the log could not be cut back to its last whole record, so it holds a partial or extra record and no later entry is taken; each refused entry is counted as lost | REPORT TO TECHNICIAN | `crates/oa-audit-log/src/shell/mod.rs` |
 | MSG-533 | `audit chain bookkeeping is full; REPORT TO TECHNICIAN` | the session writes more audit files than its loss bookkeeping can hold and every one has entries lost that are not yet on its chain; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
-| MSG-534 | `audit chain path holds .. where nothing exists yet; REPORT TO TECHNICIAN` | the audit file's path has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
+| MSG-534 | `audit chain path is relative or holds .. where nothing exists yet; REPORT TO TECHNICIAN` | the audit file's path is relative or has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
+| MSG-535 | `audit file path is not absolute; REPORT TO TECHNICIAN` | the entry chain was started on a relative audit file path, which would mean another file after the working directory changed | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |

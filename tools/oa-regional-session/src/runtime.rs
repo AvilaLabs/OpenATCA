@@ -5241,7 +5241,7 @@ pub fn regional_entry_checkpoint(runtime: &RegionalRuntime) -> Option<oa_audit_c
 
 /// Moves the entry chain's checkpoint, after the session wrote a closing marker the runtime did
 /// not append itself.
-pub fn regional_set_entry_checkpoint(
+pub(crate) fn regional_set_entry_checkpoint(
     runtime: &mut RegionalRuntime,
     checkpoint: oa_audit_core::Checkpoint,
 ) {

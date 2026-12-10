@@ -490,8 +490,8 @@ fn inspect_resuming(
                 at_most,
                 &mut |_| {},
             ) {
-                Err(LogError::CheckpointMismatch) if start != genesis => {
-                    super::verify_from(file, genesis, config.checkpoint, at_most, &mut |_| {})
+                Err(LogError::CheckpointMismatch) if start != genesis && at_most.is_none() => {
+                    super::verify_from(file, genesis, config.checkpoint, None, &mut |_| {})
                 }
                 other => other,
             };
@@ -505,7 +505,18 @@ fn inspect_resuming(
             let rescanned = if first {
                 end
             } else {
-                verify(&mut file, from, Some(chunk.max(1)))?
+                // The record that ends the rescan so far is read again; one that no longer carries
+                // the digest it was verified with is a break at once (no fall back to genesis,
+                // which would walk only one chunk and miss it).
+                match verify(&mut file, from, Some(chunk.max(1))) {
+                    Err(LogError::CheckpointMismatch) if from != genesis => {
+                        return Err(LogError::BrokenRecord {
+                            sequence: from.checkpoint.count,
+                            error: AuditError::InvalidChain,
+                        })
+                    }
+                    other => other?,
+                }
             };
             resume.rescan = Some(if rescanned.checkpoint.count >= end.checkpoint.count {
                 genesis
@@ -762,6 +773,37 @@ mod tests {
             poller.poll(&log, &config_path, now).expect("poll").status != WatchStatus::Valid
         });
         assert!(found, "not found within {cycle} polls");
+
+        fs::remove_file(&config_path).expect("remove config");
+        fs::remove_file(&log).expect("remove log");
+    }
+
+    // The record that ends the rescan so far is edited after it was verified: the very next poll
+    // reports it, and it does not fall back to a one-chunk walk from genesis that would pass.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn an_edit_at_the_rescan_anchor_is_reported_at_once() {
+        let log = temp_path("anchor-log");
+        let config_path = temp_path("anchor-config");
+        let mut position = genesis();
+        for _ in 0..40 {
+            position = append_synthetic_event(&log, position);
+        }
+        write_config(&config_path, 1, position);
+        let mut poller = WatchPoller::new(8).expect("poller");
+        // The first poll walks all; the next two leave the rescan at record 16.
+        for at in 0..3 {
+            assert_eq!(
+                poller.poll(&log, &config_path, at).expect("poll").status,
+                WatchStatus::Valid
+            );
+        }
+        let mut bytes = fs::read(&log).expect("read");
+        let record = bytes.len() / 40;
+        *bytes.get_mut(record * 15 + 40).expect("inside") ^= 1;
+        fs::write(&log, &bytes).expect("tamper");
+        let next = poller.poll(&log, &config_path, 10).expect("poll");
+        assert_eq!(next.status, WatchStatus::ChainBroken);
 
         fs::remove_file(&config_path).expect("remove config");
         fs::remove_file(&log).expect("remove log");

@@ -53,6 +53,8 @@ pub(crate) fn append_receipt(
         UNCOUNTED_LOSSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return Err(io::Error::other(GAP_TABLE_FULL).into());
     };
+    // A deliberately caused I/O failure (a full disk, a removed directory) can only inflate these
+    // counts: a gap states what was lost, and nothing a caller can do makes the log say less.
     let before = slot.gap.lost();
     let result = oa_audit_log::shell::append_receipt_resuming(path, expected, event, &mut slot.gap);
     // Cumulative, so the monitor sees each new loss however many gaps were closed before.
@@ -61,8 +63,12 @@ pub(crate) fn append_receipt(
     if lost > 0 {
         slot.last_event = Some(event);
     }
-    if let Some(identity) = file_identity(path) {
-        slot.file_id = Some(identity);
+    // The file is the chain's only once an append took: a failed first append can leave an empty
+    // file that the next genesis append is still the start of.
+    if result.is_ok() {
+        if let Some(identity) = file_identity(path) {
+            slot.file_id = Some(identity);
+        }
     }
     result
 }
@@ -94,7 +100,11 @@ const GAP_TABLE_FULL: &str = "audit chain bookkeeping is full; REPORT TO TECHNIC
 /// What an append is refused with when its path has a `..` in the part that does not exist yet,
 /// which has no one canonical form.
 const KEY_REFUSED: &str =
-    "audit chain path holds .. where nothing exists yet; REPORT TO TECHNICIAN";
+    "audit chain path is relative or holds .. where nothing exists yet; REPORT TO TECHNICIAN";
+
+/// What a session is refused with when its audit file path is relative.
+pub(crate) const AUDIT_PATH_RELATIVE: &str =
+    "audit file path is not absolute; REPORT TO TECHNICIAN";
 
 /// Entries refused with no slot to count them in ([`GAP_TABLE_FULL`], [`KEY_REFUSED`]), for the
 /// whole process. They are on the fill line and in the manifest.
@@ -114,6 +124,12 @@ static KEYS: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, std
 
 /// The key of `path`, or none when it cannot have one.
 fn cached_key(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    // A relative path would mean another file after a chdir; the session resolves it at its start
+    // (`AUDIT_PATH_RELATIVE`), so the cache cannot be made stale. One session per process is
+    // assumed: the bookkeeping is by path, for the whole process.
+    if !path.is_absolute() {
+        return None;
+    }
     let mut keys = KEYS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -174,10 +190,10 @@ fn file_is_new(path: &std::path::Path) -> bool {
     std::fs::symlink_metadata(path).map_or(true, |meta| meta.len() == 0)
 }
 
-/// The slot of `key`. `new_file` (a genesis append over a missing or empty file) starts a slot
-/// whose file was seen before from nothing: a chain that began again has none of the old one's
-/// entries. The file's identity alone never resets a slot; a different file in mid-session keeps
-/// the figures and counts one loss, so the table raises full and the open gap stays. None when the
+/// The slot of `key`. A genesis append over a missing or empty file (`new_file`) forgets the file
+/// the slot had seen, so the identity of a reused inode is never compared. Open gaps and losses are
+/// never reset: they stay with the path for the whole session, and a different file under the path
+/// in mid-session keeps them and counts one more loss, so the table raises full. None when the
 /// table is full of open gaps.
 fn gap_slot(
     gaps: &mut std::collections::BTreeMap<std::path::PathBuf, GapSlot>,
@@ -187,8 +203,8 @@ fn gap_slot(
     max: usize,
 ) -> Option<&mut GapSlot> {
     if let Some(slot) = gaps.get_mut(&key) {
-        if new_file && slot.file_id.is_some() {
-            *slot = GapSlot::default();
+        if new_file {
+            slot.file_id = None;
         } else if let (Some(old), Some(now)) = (slot.file_id, identity) {
             if old != now {
                 slot.lost_total = slot.lost_total.saturating_add(1);
@@ -585,27 +601,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // A file created at genesis where another stood starts with no gap of the old one.
-    // REQ: OA-AUDIT-006
-    #[test]
-    fn a_new_file_at_the_same_path_does_not_inherit_the_old_gap() {
-        let dir = fresh_dir("new-file");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("entry-audit.log");
-        let (first, _) = append_receipt(&path, oa_audit_core::genesis(), event(5)).unwrap();
-        assert_eq!(first.count, 1);
-        // Remove the file and fail the next genesis append so a gap opens on the old identity.
-        std::fs::remove_file(&path).unwrap();
-        std::fs::create_dir(&path).unwrap();
-        assert!(append_receipt(&path, oa_audit_core::genesis(), event(6)).is_err());
-        assert_eq!(chain_gap(&path).0.lost(), 1);
-        std::fs::remove_dir(&path).unwrap();
-        let (again, _) = append_receipt(&path, oa_audit_core::genesis(), event(7)).unwrap();
-        assert_eq!(again.count, 1, "no marker: the new file is a new chain");
-        assert_eq!(chain_gap(&path), (oa_audit_log::shell::Gap::default(), 0));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     // At the bound, slots with nothing lost go first, then closed gaps; an open gap is never
     // dropped, and when all are open the next path is refused, not left unwatched.
     // REQ: OA-AUDIT-006
@@ -683,19 +678,49 @@ mod tests {
         assert_eq!(again.lost_total, 3);
     }
 
-    // At genesis over an empty or missing file the slot starts clean even when the new file has
-    // the very identity of the old one (an inode that was reused).
+    // At genesis over an empty or missing file the slot forgets the file it saw, whatever the new
+    // file's identity, but keeps what was lost.
     // REQ: OA-AUDIT-006
     #[test]
-    fn a_genesis_over_a_new_file_starts_clean_even_when_the_inode_is_reused() {
+    fn a_genesis_over_a_new_file_forgets_the_file_but_keeps_the_losses() {
         let mut gaps = std::collections::BTreeMap::new();
         let key = std::path::PathBuf::from("/chain");
-        let mut slot = GapSlot::default();
-        slot.lost_total = 5;
-        slot.file_id = Some((1, 100));
+        let slot = GapSlot {
+            lost_total: 5,
+            file_id: Some((1, 100)),
+            ..GapSlot::default()
+        };
         gaps.insert(key.clone(), slot);
-        let fresh = gap_slot(&mut gaps, key, Some((1, 100)), true, 4).unwrap();
-        assert_eq!((fresh.lost_total, fresh.file_id), (0, None));
+        let kept = gap_slot(&mut gaps, key, Some((1, 100)), true, 4).unwrap();
+        assert_eq!((kept.lost_total, kept.file_id), (5, None));
+    }
+
+    // A first append that fails after the file exists (here it is not writable) is not the file's
+    // chain: the next genesis append succeeds with a marker, and the one loss is still counted.
+    // REQ: OA-AUDIT-006
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_first_append_keeps_its_loss_when_the_next_genesis_append_succeeds() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fresh_dir("first-fails");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("entry-audit.log");
+        std::fs::write(&path, b"").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(append_receipt(&path, oa_audit_core::genesis(), event(5)).is_err());
+        assert_eq!(chain_gap(&path).1, 1);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (end, _) = append_receipt(&path, oa_audit_core::genesis(), event(6)).unwrap();
+        assert_eq!(end.count, 2, "the gap marker, then the entry");
+        let (open, total) = chain_gap(&path);
+        assert_eq!((open.alarm(), total), (false, 1));
+        let mut actions = Vec::new();
+        oa_audit_log::shell::read_records(&path, end, &mut |record| {
+            actions.push(record.event.action);
+        })
+        .unwrap();
+        assert_eq!(actions, [Action::ChainGap, Action::ControllerEntry]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // A `..` in the part of a path that does not exist yet has no one canonical form: refused, and

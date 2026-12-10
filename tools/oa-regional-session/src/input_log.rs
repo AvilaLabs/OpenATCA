@@ -1493,6 +1493,9 @@ fn set_audit(runtime: &mut RegionalRuntime, side: &mut InputSide, registry: &[u8
     let Some(audit_log) = side.entry_audit_path.clone() else {
         return done_evidence(Err("no audit file path for the entry chain".into()));
     };
+    if !audit_log.is_absolute() {
+        return done_evidence(Err(crate::entry_audit::AUDIT_PATH_RELATIVE.into()));
+    }
     let registry = match oa_audit_core::parse_principal_registry(registry) {
         Ok(registry) => registry,
         Err(error) => return done_evidence(Err(format!("principal registry: {error:?}"))),

@@ -644,7 +644,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     for a new chain: the open gap stays and the change counts as one loss; only a genesis append over a missing or
     empty file starts the count again. The independent watcher verifies the records added since its last poll and
     re-verifies the chain from genesis in chunks of its record bound per poll, so a record changed after it was
-    verified is found within one cycle of count divided by the chunk, rounded up, polls; its first poll is a full walk. A session that recorded a gap cannot be reproduced byte for byte by replay, because the
+    verified is found within one cycle of count divided by the chunk, rounded up, polls; its first poll, and every poll after an error, walks the whole chain, and any other poll reads the new records and at most one chunk. A relative audit path is refused at the start of a session (MSG-535) and the console resolves it to an absolute one first, so the bookkeeping, which is by path for the whole process, cannot be made stale by a change of working directory; one session per process is assumed. A session that recorded a gap cannot be reproduced byte for byte by replay, because the
     replay's chain has no marker. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
     session and is not monitored; its full state is counted per source as `queue_full_manual_events`.
     The first-report, alert-log, alert-marker and conflict-probe rows share their count with other
