@@ -919,6 +919,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     writes no log and its manifest is as before. The native console has no limit on its length either: the
     1,800 s stop is gone, and the poll budget is a rate (3,000 charged passes in any 60 s window, against the
     2,400 the 25 ms wait allows), which a three-day run of charged passes never reaches.
+  - **The journal is a window (row w2-66).** The operator journal keeps its newest 16 MiB in memory. When a row
+    would not fit, whole rows from the front are appended to `operator-journal.log` beside the output, and the
+    log followed by the window is the journal an unbounded one would hold, byte for byte (a test compares them,
+    with digests filled in late). The window keeps every row from the earliest deferred digest not yet filled in,
+    so a digest is always put in a row still in memory; if that leaves no room the entry is refused as at a full
+    journal. A session that never fills the window writes no log and its operator.tsv and manifest are as before;
+    otherwise operator.tsv holds the window and the manifest names the log with its SHA-256, rows and bytes.
   - **Where the harness lives (row w2-66).** The scale load, the whole-NAS replay, the input-response and nuisance
     measurements and the memory series are in `tools/oa-regional-measure`, which depends on this crate and is
     depended on by no program of it; `.github/scripts/check_product_dependencies.py` fails CI when a product

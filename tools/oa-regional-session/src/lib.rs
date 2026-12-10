@@ -78,6 +78,7 @@ pub mod nam_handoff;
 pub mod nam_pointout;
 pub mod operator;
 mod operator_frames;
+mod operator_journal;
 pub mod performance;
 pub mod probe_cycle;
 mod probe_grid;
