@@ -245,6 +245,7 @@ def render_limits(rows):
 
 KEY_TABLES = (
     ("Conflict alert", "oa_ca::CaConfig", Path("crates/oa-ca/src/keys.rs"), "CA_KEYS"),
+    ("Conflict alert preset", "oa_ca::CaPreset", Path("crates/oa-ca/src/keys.rs"), "CA_PRESET_KEYS"),
     ("Minimum safe altitude warning", "oa_msaw::MsawConfig", Path("crates/oa-msaw/src/keys.rs"), "MSAW_KEYS"),
 )
 RE_STR = r'"((?:[^"\\]|\\.)*)"'

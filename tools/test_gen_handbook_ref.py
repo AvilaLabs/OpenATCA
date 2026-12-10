@@ -65,6 +65,7 @@ pub const {P}_B: KeyDoc = KeyDoc {
     also: "",
 };
 pub const {P}_KEYS: [KeyDoc; 2] = [{P}_A, {P}_B];
+pub const {P}_PRESET_KEYS: [KeyDoc; 1] = [{P}_A];
 """
 LIM_RS = "pub const BIG: usize = 60 * SMALL;\nconst SMALL: usize = 1_000;\n"
 STATE_RS = "use crate::keys::{P}_A;\n\nfn check() {\n    {P}_A.require(1.0);\n}\n"
@@ -229,6 +230,23 @@ class Tests(unittest.TestCase):
             text,
         )
         self.assertIn("## Minimum safe altitude warning (`oa_msaw::MsawConfig`)", text)
+
+    def test_preset_key_table_is_generated_and_a_changed_row_fails_the_check(self):
+        f = self.fx()
+        f.run()
+        text = (f.root / "docs/guide/reference/adaptation.md").read_text()
+        self.assertIn("## Conflict alert preset (`oa_ca::CaPreset`)", text)
+        self.assertEqual(f.run(check=True), [])
+        keys = "crates/oa-ca/src/keys.rs"
+        # The preset table is a second list in the same file; a row of it changed in the code and
+        # not in the handbook is refused, and a table missing from the file is refused by name.
+        f.write(keys, KEYS_RS.replace("{P}", "CA").replace('purpose: "The a."', 'purpose: "The a, changed."'))
+        self.assertEqual(
+            f.run(check=True),
+            ["docs/guide/reference/adaptation.md: out of date, run python3 tools/gen_handbook_ref.py"],
+        )
+        f.write(keys, KEYS_RS.replace("{P}", "CA").replace("pub const CA_PRESET_KEYS", "pub const CA_OTHER_KEYS"))
+        self.assertEqual(f.run(), [f"{keys}: table CA_PRESET_KEYS not found"])
 
     def test_key_table_refusals(self):
         keys = "crates/oa-ca/src/keys.rs"

@@ -1,12 +1,17 @@
 //! Versioned per-facility conflict-alert adaptation data. Core: parses a bounded canonical body
 //! into plain values; file access and manifest verification remain in the shell.
 
+use crate::keys::{
+    PRESET_FACILITY, PRESET_INHIBIT_MAX_DURATION_NS, PRESET_INHIBIT_MAX_EXTENT_E7,
+    PRESET_INHIBIT_MAX_START_AHEAD_NS, PRESET_MAX_ALERT_SUPPRESSION_NS, PRESET_VOLUME,
+};
 use crate::state::check_volume;
 use crate::types::{Area, CaConfig, Volume, MAX_VOLUMES};
 use oa_safety::geom::{polygon_new, MAX_VERTICES};
+use oa_safety::keys::KeyDoc;
 
 pub const CA_PRESET_MAX_BYTES: usize = 65_536;
-const FACILITY_BYTES: usize = 8;
+pub(crate) const FACILITY_BYTES: usize = 8;
 
 /// The minima and alert-control policy issued for one facility. The package manifest separately
 /// binds these exact bytes to the facility, adaptation version and SHA-256.
@@ -168,8 +173,7 @@ fn parse_body(bytes: &[u8], expected_facility: &str) -> Result<CaPreset, &'stati
         .strip_prefix("facility=")
         .ok_or("preset facility")?;
     if facility != expected_facility
-        || facility.is_empty()
-        || facility.len() > FACILITY_BYTES
+        || !PRESET_FACILITY.admits(facility.len() as f64)
         || !facility
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
@@ -191,7 +195,7 @@ fn parse_body(bytes: &[u8], expected_facility: &str) -> Result<CaPreset, &'stati
         let v = duration_text
             .parse::<i64>()
             .map_err(|_| "preset suppression duration")?;
-        if v <= 0 {
+        if !PRESET_MAX_ALERT_SUPPRESSION_NS.admits(v as f64) {
             return Err("preset suppression duration");
         }
         Some(v)
@@ -206,9 +210,9 @@ fn parse_body(bytes: &[u8], expected_facility: &str) -> Result<CaPreset, &'stati
     // The three area-inhibit limits are optional and keep this order; a preset without them
     // admits no area inhibit (the facility has issued no limit, and none is invented).
     let mut lines = lines.peekable();
-    let inhibit_max_duration_ns = inhibit_limit(&mut lines, "inhibit_max_duration_ns=", 1)?;
-    let inhibit_max_start_ahead_ns = inhibit_limit(&mut lines, "inhibit_max_start_ahead_ns=", 0)?;
-    let inhibit_max_extent_e7 = inhibit_limit(&mut lines, "inhibit_max_extent_e7=", 1)?
+    let inhibit_max_duration_ns = inhibit_limit(&mut lines, &PRESET_INHIBIT_MAX_DURATION_NS)?;
+    let inhibit_max_start_ahead_ns = inhibit_limit(&mut lines, &PRESET_INHIBIT_MAX_START_AHEAD_NS)?;
+    let inhibit_max_extent_e7 = inhibit_limit(&mut lines, &PRESET_INHIBIT_MAX_EXTENT_E7)?
         .map(i32::try_from)
         .transpose()
         .map_err(|_| "preset inhibit policy")?;
@@ -216,7 +220,7 @@ fn parse_body(bytes: &[u8], expected_facility: &str) -> Result<CaPreset, &'stati
     let mut n_volumes = 0usize;
     for line in lines {
         let spec = line.strip_prefix("volume=").ok_or("unknown preset field")?;
-        if n_volumes >= MAX_VOLUMES {
+        if !PRESET_VOLUME.admits((n_volumes + 1) as f64) {
             return Err("preset volume count");
         }
         let slot = volumes.get_mut(n_volumes).ok_or("preset volume count")?;
@@ -242,13 +246,16 @@ fn parse_body(bytes: &[u8], expected_facility: &str) -> Result<CaPreset, &'stati
 }
 
 /// One optional `key=<integer>|none` line of the inhibit policy: absent or `none` is no limit,
-/// anything else must be an integer of at least `min`.
+/// anything else must be an integer inside the range of the key's row.
 fn inhibit_limit(
     lines: &mut core::iter::Peekable<core::str::Lines<'_>>,
-    key: &str,
-    min: i64,
+    key: &KeyDoc,
 ) -> Result<Option<i64>, &'static str> {
-    let Some(text) = lines.peek().and_then(|line| line.strip_prefix(key)) else {
+    let Some(text) = lines
+        .peek()
+        .and_then(|line| line.strip_prefix(key.name))
+        .and_then(|rest| rest.strip_prefix('='))
+    else {
         return Ok(None);
     };
     lines.next();
@@ -256,7 +263,7 @@ fn inhibit_limit(
         return Ok(None);
     }
     match text.parse::<i64>() {
-        Ok(v) if v >= min => Ok(Some(v)),
+        Ok(v) if key.admits(v as f64) => Ok(Some(v)),
         _ => Err("preset inhibit policy"),
     }
 }

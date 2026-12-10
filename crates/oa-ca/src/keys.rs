@@ -1,9 +1,11 @@
-//! The keys of a conflict-alert configuration (**core**): what each is, the range `ca_check`
-//! allows and what it does. `ca_check` reads these rows, and `tools/gen_handbook_ref.py` writes
-//! the handbook's adaptation table from them, so neither can differ from the other. Rows are
+//! The keys of a conflict-alert configuration and of a facility's preset (**core**): what each is,
+//! the range its check allows and what it does. `ca_check` reads the rows of [`CA_KEYS`] and
+//! `ca_preset_parse` those of [`CA_PRESET_KEYS`], and `tools/gen_handbook_ref.py` writes the
+//! handbook's adaptation table from them, so neither can differ from the other. Rows are
 //! kept in the shape that script reads: one `KeyDoc` literal per const, bounds as a number, a
 //! const name, a product of those, or `Field("other_key")`, and strings on one line.
 
+use crate::preset::FACILITY_BYTES;
 use crate::solve::{MAX_COORD_M, MAX_LOOK_AHEAD_S};
 use crate::state::{
     MAX_CANDIDATES_LIMIT, MAX_OPEN_LIMIT, MAX_SPEED_LIMIT_MPS, MAX_TRACKS_LIMIT, MAX_VOLUME_H_M,
@@ -207,4 +209,90 @@ pub const CA_KEYS: [KeyDoc; 19] = [
     CA_VOLUME_LAT_E7,
     CA_VOLUME_LON_E7,
     CA_VOLUME_VERTICES,
+];
+
+pub const PRESET_FACILITY: KeyDoc = KeyDoc {
+    name: "facility",
+    ty: "text",
+    unit: "characters",
+    min: Bound::Incl(1.0),
+    max: Bound::Incl(FACILITY_BYTES as f64),
+    purpose: "The facility the preset is issued for; it must equal the facility the package names.",
+    also: "Upper-case letters and digits only. Refused as preset facility mismatch or invalid identifier.",
+};
+pub const PRESET_DEFAULT: KeyDoc = KeyDoc {
+    name: "default",
+    ty: "volume line",
+    unit: "",
+    min: Bound::Unbounded,
+    max: Bound::Unbounded,
+    purpose: "The default volume, the one that applies outside every listed volume.",
+    also: "A box or polygon line, checked as the volume keys of the conflict-alert settings are.",
+};
+pub const PRESET_MAX_ALERT_SUPPRESSION_NS: KeyDoc = KeyDoc {
+    name: "max_alert_suppression_ns",
+    ty: "i64 or none",
+    unit: "ns",
+    min: Bound::Excl(0.0),
+    max: Bound::Unbounded,
+    purpose: "Longest pair or group suppression; none means suppression is not admitted.",
+    also: "Refused as preset suppression duration.",
+};
+pub const PRESET_ALLOW_MILITARY_GROUP_SUPPRESSION: KeyDoc = KeyDoc {
+    name: "allow_military_group_suppression",
+    ty: "bool",
+    unit: "",
+    min: Bound::Unbounded,
+    max: Bound::Unbounded,
+    purpose: "Whether a military group may be suppressed.",
+    also: "Written true or false; anything else is refused as preset group policy.",
+};
+pub const PRESET_INHIBIT_MAX_DURATION_NS: KeyDoc = KeyDoc {
+    name: "inhibit_max_duration_ns",
+    ty: "i64 or none",
+    unit: "ns",
+    min: Bound::Incl(1.0),
+    max: Bound::Unbounded,
+    purpose:
+        "Optional. Longest area inhibit, from its start; absent or none admits no area inhibit.",
+    also: "The three inhibit lines keep this order. Refused as preset inhibit policy.",
+};
+pub const PRESET_INHIBIT_MAX_START_AHEAD_NS: KeyDoc = KeyDoc {
+    name: "inhibit_max_start_ahead_ns",
+    ty: "i64 or none",
+    unit: "ns",
+    min: Bound::Incl(0.0),
+    max: Bound::Unbounded,
+    purpose: "Optional. Furthest an area inhibit may start after the command; absent or none admits no area inhibit.",
+    also: "Refused as preset inhibit policy.",
+};
+pub const PRESET_INHIBIT_MAX_EXTENT_E7: KeyDoc = KeyDoc {
+    name: "inhibit_max_extent_e7",
+    ty: "i32 or none",
+    unit: "1e-7 degree",
+    min: Bound::Incl(1.0),
+    max: Bound::Incl(2_147_483_647.0),
+    purpose: "Optional. Widest area inhibit in latitude or longitude; absent or none admits no area inhibit.",
+    also: "Refused as preset inhibit policy.",
+};
+pub const PRESET_VOLUME: KeyDoc = KeyDoc {
+    name: "volume",
+    ty: "volume line",
+    unit: "volumes",
+    min: Bound::Incl(0.0),
+    max: Bound::Incl(MAX_VOLUMES as f64),
+    purpose: "Listed volumes, one line each, tried in order; the default volume applies outside them all.",
+    also: "One more than the maximum is refused as preset volume count. Each line is checked as the volume keys of the conflict-alert settings are.",
+};
+
+/// Every key of a preset, in the order the body lists them.
+pub const CA_PRESET_KEYS: [KeyDoc; 8] = [
+    PRESET_FACILITY,
+    PRESET_DEFAULT,
+    PRESET_MAX_ALERT_SUPPRESSION_NS,
+    PRESET_ALLOW_MILITARY_GROUP_SUPPRESSION,
+    PRESET_INHIBIT_MAX_DURATION_NS,
+    PRESET_INHIBIT_MAX_START_AHEAD_NS,
+    PRESET_INHIBIT_MAX_EXTENT_E7,
+    PRESET_VOLUME,
 ];
