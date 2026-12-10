@@ -22,6 +22,9 @@ pub mod scale_nuisance;
 mod scale_nuisance_tests;
 pub mod scale_response;
 pub mod scale_stages;
+pub mod scale_tracking_causes;
+#[cfg(test)]
+mod scale_tracking_causes_tests;
 pub mod update_summary;
 pub mod whole_nas;
 pub mod whole_nas_commands;

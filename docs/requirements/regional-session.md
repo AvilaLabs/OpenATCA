@@ -674,9 +674,16 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   tracking error (a coasting, uncertain or unconfirmed-identity flag), repeat (within 120 s of the pair's previous alert),
   obnoxious (under 20 s), no action needed (the other nuisance), and needed or unverifiable apart from the nuisance
   ones; already addressing, someone else's problem and other separation type need a controller and are counted 0 and
-  named so. It changes nothing the session presents, and runs on the public hour through the `nuisance` input of
-  `.github/workflows/measure.yml`. Tests: `tools/oa-regional-measure/src/scale_alert_load_tests.rs` and the category
-  tests of `scale_nuisance_tests.rs`.
+  named so. It also prints the open alerts per frame without the pairs of two candidate rules, counted and not
+  applied, and the tracking-error alerts by cause (row w2-78): each in the first of one aircraft (the tracker's
+  `AF_SAME_AIRCRAFT`, or under 0.1 NM and 100 ft apart at the first second), position jump (a displacement over
+  1 NM at over 1,000 kt between consecutive recorded reports in the 30 s before its start), altitude error (a step
+  of 1,000 ft or more at over 10,000 ft/min in the same reports) and coast or extrapolation (a coast or uncertain
+  flag when it opened), else other, with the alerts that have each property whatever else they have, and each
+  cause's open alerts per frame, mean, share and most. What the recording does not show, such as a report the
+  tracker refused, is in no cause. It changes nothing the session presents, and runs on the public hour through the `nuisance` input of
+  `.github/workflows/measure.yml`. Tests: `tools/oa-regional-measure/src/scale_alert_load_tests.rs`, the category
+  tests of `scale_nuisance_tests.rs` and `scale_tracking_causes_tests.rs`.
 - **OA-REG-086** The per-track flight view rows of a cutoff hold a place in a table of the corroborated flight
   views, not the 336-byte view each, so a track with no flight costs one small row (at most 48 bytes, where it
   cost 376) and 12,288 rows are well under a megabyte. The runtime keeps the table between cutoffs with the

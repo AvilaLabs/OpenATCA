@@ -576,6 +576,9 @@ struct CaEpisode {
     /// in loss fell between the alert's first and last cycle (OA-CA-065).
     loss_first_ns: i64,
     loss_open_s: u32,
+    /// What the recorded reports of either aircraft show in the 30 s before the alert's start
+    /// ([`crate::scale_tracking_causes`]).
+    faults: crate::scale_tracking_causes::Faults,
 }
 
 impl CaEpisode {
@@ -707,6 +710,10 @@ pub struct Nuisance {
     last_ns: i64,
     ca: Vec<CaEpisode>,
     ca_index: BTreeMap<(u32, u32, i64), usize>,
+    /// The episode of every alert open in each frame, frame after frame, and each frame's count: for
+    /// the open alerts per frame by cause ([`crate::scale_tracking_causes::table`]).
+    open_seen: Vec<u32>,
+    open_len: Vec<u32>,
     ca_active: Vec<usize>,
     ca_last_clear: BTreeMap<(u32, u32), i64>,
     msaw: Vec<MsawEpisode>,
@@ -750,6 +757,8 @@ impl Nuisance {
             last_ns: 0,
             ca: Vec::new(),
             ca_index: BTreeMap::new(),
+            open_seen: Vec::new(),
+            open_len: Vec::new(),
             ca_active: Vec::new(),
             ca_last_clear: BTreeMap::new(),
             msaw: Vec::new(),
@@ -922,6 +931,30 @@ impl Nuisance {
         }
     }
 
+    /// The tracking-error alerts by cause and each cause's open alerts per frame.
+    fn report_tracking_causes(&self, out: &mut String) {
+        let episodes: Vec<_> = self
+            .ca
+            .iter()
+            .map(|e| {
+                (category_of(e) == 0).then(|| {
+                    crate::scale_tracking_causes::properties(
+                        e.flags & oa_ca::AF_SAME_AIRCRAFT != 0,
+                        e.h_m,
+                        e.dz_ft,
+                        e.faults,
+                        e.flags_first & (oa_ca::AF_COAST | oa_ca::AF_UNCERTAIN) != 0,
+                    )
+                })
+            })
+            .collect();
+        out.push_str(&crate::scale_tracking_causes::table(
+            &episodes,
+            &self.open_seen,
+            &self.open_len,
+        ));
+    }
+
     fn report_open_exclusions(&self, out: &mut String) {
         out.push_str("open alerts per frame, counted with pairs left out (a measurement, not applied)\tmean\tmost\n");
         let frames = self.open_frames.max(1) as f64;
@@ -1002,6 +1035,11 @@ impl Nuisance {
             h_m: f64::NAN,
             loss_first_ns: i64::MAX,
             loss_open_s: 0,
+            faults: crate::scale_tracking_causes::pair_faults(
+                self.fixes.get(&pair.0),
+                self.fixes.get(&pair.1),
+                alert.start_ns,
+            ),
         });
         let index = self.ca.len() - 1;
         self.ca_index.insert(key, index);
@@ -1046,8 +1084,12 @@ impl Nuisance {
     ) {
         self.first_ns.get_or_insert(time_ns);
         self.last_ns = time_ns;
+        self.open_len
+            .push(u32::try_from(ca_open.len()).unwrap_or(u32::MAX));
         for alert in ca_open {
             let index = self.ca_episode(alert);
+            self.open_seen
+                .push(u32::try_from(index).unwrap_or(u32::MAX));
             if let Some(episode) = self.ca.get_mut(index) {
                 episode.take(alert);
             }
@@ -1710,6 +1752,7 @@ impl Nuisance {
         ));
         self.report_categories(&mut out);
         self.report_open_exclusions(&mut out);
+        self.report_tracking_causes(&mut out);
         self.report_rates(&mut out);
         self.report_ca_detail(&mut out);
         if msaw_on {

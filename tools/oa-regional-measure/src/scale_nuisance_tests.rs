@@ -773,6 +773,34 @@ fn a_doubt_flag_makes_it_a_tracking_error_and_the_second_within_120_s_a_repeat()
 
 // REQ: OA-REG-103
 #[test]
+fn the_report_breaks_the_tracking_errors_down_by_cause_and_open_alerts_per_frame() {
+    // A coast alone, open for 31 of the 401 frames; and the same with the tracker's flag for one
+    // aircraft, which comes first.
+    let report = run_alerts(&[(10, 40, 45, oa_ca::AF_COAST)], 5_000_000, 3000);
+    let row = |name: &str| {
+        report
+            .lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("{name}: {report}"))
+            .to_owned()
+    };
+    assert!(row("coast or extrapolation").contains("\t1\t100.00%\t1\t0.077\t100.00%\t1"));
+    assert!(row("one aircraft").contains("\t0\t0.00%\t0\t0.000\t0.00%\t0"));
+    assert!(row("all open alerts\t\t").contains("\t0.077\t100.00%\t1"));
+    let flagged = oa_ca::AF_COAST | oa_ca::AF_SAME_AIRCRAFT;
+    let report = run_alerts(&[(10, 40, 45, flagged)], 5_000_000, 3000);
+    let one = report
+        .lines()
+        .find(|l| l.starts_with("one aircraft"))
+        .unwrap();
+    assert!(
+        one.contains("\t1\t100.00%\t1\t0.077\t100.00%\t1"),
+        "{report}"
+    );
+}
+
+// REQ: OA-REG-103
+#[test]
 fn an_alert_that_was_needed_is_in_no_nuisance_category() {
     // Recorded 830 m and 500 ft apart: loss.
     let report = run_alerts(&[(10, 12, 15, 0)], 70_000, 500);
