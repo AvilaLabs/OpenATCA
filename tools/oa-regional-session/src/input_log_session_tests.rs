@@ -425,6 +425,29 @@ fn a_body_of_exactly_the_bound_is_written_and_one_byte_more_closes_the_log() {
     assert_eq!(fresh.failures(), 1);
 }
 
+// A relative audit path (the measure tools give one when their output directory is relative) is made
+// absolute when the input arrives, not refused.
+// REQ: OA-AUDIT-006
+#[test]
+fn a_relative_audit_path_is_made_absolute_when_the_audit_input_arrives() {
+    let mut runtime = runtime();
+    let mut side = InputSide::none();
+    side.entry_audit_path = Some(std::path::PathBuf::from("relative-dir/entry.audit"));
+    let applied = super::apply_for_test_set_audit(
+        &mut runtime,
+        &mut side,
+        crate::entry_audit::local_unit_registry_text(),
+    );
+    assert!(
+        matches!(applied.evidence, super::Evidence::Done(_)),
+        "{:?}",
+        applied.evidence
+    );
+    let path = crate::runtime::regional_entry_audit_path(&runtime).unwrap();
+    assert!(path.is_absolute(), "{path:?}");
+    assert!(path.ends_with("relative-dir/entry.audit"));
+}
+
 fn registry_log(len: usize) -> Vec<u8> {
     let mut writer = InputLogWriter::new(Vec::new(), ADAPTATION, 10, 1 << 32).unwrap();
     writer

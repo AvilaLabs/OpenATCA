@@ -7503,7 +7503,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-535"
 text = "audit file path is not absolute; REPORT TO TECHNICIAN"
-condition = "the entry chain was started on a relative audit file path, which would mean another file after the working directory changed"
+condition = "the entry chain was started on an audit file path that could not be made absolute against the working directory, so its file would change with the directory"
 next_action = "REPORT TO TECHNICIAN"
 source = "tools/oa-regional-session/src/entry_audit.rs"
 failure = true

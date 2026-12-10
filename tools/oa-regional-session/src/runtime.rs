@@ -5239,6 +5239,15 @@ pub fn regional_entry_checkpoint(runtime: &RegionalRuntime) -> Option<oa_audit_c
     runtime.entry_audit.as_ref().map(|audit| audit.checkpoint)
 }
 
+/// The audit file the entry chain is written to.
+#[cfg(test)]
+pub(crate) fn regional_entry_audit_path(runtime: &RegionalRuntime) -> Option<std::path::PathBuf> {
+    runtime
+        .entry_audit
+        .as_ref()
+        .map(|audit| audit.audit_log.clone())
+}
+
 /// Moves the entry chain's checkpoint, after the session wrote a closing marker the runtime did
 /// not append itself.
 pub(crate) fn regional_set_entry_checkpoint(
