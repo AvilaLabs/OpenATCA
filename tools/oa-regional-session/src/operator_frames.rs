@@ -55,7 +55,7 @@ impl FrameRing {
                 self.log_row(&old_row)?;
                 self.logged += 1;
                 for name in frame_files(old) {
-                    // seal-allow: removes a file this run wrote in its own output directory
+                    // Removes a file this run wrote in its own output directory.
                     if std::fs::remove_file(self.output.join(name)).is_err() {
                         self.removal_failures += 1;
                     }
