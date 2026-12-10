@@ -6,15 +6,14 @@ use oa_audit_core::{
 use oa_sha256::core::sha256::sha256;
 
 const DOMAIN: &[u8] = b"OA-AUDIT-CHAIN-V1\0";
+/// What one watcher poll will verify (`WatchPoller`, `oa-audit-verify watch`). It is not a limit on
+/// the log: the log takes records until the sequence number would wrap (row w2-66).
 pub const MAX_RECORDS: u64 = 65_536;
 pub const RECORD_BYTES: usize =
     DOMAIN.len() + 1 + 8 + 8 + 8 + 1 + 1 + 1 + TARGET_CAPACITY + 2 + DETAILS_CAPACITY + 32 + 32;
 
 pub(super) fn chain(checkpoint: Checkpoint, event: Event) -> Result<Record, AuditError> {
     validate_event(&event)?;
-    if checkpoint.count >= MAX_RECORDS {
-        return Err(AuditError::LogLimitReached);
-    }
     let sequence = checkpoint
         .count
         .checked_add(1)
@@ -92,6 +91,7 @@ pub(super) fn decode(bytes: &[u8; RECORD_BYTES]) -> Result<Record, AuditError> {
         9 => Action::RunwayAssignment,
         10 => Action::AlertAcknowledge,
         11 => Action::ControllerEntry,
+        12 => Action::ChainGap,
         _ => return Err(AuditError::InvalidChain),
     };
     let target_len = read_u8(bytes, &mut pos)?;

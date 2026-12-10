@@ -540,13 +540,17 @@ pub fn regional_fill(runtime: &RegionalRuntime) -> crate::fill_monitor::FillSamp
         let (held, capacity) = probe.fill();
         put(Table::ProbeFlights, sample(held, capacity, 0));
     }
-    if let Some(chain) = regional_entry_checkpoint(runtime) {
+    if let Some(audit) = runtime.entry_audit.as_ref() {
+        // The chain has no cap on its record count; what is watched is entries it could not record
+        // (a failed write or a full disk): each new loss raises the table to full at once, and it
+        // clears when the log takes an entry again and the gap is on the chain.
+        let (_, lost_total) = crate::entry_audit::chain_gap(&audit.audit_log);
         put(
             Table::EntryAuditChain,
             FillSample {
-                used: chain.count,
-                capacity: oa_audit_log::shell::MAX_RECORDS,
-                refused: 0,
+                used: audit.checkpoint.count,
+                capacity: u64::MAX,
+                refused: lost_total,
             },
         );
     }

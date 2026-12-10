@@ -40,7 +40,54 @@ pub(crate) fn append_receipt(
     let _no_spawn = crate::probe_cycle::test_support::SPAWN_GATE
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    oa_audit_log::shell::append_receipt(path, expected, event)
+    let mut gaps = GAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let slot = gap_slot(&mut gaps, path);
+    let before = slot.gap.lost;
+    let result = oa_audit_log::shell::append_receipt_resuming(path, expected, event, &mut slot.gap);
+    // Cumulative, so the monitor sees each new loss however many gaps were closed before.
+    slot.lost_total = slot
+        .lost_total
+        .saturating_add(slot.gap.lost.saturating_sub(before));
+    result
+}
+
+/// What the chain at one path has lost: the open gap, and every entry lost since the session began.
+#[derive(Clone, Copy, Debug, Default)]
+struct GapSlot {
+    gap: oa_audit_log::shell::Gap,
+    lost_total: u64,
+}
+
+/// The gaps of the audit files this process writes, by path. A gap belongs to the file, not to a
+/// runtime that holds its position, so a copy of the runtime sees the same one.
+static GAPS: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, GapSlot>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Paths kept; past this, those with no open gap and nothing lost are forgotten.
+const MAX_GAP_PATHS: usize = 64;
+
+fn gap_slot<'a>(
+    gaps: &'a mut std::collections::BTreeMap<std::path::PathBuf, GapSlot>,
+    path: &std::path::Path,
+) -> &'a mut GapSlot {
+    if gaps.len() >= MAX_GAP_PATHS && !gaps.contains_key(path) {
+        gaps.retain(|_, slot| slot.lost_total > 0);
+    }
+    gaps.entry(path.to_path_buf()).or_default()
+}
+
+/// The open gap of the chain at `path` and the entries it has lost since the session began. A gap
+/// is open from the first entry the log could not record until it takes one again; the figures are
+/// for the technician's alarm and the fill monitor.
+pub(crate) fn chain_gap(path: &std::path::Path) -> (oa_audit_log::shell::Gap, u64) {
+    let gaps = GAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    gaps.get(path)
+        .map_or((oa_audit_log::shell::Gap::default(), 0), |slot| {
+            (slot.gap, slot.lost_total)
+        })
 }
 
 /// How an entry ended.
@@ -238,6 +285,53 @@ mod tests {
             drop(gate);
             assert_eq!(appended.recv(), Ok(true));
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A chain that cannot be written is in alarm with the entries it lost counted, and when it can
+    // be written again a gap record with the count and times goes ahead of the next entry, which
+    // the chain verifies whole with. The count of entries lost since the session began stays.
+    // REQ: OA-AUDIT-006
+    #[test]
+    fn a_chain_that_could_not_be_written_records_its_gap_when_it_can_be() {
+        let dir = std::env::temp_dir().join(format!("oa-entry-gap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("entry-audit.log");
+        let (target, target_len) = oa_audit_core::target(b"ENTRY gap").unwrap();
+        let (details, details_len) = oa_audit_core::details(b"gap").unwrap();
+        let event = |time_ns| Event {
+            principal: 1,
+            role: Role::Operate,
+            action: Action::ControllerEntry,
+            target,
+            target_len,
+            time_ns,
+            details,
+            details_len,
+        };
+        assert_eq!(chain_gap(&path).1, 0);
+        for time in [10, 20, 30] {
+            assert!(append_receipt(&path, oa_audit_core::genesis(), event(time)).is_err());
+        }
+        let (open, total) = chain_gap(&path);
+        assert_eq!(
+            (open.lost, open.first_ns, open.last_ns, total),
+            (3, 10, 30, 3)
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let (checkpoint, _) = append_receipt(&path, oa_audit_core::genesis(), event(40)).unwrap();
+        assert_eq!(checkpoint.count, 2);
+        let (open, total) = chain_gap(&path);
+        assert_eq!((open.alarm(), total), (false, 3));
+        let mut actions = Vec::new();
+        oa_audit_log::shell::read_records(&path, checkpoint, &mut |record| {
+            actions.push((record.event.action, record.event.time_ns));
+        })
+        .unwrap();
+        assert_eq!(
+            actions,
+            [(Action::ChainGap, 40), (Action::ControllerEntry, 40)]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

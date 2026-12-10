@@ -62,3 +62,13 @@ fn registry_action_matrix_keeps_added_actions_at_the_declared_levels() {
         Ok(())
     );
 }
+
+// REQ: OA-AUDIT-002
+#[test]
+fn a_chain_gap_marker_may_be_recorded_under_any_role() {
+    for role in [Role::Monitor, Role::Operate, Role::Configure] {
+        assert_eq!(authorize(role, Action::ChainGap), Ok(()));
+        assert_eq!(validate_event(&event(Action::ChainGap, role)), Ok(()));
+    }
+    assert_eq!(Action::ChainGap as u8, 12);
+}

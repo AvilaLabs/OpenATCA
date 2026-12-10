@@ -627,10 +627,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     | Conflict probe flights | the flight table's 8,192 | a flight beyond it is refused by the session before the probe sees it | none |
     | Conflict alert onset open table | the open-alert capacity | the closed alert is counted | `overflow_closed` |
     | Conflict alert onset records | 262,144 | the record is counted | `records_dropped` |
-    | Entry audit chain | 65,536 records | the entry is refused with a log-limit error and not applied | none |
+    | Entry audit chain | no cap on records | an entry the log cannot write (a failed write or a full disk) is refused, not applied and counted; the table raises full at once and a gap record with the count and the times is written ahead of the next entry the log takes | entries lost since the session began |
 
-    The entry audit file has a write cap, 65,536 records, set by the chain, not only a read-back
-    limit. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
+    The entry audit file has no cap on its record count and is hashed for the manifest by streaming, never held
+    whole (row w2-66); the safety nets do not depend on it and carry on while it is in alarm. A write that fails
+    part way is rolled back, so the file stays at its checkpoint. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
     session and is not monitored; its full state is counted per source as `queue_full_manual_events`.
     The first-report, alert-log, alert-marker and conflict-probe rows share their count with other
     causes; the monitor reports the figure as given.

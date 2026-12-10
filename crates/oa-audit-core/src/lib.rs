@@ -43,6 +43,10 @@ pub enum Action {
     RunwayAssignment = 9,
     AlertAcknowledge = 10,
     ControllerEntry = 11,
+    /// Entries the chain could not record (a failed write or a full disk), counted with their
+    /// first and last times when it could be written again. Any role may be recorded as the
+    /// principal of the entry that resumed it.
+    ChainGap = 12,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +116,8 @@ pub enum AuditError {
     InvalidEvent,
     RoleDenied,
     SequenceOverflow,
+    /// No longer produced by the log, which has no cap on its record count; the watcher's bound
+    /// on one poll still reports it.
     LogLimitReached,
     InvalidChain,
 }
@@ -126,7 +132,7 @@ pub const fn genesis() -> Checkpoint {
 /// The registry checks role claims only; it does not authenticate a principal.
 pub const fn authorize(role: Role, action: Action) -> Result<(), AuditError> {
     let allowed = match action {
-        Action::Verify => true,
+        Action::Verify | Action::ChainGap => true,
         Action::MigrationFlip
         | Action::MigrationRollback
         | Action::AdaptationIssue

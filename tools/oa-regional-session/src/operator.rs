@@ -44,8 +44,6 @@ const RESULT_SHOW_NS: i64 = 5_000_000_000;
 const MAX_RESULTS_SHOWN: usize = 3;
 /// The audit chain of controller entries, written beside the journal.
 pub const ENTRY_AUDIT_FILE: &str = "entry-audit.log";
-/// 128 MiB.
-const MAX_ENTRY_AUDIT_BYTES: usize = 134_217_728;
 /// Journal room one entry may need. An entry starts only with this much room left below
 /// [`JOURNAL_CLOSE_ROOM`]'s line, so a full journal refuses the entry rather than let it take
 /// effect unlogged. One entry writes a few rows of at most a few hundred bytes each.
@@ -3509,10 +3507,13 @@ fn close_output(
     }
     let audit_path = runner.output.join(ENTRY_AUDIT_FILE);
     if audit_path.exists() {
-        let audit_bytes = crate::cli::read_guarded(&audit_path, MAX_ENTRY_AUDIT_BYTES)?;
+        // Streamed: the chain has no size limit and is never held whole in memory.
+        let (audit_file, _) =
+            oa_sealed::open_regular(&audit_path).map_err(|e| format!("guarded input: {e}"))?;
+        let audit_hash = oa_sha256::sha256_reader(audit_file).map_err(|e| e.to_string())?;
         manifest.push_str(&format!(
             "entry_audit\t{ENTRY_AUDIT_FILE}\t{}\n",
-            oa_sha256::to_hex(&oa_sha256::sha256(&audit_bytes))
+            oa_sha256::to_hex(&audit_hash)
         ));
     }
     manifest.push_str(&runner.frames.manifest()?);
@@ -6777,12 +6778,6 @@ mod entry_console_tests {
         runner.note_results(&[], &[], 6_000_000_000).unwrap();
         assert_eq!(runner.with_results("NOTE".into()), "NOTE");
         let _ = fs::remove_dir_all(output);
-    }
-
-    // REQ: OA-UI-026
-    #[test]
-    fn the_entry_audit_file_may_grow_to_128_mebibytes() {
-        assert_eq!(MAX_ENTRY_AUDIT_BYTES, 128 * 1024 * 1024);
     }
 
     // The run hashes its own executable, which a debug test build makes large, and reads a snapshot.

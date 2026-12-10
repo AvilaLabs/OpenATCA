@@ -106,7 +106,7 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   reordered, altered, deleted or truncated record. Every verify/read/append operation requires the
   caller's trusted expected record count and tail digest and refuses a shorter or longer log than
   that checkpoint. `oa-audit-verify` reports the first broken sequence and requires the checkpoint
-  on every invocation. The log is capped at 65,536 records. This detects changes relative to the
+  on every invocation. The log has no cap on its record count (the sequence is a u64 and verification streams from the first record); `MAX_RECORDS` (65,536) is what one watcher poll verifies. A write that fails part way is cut back to the checkpoint's length. Entries the log could not record are counted with the times of the first and last, and when it takes an entry again a `ChainGap` record (action 12) carrying the count, the two times and the time of resumption is written ahead of it in the same append. This detects changes relative to the
   supplied checkpoint; a hash chain alone does not prevent full history rewriting together with
   replacement of that checkpoint, and it does not authenticate who wrote a record.
 - **OA-AUDIT-005** Adaptation issue, certification, quarantine release, migration flip and
