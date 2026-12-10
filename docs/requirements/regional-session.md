@@ -942,7 +942,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     output is not run, so its response is not measured, and the report says so. The run's response part fails when any
     command was not seen or any kind's screen time at the 95th percentile is 250 ms or over. The log is written as
     ten-minute gzip chunks compressed with `oa-deflate` and only the newest 13 chunks (two hours and the one being
-    written) stay on disk; `input-log.tsv` records the compressed bytes written and the window on disk each hour.
+    written) stay on disk, and the closed chunks together stay inside 40 GB of compressed bytes, the oldest
+    deleted first, never the chunk being written, with the evidence of a deleted chunk going with it. No count of the
+    log is of the whole log: a chunk ends at the cutoff after it has taken half the records or bytes one plain log
+    file may hold, and the fill table shows no limit for the log's records and bytes. `input-log.tsv` records the
+    compressed bytes written and the window on disk each hour.
     `--safety-digest` chains a digest of the tracks and every alert list of each frame (printed as `safety digest`);
     a run with commands and the same run without give the same digest, which a test checks.
   - **Files for the grader (row w2-66).** `--grade-files` (needs `--record DIR`) writes `tracks-HHHH.bin.gz`, one file

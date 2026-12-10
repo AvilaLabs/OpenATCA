@@ -12,6 +12,7 @@ use crate::runtime::{
 };
 use crate::scale_memory::{Bytes, Rows};
 use oa_display::core::raster_inc::HELD_MAX;
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -104,7 +105,19 @@ pub struct RollingConfig {
     /// Chunks kept on disk, the one being written included; the chunk before them is deleted
     /// each time a new one is started.
     pub keep: u32,
+    /// The most compressed bytes the closed chunks may hold together. When a chunk is closed and
+    /// the total is above it, the oldest chunks go first, one at a time, until it is not. The
+    /// chunk being written is never deleted. `u64::MAX` is no cap.
+    pub cap_bytes: u64,
 }
+
+/// A chunk of a rolling log holds at most this many records and this many bytes before the
+/// cutoff that ends it, so no count is a lifetime count: the chunks bound the records, and the
+/// log as a whole has none. Half of what one plain log file may hold, as the check is made at a
+/// cutoff and a cutoff's inputs come after it.
+// (The record count is small in this crate's own tests, so the bound is reached by one.)
+const CHUNK_MAX_RECORDS: u64 = if cfg!(test) { 20 } else { MAX_RECORDS / 2 };
+const CHUNK_MAX_BYTES: u64 = MAX_BYTES / 2;
 
 /// The log as a run of gzip files, each of `chunk_syncs` cutoffs, compressed with `oa-deflate` at
 /// its fastest level. The first chunk begins with the log header, so the kept chunks are a
@@ -121,6 +134,14 @@ struct Rolling {
     written: Arc<AtomicU64>,
     /// The number of the chunk being written, for the evidence that rolls with it.
     chunk: Arc<AtomicU32>,
+    /// The number of the oldest chunk still on disk, which the evidence follows.
+    oldest: Arc<AtomicU32>,
+    /// The closed chunks on disk, oldest first, with the compressed bytes of each.
+    closed: VecDeque<(u32, u64)>,
+    /// Compressed bytes and records (writes) of the chunk being written, and its uncompressed bytes.
+    chunk_compressed: u64,
+    chunk_records: u64,
+    chunk_bytes: u64,
 }
 
 /// Where the evidence lines go: one file, or the chunks of the rolling window, which follow the
@@ -159,11 +180,13 @@ impl Write for EvidenceSink {
 // A7.2: cold struct, size guard waived; one per run.
 struct RollingEvidence {
     dir: PathBuf,
-    keep: u32,
     gz: oa_deflate::GzipWriter,
     file: File,
     index: u32,
     chunk: Arc<AtomicU32>,
+    oldest: Arc<AtomicU32>,
+    /// The first evidence chunk not yet deleted.
+    first: u32,
 }
 
 fn evidence_chunk_path(dir: &Path, index: u32) -> PathBuf {
@@ -171,14 +194,19 @@ fn evidence_chunk_path(dir: &Path, index: u32) -> PathBuf {
 }
 
 impl RollingEvidence {
-    fn create(config: &RollingConfig, chunk: Arc<AtomicU32>) -> Result<Self, String> {
+    fn create(
+        config: &RollingConfig,
+        chunk: Arc<AtomicU32>,
+        oldest: Arc<AtomicU32>,
+    ) -> Result<Self, String> {
         Ok(Self {
             dir: config.dir.clone(),
-            keep: config.keep,
             gz: oa_deflate::GzipWriter::new(1),
             file: create_new(&evidence_chunk_path(&config.dir, 0))?,
             index: 0,
             chunk,
+            oldest,
+            first: 0,
         })
     }
 
@@ -192,9 +220,12 @@ impl RollingEvidence {
             self.gz = oa_deflate::GzipWriter::new(1);
             self.file = create_new(&evidence_chunk_path(&self.dir, self.index))
                 .map_err(std::io::Error::other)?;
-            if let Some(old) = self.index.checked_sub(self.keep) {
-                std::fs::remove_file(evidence_chunk_path(&self.dir, old))?;
-            }
+        }
+        // The evidence of a chunk the log no longer holds goes with it.
+        let oldest = self.oldest.load(Ordering::Relaxed);
+        while self.first < oldest.min(self.index) {
+            std::fs::remove_file(evidence_chunk_path(&self.dir, self.first))?;
+            self.first += 1;
         }
         Ok(())
     }
@@ -225,28 +256,55 @@ impl Rolling {
             syncs: 0,
             written: Arc::new(AtomicU64::new(0)),
             chunk: Arc::new(AtomicU32::new(0)),
+            oldest: Arc::new(AtomicU32::new(0)),
+            closed: VecDeque::new(),
+            chunk_compressed: 0,
+            chunk_records: 0,
+            chunk_bytes: 0,
         })
     }
 
-    fn emit(file: &mut File, written: &AtomicU64, bytes: &[u8]) -> std::io::Result<()> {
+    fn emit(
+        file: &mut File,
+        written: &AtomicU64,
+        chunk_compressed: &mut u64,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
         written.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        *chunk_compressed = chunk_compressed.saturating_add(bytes.len() as u64);
         file.write_all(bytes)
     }
 
     /// Ends the chunk, starts the next, and deletes the one that has left the window.
     fn roll(&mut self) -> std::io::Result<()> {
-        let (file, written) = (&mut self.file, &self.written);
+        let (file, written, compressed) =
+            (&mut self.file, &self.written, &mut self.chunk_compressed);
         self.gz
-            .finish(&mut |bytes| Self::emit(file, written, bytes))?;
+            .finish(&mut |bytes| Self::emit(file, written, compressed, bytes))?;
         self.file.sync_data()?;
+        self.closed.push_back((self.index, self.chunk_compressed));
         self.index += 1;
         self.chunk.store(self.index, Ordering::Relaxed);
         self.syncs = 0;
+        (self.chunk_compressed, self.chunk_records, self.chunk_bytes) = (0, 0, 0);
         self.gz = oa_deflate::GzipWriter::new(1);
         self.file =
             create_new(&chunk_path(&self.config.dir, self.index)).map_err(std::io::Error::other)?;
-        if let Some(old) = self.index.checked_sub(self.config.keep) {
+        // Oldest first: past the window of `keep` chunks (the open one counts), then past the cap.
+        let room = usize::try_from(self.config.keep.max(1) - 1).unwrap_or(usize::MAX);
+        loop {
+            let total = self
+                .closed
+                .iter()
+                .fold(0u64, |sum, (_, size)| sum.saturating_add(*size));
+            if self.closed.len() <= room && total <= self.config.cap_bytes {
+                break;
+            }
+            let Some((old, _)) = self.closed.pop_front() else {
+                break;
+            };
             std::fs::remove_file(chunk_path(&self.config.dir, old))?;
+            self.oldest.store(old + 1, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -258,9 +316,13 @@ fn chunk_path(dir: &Path, index: u32) -> PathBuf {
 
 impl Write for Rolling {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let (file, written) = (&mut self.file, &self.written);
-        self.gz
-            .write(buf, &mut |bytes| Self::emit(file, written, bytes))?;
+        let (file, written, compressed) =
+            (&mut self.file, &self.written, &mut self.chunk_compressed);
+        self.gz.write(buf, &mut |bytes| {
+            Self::emit(file, written, compressed, bytes)
+        })?;
+        self.chunk_records = self.chunk_records.saturating_add(1);
+        self.chunk_bytes = self.chunk_bytes.saturating_add(buf.len() as u64);
         Ok(buf.len())
     }
 
@@ -272,12 +334,16 @@ impl Write for Rolling {
 
 impl Durable for Rolling {
     fn make_durable(&mut self) -> std::io::Result<()> {
-        let (file, written) = (&mut self.file, &self.written);
+        let (file, written, compressed) =
+            (&mut self.file, &self.written, &mut self.chunk_compressed);
         self.gz
-            .flush(&mut |bytes| Self::emit(file, written, bytes))?;
+            .flush(&mut |bytes| Self::emit(file, written, compressed, bytes))?;
         self.file.sync_data()?;
         self.syncs += 1;
-        if self.syncs >= self.config.chunk_syncs {
+        if self.syncs >= self.config.chunk_syncs
+            || self.chunk_records >= CHUNK_MAX_RECORDS
+            || self.chunk_bytes >= CHUNK_MAX_BYTES
+        {
             self.roll()?;
         }
         Ok(())
@@ -413,13 +479,14 @@ impl FileLog {
         let evidence = EvidenceSink::Rolling(Box::new(RollingEvidence::create(
             &sink.config,
             sink.chunk.clone(),
+            sink.oldest.clone(),
         )?));
-        // The bytes bound is of the whole log as it is written, which a day outgrows.
+        // No count is of the whole log: the chunks hold the records, and a session has no lifetime.
         let log = Self::with_sink(
             Sink::Rolling(Box::new(sink)),
             evidence,
             adaptation,
-            (MAX_RECORDS, 1 << 40),
+            (u64::MAX, u64::MAX),
         )?;
         Ok((log, written))
     }

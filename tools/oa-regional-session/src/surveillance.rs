@@ -16174,25 +16174,15 @@ mod tests {
 
     // More than a million addresses pass through over the session, each seen for a few seconds
     // and never again. The table holds the last ten minutes only, so it and the resident memory
-    // stay flat, and every address that left is counted.
+    // are held to a bound that does not grow with the session, and every address that left is counted. The
+    // resident memory itself is measured by the soak, not here, where other tests share the process.
     // REQ: OA-REG-028
     #[test]
-    fn a_million_addresses_churning_through_hold_the_baro_table_and_memory_flat() {
-        let resident_kib = || -> u64 {
-            std::fs::read_to_string("/proc/self/status")
-                .ok()
-                .and_then(|text| {
-                    text.lines()
-                        .find_map(|line| line.strip_prefix("VmRSS:"))
-                        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
-                })
-                .unwrap_or(0)
-        };
+    fn a_million_addresses_churning_through_hold_the_baro_table_flat() {
         const PER_SECOND: u32 = 100;
         const SECONDS: u32 = 12_000;
         let mut s = new_surveillance();
         let mut largest = 0usize;
-        let mut warm_kib = 0;
         let mut expired = 0u64;
         for second in 0..SECONDS {
             let now = i64::from(second) * SECOND_NS;
@@ -16202,9 +16192,6 @@ mod tests {
             if second % 10 == 0 {
                 expired += prune_baro_evidence(&mut s.baro_seen, now);
                 largest = largest.max(s.baro_seen.len());
-            }
-            if second == 2_000 {
-                warm_kib = resident_kib();
             }
         }
         assert!(u64::from(SECONDS * PER_SECOND) > 1_000_000);
@@ -16216,8 +16203,9 @@ mod tests {
             u64::from(SECONDS * PER_SECOND)
         );
         assert_eq!(s.baro_table_full, 0);
-        let grown_kib = resident_kib().saturating_sub(warm_kib);
-        assert!(grown_kib < 8 * 1024, "resident memory grew {grown_kib} KiB");
+        // What the table can hold at most is what the memory is: the entries of ten minutes.
+        let held_bytes = largest * address_entry_bytes::<BaroEvidence>();
+        assert!(held_bytes < 16 << 20, "{held_bytes} bytes held at most");
     }
 
     // REQ: OA-REG-028

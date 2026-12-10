@@ -709,7 +709,7 @@ impl<W: Write> InputLogWriter<W> {
         }
         let sequence = self.next_sequence;
         self.next_sequence += 1;
-        self.bytes += size;
+        self.bytes = self.bytes.saturating_add(size);
         self.tail = digest;
         Ok(sequence)
     }

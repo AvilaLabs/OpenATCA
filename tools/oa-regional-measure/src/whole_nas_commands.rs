@@ -258,6 +258,7 @@ impl Commands {
                 dir: config.dir.clone(),
                 chunk_syncs: CHUNK_SYNCS,
                 keep: KEEP_CHUNKS,
+                cap_bytes: 40 << 30,
             },
         )?;
         log.side_mut().entry_audit_path = Some(config.dir.join(crate::scale_response::AUDIT_FILE));
