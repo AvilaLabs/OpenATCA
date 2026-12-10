@@ -34,14 +34,15 @@ const TEXT: u8 = 3;
 
 /// The room of the overlay list: a note's fill and text for each aircraft that can hold one, and a flyout's rows.
 pub(super) const fn overlay_caps() -> ListCaps {
+    let bar = oa_display::core::toolbar::toolbar_caps();
     ListCaps {
-        lines: 24,
-        rects: MAX_NOTES + 24,
+        lines: 24 + bar.lines,
+        rects: MAX_NOTES + 24 + bar.rects,
         circles: 0,
         polylines: 0,
         poly_vertices: 0,
-        texts: MAX_NOTES + 24,
-        text_bytes: MAX_NOTES * 24 + 600,
+        texts: MAX_NOTES + 24 + bar.texts,
+        text_bytes: MAX_NOTES * 24 + 600 + bar.text_bytes,
     }
 }
 
@@ -770,6 +771,9 @@ impl DemoEngine {
     /// and the frame is to be drawn over with it.
     pub(super) fn draw_overlay(&mut self) -> Result<bool, DisplayError> {
         list_clear(&mut self.overlay);
+        // The toolbar's band is under the header and over nothing of the scope.
+        oa_display::core::toolbar::build_toolbar(&mut self.overlay, &self.bar)?;
+        let bar = self.bar.height > 0;
         let size = self.sizes.block;
         let px = i32::from(size);
         // The aircraft that are on the scope and hold a note, in a row under the block.
@@ -822,10 +826,10 @@ impl DemoEngine {
             self.flyout.open = None;
         }
         let Some(open) = self.flyout.open.clone() else {
-            return Ok(!rows.is_empty());
+            return Ok(bar || !rows.is_empty());
         };
         let Some(rect) = open.rect else {
-            return Ok(!rows.is_empty());
+            return Ok(bar || !rows.is_empty());
         };
         let row_h = block_pitch(size) + 2;
         push_rect(

@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-040",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "A range, map or view entry that is read as another, or taken out of range, would draw the scope otherwise than the controller asked and could take an aircraft off it."
+}

@@ -3,6 +3,7 @@
 
 mod ord_map;
 
+pub mod bar;
 pub mod desk;
 pub mod drill;
 pub mod flyout;
@@ -117,7 +118,7 @@ const DEMO_STYLE: oa_display::core::traffic::TrafficStyle =
         ..DEFAULT_STYLE
     };
 const DEMO_RANGE_NM: u16 = 60;
-const RANGE_STEPS_NM: [u16; 6] = [20, 40, 60, 90, 120, 250];
+use oa_display::core::toolbar::RANGE_STEPS_NM;
 const DEMO_CENTRE: [u8; 4] = *b"ORD ";
 const HISTORY_LIMIT: usize = MAX_TRAIL;
 const TARGET_PICK_RADIUS_PX: i32 = 12;
@@ -651,6 +652,11 @@ pub struct DemoEngine {
     flyout: flyout::FlyoutState,
     /// The flyout and the notes under the blocks, drawn over the frame from a list of their own.
     overlay: DisplayList,
+    /// What the toolbar's controls have set, the band as the last frame laid it out, and the lists of the map groups
+    /// whose brightness is not full, each drawn on a pass of its own (OA-UI-039 to OA-UI-044).
+    toolbar: oa_display::core::toolbar::ToolbarState,
+    bar: oa_display::core::toolbar::Layout,
+    group_lists: Vec<DisplayList>,
     /// How the position draws: the ERAM look for the recorded demo, whose sector is in an en route centre.
     look: Look,
     /// The scope's text size, percent of today's (OA-DEMO-031), and every size it draws at.
@@ -1081,6 +1087,17 @@ impl DemoEngine {
             line: EntryLine::new(),
             flyout: flyout::FlyoutState::new(),
             overlay: list_new(flyout::overlay_caps())?,
+            toolbar: oa_display::core::toolbar::ToolbarState::new(
+                oa_display::core::toolbar::Mode::Off,
+            ),
+            bar: oa_display::core::toolbar::layout(
+                &oa_display::core::toolbar::ToolbarState::new(oa_display::core::toolbar::Mode::Off),
+                0,
+                0,
+                0,
+                9,
+            ),
+            group_lists: Vec::new(),
             look: if config.recorded {
                 Look::Eram
             } else {
@@ -1346,12 +1363,16 @@ impl DemoEngine {
     pub(super) fn demo_style(&self) -> oa_display::core::traffic::TrafficStyle {
         oa_display::core::traffic::TrafficStyle {
             block_px: self.sizes.block,
+            vector_min: f64::from(self.toolbar.vector_min),
             ..DEMO_STYLE
         }
     }
 
     /// Draws the display list, and the overlay over it when there is one, into the pixels; the digest of the frame.
     fn rasterize_frame(&mut self, overlaid: bool) -> Result<[u8; 32], EngineError> {
+        if self.toolbar_passes() {
+            return self.rasterize_passes(overlaid);
+        }
         Ok(if self.frame_digests && !overlaid {
             render_in(
                 &self.display_list,
@@ -1393,7 +1414,8 @@ impl DemoEngine {
         // Above 100 percent the header band takes the height its rows need; at 100 it is today's constant.
         let plan = (self.config.recorded && self.text_percent > 100)
             .then(|| self.header_plan(self.text_percent));
-        let header_px = plan.as_ref().map_or(DEMO_HEADER_PX, |p| p.height);
+        // The toolbar's band sits under it, and the map starts under the band, so the band covers nothing of the scope.
+        let header_px = self.lay_out_toolbar(plan.as_ref().map_or(DEMO_HEADER_PX, |p| p.height));
         self.header_height = header_px;
         self.projection = demo_projection(
             self.config.recorded,
@@ -1402,12 +1424,7 @@ impl DemoEngine {
             f64::from(self.position.range_nm),
             header_px,
         )?;
-        draw_map(
-            &mut self.display_list,
-            &self.projection,
-            &self.map,
-            self.text_percent,
-        )?;
+        self.draw_map_groups()?;
         let alert_marks = self.ca_block_marks();
         let demo_style = self.demo_style();
         let interaction_frame = &self.interaction;
@@ -1636,7 +1653,14 @@ impl DemoEngine {
         // Stable: pairs that cannot be seen first, each group in alert order.
         let mut order: Vec<&(String, CaPair)> = pairs.iter().collect();
         order.sort_by_key(|(_, state)| matches!(state, CaPair::Drawn));
-        let listed = order.len().min(CA_LIST_ROWS);
+        let listed = if self
+            .toolbar
+            .view_shown(oa_display::core::toolbar::View::CaList)
+        {
+            order.len().min(CA_LIST_ROWS)
+        } else {
+            0
+        };
         let mut lines = Vec::with_capacity(1 + listed);
         let mut heading = String::from("CA ");
         heading.push_str(&count_text(pairs.len()));
@@ -1687,9 +1711,13 @@ impl DemoEngine {
         order.sort_by_key(|(row, state)| {
             (!self.is_scenario_pair(row), matches!(state, CaPair::Drawn))
         });
+        // A list that is hidden keeps the banner's title and the count of the pairs: an alert is never taken off the scope.
+        let shown = self
+            .toolbar
+            .view_shown(oa_display::core::toolbar::View::CaList);
         let rows: Vec<(&str, &str)> = order
             .iter()
-            .take(eram::BANNER_ROWS)
+            .take(if shown { eram::BANNER_ROWS } else { 0 })
             .map(|(row, _)| row.split_once('/').unwrap_or((row.as_str(), "")))
             .collect();
         let more = order.len().saturating_sub(rows.len());
@@ -1825,6 +1853,8 @@ impl DemoEngine {
     /// The entry being typed and the answer to the last one, under the scope.
     fn draw_entry_lines(&mut self) -> Result<(), EngineError> {
         use oa_display::core::palette;
+        use oa_display::core::toolbar::View;
+        let response_shown = self.toolbar.view_shown(View::Response);
         let typed = self.line.text().to_ascii_uppercase();
         let mut entry = String::from("> ");
         // The font has no underscore glyph, so the cursor is a bar, where the next character goes.
@@ -1858,7 +1888,11 @@ impl DemoEngine {
             ALIGN_LEFT,
             palette::DIM_TEXT,
             15,
-            &clipped(&self.response),
+            &clipped(if response_shown {
+                &self.response
+            } else {
+                "RESPONSE AREA OFF"
+            }),
         )?;
         // The header band is opaque and above the map, as the console band is below it: the status rows and the
         // readout stand on it, and no map line that runs out of the map area is seen through them.
@@ -1883,6 +1917,18 @@ impl DemoEngine {
         )?;
         let flight_data = interaction::selected_address(&self.interaction)
             .and_then(|address| self.flight_data(address));
+        let flight_data = if self.toolbar.view_shown(View::FlightData) {
+            flight_data
+        } else {
+            flight_data.map(|_| {
+                [
+                    String::from("FLIGHT DATA OFF"),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ]
+            })
+        };
         if let Some(lines) = flight_data {
             for (n, line) in lines.iter().enumerate() {
                 push_text(
@@ -1899,7 +1945,7 @@ impl DemoEngine {
                 )?;
             }
         }
-        if !self.earlier_response.is_empty() {
+        if response_shown && !self.earlier_response.is_empty() {
             push_text(
                 &mut self.display_list,
                 (
@@ -1989,10 +2035,11 @@ impl DemoEngine {
     /// of range that hold the ring with a margin of 6 percent in the map area of the frame. A frame with no ring keeps
     /// the cut's centre and the default range. The view is taken as the position's own: its range and centre.
     fn fit_view(&mut self) {
-        let (centre, range) = fit_ring(
+        let (centre, range) = fit_ring_below(
             &self.sector_ring,
             self.config.centre_lat_e7,
             self.config.centre_lon_e7,
+            DEMO_HEADER_PX + self.bar_height_px(self.text_percent),
         );
         self.fit_centre = centre;
         self.fit_range_nm = range;
@@ -2360,6 +2407,9 @@ impl DemoEngine {
         }
         if words.first() == Some(&"FILTER") {
             return self.apply_filter_entry(line.trim());
+        }
+        if let Some(parsed) = oa_display::core::toolbar::parse(&words) {
+            return self.apply_toolbar_entry(parsed?);
         }
         let entry = self.read_entry(&words)?;
         match entry.what {
@@ -4203,6 +4253,11 @@ fn show_fix_name(lat: i32, lon: i32, name: &str) -> bool {
 /// measured once at a probe range and the range is what makes the larger of its two extents fit. With no ring, or one
 /// that cannot be projected, `fallback` and the default range.
 fn fit_ring(ring: &[(i32, i32)], lat: i32, lon: i32) -> ((i32, i32), u16) {
+    fit_ring_below(ring, lat, lon, DEMO_HEADER_PX)
+}
+
+/// [`fit_ring`] for a map that starts `top_px` pixels down the frame: under the header and, when it is drawn, the toolbar.
+fn fit_ring_below(ring: &[(i32, i32)], lat: i32, lon: i32, top_px: u32) -> ((i32, i32), u16) {
     let fallback = ((lat, lon), DEMO_RANGE_NM);
     if ring.is_empty() {
         return fallback;
@@ -4219,7 +4274,7 @@ fn fit_ring(ring: &[(i32, i32)], lat: i32, lon: i32) -> ((i32, i32), u16) {
         ((i64::from(lo0) + i64::from(lo1)) / 2) as i32,
     );
     const PROBE_NM: f64 = 100.0;
-    let Ok(probe) = demo_projection(true, centre.0, centre.1, PROBE_NM, DEMO_HEADER_PX) else {
+    let Ok(probe) = demo_projection(true, centre.0, centre.1, PROBE_NM, top_px) else {
         return fallback;
     };
     let (cx, cy) = (probe.cx16, probe.cy16);
@@ -4233,7 +4288,7 @@ fn fit_ring(ring: &[(i32, i32)], lat: i32, lon: i32) -> ((i32, i32), u16) {
     }
     // Half the map area, 1/16 pixel, along each axis; the range is 100 NM for half the shorter one.
     let half_w = f64::from(SCOPE_FRAME_PX) * 8.0;
-    let half_h = f64::from(DEMO_CONSOLE_TOP_PX - DEMO_HEADER_PX) * 8.0;
+    let half_h = f64::from(DEMO_CONSOLE_TOP_PX.saturating_sub(top_px)) * 8.0;
     let need = oa_math::max_f64(hx / half_w, hy / half_h) / FIT_FILL;
     let exact = PROBE_NM * need;
     if !exact.is_finite() {
@@ -4406,10 +4461,13 @@ fn draw_sector_overlay(
     projection: &Projection,
     data: &MapData,
     percent: u16,
+    mask: u8,
 ) -> Result<(), DisplayError> {
     let label_px = textsize::scaled(percent, 9);
     use oa_display::core::palette;
-    for line in &data.airways {
+    use oa_display::core::toolbar::Group;
+    let on = |g: Group| mask & (1 << g.index()) != 0;
+    for line in data.airways.iter().filter(|_| on(Group::Airways)) {
         let mut previous = None;
         for &(lat, lon) in line {
             let at = project(projection, lat, lon);
@@ -4419,7 +4477,7 @@ fn draw_sector_overlay(
             previous = at;
         }
     }
-    for (lat, lon, name, ours) in &data.boundary {
+    for (lat, lon, name, ours) in data.boundary.iter().filter(|_| on(Group::Sector)) {
         if let Some(at) = project(projection, *lat, *lon) {
             let colour = if *ours {
                 palette::HANDOFF_OFFERED
@@ -4439,7 +4497,7 @@ fn draw_sector_overlay(
             )?;
         }
     }
-    if let Some((lat, lon, name)) = &data.neighbour {
+    if let Some((lat, lon, name)) = data.neighbour.as_ref().filter(|_| on(Group::Sector)) {
         if let Some(at) = project(projection, *lat, *lon) {
             // The name runs outward from its point, away from the middle of the scope where the traffic is.
             let west = *lon < projection.centre_lon_e7;
@@ -4455,7 +4513,7 @@ fn draw_sector_overlay(
         }
     }
     let mut dim = None;
-    for &(lat, lon) in &data.other {
+    for &(lat, lon) in data.other.iter().filter(|_| on(Group::Sector)) {
         let at = project(projection, lat, lon);
         if let (Some(from), Some(to)) = (dim, at) {
             push_line(list, from, to, palette::NEIGHBOUR_HIGH, 3)?;
@@ -4470,13 +4528,16 @@ fn draw_map(
     projection: &Projection,
     map: &MapKind,
     percent: u16,
+    mask: u8,
 ) -> Result<(), DisplayError> {
+    use oa_display::core::toolbar::Group;
+    let on = |g: Group| mask & (1 << g.index()) != 0;
     use oa_display::core::palette;
     let label_px = textsize::scaled(percent, 9);
     match map {
         MapKind::Ord => draw_public_map(list, projection, percent),
         MapKind::Custom(data) => {
-            for line in &data.polylines {
+            for line in data.polylines.iter().filter(|_| on(Group::Airways)) {
                 let mut previous = None;
                 for &(lat, lon) in line {
                     let at = project(projection, lat, lon);
@@ -4486,16 +4547,16 @@ fn draw_map(
                     previous = at;
                 }
             }
-            draw_sector_overlay(list, projection, data, percent)?;
+            draw_sector_overlay(list, projection, data, percent, mask)?;
             let mut ring = None;
-            for &(lat, lon) in &data.sector {
+            for &(lat, lon) in data.sector.iter().filter(|_| on(Group::Sector)) {
                 let at = project(projection, lat, lon);
                 if let (Some(from), Some(to)) = (ring, at) {
                     push_line(list, from, to, palette::ARTCC_HIGH, 2)?;
                 }
                 ring = at;
             }
-            for (lat, lon, name) in &data.fixes {
+            for (lat, lon, name) in data.fixes.iter().filter(|_| on(Group::Fixes)) {
                 if let Some(at) = project(projection, *lat, *lon) {
                     push_circle(list, at, 2 * 16, palette::FIX, 3)?;
                     push_text(
@@ -4509,12 +4570,16 @@ fn draw_map(
                     )?;
                 }
             }
-            for (lat, lon, name) in &data.notes {
+            for (lat, lon, name) in data.notes.iter().filter(|_| on(Group::Airways)) {
                 if let Some(at) = project(projection, *lat, *lon) {
                     push_text(list, at, label_px, ALIGN_LEFT, palette::DIM_TEXT, 6, name)?;
                 }
             }
-            if let Some(label) = data.label.as_ref().filter(|_| percent == 100) {
+            if let Some(label) = data
+                .label
+                .as_ref()
+                .filter(|_| percent == 100 && mask & bar::MAP_LABEL != 0)
+            {
                 // Two rows: whose the sector is, and the position and the centre it is inside.
                 let (whose, position) = label.split_once("  POSITION ").unwrap_or((label, ""));
                 let mut rows = [(whose, 0_usize), ("", 1)];
@@ -4539,7 +4604,7 @@ fn draw_map(
                     )?;
                 }
             }
-            for (lat, lon, name) in &data.points {
+            for (lat, lon, name) in data.points.iter().filter(|_| on(Group::Airports)) {
                 if let Some(at) = project(projection, *lat, *lon) {
                     push_circle(list, at, 3 * 16, palette::AIRPORT, 5)?;
                     push_text(

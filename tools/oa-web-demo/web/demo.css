@@ -71,6 +71,9 @@ canvas.crisp { image-rendering: pixelated; }
 .prompt { flex: none; margin-right: -0.3em; }
 .entry-text { text-transform: uppercase; overflow-wrap: anywhere; }
 .cursor { flex: none; align-self: center; width: 0.6em; height: 1.05em; margin-left: -0.45em; background: var(--eram-text); animation: blink 1.1s steps(1) infinite; }
+.entry-text .cursor { display: inline-block; vertical-align: text-bottom; margin: 0 -0.6em 0 0; opacity: 0.55; }
+.entry-text .cursor.insert { width: 0.12em; margin: 0 -0.12em 0 0; opacity: 1; }
+.entry-mode { flex: none; padding: 0 0.4em; border: 1px solid var(--eram-text); font-size: 0.8em; letter-spacing: 0.05em; }
 @keyframes blink { 50% { opacity: 0; } }
 .scope-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; margin-bottom: auto; font: 13px/20px var(--sans); }
 .text-size { display: flex; align-items: center; gap: 6px; }

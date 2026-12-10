@@ -1,6 +1,6 @@
 // The controller web demo page. It runs in this browser from static files: one module, no server, no
 // network after the module has loaded. The one thing it stores is that the opening slides were shown.
-import {DRILLS, EntryMirror, buildReport, describeFailure, hidOf, load, progressLine, recordedTime, scenarioStart} from './api.js';
+import {DRILLS, EntryMirror, buildReport, ctrlOf, describeFailure, hidOf, load, progressLine, recordedTime, scenarioStart} from './api.js';
 import {Intro, SLIDES, trapFocus} from './slides.js';
 
 const SPEEDS = [0, 1, 2, 4];
@@ -37,6 +37,9 @@ const textLarger = document.getElementById('text-larger');
 const textValue = document.getElementById('text-value');
 const responseEl = document.getElementById('response');
 const entryTextEl = document.getElementById('entry-text');
+const caretEl = document.getElementById('entry-caret');
+const modeEl = document.getElementById('entry-mode');
+const flyoutEl = document.getElementById('entry-flyout');
 const flightEl = document.getElementById('flight-lines');
 const earlierEl = document.getElementById('earlier');
 const introBox = document.getElementById('intro');
@@ -84,7 +87,20 @@ function fitScope() {
 // and the line typed.
 function syncEntry() {
   const typed = state.demo.entryText();
-  if (entryTextEl.textContent !== typed) entryTextEl.textContent = typed;
+  // The caret stands where the engine's cursor is: a typed character replaces the one under it, or in insert mode goes in
+  // before it. The caret has no text, so the entry's text is still exactly the line.
+  const at = Math.min(state.demo.cursor(), typed.length);
+  const painted = `${typed}\u0000${at}`;
+  if (entryTextEl.dataset.painted !== painted) {
+    entryTextEl.dataset.painted = painted;
+    entryTextEl.replaceChildren(typed.slice(0, at), caretEl, typed.slice(at));
+  }
+  const insert = state.demo.insertMode();
+  if (modeEl.hidden === insert) modeEl.hidden = !insert;
+  caretEl.classList.toggle('insert', insert);
+  const flyout = state.demo.flyoutText();
+  if (flyoutEl.textContent !== flyout) flyoutEl.textContent = flyout;
+  flyoutEl.hidden = flyout === '';
   const flight = state.demo.flightLines();
   if (flightEl.textContent !== flight) flightEl.textContent = flight;
   const earlier = state.demo.earlierResponse();
@@ -183,6 +199,8 @@ function begin(choice, position = 0) {
   const code = choice + position * 4;
   const was = state.demo.position(state.code);
   state.demo.start(code);
+  // A new session starts with the toolbar off, and the page opens it, before the text size is set, which has its room to keep.
+  state.demo.setToolbar(2);
   // A new session starts at 100 percent; the size the page had is set again.
   if (scopeText.percent !== 100 && !state.demo.setTextPercent(scopeText.percent)) scopeText.percent = 100;
   showTextSize();
@@ -523,9 +541,19 @@ function wire() {
   wireEntryInput();
   // The wheel and the trackpad never move the scope: no wheel handler is bound to it.
   document.addEventListener('keydown', (event) => {
-    if (reportBox.open || introBox.open || dataBox.open || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (reportBox.open || introBox.open || dataBox.open || event.metaKey || event.altKey) return;
     // The phone's input takes its own keys, through the mirror below.
     if (event.target === entryInput) return;
+    // The chords of the entry line: Ctrl+R puts the last line back (and the browser does not reload), Ctrl+Left and Ctrl+Right
+    // move the cursor. Any other Ctrl key is the browser's.
+    if (event.ctrlKey) {
+      const usage = event.shiftKey ? null : ctrlOf(event.code);
+      if (usage === null) return;
+      state.demo.key(usage, 0, true);
+      state.dirty = true;
+      event.preventDefault();
+      return;
+    }
     // A focused key or summary takes Enter and Space itself.
     if (event.target.closest('button, summary') && (event.code === 'Enter' || event.code === 'Space')) return;
     // The backslash folds and unfolds the panel; no entry character and no view key is on it.

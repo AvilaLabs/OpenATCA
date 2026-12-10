@@ -6,6 +6,7 @@
 //! nothing is random.
 
 extern crate alloc;
+use super::bar::BarPress;
 use super::drill::{self, Drill};
 use super::flyout::{Kind, Press, Zone};
 use super::handoff::Handoff;
@@ -468,6 +469,19 @@ impl Session {
     /// already typed stays in the entry line. A click on nothing does nothing.
     pub fn click(&mut self, x: i32, y: i32) -> Result<(), EngineError> {
         self.engine.render_frame()?;
+        // A press on a control of the toolbar is the entry that control stands for, entered as a typed line is; a press
+        // in the band on no control does nothing (OA-UI-041).
+        match self.engine.toolbar_press(x, y) {
+            BarPress::Line(line) => {
+                self.engine.close_flyout();
+                return self.enter_pointed(&line);
+            }
+            BarPress::Band => {
+                self.engine.close_flyout();
+                return Ok(());
+            }
+            BarPress::Outside => {}
+        }
         // A click on an open flyout is the flyout's; a second on the choice written on the entry line enters that line as
         // Enter would. A click off the flyout shuts it and then is a click like any other (OA-UI-031).
         match self.engine.flyout_press(x, y) {
@@ -514,9 +528,29 @@ impl Session {
         done
     }
 
+    /// Enters a line a pointer wrote, as a typed one is, and leaves what was typed and not yet entered as it was.
+    fn enter_pointed(&mut self, line: &str) -> Result<(), EngineError> {
+        let typed = String::from(self.engine.entry_text());
+        // The pointed entry is not a line the controller typed, so it is not the one to recall.
+        let recall = String::from(self.engine.line.last());
+        self.engine.clear_entry();
+        let done = self.enter(line);
+        self.engine.clear_entry();
+        for (usage, modifiers) in typed.bytes().filter_map(key_of) {
+            self.engine.handle_key(usage, modifiers, true, false)?;
+        }
+        self.engine.line.restore_last(&recall);
+        done
+    }
+
     /// The pointer is over a pixel of the frame: the aircraft there is marked. It is page state, never logged.
     pub fn hover(&mut self, x: i32, y: i32) {
         self.engine.set_hover(x, y);
+    }
+
+    /// How much of the toolbar is drawn, see [`DemoEngine::set_toolbar_mode`]. Page state, never logged.
+    pub fn set_toolbar_mode(&mut self, mode: oa_display::core::toolbar::Mode) {
+        self.engine.set_toolbar_mode(mode);
     }
 
     /// The scope's text size, see [`DemoEngine::set_text_percent`]. It is page state, never logged.

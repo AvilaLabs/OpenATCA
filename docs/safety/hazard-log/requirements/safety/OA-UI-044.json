@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-044",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "A list hidden by the toolbar that took the conflict alert with it, or a control that answered too late to be seen to act, would leave an alert unseen or an entry in doubt."
+}

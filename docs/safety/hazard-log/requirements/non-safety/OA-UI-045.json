@@ -1,0 +1,6 @@
+{
+  "id": "OA-UI-045",
+  "function": "demonstration_page_toolbar_layout",
+  "rationale": "An unknown, recorded with its next step: the default layout of a working position's toolbar and whether touch entry exists are not in a public source. It sets no behaviour of the display; the demo opens the toolbar as its own choice.",
+  "register_clause": "The toolbar's default layout and whether touch entry exists are recorded unknown, with the next step of asking a working or retired controller."
+}

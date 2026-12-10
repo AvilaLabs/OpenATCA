@@ -25,6 +25,13 @@ export function hidOf(code, shift) {
   return code in arrows ? [arrows[code], 0] : null;
 }
 
+// The Ctrl chords of the entry line, as the usage the engine takes with the Ctrl flag, or null: Ctrl+R puts the last line
+// entered back, Ctrl+Left and Ctrl+Right move the cursor (OA-UI-029, OA-UI-030).
+export function ctrlOf(code) {
+  const chords = {KeyR: 0x15, ArrowLeft: 0x50, ArrowRight: 0x4f};
+  return code in chords ? chords[code] : null;
+}
+
 // The key code of a character an entry may hold, or null: letters, digits, space and the underscore.
 export function codeOfChar(ch) {
   if (/^[A-Za-z]$/.test(ch)) return [`Key${ch.toUpperCase()}`, false];
@@ -115,7 +122,7 @@ export function progressLine(received, total) {
 export const REQUIRED_EXPORTS = [
   'memory', 'ws_click', 'ws_digest_word', 'ws_drill', 'ws_drills', 'ws_end_s', 'ws_entry_len', 'ws_guide', 'ws_hover', 'ws_key',
   'ws_licence', 'ws_log', 'ws_now_s', 'ws_reference_log', 'ws_render', 'ws_replay_byte', 'ws_replay_reset', 'ws_replay_run',
-  'ws_set_text_percent', 'ws_start', 'ws_step', 'ws_submit', 'ws_text', 'ws_text_percent',
+  'ws_set_text_percent', 'ws_set_toolbar', 'ws_start', 'ws_step', 'ws_submit', 'ws_text', 'ws_text_percent',
 ];
 
 // The body as bytes, read in pieces so that `onProgress(received, total)` can say how far it is. A body that
@@ -206,8 +213,13 @@ export class Demo {
     return this.ok(this.x.ws_step(), 'step') === 1;
   }
 
-  key(usage, shift) {
-    this.ok(this.x.ws_key(usage, shift), 'key');
+  key(usage, shift, ctrl = false) {
+    this.ok(this.x.ws_key(usage, shift, ctrl ? 1 : 0), 'key');
+  }
+
+  // How much of the toolbar the scope draws: 0 off, 1 folded to its row, 2 open. False where the engine refuses. Nothing is logged.
+  setToolbar(mode) {
+    return this.x.ws_set_toolbar(mode) === 0;
   }
 
   submit() {
@@ -311,6 +323,20 @@ export class Demo {
   // The selected aircraft's flight data, four lines, or '' with none selected.
   flightLines() {
     return this.text(this.x.ws_text(6, 0));
+  }
+
+  // The entry line's mode (true in insert mode, where a typed character goes in and pushes the rest right), the cursor's place in
+  // the line, and the flyout that is open ('ALTITUDE UAL2064', or '' with none).
+  insertMode() {
+    return this.text(this.x.ws_text(7, 0)) === 'INS';
+  }
+
+  cursor() {
+    return Number(this.text(this.x.ws_text(8, 0)));
+  }
+
+  flyoutText() {
+    return this.text(this.x.ws_text(9, 0));
   }
 
   // The running session's input log, encoded; a copy.

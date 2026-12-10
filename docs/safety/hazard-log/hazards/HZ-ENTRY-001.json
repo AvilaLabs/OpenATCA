@@ -43,7 +43,8 @@
     "OA-UI-034",
     "OA-UI-035",
     "OA-UI-036",
-    "OA-UI-037"
+    "OA-UI-037",
+    "OA-UI-041"
   ],
   "source_refs": [
     {
@@ -736,6 +737,26 @@
       "requirement_id": "OA-UI-037",
       "file": "crates/oa-demo-engine/src/core/mod.rs",
       "test_name": "a_reported_altitude_is_taken_for_an_aircraft_with_no_mode_c_and_is_only_a_note"
+    },
+    {
+      "requirement_id": "OA-UI-041",
+      "file": "crates/oa-display/src/core/toolbar.rs",
+      "test_name": "a_control_gives_the_line_a_keyboard_would_type_and_that_line_reads_back"
+    },
+    {
+      "requirement_id": "OA-UI-041",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "a_pointed_control_is_the_typed_entry_with_the_same_log_state_answer_and_frame"
+    },
+    {
+      "requirement_id": "OA-UI-041",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "a_press_in_the_band_on_no_control_does_nothing_and_text_typed_is_kept_when_a_control_is_pointed"
+    },
+    {
+      "requirement_id": "OA-UI-041",
+      "file": "crates/oa-demo-engine/tests/toolbar.rs",
+      "test_name": "a_log_with_toolbar_entries_replays_to_the_same_frames_and_they_are_in_them"
     }
   ],
   "proof_refs": []

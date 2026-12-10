@@ -1,0 +1,6 @@
+{
+  "id": "OA-DEMO-033",
+  "function": "demonstration_page_toolbar_and_entry_keys",
+  "rationale": "The page only opens the toolbar, passes the Ctrl chords to the engine and draws the entry line's cursor and insert label from the engine's text; what a control or a key does to an entry or the scope is the engine's (OA-UI-029, OA-UI-030, OA-UI-039 through OA-UI-044), and a demonstration prototype is not an operational display.",
+  "register_clause": "In the web demo's page the scope opens with the toolbar open, Ctrl+R puts the last line entered back, Ctrl with the left and right arrows moves the cursor of the entry line, and the entry line shows the cursor and INS in insert mode."
+}

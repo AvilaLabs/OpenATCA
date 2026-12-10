@@ -2137,6 +2137,99 @@ frame of their feed has been fed (as the ADS-B table is).
     OA-DEMO-030; this row only holds them to the selected aircraft.
   - **Tests.** `crates/oa-demo-engine/tests/flyout.rs` (`the_response_area_reads_out_the_flight_plan_of_the_selected_aircraft`).
 
+- **OA-UI-039** The toolbar is a band at the top of the scope, under the header, drawn by the display crate
+  (`oa_display::toolbar`) for the demo's frame; the product's scope does not draw it yet (`oa-scope-replay` and
+  `workstation::build_r_side` have no toolbar, held from 9 Dec under row w2-70, which stays open for it). The map, the data blocks, the symbols and
+  the alert list start under it, so it stands over none of them: the band is reserved, not laid over the scope. It is off (no
+  band, and the frame is the frame without the toolbar), folded (one row: the master toggle, the name of the map and the
+  range) or open (the master toggle, the range, the map, the vector length, the lists and views, and a row of the groups). The
+  master toggle folds it and opens it. A larger text flows the controls to more rows and never off the frame, and a text size
+  at which the band leaves the map too little room is refused. A press in the band on no control does nothing and selects
+  nothing.
+  - **Sources.** JO 7210.630C 8-2-12 (the name of the map on the toolbar), FAA TC-TN06/04 Appendix A (show or hide a window,
+    view or toolbar, 2.3 percent of the entries logged, and the range and brightness controls), the vNAS ERAM Master Toolbar
+    and STARS display control bar pages (community emulation, for a master toggle and rows of buttons). Ours, marked: the
+    layout, the rows, the folded form, the text size of the band and the reserved band itself.
+  - **Tests.** `crates/oa-display/src/core/toolbar.rs` (`the_open_toolbar_holds_every_control_and_each_one_is_inside_the_band_and_clear_of_the_others`,
+    `a_larger_text_flows_to_more_rows_and_no_control_leaves_the_frame`,
+    `the_folded_toolbar_is_one_row_with_the_master_toggle_the_map_name_and_the_range`,
+    `a_pointer_finds_the_control_under_it_and_a_miss_in_the_band_finds_none`,
+    `the_band_is_drawn_inside_its_room_and_a_list_without_the_room_is_refused`) and `crates/oa-demo-engine/tests/toolbar.rs`
+    (`the_map_starts_under_the_band_and_the_band_covers_no_block_symbol_or_alert`, the conflict scenario at every text size,
+    folded and open, checked on the boxes of the blocks and symbols, on the alert regions and on the pixels of the band;
+    `the_band_covers_nothing_with_the_view_panned_and_every_aircraft_in_free_play`;
+    `the_toolbar_names_the_map_and_the_range_open_or_folded`).
+- **OA-UI-040** Each control has a typed entry, and the keys that already change the view still do. `RANGE nm` (5 to 250),
+  `MAP n` (1 to 4), `SHOW name` and `HIDE name` (`CALIST`, `RESPONSE`, `FLTDATA`, and the map groups `SECTOR`, `AIRWAYS`,
+  `FIXES` and `AIRPORTS`), `BRIGHT group percent` (the four map groups and `DATA`, 70 to 100 in steps of 5), `VECTOR minutes`
+  (0, 1, 2, 4 or 8) and `TOOLBAR OPEN`, `TOOLBAR FOLD` or `TOOLBAR OFF`. An entry out of range or with a word it does not know
+  is refused with the reason (`RANGE TAKES ONE NUMBER, 5 TO 250 NM`, `MAP TAKES 1 TO 4`, `VECTOR TAKES 0, 1, 2, 4 OR 8
+  MINUTES`, `DATA CANNOT BE HIDDEN: SET ITS BRIGHTNESS`), and changes nothing. The minus and equals keys, the arrow keys and
+  Home change the range and the view as before. The words are typable with the letters, digits and space of the entry line,
+  so a log holds them as any entry.
+  - **Sources.** Ours, marked: every word and form of these entries. The vNAS ERAM and STARS emulations have their own entries
+    for these controls (community) and are not followed; no FAA document found gives the product's.
+  - **Tests.** `crates/oa-display/src/core/toolbar.rs` (`each_entry_of_the_toolbar_is_read_and_a_word_of_another_entry_is_left_alone`,
+    `an_entry_out_of_range_or_incomplete_is_refused_with_its_reason`, `an_entry_sets_the_state_and_answers_in_words`) and
+    `crates/oa-demo-engine/tests/toolbar.rs` (`every_control_has_a_typed_entry_a_keyboard_takes_and_a_refused_one_changes_nothing`,
+    which also steps the range by the keys).
+- **OA-UI-041** A control pointed at writes the line a keyboard would type for it (`Control::line`) and the session enters that
+  line as a typed one is entered: the same entry in the input log, the same answer, the same state, the same frame. Text
+  already typed and not entered stays on the entry line, and the line to recall is not the pointed one. A log with toolbar
+  entries replays to the same frames every time.
+  - **Sources.** Ours, as OA-UI-032 (a choice in a flyout is the typed line).
+  - **Tests.** `crates/oa-display/src/core/toolbar.rs` (`a_control_gives_the_line_a_keyboard_would_type_and_that_line_reads_back`) and
+    `crates/oa-demo-engine/tests/toolbar.rs` (`a_pointed_control_is_the_typed_entry_with_the_same_log_state_answer_and_frame`, two
+    sessions, one pointed and one typed, over twenty presses of every kind of control;
+    `a_press_in_the_band_on_no_control_does_nothing_and_text_typed_is_kept_when_a_control_is_pointed`;
+    `a_log_with_toolbar_entries_replays_to_the_same_frames_and_they_are_in_them`).
+- **OA-UI-042** A map is a name and a set of the groups of the map, selected by `MAP n`: 1 ALL, 2 SECTOR, 3 ENROUTE and 4
+  TERMINAL. The toolbar shows the number and name of the map selected, and a `*` after it when a filter has changed what the
+  map shows. A filter toggle, `SHOW` or `HIDE` of a group (sector, airways, fixes, airports), takes the group off the scope
+  or puts it back, and shown again the scope is as it was, byte for byte. The scope's line saying whose the sector is and the
+  traffic are no group and are never filtered.
+  - **Sources.** JO 7210.630C 8-2-12 (the map name on the toolbar); the vNAS ERAM GeoMap and STARS MAPS pages (community
+    emulation) for maps and filters. Ours, marked: the four maps, the four groups and what each holds. The demo holds one
+    geographic map, drawn from public NASR data (OA-DEMO-012), and these are its sets.
+  - **Tests.** `crates/oa-demo-engine/tests/toolbar.rs`
+    (`a_map_group_hidden_leaves_the_frame_and_shown_again_restores_it_byte_for_byte`,
+    `the_toolbar_names_the_map_and_the_range_open_or_folded`) and `crates/oa-display/src/core/toolbar.rs`
+    (`an_entry_sets_the_state_and_answers_in_words`).
+- **OA-UI-043** The brightness of each group is set apart: the four groups of the map and `DATA` (the data blocks, symbols and
+  the text of the lists: the palette entries they are drawn in), each from 70 to 100 percent in steps of 5. A map group below
+  full is drawn on a pass of its own in the palette dimmed to its setting; the data are the palette entries dimmed. The
+  alert colour is never dimmed, and no setting is below the floor of the display's brightness (`profile::BRIGHTNESS_FLOOR`). At
+  full the frame is the frame without the control. A dimmed map group's names are drawn on its own pass and are not moved
+  aside for a block by the placement of the names of the other groups.
+  - **Sources.** FAA TC-TN06/04 Appendix A (brightness controls); the vNAS ERAM Brightness menu and STARS BRITE submenu (community
+    emulation) for a brightness for each group. Ours, marked: the five groups, the floor and step (the display's own), and
+    that the alert colour is held.
+  - **Tests.** `crates/oa-display/src/core/toolbar.rs` (`the_brightness_of_a_group_dims_its_own_entries_and_never_the_alert_colour`) and
+    `crates/oa-demo-engine/tests/toolbar.rs`
+    (`a_group_dimmed_is_drawn_in_its_dimmer_colour_alone_and_the_alert_colour_is_never_dimmed`).
+- **OA-UI-044** `VECTOR minutes` sets the length of the velocity vector of every track (0 off, 1, 2, 4 or 8 minutes of flight).
+  `SHOW` and `HIDE` take the conflict alert list, the response area and the flight data of the selected aircraft off and back,
+  and each says it is off where it was (`RESPONSE AREA OFF`, `FLIGHT DATA OFF`). The conflict alert list is never taken off
+  the scope: hidden, the banner keeps its title and the count of the pairs (`+2 MORE`) and every `CA` tag stays on the blocks.
+  A control, pointed at, answers (the click and the frame it draws) in under 250 ms at the 95th percentile over a hundred
+  presses of every kind of control, the limit of OA-REG-088 (row w2-50).
+  - **Sources.** Ours, marked: the vector steps, the lists the toolbar hides and the rule that an alert is never hidden. The
+    250 ms limit is Avila Labs' own (OA-REG-088).
+  - **Tests.** `crates/oa-demo-engine/tests/toolbar.rs`
+    (`the_vector_length_draws_the_velocity_leaders_and_zero_takes_them_off`,
+    `a_list_or_view_hidden_says_so_and_the_conflict_alert_is_never_taken_off_the_scope`,
+    `a_control_answers_in_under_250_ms_at_the_95th_percentile`) and `tools/oa-web-demo/ci/test_toolbar.mjs` (a press and the
+    next frame painted in the page, under 250 ms).
+- **OA-UI-045** The toolbar's default layout and touch entry are unknown. No public source names where a working position's
+  toolbar sits, which rows it opens with or whether it is open or folded at the start (the demo opens it, ours), and no public
+  source found names touch entry on the ERAM R-side or on STARS.
+  - **Sources.** None found: ERAM_RSIDE_REFERENCE.md section 27 (default screen positions, unknown in public sources) and the
+    sweep of 9 December 2026 (touch entry, no source).
+  - **Unknown.** The default layout, and whether touch entry exists. Next step: ask a working or retired controller in the demo
+    test. Until then the page opens the toolbar, and a touch on the scope acts as
+    a click through the pointer events the browser gives it.
+  - **Tests.** None; an unknown has no test, and the page text says so (`tools/oa-web-demo/ci/test_toolbar.mjs` reads the About text).
+
 ## Experimental workstation core (oa-workstation)
 
 These requirements describe only the recovered OpenATCA prototype grammar and its synthetic
