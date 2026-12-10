@@ -108,7 +108,55 @@ fn verify_file(
     expected: Checkpoint,
     visitor: &mut impl FnMut(Record),
 ) -> Result<Checkpoint, LogError> {
-    let mut actual = oa_audit_core::genesis();
+    verify_from(file, Verified::genesis(), expected, visitor).map(|verified| verified.checkpoint)
+}
+
+/// A verified prefix of a log: the checkpoint after its last record and the byte length it covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Verified {
+    pub checkpoint: Checkpoint,
+    pub bytes: u64,
+}
+
+impl Verified {
+    pub fn genesis() -> Self {
+        Self {
+            checkpoint: oa_audit_core::genesis(),
+            bytes: 0,
+        }
+    }
+}
+
+/// Verifies the records after `start` up to `expected`, and returns the prefix verified. The
+/// record that ends `start` is read again and must carry the start's tail digest, so a resumed walk
+/// refuses a log whose verified prefix has been replaced at its end; records before it are not
+/// re-read (the full walk from genesis is `verify`).
+pub fn verify_from(
+    file: &mut File,
+    start: Verified,
+    expected: Checkpoint,
+    visitor: &mut impl FnMut(Record),
+) -> Result<Verified, LogError> {
+    let mut actual = start.checkpoint;
+    let mut offset = start.bytes;
+    if start.checkpoint.count > 0 {
+        let record_bytes = u64::try_from(RECORD_BYTES).map_err(|_| LogError::CheckpointMismatch)?;
+        let anchor = offset
+            .checked_sub(record_bytes)
+            .ok_or(LogError::CheckpointMismatch)?;
+        file.seek(SeekFrom::Start(anchor))?;
+        let mut bytes = [0u8; RECORD_BYTES];
+        file.read_exact(&mut bytes)
+            .map_err(|_| LogError::Truncated {
+                sequence: start.checkpoint.count,
+            })?;
+        let sequence = start.checkpoint.count;
+        let record = decode(&bytes).map_err(|error| LogError::BrokenRecord { sequence, error })?;
+        if record.sequence != sequence || record.digest != start.checkpoint.tail {
+            return Err(LogError::CheckpointMismatch);
+        }
+    }
+    file.seek(SeekFrom::Start(offset))?;
     loop {
         let mut bytes = [0u8; RECORD_BYTES];
         let mut read = 0usize;
@@ -116,7 +164,10 @@ fn verify_file(
             match file.read(bytes.get_mut(read..).ok_or(LogError::CheckpointMismatch)?)? {
                 0 if read == 0 => {
                     return if actual == expected {
-                        Ok(actual)
+                        Ok(Verified {
+                            checkpoint: actual,
+                            bytes: offset,
+                        })
                     } else if actual.count < expected.count {
                         Err(LogError::Truncated {
                             sequence: actual.count.saturating_add(1),
@@ -151,6 +202,7 @@ fn verify_file(
             });
         }
         actual = checkpoint(&record);
+        offset = offset.saturating_add(u64::try_from(RECORD_BYTES).unwrap_or(u64::MAX));
         if actual.count > expected.count {
             return Err(LogError::CheckpointMismatch);
         }

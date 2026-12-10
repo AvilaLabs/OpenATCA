@@ -148,6 +148,8 @@ const EMPTY_ALARM: Alarm = Alarm {
 /// divergence debounce, heartbeat freshness, and alarm lifetimes span queries.
 pub struct WatchPoller {
     max_records: u64,
+    /// The prefix of the log verified so far; a poll resumes from it.
+    prefix: Option<super::Verified>,
     accepted_config: Option<WatchConfig>,
     generation_seen_ns: i64,
     mismatch_signature: Option<(u64, WatchStatus, Option<Checkpoint>)>,
@@ -165,6 +167,7 @@ impl WatchPoller {
         }
         Ok(Self {
             max_records,
+            prefix: None,
             accepted_config: None,
             generation_seen_ns: 0,
             mismatch_signature: None,
@@ -187,7 +190,7 @@ impl WatchPoller {
         }
         let config = read_config(config_path).ok();
         let observed_sample = match config {
-            Some(value) => inspect_log(log_path, value, self.max_records),
+            Some(value) => inspect_resuming(log_path, value, self.max_records, &mut self.prefix),
             None => WatchSample {
                 status: WatchStatus::VerificationUnavailable,
                 verified_checkpoint: None,
@@ -443,15 +446,43 @@ fn parse_field(line: Option<&str>, name: &str) -> Result<u64, String> {
         .map_err(|_| format!("checkpoint config {name} must be unsigned integer"))
 }
 
-pub fn inspect_log(log_path: &Path, config: WatchConfig, max_records: u64) -> WatchSample {
-    if config.checkpoint.count > max_records {
-        return WatchSample {
-            status: WatchStatus::LimitReached,
-            verified_checkpoint: None,
-            expected_checkpoint: Some(config.checkpoint),
-        };
-    }
-    match super::verify(log_path, config.checkpoint) {
+/// Verifies the log from genesis against the checkpoint. The chain has no record cap (row w2-66),
+/// so there is no limit status for its length; `poll_records` is the size of one poll's batch for
+/// the resuming poller and bounds nothing here.
+pub fn inspect_log(log_path: &Path, config: WatchConfig, poll_records: u64) -> WatchSample {
+    inspect_resuming(log_path, config, poll_records, &mut None)
+}
+
+/// As [`inspect_log`], resuming from the prefix `resume` holds and updating it, so a poll after the
+/// first reads only the records added since the last (and the one that ended the prefix again).
+/// A checkpoint behind the prefix, or a prefix the log no longer carries, verifies from genesis.
+fn inspect_resuming(
+    log_path: &Path,
+    config: WatchConfig,
+    _poll_records: u64,
+    resume: &mut Option<super::Verified>,
+) -> WatchSample {
+    let start = match *resume {
+        Some(prefix) if prefix.checkpoint.count <= config.checkpoint.count => prefix,
+        _ => super::Verified::genesis(),
+    };
+    let walked = super::open_log_read(log_path)
+        .map_err(LogError::from)
+        .and_then(|mut file| {
+            match super::verify_from(&mut file, start, config.checkpoint, &mut |_| {}) {
+                Err(LogError::CheckpointMismatch) if start.checkpoint.count > 0 => {
+                    super::verify_from(
+                        &mut file,
+                        super::Verified::genesis(),
+                        config.checkpoint,
+                        &mut |_| {},
+                    )
+                }
+                other => other,
+            }
+        });
+    *resume = walked.as_ref().ok().copied();
+    match walked.map(|verified| verified.checkpoint) {
         Ok(verified_checkpoint) => WatchSample {
             status: WatchStatus::Valid,
             verified_checkpoint: Some(verified_checkpoint),
@@ -599,6 +630,71 @@ mod tests {
             },
         )
         .expect("append synthetic event")
+    }
+
+    // The chain has no record cap (row w2-66): the watcher verifies a log past 65,536 records,
+    // resumes from the prefix it verified, and still refuses a replaced end of that prefix.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn the_watcher_verifies_a_log_past_the_old_cap_and_resumes_from_its_prefix() {
+        use crate::encoding::{chain, checkpoint, encode, RECORD_BYTES};
+        use oa_audit_core::{details, target, Action, Event, Role};
+        use std::io::Write;
+
+        let log = temp_path("past-cap-log");
+        let config_path = temp_path("past-cap-config");
+        let (target, target_len) = target(b"svc-1").expect("target");
+        let (details, details_len) = details(b"past the cap").expect("details");
+        let event = Event {
+            principal: 1,
+            role: Role::Configure,
+            action: Action::Certification,
+            target,
+            target_len,
+            time_ns: 1,
+            details,
+            details_len,
+        };
+        let total = MAX_RECORDS + 1;
+        let mut position = genesis();
+        {
+            let mut out = std::io::BufWriter::new(fs::File::create(&log).expect("log"));
+            for _ in 0..total {
+                let record = chain(position, event).expect("chain");
+                let mut bytes = [0u8; RECORD_BYTES];
+                encode(&record, &mut bytes).expect("encode");
+                out.write_all(&bytes).expect("write");
+                position = checkpoint(&record);
+            }
+            out.flush().expect("flush");
+        }
+        write_config(&config_path, 1, position);
+        let mut poller = WatchPoller::new(8).expect("bounded poller");
+        let first = poller.poll(&log, &config_path, 0).expect("past the cap");
+        assert_eq!(first.status, WatchStatus::Valid);
+        assert_eq!(first.verified_count, Some(total));
+
+        let longer = append_synthetic_event(&log, position);
+        write_config(&config_path, 2, longer);
+        let resumed = poller.poll(&log, &config_path, 1).expect("resumed");
+        assert_eq!(resumed.status, WatchStatus::Valid);
+        assert_eq!(resumed.verified_count, Some(total + 1));
+        assert!(poller
+            .prefix
+            .is_some_and(|prefix| prefix.checkpoint == longer));
+
+        // The end of the verified prefix replaced: the resumed walk refuses it, and so does the
+        // full walk it falls back to.
+        let mut bytes = fs::read(&log).expect("read");
+        let last = bytes.len() - RECORD_BYTES;
+        bytes[last + 40] ^= 1;
+        fs::write(&log, &bytes).expect("tamper");
+        let tampered = poller.poll(&log, &config_path, 2).expect("tampered");
+        assert_ne!(tampered.status, WatchStatus::Valid);
+        assert_eq!(tampered.verified_count, None);
+
+        fs::remove_file(&config_path).expect("remove config");
+        fs::remove_file(&log).expect("remove log");
     }
 
     #[test]
