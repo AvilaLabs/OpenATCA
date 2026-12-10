@@ -564,7 +564,7 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
         bytes.extend(crate::recordings::test_support::encode_adsb_frame(&frame).unwrap());
     }
     std::fs::write(&clip, bytes).unwrap();
-    let (report, list, _, events) = run_clip_probed(&clip, false, &[]).unwrap();
+    let (report, list, _, events) = run_clip_probed(&clip, false, &[], None).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(
         report.contains("== nuisance measurement (row w2-01) =="),

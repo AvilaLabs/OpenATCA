@@ -14,6 +14,7 @@ pub mod scale_alert_load;
 #[cfg(test)]
 mod scale_alert_load_tests;
 pub mod scale_clip;
+pub mod scale_frame_dump;
 #[cfg(test)]
 mod scale_measure_tests;
 pub mod scale_nuisance;

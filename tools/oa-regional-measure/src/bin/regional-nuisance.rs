@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] | --rates --clip FILE";
+    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] [--dump-frame UNIX_S] | --rates --clip FILE";
 
 fn main() -> ExitCode {
     let mut clip: Option<PathBuf> = None;
@@ -21,6 +21,7 @@ fn main() -> ExitCode {
     let mut trace: Option<(Vec<u32>, i64, i64)> = None;
     let mut rates = false;
     let mut msaw = false;
+    let mut dump_at: Option<i64> = None;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -42,6 +43,14 @@ fn main() -> ExitCode {
             "--events" => events_out = args.next().map(PathBuf::from),
             "--probe-out" => probe_out = args.next().map(PathBuf::from),
             "--msaw" => msaw = true,
+            // The frame at or after this Unix second is taken apart in the report.
+            "--dump-frame" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(at) => dump_at = Some(at),
+                None => {
+                    eprintln!("--dump-frame needs a Unix second\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             "--no-feed-interval" => {
                 oa_regional_session::surveillance::set_measurement_no_feed_interval()
             }
@@ -121,7 +130,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run_clip_probed(&clip, msaw, &probes) {
+    match run_clip_probed(&clip, msaw, &probes, dump_at) {
         Ok((text, alerts, probed, events)) => {
             println!("{text}");
             if let Some(path) = list {

@@ -64,6 +64,10 @@ on:
         description: Instead of the memory measurement, run the real recorded hour for the nuisance rate of conflict alert and terrain warning (row w2-01) and give the table
         type: boolean
         default: false
+      nuisance_dump_frame:
+        description: With nuisance, the Unix second of one frame to take apart in the report (the open alerts in the list's order, with where and how high and how old their reports are); empty for none
+        type: string
+        default: ''
       response_limit:
         description: Instead of the memory measurement, run the input-to-screen response time three times at 5,000 and 10,000 synthetic aircraft and check the limit (row w2-50, OA-REG-088)
         type: boolean
@@ -633,13 +637,18 @@ jobs:
       - name: Measure the nuisance rate of the real recorded hour
         env:
           CLIP: ${{ steps.real-hour.outputs.clip }}
+          DUMP_FRAME: ${{ inputs.nuisance_dump_frame }}
         run: |
           set -euo pipefail
+          dump=()
+          if [ -n "$DUMP_FRAME" ]; then
+            dump=(--dump-frame "$DUMP_FRAME")
+          fi
           probe=()
           if [ -f .github/data/nuisance-probe.txt ]; then
             probe=(--probe .github/data/nuisance-probe.txt --probe-out nuisance-probe.txt)
           fi
-          target/release/regional-nuisance --clip "$CLIP" --msaw --list nuisance-alerts.tsv --events nuisance-events.tsv "${probe[@]}" > nuisance-report.txt
+          target/release/regional-nuisance --clip "$CLIP" --msaw --list nuisance-alerts.tsv --events nuisance-events.tsv "${probe[@]}" "${dump[@]}" > nuisance-report.txt
           sed -n '/^== nuisance measurement/,$p' nuisance-report.txt > nuisance-table.txt
           target/release/regional-nuisance --rates --clip "$CLIP" > nuisance-rates.txt
           {

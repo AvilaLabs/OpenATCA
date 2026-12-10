@@ -218,3 +218,59 @@ fn a_pair_with_no_track_in_the_frame_sounds() {
         "{report}"
     );
 }
+
+// REQ: OA-REG-103
+#[test]
+fn a_frame_dump_lists_the_open_alerts_in_the_order_of_the_list_with_both_aircraft() {
+    use crate::scale_frame_dump::frame_dump;
+    let track = |address: u32, lat_e7: i32, alt: i32| ObservedTrack {
+        state_ns: 100 * 1_000_000_000,
+        newest_source_ns: 97 * 1_000_000_000,
+        address,
+        lat_e7,
+        lon_e7: -870_000_000,
+        altitude_ft: alt,
+        vertical_rate_fpm: 0,
+        east_mmps: 100_000,
+        north_mmps: 0,
+        r95_mm: 20_000,
+    };
+    let tracks = [
+        track(1, 410_000_000, 5000),
+        track(2, 410_100_000, 5500),
+        track(3, 420_000_000, 30_000),
+        track(4, 420_100_000, 36_000),
+    ];
+    // The pair 3/4 has the longer time to loss, so it is listed second.
+    let near = alert(1, 2, 90, 99, 20.0);
+    let far = alert(3, 4, 90, 99, 90.0);
+    let text = frame_dump(100 * 1_000_000_000, &[far, near], &tracks);
+    assert!(text.contains("2 open alerts, 4 tracks"), "{text}");
+    assert!(
+        text.contains("distinct aircraft in open alerts 4"),
+        "{text}"
+    );
+    let rows: Vec<&str> = text
+        .lines()
+        .skip_while(|l| !l.starts_with("rank\t"))
+        .skip(1)
+        .collect();
+    assert_eq!(rows.len(), 2, "{text}");
+    assert!(
+        rows[0].starts_with("1\t") && rows[0].contains("\t000001\t000002\t"),
+        "{}",
+        rows[0]
+    );
+    assert!(
+        rows[1].starts_with("2\t") && rows[1].contains("\t000003\t000004\t"),
+        "{}",
+        rows[1]
+    );
+    // The age of the newest report is 3 s and the pair 1/2 is 0.01 degree, 0.6 NM, apart.
+    assert!(rows[0].contains("\t3.0\t"), "{}", rows[0]);
+    assert!(rows[0].contains("\t0.60\t500\t"), "{}", rows[0]);
+    // A pair with a track missing from the frame is said so and counted.
+    let lost = frame_dump(100 * 1_000_000_000, &[alert(1, 9, 90, 99, 20.0)], &tracks);
+    assert!(lost.contains("a track is not in the frame"), "{lost}");
+    assert!(lost.contains("a track missing from the frame 1"), "{lost}");
+}

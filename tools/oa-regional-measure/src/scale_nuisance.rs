@@ -52,7 +52,7 @@ const EARTH_RADIUS_M: f64 = 6_371_008.8;
 /// degrees, from `APT_BASE.csv` of the FAA 28-day NASR subscription effective 29 October 2026 (the
 /// cycle in force on 17 November 2026), rounded to 5 places: the centres of the synthetic terminal
 /// volumes.
-const TERMINALS: [(&str, f64, f64); 30] = [
+pub(crate) const TERMINALS: [(&str, f64, f64); 30] = [
     ("ATL", 33.63670, -84.42786),
     ("ORD", 41.97694, -87.90815),
     ("DFW", 32.89723, -97.03769),
@@ -114,7 +114,7 @@ const CENTRE: [u8; 4] = *b"ZAU1";
 /// near alerts. The clip is read through
 /// the importer's normalizer, which opens it through `oa_sealed`.
 pub fn run_clip(clip: &Path, msaw: bool) -> Result<(String, String), String> {
-    run_clip_probed(clip, msaw, &[]).map(|(report, list, _, _)| (report, list))
+    run_clip_probed(clip, msaw, &[], None).map(|(report, list, _, _)| (report, list))
 }
 
 /// [`run_clip`] with the cycle-by-cycle description of `probes` (see [`Nuisance::set_probes`]) as
@@ -123,6 +123,7 @@ pub fn run_clip_probed(
     clip: &Path,
     msaw: bool,
     probes: &[(u32, u32, i64)],
+    dump_at_s: Option<i64>,
 ) -> Result<(String, String, String, String), String> {
     let profile = profile_for(false);
     let text = synthetic_preset_text();
@@ -141,6 +142,7 @@ pub fn run_clip_probed(
     let mut previous_rows = 0u64;
     let mut index = 0u32;
     let mut peak_tracks = 0u32;
+    let mut dump = String::new();
     let mut step = |receipt_ns: i64, events: Vec<NormalizedEvent>| -> Result<(), String> {
         nuisance.record_events(&events);
         let batch = ReceiptBatch {
@@ -162,6 +164,9 @@ pub fn run_clip_probed(
         nuisance.probe_frame(receipt_ns, &s.tracks, &s.flags, &s.ca_open);
         nuisance.scan_losses(receipt_ns);
         load.frame(receipt_ns, &s.ca_open, &s.tracks, &s.ca_closed);
+        if dump.is_empty() && dump_at_s.is_some_and(|at| receipt_ns / SECOND_NS >= at) {
+            dump = crate::scale_frame_dump::frame_dump(receipt_ns, &s.ca_open, &s.tracks);
+        }
         nuisance.observe(
             receipt_ns,
             &s.ca_open,
@@ -183,6 +188,7 @@ pub fn run_clip_probed(
     ticker.finish(&mut step)?;
     let mut report = nuisance.report(peak_tracks, msaw);
     report.push_str(&load.report());
+    report.push_str(&dump);
     report.push_str(&format!(
         "reported vertical rates the altitudes disagreed with (rate disagrees) {}\n",
         runtime.rate_disagrees()
