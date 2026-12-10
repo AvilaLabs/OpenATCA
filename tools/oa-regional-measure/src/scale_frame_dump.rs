@@ -90,6 +90,14 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
         open.len(),
         tracks.len()
     );
+    write_summary(&mut out, &order, &by_addr);
+    write_worst(&mut out, &order, &by_addr, time_ns);
+    out
+}
+
+/// The counts of the open alerts by grade, separation, altitude, report age, speed and flags.
+fn write_summary(out: &mut String, order: &[&Alert], by_addr: &BTreeMap<u32, &ObservedTrack>) {
+    let out = &mut *out;
     let mut aircraft = std::collections::BTreeSet::new();
     let (mut h, mut dz, mut alt, mut age, mut slow, mut term) = (
         [0usize; 6],
@@ -102,7 +110,7 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
     let mut missing = 0usize;
     let mut grades = [0usize; 4];
     let mut flags = [0usize; 10];
-    for alert in &order {
+    for alert in order {
         aircraft.insert(alert.addr_a);
         aircraft.insert(alert.addr_b);
         bump(&mut grades, usize::from(grade_now(alert).rank()));
@@ -150,19 +158,19 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
         missing
     );
     bands(
-        &mut out,
+        out,
         "grade now",
         &["advisory", "caution", "warning"],
         grades.get(1..).unwrap_or(&[]),
     );
     bands(
-        &mut out,
+        out,
         "horizontal separation now, NM",
         &["<1", "1-2", "2-3", "3-5", "5-8", ">=8"],
         &h,
     );
     bands(
-        &mut out,
+        out,
         "altitude difference now, ft",
         &[
             "<500",
@@ -175,25 +183,25 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
         &dz,
     );
     bands(
-        &mut out,
+        out,
         "mean altitude, ft",
         &["<1500", "1500-3000", "3000-10000", "10000-18000", ">=18000"],
         &alt,
     );
     bands(
-        &mut out,
+        out,
         "age of the older newest report, s",
         &["<1", "1-5", "5-15", "15-30", ">=30"],
         &age,
     );
     bands(
-        &mut out,
+        out,
         "slower aircraft's ground speed, kt",
         &["<40 (on the ground or hovering)", "40-100", ">=100"],
         &slow,
     );
     bands(
-        &mut out,
+        out,
         "first aircraft's distance to the nearest of the 30 terminal reference points, NM",
         &["<5", "5-10", "10-30", ">=30"],
         &term,
@@ -215,6 +223,15 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
         let _ = write!(out, " {name} {n},");
     }
     out.push('\n');
+}
+
+/// The most urgent alerts first, one row each with both aircraft.
+fn write_worst(
+    out: &mut String,
+    order: &[&Alert],
+    by_addr: &BTreeMap<u32, &ObservedTrack>,
+    time_ns: i64,
+) {
     let _ = writeln!(
         out,
         "the {WORST} first in the order of the list (grade, time to loss, time open); a and b are 24-bit addresses; lat lon deg, alt ft, rate ft/min, gs kt, age s of the newest report, r95 m"
@@ -266,5 +283,4 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
             f64::from(b.r95_mm) / 1000.0,
         );
     }
-    out
 }
