@@ -1,0 +1,5 @@
+{
+  "id": "BUNDLE-SIGNER-VALIDATED-MODULE",
+  "revisit": true,
+  "detail": "The bundle signing tool (tools/oa-bundle-sign, OA-REG-091) is built from AWS-LC FIPS 4.2.0 through aws-lc-fips-sys 0.14.2, while the validated module is AWS-LC FIPS 4.0.0 (CMVP 5595 and 5596). The ECDSA, ML-DSA, SHA and bcm.c sources are identical to the certified source, but cipher.c, e_aesccm.c, dh.c, p_hkdf.c, p_hmac.c and p_kem.c differ, so the tool's binary is not the validated module and is not described as validated anywhere. The signer deployed in the HSM gateway must run the validated module itself, and the verifier an installation relies on must be built from the certified source or run in a validated module. Revisit after 0.1.0, before any bundle is accepted in a deployed system. Mitigates HZ-EVIDENCE-001 when closed (OA-REG-091)."
+}

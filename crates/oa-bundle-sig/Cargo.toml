@@ -1,0 +1,18 @@
+[package]
+name = "oa-bundle-sig"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The signature file, signing request and verifier trait of a facility bundle"
+
+[lints]
+workspace = true
+
+[dependencies]
+# F1: the request binds the MANIFEST by its SHA-256.
+oa-sha256 = { path = "../oa-sha256" }
+
+[package.metadata.openatca]
+class = "shell"

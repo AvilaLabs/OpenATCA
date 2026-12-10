@@ -13,6 +13,7 @@
     "oa-audit-log": {"too_many_lines":0,"too_many_arguments":0},
     "oa-awc": {"too_many_lines":0,"too_many_arguments":0},
     "oa-build-info": {"too_many_lines":0,"too_many_arguments":0},
+    "oa-bundle-sig": {"too_many_lines":0,"too_many_arguments":0},
     "oa-ca": {"too_many_lines":1,"too_many_arguments":0},
     "oa-certification": {"too_many_lines":1,"too_many_arguments":0},
     "oa-cov-check": {"too_many_lines":0,"too_many_arguments":0},

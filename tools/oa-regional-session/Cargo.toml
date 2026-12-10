@@ -13,6 +13,8 @@ workspace = true
 
 # F1: the workspace runtime links below add no external packages. Each import site states the reason for its direct link.
 [dependencies]
+# The bundle signature format and verifier trait, shared with the signing tool; import site: bundle_signature.rs.
+oa-bundle-sig = { path = "../../crates/oa-bundle-sig" }
 # The input, session-staging and recording files, split out of this crate; re-exported from lib.rs.
 oa-regional-input = { path = "../oa-regional-input" }
 # Authoritative flight operations, stamped clearances and ownership transitions.

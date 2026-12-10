@@ -1,0 +1,37 @@
+[package]
+name = "oa-bundle-sign"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+description = "Signs and verifies a facility bundle's MANIFEST with ECDSA P-384 and ML-DSA-87"
+
+[dependencies]
+# The signature file format, the request and the verifier trait, shared with the session crate.
+oa-bundle-sig = { path = "../../crates/oa-bundle-sig" }
+# The sealed-path guard for every file this tool reads or writes.
+oa-sealed = { path = "../../crates/oa-sealed" }
+oa-sha256 = { path = "../../crates/oa-sha256" }
+# The one external package, approved by the owner on 10 Dec for this tool only: the signatures.
+# Pinned exactly; Cargo.lock holds the checksums (aws-lc-rs 1.19.0 048006790404103c...,
+# aws-lc-fips-sys 0.14.2 03367707e92796b1...). Built from AWS-LC FIPS 4.2.0 through
+# aws-lc-fips-sys; see README.md for what that does and does not make this binary.
+# The FIPS module's sources, pinned here too so that no update moves them: 0.14.2 bundles AWS-LC 4.2.0.
+aws-lc-fips-sys = "=0.14.2"
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["fips", "alloc", "ring-sig-verify"] }
+
+# This tool is built apart from the main workspace so that aws-lc never enters its Cargo.lock.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[profile.release]
+overflow-checks = true

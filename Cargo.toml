@@ -12,6 +12,7 @@ members = [
     "crates/oa-audit-core",
     "crates/oa-audit-log",
     "crates/oa-arinc424",
+    "crates/oa-bundle-sig",
     "crates/oa-sha256",
     "crates/oa-sha256-ni",
     "crates/oa-zip",

@@ -26,6 +26,10 @@ on:
         description: Also run clippy on the same packages with the flags of CI's check job, so any warning fails it except too_many_lines and too_many_arguments, which CI's baseline gate decides
         type: boolean
         default: true
+      bundle_sign:
+        description: Also build, test and lint the bundle signing tool (tools/oa-bundle-sign, its own workspace; it builds the AWS-LC FIPS source, which needs cmake and Go, so it runs here and never on the laptop or in the main ci job)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -81,3 +85,53 @@ jobs:
           for c in $CRATES; do pkgs+=(-p "$c"); done
           # The same flags as the check job in ci.yml: a lint that passes here passes there.
           cargo +1.89.0 clippy --locked --all-targets "${pkgs[@]}" -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::too_many_arguments
+  bundle-sign:
+    if: inputs.bundle_sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal --component clippy --component rustfmt && rustup default 1.89.0
+      - name: Build tools
+        # aws-lc-fips-sys builds the FIPS module from its bundled source with cmake and Go; both are on
+        # the runner image, and the versions are printed so a change of image shows in the log.
+        run: |
+          cmake --version | head -1
+          go version
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/oa-bundle-sign/target
+          key: ${{ runner.os }}-1.89.0-bundle-sign-${{ hashFiles('tools/oa-bundle-sign/Cargo.lock') }}-${{ runner.arch }}
+      - name: The locked dependencies are the pinned ones
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, sys
+          text = open('tools/oa-bundle-sign/Cargo.lock').read()
+          want = {
+              'aws-lc-rs': ('1.19.0', '048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53'),
+              'aws-lc-fips-sys': ('0.14.2', '03367707e92796b190a4207d4d39b0a4271d574503d2969c2b0cfbf5c87658ee'),
+          }
+          for name, (version, checksum) in want.items():
+              m = re.search(r'name = "%s"\nversion = "([^"]+)"\nsource = "[^"]+"\nchecksum = "([0-9a-f]+)"' % re.escape(name), text)
+              if not m or (m.group(1), m.group(2)) != (version, checksum):
+                  sys.exit(f'{name} is not {version} with checksum {checksum}')
+          if 'name = "aws-lc-sys"' in text:
+              sys.exit('the non-FIPS aws-lc-sys is in the lock file')
+          PY
+      - name: Format
+        run: cargo +1.89.0 fmt --manifest-path tools/oa-bundle-sign/Cargo.toml -- --check
+      - name: Test
+        run: cargo +1.89.0 test --locked --manifest-path tools/oa-bundle-sign/Cargo.toml
+      - name: Clippy
+        run: cargo +1.89.0 clippy --locked --all-targets --manifest-path tools/oa-bundle-sign/Cargo.toml -- -D warnings
