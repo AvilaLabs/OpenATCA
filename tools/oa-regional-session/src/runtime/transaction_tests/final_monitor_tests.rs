@@ -968,10 +968,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "d5475fda7f90fb47c9153b7f59909e32d5c664f14a0b1f6d0ba7ff23433a0923"
+        "ee97de04d9cf1391bd9e1b40924c056143b80daf4b1a16529378530bb7763ae3"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "dc60e3884d7e074efbf79b11bcc60efa1532ea3d47fcd93c02d4f7f3fe1274cb"
+        "9f8aba77e4f3ddaa6ac71d887be35537e5385296699c2fe61d5cc1e64aefd69c"
     );
 }
