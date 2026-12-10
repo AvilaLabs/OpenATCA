@@ -122,12 +122,12 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
             degrees(b.lon_e7),
         );
         bump(&mut h, band(dist / NM_M, &[1.0, 2.0, 3.0, 5.0, 8.0]));
-        let dzf = f64::from((a.altitude_ft - b.altitude_ft).abs());
+        let dzf = (f64::from(a.altitude_ft) - f64::from(b.altitude_ft)).abs();
         bump(
             &mut dz,
             band(dzf, &[500.0, 1000.0, 3000.0, 6000.0, 12000.0]),
         );
-        let mean_alt = f64::from(a.altitude_ft + b.altitude_ft) / 2.0;
+        let mean_alt = (f64::from(a.altitude_ft) + f64::from(b.altitude_ft)) / 2.0;
         bump(
             &mut alt,
             band(mean_alt, &[1500.0, 3000.0, 10000.0, 18000.0]),
@@ -249,7 +249,7 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
             alert.ttl_first_s,
             alert.flags,
             dist / NM_M,
-            (a.altitude_ft - b.altitude_ft).abs(),
+            (i64::from(a.altitude_ft) - i64::from(b.altitude_ft)).abs(),
             name,
             td / NM_M,
             a.altitude_ft,
