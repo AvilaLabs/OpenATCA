@@ -128,10 +128,25 @@ fn fields<'a>(line: &'a str, expected: usize, what: &str) -> Result<Vec<&'a str>
     Ok(values)
 }
 
+/// The 1-based line of `bytes` that holds the first byte `from_utf8` refused.
+fn utf8_error_line(bytes: &[u8], error: &std::str::Utf8Error) -> usize {
+    bytes
+        .get(..error.valid_up_to())
+        .unwrap_or(bytes)
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        .saturating_add(1)
+}
+
 fn read_expected(path: &Path) -> Result<Vec<ExpectedProcessor>, FleetError> {
     let bytes = read_bounded(path, MAX_EXPECTED_BYTES)?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| FleetError::Failed("expected processor list is not UTF-8".into()))?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| {
+        FleetError::Failed(format!(
+            "expected processor list line {} is not UTF-8",
+            utf8_error_line(&bytes, &error)
+        ))
+    })?;
     let mut expected = Vec::new();
     expected
         .try_reserve_exact(oa_techops::MAX_EXPECTED_PROCESSORS)
@@ -224,8 +239,12 @@ fn local_status(
 
 fn read_report(path: &Path, expected_id: u32) -> Result<ReportRow, FleetError> {
     let bytes = read_bounded(path, MAX_REPORT_BYTES)?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| FleetError::Failed("processor report is not UTF-8".into()))?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| {
+        FleetError::Failed(format!(
+            "processor report line {} is not UTF-8",
+            utf8_error_line(&bytes, &error)
+        ))
+    })?;
     let mut lines = text.lines();
     let line = lines
         .next()
@@ -1092,5 +1111,25 @@ mod tests {
         );
         assert!(!output_two.contains("PASS"));
         let _ = fs::remove_dir_all(case.root);
+    }
+    // Derivation: a file with a byte that is not UTF-8 on its third line is refused with that line,
+    // for both the expected list and a processor report.
+    // REQ: OA-ADAPT-004
+    #[test]
+    fn a_byte_that_is_not_utf8_is_refused_with_its_line() {
+        let root = fresh_root("utf8");
+        fs::create_dir_all(&root).expect("create directory");
+        let path = root.join("input.tsv");
+        fs::write(&path, b"a\tb\nc\td\ne\xfff\n").expect("write input");
+        let error = read_expected(&path).expect_err("not UTF-8");
+        assert_eq!(
+            error.to_string(),
+            "expected processor list line 3 is not UTF-8"
+        );
+        let Err(error) = read_report(&path, 1) else {
+            panic!("a report that is not UTF-8 is refused");
+        };
+        assert_eq!(error.to_string(), "processor report line 3 is not UTF-8");
+        let _ = fs::remove_dir_all(root);
     }
 }

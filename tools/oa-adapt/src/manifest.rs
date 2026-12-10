@@ -56,17 +56,60 @@ pub enum VerifyError {
     Truncated,
     BadMagic,
     UnsupportedManifestVersion(u16),
-    UnsupportedReader { min: u16, max: u16 },
+    UnsupportedReader {
+        min: u16,
+        max: u16,
+    },
     InvalidField(&'static str),
+    /// A companion with a byte that is not text, on this 1-based line.
+    InvalidFieldLine {
+        name: &'static str,
+        line: u32,
+    },
     WrongComponentCount(u8),
     NonCanonical,
-    ManifestIdentityMismatch { expected: String, actual: String },
-    ComponentLengthMismatch { expected: u64, actual: u64 },
-    ComponentDigestMismatch { expected: String, actual: String },
+    ManifestIdentityMismatch {
+        expected: String,
+        actual: String,
+    },
+    ComponentLengthMismatch {
+        expected: u64,
+        actual: u64,
+    },
+    ComponentDigestMismatch {
+        expected: String,
+        actual: String,
+    },
     SnapshotDecode(String),
-    FacilityMismatch { manifest: String, snapshot: String },
+    FacilityMismatch {
+        manifest: String,
+        snapshot: String,
+    },
     PackageChanged(&'static str),
     Output(String),
+}
+
+/// A CA preset the core refused: a byte that is not text names its line, any other fault the
+/// preset's schema or facility.
+fn preset_refused(error: oa_ca::PresetError) -> VerifyError {
+    match error.line {
+        Some(line) => VerifyError::InvalidFieldLine {
+            name: "CA preset",
+            line,
+        },
+        None => VerifyError::InvalidField("CA preset schema or facility"),
+    }
+}
+
+/// A final-monitor adaptation the core refused, as [`preset_refused`].
+fn adaptation_refused(error: oa_runway::adaptation::AdaptationError) -> VerifyError {
+    match error.line {
+        Some(line) => VerifyError::InvalidFieldLine {
+            name: "final-monitor adaptation",
+            line,
+        },
+        None => VerifyError::InvalidField("final-monitor adaptation schema or facility"),
+    }
 }
 
 impl fmt::Display for VerifyError {
@@ -83,6 +126,12 @@ impl fmt::Display for VerifyError {
                 "manifest reader range {min}..={max} excludes reader API {READER_API}"
             ),
             Self::InvalidField(name) => write!(f, "manifest field {name} is invalid"),
+            Self::InvalidFieldLine { name, line } => {
+                write!(
+                    f,
+                    "manifest field {name} is invalid: line {line} is not text"
+                )
+            }
             Self::WrongComponentCount(n) => {
                 write!(
                     f,
@@ -875,8 +924,7 @@ fn decode_verified(
                 actual: oa_sha256::to_hex(&actual),
             });
         }
-        oa_ca::ca_preset_parse(bytes, &manifest.facility)
-            .map_err(|_| VerifyError::InvalidField("CA preset schema or facility"))?;
+        oa_ca::ca_preset_parse(bytes, &manifest.facility).map_err(preset_refused)?;
     } else if ca_preset.is_some() {
         return Err(VerifyError::InvalidField("unexpected CA preset component"));
     }
@@ -919,9 +967,8 @@ fn decode_verified(
                 actual: oa_sha256::to_hex(&actual),
             });
         }
-        oa_runway::adaptation::final_adaptation_parse(bytes, &manifest.facility).map_err(|_| {
-            VerifyError::InvalidField("final-monitor adaptation schema or facility")
-        })?;
+        oa_runway::adaptation::final_adaptation_parse(bytes, &manifest.facility)
+            .map_err(adaptation_refused)?;
     } else if final_monitor.is_some() {
         return Err(VerifyError::InvalidField(
             "unexpected final-monitor adaptation component",
@@ -1346,8 +1393,7 @@ pub fn issue_new_package_with_ca_preset(
     if ca_preset.is_empty() || ca_preset.len() > oa_ca::CA_PRESET_MAX_BYTES {
         return Err(VerifyError::Oversize("CA preset"));
     }
-    oa_ca::ca_preset_parse(ca_preset, facility)
-        .map_err(|_| VerifyError::InvalidField("CA preset schema or facility"))?;
+    oa_ca::ca_preset_parse(ca_preset, facility).map_err(preset_refused)?;
     let previous = verify_current(previous_root, previous_manifest_sha256)?;
     if previous.identity().facility != facility {
         return Err(VerifyError::InvalidField(
@@ -1446,8 +1492,7 @@ pub fn issue_new_package_with_pver_catalog(
         if bytes.is_empty() || bytes.len() > oa_ca::CA_PRESET_MAX_BYTES {
             return Err(VerifyError::Oversize("CA preset"));
         }
-        oa_ca::ca_preset_parse(bytes, facility)
-            .map_err(|_| VerifyError::InvalidField("CA preset schema or facility"))?;
+        oa_ca::ca_preset_parse(bytes, facility).map_err(preset_refused)?;
     }
     let previous = verify_current(previous_root, previous_manifest_sha256)?;
     if previous.identity().facility != facility {
@@ -1560,13 +1605,12 @@ fn check_issue_components(
         return Err(VerifyError::Oversize("final-monitor adaptation"));
     }
     oa_runway::adaptation::final_adaptation_parse(adaptation, facility)
-        .map_err(|_| VerifyError::InvalidField("final-monitor adaptation schema or facility"))?;
+        .map_err(adaptation_refused)?;
     if let Some(bytes) = components.ca_preset {
         if bytes.is_empty() || bytes.len() > oa_ca::CA_PRESET_MAX_BYTES {
             return Err(VerifyError::Oversize("CA preset"));
         }
-        oa_ca::ca_preset_parse(bytes, facility)
-            .map_err(|_| VerifyError::InvalidField("CA preset schema or facility"))?;
+        oa_ca::ca_preset_parse(bytes, facility).map_err(preset_refused)?;
     }
     if let Some(bytes) = components.pver_catalog {
         if bytes.is_empty() || bytes.len() > MAX_PVER_CATALOG_BYTES {
@@ -2043,6 +2087,39 @@ mod tests {
         .is_err());
         fs::write(root.join(CA_PRESET_FILE), b"corrupt").expect("corrupt synthetic component");
         assert!(verify_current(&root, pin).is_err());
+        let _ = fs::remove_dir_all(previous_root);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // Derivation: a preset with a byte that is not text is refused at issue, and the refusal names
+    // the 1-based line that holds it: here the third, after two line breaks.
+    // REQ: OA-CA-036
+    #[test]
+    fn an_issued_preset_with_a_byte_that_is_not_text_is_refused_with_its_line() {
+        let (_, snapshot) = sample();
+        let (previous_root, previous_pin) = make_package();
+        let root = temp_root("ca-preset-bad-byte");
+        let mut body = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-1000,60000,9260,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\n".to_vec();
+        body[30] = 0xff;
+        let error = issue_new_package_with_ca_preset(
+            &root,
+            &snapshot,
+            &body,
+            "release",
+            "ZAU",
+            "change",
+            &previous_root,
+            previous_pin,
+            ChangeClass::Initial,
+            "issuer-a",
+            "approver-b",
+            "reason",
+        )
+        .expect_err("a preset with a byte that is not text is refused");
+        assert_eq!(
+            error.to_string(),
+            "manifest field CA preset is invalid: line 3 is not text"
+        );
         let _ = fs::remove_dir_all(previous_root);
         let _ = fs::remove_dir_all(root);
     }

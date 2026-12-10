@@ -108,7 +108,47 @@ fn volume(line: &str) -> Result<Volume, &'static str> {
 /// Parses the `OACA-PRESET-1` body. Lines and keys have fixed order, duplicate/unknown fields and
 /// non-printable bytes are refused, volumes are bounded, and all numeric/geometry checks are the
 /// same as `ca_check` uses for live configuration.
-pub fn ca_preset_parse(bytes: &[u8], expected_facility: &str) -> Result<CaPreset, &'static str> {
+pub fn ca_preset_parse(bytes: &[u8], expected_facility: &str) -> Result<CaPreset, PresetError> {
+    parse_body(bytes, expected_facility).map_err(|reason| PresetError {
+        reason,
+        line: if reason == ENCODING {
+            first_bad_line(bytes)
+        } else {
+            None
+        },
+    })
+}
+
+/// The reason given for bytes over the limit, unterminated, or not printable ASCII.
+const ENCODING: &str = "preset byte limit or encoding";
+
+/// Why a preset was refused. A body with a byte that is not printable ASCII or a line break (any
+/// byte that is not UTF-8 is one) also names the 1-based line that holds the first such byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresetError {
+    pub reason: &'static str,
+    pub line: Option<u32>,
+}
+
+impl core::fmt::Display for PresetError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "{}, line {line}", self.reason),
+            None => f.write_str(self.reason),
+        }
+    }
+}
+
+/// The 1-based line of the first byte that is not printable ASCII or a line break.
+fn first_bad_line(bytes: &[u8]) -> Option<u32> {
+    let at = bytes
+        .iter()
+        .position(|b| *b != b'\n' && !(0x20..=0x7e).contains(b))?;
+    let breaks = bytes.get(..at)?.iter().filter(|b| **b == b'\n').count();
+    u32::try_from(breaks).ok()?.checked_add(1)
+}
+
+fn parse_body(bytes: &[u8], expected_facility: &str) -> Result<CaPreset, &'static str> {
     if bytes.is_empty()
         || bytes.len() > CA_PRESET_MAX_BYTES
         || !bytes.ends_with(b"\n")
@@ -116,7 +156,7 @@ pub fn ca_preset_parse(bytes: &[u8], expected_facility: &str) -> Result<CaPreset
             .iter()
             .all(|b| *b == b'\n' || (0x20..=0x7e).contains(b))
     {
-        return Err("preset byte limit or encoding");
+        return Err(ENCODING);
     }
     let text = core::str::from_utf8(bytes).map_err(|_| "preset encoding")?;
     let mut lines = text.lines();
@@ -233,6 +273,7 @@ pub fn ca_preset_apply(cfg: &mut CaConfig, preset: &CaPreset) {
 mod tests {
     #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
+    use super::parse_body as ca_preset_parse;
     use super::*;
     use crate::{ca_check, MAX_VOLUMES};
 
@@ -383,6 +424,33 @@ mod tests {
         assert_eq!(ca_preset_parse(&edge, "ZAU"), Err("preset header"));
         edge[3] = 0x7e;
         assert_eq!(ca_preset_parse(&edge, "ZAU"), Err("preset header"));
+    }
+
+    // Derivation: a byte that is not printable ASCII (a stray 0xff, a cut multi-byte sequence) is
+    // refused with the 1-based line that holds the first one, found by counting the line breaks
+    // before it; a body whose only fault is its length or end of line names no line.
+    // REQ: OA-CA-036
+    #[test]
+    fn a_byte_that_is_not_text_is_refused_with_its_line() {
+        let body = body("ZAU", DEFAULT_SPEC, TAIL);
+        let line_starts: Vec<usize> = std::iter::once(0)
+            .chain(body.match_indices('\n').map(|(at, _)| at + 1))
+            .collect();
+        for (line, bad) in [(1, 0xffu8), (2, 0x80), (3, 0xc3), (4, 0x00)] {
+            let mut bytes = body.clone().into_bytes();
+            bytes[line_starts[line - 1] + 1] = bad;
+            let error = super::ca_preset_parse(&bytes, "ZAU").unwrap_err();
+            assert_eq!(error.line, Some(line as u32), "{bad:#x}");
+            assert_eq!(
+                error.to_string(),
+                format!("preset byte limit or encoding, line {line}")
+            );
+        }
+        let error = super::ca_preset_parse(b"OACA-PRESET-1", "ZAU").unwrap_err();
+        assert_eq!(error.line, None);
+        assert_eq!(error.to_string(), "preset byte limit or encoding");
+        let error = super::ca_preset_parse(b"OACA-PRESET-2\n", "ZAU").unwrap_err();
+        assert_eq!(error.to_string(), "preset header");
     }
 
     // Derivation: the first four lines are fixed in order and each missing, misspelt or misplaced one

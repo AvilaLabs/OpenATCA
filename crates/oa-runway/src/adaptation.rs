@@ -194,7 +194,47 @@ fn pair_spec(line: &str) -> Result<PairSpec, &'static str> {
 pub fn final_adaptation_parse(
     bytes: &[u8],
     expected_facility: &str,
-) -> Result<FinalAdaptation, &'static str> {
+) -> Result<FinalAdaptation, AdaptationError> {
+    parse_body(bytes, expected_facility).map_err(|reason| AdaptationError {
+        reason,
+        line: if reason == ENCODING {
+            first_bad_line(bytes)
+        } else {
+            None
+        },
+    })
+}
+
+/// The reason given for bytes over the limit, unterminated, or not printable ASCII.
+const ENCODING: &str = "final adaptation byte limit or encoding";
+
+/// Why an adaptation body was refused. A body with a byte that is not printable ASCII or a line
+/// break (any byte that is not UTF-8 is one) also names the 1-based line of the first such byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdaptationError {
+    pub reason: &'static str,
+    pub line: Option<u32>,
+}
+
+impl core::fmt::Display for AdaptationError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "{}, line {line}", self.reason),
+            None => f.write_str(self.reason),
+        }
+    }
+}
+
+/// The 1-based line of the first byte that is not printable ASCII or a line break.
+fn first_bad_line(bytes: &[u8]) -> Option<u32> {
+    let at = bytes
+        .iter()
+        .position(|b| *b != b'\n' && !(0x20..=0x7e).contains(b))?;
+    let breaks = bytes.get(..at)?.iter().filter(|b| **b == b'\n').count();
+    u32::try_from(breaks).ok()?.checked_add(1)
+}
+
+fn parse_body(bytes: &[u8], expected_facility: &str) -> Result<FinalAdaptation, &'static str> {
     if bytes.is_empty()
         || bytes.len() > FINAL_ADAPTATION_MAX_BYTES
         || !bytes.ends_with(b"\n")
@@ -202,7 +242,7 @@ pub fn final_adaptation_parse(
             .iter()
             .all(|b| *b == b'\n' || (0x20..=0x7e).contains(b))
     {
-        return Err("final adaptation byte limit or encoding");
+        return Err(ENCODING);
     }
     let text = core::str::from_utf8(bytes).map_err(|_| "final adaptation encoding")?;
     let mut lines = text.lines();
@@ -341,6 +381,7 @@ mod tests {
         clippy::expect_used
     )]
 
+    use super::parse_body as final_adaptation_parse;
     use super::*;
     use crate::final_monitor::{
         prepare_centerline_pair, RunwayFinalSelection, DEFAULT_CENTERLINE_EXTENSION_M,
@@ -436,6 +477,26 @@ mod tests {
         assert_eq!(parsed.pairs()[0].second_end, *b"02R");
         text.push_str("pair=KMDW,04L,04R,ntz_ft=2000,lookahead_ms=10000,update_ms=1000,min_separation_ft=3100,extension_m=10000\n");
         assert_eq!(parse(&text), Err("final adaptation pair count"));
+    }
+
+    // Derivation: a byte that is not printable ASCII is refused with the 1-based line that holds
+    // the first one; a body whose only fault is its length or end of line names no line.
+    // REQ: OA-RWY-014
+    #[test]
+    fn a_byte_that_is_not_text_is_refused_with_its_line() {
+        // Line starts of BODY: 0, 7 and 20.
+        for (line, at) in [(1u32, 2usize), (2, 9), (3, 22)] {
+            let mut bytes = BODY.to_vec();
+            bytes[at] = 0xff;
+            let error = super::final_adaptation_parse(&bytes, "ZAU").unwrap_err();
+            assert_eq!(error.line, Some(line));
+            assert_eq!(
+                error.to_string(),
+                format!("final adaptation byte limit or encoding, line {line}")
+            );
+        }
+        let error = super::final_adaptation_parse(b"OAFM-1\nfacility=ZAU", "ZAU").unwrap_err();
+        assert_eq!(error.line, None);
     }
 
     // Mutation killed: drop any one of the body checks; each case below fails one check only.
