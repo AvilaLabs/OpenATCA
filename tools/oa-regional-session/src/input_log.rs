@@ -1510,7 +1510,14 @@ fn set_audit(runtime: &mut RegionalRuntime, side: &mut InputSide, registry: &[u8
     // Refused when the session starts, never in the middle of it: a V1 chain is not continued.
     match oa_audit_log::shell::is_legacy_chain(&audit_log) {
         Ok(true) => return done_evidence(Err(crate::entry_audit::AUDIT_CHAIN_LEGACY.into())),
-        Ok(false) => {}
+        Ok(false) => {
+            // The console starts a chain at genesis, so the file must hold no records: one left by
+            // a run that crashed at this path is refused here, not at the first entry.
+            match oa_audit_log::shell::is_empty_chain(&audit_log) {
+                Ok(true) => {}
+                _ => return done_evidence(Err(crate::entry_audit::AUDIT_CHAIN_UNREADABLE.into())),
+            }
+        }
         // No file yet is the usual start; a file that cannot be read is not.
         Err(oa_audit_log::shell::LogError::Io(error))
             if error.kind() == std::io::ErrorKind::NotFound => {}

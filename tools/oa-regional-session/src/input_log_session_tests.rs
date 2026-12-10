@@ -477,6 +477,47 @@ fn a_v1_chain_file_is_refused_when_the_audit_input_arrives() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A V2 chain left at the path by an earlier run is not a new chain: the start is refused with the
+// same message, and the file is left alone.
+// REQ: OA-AUDIT-006
+#[test]
+fn a_chain_left_by_an_earlier_run_refuses_the_start() {
+    let dir = scratch("leftover-chain");
+    let path = dir.join("entry.audit");
+    let mut event_text = None;
+    {
+        let (target, target_len) = oa_audit_core::target(b"ENTRY old").unwrap();
+        let (details, details_len) = oa_audit_core::details(b"old run").unwrap();
+        event_text.replace(oa_audit_core::Event {
+            principal: 1,
+            role: oa_audit_core::Role::Operate,
+            action: oa_audit_core::Action::ControllerEntry,
+            target,
+            target_len,
+            time_ns: 5,
+            details,
+            details_len,
+        });
+    }
+    oa_audit_log::shell::append(&path, oa_audit_core::genesis(), event_text.unwrap()).unwrap();
+    let mut runtime = runtime();
+    let mut side = InputSide::none();
+    side.entry_audit_path = Some(path.clone());
+    let applied = super::apply_for_test_set_audit(
+        &mut runtime,
+        &mut side,
+        crate::entry_audit::local_unit_registry_text(),
+    );
+    assert!(
+        matches!(&applied.evidence, super::Evidence::Refused(text) if text.contains("cannot be read as a chain")),
+        "{:?}",
+        applied.evidence
+    );
+    assert!(crate::runtime::regional_entry_checkpoint(&runtime).is_none());
+    assert!(!oa_audit_log::shell::is_empty_chain(&path).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A file that is there but cannot be read as a chain refuses the start with its own message; a
 // missing file is the usual start.
 // REQ: OA-AUDIT-006

@@ -178,6 +178,12 @@ pub fn is_legacy_chain(path: &Path) -> Result<bool, LogError> {
     Ok(file_format(&mut file)? == Some(Format::V1))
 }
 
+/// Whether the file at `path` holds no records at all, which is what a new chain starts from.
+pub fn is_empty_chain(path: &Path) -> Result<bool, LogError> {
+    let mut file = open_log_read(path)?;
+    Ok(file_format(&mut file)?.is_none())
+}
+
 /// Reads into `out` until it is full or the file ends; the count read.
 fn read_up_to(file: &mut File, out: &mut [u8]) -> io::Result<usize> {
     let mut read = 0usize;

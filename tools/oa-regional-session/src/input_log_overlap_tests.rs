@@ -451,9 +451,30 @@ fn an_audited_step_syncs_first_and_is_never_overlapped() {
             .frame
     );
     assert_eq!(overlapped, sequential);
+    // The records are variable length, so the same records are compared by what they hold (the
+    // action and the details of each, less the clock readings), not by the size of the file.
+    let records = |runtime: &RegionalRuntime, path: &std::path::Path| {
+        let checkpoint = crate::runtime::regional_entry_checkpoint(runtime).unwrap();
+        let mut held = Vec::new();
+        oa_audit_log::shell::read_records(path, checkpoint, &mut |record| {
+            // Without the clock readings, which differ between two runs and so in digit count.
+            let details = String::from_utf8_lossy(
+                &record.event.details[..usize::from(record.event.details_len)],
+            )
+            .lines()
+            .filter(|line| !line.starts_with("wall_ms\t") && !line.starts_with("monotonic_ns\t"))
+            .collect::<Vec<_>>()
+            .join("\n");
+            held.push((record.event.action, record.event.target_len, details));
+        })
+        .unwrap();
+        held
+    };
+    let overlapped_records = records(&runtime, &path);
+    let sequential_records = records(&runtime_seq, &seq_path);
+    assert!(!overlapped_records.is_empty());
     assert_eq!(
-        std::fs::read(&path).unwrap().len(),
-        std::fs::read(&seq_path).unwrap().len(),
+        overlapped_records, sequential_records,
         "the same audit records"
     );
     let _ = std::fs::remove_dir_all(&dir);

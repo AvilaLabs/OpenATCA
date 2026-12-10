@@ -7530,7 +7530,7 @@ technician = false
 [[message]]
 id = "MSG-537"
 text = "audit file cannot be read as a chain; REPORT TO TECHNICIAN"
-condition = "the audit file the console would continue exists but cannot be read, or does not start as a chain (an empty file is a new chain)"
+condition = "the audit file the console would start on exists but cannot be read, does not start as a chain, or already holds records, as one left by a run that crashed (an empty file is a new chain)"
 next_action = "REPORT TO TECHNICIAN"
 source = "tools/oa-regional-session/src/entry_audit.rs"
 failure = true

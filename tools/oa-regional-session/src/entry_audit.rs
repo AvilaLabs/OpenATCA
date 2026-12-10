@@ -98,10 +98,13 @@ struct GapSlot {
 /// not to a runtime that holds its position, so a copy of the runtime sees the same one.
 static GAPS: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, GapSlot>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
-/// Paths kept. Past this, slots with nothing lost go first, then those whose gap is closed; one
-/// with an open gap is never dropped, and when every slot has one the append is refused with
-/// [`GAP_TABLE_FULL`] and counted in [`uncounted_losses`].
-const MAX_GAP_PATHS: usize = 64;
+/// Paths kept. Past this, only slots that never appended and never lost anything make room; one
+/// that holds losses, an open gap or the length of its chain is never dropped, and when every
+/// slot has one the new path's append is refused with [`GAP_TABLE_FULL`] and counted in
+/// [`uncounted_losses`].
+// The unit tests of the crate run hundreds of sessions in one process, each on a path of its own
+// that stays held; a real session writes one audit file, so the bound is tested through `gap_slot`.
+const MAX_GAP_PATHS: usize = if cfg!(test) { 1 << 16 } else { 64 };
 
 /// What an append is refused with when the gap bookkeeping has no room for another path.
 const GAP_TABLE_FULL: &str = "audit chain bookkeeping is full; REPORT TO TECHNICIAN";
@@ -233,10 +236,12 @@ fn gap_slot(
             }
         }
     } else if gaps.len() >= max {
-        gaps.retain(|_, slot| slot.lost_total > 0);
-        if gaps.len() >= max {
-            gaps.retain(|_, slot| slot.gap.alarm());
-        }
+        // A slot that holds losses, an open gap or the length of its chain is never dropped: the
+        // path would be unwatched. Only a slot with none of them (nothing ever appended or lost)
+        // makes room, and with none left the new path is refused.
+        gaps.retain(|_, slot| {
+            slot.lost_total > 0 || slot.gap.alarm() || slot.gap.length().is_some()
+        });
         if gaps.len() >= max {
             return None;
         }
@@ -799,6 +804,37 @@ mod tests {
         let (open, total) = chain_gap(&path);
         assert_eq!((open.alarm(), total), (false, 1), "counted, and not a gap");
         assert_eq!(std::fs::read(&path).unwrap(), cut);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A slot that has appended holds the length of its chain and is never dropped to make room,
+    // though nothing was lost: the new path is refused instead.
+    // REQ: OA-AUDIT-006
+    #[test]
+    fn a_slot_holding_a_chain_length_is_never_evicted() {
+        let dir = fresh_dir("held-length");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut gaps = std::collections::BTreeMap::new();
+        for name in ["a", "b"] {
+            let mut gap = oa_audit_log::shell::Gap::default();
+            oa_audit_log::shell::append_receipt_resuming(
+                &dir.join(name),
+                oa_audit_core::genesis(),
+                event(1),
+                &mut gap,
+            )
+            .unwrap();
+            assert!(gap.length().is_some());
+            gaps.insert(
+                std::path::PathBuf::from(name),
+                GapSlot {
+                    gap,
+                    ..GapSlot::default()
+                },
+            );
+        }
+        assert!(gap_slot(&mut gaps, "c".into(), None, false, 2).is_none());
+        assert_eq!(gaps.len(), 2, "neither was dropped");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
