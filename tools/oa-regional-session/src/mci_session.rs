@@ -1158,3 +1158,53 @@ fn outranks(a: &Alert, b: &Alert) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::indexing_slicing)]
+    use super::*;
+
+    // REQ: OA-DSP-134
+    #[test]
+    fn a_radius_that_is_not_a_distance_is_counted_in_the_last_bin_and_the_edge_of_a_bin_is_exact() {
+        let mut t = MciTotals::default();
+        for r in [f64::NAN, f64::INFINITY, -5.0, -0.001] {
+            t.note_r95(0, r);
+        }
+        assert_eq!(t.r95_bins[0][R95_BINS - 1], 4);
+        assert_eq!(t.r95_bins[0].iter().sum::<u64>(), 4);
+        // 0 is the first bin, 99.9 too, 100 the second.
+        for r in [0.0, 99.9, 100.0, 250.0, 350.0, 450.0] {
+            t.note_r95(1, r);
+        }
+        assert_eq!(&t.r95_bins[1][..5], &[2, 1, 1, 1, 1]);
+        // Above a limit on a bin edge counts whole bins past the bin that holds it.
+        assert_eq!(t.r95_above(1, 300.0), 1);
+        assert_eq!(t.r95_above(1, 299.9), 2);
+        assert_eq!(t.r95_above(1, 200.0), 2);
+        assert_eq!(t.r95_above(1, 0.0), 4);
+        assert_eq!(t.r95_above(1, 100.0), 3);
+        assert_eq!(t.r95_above(7, 0.0), 0);
+        assert_eq!(t.r95_max_m[1], 450.0);
+    }
+
+    // REQ: OA-DSP-134
+    #[test]
+    fn the_smallest_east_scale_of_a_band_is_the_cosine_at_its_highest_latitude_held_to_a_floor() {
+        let cos_deg = |d: f64| (d * RAD_PER_DEG).cos();
+        for (lat, reach_deg) in [(0.0, 0.0), (60.0, 2.0), (-60.0, 2.0), (30.0, 10.0)] {
+            let got = east_scale_floor(lat, reach_deg * M_PER_DEG);
+            let want = cos_deg(f64::abs(lat) + reach_deg);
+            assert!((got - want).abs() < 1e-12, "{lat} {reach_deg} {got} {want}");
+        }
+        // Past the pole the band is held to 90 degrees, and a cosine under 0.05 to 0.05.
+        assert_eq!(east_scale_floor(89.0, 5.0 * M_PER_DEG), MIN_EAST_SCALE);
+        assert_eq!(east_scale_floor(87.0, 0.5 * M_PER_DEG), MIN_EAST_SCALE);
+        // Just over the floor it is the cosine: 87.1 degrees is 0.0506.
+        let got = east_scale_floor(87.0, 0.1 * M_PER_DEG);
+        assert!(
+            (got - cos_deg(87.1)).abs() < 1e-12 && got > MIN_EAST_SCALE,
+            "{got}"
+        );
+    }
+}

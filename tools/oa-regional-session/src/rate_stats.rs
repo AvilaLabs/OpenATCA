@@ -93,7 +93,9 @@ impl RateStats {
             return;
         }
         self.pairs += 1;
-        let bin = usize::try_from(gap / SECOND_NS).map_or(GAP_BINS - 1, |b| b.min(GAP_BINS - 1));
+        let bin = usize::try_from(gap / SECOND_NS)
+            .unwrap_or(0)
+            .min(GAP_BINS - 1);
         if let Some(n) = self.gaps.get_mut(bin) {
             *n += 1;
         }
@@ -108,8 +110,9 @@ impl RateStats {
         let per_s = (change * SECOND_NS + gap - 1) / gap;
         self.rate_pairs += 1;
         self.largest_fpm_s = self.largest_fpm_s.max(per_s);
-        let step =
-            usize::try_from(per_s / STEP_FPM_S).map_or(CHANGE_BINS - 1, |k| k.min(CHANGE_BINS - 1));
+        let step = usize::try_from(per_s / STEP_FPM_S)
+            .unwrap_or(0)
+            .min(CHANGE_BINS - 1);
         if let Some(n) = self
             .change
             .get_mut(class_of(gap))
@@ -228,6 +231,12 @@ mod tests {
         assert_eq!(r.class_pairs(0), 1);
         assert_eq!(r.class_pairs(2), 1);
         assert_eq!(r.class_pairs(3), 1);
+        // A class with no pair is zero, a class that does not exist is zero, and a second pair of
+        // a class makes two.
+        assert_eq!(r.class_pairs(1), 0);
+        assert_eq!(r.class_pairs(usize::MAX), 0);
+        r.note_pair(0, Some(0), S, Some(70));
+        assert_eq!(r.class_pairs(0), 2);
         assert_eq!(r.largest_fpm_s(), 7_000);
         // 7,000 is past the last step: the quantile reads the edge of the last bin.
         assert_eq!(

@@ -509,4 +509,58 @@ mod tests {
             FLOOR_NONE
         );
     }
+
+    // REQ: OA-MSAW-093
+    #[test]
+    fn a_box_or_a_query_that_reaches_exactly_to_the_line_is_still_on_one_side_of_it() {
+        // The least east edge whose padded edge is exactly 180 degrees.
+        let mut e = 180.0 - PAD_DEG;
+        for _ in 0..16 {
+            if e + PAD_DEG < 180.0 {
+                e = e.next_up();
+            } else if e + PAD_DEG > 180.0 {
+                e = e.next_down();
+            }
+        }
+        assert_eq!(e + PAD_DEG, 180.0);
+        assert!(area_box(&Area::Box(10.0, 12.0, 100.0, e)).is_some());
+        assert_eq!(area_box(&Area::Box(10.0, 12.0, 100.0, e.next_up())), None);
+        // And the least west edge whose padded edge is exactly -180 degrees.
+        let mut w = -180.0 + PAD_DEG;
+        for _ in 0..16 {
+            if w - PAD_DEG > -180.0 {
+                w = w.next_down();
+            } else if w - PAD_DEG < -180.0 {
+                w = w.next_up();
+            }
+        }
+        assert_eq!(w - PAD_DEG, -180.0);
+        assert!(area_box(&Area::Box(10.0, 12.0, w, 100.0)).is_some());
+        assert_eq!(area_box(&Area::Box(10.0, 12.0, w.next_down(), 100.0)), None);
+        // A query whose box ends exactly on the line, either side of it.
+        let (lat, rad) = (11.0_f64, 5_000.0_f64);
+        let cos = lat.to_radians().cos().clamp(0.01, MIN_CIRCLE_COS);
+        let half_lon = rad / (M * cos) + PAD_DEG;
+        let mut east = 180.0 - half_lon;
+        let mut west = -180.0 + half_lon;
+        for _ in 0..16 {
+            if east + half_lon < 180.0 {
+                east = east.next_up();
+            } else if east + half_lon > 180.0 {
+                east = east.next_down();
+            }
+            if west - half_lon > -180.0 {
+                west = west.next_down();
+            } else if west - half_lon < -180.0 {
+                west = west.next_up();
+            }
+        }
+        assert_eq!((east + half_lon, west - half_lon), (180.0, -180.0));
+        assert!(query_span(1_000, lat, east, rad).is_some());
+        assert!(query_span(1_000, lat, west, rad).is_some());
+        assert_eq!(query_span(1_000, lat, east.next_up(), rad), None);
+        assert_eq!(query_span(1_000, lat, west.next_down(), rad), None);
+        // Far from the line on the west side is a span, not the scan.
+        assert!(query_span(1_000, lat, -100.0, rad).is_some());
+    }
 }
