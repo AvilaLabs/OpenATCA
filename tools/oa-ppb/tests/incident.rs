@@ -242,6 +242,33 @@ fn an_alert_held_for_its_120_s_is_not_counted_open_with_the_ones_the_scope_shows
 
 // REQ: OA-PPB-012
 #[test]
+fn a_pair_that_leaves_the_scope_and_returns_inside_the_hold_is_a_new_episode_from_its_return() {
+    // A head-on pair, in conflict from its first alert. From second 100 to 124 the second aircraft
+    // is 5,000 ft higher (a known altitude with no climb), so the pair is out of conflict: the alert
+    // stays on the scope for 3 s and is held for the rest. At 125 s the altitudes are the same
+    // again and it is the same alert in conflict.
+    let flights = head_on(0.0, (0x10_0001, 0x10_0002));
+    let mut out = output_new(100_000);
+    for sec in 0..=170 {
+        let mut second = flights[1];
+        if (100..=124).contains(&sec) {
+            second.alt_ft += 5_000.0;
+        }
+        output_push(&mut out, &row(&flights[0], sec, TICK));
+        output_push(&mut out, &row(&second, sec, TICK));
+    }
+    let truth = truth_of(&flights, 0..=170);
+    let a = analyse(&out, &truth, &params(Some((0xA0_0001, 0xA0_0002)))).unwrap();
+    assert_eq!(a.alerts.len(), 2);
+    // The first episode ends with its conflict, at 99 s, and the second begins at the return.
+    assert_eq!(a.alerts[0].end_ns, T0 + 99 * NS);
+    assert_eq!(a.alerts[1].start_ns, T0 + 125 * NS);
+    assert_eq!(a.alerts[1].addr_a, a.alerts[0].addr_a);
+    assert_eq!(a.alerts[1].addr_b, a.alerts[0].addr_b);
+}
+
+// REQ: OA-PPB-012
+#[test]
 fn a_pair_whose_second_aircraft_has_no_track_is_not_held_and_not_alerted() {
     let flights = head_on(0.0, (0x10_0001, 0x10_0002));
     let out = table(&flights[..1], 0..=170, TICK);
