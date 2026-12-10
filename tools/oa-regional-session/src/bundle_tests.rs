@@ -1183,8 +1183,9 @@ impl crate::bundle_signature::BundleVerifier for Accepts {
 }
 
 fn signature_for(dir: &Path) -> crate::bundle_signature::BundleSignature {
-    let request =
-        crate::bundle_signature::signing_request(&std::fs::read(dir.join(FILE_MANIFEST)).unwrap());
+    let request = crate::bundle_signature::signing_request(
+        &oa_sealed::read(dir.join(FILE_MANIFEST)).unwrap(),
+    );
     crate::bundle_signature::BundleSignature {
         key_id: "release-1".to_owned(),
         request_sha256: sha256(&request),
@@ -1202,8 +1203,8 @@ fn signature_for(dir: &Path) -> crate::bundle_signature::BundleSignature {
 fn the_export_writes_the_request_and_a_signature_file_is_one_exact_form() {
     use crate::bundle_signature::{signing_request, BundleSignature, FILE_REQUEST};
     let (dir, _) = bundle("sig-request");
-    let manifest = std::fs::read(dir.join(FILE_MANIFEST)).unwrap();
-    let request = std::fs::read(dir.join(FILE_REQUEST)).unwrap();
+    let manifest = oa_sealed::read(dir.join(FILE_MANIFEST)).unwrap();
+    let request = oa_sealed::read(dir.join(FILE_REQUEST)).unwrap();
     assert_eq!(request, signing_request(&manifest));
     assert_eq!(
         String::from_utf8(request).unwrap(),
@@ -1265,7 +1266,7 @@ fn an_import_refuses_a_bundle_without_a_signature_the_verifier_accepts() {
     use crate::bundle_signature::{check_signature, signing_request, NoVerifier, FILE_SIGNATURE};
     let (dir, receipt) = bundle("sig-import");
     let accepts = Accepts(signing_request(
-        &std::fs::read(dir.join(FILE_MANIFEST)).unwrap(),
+        &oa_sealed::read(dir.join(FILE_MANIFEST)).unwrap(),
     ));
     let signed = |dir: &Path| verify_signed(dir, None, own(), &accepts);
     assert_eq!(
