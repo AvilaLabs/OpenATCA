@@ -1298,7 +1298,16 @@ fn end_records_wait_for_the_chain_and_are_written_once_when_it_returns() {
     assert_eq!(end_records(&f).len(), 2);
     step(&mut f.runtime, 71);
     assert_eq!(end_records(&f).len(), 2);
-    assert_eq!(chain_records(&f).len(), 4);
+    // The two commands, the gap record that closes the appends lost while the directory was away,
+    // and the two end records after it.
+    let records = chain_records(&f);
+    let actions: Vec<_> = records.iter().map(|r| r.event.action).collect();
+    assert_eq!(records.len(), 5);
+    assert_eq!(actions[2], oa_audit_core::Action::ChainGap);
+    assert!(actions[..2]
+        .iter()
+        .chain(&actions[3..])
+        .all(|a| *a != oa_audit_core::Action::ChainGap));
     assert!(unaudited_rows(&f.runtime).is_empty());
 }
 
