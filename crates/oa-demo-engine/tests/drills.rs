@@ -289,6 +289,19 @@ fn the_conflict_alert_drill_says_unavailable_at_once_lists_no_pair_and_the_net_r
             .count()
     };
     assert_eq!(tags(&demo), 4);
+    // OA-DSP-145: the web demo draws no character the font lacks while alerts are open.
+    for ch in demo
+        .scope_texts()
+        .iter()
+        .flat_map(|t| t.chars())
+        .filter(|c| *c != ' ')
+    {
+        assert_ne!(
+            oa_display::font::strokes_of(ch),
+            oa_display::font::MISSING,
+            "no glyph for {ch:?}"
+        );
+    }
     demo.drill(CA, true).unwrap();
     assert_eq!(demo.drills(), 4);
     assert_eq!(notices(&mut demo), [CA_DOWN]);

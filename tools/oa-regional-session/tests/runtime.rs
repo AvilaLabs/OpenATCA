@@ -1719,12 +1719,15 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
     // first values return to the ones recorded on main (baseline f8496c27...b329, opt_in 5f453a5a...d8,
     // mismatched_key 8f7b0b6c...ad88, duplicate 8460a953...a2e, plan_changed 72a8dbb2...4f23,
     // unknown_flight 51eaab1f...9d02); the second values never moved.
+    // Re-recorded (10 Dec 2026, row w3-03) for the font's `!`: these frames draw a graded `CA!` tag, which was the crossed
+    // box. The first five values move (both columns); unknown_flight draws none and is unchanged. Cut proof: with the `!`
+    // glyph removed from `font.rs` the values before this change come back exactly (checked).
     let expected: [&str; 6] = [
-        "baseline d9ff1e006992953d0ee7517825e54ba5f40225a2976a764f5bd1af077fc04b88 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
-        "opt_in 220078ba8479501c4de5f32f4c5bf38573d300f67598464ab2501b9ffe47a433 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
-        "mismatched_key cc5f1b1d299aa574a81f13d077588b1969fa4da9b404b10fb67e73dcc3341048 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
-        "duplicate c622ee0b140951074f40faf672ae70b1c8369c4063291528a1b37d4169a78759 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
-        "plan_changed 2f948723e78d616533ff9181f98dc2d91f368d6e68fef6e562faf03b23481364 c57866569bd3440cf5653e4da1307712feb5795db2486e28ea5dca5f9e74f634",
+        "baseline 97b3f28bdf4fc1fc08b99d2ac402a3afd45657cbdabca716ca3aaf96d4f21ecb 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "opt_in 1b00ec0c1ba9d0836fe7d0e2cce51822b88427d41fb64b504b3cf86579c22f11 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "mismatched_key 465794c9446f19d5fce83d66e853103f2389d3cde651bef42b91087ae898b088 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "duplicate 8b3cb8fc8850fa0f5a56c28d606779fe13e81e595696823c7985cb273ab40876 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "plan_changed 96a3f6fa4d6771b66dbd48260d9d213e2f2d1aead9aa7f3196e5a884d3912854 3042088ae882673d1dd55a36493f70366665c810fbffd061bb20e0ffc3011d6e",
         "unknown_flight 65f743ab4dafe616b67e020c9c46aa1884195194a35ac7b0afe57864927704ae a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
     ];
     assert_eq!(actual, expected, "{actual:#?}");

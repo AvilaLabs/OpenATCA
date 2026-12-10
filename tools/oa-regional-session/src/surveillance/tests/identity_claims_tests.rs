@@ -113,6 +113,18 @@ fn the_claims_reach_the_drawn_blocks_of_the_aircraft_that_make_them_and_no_other
         .unwrap();
     }
     let rows = row_texts(&s);
+    // OA-DSP-145: the session scope draws no character the font lacks, `CA!!` among them.
+    for ch in rows
+        .iter()
+        .flat_map(|row| row.chars())
+        .filter(|c| *c != ' ')
+    {
+        assert_ne!(
+            oa_display::font::strokes_of(ch),
+            oa_display::font::MISSING,
+            "no glyph for {ch:?}"
+        );
+    }
     let first = rows
         .iter()
         .position(|row| row == "DASHED LOW BOUNDARY")

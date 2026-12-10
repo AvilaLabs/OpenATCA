@@ -66,6 +66,10 @@ pub const GLYPHS: &[Glyph] = &[
         strokes: &[],
     },
     Glyph {
+        ch: '!',
+        strokes: &[[2, 0, 2, 4], [2, 5, 2, 6]],
+    },
+    Glyph {
         ch: '#',
         strokes: &[[1, 0, 1, 6], [3, 0, 3, 6], [0, 2, 4, 2], [0, 4, 4, 4]],
     },

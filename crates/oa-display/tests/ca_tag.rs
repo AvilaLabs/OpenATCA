@@ -144,3 +144,34 @@ fn build_traffic_owned_takes_the_owner_of_each_block_and_an_empty_list_changes_n
     assert_ne!(draw(&owned), draw(&[]));
     assert_eq!(draw(&[]), draw(&[]));
 }
+
+// Derivation: the tag of a graded conflict alert is `CA`, `CA`, `CA!`, `CA!!` (w2-72). Every
+// character of every text a frame with an open alert of each grade draws must have a glyph, or it
+// draws as the crossed box; the check reads the strokes the raster would draw, as OA-DSP-145 does.
+// REQ: OA-DSP-145
+#[test]
+fn no_text_of_a_frame_with_an_open_ca_alert_draws_a_character_the_font_lacks() {
+    use oa_display::font::{strokes_of, MISSING};
+    for grade in 0..=3u8 {
+        let mark = [BlockAlertMark {
+            address: 1,
+            conflict: AlertState::Unacknowledged,
+            terrain: AlertState::Acknowledged,
+            altitude: AlertState::Acknowledged,
+            route: AlertState::Acknowledged,
+            conflict_grade: grade,
+        }];
+        let (list, _) = alerted(&mark);
+        let all = rows(&list);
+        assert!(all.iter().any(|r| r.0.starts_with("CA")), "grade {grade}");
+        for (text, _) in all {
+            for ch in text.chars().filter(|c| *c != ' ') {
+                assert_ne!(
+                    strokes_of(ch),
+                    MISSING,
+                    "grade {grade}: no glyph for {ch:?} in {text:?}"
+                );
+            }
+        }
+    }
+}

@@ -839,3 +839,92 @@ fn the_scope_frame_digest_is_the_pixel_hash_after_the_whole_cutoff_with_flights_
         );
     }
 }
+
+/// A live session with an entry chain whose console refused one entry at a limit between two
+/// controller entries: the evidence, the log bytes and the entry chain's checkpoint.
+fn live_with_a_limit_refusal(refuse: bool) -> (Vec<Evidence>, Vec<u8>, String) {
+    let dir = audit_dir("limit");
+    let mut session = LoggedSession::new(runtime(), Vec::new(), 10_000, 64 << 20).unwrap();
+    *session.side_mut() = InputSide::in_dir(&dir);
+    let mut out = Vec::new();
+    for input in [
+        LogInput::SetAudit {
+            registry: ENTRY_REGISTRY.to_vec(),
+        },
+        start(),
+    ] {
+        out.push(session.apply(&input).unwrap().evidence);
+    }
+    let applied = session.apply(&confirm()).unwrap();
+    out.push(applied.evidence);
+    let frame = applied.frame.expect("confirmed frame");
+    let generation = frame
+        .controller_views
+        .iter()
+        .find(|view| view.address == 0xabc101)
+        .unwrap()
+        .generation;
+    if refuse {
+        // What the console does when an entry meets a limit (OA-REG-082): one record on the
+        // entry chain and nothing in the input log.
+        let row = "JOURNAL FULL; 1 REFUSED";
+        let record = oa_regional_session::entry_audit::EntryRecord {
+            actor_unit: 1,
+            identity: FlightIdentity {
+                gufi: [0; 16],
+                aircraft_address: 0,
+                centre: [0; 4],
+                plan_id: [0; 12],
+            },
+            intent: oa_display::interaction::Intent::UndoLast,
+            prior: None,
+            new_value: None,
+            result: oa_regional_session::entry_audit::EntryResult::LimitRefused {
+                unit: 1,
+                controller: None,
+                row,
+            },
+            time_ns: 2 * SECOND as u64,
+            wall_ms: 0,
+            monotonic_ns: 0,
+        };
+        oa_regional_session::runtime::regional_record_entry(&mut session.runtime, &record).unwrap();
+    }
+    for input in [
+        batch(
+            3 * SECOND,
+            vec![
+                pos(3 * SECOND, 5, 0xabc101, -869976000),
+                command(3 * SECOND, 10, generation, frame.sequence, 1),
+            ],
+        ),
+        batch(4 * SECOND, vec![pos(4 * SECOND, 6, 0xabc101, -869964000)]),
+    ] {
+        out.push(session.apply(&input).unwrap().evidence);
+    }
+    let head = format!(
+        "{:?}",
+        oa_regional_session::runtime::regional_entry_checkpoint(&session.runtime)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    (out, session.into_log().into_inner(), head)
+}
+
+// Derivation: a refusal at a console limit is recorded on the live entry chain and is not in the
+// input log (OA-REG-082), so a replay of the log makes a chain without it. Every frame's evidence
+// carries the digest of the entry chain, so the evidence of the frames after the refusal differs
+// between the live session and its replay, and so do the checkpoints. The same session with no
+// refusal replays identically. This records what the code does now; the row for the decision
+// (count the gap, or move the record off the chain) changes this test with it.
+// REQ: OA-REG-082
+#[test]
+fn a_limit_refusal_on_the_live_entry_chain_makes_the_replay_chain_differ() {
+    let (live, bytes, _) = live_with_a_limit_refusal(false);
+    assert_eq!(replay_audited(&bytes, "limit-control").unwrap(), live);
+    let (live, bytes, live_head) = live_with_a_limit_refusal(true);
+    let replayed = replay_audited(&bytes, "limit-refused").unwrap();
+    assert_eq!(replayed.len(), live.len());
+    let differing = live.iter().zip(&replayed).filter(|(a, b)| a != b).count();
+    assert!(differing > 0, "the live and replayed evidence agree");
+    assert!(!live_head.is_empty());
+}

@@ -975,6 +975,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // `FINAL NOT MONITORED STALE 1 UNCERTAIN 0 CAPACITY 0` under the heading, so those frame hashes differ and the output digest is now
 // ec2a68e4...53f2 (was e4a560bf...c4fc). The 300th frame's hash is unchanged. Cut proof: with the counts handed to the strip as
 // zero the old digest comes back exactly (checked).
+// Re-recorded (10 Dec 2026, row w3-03) for the font's `!`: the 300th frame draws a `CA!` tag, which drew the crossed box until
+// the font had the glyph, so its pixel hash is now ede7be02...680a (was 5214bee2...820c), and the output digest ebbd9542...b60e
+// (was ec2a68e4...53f2). Cut proof: with the `!` glyph removed from `font.rs` both old values come back exactly (checked).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -982,10 +985,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "5214bee2ba7e5f358d4c0b579d45762d056c9eecfbef4e8492661fcdbffe820c"
+        "ede7be026b23b805d56b8e1433365d12b20eaf6abe0bf55d61db6c4adbd3680a"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "ec2a68e46dd9fecb9797c0b5e59b69738a7182cb7243b0a91acf3f5a55f253f2"
+        "ebbd95420e72cca4b3bbfdd9605a48ff0a3c3812d5929afd6e529d91ad6ab60e"
     );
 }
