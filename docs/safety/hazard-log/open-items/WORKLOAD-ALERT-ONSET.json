@@ -1,5 +1,5 @@
 {
   "type": "UNMET",
   "id": "WORKLOAD-ALERT-ONSET",
-  "detail": "A conflict alert opens on the first cycle in conflict (OA-CA-012); no persistence or confirmation for borderline geometry. The severity grade is now written and drawn (OA-CA-073, OA-CA-074, OA-DSP-173) and the nuisance categories and alert load are counted on a recorded hour by the same tool (OA-REG-103); the counts on the committed public hour are taken on GitHub and not yet entered here. Mitigates HZ-CA-001 when closed."
+  "detail": "A conflict alert opens on the first cycle in conflict (OA-CA-012); no persistence or confirmation for borderline geometry. The severity grade is now written and drawn (OA-CA-074, OA-CA-075, OA-DSP-174) and the nuisance categories and alert load are counted on a recorded hour by the same tool (OA-REG-103); the counts on the committed public hour are taken on GitHub and not yet entered here. Mitigates HZ-CA-001 when closed."
 }

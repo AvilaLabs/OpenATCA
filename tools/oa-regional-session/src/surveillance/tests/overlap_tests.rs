@@ -561,7 +561,7 @@ fn the_lost_notice_moves_below_a_full_alert_list_and_stays_centred_for_a_shorter
     // At the session's 962 px minimum the 408 px notice (17 characters of 24 px) starts at 277
     // and the list's rows end 280 px from the left, so their ink (2 px in from each padded box)
     // is 3 px apart and the notice stays centred over even a full list.
-    // The rows now begin with the grade word, five characters wider (OA-CA-073), so at 962 px a full list
+    // The rows now begin with the grade word, five characters wider (OA-CA-074), so at 962 px a full list
     // reaches the notice and it moves below the list as it does at 800.
     assert_eq!(lost_notice_top(962, 600, 8), 448);
     assert_eq!(lost_notice_top(962, 600, 7), 428);

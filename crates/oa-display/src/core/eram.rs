@@ -697,7 +697,7 @@ mod tests {
 
     // A graded banner draws the marks of each row between its two names, in the alert colour, nothing for an empty
     // mark, and asks the list for exactly the texts it draws; the count of the rest is as before.
-    // REQ: OA-DSP-173
+    // REQ: OA-DSP-174
     #[test]
     fn a_graded_banner_draws_the_marks_between_the_names_and_counts_the_rest() {
         let pairs = [

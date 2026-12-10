@@ -733,12 +733,12 @@ This check is a library. No product binary runs it yet, and it has been run only
     of TC-TN06/04 Table 5. The next-step words are ours.
   - **Tests.** `crates/oa-demo-engine/tests/select.rs` (`an_entry_on_an_aircraft_the_position_does_not_own_is_refused_with_the_reason_and_the_next_step`),
     `crates/oa-demo-engine/tests/scenarios.rs` (`a_handoff_entry_out_of_turn_is_refused_by_name`).
-- **OA-DEMO-021** In a scenario the conflict alert banner and list name the scenario's own pair first, then the other open alerts
-  as before, and nothing more is marked on the scope for it. Starting a scenario sets the speed to 1x, and when the
+- **OA-DEMO-021** In a scenario the conflict alert banner lists its rows in the written order of OA-CA-074, most urgent
+  first, like the product's list and like free play, and nothing more is marked on the scope for the scenario's pair. Starting a scenario sets the speed to 1x, and when the
   scenario is worked from another position than the page had, the page's panel states the change and the scope does not.
-  - **Sources.** Ours, unsourced: the product orders alerts by time; the order here puts the pair the instruction text names where
-    the controller reads first. Next: confirm with controller play-tests.
-  - **Tests.** `crates/oa-demo-engine/tests/scenario_view.rs` (`the_scenarios_pair_is_listed_first_in_the_banner`),
+  - **Sources.** Ours, unsourced: the demo lists alerts as the product does (OA-CA-074); an earlier order that put the pair
+    the instruction text names first was taken out on review. Next: confirm with controller play-tests.
+  - **Tests.** `crates/oa-demo-engine/tests/scenario_view.rs` (`a_scenarios_banner_lists_the_most_urgent_first_like_the_product`),
     `tools/oa-web-demo/ci/test_entry.mjs`.
 - **OA-DEMO-022** The recorded demo places the alert tag above a data block and the block's fourth row, the destination, with the
   block in the product's placement (`oa-display::block_places` rings), so neither is drawn over another block. Over 60

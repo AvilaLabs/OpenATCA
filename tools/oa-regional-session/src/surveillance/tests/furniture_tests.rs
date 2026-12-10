@@ -335,7 +335,7 @@ fn the_step_line_stands_under_the_word_at_a_pinned_gap_on_the_same_centre() {
 // is that the word keeps clear by ink (OA-DSP-124), and the gap measured here is 3 px, on x, at
 // the one pair whose padded boxes overlap: the word's left end (279 px) and the end of the MSAW or
 // CA list row beside it (280 px).
-// The CA list rows now begin with the grade word (five more characters, OA-CA-073), so a full CA list
+// The CA list rows now begin with the grade word (five more characters, OA-CA-074), so a full CA list
 // reaches the word and the word moves below it (the next test); the 3 px case is the MSAW list's, whose rows
 // are as wide as they were.
 // Mutation killed: make `append_lost_notice` keep clear by padded bounds (the word then moves,
@@ -365,7 +365,7 @@ fn at_962_by_600_the_word_and_a_row_overlap_by_padded_box_and_stand_three_px_apa
 
 // With a full CA list at 962 x 600 the grade word makes its rows reach the word, so the word moves below the
 // list and keeps clear of every row by ink.
-// REQ: OA-DSP-124, OA-CA-073
+// REQ: OA-DSP-124, OA-CA-074
 #[test]
 fn at_962_by_600_a_full_ca_list_moves_the_word_below_it_clear_by_ink() {
     let s = session_at(962, 600).expect("session");

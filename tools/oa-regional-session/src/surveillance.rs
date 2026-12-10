@@ -1964,20 +1964,40 @@ fn rate_to_q4(rate_fpm: i32) -> i16 {
 const REPORT_RATE_GIVEN_NS: i64 = 25_000_000_000;
 
 /// A measurement's (row w2-72, rule A') vertical acceleration for the margin of an aged reported
-/// rate, feet per minute per second; zero (the default, and every session but a measurement's) is
-/// the rule above.
+/// rate, feet per minute per second; zero (the default) is the rule above. Compiled only with the
+/// `measure` feature, which no product program turns on: a product build has no setter.
+#[cfg(feature = "measure")]
 static MEASUREMENT_AGED_RATE_FPM_PER_S: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(0);
 
-/// With [`MEASUREMENT_AGED_RATE_FPM_PER_S`] set, an aircraft keeps its reported rate for this long,
+/// With a measurement's acceleration set, an aircraft keeps its reported rate for this long,
 /// nanoseconds.
+#[cfg(feature = "measure")]
 const MEASUREMENT_AGED_RATE_WINDOW_NS: i64 = 600_000_000_000;
 
 /// Has the sessions of this process keep the last reported rate of an aircraft however old, with a
 /// margin that grows `fpm_per_s` feet per minute each second of its age (capped at the default
 /// bound), for the measurement of rule A'. Not for a live session.
+#[cfg(feature = "measure")]
 pub fn set_measurement_aged_rate_fpm_per_s(fpm_per_s: u32) {
     MEASUREMENT_AGED_RATE_FPM_PER_S.store(fpm_per_s, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The acceleration in force and the longest age of the rate it keeps: the measurement's when the
+/// `measure` feature set one, else none (zero) and [`REPORT_RATE_GIVEN_NS`].
+#[cfg(feature = "measure")]
+fn aged_rate() -> (u32, i64) {
+    let fpm_per_s = MEASUREMENT_AGED_RATE_FPM_PER_S.load(core::sync::atomic::Ordering::Relaxed);
+    if fpm_per_s == 0 {
+        (0, REPORT_RATE_GIVEN_NS)
+    } else {
+        (fpm_per_s, MEASUREMENT_AGED_RATE_WINDOW_NS)
+    }
+}
+
+#[cfg(not(feature = "measure"))]
+const fn aged_rate() -> (u32, i64) {
+    (0, REPORT_RATE_GIVEN_NS)
 }
 
 /// What the margin round a reported vertical rate grows by for each second of the age of the report,
@@ -2007,12 +2027,7 @@ fn reported_rate_outcome(s: &Surveillance, address: u32, time_ns: i64) -> ((i16,
     let Some(known) = s.baro_seen.get(&address) else {
         return (NONE, 1);
     };
-    let aged = MEASUREMENT_AGED_RATE_FPM_PER_S.load(core::sync::atomic::Ordering::Relaxed);
-    let window = if aged == 0 {
-        REPORT_RATE_GIVEN_NS
-    } else {
-        MEASUREMENT_AGED_RATE_WINDOW_NS
-    };
+    let (aged, window) = aged_rate();
     let Some(rate_fpm) = known.own.rate_fpm_within(time_ns, window) else {
         return (NONE, 2);
     };
@@ -5042,7 +5057,7 @@ fn render_ca_list_with(
         return Ok(CaListStats::default());
     }
     let mut order: Vec<&(oa_ca::Alert, CaPairState)> = pairs.iter().collect();
-    // The written order (OA-CA-073): grade, then time to loss, then time open. Stable: of two
+    // The written order (OA-CA-074): grade, then time to loss, then time open. Stable: of two
     // alerts alike in all three, the pair that cannot be drawn comes first, then alert order.
     order.sort_by(|(a, a_state), (b, b_state)| {
         oa_ca::grade::list_order_cmp(a, b).then_with(|| {
@@ -19231,7 +19246,7 @@ mod tests {
     }
 
     /// A row of the CA list without the word of its grade and the space after it, when it begins
-    /// with one (OA-DSP-173); any other text as it is.
+    /// with one (OA-DSP-174); any other text as it is.
     fn bare(row: &str) -> String {
         for word in ["ADV", "CAUT", "WARN"] {
             if let Some(rest) = row.strip_prefix(word) {
@@ -19825,10 +19840,10 @@ mod tests {
         (list_texts(&list), stats)
     }
 
-    // The list is in the written order of OA-CA-073 on a frame with more alerts than rows, and the
+    // The list is in the written order of OA-CA-074 on a frame with more alerts than rows, and the
     // heading counts the ones left off. Mutation killed: an order by input, by address or by time
     // open alone, a list that drops the most severe alert, or a heading that does not count.
-    // REQ: OA-CA-073, OA-DSP-173
+    // REQ: OA-CA-074, OA-DSP-174
     #[test]
     fn the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit() {
         let (_, template, _) = pair_session();
@@ -19904,7 +19919,7 @@ mod tests {
 
     // The grade of an alert is the word of its row, the tag of its label and of its blocks, all one
     // answer of `oa_ca::grade`; a block's tag is that of the higher grade of its alerts.
-    // REQ: OA-CA-073, OA-DSP-173
+    // REQ: OA-CA-074, OA-DSP-174
     #[test]
     fn the_row_the_label_and_the_block_tags_carry_the_one_grade() {
         use oa_ca::grade::{grade_now, Grade};

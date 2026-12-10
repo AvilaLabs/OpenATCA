@@ -592,7 +592,7 @@ fn both_aircraft_of_a_conflict_pair_carry_a_red_ca_that_keeps_flashing() {
     let mut ca = replay_ca_new(8, 600 * S).unwrap();
     // On the whole second the flash is in its on half: both tags are there, red.
     assert_eq!(tagged_frame(&mut r, &mut ca, &store, T0 + 10 * S), 1);
-    // Both carry the one grade tag of the pair, here the warning (OA-CA-073).
+    // Both carry the one grade tag of the pair, here the warning (OA-CA-074).
     assert_eq!(
         tag_rows(&r),
         vec![("CA!!".to_string(), oa_display::palette::ALERT); 2]

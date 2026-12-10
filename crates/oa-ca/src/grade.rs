@@ -1,4 +1,4 @@
-//! The severity grade and the list order of a conflict alert (OA-CA-073). Core (pure).
+//! The severity grade and the list order of a conflict alert (OA-CA-074). Core (pure).
 //!
 //! NTSB AIR-26-02 recommends (A-26-20) that the conflict alert be made "more salient and
 //! meaningful ... based on the severity of the conflict triggering the alert", because the DCA
@@ -13,11 +13,10 @@
 //! * [`Grade::Caution`]: within [`CAUTION_TTL_S`] seconds.
 //! * [`Grade::Advisory`]: later than that.
 //!
-//! A grade is fixed when the alert opens: for the first [`GRADE_HOLD_NS`] the grade is the one of
-//! the time to loss at the first cycle, however the later cycles move the peak, so it cannot
-//! change between the cycles in which the controller first sees it. After that the grade follows
-//! the most urgent prediction of the alert, which only ever gets sooner, so a grade never falls
-//! while the alert is open.
+//! A grade is the one of the most urgent prediction of the alert, which only ever gets sooner, so
+//! a grade rises at once, in the cycle that finds the loss sooner, and never falls while the
+//! alert is open. A time that is not a number grades [`Grade::Warning`] and lists first: an alert
+//! whose urgency is unknown is shown as the most urgent, never the least.
 
 use crate::solve::closest_time;
 use crate::types::{Alert, CaTrack};
@@ -30,10 +29,6 @@ pub const WARNING_TTL_S: f32 = 30.0;
 /// Time to loss at or under which the grade is [`Grade::Caution`], seconds. Ours: twice
 /// [`WARNING_TTL_S`].
 pub const CAUTION_TTL_S: f32 = 60.0;
-/// How long an alert holds the grade of its first cycle, nanoseconds: one en route update, 12 s
-/// (the period of the en route radar update in TC-07/22).
-pub const GRADE_HOLD_NS: i64 = 12_000_000_000;
-
 /// The severity of a conflict alert, least to most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -45,9 +40,9 @@ pub enum Grade {
 
 impl Grade {
     /// The grade of a time to loss, seconds; zero is a loss now. A time that is not a number is
-    /// the least urgent, never the most.
+    /// the most urgent, never the least.
     pub fn of_ttl(ttl_s: f32) -> Grade {
-        if ttl_s <= WARNING_TTL_S {
+        if ttl_s.is_nan() || ttl_s <= WARNING_TTL_S {
             Grade::Warning
         } else if ttl_s <= CAUTION_TTL_S {
             Grade::Caution
@@ -89,40 +84,38 @@ impl Grade {
     }
 }
 
-/// The grade of `alert` at `now_ns`. Fixed for [`GRADE_HOLD_NS`] after the alert's start, and
-/// never lower later than it was before.
-pub fn grade_at(alert: &Alert, now_ns: i64) -> Grade {
-    let first = Grade::of_ttl(alert.ttl_first_s);
-    if now_ns.saturating_sub(alert.start_ns) < GRADE_HOLD_NS {
-        return first;
-    }
-    first.max(Grade::of_ttl(alert.ttl_peak_s))
+/// The grade of `alert`: that of its most urgent prediction, so one that finds the loss sooner
+/// raises it in that cycle, and it is never lower later than it was before.
+pub fn grade_at(alert: &Alert) -> Grade {
+    core::cmp::max(
+        Grade::of_ttl(alert.ttl_first_s),
+        Grade::of_ttl(alert.ttl_peak_s),
+    )
 }
 
 /// The time to loss the list orders by, seconds: the most urgent prediction of the alert; a
-/// value that is not a number is the latest possible.
+/// value that is not a number is the soonest possible, so it is listed first in its grade.
 fn ttl_key(alert: &Alert) -> f32 {
-    let t = alert.ttl_peak_s.min(alert.ttl_first_s);
-    if t.is_nan() {
-        f32::INFINITY
+    if alert.ttl_peak_s.is_nan() || alert.ttl_first_s.is_nan() {
+        f32::NEG_INFINITY
     } else {
-        t.max(0.0)
+        oa_math::max_f32(oa_math::min_f32(alert.ttl_peak_s, alert.ttl_first_s), 0.0)
     }
 }
 
-/// The grade of an open alert at its own last cycle, which for an alert on a list is the cycle
-/// being shown: what the list, the connector, the block and the sound all read.
+/// The grade of an open alert, which for an alert on a list is what the list, the connector, the
+/// block and the sound all read.
 pub fn grade_now(alert: &Alert) -> Grade {
-    grade_at(alert, alert.end_ns)
+    grade_at(alert)
 }
 
-/// The order of the alert lists (OA-CA-073) without a last tie-break: the higher grade first, then
+/// The order of the alert lists (OA-CA-074) without a last tie-break: the higher grade first, then
 /// the sooner loss, then the alert open the longer. `Less` is listed first; alerts that compare
 /// `Equal` keep the order the caller gives them.
 pub fn list_order_cmp(a: &Alert, b: &Alert) -> Ordering {
     grade_now(b)
         .cmp(&grade_now(a))
-        .then_with(|| ttl_key(a).total_cmp(&ttl_key(b)))
+        .then_with(|| oa_math::cmp_canon_f32(ttl_key(a), ttl_key(b)))
         .then_with(|| a.start_ns.cmp(&b.start_ns))
 }
 
@@ -131,10 +124,10 @@ pub fn list_order(a: &Alert, b: &Alert) -> Ordering {
     list_order_cmp(a, b).then_with(|| (a.addr_a, a.addr_b).cmp(&(b.addr_a, b.addr_b)))
 }
 
-/// True when the two tracks are moving apart, or not relative to each other, on the straight
-/// lines the alert predicts: the time of the closest approach is now (the solver's own
-/// [`closest_time`]). Such a pair is no reason for a sound (OA-CA-074): an alert that is open
-/// because the two are inside the limits still shows, but does not sound.
+/// True when the two tracks are moving apart, or not relative to each other, in the horizontal
+/// plane on the straight lines the alert predicts: the time of the closest approach is now (the
+/// solver's own [`closest_time`]). Only a measurement classifier today (OA-CA-075): nothing in the
+/// product calls it, and it ignores the vertical, so a pair closing vertically reads as diverging.
 pub fn pair_diverging(a: &CaTrack, b: &CaTrack) -> bool {
     let mean_lat = (a.lat_deg + b.lat_deg) / 2.0;
     let cos = oa_math::cos(mean_lat * (core::f64::consts::PI / 180.0));

@@ -650,9 +650,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-103** `regional-nuisance` also prints, for the clip, the load of the alert lists and the alarms the sound list
   would have made (rows w2-72 and w2-69), and counts the conflict alerts in the FAA's seven nuisance categories
   (FAA TC-07/22, HFES 2008) as far as a recording can tell them apart. Each frame the open alerts are put in the
-  written order of OA-CA-073 and the first eight have a row: the report gives the open alerts in a frame (mean, most,
+  written order of OA-CA-074 and the first eight have a row: the report gives the open alerts in a frame (mean, most,
   and the number of frames at each count), the alerts that held a row when they opened, that waited for one and that never held
-  one, and the worst wait for a row. An alert sounds in a frame in which its pair is not diverging (OA-CA-074) and a
+  one, and the worst wait for a row. An alert sounds in a frame in which its pair is not diverging (OA-CA-075) and a
   pair with no track in the frame sounds; the report gives the alarms per hour and by grade. Acted on is a proxy,
   stated in the report, since a replay has no controller: the alert sounded and ended because its pair left conflict
   (not a ground report, a change of key or the end of the clip) after a life of at least 20 s. The categories are

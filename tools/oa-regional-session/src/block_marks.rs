@@ -153,7 +153,7 @@ pub(crate) fn scene_marks_into(
 ) {
     out.alerts.clear();
     for alert in conflicts {
-        // An aircraft in two alerts shows the higher grade (OA-DSP-173).
+        // An aircraft in two alerts shows the higher grade (OA-DSP-174).
         let grade = oa_ca::grade::grade_now(alert).rank();
         for address in [alert.addr_a, alert.addr_b] {
             mark(&mut out.alerts, address, |entry| {

@@ -2286,7 +2286,7 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     - SHA-256 gives integrity, not authentication.
     - Replay restarts from the beginning, with no process state, supervision or failover.
     - The sealed-data guard has no hard-link exception.
-- **OA-DSP-173** The grade of a conflict alert (OA-CA-073) is drawn on the list, the label and the block, and the lists
+- **OA-DSP-174** The grade of a conflict alert (OA-CA-074) is drawn on the list, the label and the block, and the lists
   show the written order (row w2-72). Every drawn word comes from `oa_ca::grade::Grade`, one answer for all of them.
   - **List.** A row of the CA list begins with the grade word and a space: `WARN`, `CAUT` or `ADV`, as wide as
     four characters, so a row is at most 38 characters (the heading's width). Rows are in the order of
@@ -2297,8 +2297,8 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     `CA!!` by the grade (`traffic::CA_TAGS`, equal to `Grade::tag`); an aircraft in two alerts shows the higher. A
     grade of 0 (no grade given) draws `CA`. `is_alert_tag_line` accepts the three.
   - **Demo.** The conflict alert banner of the ERAM look puts `!` or `!!` between the two names of a row (nothing for
-    an advisory) and lists its rows in the same order; `+<k> MORE` counts the rest. The one exception is the pair of the scenario
-    being worked, which the demo keeps first (OA-DEMO-021); it is a demo guide, off in free play.
+    an advisory) and lists its rows in the same order, in a scenario as in free play; `+<k> MORE` counts the rest. The demo has
+    no place of its own for the pair of the scenario being worked.
   - **Not here.** Approach runway verification (JO 7110.65 5-14-9) is held, by Connor's decision of 9 Dec 2026: held 9 Dec:
     terminal function, not in the en route demo scope.
   - **Tests.** `the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit` and

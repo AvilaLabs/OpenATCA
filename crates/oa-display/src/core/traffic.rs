@@ -1681,7 +1681,7 @@ pub struct BlockAlertMark {
     /// The route conformance tag (`RTE`), after `ALT`, never in place of any other.
     pub route: AlertState,
     /// The grade of the conflict alert on this aircraft, 1 to 3 (`oa_ca::grade::Grade::rank`), or
-    /// 0 when it has none: the tag is `CA`, `CA!` or `CA!!` by the grade (OA-CA-073, OA-DSP-173).
+    /// 0 when it has none: the tag is `CA`, `CA!` or `CA!!` by the grade (OA-CA-074, OA-DSP-174).
     pub conflict_grade: u8,
 }
 

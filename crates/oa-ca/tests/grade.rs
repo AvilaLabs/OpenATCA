@@ -1,5 +1,5 @@
-//! The severity grade and the list order of a conflict alert (OA-CA-073) and the test for a pair
-//! moving apart (OA-CA-074). Every time and distance is a SYNTHETIC TEST VALUE.
+//! The severity grade and the list order of a conflict alert (OA-CA-074) and the test for a pair
+//! moving apart (OA-CA-075). Every time and distance is a SYNTHETIC TEST VALUE.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -10,7 +10,7 @@
 use core::cmp::Ordering;
 use oa_ca::grade::{
     grade_at, grade_now, list_order, list_order_cmp, pair_diverging, Grade, CAUTION_TTL_S,
-    GRADE_HOLD_NS, WARNING_TTL_S,
+    WARNING_TTL_S,
 };
 use oa_ca::{Alert, CaTrack};
 
@@ -60,7 +60,7 @@ fn track(lat: f64, lon: f64, east: f32, north: f32) -> CaTrack {
     }
 }
 
-// REQ: OA-CA-073
+// REQ: OA-CA-074
 #[test]
 fn the_grade_follows_the_time_to_loss_at_the_two_limits() {
     assert_eq!(Grade::of_ttl(0.0), Grade::Warning);
@@ -68,28 +68,25 @@ fn the_grade_follows_the_time_to_loss_at_the_two_limits() {
     assert_eq!(Grade::of_ttl(WARNING_TTL_S + 0.5), Grade::Caution);
     assert_eq!(Grade::of_ttl(CAUTION_TTL_S), Grade::Caution);
     assert_eq!(Grade::of_ttl(CAUTION_TTL_S + 0.5), Grade::Advisory);
-    // A time that is not a number is the least urgent grade, never the most.
-    assert_eq!(Grade::of_ttl(f32::NAN), Grade::Advisory);
+    // A time that is not a number is the most urgent grade, never the least.
+    assert_eq!(Grade::of_ttl(f32::NAN), Grade::Warning);
     assert_eq!(Grade::of_ttl(f32::INFINITY), Grade::Advisory);
     assert!(Grade::Warning > Grade::Caution && Grade::Caution > Grade::Advisory);
 }
 
-// REQ: OA-CA-073
+// REQ: OA-CA-074
 #[test]
-fn a_grade_never_changes_in_the_first_cycles_of_an_alert() {
-    // The alert opens at 100 s with 90 s to loss; the next cycles find the loss 20 s away.
+fn a_grade_rises_in_the_cycle_that_finds_the_loss_sooner() {
+    // The alert opens at 100 s with 90 s to loss; the next cycle, 1 s on, finds the loss 5 s away.
     let mut a = alert(1, 2, 100, 90.0, 90.0);
-    let at_open = grade_at(&a, 100 * S);
-    assert_eq!(at_open, Grade::Advisory);
-    a.ttl_peak_s = 20.0;
-    for t in [100 * S, 105 * S, 111 * S, 100 * S + GRADE_HOLD_NS - 1] {
-        assert_eq!(grade_at(&a, t), at_open, "at {t}");
-    }
-    // After the hold the grade takes the sooner loss.
-    assert_eq!(grade_at(&a, 100 * S + GRADE_HOLD_NS), Grade::Warning);
+    assert_eq!(grade_at(&a), Grade::Advisory);
+    a.ttl_peak_s = 5.0;
+    a.end_ns = 101 * S;
+    assert_eq!(grade_at(&a), Grade::Warning);
+    assert_eq!(grade_now(&a), Grade::Warning);
 }
 
-// REQ: OA-CA-073
+// REQ: OA-CA-074
 #[test]
 fn a_grade_never_falls_while_the_alert_is_open() {
     let mut a = alert(1, 2, 0, 50.0, 50.0);
@@ -100,18 +97,17 @@ fn a_grade_never_falls_while_the_alert_is_open() {
         .enumerate()
     {
         a.ttl_peak_s = peak;
-        let g = grade_at(&a, (step as i64 + 1) * 10 * S);
+        let g = grade_at(&a);
         assert!(g >= last, "step {step}");
         last = g;
     }
     assert_eq!(last, Grade::Warning);
-    // An alert that opened at Warning stays there however late the clock reads.
+    // An alert that opened at Warning stays there.
     let w = alert(1, 2, 0, 5.0, 5.0);
-    assert_eq!(grade_at(&w, 0), Grade::Warning);
-    assert_eq!(grade_at(&w, 3_600 * S), Grade::Warning);
+    assert_eq!(grade_at(&w), Grade::Warning);
 }
 
-// REQ: OA-CA-073
+// REQ: OA-CA-074
 #[test]
 fn the_list_is_ordered_by_grade_then_time_to_loss_then_time_open() {
     let mut v = vec![
@@ -132,24 +128,28 @@ fn the_list_is_ordered_by_grade_then_time_to_loss_then_time_open() {
     assert_eq!(list_order(&p, &p), Ordering::Equal);
 }
 
-// REQ: OA-CA-073
+// REQ: OA-CA-074
 #[test]
-fn a_time_that_is_not_a_number_sorts_last_in_its_grade() {
+fn a_time_that_is_not_a_number_grades_warning_and_sorts_first_in_its_grade() {
     let nan = alert(1, 2, 0, f32::NAN, f32::NAN);
-    let late = alert(3, 4, 50, 80.0, 80.0);
-    assert_eq!(list_order(&late, &nan), Ordering::Less);
+    let soon = alert(3, 4, 50, 5.0, 5.0);
+    let late = alert(5, 6, 50, 80.0, 80.0);
+    assert_eq!(grade_now(&nan), Grade::Warning);
+    assert_eq!(list_order(&nan, &soon), Ordering::Less);
+    assert_eq!(list_order(&nan, &late), Ordering::Less);
+    // Either time alone not a number is the same.
+    let half = alert(7, 8, 0, 90.0, f32::NAN);
+    assert_eq!(grade_now(&half), Grade::Warning);
+    assert_eq!(list_order(&half, &soon), Ordering::Less);
     // Without the address tie-break two alerts alike in grade, time and start are equal.
     let (p, q) = (alert(1, 2, 0, 20.0, 20.0), alert(1, 3, 0, 20.0, 20.0));
     assert_eq!(list_order_cmp(&p, &q), Ordering::Equal);
-    // The grade of a listed alert is the grade at its own last cycle.
-    let mut open = alert(1, 2, 0, 90.0, 20.0);
-    open.end_ns = 5 * S;
-    assert_eq!(grade_now(&open), Grade::Advisory);
-    open.end_ns = 30 * S;
+    // The grade of a listed alert follows its most urgent prediction.
+    let open = alert(1, 2, 0, 90.0, 20.0);
     assert_eq!(grade_now(&open), Grade::Warning);
 }
 
-// REQ: OA-CA-073
+// REQ: OA-CA-074
 #[test]
 fn the_tags_words_and_marks_differ_by_grade() {
     let all = [Grade::Advisory, Grade::Caution, Grade::Warning];
@@ -165,7 +165,7 @@ fn the_tags_words_and_marks_differ_by_grade() {
     }
 }
 
-// REQ: OA-CA-074
+// REQ: OA-CA-075
 #[test]
 fn a_pair_moving_apart_is_diverging_and_a_pair_closing_is_not() {
     // B is 10 km east of A. A flies east at 250 m/s and B west at 250 m/s: closing.
@@ -195,7 +195,7 @@ fn a_pair_moving_apart_is_diverging_and_a_pair_closing_is_not() {
     assert!(pair_diverging(&a, &b));
 }
 
-// REQ: OA-CA-074
+// REQ: OA-CA-075
 #[test]
 fn the_test_for_diverging_takes_the_short_way_over_the_antimeridian() {
     // 100 km apart over the antimeridian, closing: east of 179.8 and west of -179.8.

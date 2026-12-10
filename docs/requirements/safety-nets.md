@@ -550,26 +550,28 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     OA-REG-100.
 
 - **OA-CA-074** A conflict alert has a severity grade, and the alert lists have a written order (row w2-72). The grade
-  is `oa_ca::grade::grade_at` of the alert and the time: `Warning` for a loss of separation now or within 30 s,
-  `Caution` within 60 s, `Advisory` after that, from the time to loss at the first cycle. The grade is fixed when the
-  alert opens: for 12 s after its start (one en route update) it is the grade of the first cycle, however the later
-  cycles move the peak, so it cannot change between the first frames the controller sees. After that it follows the
-  most urgent prediction of the alert, which only gets sooner, so a grade never falls while the alert is open. A time
-  that is not a number is the least urgent grade. The lists are ordered by `list_order_cmp`: the higher grade first,
-  then the sooner time to loss, then the alert open the longer; `list_order` ends with the lower pair of addresses so
-  that equal alerts keep one order.
+  is `oa_ca::grade::grade_at` of the alert: `Warning` for a loss of separation now or within 30 s, `Caution` within
+  60 s, `Advisory` after that, from the most urgent time to loss the alert has predicted. That time only gets sooner,
+  so a grade rises in the cycle that finds the loss sooner (an alert that opens at `Advisory` and finds the loss 5 s
+  away on its next cycle is `Warning` on that cycle) and never falls while the alert is open. A time that is not a
+  number grades `Warning` and is listed first in its grade: an alert whose urgency is unknown is shown as the most
+  urgent. The lists are ordered by `list_order_cmp`: the higher grade first, then the sooner time to loss, then the
+  alert open the longer; `list_order` ends with the lower pair of addresses so that equal alerts keep one order.
   - **Source.** NTSB AIR-26-02 recommends (A-26-20) that the FAA make the conflict alert "more salient and meaningful ...
     based on the severity of the conflict triggering the alert", and records that the alert the DCA controllers heard
     was the same whichever of the three algorithms raised it (section 1.7.8.4). FAA TC-17/61 records supervisory
     controllers asking for a more salient conflict alert and a change of colour inside 3 miles. Neither gives a
-    grade or a threshold: the three grades, the two times (`WARNING_TTL_S`, `CAUTION_TTL_S`) and the 12 s hold
-    (`GRADE_HOLD_NS`) are Avila Labs' own, labelled ours, for a facility to adapt. The 20 s a controller needs to call
+    grade or a threshold: the three grades and the two times (`WARNING_TTL_S`, `CAUTION_TTL_S`) are Avila Labs' own, labelled ours, for a facility to adapt. The 20 s a controller needs to call
     and an aircraft to start to move (the FAA's nuisance criterion, HFES 2008) is the basis of the 30 s.
   - **Tests.** `crates/oa-ca/tests/grade.rs`.
-- **OA-CA-075** `oa_ca::grade::pair_diverging` says whether two tracks are moving apart, or at a steady distance, on the
-  straight lines the alert predicts: the time of closest approach of the solver (`closest_time`) is now. The sound of
-  a conflict alert is never made for a pair of which it is true (row w2-69); the alert itself is still listed and
-  drawn, because the pair is inside the limits. The shortest way over the antimeridian is taken. Tests: `crates/oa-ca/tests/grade.rs`.
+- **OA-CA-075** `oa_ca::grade::pair_diverging` says whether the horizontal distance of two tracks is not shrinking on the
+  straight lines the alert predicts: the time of closest approach of the solver (`closest_time`) is now. Today it is a
+  measurement classifier only (`tools/oa-regional-measure`, `scale_alert_load`): nothing in the product calls it, no
+  alert is silenced or withheld by it, and it ignores the vertical, so a pair closing vertically reads as diverging.
+  Silencing a sound for a diverging pair waits on the sound row (w2-69), and before it is wired the test must handle
+  a pair closing vertically, co-moving pairs (a relative speed under `STATIONARY_SPEED_MPS`) and turning pairs; a pair
+  is diverging only when both the horizontal and the vertical separation are increasing. The shortest way over the
+  antimeridian is taken. Tests: `crates/oa-ca/tests/grade.rs`.
 
 - **OA-CA-073** A flood of forged tracks cannot take the conflict-alert cycle's time or leave the real aircraft
   unscanned or unevaluated for long. The cycle is bounded in three places, each counted and each shown by the

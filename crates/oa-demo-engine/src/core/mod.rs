@@ -681,8 +681,6 @@ pub struct DemoEngine {
     handoffs: HandoffTable,
     /// Where each aircraft and its block was drawn in the last frame, for a click and the marks.
     drawn_aircraft: Vec<select::DrawnAircraft>,
-    /// The pair of aircraft of the scenario worked, which the alert list names first.
-    priority_pair: Option<(u32, u32)>,
     /// The job of the worked position in free play.
     job: jobs::JobState,
     /// The aircraft the pointer is on, and where the last click was (page state, never logged).
@@ -1102,7 +1100,6 @@ impl DemoEngine {
             handoffs: HandoffTable::new(),
             drawn_aircraft: Vec::with_capacity(cap),
             hover: None,
-            priority_pair: None,
             job: jobs::JobState::default(),
             last_click: None,
             ownership: Vec::with_capacity(handoff::MAX_HANDOFFS),
@@ -1546,7 +1543,7 @@ impl DemoEngine {
             marks.extend(shown(alert.addr).map(|address| (address, false, true)));
         }
         let merged = terrain::merge_marks(marks);
-        // The highest grade of the open conflict alerts that hold an aircraft (OA-DSP-173).
+        // The highest grade of the open conflict alerts that hold an aircraft (OA-DSP-174).
         let grade_of = |address: u32| -> u8 {
             if !self.ca_running() {
                 return 0;
@@ -1580,20 +1577,6 @@ impl DemoEngine {
                 conflict_grade: if conflict { grade_of(address) } else { 0 },
             })
             .collect()
-    }
-
-    /// Whether a row of the alert list, `CALLSIGN/CALLSIGN`, is the pair of the scenario being worked: it is listed
-    /// first. Nothing else is marked: the blocks carry the tags the product draws.
-    fn is_scenario_pair(&self, row: &str) -> bool {
-        let Some((a, b)) = self.priority_pair else {
-            return false;
-        };
-        is_pair_row(row, &self.name_of(a), &self.name_of(b))
-    }
-
-    /// The pair of aircraft a scenario is about, by their addresses, or none in free play.
-    pub fn set_scenario_pair(&mut self, pair: Option<(u32, u32)>) {
-        self.priority_pair = pair;
     }
 
     /// What each open conflict alert is on the scope, in alert order: the callsigns of the pair, where
@@ -1708,22 +1691,18 @@ impl DemoEngine {
 
     /// The conflict alert banner of the ERAM look in place of the corner list: a framed `CONFLICT ALERT` and a row for
     /// each pair naming both aircraft, under the status block at the left of the scope. Every open pair is named,
-    /// in the written order (OA-CA-073), each row with the marks of its grade (`!`, `!!`) between the two names.
+    /// in the written order (OA-CA-074), each row with the marks of its grade (`!`, `!!`) between the two names.
     fn draw_ca_banner(
         &mut self,
         pairs: &[(String, CaPair, oa_ca::Alert)],
     ) -> Result<(), DisplayError> {
         let mut order: Vec<&(String, CaPair, oa_ca::Alert)> = pairs.iter().collect();
-        // The pair of the scenario being worked first (OA-DEMO-021, the demo's own guide and the one exception to
-        // the written order); the rest in the written order (OA-CA-073), the ones that cannot be seen first of those
+        // The written order (OA-CA-074), as the product lists them, the ones that cannot be seen first of those
         // alike in it.
-        order.sort_by(|(a_row, a_state, a), (b_row, b_state, b)| {
-            (!self.is_scenario_pair(a_row))
-                .cmp(&!self.is_scenario_pair(b_row))
-                .then_with(|| oa_ca::grade::list_order_cmp(a, b))
-                .then_with(|| {
-                    matches!(a_state, CaPair::Drawn).cmp(&matches!(b_state, CaPair::Drawn))
-                })
+        order.sort_by(|(_, a_state, a), (_, b_state, b)| {
+            oa_ca::grade::list_order_cmp(a, b).then_with(|| {
+                matches!(a_state, CaPair::Drawn).cmp(&matches!(b_state, CaPair::Drawn))
+            })
         });
         let rows: Vec<(&str, &str, &str)> = order
             .iter()
@@ -3415,12 +3394,6 @@ fn unit_of(word: &str) -> Option<DemoUnit> {
     .find(|unit| unit.name() == word)
 }
 
-/// Whether a row of the alert list, `CALLSIGN/CALLSIGN`, names exactly this pair, in either order.
-fn is_pair_row(row: &str, a: &str, b: &str) -> bool {
-    row.split_once('/')
-        .is_some_and(|(x, y)| (x == a && y == b) || (x == b && y == a))
-}
-
 /// A word that may be a flight identifier: a callsign or a computer ID, letters and digits.
 fn is_flid(word: &str) -> bool {
     (1..=8).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -5109,17 +5082,6 @@ mod tests {
         );
         assert_eq!(super::block_bounds(&list, 1, 3, None), rows);
         Ok(())
-    }
-    // The row of the scenario's pair is the two callsigns in either order, and a row with one of them is not.
-    // REQ: OA-DEMO-021
-    #[test]
-    fn a_row_is_the_scenarios_pair_only_when_it_names_both() {
-        assert!(super::is_pair_row("DAL530/UAL1305", "DAL530", "UAL1305"));
-        assert!(super::is_pair_row("UAL1305/DAL530", "DAL530", "UAL1305"));
-        assert!(!super::is_pair_row("DAL530/UAL1", "DAL530", "UAL1305"));
-        assert!(!super::is_pair_row("XYZ1/UAL1305", "DAL530", "UAL1305"));
-        assert!(!super::is_pair_row("DAL530/DAL530", "DAL530", "UAL1305"));
-        assert!(!super::is_pair_row("DAL530UAL1305", "DAL530", "UAL1305"));
     }
     // A place whose leader line would run through another block is not taken while another is
     // free. REQ: OA-DSP-149

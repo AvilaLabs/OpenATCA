@@ -75,7 +75,7 @@ pub struct Scenario {
     pub first_event_ms: u64,
     /// The time of the last event of the scenario's outcome.
     pub last_event_ms: u64,
-    /// The two aircraft the scenario is about, when it is about a pair: the alert list names their alert first.
+    /// The two aircraft the scenario is about, when it is about a pair: the instruction text is about; the alert list lists them in the written order like any other.
     pub pair: Option<(u32, u32)>,
     /// The neighbours' actions, in time order.
     pub events: &'static [Event],
@@ -334,9 +334,6 @@ impl Session {
             next_event: 0,
             entries: Vec::new(),
         };
-        session
-            .engine
-            .set_scenario_pair(scenario.and_then(|s| s.pair));
         session.engine.set_job_loop(scenario.is_none());
         session.apply_due_events()?;
         let start = scenario.map_or(0, Scenario::start_ms);

@@ -1,7 +1,7 @@
 {
   "id": "HZ-DISPLAY-003",
   "function": "traffic_and_safety_status_display",
-  "cause": "The ERAM look or its altitude filter drops, reorders or misdraws a field of a data block, hides an aircraft the position is responsible for, or draws the conflict alert banner without both aircraft or over the traffic, or a click, hover or entry acts on another aircraft than the controller named, or on one the position does not own. The order, grade or sound of a safety-net alert misleads the controller: the most urgent alert is listed below the rows or looks the same as a routine one, a grade changes as the alert fires or falls while the conflict is still developing, a sound is made for a pair that is moving apart until the controller stops trusting it (NTSB AIR-26-02 reports exactly that at DCA), a sound is lost because the sink failed without notice, or a volume or mute control silences a safety alarm. The grades, their two times and the 12 s hold are Avila Labs' own values, not an FAA standard; no source gives them.",
+  "cause": "The ERAM look or its altitude filter drops, reorders or misdraws a field of a data block, hides an aircraft the position is responsible for, or draws the conflict alert banner without both aircraft or over the traffic, or a click, hover or entry acts on another aircraft than the controller named, or on one the position does not own. The order, grade or sound of a safety-net alert misleads the controller: the most urgent alert is listed below the rows or looks the same as a routine one, a grade is held below what the alert has found or falls while the conflict is still developing, a sound is made for a pair that is moving apart until the controller stops trusting it (NTSB AIR-26-02 reports exactly that at DCA), a sound is lost because the sink failed without notice, or a volume or mute control silences a safety alarm. The grades and their two times are Avila Labs' own values, not an FAA standard; no source gives them.",
   "effect": "A controller may misread an aircraft's altitude or identity, or not see an aircraft or an alert that is present. The controller may also be slower to notice or to rank a developing loss of separation, or may discount a real alert.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -24,9 +24,9 @@
     "OA-DEMO-027",
     "OA-UI-033",
     "OA-UI-038",
-    "OA-CA-073",
     "OA-CA-074",
-    "OA-DSP-173"
+    "OA-CA-075",
+    "OA-DSP-174"
   ],
   "source_refs": [
     {
@@ -39,11 +39,11 @@
     },
     {
       "document": "docs/requirements/safety-nets.md",
-      "locator": "OA-CA-073 and OA-CA-074"
+      "locator": "OA-CA-074 and OA-CA-075"
     },
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DSP-173"
+      "locator": "OA-DSP-174"
     }
   ],
   "verification_refs": [
@@ -125,7 +125,7 @@
     {
       "requirement_id": "OA-DEMO-021",
       "file": "crates/oa-demo-engine/tests/scenario_view.rs",
-      "test_name": "the_scenarios_pair_is_listed_first_in_the_banner"
+      "test_name": "a_scenarios_banner_lists_the_most_urgent_first_like_the_product"
     },
     {
       "requirement_id": "OA-DEMO-022",
@@ -203,52 +203,52 @@
       "test_name": "the_response_area_reads_out_the_flight_plan_of_the_selected_aircraft"
     },
     {
-      "requirement_id": "OA-CA-073",
+      "requirement_id": "OA-CA-074",
       "file": "crates/oa-ca/tests/grade.rs",
       "test_name": "the_grade_follows_the_time_to_loss_at_the_two_limits"
     },
     {
-      "requirement_id": "OA-CA-073",
+      "requirement_id": "OA-CA-074",
       "file": "crates/oa-ca/tests/grade.rs",
-      "test_name": "a_grade_never_changes_in_the_first_cycles_of_an_alert"
+      "test_name": "a_grade_rises_in_the_cycle_that_finds_the_loss_sooner"
     },
     {
-      "requirement_id": "OA-CA-073",
+      "requirement_id": "OA-CA-074",
       "file": "crates/oa-ca/tests/grade.rs",
       "test_name": "a_grade_never_falls_while_the_alert_is_open"
     },
     {
-      "requirement_id": "OA-CA-073",
+      "requirement_id": "OA-CA-074",
       "file": "crates/oa-ca/tests/grade.rs",
       "test_name": "the_list_is_ordered_by_grade_then_time_to_loss_then_time_open"
     },
     {
-      "requirement_id": "OA-CA-073",
+      "requirement_id": "OA-CA-074",
       "file": "crates/oa-ca/tests/grade.rs",
-      "test_name": "a_time_that_is_not_a_number_sorts_last_in_its_grade"
+      "test_name": "a_time_that_is_not_a_number_grades_warning_and_sorts_first_in_its_grade"
     },
     {
-      "requirement_id": "OA-CA-073",
+      "requirement_id": "OA-CA-074",
       "file": "crates/oa-ca/tests/grade.rs",
       "test_name": "the_tags_words_and_marks_differ_by_grade"
     },
     {
-      "requirement_id": "OA-CA-074",
+      "requirement_id": "OA-CA-075",
       "file": "crates/oa-ca/tests/grade.rs",
       "test_name": "a_pair_moving_apart_is_diverging_and_a_pair_closing_is_not"
     },
     {
-      "requirement_id": "OA-CA-074",
+      "requirement_id": "OA-CA-075",
       "file": "crates/oa-ca/tests/grade.rs",
       "test_name": "the_test_for_diverging_takes_the_short_way_over_the_antimeridian"
     },
     {
-      "requirement_id": "OA-DSP-173",
+      "requirement_id": "OA-DSP-174",
       "file": "tools/oa-regional-session/src/surveillance.rs",
       "test_name": "the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit"
     },
     {
-      "requirement_id": "OA-DSP-173",
+      "requirement_id": "OA-DSP-174",
       "file": "tools/oa-regional-session/src/surveillance.rs",
       "test_name": "the_row_the_label_and_the_block_tags_carry_the_one_grade"
     }

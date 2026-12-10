@@ -172,7 +172,7 @@ pub fn replay_ca_cycle(r: &Replay, ca: &mut ReplayCa, t_ns: i64) -> u64 {
     ca.cycles += 1;
     ca.marks.clear();
     for alert in oa_ca::ca_open(&ca.state) {
-        // An aircraft in two alerts takes the higher grade (OA-DSP-173).
+        // An aircraft in two alerts takes the higher grade (OA-DSP-174).
         let grade = oa_ca::grade::grade_now(alert).rank();
         for address in [alert.addr_a, alert.addr_b] {
             match ca.marks.binary_search_by_key(&address, |m| m.address) {

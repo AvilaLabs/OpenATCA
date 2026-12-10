@@ -77,59 +77,6 @@ fn scenario(owned: &Owned, choice: u32, seconds: usize) -> WebDemo {
     demo
 }
 
-/// The two names of the first row of the conflict alert banner, and how many rows the banner has: the texts after its title
-/// come two to a row, apart from the marks of a row's grade (`!`, `!!`), which stand between its names.
-fn banner(demo: &mut WebDemo) -> (Vec<String>, usize) {
-    demo.render().unwrap();
-    let texts = demo.scope_texts();
-    let at = texts
-        .iter()
-        .position(|t| t == "CONFLICT ALERT")
-        .expect("a banner");
-    let names: Vec<String> = texts[at + 1..]
-        .iter()
-        .take_while(|t| !t.is_empty() && !t.starts_with('+') && !t.starts_with('>'))
-        .filter(|t| !t.chars().all(|c| c == '!'))
-        .cloned()
-        .collect();
-    let rows = names.len() / 2;
-    (names.into_iter().take(2).collect(), rows)
-}
-
-// In a scenario its own pair is listed first in the conflict alert banner, though other alerts are open; the blocks keep the tags
-// the product draws and nothing else is marked.
-// REQ: OA-DEMO-021
-#[test]
-fn the_scenarios_pair_is_listed_first_in_the_banner() {
-    with_room(|| {
-        let owned = Owned::new();
-        let pair = |a: &str, b: &str, got: &[String]| got == [a, b] || got == [b, a];
-        for (choice, seconds, a, b) in [
-            (1 + 2 * 4, 185, "DAL530", "UAL1305"),
-            (3, 185, "UAL2050", "UAL1604"),
-        ] {
-            let mut demo = scenario(&owned, choice, seconds);
-            let (first, rows) = banner(&mut demo);
-            assert!(pair(a, b, &first), "{choice}: {first:?} of {rows} rows");
-            assert!(rows >= 1);
-        }
-        // With other alerts open, the first row of the same moment in free play is not the pair.
-        let mut busy = None;
-        for seconds in [185, 200, 230, 260, 300, 400, 600] {
-            let mut free = scenario(&owned, 8, 1_181 + seconds);
-            let (first, rows) = banner(&mut free);
-            if rows >= 2 && !pair("DAL530", "UAL1305", &first) {
-                busy = Some(seconds);
-                break;
-            }
-        }
-        assert!(
-            busy.is_some(),
-            "free play shows several alerts, the pair not first"
-        );
-    });
-}
-
 /// The grade rank of each listed row of the banner, top down (1 no mark, 2 `!`, 3 `!!`), and the count its last row
 /// gives of the pairs not listed: none when it has no such row.
 fn banner_grades(demo: &WebDemo) -> (Vec<u8>, Option<usize>) {
@@ -162,9 +109,29 @@ fn banner_grades(demo: &WebDemo) -> (Vec<u8>, Option<usize>) {
     (rows.into_iter().map(|r| r.1).collect(), more)
 }
 
+// In a scenario the banner lists its rows most urgent first like the product's list and like free play: the scenario's
+// own pair has no place of its own in it.
+// REQ: OA-DEMO-021, OA-DSP-174
+#[test]
+fn a_scenarios_banner_lists_the_most_urgent_first_like_the_product() {
+    with_room(|| {
+        let owned = Owned::new();
+        for (choice, seconds) in [(1 + 2 * 4, 185), (3, 185)] {
+            let mut demo = scenario(&owned, choice, seconds);
+            demo.render().unwrap();
+            let (grades, _) = banner_grades(&demo);
+            assert!(!grades.is_empty(), "{choice}: a banner with rows");
+            assert!(
+                grades.windows(2).all(|w| w[0] >= w[1]),
+                "{choice}: {grades:?} is not most urgent first"
+            );
+        }
+    });
+}
+
 // With more alerts open than the banner has rows, it lists the most urgent first, by the grade marks, and says how
-// many it left out. Free play, where no scenario pair is held first.
-// REQ: OA-CA-073, OA-DSP-173
+// many it left out.
+// REQ: OA-CA-074, OA-DSP-174
 #[test]
 fn a_banner_with_more_alerts_than_rows_lists_the_most_urgent_first_and_counts_the_rest() {
     with_room(|| {
