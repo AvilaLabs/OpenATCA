@@ -40,16 +40,26 @@ pub(crate) fn append_receipt(
     let _no_spawn = crate::probe_cycle::test_support::SPAWN_GATE
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = canonical_key(path);
     let mut gaps = GAPS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let slot = gap_slot(&mut gaps, path);
+    let identity = file_identity(path);
+    let slot = match gap_slot(&mut gaps, key, identity, expected.count == 0, MAX_GAP_PATHS) {
+        Some(slot) => slot,
+        None => return Err(io::Error::other(GAP_TABLE_FULL).into()),
+    };
     let before = slot.gap.lost;
     let result = oa_audit_log::shell::append_receipt_resuming(path, expected, event, &mut slot.gap);
     // Cumulative, so the monitor sees each new loss however many gaps were closed before.
-    slot.lost_total = slot
-        .lost_total
-        .saturating_add(slot.gap.lost.saturating_sub(before));
+    let lost = slot.gap.lost.saturating_sub(before);
+    slot.lost_total = slot.lost_total.saturating_add(lost);
+    if lost > 0 {
+        slot.last_event = Some(event);
+    }
+    if let Some(identity) = file_identity(path) {
+        slot.file_id = Some(identity);
+    }
     result
 }
 
@@ -58,23 +68,89 @@ pub(crate) fn append_receipt(
 struct GapSlot {
     gap: oa_audit_log::shell::Gap,
     lost_total: u64,
+    /// The last entry lost, whose principal, role and time a closing marker carries.
+    last_event: Option<Event>,
+    /// The file these figures are for, so a new file at the same path starts clean.
+    file_id: Option<(u64, u64)>,
 }
 
-/// The gaps of the audit files this process writes, by path. A gap belongs to the file, not to a
-/// runtime that holds its position, so a copy of the runtime sees the same one.
+/// The gaps of the audit files this process writes, by canonical path. A gap belongs to the file,
+/// not to a runtime that holds its position, so a copy of the runtime sees the same one.
 static GAPS: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, GapSlot>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
-/// Paths kept; past this, those with no open gap and nothing lost are forgotten.
+/// Paths kept. Past this, slots with nothing lost go first, then those whose gap is closed; one
+/// with an open gap is never dropped, and when every slot has one the append is refused with
+/// [`GAP_TABLE_FULL`], not recorded as if it had no bookkeeping.
 const MAX_GAP_PATHS: usize = 64;
 
-fn gap_slot<'a>(
-    gaps: &'a mut std::collections::BTreeMap<std::path::PathBuf, GapSlot>,
-    path: &std::path::Path,
-) -> &'a mut GapSlot {
-    if gaps.len() >= MAX_GAP_PATHS && !gaps.contains_key(path) {
-        gaps.retain(|_, slot| slot.lost_total > 0);
+/// What an append is refused with when the gap bookkeeping has no room for another path.
+const GAP_TABLE_FULL: &str = "audit chain bookkeeping is full; REPORT TO TECHNICIAN";
+
+use std::io;
+
+/// The path with its deepest existing ancestor made canonical and the rest kept as written, so the
+/// key is the same before the file and its directory exist and after, and for every alias of it.
+fn canonical_key(path: &std::path::Path) -> std::path::PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut rest = Vec::new();
+    let mut base = absolute.as_path();
+    loop {
+        if let Ok(canonical) = base.canonicalize() {
+            let mut key = canonical;
+            key.extend(rest.iter().rev());
+            return key;
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                base = parent;
+            }
+            _ => return absolute,
+        }
     }
-    gaps.entry(path.to_path_buf()).or_default()
+}
+
+#[cfg(unix)]
+fn file_identity(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_path: &std::path::Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// The slot of `key`, started clean when its file is new (created at genesis, or a different file
+/// than the one the figures were for). None when the table is full of open gaps.
+fn gap_slot(
+    gaps: &mut std::collections::BTreeMap<std::path::PathBuf, GapSlot>,
+    key: std::path::PathBuf,
+    identity: Option<(u64, u64)>,
+    at_genesis: bool,
+    max: usize,
+) -> Option<&mut GapSlot> {
+    if let Some(slot) = gaps.get_mut(&key) {
+        let replaced = match (slot.file_id, identity) {
+            (Some(old), Some(now)) => old != now,
+            (Some(_), None) => at_genesis,
+            _ => false,
+        };
+        if replaced {
+            *slot = GapSlot::default();
+        }
+    } else if gaps.len() >= max {
+        gaps.retain(|_, slot| slot.lost_total > 0);
+        if gaps.len() >= max {
+            gaps.retain(|_, slot| slot.gap.alarm());
+        }
+        if gaps.len() >= max {
+            return None;
+        }
+    }
+    Some(gaps.entry(key).or_default())
 }
 
 /// The open gap of the chain at `path` and the entries it has lost since the session began. A gap
@@ -84,10 +160,29 @@ pub(crate) fn chain_gap(path: &std::path::Path) -> (oa_audit_log::shell::Gap, u6
     let gaps = GAPS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    gaps.get(path)
+    gaps.get(&canonical_key(path))
         .map_or((oa_audit_log::shell::Gap::default(), 0), |slot| {
             (slot.gap, slot.lost_total)
         })
+}
+
+/// Ends the chain at `path`, which stands at `expected`: with a gap open, tries one last marker
+/// (no entry follows it). Returns the gap still open afterwards, if the marker could not be
+/// written, and the entries lost since the session began; the session's manifest carries both.
+pub(crate) fn close_chain(
+    path: &std::path::Path,
+    expected: oa_audit_core::Checkpoint,
+) -> (oa_audit_log::shell::Gap, u64) {
+    let mut gaps = GAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(slot) = gaps.get_mut(&canonical_key(path)) else {
+        return (oa_audit_log::shell::Gap::default(), 0);
+    };
+    if let Some(event) = slot.last_event.filter(|_| slot.gap.alarm()) {
+        let _ = oa_audit_log::shell::append_gap_marker(path, expected, &event, &mut slot.gap);
+    }
+    (slot.gap, slot.lost_total)
 }
 
 /// How an entry ended.
@@ -333,5 +428,136 @@ mod tests {
             [(Action::ChainGap, 40), (Action::ControllerEntry, 40)]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn event(time_ns: u64) -> Event {
+        let (target, target_len) = oa_audit_core::target(b"ENTRY gap").unwrap();
+        let (details, details_len) = oa_audit_core::details(b"gap").unwrap();
+        Event {
+            principal: 1,
+            role: Role::Operate,
+            action: Action::ControllerEntry,
+            target,
+            target_len,
+            time_ns,
+            details,
+            details_len,
+        }
+    }
+
+    fn fresh_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("oa-entry-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    // A session that ends with a gap open writes a last marker when the log takes it, and when it
+    // does not the gap and the count stay in what close_chain returns for the manifest.
+    // REQ: OA-AUDIT-006
+    #[test]
+    fn a_session_that_ends_with_a_gap_open_closes_it_or_reports_it() {
+        let dir = fresh_dir("close-gap");
+        let path = dir.join("entry-audit.log");
+        for time in [10, 20] {
+            assert!(append_receipt(&path, oa_audit_core::genesis(), event(time)).is_err());
+        }
+        // The log still cannot be written: the gap stays open and is reported.
+        let (open, total) = close_chain(&path, oa_audit_core::genesis());
+        assert_eq!(
+            (open.lost, open.first_ns, open.last_ns, total),
+            (2, 10, 20, 2)
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let (open, total) = close_chain(&path, oa_audit_core::genesis());
+        assert_eq!((open.alarm(), total), (false, 2));
+        let mut actions = Vec::new();
+        let end = oa_audit_core::Checkpoint {
+            count: 1,
+            ..oa_audit_core::genesis()
+        };
+        // The marker alone is on the chain; its tail is the one the verifier reports.
+        let _ = oa_audit_log::shell::read_records(&path, end, &mut |record| {
+            actions.push(record.event.action);
+        });
+        assert_eq!(actions, [Action::ChainGap]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The same file under two spellings of its path is one slot.
+    // REQ: OA-AUDIT-006
+    #[test]
+    fn the_gap_of_a_path_is_the_same_under_every_spelling_of_it() {
+        let dir = fresh_dir("alias");
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        let path = dir.join("a").join("entry-audit.log");
+        let alias = dir.join("a").join("..").join("a").join("entry-audit.log");
+        assert_eq!(canonical_key(&path), canonical_key(&alias));
+        // A directory made after the first failure does not change the key either.
+        let later = dir.join("b").join("entry-audit.log");
+        let before = canonical_key(&later);
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        assert_eq!(before, canonical_key(&later));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A file created at genesis where another stood starts with no gap of the old one.
+    // REQ: OA-AUDIT-006
+    #[test]
+    fn a_new_file_at_the_same_path_does_not_inherit_the_old_gap() {
+        let dir = fresh_dir("new-file");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("entry-audit.log");
+        let (first, _) = append_receipt(&path, oa_audit_core::genesis(), event(5)).unwrap();
+        assert_eq!(first.count, 1);
+        // Remove the file and fail the next genesis append so a gap opens on the old identity.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(append_receipt(&path, oa_audit_core::genesis(), event(6)).is_err());
+        assert_eq!(chain_gap(&path).0.lost, 1);
+        std::fs::remove_dir(&path).unwrap();
+        let (again, _) = append_receipt(&path, oa_audit_core::genesis(), event(7)).unwrap();
+        assert_eq!(again.count, 1, "no marker: the new file is a new chain");
+        assert_eq!(chain_gap(&path), (oa_audit_log::shell::Gap::default(), 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // At the bound, slots with nothing lost go first, then closed gaps; an open gap is never
+    // dropped, and when all are open the next path is refused, not left unwatched.
+    // REQ: OA-AUDIT-006
+    #[test]
+    fn the_gap_table_drops_closed_slots_first_and_refuses_rather_than_drop_an_open_gap() {
+        let mut gaps = std::collections::BTreeMap::new();
+        let open = |lost| GapSlot {
+            gap: oa_audit_log::shell::Gap {
+                lost,
+                first_ns: 1,
+                last_ns: 1,
+            },
+            lost_total: lost,
+            ..GapSlot::default()
+        };
+        let closed = GapSlot {
+            lost_total: 4,
+            ..GapSlot::default()
+        };
+        gaps.insert(std::path::PathBuf::from("/a"), open(1));
+        gaps.insert(std::path::PathBuf::from("/b"), closed);
+        gaps.insert(std::path::PathBuf::from("/c"), GapSlot::default());
+        assert!(gap_slot(&mut gaps, "/d".into(), None, false, 3).is_some());
+        assert!(gaps.contains_key(std::path::Path::new("/a")));
+        assert!(
+            gaps.contains_key(std::path::Path::new("/b")),
+            "closed kept: room was made"
+        );
+        assert!(!gaps.contains_key(std::path::Path::new("/c")));
+        // Now fill it with open gaps only.
+        let mut full = std::collections::BTreeMap::new();
+        for name in ["/a", "/b", "/c"] {
+            full.insert(std::path::PathBuf::from(name), open(1));
+        }
+        assert!(gap_slot(&mut full, "/d".into(), None, false, 3).is_none());
+        assert_eq!(full.len(), 3, "no open gap was dropped");
+        // A path already held is always found.
+        assert!(gap_slot(&mut full, "/a".into(), None, false, 3).is_some());
     }
 }

@@ -3506,6 +3506,20 @@ fn close_output(
         ));
     }
     let audit_path = runner.output.join(ENTRY_AUDIT_FILE);
+    // A gap still open is closed by a last marker if the log takes one; what is lost, and any
+    // gap that stays open, is in the manifest (the exit leaves no other record of it).
+    if let Some(checkpoint) = crate::runtime::regional_entry_checkpoint(&runner.runtime) {
+        let (open, lost_total) = crate::entry_audit::close_chain(&audit_path, checkpoint);
+        if lost_total > 0 {
+            manifest.push_str(&format!("entry_audit_lost\t{lost_total}\n"));
+        }
+        if open.alarm() {
+            manifest.push_str(&format!(
+                "entry_audit_open_gap\t{}\t{}\t{}\n",
+                open.lost, open.first_ns, open.last_ns
+            ));
+        }
+    }
     if audit_path.exists() {
         // Streamed: the chain has no size limit and is never held whole in memory.
         let (audit_file, _) =

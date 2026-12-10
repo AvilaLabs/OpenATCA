@@ -633,7 +633,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     whole (row w2-66); the safety nets do not depend on it and carry on while it is in alarm. A write that fails
     part way is rolled back, so the file stays at its checkpoint. A full disk is not checked for ahead of a write
     (the crates forbid unsafe code and std has no free-space call); that design is chosen: the failed write, the
-    gap record and the full status on the technician's line cover it. The status line reads NO LIMIT for this table. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
+    gap record and the full status on the technician's line cover it. The status line reads NO LIMIT for this table.
+    If the cut that undoes a failed write also fails, the log holds a partial record: the process stops writing it,
+    refuses each later entry with the cause (MSG-532) and counts it as lost. The loss count and any gap still open
+    when the session ends are written to the manifest (`entry_audit_lost`, `entry_audit_open_gap`), after a last
+    marker is tried. A session that recorded a gap cannot be reproduced byte for byte by replay, because the
+    replay's chain has no marker. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
     session and is not monitored; its full state is counted per source as `queue_full_manual_events`.
     The first-report, alert-log, alert-marker and conflict-probe rows share their count with other
     causes; the monitor reports the figure as given.
