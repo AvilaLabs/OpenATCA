@@ -750,6 +750,7 @@ fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
             "log.settle(&mut self.runtime);",
             "Some(log) => log.apply(&mut self.runtime, input),",
             "None => apply_with(&mut self.runtime, &mut self.side, input),",
+            "crate::runtime::regional_record_entry(&mut self.runtime, &record).map(|_| ())",
             "&mut self.runtime,",
         ]
     );
