@@ -44,6 +44,9 @@ const RESULT_SHOW_NS: i64 = 5_000_000_000;
 const MAX_RESULTS_SHOWN: usize = 3;
 /// The audit chain of controller entries, written beside the journal.
 pub const ENTRY_AUDIT_FILE: &str = "entry-audit.log";
+/// The record of entries refused at a console limit, a chain of its own beside the entry chain
+/// (OA-REG-082): not in any frame's evidence and not in a replay.
+pub const REFUSAL_AUDIT_FILE: &str = "refusal-audit.log";
 /// Journal room one entry may need. An entry starts only with this much room left below
 /// [`JOURNAL_CLOSE_ROOM`]'s line, so a full journal refuses the entry rather than let it take
 /// effect unlogged. One entry writes a few rows of at most a few hundred bytes each.
@@ -1148,6 +1151,8 @@ struct SessionRunner {
     entry_peak: (usize, usize),
     wall_start: Instant,
     input_loss_unresolved: bool,
+    /// The refusal record, started at the first limit refusal made with a position set.
+    refusal_audit: Option<crate::alert_control::AlertControlAudit>,
     /// Every state-changing call goes through here: to the input log first, when there is one.
     log: Option<FileLog>,
     side: InputSide,
@@ -1434,11 +1439,13 @@ impl SessionRunner {
         Ok(())
     }
 
-    /// Puts a limit-refused entry on the entry chain: the position the console is set to and the
-    /// controller signed on at it, `none` when nobody is. With no position set there is no unit
-    /// that made the entry, and the chain does not attribute it to one: nothing is recorded, and
-    /// the refusal is left to the console row's count. It is not an input, so it is not in the
-    /// input log and a replay does not carry it (OA-REG-082). With no chain it records nothing.
+    /// Puts a limit-refused entry on the refusal record: the position the console is set to and
+    /// the controller signed on at it, `none` when nobody is. With no position set there is no
+    /// unit that made the entry, and the record does not attribute it to one: nothing is recorded,
+    /// and the refusal is left to the console row's count. The record is a hash chain of its own
+    /// (same principals, same text rules as the entry chain) and not the entry chain: a refusal is
+    /// not an input, so it is not in the input log, and a replay carries neither it nor a chain
+    /// position it would have moved (OA-REG-082).
     fn record_limit_refusal(&mut self, row: &str) -> Result<(), String> {
         let Some(unit) = self.actor else {
             return Ok(());
@@ -1467,7 +1474,26 @@ impl SessionRunner {
             wall_ms: clocks.wall_ms,
             monotonic_ns: clocks.monotonic_ns,
         };
-        crate::runtime::regional_record_entry(&mut self.runtime, &record).map(|_| ())
+        if self.refusal_audit.is_none() {
+            let path = std::path::absolute(self.output.join(REFUSAL_AUDIT_FILE))
+                .map_err(|e| format!("refusal record path: {e}"))?;
+            // Started at genesis, so the file must hold no records, as for the entry chain.
+            match oa_audit_log::shell::is_empty_chain(&path) {
+                Ok(true) => {}
+                Err(oa_audit_log::shell::LogError::Io(error))
+                    if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err(crate::entry_audit::AUDIT_CHAIN_UNREADABLE.to_owned()),
+            }
+            self.refusal_audit = Some(crate::alert_control::AlertControlAudit {
+                audit_log: path,
+                checkpoint: oa_audit_core::genesis(),
+                registry: crate::entry_audit::local_unit_registry()?,
+            });
+        }
+        match self.refusal_audit.as_mut() {
+            Some(audit) => crate::entry_audit::append_entry(audit, &record).map(|_| ()),
+            None => Ok(()),
+        }
     }
 
     /// A journal row that is not an entry's own: dropped, and counted, when the journal has no
@@ -3495,6 +3521,7 @@ fn init_runner_with_holds(
         entry_peak: (0, 0),
         wall_start: start,
         input_loss_unresolved: false,
+        refusal_audit: None,
         log,
         side,
         fill: crate::fill_monitor::FillMonitor::default(),
@@ -3583,6 +3610,17 @@ fn close_output(
         manifest.push_str(&format!(
             "entry_audit\t{ENTRY_AUDIT_FILE}\t{}\n",
             oa_sha256::to_hex(&audit_hash)
+        ));
+    }
+    // The refusal record, when a refusal was made with a position set; not part of any replay.
+    let refusal_path = runner.output.join(REFUSAL_AUDIT_FILE);
+    if refusal_path.exists() {
+        let (refusal_file, _) =
+            oa_sealed::open_regular(&refusal_path).map_err(|e| format!("guarded input: {e}"))?;
+        let refusal_hash = oa_sha256::sha256_reader(refusal_file).map_err(|e| e.to_string())?;
+        manifest.push_str(&format!(
+            "refusal_audit\t{REFUSAL_AUDIT_FILE}\t{}\n",
+            oa_sha256::to_hex(&refusal_hash)
         ));
     }
     manifest.push_str(&runner.frames.manifest()?);
@@ -6662,39 +6700,119 @@ mod entry_console_tests {
         }
     }
 
-    // Derivation: an entry refused at a limit changes nothing and writes no input, but the refusal
-    // is still a controller entry, so it goes on the entry chain: one record each, naming the
-    // limit's row and no intent. An entry that meets no limit adds none.
+    // Derivation: an entry that meets a limit is recorded on a refusal record of its own, a hash
+    // chain beside the entry chain, so the entry chain is the same bytes with and without it and a
+    // replay, which does not carry the refusal, makes the chain the live session made. With no
+    // position set nothing is recorded (the console row's count is the record); with one set the
+    // record holds each refusal in order with the position's unit and `none` for the controller.
     // REQ: OA-REG-082
     #[test]
-    fn an_entry_refused_at_a_limit_is_recorded_on_the_entry_chain() {
+    fn an_entry_refused_at_a_limit_is_recorded_on_the_refusal_record_and_not_the_entry_chain() {
         let (mut runner, output) = ready("limit-audit");
-        let chain = || fs::read(output.join(ENTRY_AUDIT_FILE)).unwrap_or_default();
-        let count = |bytes: &[u8]| {
-            let needle = b"LIMIT REFUSED";
-            bytes.windows(needle.len()).filter(|w| *w == needle).count()
-        };
+        let refusals = output.join(REFUSAL_AUDIT_FILE);
         pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
-        // No position is set: no unit made the entry, so the chain records nothing, and the
-        // console row still counts it.
+        // No position is set: no unit made the entry, so nothing is recorded, and the console
+        // row still counts it.
         assert_eq!(runner.actor, None);
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(runner.limits.refused(), [0, 1]);
-        assert_eq!(count(&chain()), 0);
+        assert!(!refusals.exists());
         let (mut runner, output2) = ready("limit-audit-unit");
         run(&mut runner, 0, "ACTOR 1");
-        assert_eq!(count(&chain()), 0);
+        let entry_chain = || fs::read(output2.join(ENTRY_AUDIT_FILE)).unwrap_or_default();
+        let before = (
+            entry_chain(),
+            crate::runtime::regional_entry_checkpoint(&runner.runtime),
+        );
         pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
         run(&mut runner, 0, "ACTOR 2");
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(runner.limits.refused(), [0, 2]);
-        let chain2 = fs::read(output2.join(ENTRY_AUDIT_FILE)).unwrap_or_default();
-        assert_eq!(count(&chain2), 2);
-        let text = String::from_utf8_lossy(&chain2);
-        assert!(text.contains("JOURNAL FULL; 1 REFUSED"));
-        assert!(text.contains("JOURNAL FULL; 2 REFUSED"));
-        assert!(text.contains("LIMIT REFUSED unit=1 controller=none"));
+        // The entry chain did not move: the same bytes and the same position.
+        assert_eq!(
+            (
+                entry_chain(),
+                crate::runtime::regional_entry_checkpoint(&runner.runtime)
+            ),
+            before
+        );
+        assert!(!String::from_utf8_lossy(&entry_chain()).contains("LIMIT REFUSED"));
+        // The refusal record verifies as a chain and holds both, in order.
+        let path = output2.join(REFUSAL_AUDIT_FILE);
+        let mut rows = Vec::new();
+        let checkpoint = runner.refusal_audit.as_ref().unwrap().checkpoint;
+        assert_eq!(checkpoint.count, 2);
+        oa_audit_log::shell::read_records(&path, checkpoint, &mut |record| {
+            rows.push(
+                String::from_utf8_lossy(
+                    &record.event.details[..usize::from(record.event.details_len)],
+                )
+                .into_owned(),
+            );
+        })
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].contains("LIMIT REFUSED unit=1 controller=none: JOURNAL FULL; 1 REFUSED"));
+        assert!(rows[1].contains("LIMIT REFUSED unit=1 controller=none: JOURNAL FULL; 2 REFUSED"));
         let _ = fs::remove_dir_all(output2);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: a session that logs its input, signs on at a position, takes an entry and is
+    // then refused twice at a limit replays to its own evidence, and the replay reaches the end of
+    // the entry chain the live session ended with: the refusals are in the refusal record and
+    // not in the log or the chain.
+    // REQ: OA-REG-082
+    #[test]
+    fn a_session_with_limit_refusals_replays_to_its_own_evidence() {
+        let log = std::env::temp_dir().join(format!("oa-refusal-log-{}.oalog", std::process::id()));
+        let _ = fs::remove_file(&log);
+        let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+        let source = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap();
+        let recording: String = source
+            .lines()
+            .filter(|line| !line.contains("\tCOMMAND\t"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let output = std::env::temp_dir().join(format!("oa-refusal-out-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&output);
+        let (mut runner, _, _) = init_runner(
+            &output,
+            &crate::cli::ModelSource::Synthetic,
+            parse_recording(recording.as_bytes()).unwrap(),
+            Some(&log),
+        )
+        .unwrap();
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "ACTOR 1");
+        pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
+        run(&mut runner, 0, "ACTOR 2");
+        run(&mut runner, 0, "ACTOR 2");
+        assert_eq!(runner.limits.refused(), [0, 2]);
+        assert_eq!(
+            runner.refusal_audit.as_ref().map(|a| a.checkpoint.count),
+            Some(2)
+        );
+        let summary = runner.log.take().unwrap().finish();
+        assert_eq!(summary.stop, None);
+        let evidence = crate::input_log_file::evidence_path(&log);
+        assert_eq!(
+            replay_input_log_with_files(
+                &log,
+                &crate::cli::ModelSource::Synthetic,
+                Some(&evidence),
+                None,
+                &ConsoleFiles::default(),
+            ),
+            Ok(format!(
+                "replay matches live evidence: {} records",
+                summary.records
+            ))
+        );
         let _ = fs::remove_dir_all(output);
     }
 

@@ -687,11 +687,74 @@ mod tests {
         }
     }
 
+    /// The characters of `src` without its `#[cfg(test)]` items (a test module can stand in the
+    /// middle of a file, with drawn text after it, so the cut is the item and not the rest of the
+    /// file). An item ends at the `;` or at the brace that closes its first `{`; strings, char
+    /// literals and comments are stepped over so a brace in one does not count.
+    fn without_test_items(src: &str) -> Vec<char> {
+        let c: Vec<char> = src.chars().collect();
+        let mark: Vec<char> = "#[cfg(test)]".chars().collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        let mut depth = 0usize;
+        let mut cutting = false;
+        while i < c.len() {
+            if !cutting && c[i..].starts_with(&mark) {
+                cutting = true;
+                depth = 0;
+                i += mark.len();
+                continue;
+            }
+            let start = i;
+            match c[i] {
+                '/' if c.get(i + 1) == Some(&'/') => {
+                    while i < c.len() && c[i] != '\n' {
+                        i += 1;
+                    }
+                }
+                '\'' => {
+                    if c.get(i + 1) == Some(&'\\') {
+                        i += 2;
+                        while i < c.len() && c[i] != '\'' {
+                            i += 1;
+                        }
+                    } else if c.get(i + 2) == Some(&'\'') {
+                        i += 2;
+                    }
+                    i += 1;
+                }
+                '"' => {
+                    i += 1;
+                    while i < c.len() && c[i] != '"' {
+                        i += if c[i] == '\\' { 2 } else { 1 };
+                    }
+                    i += 1;
+                }
+                ch => {
+                    if cutting {
+                        if ch == '{' {
+                            depth += 1;
+                        } else if ch == '}' && depth > 0 {
+                            depth -= 1;
+                            cutting = depth > 0;
+                        } else if ch == ';' && depth == 0 {
+                            cutting = false;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            if !cutting {
+                out.extend(c[start..i.min(c.len())].iter());
+            }
+        }
+        out
+    }
+
     /// The text literals of the display's core sources that are drawn: those with no lowercase
     /// letter once `{...}` placeholders are removed (error messages and notes are sentences).
     fn drawn_literals(src: &str) -> Vec<String> {
-        let src = src.split("#[cfg(test)]").next().unwrap_or("");
-        let c: Vec<char> = src.chars().collect();
+        let c = without_test_items(src);
         let mut out = Vec::new();
         let mut i = 0;
         while i < c.len() {
@@ -786,6 +849,9 @@ mod tests {
         // The scan found text (a guard against it reading nothing), including the characters
         // that were once missing.
         assert!(drawn > 500, "{drawn}");
+        // Text after a test module in the middle of a file is read too (`CA!` in `traffic.rs` stands
+        // after one).
+        assert!(drawn_literals(include_str!("traffic.rs")).contains(&"CA!".to_owned()));
         for ch in ['?', '|', ';'] {
             assert_ne!(strokes_of(ch), MISSING, "{ch:?}");
         }
