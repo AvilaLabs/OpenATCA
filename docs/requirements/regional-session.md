@@ -549,7 +549,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-082** A limit on the console refuses the one entry that meets it; the session goes on. Three limits
   did end it: 4,096 numbered entries (now a u64 ordinal with no limit, below), the presentation budget of 8,192
   console redraws (now a window of the last 64 frames, below), and the 16 MiB operator journal. Each is now checked before the entry starts, so a refused entry changes nothing and writes no input
-  to the input log.
+  to the input log. The refusal is a controller entry, so it is recorded on the entry audit chain (`LIMIT REFUSED unit=<unit>
+  controller=<name>: <row>`, `none` where no position is selected or nobody is signed on), and it is not in the input
+  log, so a replay does not carry it. With no chain nothing is recorded.
   - **Actions.** A numbered entry has a u64 ordinal and a session has no limit on how many it makes: the 4,097th
     and every later one is taken as the first was. Only the largest ordinal (2^64 - 1, which a session cannot
     reach) ends the numbering, with `operator action ordinal overflow; REPORT TO TECHNICIAN`. The row `ACTION

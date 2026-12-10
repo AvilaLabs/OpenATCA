@@ -315,6 +315,14 @@ pub enum EntryResult<'a> {
     /// A point-out ended because its flight changed: the reason, in fixed upper-case words.
     Ended(&'a str),
     Undone,
+    /// The entry met a console limit and was never read. It names no flight and no intent (the
+    /// record's intent and identity are unused). `unit` and `controller` are the position and the
+    /// controller signed on at it, `None` when nobody is; `row` is the console row's text.
+    LimitRefused {
+        unit: Option<u32>,
+        controller: Option<[u8; 8]>,
+        row: &'a str,
+    },
 }
 
 /// One entry to record. `prior` is `None` when the entry was refused before the flight view was read.
@@ -374,6 +382,29 @@ fn result_text(result: EntryResult<'_>) -> String {
         EntryResult::Expired => "EXPIRED".into(),
         EntryResult::Ended(reason) => format!("ENDED: {}", clean(reason, 120)),
         EntryResult::Undone => "UNDONE".into(),
+        EntryResult::LimitRefused {
+            unit,
+            controller,
+            row,
+        } => {
+            let unit = unit.map_or_else(|| "none".to_owned(), |unit| unit.to_string());
+            let controller = controller.map_or_else(
+                || "none".to_owned(),
+                |name| clean(&String::from_utf8_lossy(&name), 8),
+            );
+            format!(
+                "LIMIT REFUSED unit={unit} controller={controller}: {}",
+                clean(row, 120)
+            )
+        }
+    }
+}
+
+/// The intent an entry asked for; a limit-refused entry was never read, so it asked for none.
+fn intent_text(record: &EntryRecord<'_>) -> String {
+    match record.result {
+        EntryResult::LimitRefused { .. } => "none".into(),
+        _ => format!("{:?}", record.intent),
     }
 }
 
@@ -382,14 +413,14 @@ fn event_for(record: &EntryRecord<'_>) -> Result<Event, String> {
     let mut details = String::from("CONTROLLER-ENTRY-V1\n");
     let _ = write!(
         details,
-        "unit\t{}\nauth\t{}\nflight_gufi\t{}\naddress\t{:06X}\ncentre\t{}\nplan\t{}\nintent\t{:?}\nprior\t{}\nnew\t{}\nresult\t{}\nwall_ms\t{}\nmonotonic_ns\t{}\n",
+        "unit\t{}\nauth\t{}\nflight_gufi\t{}\naddress\t{:06X}\ncentre\t{}\nplan\t{}\nintent\t{}\nprior\t{}\nnew\t{}\nresult\t{}\nwall_ms\t{}\nmonotonic_ns\t{}\n",
         record.actor_unit,
         ENTRY_MESSAGES.principal_unauthenticated,
         hex(&identity.gufi),
         identity.aircraft_address,
         clean(&String::from_utf8_lossy(&identity.centre), 4),
         hex(&identity.plan_id),
-        record.intent,
+        intent_text(record),
         value_text(record.prior),
         value_text(record.new_value),
         result_text(record.result),

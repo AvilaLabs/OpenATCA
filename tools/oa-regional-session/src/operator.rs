@@ -1427,10 +1427,46 @@ impl SessionRunner {
         let ordinal = self.next_action;
         let row = limit.row(refused);
         self.journal_event(format!("REFUSAL\t{ordinal}\t{row}\n"))?;
+        self.record_limit_refusal(&row)?;
         if refused.is_power_of_two() {
             self.refusal_row(&row, ordinal)?;
         }
         Ok(())
+    }
+
+    /// Puts a limit-refused entry on the entry chain: the position and the controller signed on
+    /// at it, `none` for either when nobody is. It is not an input, so it is not in the input
+    /// log and a replay does not carry it (OA-REG-082). With no chain it records nothing.
+    fn record_limit_refusal(&mut self, row: &str) -> Result<(), String> {
+        let controller = self
+            .actor
+            .and_then(|unit| crate::runtime::regional_signin_holder(&self.runtime, unit));
+        let clocks = clock_stamp(self.wall_start)?;
+        let record = crate::entry_audit::EntryRecord {
+            // The chain's principal must be a registered unit; unit 1 stands in when no position
+            // is selected, and the record's own text says `unit=none`.
+            actor_unit: self.actor.unwrap_or(1),
+            identity: FlightIdentity {
+                gufi: [0; 16],
+                aircraft_address: 0,
+                centre: [0; 4],
+                plan_id: [0; 12],
+            },
+            intent: Intent::UndoLast,
+            prior: None,
+            new_value: None,
+            result: crate::entry_audit::EntryResult::LimitRefused {
+                unit: self.actor,
+                controller,
+                row,
+            },
+            time_ns: self.current_frame.as_ref().map_or(0, |frame| {
+                u64::try_from(frame.surveillance.time_ns).unwrap_or(0)
+            }),
+            wall_ms: clocks.wall_ms,
+            monotonic_ns: clocks.monotonic_ns,
+        };
+        crate::runtime::regional_record_entry(&mut self.runtime, &record).map(|_| ())
     }
 
     /// A journal row that is not an entry's own: dropped, and counted, when the journal has no
@@ -6618,6 +6654,34 @@ mod entry_console_tests {
         for dir in [output, output2, output3, output4] {
             let _ = fs::remove_dir_all(dir);
         }
+    }
+
+    // Derivation: an entry refused at a limit changes nothing and writes no input, but the refusal
+    // is still a controller entry, so it goes on the entry chain: one record each, naming the
+    // limit's row and no intent. An entry that meets no limit adds none.
+    // REQ: OA-REG-082
+    #[test]
+    fn an_entry_refused_at_a_limit_is_recorded_on_the_entry_chain() {
+        let (mut runner, output) = ready("limit-audit");
+        let chain = || fs::read(output.join(ENTRY_AUDIT_FILE)).unwrap_or_default();
+        let count = |bytes: &[u8]| {
+            let needle = b"LIMIT REFUSED";
+            bytes.windows(needle.len()).filter(|w| *w == needle).count()
+        };
+        run(&mut runner, 0, "ACTOR 1");
+        assert_eq!(count(&chain()), 0);
+        pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
+        run(&mut runner, 0, "ACTOR 2");
+        run(&mut runner, 0, "ACTOR 2");
+        assert_eq!(runner.limits.refused(), [0, 2]);
+        let bytes = chain();
+        assert_eq!(count(&bytes), 2);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("JOURNAL FULL; 1 REFUSED"));
+        assert!(text.contains("JOURNAL FULL; 2 REFUSED"));
+        // Unit 1 was selected and nobody was signed on at it.
+        assert!(text.contains("LIMIT REFUSED unit=1 controller=none"));
+        let _ = fs::remove_dir_all(output);
     }
 
     // Derivation: with the journal at its close room, a QUIT that cannot end the session writes no
