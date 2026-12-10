@@ -974,7 +974,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     written) stay on disk, and the closed chunks together stay inside 40 GB of compressed bytes, the oldest
     deleted first, never the chunk being written, with the evidence of a deleted chunk going with it. No count of the
     log is of the whole log: a chunk ends at the cutoff after it has taken half the records or bytes one plain log
-    file may hold, and the fill table shows no limit for the log's records and bytes. `input-log.tsv` records the
+    file may hold, and the fill table shows no limit for the log's records and bytes. Only this measurement writes the
+    rolling log; the console's own input log stays one plain log that replays from its start (OA-REG-076, OA-REG-077),
+    and the bundle's `input.oalog` is that log. `input-log.tsv` records the
     compressed bytes written and the window on disk each hour.
     `--safety-digest` chains a digest of the tracks and every alert list of each frame (printed as `safety digest`);
     a run with commands and the same run without give the same digest, which a test checks.
