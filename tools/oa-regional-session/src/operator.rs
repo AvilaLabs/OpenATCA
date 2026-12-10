@@ -3474,7 +3474,7 @@ fn init_runner_with_holds(
 }
 
 fn close_output(
-    runner: &SessionRunner,
+    runner: &mut SessionRunner,
     input_sha: [u8; 32],
     model_sha: [u8; 32],
     executable_sha: [u8; 32],
@@ -3507,18 +3507,33 @@ fn close_output(
     }
     let audit_path = runner.output.join(ENTRY_AUDIT_FILE);
     // A gap still open is closed by a last marker if the log takes one; what is lost, and any
-    // gap that stays open, is in the manifest (the exit leaves no other record of it).
+    // gap that stays open, is in the manifest (the exit leaves no other record of it). The marker
+    // moves the end of the chain, so the final position is named and carried by the runtime.
     if let Some(checkpoint) = crate::runtime::regional_entry_checkpoint(&runner.runtime) {
-        let (open, lost_total) = crate::entry_audit::close_chain(&audit_path, checkpoint);
-        if lost_total > 0 {
-            manifest.push_str(&format!("entry_audit_lost\t{lost_total}\n"));
+        let close = crate::entry_audit::close_chain(&audit_path, checkpoint);
+        if close.lost_total > 0 {
+            manifest.push_str(&format!("entry_audit_lost\t{}\n", close.lost_total));
         }
-        if open.alarm() {
+        if close.gap.alarm() {
             manifest.push_str(&format!(
                 "entry_audit_open_gap\t{}\t{}\t{}\n",
-                open.lost, open.first_ns, open.last_ns
+                close.gap.lost(),
+                close.gap.first_ns(),
+                close.gap.last_ns()
             ));
         }
+        if close.checkpoint != checkpoint {
+            crate::runtime::regional_set_entry_checkpoint(&mut runner.runtime, close.checkpoint);
+            manifest.push_str(&format!(
+                "entry_audit_final\t{}\t{}\n",
+                close.checkpoint.count,
+                oa_sha256::to_hex(&close.checkpoint.tail)
+            ));
+        }
+    }
+    let uncounted = crate::entry_audit::uncounted_losses();
+    if uncounted > 0 {
+        manifest.push_str(&format!("entry_audit_uncounted\t{uncounted}\n"));
     }
     if audit_path.exists() {
         // Streamed: the chain has no size limit and is never held whole in memory.
@@ -3821,7 +3836,13 @@ pub fn run_script_session_with_files(
     let inventory = finish_processor_inventory(&mut runner);
     runner.close_on_error(inventory)?;
     runner.finish_log()?;
-    close_output(&runner, input_sha, model_sha, executable_sha, script_sha)
+    close_output(
+        &mut runner,
+        input_sha,
+        model_sha,
+        executable_sha,
+        script_sha,
+    )
 }
 
 /// Clears `buffer` (a native frame of `width` by `height` pixels) and copies the regional frame,
@@ -4482,7 +4503,7 @@ pub fn run_device_session_with_files(
     runner.close_on_error(inventory)?;
     runner.finish_log()?;
     close_output(
-        &runner,
+        &mut runner,
         input_sha,
         model_sha,
         executable_sha,
@@ -6972,6 +6993,7 @@ mod relief_page_tests {
     }
 
     /// An entry the chain could not take: a directory stands where the audit file belongs.
+    #[allow(clippy::unwrap_used)]
     fn lose_entries_then_free_the_path(audit: &std::path::Path, times: &[u64]) {
         let (target, target_len) = oa_audit_core::target(b"ENTRY close").unwrap();
         let (details, details_len) = oa_audit_core::details(b"close").unwrap();
@@ -6994,7 +7016,8 @@ mod relief_page_tests {
         fs::remove_dir(audit).unwrap();
     }
 
-    fn closed_manifest(runner: &SessionRunner) -> String {
+    #[allow(clippy::unwrap_used)]
+    fn closed_manifest(runner: &mut SessionRunner) -> String {
         close_output(runner, [1; 32], [2; 32], [3; 32], [4; 32]).unwrap();
         fs::read_to_string(runner.output.join("manifest.tsv")).unwrap()
     }
@@ -7003,6 +7026,7 @@ mod relief_page_tests {
     // names the count and no open gap.
     // REQ: OA-AUDIT-006
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn closing_a_session_with_a_gap_writes_a_last_marker_and_the_loss_count_in_the_manifest() {
         let (mut runner, output) =
             super::entry_console_tests::runner_with_rows("close-gap", 5_000_000_000, "");
@@ -7016,9 +7040,15 @@ mod relief_page_tests {
             },
         );
         lose_entries_then_free_the_path(&audit, &[10, 20]);
-        let manifest = closed_manifest(&runner);
+        let manifest = closed_manifest(&mut runner);
         assert!(manifest.contains("\nentry_audit_lost\t2\n"), "{manifest}");
         assert!(!manifest.contains("entry_audit_open_gap"), "{manifest}");
+        assert!(manifest.contains("\nentry_audit_final\t1\t"), "{manifest}");
+        assert_eq!(
+            crate::runtime::regional_entry_checkpoint(&runner.runtime).map(|c| c.count),
+            Some(1),
+            "the runtime carries the position the marker left"
+        );
         assert!(manifest.contains("\nentry_audit\tentry-audit.log\t"));
         let mut actions = Vec::new();
         let end = oa_audit_core::Checkpoint {
@@ -7036,6 +7066,7 @@ mod relief_page_tests {
     // and the manifest carries its count and times.
     // REQ: OA-AUDIT-006
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn closing_a_session_whose_gap_cannot_be_closed_names_it_in_the_manifest() {
         let (mut runner, output) =
             super::entry_console_tests::runner_with_rows("close-open-gap", 5_000_000_000, "");
@@ -7063,7 +7094,7 @@ mod relief_page_tests {
             details_len,
         };
         oa_audit_log::shell::append(&audit, oa_audit_core::genesis(), event).unwrap();
-        let manifest = closed_manifest(&runner);
+        let manifest = closed_manifest(&mut runner);
         assert!(manifest.contains("\nentry_audit_lost\t2\n"), "{manifest}");
         assert!(
             manifest.contains("\nentry_audit_open_gap\t2\t10\t20\n"),

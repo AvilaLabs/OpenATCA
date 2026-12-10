@@ -637,7 +637,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     If the cut that undoes a failed write also fails, the log holds a partial record: the process stops writing it,
     refuses each later entry with the cause (MSG-532) and counts it as lost. The loss count and any gap still open
     when the session ends are written to the manifest (`entry_audit_lost`, `entry_audit_open_gap`), after a last
-    marker is tried. A session that recorded a gap cannot be reproduced byte for byte by replay, because the
+    marker is tried; that marker moves the end of the chain, so the manifest names the final position
+    (`entry_audit_final`, count and tail). Entries refused where no slot could count them (the bookkeeping is
+    full, or the path has a `..` where nothing exists yet) are counted for the whole process, shown on the fill
+    line and written as `entry_audit_uncounted`. A different file under the audit path in mid-session is not taken
+    for a new chain: the open gap stays and the change counts as one loss; only a genesis append over a missing or
+    empty file starts the count again. The independent watcher verifies the records added since its last poll and
+    re-verifies the chain from genesis in chunks of its record bound per poll, so a record changed after it was
+    verified is found within one cycle of count divided by the chunk, rounded up, polls; its first poll is a full walk. A session that recorded a gap cannot be reproduced byte for byte by replay, because the
     replay's chain has no marker. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
     session and is not monitored; its full state is counted per source as `queue_full_manual_events`.
     The first-report, alert-log, alert-marker and conflict-probe rows share their count with other

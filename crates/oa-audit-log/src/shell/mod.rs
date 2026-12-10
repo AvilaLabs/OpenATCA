@@ -108,7 +108,8 @@ fn verify_file(
     expected: Checkpoint,
     visitor: &mut impl FnMut(Record),
 ) -> Result<Checkpoint, LogError> {
-    verify_from(file, Verified::genesis(), expected, visitor).map(|verified| verified.checkpoint)
+    verify_from(file, Verified::genesis(), expected, None, visitor)
+        .map(|verified| verified.checkpoint)
 }
 
 /// A verified prefix of a log: the checkpoint after its last record and the byte length it covers.
@@ -130,11 +131,13 @@ impl Verified {
 /// Verifies the records after `start` up to `expected`, and returns the prefix verified. The
 /// record that ends `start` is read again and must carry the start's tail digest, so a resumed walk
 /// refuses a log whose verified prefix has been replaced at its end; records before it are not
-/// re-read (the full walk from genesis is `verify`).
+/// re-read (the full walk from genesis is `verify`). With `at_most` set, the walk stops after that
+/// many records and returns the prefix reached, which is not yet `expected`.
 pub fn verify_from(
     file: &mut File,
     start: Verified,
     expected: Checkpoint,
+    at_most: Option<u64>,
     visitor: &mut impl FnMut(Record),
 ) -> Result<Verified, LogError> {
     let mut actual = start.checkpoint;
@@ -157,7 +160,14 @@ pub fn verify_from(
         }
     }
     file.seek(SeekFrom::Start(offset))?;
+    let mut walked = 0u64;
     loop {
+        if at_most.is_some_and(|most| walked >= most) {
+            return Ok(Verified {
+                checkpoint: actual,
+                bytes: offset,
+            });
+        }
         let mut bytes = [0u8; RECORD_BYTES];
         let mut read = 0usize;
         while read < RECORD_BYTES {
@@ -207,6 +217,7 @@ pub fn verify_from(
             return Err(LogError::CheckpointMismatch);
         }
         visitor(record);
+        walked = walked.saturating_add(1);
     }
 }
 
@@ -420,14 +431,30 @@ fn is_poisoned(key: &Path) -> bool {
 /// and the times of the first and last. While `lost` is not zero the chain is in alarm.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Gap {
-    pub lost: u64,
-    pub first_ns: u64,
-    pub last_ns: u64,
+    lost: u64,
+    first_ns: u64,
+    last_ns: u64,
 }
 
 impl Gap {
-    /// Counts an entry at `time_ns` that could not be recorded.
-    pub fn lose(&mut self, time_ns: u64) {
+    /// The entries lost.
+    pub const fn lost(&self) -> u64 {
+        self.lost
+    }
+
+    /// The time of the first entry lost.
+    pub const fn first_ns(&self) -> u64 {
+        self.first_ns
+    }
+
+    /// The time of the last entry lost.
+    pub const fn last_ns(&self) -> u64 {
+        self.last_ns
+    }
+
+    /// Counts an entry at `time_ns` that could not be recorded. Only the log's own failure path
+    /// does this, so a gap on the chain always stands for entries it really lost.
+    fn lose(&mut self, time_ns: u64) {
         if self.lost == 0 {
             self.first_ns = time_ns;
         }
@@ -1541,7 +1568,7 @@ mod tests {
             panic!("expected a refusal naming the cause")
         };
         assert!(error.to_string().contains("could not be rolled back"));
-        assert_eq!(gap.lost, 2, "both entries are counted as lost");
+        assert_eq!(gap.lost(), 2, "both entries are counted as lost");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1593,7 +1620,7 @@ mod tests {
         assert!(failed.is_err());
         // The failed write cut back to the checkpoint: neither the marker nor the entry stayed.
         assert_eq!(std::fs::metadata(&file).unwrap().len(), RECORD_BYTES as u64);
-        assert_eq!(gap.lost, 2);
+        assert_eq!(gap.lost(), 2);
         let (after, _) =
             append_receipt_resuming(&file, first, numbered_event(2), &mut gap).unwrap();
         assert_eq!(after.count, 3, "the entry, with the marker before it");

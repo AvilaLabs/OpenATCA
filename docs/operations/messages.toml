@@ -7461,7 +7461,7 @@ why = "the name of a file, not a message shown to anyone"
 [[message]]
 id = "MSG-532"
 text = "audit chain stopped; a failed write could not be rolled back; REPORT TO TECHNICIAN"
-condition = "a write to the audit chain failed and the log could not be cut back to its last whole record, so the log holds a partial or extra record and no later entry is taken; each refused entry is counted as lost"
+condition = "an append after one whose rollback failed: the log could not be cut back to its last whole record, so it holds a partial or extra record and no later entry is taken; each refused entry is counted as lost"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-audit-log/src/shell/mod.rs"
 failure = true
@@ -7475,7 +7475,21 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-533"
 text = "audit chain bookkeeping is full; REPORT TO TECHNICIAN"
-condition = "the session writes more audit files than its loss bookkeeping can hold and every one has entries lost that are not yet on its chain"
+condition = "the session writes more audit files than its loss bookkeeping can hold and every one has entries lost that are not yet on its chain; the entry is counted in the entries lost with no gap kept"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_audit.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-534"
+text = "audit chain path holds .. where nothing exists yet; REPORT TO TECHNICIAN"
+condition = "the audit file's path has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept"
 next_action = "REPORT TO TECHNICIAN"
 source = "tools/oa-regional-session/src/entry_audit.rs"
 failure = true

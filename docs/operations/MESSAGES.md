@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-533 texts, 493 of them failures or refusals: 129 already named a next action, 354 changed to name one (197 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+534 texts, 494 of them failures or refusals: 129 already named a next action, 355 changed to name one (198 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -540,5 +540,6 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-528 | `wake config {} is not the one the log was written under, {}; start with the config the log was written under` | a replay is started with another wake config than the log's | start with the config the log was written under | `tools/oa-regional-session/src/wake_session.rs` |
 | MSG-529 | `{label} reaches {reach} m from its threshold, past the plane's {EXTENT_M} m; shorten the final` | a final's region reaches past the local plane | shorten the final | `tools/oa-regional-session/src/wake_session.rs` |
 | MSG-530 | `wake table {} is not the one the log was written under, {}; replay with the build the log was written under` | a replay is started under a build whose wake table differs from the log's | replay with the build the log was written under | `tools/oa-regional-session/src/wake_session.rs` |
-| MSG-532 | `audit chain stopped; a failed write could not be rolled back; REPORT TO TECHNICIAN` | a write to the audit chain failed and the log could not be cut back to its last whole record, so the log holds a partial or extra record and no later entry is taken; each refused entry is counted as lost | REPORT TO TECHNICIAN | `crates/oa-audit-log/src/shell/mod.rs` |
-| MSG-533 | `audit chain bookkeeping is full; REPORT TO TECHNICIAN` | the session writes more audit files than its loss bookkeeping can hold and every one has entries lost that are not yet on its chain | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
+| MSG-532 | `audit chain stopped; a failed write could not be rolled back; REPORT TO TECHNICIAN` | an append after one whose rollback failed: the log could not be cut back to its last whole record, so it holds a partial or extra record and no later entry is taken; each refused entry is counted as lost | REPORT TO TECHNICIAN | `crates/oa-audit-log/src/shell/mod.rs` |
+| MSG-533 | `audit chain bookkeeping is full; REPORT TO TECHNICIAN` | the session writes more audit files than its loss bookkeeping can hold and every one has entries lost that are not yet on its chain; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
+| MSG-534 | `audit chain path holds .. where nothing exists yet; REPORT TO TECHNICIAN` | the audit file's path has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |

@@ -147,9 +147,10 @@ const EMPTY_ALARM: Alarm = Alarm {
 /// Stateful fixed-capacity poll adapter. Keep one instance in the running status process so
 /// divergence debounce, heartbeat freshness, and alarm lifetimes span queries.
 pub struct WatchPoller {
+    /// The records re-verified from genesis in each poll (see [`Resume`]).
     max_records: u64,
-    /// The prefix of the log verified so far; a poll resumes from it.
-    prefix: Option<super::Verified>,
+    /// What a poll resumes from; see [`Resume`].
+    resume: Resume,
     accepted_config: Option<WatchConfig>,
     generation_seen_ns: i64,
     mismatch_signature: Option<(u64, WatchStatus, Option<Checkpoint>)>,
@@ -167,7 +168,7 @@ impl WatchPoller {
         }
         Ok(Self {
             max_records,
-            prefix: None,
+            resume: Resume::default(),
             accepted_config: None,
             generation_seen_ns: 0,
             mismatch_signature: None,
@@ -190,7 +191,7 @@ impl WatchPoller {
         }
         let config = read_config(config_path).ok();
         let observed_sample = match config {
-            Some(value) => inspect_resuming(log_path, value, self.max_records, &mut self.prefix),
+            Some(value) => inspect_resuming(log_path, value, self.max_records, &mut self.resume),
             None => WatchSample {
                 status: WatchStatus::VerificationUnavailable,
                 verified_checkpoint: None,
@@ -447,41 +448,76 @@ fn parse_field(line: Option<&str>, name: &str) -> Result<u64, String> {
 }
 
 /// Verifies the log from genesis against the checkpoint. The chain has no record cap (row w2-66),
-/// so there is no limit status for its length; `poll_records` is the size of one poll's batch for
-/// the resuming poller and bounds nothing here.
-pub fn inspect_log(log_path: &Path, config: WatchConfig, poll_records: u64) -> WatchSample {
-    inspect_resuming(log_path, config, poll_records, &mut None)
+/// so there is no limit status for its length: [`WatchStatus::LimitReached`] is never produced.
+pub fn inspect_log(log_path: &Path, config: WatchConfig) -> WatchSample {
+    inspect_resuming(log_path, config, u64::MAX, &mut Resume::default())
 }
 
-/// As [`inspect_log`], resuming from the prefix `resume` holds and updating it, so a poll after the
-/// first reads only the records added since the last (and the one that ended the prefix again).
-/// A checkpoint behind the prefix, or a prefix the log no longer carries, verifies from genesis.
+/// What a poller keeps between polls so that no poll walks the whole chain after the first.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Resume {
+    /// The prefix verified so far: a poll reads only the records added after it.
+    prefix: Option<super::Verified>,
+    /// The re-verify walk: each poll checks the next `chunk` records of the chain from genesis,
+    /// wrapping to genesis at the end, so a record changed after it was verified is found within
+    /// one cycle of `ceil(count / chunk)` polls.
+    rescan: Option<super::Verified>,
+}
+
+/// As [`inspect_log`], resuming from `resume` and updating it. The first poll is a full walk. Each
+/// later poll reads the records added since, and re-verifies the next `chunk` records of the
+/// chain from genesis, so every record is checked against the chain at least once in each cycle
+/// of `ceil(count / chunk)` polls. A checkpoint behind the prefix, or a prefix the log no longer
+/// carries, verifies from genesis.
 fn inspect_resuming(
     log_path: &Path,
     config: WatchConfig,
-    _poll_records: u64,
-    resume: &mut Option<super::Verified>,
+    chunk: u64,
+    resume: &mut Resume,
 ) -> WatchSample {
-    let start = match *resume {
+    let genesis = super::Verified::genesis();
+    let start = match resume.prefix {
         Some(prefix) if prefix.checkpoint.count <= config.checkpoint.count => prefix,
-        _ => super::Verified::genesis(),
+        _ => genesis,
     };
     let walked = super::open_log_read(log_path)
         .map_err(LogError::from)
         .and_then(|mut file| {
-            match super::verify_from(&mut file, start, config.checkpoint, &mut |_| {}) {
-                Err(LogError::CheckpointMismatch) if start.checkpoint.count > 0 => {
-                    super::verify_from(
-                        &mut file,
-                        super::Verified::genesis(),
-                        config.checkpoint,
-                        &mut |_| {},
-                    )
+            let verify = |file: &mut std::fs::File, start, at_most| match super::verify_from(
+                file,
+                start,
+                config.checkpoint,
+                at_most,
+                &mut |_| {},
+            ) {
+                Err(LogError::CheckpointMismatch) if start != genesis => {
+                    super::verify_from(file, genesis, config.checkpoint, at_most, &mut |_| {})
                 }
                 other => other,
-            }
+            };
+            let end = verify(&mut file, start, None)?;
+            // The first poll walked everything; a later one walks the next chunk of the cycle.
+            let first = resume.prefix.is_none();
+            let from = match resume.rescan {
+                Some(at) if !first && at.checkpoint.count < end.checkpoint.count => at,
+                _ => genesis,
+            };
+            let rescanned = if first {
+                end
+            } else {
+                verify(&mut file, from, Some(chunk.max(1)))?
+            };
+            resume.rescan = Some(if rescanned.checkpoint.count >= end.checkpoint.count {
+                genesis
+            } else {
+                rescanned
+            });
+            Ok(end)
         });
-    *resume = walked.as_ref().ok().copied();
+    resume.prefix = walked.as_ref().ok().copied();
+    if walked.is_err() {
+        resume.rescan = None;
+    }
     match walked.map(|verified| verified.checkpoint) {
         Ok(verified_checkpoint) => WatchSample {
             status: WatchStatus::Valid,
@@ -680,6 +716,7 @@ mod tests {
         assert_eq!(resumed.status, WatchStatus::Valid);
         assert_eq!(resumed.verified_count, Some(total + 1));
         assert!(poller
+            .resume
             .prefix
             .is_some_and(|prefix| prefix.checkpoint == longer));
 
@@ -692,6 +729,39 @@ mod tests {
         let tampered = poller.poll(&log, &config_path, 2).expect("tampered");
         assert_ne!(tampered.status, WatchStatus::Valid);
         assert_eq!(tampered.verified_count, None);
+
+        fs::remove_file(&config_path).expect("remove config");
+        fs::remove_file(&log).expect("remove log");
+    }
+
+    // A record changed after the watcher verified it, well before the end of the chain, is found by
+    // the rolling re-verify within one cycle of ceil(count / chunk) polls.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_record_changed_in_the_middle_is_found_within_one_rescan_cycle() {
+        let log = temp_path("rescan-log");
+        let config_path = temp_path("rescan-config");
+        let mut position = genesis();
+        for _ in 0..40 {
+            position = append_synthetic_event(&log, position);
+        }
+        write_config(&config_path, 1, position);
+        let chunk = 8;
+        let mut poller = WatchPoller::new(chunk).expect("poller");
+        for at in 0..3 {
+            let poll = poller.poll(&log, &config_path, at).expect("poll");
+            assert_eq!(poll.status, WatchStatus::Valid);
+        }
+        let mut bytes = fs::read(&log).expect("read");
+        let record = bytes.len() / 40;
+        *bytes.get_mut(record * 29 + 40).expect("inside") ^= 1;
+        fs::write(&log, &bytes).expect("tamper");
+        let cycle = 40u64.div_ceil(chunk);
+        let found = (0..cycle).any(|at| {
+            let now = 10 + i64::try_from(at).expect("small");
+            poller.poll(&log, &config_path, now).expect("poll").status != WatchStatus::Valid
+        });
+        assert!(found, "not found within {cycle} polls");
 
         fs::remove_file(&config_path).expect("remove config");
         fs::remove_file(&log).expect("remove log");

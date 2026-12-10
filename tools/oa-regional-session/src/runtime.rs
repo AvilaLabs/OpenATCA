@@ -550,7 +550,7 @@ pub fn regional_fill(runtime: &RegionalRuntime) -> crate::fill_monitor::FillSamp
             FillSample {
                 used: audit.checkpoint.count,
                 capacity: crate::fill_monitor::NO_LIMIT,
-                refused: lost_total,
+                refused: lost_total.saturating_add(crate::entry_audit::uncounted_losses()),
             },
         );
     }
@@ -5237,6 +5237,17 @@ pub fn regional_set_log_stopped(runtime: &mut RegionalRuntime, unlogged: Option<
 /// Where the entry chain stands: the position the session expects its log to be at.
 pub fn regional_entry_checkpoint(runtime: &RegionalRuntime) -> Option<oa_audit_core::Checkpoint> {
     runtime.entry_audit.as_ref().map(|audit| audit.checkpoint)
+}
+
+/// Moves the entry chain's checkpoint, after the session wrote a closing marker the runtime did
+/// not append itself.
+pub fn regional_set_entry_checkpoint(
+    runtime: &mut RegionalRuntime,
+    checkpoint: oa_audit_core::Checkpoint,
+) {
+    if let Some(audit) = runtime.entry_audit.as_mut() {
+        audit.checkpoint = checkpoint;
+    }
 }
 
 /// The digest of the key changes the last frame applied (OA-REG-100), or none when it applied
