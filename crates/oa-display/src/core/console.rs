@@ -252,6 +252,359 @@ pub fn parse_demo(line: &str) -> Result<DemoAction, String> {
     }
 }
 
+/// One word of the entry grammar: what it takes, what it does and how it is refused. The handbook's
+/// console table is written from these rows (`tools/gen_handbook_ref.py`); the tests of this file
+/// hold each row to what [`parse_demo`] reads and refuses, and the words of the rows to the words
+/// the grammar names, so the table cannot differ from the code. Rows are kept in the shape that
+/// script reads: one literal for each const, strings on one line.
+// A7.2: cold struct (a const table of documentation), size guard waived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WordDoc {
+    pub word: &'static str,
+    /// The arguments after the word, by name; empty if none.
+    pub args: &'static str,
+    /// A line the grammar reads.
+    pub example: &'static str,
+    pub does: &'static str,
+    /// `console and demo`, or `demo only`.
+    pub taken_by: &'static str,
+    /// Every refusal text the word can give, in the grammar's words.
+    pub refusals: &'static [&'static str],
+    /// The requirements that state the word.
+    pub req: &'static str,
+}
+
+pub const WORD_NEXT: WordDoc = WordDoc {
+    word: "NEXT",
+    args: "",
+    example: "NEXT",
+    does: "Step the session on.",
+    taken_by: "console and demo",
+    refusals: &["unknown or malformed console action"],
+    req: "OA-DEMO-007",
+};
+pub const WORD_QUIT: WordDoc = WordDoc {
+    word: "QUIT",
+    args: "",
+    example: "QUIT",
+    does: "End the session.",
+    taken_by: "console and demo",
+    refusals: &["unknown or malformed console action"],
+    req: "OA-DEMO-007",
+};
+pub const WORD_UNDO: WordDoc = WordDoc {
+    word: "UNDO",
+    args: "",
+    example: "UNDO",
+    does: "Reverse the last accepted entry.",
+    taken_by: "console and demo",
+    refusals: &["unknown or malformed console action"],
+    req: "OA-UI-023",
+};
+pub const WORD_ENTER: WordDoc = WordDoc {
+    word: "ENTER",
+    args: "",
+    example: "ENTER",
+    does: "Confirm a pending take.",
+    taken_by: "console and demo",
+    refusals: &["unknown or malformed console action"],
+    req: "OA-UI-022",
+};
+pub const WORD_SELECT: WordDoc = WordDoc {
+    word: "SELECT",
+    args: "address",
+    example: "SELECT A43B91",
+    does: "Select the flight with this hexadecimal address.",
+    taken_by: "console and demo",
+    refusals: &[
+        "invalid hexadecimal address; check the id",
+        "SELECT requires a positive full address",
+    ],
+    req: "OA-DEMO-007",
+};
+pub const WORD_CA_SUPPRESS: WordDoc = WordDoc {
+    word: "CA_SUPPRESS",
+    args: "address",
+    example: "CA_SUPPRESS A5DCDE",
+    does: "Suppress conflict alert between the selected flight and this other one, for that pair only.",
+    taken_by: "console and demo",
+    refusals: &["invalid hexadecimal address; check the id", "CA_SUPPRESS requires a positive full address"],
+    req: "OA-CA-061",
+};
+pub const WORD_CA_RESTORE: WordDoc = WordDoc {
+    word: "CA_RESTORE",
+    args: "number",
+    example: "CA_RESTORE 7",
+    does: "End the pair suppression with this number now.",
+    taken_by: "console and demo",
+    refusals: &["CA_RESTORE requires a suppression number"],
+    req: "OA-CA-061",
+};
+pub const WORD_ACTOR: WordDoc = WordDoc {
+    word: "ACTOR",
+    args: "unit",
+    example: "ACTOR 1",
+    does: "Set the position the entries are made from, 1 or 2.",
+    taken_by: "console and demo",
+    refusals: &["ACTOR must be 1 or 2"],
+    req: "OA-DEMO-007",
+};
+pub const WORD_RBL: WordDoc = WordDoc {
+    word: "RBL",
+    args: "a b",
+    example: "RBL A43B91 40.5,-88.25",
+    does: "Draw a range and bearing line between two aircraft addresses or lat,lon points.",
+    taken_by: "console and demo",
+    refusals: &[
+        "RBL requires a positive full hexadecimal address",
+        "RBL point must be lat,lon in decimal degrees",
+    ],
+    req: "OA-DSP-117",
+};
+pub const WORD_HALO: WordDoc = WordDoc {
+    word: "HALO",
+    args: "address nm",
+    example: "HALO A43B91 5.5",
+    does: "Draw a halo of this radius, 0.1 to 100 NM, around the aircraft.",
+    taken_by: "console and demo",
+    refusals: &[
+        "HALO requires a positive full hexadecimal address",
+        "HALO radius must be 0.1 to 100 NM",
+    ],
+    req: "OA-DSP-117",
+};
+pub const WORD_SEP: WordDoc = WordDoc {
+    word: "SEP",
+    args: "a b",
+    example: "SEP A43B91 A5DCDE",
+    does: "Show the separation between two aircraft.",
+    taken_by: "console and demo",
+    refusals: &["SEP requires a positive full hexadecimal address"],
+    req: "OA-DSP-117",
+};
+pub const WORD_TRAIL: WordDoc = WordDoc {
+    word: "TRAIL",
+    args: "n",
+    example: "TRAIL 5",
+    does: "Set the length of the history trail.",
+    taken_by: "console and demo",
+    refusals: &["TRAIL must be 0 to 10"],
+    req: "OA-DSP-117",
+};
+pub const WORD_LOOK: WordDoc = WordDoc {
+    word: "LOOK",
+    args: "name",
+    example: "LOOK ZAU12",
+    does: "Quick look at the named unit or sector, one to eight uppercase letters or digits.",
+    taken_by: "console and demo",
+    refusals: &["LOOK needs one to eight uppercase letters or digits"],
+    req: "OA-DSP-117",
+};
+pub const WORD_CLEAR: WordDoc = WordDoc {
+    word: "CLEAR",
+    args: "kind",
+    example: "CLEAR ALL",
+    does: "Clear the controller tools of one kind: RBL, HALO, SEP, LOOK or ALL.",
+    taken_by: "console and demo",
+    refusals: &["CLEAR takes RBL, HALO, SEP, LOOK or ALL"],
+    req: "OA-DSP-117",
+};
+pub const WORD_ASSIGNED: WordDoc = WordDoc {
+    word: "ASSIGNED",
+    args: "feet",
+    example: "ASSIGNED 31000",
+    does: "Set the assigned altitude of the selected flight.",
+    taken_by: "console and demo",
+    refusals: &["ASSIGNED requires integer feet"],
+    req: "OA-DEMO-007",
+};
+pub const WORD_UNASSIGNED: WordDoc = WordDoc {
+    word: "UNASSIGNED",
+    args: "",
+    example: "UNASSIGNED",
+    does: "Clear the assigned altitude of the selected flight.",
+    taken_by: "console and demo",
+    refusals: &["unknown or malformed console action"],
+    req: "OA-DEMO-007",
+};
+pub const WORD_INTERIM: WordDoc = WordDoc {
+    word: "INTERIM",
+    args: "feet",
+    example: "INTERIM 24000",
+    does: "Set the interim altitude of the selected flight.",
+    taken_by: "console and demo",
+    refusals: &["INTERIM requires integer feet"],
+    req: "OA-DEMO-007",
+};
+pub const WORD_CLEAR_INTERIM: WordDoc = WordDoc {
+    word: "CLEAR_INTERIM",
+    args: "",
+    example: "CLEAR_INTERIM",
+    does: "Clear the interim altitude of the selected flight.",
+    taken_by: "console and demo",
+    refusals: &["unknown or malformed console action"],
+    req: "OA-DEMO-007",
+};
+pub const WORD_HO_OFFER: WordDoc = WordDoc {
+    word: "HO_OFFER",
+    args: "unit",
+    example: "HO_OFFER 2",
+    does: "Offer the selected flight to the unit. The demo also takes WEST, EAST, NORTH or SOUTH.",
+    taken_by: "console and demo",
+    refusals: &[
+        "handoff unit must be 1 or 2",
+        "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH",
+    ],
+    req: "OA-DEMO-007",
+};
+pub const WORD_HO_ACCEPT: WordDoc = WordDoc {
+    word: "HO_ACCEPT",
+    args: "unit",
+    example: "HO_ACCEPT 2",
+    does: "Accept the flight the unit has offered. The demo also takes WEST, EAST, NORTH or SOUTH.",
+    taken_by: "console and demo",
+    refusals: &[
+        "handoff unit must be 1 or 2",
+        "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH",
+    ],
+    req: "OA-DEMO-007",
+};
+pub const WORD_HO_TAKE: WordDoc = WordDoc {
+    word: "HO_TAKE",
+    args: "unit",
+    example: "HO_TAKE 2",
+    does: "Take the flight from the unit; the take waits for ENTER.",
+    taken_by: "console and demo",
+    refusals: &["handoff unit must be 1 or 2"],
+    req: "OA-UI-022",
+};
+pub const WORD_HO_CANCEL: WordDoc = WordDoc {
+    word: "HO_CANCEL",
+    args: "unit",
+    example: "HO_CANCEL 2",
+    does: "Cancel the handoff to the unit.",
+    taken_by: "console and demo",
+    refusals: &["handoff unit must be 1 or 2"],
+    req: "OA-DEMO-007",
+};
+pub const WORD_PO_REQUEST: WordDoc = WordDoc {
+    word: "PO_REQUEST",
+    args: "unit",
+    example: "PO_REQUEST 2",
+    does: "Ask the unit for a point-out of the selected flight.",
+    taken_by: "console and demo",
+    refusals: &["handoff unit must be 1 or 2"],
+    req: "OA-UI-028",
+};
+pub const WORD_PO_APPROVE: WordDoc = WordDoc {
+    word: "PO_APPROVE",
+    args: "unit",
+    example: "PO_APPROVE 2",
+    does: "Approve the unit's point-out request.",
+    taken_by: "console and demo",
+    refusals: &["handoff unit must be 1 or 2"],
+    req: "OA-UI-028",
+};
+pub const WORD_PO_REFUSE: WordDoc = WordDoc {
+    word: "PO_REFUSE",
+    args: "unit",
+    example: "PO_REFUSE 2",
+    does: "Refuse the unit's point-out request.",
+    taken_by: "console and demo",
+    refusals: &["handoff unit must be 1 or 2"],
+    req: "OA-UI-028",
+};
+pub const WORD_PO_CANCEL: WordDoc = WordDoc {
+    word: "PO_CANCEL",
+    args: "unit",
+    example: "PO_CANCEL 2",
+    does: "Cancel the point-out asked of the unit.",
+    taken_by: "console and demo",
+    refusals: &["handoff unit must be 1 or 2"],
+    req: "OA-UI-028",
+};
+pub const WORD_HEADING: WordDoc = WordDoc {
+    word: "HEADING",
+    args: "degrees",
+    example: "HEADING 270",
+    does: "Tell the simulated pilot to fly this heading, 1 to 360 degrees.",
+    taken_by: "demo only",
+    refusals: &["HEADING requires 1 to 360 degrees"],
+    req: "OA-DEMO-004",
+};
+pub const WORD_SPEED: WordDoc = WordDoc {
+    word: "SPEED",
+    args: "knots",
+    example: "SPEED 250",
+    does: "Tell the simulated pilot to fly this speed, 100 to 500 knots.",
+    taken_by: "demo only",
+    refusals: &["SPEED requires 100 to 500 knots"],
+    req: "OA-DEMO-004",
+};
+pub const WORD_RESUME: WordDoc = WordDoc {
+    word: "RESUME",
+    args: "",
+    example: "RESUME",
+    does: "Tell the simulated pilot to fly the present heading.",
+    taken_by: "demo only",
+    refusals: &["RESUME takes no argument"],
+    req: "OA-DEMO-004",
+};
+pub const WORD_ANY_OTHER: WordDoc = WordDoc {
+    word: "(any other line)",
+    args: "",
+    example: "",
+    does: "A word not in this table, a known word with the wrong number of arguments, or an empty line.",
+    taken_by: "console and demo",
+    refusals: &["unknown or malformed console action"],
+    req: "OA-DEMO-007",
+};
+pub const WORD_LONG_LINE: WordDoc = WordDoc {
+    word: "(a longer line)",
+    args: "",
+    example: "",
+    does:
+        "A demo line of more than 128 bytes, or one with a character that is not printable ASCII.",
+    taken_by: "demo only",
+    refusals: &["entry must be at most 128 printable ASCII bytes"],
+    req: "OA-DEMO-007",
+};
+
+/// Every row of the console table, in the order the grammar reads the words.
+pub const CONSOLE_WORDS: [WordDoc; 31] = [
+    WORD_NEXT,
+    WORD_QUIT,
+    WORD_UNDO,
+    WORD_ENTER,
+    WORD_SELECT,
+    WORD_CA_SUPPRESS,
+    WORD_CA_RESTORE,
+    WORD_ACTOR,
+    WORD_RBL,
+    WORD_HALO,
+    WORD_SEP,
+    WORD_TRAIL,
+    WORD_LOOK,
+    WORD_CLEAR,
+    WORD_ASSIGNED,
+    WORD_UNASSIGNED,
+    WORD_INTERIM,
+    WORD_CLEAR_INTERIM,
+    WORD_HO_OFFER,
+    WORD_HO_ACCEPT,
+    WORD_HO_TAKE,
+    WORD_HO_CANCEL,
+    WORD_PO_REQUEST,
+    WORD_PO_APPROVE,
+    WORD_PO_REFUSE,
+    WORD_PO_CANCEL,
+    WORD_HEADING,
+    WORD_SPEED,
+    WORD_RESUME,
+    WORD_ANY_OTHER,
+    WORD_LONG_LINE,
+];
+
 /// The refusal of a demo handoff entry whose unit is neither a number nor a neighbour. The engine
 /// writes it after `REFUSED: `.
 pub const HANDOFF_UNIT_REFUSAL: &str = "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH";
@@ -879,5 +1232,173 @@ mod tests {
             pilot(&at(129)),
             Err("entry must be at most 128 printable ASCII bytes".to_owned())
         );
+    }
+
+    /// A line of each refusal, with the text it is refused with.
+    const REFUSAL_CASES: [(&str, &str); 37] = [
+        ("NEXT 1", "unknown or malformed console action"),
+        ("QUIT 1", "unknown or malformed console action"),
+        ("UNDO 1", "unknown or malformed console action"),
+        ("ENTER 1", "unknown or malformed console action"),
+        ("SELECT zz", "invalid hexadecimal address; check the id"),
+        ("SELECT 0", "SELECT requires a positive full address"),
+        (
+            "CA_SUPPRESS zz",
+            "invalid hexadecimal address; check the id",
+        ),
+        (
+            "CA_SUPPRESS 0",
+            "CA_SUPPRESS requires a positive full address",
+        ),
+        ("CA_RESTORE x", "CA_RESTORE requires a suppression number"),
+        ("ACTOR 3", "ACTOR must be 1 or 2"),
+        (
+            "RBL zz A43B91",
+            "RBL requires a positive full hexadecimal address",
+        ),
+        (
+            "RBL 95,0 A43B91",
+            "RBL point must be lat,lon in decimal degrees",
+        ),
+        (
+            "HALO 0 5",
+            "HALO requires a positive full hexadecimal address",
+        ),
+        ("HALO A43B91 100.1", "HALO radius must be 0.1 to 100 NM"),
+        (
+            "SEP 0 A43B91",
+            "SEP requires a positive full hexadecimal address",
+        ),
+        ("TRAIL x", "TRAIL must be 0 to 10"),
+        (
+            "LOOK zau",
+            "LOOK needs one to eight uppercase letters or digits",
+        ),
+        ("CLEAR NONE", "CLEAR takes RBL, HALO, SEP, LOOK or ALL"),
+        ("ASSIGNED x", "ASSIGNED requires integer feet"),
+        ("UNASSIGNED 1", "unknown or malformed console action"),
+        ("INTERIM x", "INTERIM requires integer feet"),
+        ("CLEAR_INTERIM 1", "unknown or malformed console action"),
+        ("HO_OFFER 3", "handoff unit must be 1 or 2"),
+        (
+            "HO_OFFER up",
+            "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH",
+        ),
+        ("HO_ACCEPT 0", "handoff unit must be 1 or 2"),
+        ("HO_ACCEPT up", "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH"),
+        ("HO_TAKE 3", "handoff unit must be 1 or 2"),
+        ("HO_CANCEL 3", "handoff unit must be 1 or 2"),
+        ("PO_REQUEST 3", "handoff unit must be 1 or 2"),
+        ("PO_APPROVE 3", "handoff unit must be 1 or 2"),
+        ("PO_REFUSE 3", "handoff unit must be 1 or 2"),
+        ("PO_CANCEL 3", "handoff unit must be 1 or 2"),
+        ("HEADING 361", "HEADING requires 1 to 360 degrees"),
+        ("SPEED 99", "SPEED requires 100 to 500 knots"),
+        ("RESUME 1", "RESUME takes no argument"),
+        ("FLY", "unknown or malformed console action"),
+        (
+            "NEXT\u{1}",
+            "entry must be at most 128 printable ASCII bytes",
+        ),
+    ];
+
+    // Derivation: the handbook's console table is written from CONSOLE_WORDS, so each row must be
+    // what the grammar does. A row's example is read by `parse_demo` as its own word; each refusal
+    // line gives exactly the text of a row of its word (the first word of the line names the row,
+    // the two catch-all rows take the rest); every refusal text of a row is given by some line; and
+    // the words the grammar names, found in the source of the two readers, are the words of the rows.
+    // REQ: OA-DEMO-007
+    #[test]
+    fn the_console_word_table_is_what_the_grammar_reads_and_refuses() {
+        let row = |word: &str| CONSOLE_WORDS.iter().find(|r| r.word == word);
+        for r in &CONSOLE_WORDS {
+            if r.example.is_empty() {
+                continue;
+            }
+            assert!(
+                parse_demo(r.example).is_ok(),
+                "{} reads {:?}",
+                r.word,
+                r.example
+            );
+            assert_eq!(r.example.split(' ').next(), Some(r.word), "{}", r.word);
+            assert!(r.req.starts_with("OA-"), "{}", r.word);
+        }
+        let mut given = std::collections::BTreeSet::new();
+        for (line, text) in REFUSAL_CASES {
+            assert_eq!(parse_demo(line), Err(text.to_owned()), "{line:?}");
+            let first = line.split(' ').next().unwrap_or("");
+            let owner = row(first).or_else(|| {
+                if text.starts_with("entry must be") {
+                    row("(a longer line)")
+                } else {
+                    row("(any other line)")
+                }
+            });
+            let owner = owner.expect("a row for the line");
+            assert!(
+                owner.refusals.contains(&text),
+                "{line:?} is refused as {text:?}, which {} lacks",
+                owner.word
+            );
+            given.insert((owner.word, text));
+        }
+        for r in &CONSOLE_WORDS {
+            for text in r.refusals {
+                assert!(
+                    given.contains(&(r.word, *text)),
+                    "no line gives {:?} for {}",
+                    text,
+                    r.word
+                );
+            }
+        }
+        // The two fixed texts are the constants the readers use.
+        assert_eq!(WORD_ANY_OTHER.refusals, [UNKNOWN_ENTRY]);
+        assert_eq!(
+            WORD_LONG_LINE.refusals,
+            [format!(
+                "entry must be at most {MAX_ENTRY_BYTES} printable ASCII bytes"
+            )]
+        );
+        assert!(WORD_HO_OFFER.refusals.contains(&HANDOFF_UNIT_REFUSAL));
+        assert_eq!(
+            WORD_HALO.refusals[1],
+            format!("HALO radius must be 0.1 to {} NM", MAX_HALO_TENTHS / 10)
+        );
+    }
+
+    // Derivation: the words the two readers name are found in their source, between the head of
+    // `parse_console` and the table, as `["WORD"` slice patterns and the `word @ ("A" | "B")` of
+    // the neighbour handoffs; they are the words of the table and no others.
+    // REQ: OA-DEMO-007
+    #[test]
+    fn the_words_the_grammar_names_are_the_words_of_the_table() {
+        let src = include_str!("console.rs");
+        let from = src.find("pub fn parse_console").expect("reader");
+        let to = src
+            .find("/// One word of the entry grammar")
+            .expect("table");
+        let mut found = std::collections::BTreeSet::new();
+        for piece in src[from..to].split("[\"").skip(1) {
+            if let Some((word, rest)) = piece.split_once('"') {
+                let bare =
+                    !word.is_empty() && word.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+                if bare && (rest.starts_with(',') || rest.starts_with(']')) {
+                    found.insert(word.to_owned());
+                }
+            }
+        }
+        for word in ["HO_OFFER", "HO_ACCEPT"] {
+            assert!(src[from..to].contains(&format!("\"{word}\"")));
+            found.insert(word.to_owned());
+        }
+        let table: std::collections::BTreeSet<String> = CONSOLE_WORDS
+            .iter()
+            .filter(|r| !r.word.starts_with('('))
+            .map(|r| r.word.to_owned())
+            .collect();
+        assert_eq!(found, table);
+        assert_eq!(table.len(), CONSOLE_WORDS.len() - 2);
     }
 }

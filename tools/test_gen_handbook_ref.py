@@ -67,6 +67,27 @@ pub const {P}_B: KeyDoc = KeyDoc {
 pub const {P}_KEYS: [KeyDoc; 2] = [{P}_A, {P}_B];
 pub const {P}_PRESET_KEYS: [KeyDoc; 1] = [{P}_A];
 """
+CONSOLE_RS = """\
+pub const WORD_A: WordDoc = WordDoc {
+    word: "A",
+    args: "n",
+    example: "A 1",
+    does: "Does a | b.",
+    taken_by: "console and demo",
+    refusals: &["a refusal", "another"],
+    req: "OA-AAA-001",
+};
+pub const WORD_ANY: WordDoc = WordDoc {
+    word: "(any other line)",
+    args: "",
+    example: "",
+    does: "Else.",
+    taken_by: "demo only",
+    refusals: &[],
+    req: "OA-AAA-001",
+};
+pub const CONSOLE_WORDS: [WordDoc; 2] = [WORD_A, WORD_ANY];
+"""
 LIM_RS = "pub const BIG: usize = 60 * SMALL;\nconst SMALL: usize = 1_000;\n"
 STATE_RS = "use crate::keys::{P}_A;\n\nfn check() {\n    {P}_A.require(1.0);\n}\n"
 
@@ -80,6 +101,7 @@ class Fixture:
         self.write("crates/oa-safety/src/net.rs", NET_RS)
         self.write("docs/requirements/safety-nets.md", REQS)
         self.write("docs/requirements/RETIRED.txt", "# c\nOA-OLD-001\n")
+        self.write("crates/oa-display/src/core/console.rs", CONSOLE_RS)
         for crate, p in (("oa-ca", "CA"), ("oa-msaw", "MSAW")):
             self.write(f"crates/{crate}/src/keys.rs", KEYS_RS.replace("{P}", p))
             self.write(f"crates/{crate}/src/lim.rs", LIM_RS)
@@ -247,6 +269,41 @@ class Tests(unittest.TestCase):
         )
         f.write(keys, KEYS_RS.replace("{P}", "CA").replace("pub const CA_PRESET_KEYS", "pub const CA_OTHER_KEYS"))
         self.assertEqual(f.run(), [f"{keys}: table CA_PRESET_KEYS not found"])
+
+    def test_console_table_rows_and_drift(self):
+        f = self.fx()
+        f.run()
+        text = (f.root / "docs/guide/reference/console.md").read_text()
+        self.assertIn(
+            "| `A` | n | `A 1` | Does a \\| b. | console and demo | a refusal / another | OA-AAA-001 |"
+            " `crates/oa-display/src/core/console.rs:1` |",
+            text,
+        )
+        self.assertIn("| `(any other line)` |  |  | Else. | demo only |  | OA-AAA-001 |", text)
+        self.assertEqual(f.run(check=True), [])
+        path = "crates/oa-display/src/core/console.rs"
+        f.write(path, CONSOLE_RS.replace('"another"', '"a third"'))
+        self.assertEqual(
+            f.run(check=True),
+            ["docs/guide/reference/console.md: out of date, run python3 tools/gen_handbook_ref.py"],
+        )
+
+    def test_console_table_refusals(self):
+        path = "crates/oa-display/src/core/console.rs"
+        for old, new, msg in [
+            ("[WordDoc; 2]", "[WordDoc; 3]", f"{path}: CONSOLE_WORDS says 3 rows and lists 2"),
+            ("[WORD_A, WORD_ANY]", "[WORD_A, WORD_A]", f"{path}: CONSOLE_WORDS lists a row twice"),
+            ("[WORD_A, WORD_ANY]", "[WORD_A, WORD_B]", f"{path}: row WORD_B is listed in CONSOLE_WORDS but not defined"),
+            ("pub const CONSOLE_WORDS", "pub const OTHER", f"{path}: table CONSOLE_WORDS not found"),
+            ('    example: "A 1",\n', "", f"{path}: WORD_A: no example"),
+            ('    refusals: &["a refusal", "another"],\n', "", f"{path}: WORD_A: no refusals"),
+            ('req: "OA-AAA-001",\n};\npub const WORD_ANY', 'req: "OA-NOPE-001",\n};\npub const WORD_ANY', f"{path}: WORD_A: requirement OA-NOPE-001 does not exist"),
+            ('req: "OA-AAA-001",\n};\npub const WORD_ANY', 'req: "OA-AAA-002",\n};\npub const WORD_ANY', f"{path}: WORD_A: requirement OA-AAA-002 is withdrawn"),
+            ('req: "OA-AAA-001",\n};\npub const WORD_ANY', 'req: "OA-OLD-001",\n};\npub const WORD_ANY', f"{path}: WORD_A: requirement OA-OLD-001 is retired"),
+        ]:
+            f = self.fx()
+            f.write(path, CONSOLE_RS.replace(old, new))
+            self.assertEqual(f.run(), [msg], (old, new))
 
     def test_key_table_refusals(self):
         keys = "crates/oa-ca/src/keys.rs"
