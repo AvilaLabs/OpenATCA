@@ -31,7 +31,9 @@ fn body(facility: &str, suppression: &str, inhibit: &[(&str, String)], volumes: 
 }
 
 fn parse(text: &str) -> Result<(), &'static str> {
-    ca_preset_parse(text.as_bytes(), "ZAU").map(|_| ())
+    ca_preset_parse(text.as_bytes(), "ZAU")
+        .map(|_| ())
+        .map_err(|e| e.reason)
 }
 
 /// The refusal a value outside a key's range gets.
