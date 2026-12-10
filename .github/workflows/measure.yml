@@ -696,11 +696,11 @@ jobs:
             python3 -I .github/scripts/vbound_compare.py . "$REFERENCE" a1f109 a9ed9a $BOUNDS
             echo '```'
           } | tee sweep-compare.txt | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: The alerts of the built rule, and the candidate rules counted on them (rows w2-72, w2-78)
+      - name: The alerts of the built rules, and the candidate rules counted on them (rows w2-72, w2-78)
         run: |
           set -euo pipefail
-          # The aged rate (OA-CA-077) is in the build: this is the alert list of the main run above, with the
-          # eligibility and formation rules only counted.
+          # The hold of a pair (OA-CA-076) and the aged rate (OA-CA-077) are in the build: this is the alert
+          # list of the main run above, with the eligibility and formation rules only counted.
           {
             echo '```'
             python3 -I .github/scripts/stack_compare.py nuisance-alerts.tsv

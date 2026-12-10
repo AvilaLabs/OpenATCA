@@ -608,7 +608,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     | --- | --- | --- | --- |
     | Track table | the profile's tracks (12,288) | the report is refused; a source's aircraft that nothing backs are refused earlier (OA-TRK-450) | `capacity_refused`, `pool_refused`, `flood_held` |
     | Conflict alert candidate pairs | the profile's pairs | the nearest are kept, the rest dropped | `candidates_dropped` |
-    | Conflict alert open alerts | 32,768 | the alert is not opened | `open_dropped` |
+    | Conflict alert open alerts | 32,768 | the alert is not opened, unless an alert only held can give its place (OA-CA-076, `open_evicted`) | `open_dropped` |
     | Conflict alert log, altitude-loss log | open alerts, tracks | the entry is dropped | `overflow` |
     | Barometric evidence | 1,000,000 | the evidence is not kept | `baro_table_full` |
     | Fast reported rates (OA-CA-064) | 1,000,000 | the aircraft has the default bound | `fast_rates_table_full` |

@@ -1380,7 +1380,7 @@ fn every_cycle_publishes_the_net_state_and_a_refused_cycle_is_unavailable() {
     ));
 }
 
-// With the session's 3 s hysteresis (OA-CA-063): an alert whose pair is out of conflict is closed in
+// With a hysteresis of 3 s, as the core test config has it (OA-CA-063): an alert whose pair is out of conflict is closed in
 // the first cycle that is 3 s or more after its last cycle in conflict, and not before; a pair back
 // in conflict in that very cycle continues it, and in the next it is a new alert.
 // REQ: OA-CA-012, OA-CA-063
@@ -1426,6 +1426,140 @@ fn the_3_s_hysteresis_closes_in_the_cycle_3_s_after_the_last_conflict_and_a_retu
     assert_eq!(r.alerts.items.len(), 1);
     assert_eq!(ca_open_len(&r.st), 1);
     assert_eq!(ca_open(&r.st)[0].start_ns, 5 * S);
+}
+
+// With the session's hold of 120 s (OA-CA-076): a pair that leaves conflict and returns within 120 s
+// of its last cycle in conflict is the same alert, with one start and one count; the alert closes
+// in the first cycle 120 s after that last cycle, and a return after it is a new alert. A pair
+// with a track that is gone is held only 5 s (`ABSENT_TRACK_HOLD_NS`).
+// REQ: OA-CA-076
+#[test]
+fn a_pair_back_in_conflict_within_the_120_s_hold_is_the_one_alert_and_the_hold_ends_it_at_120_s() {
+    let mut c = cfg();
+    c.hysteresis_ns = 120 * S;
+    let pair = still(1, 0.0, 0.0, 500.0);
+    // The two aircraft still there and 100 km apart: out of conflict.
+    let apart = still(1, 0.0, 0.0, 100_000.0);
+    // In conflict at 0 and 1, apart until 100, back at 101 (100 s after the last): one alert.
+    let mut r = rig_with(&c);
+    for t in 0..=101 {
+        let out = step(&mut r, t, if t <= 1 || t == 101 { &pair } else { &apart });
+        assert_eq!((out.stats.closed, ca_open_len(&r.st)), (0, 1), "{t}");
+    }
+    assert_eq!(ca_open(&r.st)[0].start_ns, 0);
+    assert_eq!(ca_open(&r.st)[0].ticks_conflict, 3);
+    // Back in the cycle exactly 120 s after the last in conflict (1 s, so at 121): the same alert, which
+    // the hold has not yet ended; the close test runs after the pair is recorded.
+    let mut r = rig_with(&c);
+    for t in 0..=121 {
+        let out = step(&mut r, t, if t <= 1 || t == 121 { &pair } else { &apart });
+        assert_eq!((out.stats.closed, ca_open_len(&r.st)), (0, 1), "{t}");
+    }
+    assert_eq!(
+        (ca_open(&r.st)[0].start_ns, ca_open(&r.st)[0].ticks_conflict),
+        (0, 3)
+    );
+    // Apart from 2: open through 120 (119 s after the last at 1), closed at 121.
+    let mut r = rig_with(&c);
+    for t in 0..=120 {
+        let out = step(&mut r, t, if t <= 1 { &pair } else { &apart });
+        assert_eq!((out.stats.closed, ca_open_len(&r.st)), (0, 1), "{t}");
+    }
+    let out = step(&mut r, 121, &apart);
+    assert_eq!((out.stats.closed, ca_open_len(&r.st)), (1, 0));
+    assert_eq!(
+        (r.alerts.items[0].start_ns, r.alerts.items[0].end_ns),
+        (0, S)
+    );
+    // Back at 122: a new alert.
+    step(&mut r, 122, &pair);
+    assert_eq!((r.alerts.items.len(), ca_open_len(&r.st)), (1, 1));
+    assert_eq!(ca_open(&r.st)[0].start_ns, 122 * S);
+    // A pair whose tracks are gone is closed 5 s after its last conflict, not 120 s.
+    let mut r = rig_with(&c);
+    for (t, present) in [
+        (0, true),
+        (1, true),
+        (2, false),
+        (3, false),
+        (4, false),
+        (5, false),
+        (6, false),
+    ] {
+        let out = step(&mut r, t, if present { &pair } else { &[] });
+        assert_eq!(out.stats.closed, u64::from(t == 6), "{t}");
+    }
+    assert_eq!(ca_open_len(&r.st), 0);
+}
+
+// With the open table full of alerts that are only being held (out of conflict, inside the 120 s
+// hold), a pair entering conflict gets an alert: the held alert with the oldest last conflict is
+// finished into the log and counted as evicted, not as dropped. When every alert in the table is in
+// conflict now, the new pair is dropped and counted, as before (OA-CA-076).
+// REQ: OA-CA-076
+#[test]
+fn a_pair_entering_conflict_takes_the_place_of_the_oldest_held_alert_when_the_table_is_full() {
+    let mut c = cfg();
+    c.hysteresis_ns = 120 * S;
+    c.max_open = 2;
+    let (p1, p2, p3) = (1, 3, 5);
+    let at = |x: f64, a: u32, near: bool| still(a, x, 0.0, if near { 500.0 } else { 100_000.0 });
+    let mut r = rig_with(&c);
+    // The first pair in conflict at 0 and 1 s, the second at 0 to 3 s; then both apart.
+    for t in 0..=3 {
+        let rows = [at(0.0, p1, t <= 1), at(300_000.0, p2, true)].concat();
+        step(&mut r, t, &rows);
+    }
+    assert_eq!(ca_open_len(&r.st), 2);
+    for t in 4..10 {
+        let rows = [at(0.0, p1, false), at(300_000.0, p2, false)].concat();
+        let out = step(&mut r, t, &rows);
+        assert_eq!((out.stats.closed, ca_open_len(&r.st)), (0, 2), "{t}");
+    }
+    // A third pair is in conflict: the first pair's alert (last conflict 1 s) is the one to go.
+    let rows = [
+        at(0.0, p1, false),
+        at(300_000.0, p2, false),
+        at(600_000.0, p3, true),
+    ]
+    .concat();
+    let out = step(&mut r, 10, &rows);
+    assert_eq!(
+        (
+            out.stats.opened,
+            out.stats.open_dropped,
+            out.stats.open_evicted,
+            out.stats.closed
+        ),
+        (1, 0, 1, 1)
+    );
+    let held: Vec<u32> = ca_open(&r.st).iter().map(|a| a.addr_a).collect();
+    assert_eq!(held, [p2, p3]);
+    assert_eq!(r.alerts.items.len(), 1);
+    assert_eq!(
+        (r.alerts.items[0].addr_a, r.alerts.items[0].end_ns),
+        (p1, S)
+    );
+    // A fourth pair in conflict while both open alerts are in conflict is dropped and counted.
+    let rows = [
+        at(0.0, p1, false),
+        at(300_000.0, p2, true),
+        at(600_000.0, p3, true),
+        at(900_000.0, 7, true),
+    ]
+    .concat();
+    let out = step(&mut r, 11, &rows);
+    assert_eq!(
+        (
+            out.stats.opened,
+            out.stats.open_dropped,
+            out.stats.open_evicted
+        ),
+        (0, 1, 0)
+    );
+    // The alerts in conflict kept their identity, whichever pair was evaluated first.
+    let starts: Vec<i64> = ca_open(&r.st).iter().map(|a| a.start_ns).collect();
+    assert_eq!(starts, [0, 10 * S]);
 }
 
 // REQ: OA-CA-012

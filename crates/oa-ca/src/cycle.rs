@@ -117,6 +117,7 @@ fn add(t: &mut CycleStats, s: &CycleStats) {
     add_count(&mut t.closed, s.closed, &mut overflowed);
     add_count(&mut t.ground_closed, s.ground_closed, &mut overflowed);
     add_count(&mut t.open_dropped, s.open_dropped, &mut overflowed);
+    add_count(&mut t.open_evicted, s.open_evicted, &mut overflowed);
     add_count(&mut t.alt_lost, s.alt_lost, &mut overflowed);
     add_count(&mut t.alt_lost_dropped, s.alt_lost_dropped, &mut overflowed);
     add_count(&mut t.alerts_dropped, s.alerts_dropped, &mut overflowed);
@@ -260,6 +261,11 @@ fn ground_reported(observed_tracks: &[CaTrack], address: u32) -> bool {
         .and_then(|index| observed_tracks.get(index))
         .is_some_and(|track| track.ground == ON_GROUND)
 }
+
+/// How long an alert is kept after its last cycle in conflict when one of its tracks is no longer
+/// in the cycle, nanoseconds (OA-CA-076): 5 s, the hysteresis of the development configuration and
+/// the one of the tests before the hold of 120 s. Avila Labs' own value.
+pub const ABSENT_TRACK_HOLD_NS: i64 = 5_000_000_000;
 
 fn pair_key(a: u32, b: u32) -> u64 {
     u64::from(a) << 32 | u64::from(b)
@@ -488,6 +494,7 @@ fn evaluate(
     t_ns: i64,
     stats: &mut CycleStats,
     inhibits: &mut Option<&mut InhibitTable>,
+    alerts: &mut AlertLog,
 ) -> bool {
     let (Some(oi), Some(oj), Some(slot)) = (
         st.obs.get(i).copied(),
@@ -647,11 +654,11 @@ fn evaluate(
             // state changes. When suppression ends this same instance becomes visible again.
             let mut suppressed_seen = seen;
             suppressed_seen.flags |= AF_SUPPRESSED;
-            record(st, &oi, &oj, &suppressed_seen, stats);
+            record(st, &oi, &oj, &suppressed_seen, stats, alerts);
             return true;
         }
     }
-    record(st, &oi, &oj, &seen, stats);
+    record(st, &oi, &oj, &seen, stats, alerts);
     true
 }
 
@@ -703,8 +710,82 @@ fn control_suppressed(
     controlled
 }
 
-/// Opens the alert of a pair in conflict or extends the one open.
-fn record(st: &mut CaState, oi: &CaTrack, oj: &CaTrack, s: &Seen, stats: &mut CycleStats) {
+/// The pairs that found the open table full in the first pass, now that every alert in conflict this
+/// cycle has been recorded: each is evaluated again and, if still in conflict, takes the place of the
+/// held alert with the oldest last conflict, or is dropped and counted when there is none. Only the
+/// counts of the table are taken from this pass; the rest were counted in the first.
+fn second_pass(
+    st: &mut CaState,
+    n_eval: usize,
+    t_ns: i64,
+    stats: &mut CycleStats,
+    inhibits: &mut Option<&mut InhibitTable>,
+    alerts: &mut AlertLog,
+) {
+    if !st.room_deferred {
+        return;
+    }
+    st.room_deferred = false;
+    st.room_final = true;
+    let mut late = CycleStats::default();
+    for k in 0..n_eval {
+        let Some(c) = st.cands.get(k).copied() else {
+            break;
+        };
+        let (Some(oi), Some(oj)) = (st.obs.get(c.i as usize), st.obs.get(c.j as usize)) else {
+            continue;
+        };
+        let key = pair_key(oi.addr, oj.addr);
+        if st
+            .open
+            .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
+            .is_ok()
+        {
+            continue;
+        }
+        evaluate(
+            st,
+            c.i as usize,
+            c.j as usize,
+            t_ns,
+            &mut late,
+            inhibits,
+            alerts,
+        );
+    }
+    st.room_final = false;
+    stats.opened += late.opened;
+    stats.closed += late.closed;
+    stats.open_dropped += late.open_dropped;
+    stats.open_evicted += late.open_evicted;
+    stats.alerts_dropped += late.alerts_dropped;
+}
+
+/// The index of the alert in the table that is only held (its last conflict before `t_ns`) with
+/// the oldest last conflict; the first of equals, so the choice is the same on every run.
+pub(crate) fn oldest_held(open: &[Alert], t_ns: i64) -> Option<usize> {
+    let mut best: Option<(usize, i64)> = None;
+    for (k, a) in open.iter().enumerate() {
+        if a.end_ns < t_ns && best.is_none_or(|(_, e)| a.end_ns < e) {
+            best = Some((k, a.end_ns));
+        }
+    }
+    best.map(|(k, _)| k)
+}
+
+/// Opens the alert of a pair in conflict or extends the one open. A pair entering conflict while
+/// the table is full waits for the second pass of the cycle ([`second_pass`]), where it takes the
+/// place of the alert that is only being held (out of conflict this cycle), the one with the oldest
+/// last conflict, which is finished into the log as if its hold had run out; it is dropped only
+/// when every alert in the table is in conflict now (OA-CA-076).
+fn record(
+    st: &mut CaState,
+    oi: &CaTrack,
+    oj: &CaTrack,
+    s: &Seen,
+    stats: &mut CycleStats,
+    alerts: &mut AlertLog,
+) {
     let key = pair_key(oi.addr, oj.addr);
     let at = match st
         .open
@@ -712,9 +793,27 @@ fn record(st: &mut CaState, oi: &CaTrack, oj: &CaTrack, s: &Seen, stats: &mut Cy
     {
         Ok(p) => p,
         Err(p) => {
+            let mut p = p;
             if st.open.len() >= st.cfg.max_open {
-                stats.open_dropped += 1;
-                return;
+                if !st.room_final {
+                    // Which alerts are only held is known when the cycle has seen every pair.
+                    st.room_deferred = true;
+                    return;
+                }
+                let Some(oldest) = oldest_held(&st.open, s.t_ns) else {
+                    stats.open_dropped += 1;
+                    return;
+                };
+                let evicted = st.open.remove(oldest);
+                if !alert_push(alerts, &evicted) {
+                    stats.alerts_dropped += 1;
+                }
+                stats.closed += 1;
+                stats.open_evicted += 1;
+                p = st
+                    .open
+                    .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
+                    .unwrap_or_else(|at| at);
             }
             st.open.insert(p, new_alert(oi, oj, s.t_ns, &s.p));
             stats.opened += 1;
@@ -998,6 +1097,7 @@ fn ca_cycle_inner(
             t_ns,
             &mut stats,
             &mut inhibits,
+            alerts,
         ) {
             stats.evaluated += 1;
         } else {
@@ -1005,6 +1105,7 @@ fn ca_cycle_inner(
             keep_pair(st, &c, t_ns);
         }
     }
+    second_pass(st, n_eval, t_ns, &mut stats, &mut inhibits, alerts);
     stats.not_evaluated = stats.candidates - stats.evaluated;
     for k in n_eval..st.cands.len() {
         let Some(c) = st.cands.get(k).copied() else {
@@ -1049,7 +1150,21 @@ fn ca_cycle_inner(
             open.flags |= AF_GROUND_CLOSED;
             stats.ground_closed += 1;
         }
-        if is_ground_reported || t_ns.saturating_sub(open.end_ns) >= hyst {
+        // A pair with a track that is gone is not out of conflict, it is unwatched: it keeps the hold
+        // only as far as `ABSENT_TRACK_HOLD_NS`, so a long hold never keeps an alert for an aircraft
+        // that is no longer there (OA-CA-076).
+        let gone = observed_tracks
+            .binary_search_by_key(&open.addr_a, |track| track.addr)
+            .is_err()
+            || observed_tracks
+                .binary_search_by_key(&open.addr_b, |track| track.addr)
+                .is_err();
+        let limit = if gone {
+            hyst.min(ABSENT_TRACK_HOLD_NS)
+        } else {
+            hyst
+        };
+        if is_ground_reported || t_ns.saturating_sub(open.end_ns) >= limit {
             if !alert_push(alerts, open) {
                 stats.alerts_dropped += 1;
             }
@@ -1467,6 +1582,7 @@ mod stage_timing_tests {
                         t_ns,
                         &mut stats,
                         &mut inhibits,
+                        &mut alerts,
                     );
                 }
                 let t5 = Instant::now();

@@ -171,6 +171,7 @@ pub fn run_clip_probed(
         );
         nuisance.probe_frame(receipt_ns, &s.tracks, &s.flags, &s.ca_open);
         nuisance.scan_losses(receipt_ns);
+        nuisance.note_open_exclusions(receipt_ns, &s.ca_open);
         load.frame(receipt_ns, &s.ca_open, &s.tracks, &s.ca_closed);
         if dump.is_empty() && dump_at_s.is_some_and(|at| receipt_ns / SECOND_NS >= at) {
             dump = crate::scale_frame_dump::frame_dump(receipt_ns, &s.ca_open, &s.tracks);
@@ -682,6 +683,11 @@ pub struct Nuisance {
     reports_with_altitude: u64,
     reports_with_rate: u64,
     reports_with_squawk: u64,
+    /// Per frame, the open alerts, and the open alerts left after taking out the pairs of rule D1, of
+    /// rule D2 and of either: the sum over frames, the most in a frame, and the frames. A
+    /// measurement of how much of the open count rides on eligibility, never applied.
+    open_excluded: [(u64, u64); 4],
+    open_frames: u64,
     /// The last Mode 3/A code each aircraft reported.
     squawks: BTreeMap<u32, u16>,
     /// Track-frames: all, coasting, without altitude, and the rows the conflict alert read with
@@ -733,6 +739,8 @@ impl Nuisance {
             reports_with_altitude: 0,
             reports_with_rate: 0,
             reports_with_squawk: 0,
+            open_excluded: [(0, 0); 4],
+            open_frames: 0,
             squawks: BTreeMap::new(),
             track_frames: [0; 4],
             rate_causes: [0; crate::surveillance::RATE_CAUSES],
@@ -874,6 +882,60 @@ impl Nuisance {
             list.pop_front();
         }
         list.push_back(fix);
+    }
+
+    /// Counts the open alerts of the frame at `time_ns`, and what is left after leaving out the pairs
+    /// of rule D1 (both aircraft last reported code 1200), of rule D2 (both at or below 3,000 ft and
+    /// over 5 NM from the 30 airports) and of either. Counted, never applied.
+    pub fn note_open_exclusions(&mut self, time_ns: i64, open: &[Alert]) {
+        let (mut all, mut no_d1, mut no_d2, mut neither) = (0u64, 0u64, 0u64, 0u64);
+        for alert in open {
+            all += 1;
+            let code = |addr: u32| self.squawks.get(&addr).copied();
+            let d1 = code(alert.addr_a) == Some(VFR_CODE) && code(alert.addr_b) == Some(VFR_CODE);
+            let d2 = match (
+                self.position_at(alert.addr_a, time_ns),
+                self.position_at(alert.addr_b, time_ns),
+            ) {
+                (Some(a), Some(b)) => match (a.alt_ft, b.alt_ft) {
+                    (Some(alt_a), Some(alt_b)) if alt_a <= LOW_FT && alt_b <= LOW_FT => {
+                        let lat = f64::from(a.lat_e7) / 2.0e7 + f64::from(b.lat_e7) / 2.0e7;
+                        let lon = f64::from(a.lon_e7) / 2.0e7 + f64::from(b.lon_e7) / 2.0e7;
+                        crate::scale_frame_dump::nearest_terminal(lat, lon).1 > FAR_FROM_AIRPORT_M
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            no_d1 += u64::from(!d1);
+            no_d2 += u64::from(!d2);
+            neither += u64::from(!(d1 || d2));
+        }
+        self.open_frames += 1;
+        for (slot, n) in self
+            .open_excluded
+            .iter_mut()
+            .zip([all, no_d1, no_d2, neither])
+        {
+            slot.0 += n;
+            slot.1 = slot.1.max(n);
+        }
+    }
+
+    fn report_open_exclusions(&self, out: &mut String) {
+        out.push_str("open alerts per frame, counted with pairs left out (a measurement, not applied)\tmean\tmost\n");
+        let frames = self.open_frames.max(1) as f64;
+        for (label, (sum, most)) in [
+            "all open alerts",
+            "without D1 pairs (both aircraft last reported 1200)",
+            "without D2 pairs (both at or below 3,000 ft and over 5 NM from the 30 airports)",
+            "without D1 and D2 pairs",
+        ]
+        .into_iter()
+        .zip(self.open_excluded)
+        {
+            out.push_str(&format!("{label}\t{:.3}\t{most}\n", sum as f64 / frames));
+        }
     }
 
     /// The aircraft's position at `time_ns`: a report at that time, or the linear interpolation of
@@ -1647,6 +1709,7 @@ impl Nuisance {
             rows.iter().map(|r| (r.0.index(), r.1)),
         ));
         self.report_categories(&mut out);
+        self.report_open_exclusions(&mut out);
         self.report_rates(&mut out);
         self.report_ca_detail(&mut out);
         if msaw_on {

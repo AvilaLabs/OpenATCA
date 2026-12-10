@@ -3232,6 +3232,49 @@ fn new_regional_scope(
     Ok(scope)
 }
 
+/// How long a pair must have been out of conflict before its alert ends, nanoseconds (OA-CA-076):
+/// 120 s, the look-ahead, so a return within it continues the same alert. Avila Labs' own value:
+/// the 120 s within which a return counted as a repeat in the measurement of the 17 November 2026
+/// hour, 70% of the alerts of which were repeats.
+pub const CA_ALERT_HOLD_NS: i64 = 120 * SECOND_NS;
+
+/// How long an alert stays shown after its last cycle in conflict, nanoseconds (OA-CA-076): 3 s, the
+/// hysteresis of the session before the hold of [`CA_ALERT_HOLD_NS`], so a pair at the edge of the
+/// limits does not flicker. Avila Labs' own value. The alert itself stays open, and is the same alert
+/// if its pair is in conflict again, for the hold.
+pub const CA_DISPLAY_HOLD_NS: i64 = 3 * SECOND_NS;
+
+/// Whether an open alert is shown at `time_ns`: its pair was in conflict in the last
+/// [`CA_DISPLAY_HOLD_NS`]. An alert open only for its hold is not on the scope, in the lists or in
+/// the counts of the frame, and keeps its grade, its suppression and its place in the log.
+pub fn ca_alert_shown(alert: &oa_ca::Alert, time_ns: i64) -> bool {
+    time_ns.saturating_sub(alert.end_ns) < CA_DISPLAY_HOLD_NS
+}
+
+/// The open alerts of the conflict-alert service that are shown at `time_ns` ([`ca_alert_shown`]).
+fn ca_shown_open(ca: &oa_ca::CaState, time_ns: i64) -> Vec<oa_ca::Alert> {
+    ca_open(ca)
+        .iter()
+        .filter(|alert| ca_alert_shown(alert, time_ns))
+        .copied()
+        .collect()
+}
+
+/// The alerts shown at `time_ns`, as the ones a suppression hides and the ones it does not (in that
+/// order); neither in the picture of raw positions, which shows no alert.
+fn ca_shown_split(
+    ca: &oa_ca::CaState,
+    raw: bool,
+    time_ns: i64,
+) -> (Vec<oa_ca::Alert>, Vec<oa_ca::Alert>) {
+    if raw {
+        return (Vec::new(), Vec::new());
+    }
+    ca_shown_open(ca, time_ns)
+        .into_iter()
+        .partition(|alert| alert.flags & oa_ca::AF_SUPPRESSED != 0)
+}
+
 /// The conflict-alert configuration of a session: the development settings, with the default
 /// volume and ordered volumes replaced by the issued facility preset when there is one. The
 /// preset's alert-control and inhibit policy has no field in `CaConfig`; the session reads it from
@@ -3243,7 +3286,7 @@ pub fn regional_ca_config(profile: SurveillanceProfile, preset: Option<&CaPreset
         max_open: profile.max_open_alerts,
         max_candidates: profile.max_candidate_pairs,
         look_ahead_ns: 120 * SECOND_NS,
-        hysteresis_ns: 3 * SECOND_NS,
+        hysteresis_ns: CA_ALERT_HOLD_NS,
         vrate_bound_fpm: ca_vrate_bound_fpm(),
         work_budget: profile.max_ca_work_per_frame,
         eval_budget: profile.max_candidate_pairs,
@@ -3268,10 +3311,12 @@ pub fn surveillance_alert_control(
     audit: &mut crate::alert_control::AlertControlAudit,
     command: &crate::alert_control::AlertControlCommand,
 ) -> Result<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
+    // A command names an alert on the scope: one only held has none (OA-CA-076).
+    let shown = ca_shown_open(&s.ca, s.previous_ns.unwrap_or(0));
     crate::alert_control::run(
         &mut s.inhibits,
         &mut s.ended_controls,
-        ca_open(&s.ca),
+        &shown,
         &s.alert_policy,
         s.previous_ns,
         audit,
@@ -5831,9 +5876,12 @@ fn route_deviation_marks(
 /// A suppression whose alert is gone with it: a track lost or the pair parted. Ended here, with
 /// the reason, rather than left to run to its end unseen.
 fn end_pairs_without_alert(s: &mut Surveillance, tracks: &[ObservedTrack], time_ns: i64) {
+    // An alert only held, out of conflict for the display hold, is gone from the scope and ends its
+    // suppression; the pair in conflict again is shown unsuppressed (OA-CA-076).
+    let shown = ca_shown_open(&s.ca, time_ns);
     let lost = crate::alert_control::end_pairs_without_alert(
         &mut s.inhibits,
-        ca_open(&s.ca),
+        &shown,
         |address| tracks.iter().any(|t| t.address == address),
         time_ns,
     );
@@ -6014,16 +6062,7 @@ fn run_frame_products(
             context.tracks,
         )?
     };
-    let ca_presented: Vec<_> = ca_open(&s.ca)
-        .iter()
-        .filter(|alert| !raw && alert.flags & oa_ca::AF_SUPPRESSED == 0)
-        .copied()
-        .collect();
-    let ca_suppressed_open: Vec<_> = ca_open(&s.ca)
-        .iter()
-        .filter(|alert| !raw && alert.flags & oa_ca::AF_SUPPRESSED != 0)
-        .copied()
-        .collect();
+    let (ca_suppressed_open, ca_presented) = ca_shown_split(&s.ca, raw, context.time_ns);
     // A refused cycle loaded no rows: what is held is an earlier cycle's.
     let ca_clamped: Vec<u32> = if ca.stats.cycles == 1 {
         oa_ca::ca_clamped(&s.ca).collect()
@@ -6044,7 +6083,9 @@ fn run_frame_products(
         0
     } else {
         // The picture of raw positions shows no alert, but the open ones are withheld, not gone:
-        // they are counted, all of them whether or not a suppression hides them.
+        // they are counted, all of them whether or not a suppression hides them, and the ones only
+        // held (OA-CA-076) too, so this count can exceed what a shown frame listed: an over-count
+        // is the safe direction.
         let open = if raw {
             ca_open(&s.ca).len()
         } else {
@@ -8012,6 +8053,7 @@ fn surveillance_finish_with_policy(
     // Every open conflict, suppressed or not: a suppressed one is still a conflict.
     let alerting: Vec<u32> = ca_open(&s.ca)
         .iter()
+        .filter(|alert| ca_alert_shown(alert, time_ns))
         .flat_map(|alert| [alert.addr_a, alert.addr_b])
         .chain(
             msaw.iter()
@@ -12986,9 +13028,9 @@ mod tests {
             .expect("synthetic surveillance setup is valid")
     }
 
-    // REQ: OA-CA-036, OA-CA-063
+    // REQ: OA-CA-036, OA-CA-063, OA-CA-076
     #[test]
-    fn every_profile_and_preset_runs_conflict_alert_with_3_s_hysteresis_and_120_s_look_ahead() {
+    fn every_profile_and_preset_runs_conflict_alert_with_the_120_s_hold_and_120_s_look_ahead() {
         let bytes = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\n";
         let preset = oa_ca::ca_preset_parse(bytes, "ZAU").expect("test preset parses");
         let profiles = [
@@ -13009,7 +13051,7 @@ mod tests {
         for profile in profiles {
             for preset in [None, Some(&preset)] {
                 let config = regional_ca_config(profile, preset);
-                assert_eq!(config.hysteresis_ns, 3 * SECOND_NS);
+                assert_eq!(config.hysteresis_ns, CA_ALERT_HOLD_NS);
                 assert_eq!(config.look_ahead_ns, 120 * SECOND_NS);
             }
         }
@@ -16326,9 +16368,10 @@ mod tests {
         assert_eq!(lost.len(), 1);
         assert_eq!(lost[0].addr, 0x123456);
         assert_eq!(lost[0].t_ns, 2 * SECOND_NS);
+        // The tracks are gone, so the alert is held 5 s after its last cycle in conflict, at 2 s (OA-CA-076).
         let cycle = ca_cycle(
             &mut s.ca,
-            5 * SECOND_NS,
+            7 * SECOND_NS,
             &[],
             &mut s.alerts,
             &mut s.events,
@@ -16472,7 +16515,7 @@ mod tests {
         );
         assert_eq!(loss.stats.alt_lost, 1);
 
-        surveillance_begin(&mut s, 5 * SECOND_NS).expect("begin outage frame");
+        surveillance_begin(&mut s, 7 * SECOND_NS).expect("begin outage frame");
         let frame = surveillance_finish_with_visibility(
             &mut s,
             None,

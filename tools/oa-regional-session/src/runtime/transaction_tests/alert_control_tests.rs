@@ -1084,46 +1084,173 @@ fn an_expired_suppression_is_audited_once_under_its_principal_at_its_end() {
     assert_eq!(chain_records(&f).len(), 2, "the entry, then the end");
 }
 
-// Derivation: a 60 s suppression of pair (0,1) is entered at 5 s, then aircraft 1 is reported a
-// degree east (about 45 NM, past the 3 NM volume) from 6 s on. The alert closes with both tracks
-// still held; the suppression ends then, not at 65 s, with one record, reason ALERT CLOSED, under
-// principal 51.
-// REQ: OA-CA-060, OA-CA-061, OA-AUDIT-001, OA-AUDIT-005
+// Derivation: a 60 s suppression of pair (0,1) is entered at 5 s, then aircraft 1 is reported a degree
+// east (about 45 NM, past the 3 NM volume) from 6 s on. The alert is closed into the log, with both
+// tracks still held, 120 s after its last cycle in conflict, which the logged alert dates; the alert
+// leaves the scope 3 s after that cycle (OA-CA-076) and the suppression ends then, not at 65 s, with
+// one record, reason ALERT CLOSED, under principal 51.
+// REQ: OA-CA-060, OA-CA-061, OA-AUDIT-001, OA-AUDIT-005, OA-CA-076
 #[test]
 fn a_suppression_whose_pair_parted_is_audited_as_alert_closed() {
     let mut f = chained();
     warm(&mut f.runtime);
     enter(&mut f, 51, 5, pair_request(0, 60));
-    for second in 6..=25 {
-        let events = TRACKS
-            .iter()
-            .map(|k| {
-                let east = if *k == 1 { 10_000_000 } else { 0 };
-                report_moved(
-                    &f.runtime,
-                    second * S,
-                    *k,
-                    u64::try_from(second).unwrap() * 100 + u64::from(*k),
-                    east,
-                )
-            })
-            .collect();
-        regional_step(
-            &mut f.runtime,
-            &ReceiptBatch {
-                receipt_ns: second * S,
-                source_clock_regressions: 0,
-                events,
-            },
-        )
-        .expect("frame");
+    let (a, b) = pair(0);
+    let mut logged = None;
+    for second in 6..=140 {
+        let frame = step_moved(&mut f, second, &[1]);
+        if logged.is_none() {
+            logged = frame
+                .surveillance
+                .ca_closed
+                .iter()
+                .find(|alert| (alert.addr_a, alert.addr_b) == (a, b))
+                .map(|alert| (second, alert.end_ns));
+        }
     }
+    let (logged_at, last_conflict_ns) = logged.expect("the alert is closed into the log");
+    assert_eq!(logged_at * S, last_conflict_ns + 120 * S);
     let ends = end_records(&f);
     assert_eq!(ends.len(), 1);
     assert_eq!(ends[0].event.principal, 51);
     let text = details(&ends[0]);
     assert!(text.contains("\noperator_reason\tALERT CLOSED\n"), "{text}");
-    assert!(ends[0].event.time_ns < u64::try_from(65 * S).unwrap());
+    assert_eq!(
+        ends[0].event.time_ns,
+        u64::try_from(last_conflict_ns + 3 * S).unwrap()
+    );
+}
+
+/// One second of the six aircraft, the aircraft in `moved` reported a degree east of where they sit.
+fn step_moved(f: &mut Fixture, second: i64, moved: &[u32]) -> RegionalFrame {
+    let events = TRACKS
+        .iter()
+        .map(|k| {
+            let east = if moved.contains(k) { 10_000_000 } else { 0 };
+            report_moved(
+                &f.runtime,
+                second * S,
+                *k,
+                u64::try_from(second).unwrap() * 100 + u64::from(*k),
+                east,
+            )
+        })
+        .collect();
+    regional_step(
+        &mut f.runtime,
+        &ReceiptBatch {
+            receipt_ns: second * S,
+            source_clock_regressions: 0,
+            events,
+        },
+    )
+    .expect("frame")
+}
+
+// Derivation: pair 1 is in conflict through 5 s; aircraft 2 is then reported a degree east until 40 s and
+// back. While the pair is in conflict its alert is on the frame; the first frame without it is 3 s or more
+// after the last cycle in conflict, which the last frame that had it dates (OA-CA-076, the display hold);
+// the alert is held open, not shown, and is the same alert, with the same start, when its pair is in
+// conflict again inside the hold of 120 s.
+// REQ: OA-CA-076
+#[test]
+fn a_pair_out_of_conflict_is_off_the_frame_after_3_s_and_back_as_the_same_alert_inside_the_hold() {
+    let mut f = chained();
+    let warmed = warm(&mut f.runtime);
+    let (a, b) = pair(1);
+    let find = |frame: &RegionalFrame| {
+        frame
+            .surveillance
+            .ca_open
+            .iter()
+            .find(|alert| (alert.addr_a, alert.addr_b) == (a, b))
+            .copied()
+    };
+    let start = find(&warmed).expect("the pair's alert").start_ns;
+    let (mut last_seen, mut hidden_from) = (None, None);
+    for second in 6..=40 {
+        let frame = step_moved(&mut f, second, &[2]);
+        if let Some(alert) = find(&frame) {
+            assert!(
+                hidden_from.is_none(),
+                "shown again at {second} s while the aircraft is apart"
+            );
+            assert!(second * S - alert.end_ns < 3 * S, "{second} s");
+            last_seen = Some(alert.end_ns);
+        } else {
+            hidden_from.get_or_insert(second);
+        }
+    }
+    let hidden = hidden_from.expect("the alert leaves the frame");
+    let end = last_seen.expect("the alert was shown after 5 s");
+    // The frame before it was shown, so its last cycle in conflict is under 3 s before it; this one is
+    // 3 s or more after.
+    assert!(hidden * S - end >= 3 * S && (hidden - 1) * S - end < 3 * S);
+    let mut shown_again = None;
+    for second in 41..=100 {
+        let frame = step_moved(&mut f, second, &[]);
+        if shown_again.is_none() {
+            shown_again = find(&frame);
+        }
+    }
+    let again = shown_again.expect("the pair is shown again inside the hold");
+    assert_eq!(again.start_ns, start, "the same alert");
+}
+
+// Derivation: a 60 s suppression of pair (0,1) is entered at 5 s, then aircraft 1 is reported a degree
+// east from 6 s to 40 s and back from 41 s. The suppression ends when the alert leaves the scope, 3 s
+// after its last cycle in conflict, at 8 s (OA-CA-076); a command naming the pair while the alert is
+// only held is refused as naming no open alert. When the pair is in conflict again, inside the hold of
+// 120 s, it is the same alert, with its original start, shown and not suppressed.
+// REQ: OA-CA-076, OA-CA-060
+#[test]
+fn a_suppression_ends_when_the_alert_leaves_the_scope_and_the_pair_back_is_shown_unsuppressed() {
+    let mut f = chained();
+    let warmed = warm(&mut f.runtime);
+    let (a, b) = pair(0);
+    let find = |frame: &RegionalFrame| {
+        frame
+            .surveillance
+            .ca_open
+            .iter()
+            .find(|alert| (alert.addr_a, alert.addr_b) == (a, b))
+            .copied()
+    };
+    let start = find(&warmed).expect("the pair's alert").start_ns;
+    enter(&mut f, 51, 5, pair_request(0, 60));
+    let mut again = None;
+    for second in 6..=60 {
+        let moved: &[u32] = if second <= 40 { &[1] } else { &[] };
+        let frame = step_moved(&mut f, second, moved);
+        let suppressed = frame
+            .surveillance
+            .ca_suppressed
+            .iter()
+            .any(|r| r.alert_start_ns == start && r.source == 1);
+        if second == 20 {
+            assert!(!suppressed && find(&frame).is_none(), "off the scope");
+            assert_eq!(end_records(&f).len(), 1, "the suppression ended");
+            let refusal =
+                regional_ca_control(&mut f.runtime, &command(51, 20, pair_request(0, 60)))
+                    .expect_err("no alert is shown");
+            assert_eq!(
+                refusal.reason,
+                "no open conflict alert between those tracks; check the two ids"
+            );
+        }
+        if second > 40 && again.is_none() {
+            again = find(&frame).map(|alert| (second, alert));
+        }
+    }
+    // The pair was last in conflict at 10 s (the tracks coast on the last report), as the test above
+    // finds, so the alert left the scope and the suppression ended at 13 s.
+    let ends = end_records(&f);
+    assert_eq!(ends[0].event.time_ns, u64::try_from(13 * S).unwrap());
+    let (second, alert) = again.expect("the pair is shown again inside the hold");
+    assert!(second <= 60);
+    assert_eq!(alert.start_ns, start, "the same alert");
+    assert_eq!(alert.flags & oa_ca::AF_SUPPRESSED, 0, "unsuppressed");
+    assert_eq!(end_records(&f).len(), 1, "no second end");
 }
 
 // Derivation: a 60 s suppression of pair (0,1) is entered at 5 s, then neither aircraft of it is

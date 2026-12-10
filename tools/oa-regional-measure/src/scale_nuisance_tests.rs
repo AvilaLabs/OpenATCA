@@ -69,7 +69,7 @@ fn the_synthetic_preset_has_5_nm_everywhere_and_3_nm_below_10000_ft_at_each_term
     );
     let c = config();
     assert_eq!(c.n_volumes, 30);
-    assert_eq!(c.hysteresis_ns, 3 * S);
+    assert_eq!(c.hysteresis_ns, 120 * S); // the hold of OA-CA-076
     assert_eq!(c.look_ahead_ns, 120 * S);
     // Over Kansas, no terminal near: 5 NM and 1,000 ft.
     assert_eq!(

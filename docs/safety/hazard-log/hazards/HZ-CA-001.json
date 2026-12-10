@@ -504,7 +504,7 @@
     {
       "requirement_id": "OA-CA-063",
       "file": "tools/oa-regional-session/src/surveillance.rs",
-      "test_name": "every_profile_and_preset_runs_conflict_alert_with_3_s_hysteresis_and_120_s_look_ahead"
+      "test_name": "every_profile_and_preset_runs_conflict_alert_with_the_120_s_hold_and_120_s_look_ahead"
     },
     {
       "requirement_id": "OA-CA-063",

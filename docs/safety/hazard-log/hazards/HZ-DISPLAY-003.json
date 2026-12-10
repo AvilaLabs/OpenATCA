@@ -26,6 +26,7 @@
     "OA-UI-038",
     "OA-CA-074",
     "OA-CA-075",
+    "OA-CA-076",
     "OA-CA-077",
     "OA-DSP-174",
     "OA-UI-039",
@@ -45,7 +46,7 @@
     },
     {
       "document": "docs/requirements/safety-nets.md",
-      "locator": "OA-CA-074, OA-CA-075 and OA-CA-077"
+      "locator": "OA-CA-074 through OA-CA-077"
     },
     {
       "document": "docs/requirements/display.md",
@@ -247,6 +248,36 @@
       "requirement_id": "OA-CA-075",
       "file": "crates/oa-ca/tests/grade.rs",
       "test_name": "the_test_for_diverging_takes_the_short_way_over_the_antimeridian"
+    },
+    {
+      "requirement_id": "OA-CA-076",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_back_in_conflict_within_the_120_s_hold_is_the_one_alert_and_the_hold_ends_it_at_120_s"
+    },
+    {
+      "requirement_id": "OA-CA-076",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "every_profile_and_preset_runs_conflict_alert_with_the_120_s_hold_and_120_s_look_ahead"
+    },
+    {
+      "requirement_id": "OA-CA-076",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_pair_out_of_conflict_is_off_the_frame_after_3_s_and_back_as_the_same_alert_inside_the_hold"
+    },
+    {
+      "requirement_id": "OA-CA-076",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_suppression_ends_when_the_alert_leaves_the_scope_and_the_pair_back_is_shown_unsuppressed"
+    },
+    {
+      "requirement_id": "OA-CA-076",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_suppression_whose_pair_parted_is_audited_as_alert_closed"
+    },
+    {
+      "requirement_id": "OA-CA-076",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_entering_conflict_takes_the_place_of_the_oldest_held_alert_when_the_table_is_full"
     },
     {
       "requirement_id": "OA-CA-077",

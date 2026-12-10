@@ -367,7 +367,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   for the package's facility and runs conflict alert on its default volume and ordered volumes
   (`ca_preset_apply`). A package without a preset, a preset for another facility, or a preset that fails
   parsing or the volume checks refuses startup; there is no fallback to development settings. The preset
-  carries no look-ahead or hysteresis, so those stay at the session values (120 s, 3 s). Its
+  carries no look-ahead or hysteresis, so those stay at the session values (120 s, 120 s). Its
   alert-control policy limits operator suppressions and inhibits (OA-CA-060). The run
   settings record the volumes and look-ahead in use, `CA_source` (`preset` or `development`) and, for a
   preset, its SHA-256.
@@ -400,19 +400,19 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     because no source for the value has been found, so the command is refused in every issued configuration.
   - **Length.** These command lines may be 1,024 bytes. Every other action line keeps 128.
 
-- **OA-CA-063** Conflict alert runs with a look-ahead of 120 s and a hysteresis of 3 s on every profile and
+- **OA-CA-063** Conflict alert runs with a look-ahead of 120 s and a hysteresis of 120 s (the hold of OA-CA-076) on every profile and
   every preset; a preset carries neither. A pair is in conflict in a cycle when its predicted loss of
   separation lies within the 120 s. An alert opens in the first cycle in which its pair is in conflict, at once:
-  there is no confirmation time before it is presented. It closes in the first cycle that is 3 s or more after
+  there is no confirmation time before it is presented. It closes in the first cycle that is 120 s or more after
   the last cycle in which its pair was in conflict, and not before, and not in a cycle in which the pair is in
   conflict again. A pair in conflict again in that cycle or any before it continues the alert; in a later cycle
   it is a new alert, and nothing joins two alerts of a pair across a longer gap. The alert's end is its last
   cycle in conflict, not the cycle that closed it. Nothing in the code limits how soon a new alert for a pair may
   follow the end of its last one. The values are pinned in
-  `every_profile_and_preset_runs_conflict_alert_with_3_s_hysteresis_and_120_s_look_ahead`
+  `every_profile_and_preset_runs_conflict_alert_with_the_120_s_hold_and_120_s_look_ahead`
   (`tools/oa-regional-session/src/surveillance.rs`) and the closing cycle in
   `the_3_s_hysteresis_closes_in_the_cycle_3_s_after_the_last_conflict_and_a_return_in_it_continues`
-  (`crates/oa-ca/tests/ca.rs`).
+  (`crates/oa-ca/tests/ca.rs`, run there with a hysteresis of 3 s; the core takes any value, the session sets 120 s).
   - Measured on recorded traffic (a measurement, not a limit; OA-REG-084, run 47616363464 of
     `.github/workflows/measure.yml` on commit ae22ea4). The traffic is the public adsb.lol hour of 17 November
     2026, 21:00 to 22:00 UTC (`validation/real-hour`): 4,144,535 reports of 15,139 aircraft, one report in 13 s
@@ -573,6 +573,55 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   is diverging only when both the horizontal and the vertical separation are increasing. The shortest way over the
   antimeridian is taken. Tests: `crates/oa-ca/tests/grade.rs`.
 
+- **OA-CA-076** A pair has one conflict alert, which is shown only while its pair is in conflict (row w2-78). Two times
+  are Avila Labs' own. **Identity, 120 s:** the hysteresis of the session's configuration is `CA_ALERT_HOLD_NS`, equal to
+  the look-ahead; a pair that leaves conflict and is in conflict again within it is the same alert, with one start, one
+  count of cycles, its grade (which never falls) and its place in the counts and the log; the alert ends in the first
+  cycle 120 s after its last cycle in conflict, so a pair in conflict again in that cycle exactly, 120 s after its last,
+  is still the same alert (the pair is recorded before the alert is tested for its end), and a pair in conflict after
+  that is a new alert. **Display, 3 s:** an open alert is on the scope, in the lists, in the frame's open alerts and
+  in the sound proxy only while its pair is in conflict and for `CA_DISPLAY_HOLD_NS`, 3 s, after its last cycle in
+  conflict (`ca_alert_shown`), the session's hysteresis before the hold, so a pair at the edge of the limits does not
+  flicker; an alert that is open only for its identity is not shown, and is shown again, as the same alert, when its
+  pair is in conflict again. The hold only keeps an alert's identity longer, never shorter, and shows it no longer than
+  the 3 s hysteresis did. The alert's end is its last cycle in conflict. An alert of which a track is no longer in the
+  cycle is kept only `ABSENT_TRACK_HOLD_NS`, 5 s, after its last cycle in conflict, whatever the hold: a pair with a
+  track gone is not out of conflict, it is unwatched, and a hold of 120 s would keep an alert for an aircraft that is
+  no longer there.
+  - **Suppression.** A suppression or acknowledgement is of the alert on the scope and does not outlive it: it ends
+    when the alert leaves the scope, 3 s after the pair's last cycle in conflict, as it did before the hold, with the
+    reason ALERT CLOSED. The pair in conflict again inside the hold is the same alert, with its original start, its
+    grade and its counts, shown again and not suppressed. A suppression carried across a return could hide a loss
+    alert, which the fixed rule forbids. An alert-control command that names a pair whose alert is only held is
+    refused as naming no open conflict alert.
+  - **Open table.** The table of open alerts is full of alerts in conflict now or held. A pair that enters conflict
+    while it is full takes the place of the held alert with the oldest last cycle in conflict (the first of equals),
+    which is finished into the log as if its hold had run out and is counted in `open_evicted` (and in `closed`), not in
+    `open_dropped`; the choice is made in a second pass of the cycle, when every alert in conflict this cycle is known,
+    so an alert in conflict is never the one evicted. The new pair is dropped and counted in `open_dropped`, as
+    before, only when every alert in the table is in conflict now.
+  - **Counts.** The raw frame's count of withheld alerts counts every open alert, the held ones included, so it can
+    exceed what a shown frame listed; an over-count is the safe direction. The onset ledger of the measurement and the
+    other readers of the open table are unchanged and count the held alerts.
+  - **Source.** Ours, and the 5 s too: it is the hysteresis of the development configuration and of the core tests
+    before the hold, chosen so that a vanished pair closes as it did. On the 17 November 2026 public hour 70% of the 416,538 alerts were re-raises of a pair within
+    120 s of its last (OA-REG-103). Neither NTSB AIR-26-02 nor the FAA documents held give a hold. Unknown: what ERAM
+    and STARS do with a pair that returns, and whether a controller wants an alert that is no longer in conflict to
+    stay for 120 s. Next: ask a controller in the demo test.
+  - **Measured.** Post hoc, on the same hour (run 48458097798 of `measure.yml`, the alerts of a pair merged when each
+    started within 120 s of the end of the last): 416,538 alerts became 124,734, the loss alerts 39,878 became 22,727
+    and none of the 3 s rule's loss alerts was without a loss alert on its pair. The built hold is measured next
+    (rows w2-78); until then this is the post hoc figure.
+  - **Tests.** Identity: `a_pair_back_in_conflict_within_the_120_s_hold_is_the_one_alert_and_the_hold_ends_it_at_120_s`
+    (`crates/oa-ca/tests/ca.rs`, with the return exactly 120 s after the last cycle in conflict),
+    `every_profile_and_preset_runs_conflict_alert_with_the_120_s_hold_and_120_s_look_ahead`
+    (`tools/oa-regional-session/src/surveillance.rs`). Open table:
+    `a_pair_entering_conflict_takes_the_place_of_the_oldest_held_alert_when_the_table_is_full`
+    (`crates/oa-ca/tests/ca.rs`). Display, suppression and refusal
+    (`tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs`):
+    `a_pair_out_of_conflict_is_off_the_frame_after_3_s_and_back_as_the_same_alert_inside_the_hold`,
+    `a_suppression_ends_when_the_alert_leaves_the_scope_and_the_pair_back_is_shown_unsuppressed` and
+    `a_suppression_whose_pair_parted_is_audited_as_alert_closed`.
 - **OA-CA-077** An aircraft that reported a vertical rate keeps it for 600 s, the margin round it growing with the age of the report (row w2-78). Where OA-CA-065 gave the
   own rate only while the newest report was at most 25 s old, with a margin growing 500 ft/min each second, the own
   rate is given while that report is at most 600 s old, and the margin round it grows with the age at 386 ft/min each
@@ -586,7 +635,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     near alerts and 0.1 g dropped 20; neither dropped a loss alert. Unknown: the vertical acceleration a transport
     aircraft reaches in normal flight. Next: find it in a transport-category certification reference or flight-test
     source, or ask a controller whether a margin this size matches what they expect.
-  - **Measured.** Post hoc, on the same run as the 120 s hold (row w2-78) with the rule built in a run of the measurement (0.2 g): on
+  - **Measured.** Post hoc, on the same run as OA-CA-076 with the rule built in a run of the measurement (0.2 g): on
     top of the hold the loss alerts stay 22,727, none of the hold's loss alerts is without one, near alerts go from
     17,170 to 17,161 (9 near alerts dropped, no loss alert missing) and nuisance alerts from 69,398 to 65,778, 124,734 alerts an hour to 121,486. The built
     measurement of both is next (row w2-78).

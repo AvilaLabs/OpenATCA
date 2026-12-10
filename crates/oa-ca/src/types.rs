@@ -362,6 +362,9 @@ pub struct CycleStats {
     pub ground_closed: u64,
     /// Alerts not opened because the open table was full.
     pub open_dropped: u64,
+    /// Held alerts (out of conflict, inside the hold) finished early to make room for a pair that
+    /// entered conflict while the open table was full. Counted in `closed` too; not a shortfall.
+    pub open_evicted: u64,
     /// Altitude losses raised; and those the event log could not hold.
     pub alt_lost: u64,
     pub alt_lost_dropped: u64,
@@ -384,4 +387,4 @@ pub struct CycleStats {
 // A7.1: add one explicit aggregate-overflow flag (8 bytes including alignment, 320 -> 328) so
 // lifetime counter saturation cannot be reported as a complete run. The per-cycle ground-close
 // count adds another eight bytes to this bounded aggregate.
-const _: () = assert!(core::mem::size_of::<CycleStats>() == 336);
+const _: () = assert!(core::mem::size_of::<CycleStats>() == 344);
