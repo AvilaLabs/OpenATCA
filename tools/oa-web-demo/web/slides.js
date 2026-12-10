@@ -12,7 +12,7 @@ export const SLIDES = [
   },
   {
     title: 'What to try',
-    text: 'You are working one sector. Click an aircraft, type an entry such as ASSIGNED 11000 and press Enter, and the simulated pilot reads it back. If you are a controller, tell us where this differs from your scope, what is missing, and what would get in your way on a real shift.',
+    text: 'You are working one sector. Click an aircraft, type an entry such as ASSIGNED 11000 and press Enter, and the simulated pilot reads it back. Conflict alerts are graded by how soon the loss of separation is: the tag on the data block reads CA, CA! or CA!!, and the list names the most urgent first. The three grades and the times that separate them are ours, because the NTSB recommends grading the alert (A-26-20) but no source gives the numbers. If you are a controller, tell us where this differs from your scope, what is missing, and what would get in your way on a real shift.',
   },
   {
     title: 'Tell us what you find',

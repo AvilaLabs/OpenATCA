@@ -207,6 +207,17 @@ pub const fn banner_caps(rows: usize) -> ListCaps {
     }
 }
 
+/// What a banner of `rows` pair rows, each with the marks of its grade, adds to a list: [`banner_caps`] and a text of
+/// at most [`BANNER_MARK_CHARS`] for each row.
+pub const fn banner_graded_caps(rows: usize) -> ListCaps {
+    let plain = banner_caps(rows);
+    ListCaps {
+        texts: plain.texts + rows,
+        text_bytes: plain.text_bytes + rows * (BANNER_MARK_CHARS + 1),
+        ..plain
+    }
+}
+
 /// Draws the conflict alert banner as the real ERAM screen shows it (NTSB CEN15FA316 Figure 2, page 7): a framed box
 /// headed `CONFLICT ALERT`, and under it a row for each pair that names both aircraft. The photograph shows one pair
 /// in the pale data colour on the dark ground. Whatever of the rest is ours: the row that counts the pairs beyond the
@@ -234,9 +245,44 @@ pub fn push_conflict_banner_at(
     layer: u8,
     size: u8,
 ) -> Result<[i32; 4], DisplayError> {
+    banner_rows(list, origin, pairs.len(), more, layer, size, |n| {
+        pairs.get(n).map(|&(a, b)| (a, b, ""))
+    })
+}
+
+/// Marks of a banner row's grade, at most this many characters: they stand in the gap of three
+/// characters between the two identities, at the least of them.
+pub const BANNER_MARK_CHARS: usize = 2;
+
+/// [`push_conflict_banner_at`] with a third text for each row, the marks of its grade (`!` or
+/// `!!`, at most [`BANNER_MARK_CHARS`]), drawn in the gap between the two identities. An empty
+/// text draws nothing.
+pub fn push_conflict_banner_graded_at(
+    list: &mut DisplayList,
+    origin: (i32, i32),
+    pairs: &[(&str, &str, &str)],
+    more: usize,
+    layer: u8,
+    size: u8,
+) -> Result<[i32; 4], DisplayError> {
+    banner_rows(list, origin, pairs.len(), more, layer, size, |n| {
+        pairs.get(n).copied()
+    })
+}
+
+/// The banner of `count` pairs, row `n` given by `row(n)`.
+fn banner_rows<'a>(
+    list: &mut DisplayList,
+    origin: (i32, i32),
+    count: usize,
+    more: usize,
+    layer: u8,
+    size: u8,
+    row: impl Fn(usize) -> Option<(&'a str, &'a str, &'a str)>,
+) -> Result<[i32; 4], DisplayError> {
     let pitch = banner_pitch_px_at(size);
-    let rows = pairs.len().min(BANNER_ROWS);
-    let more = more + pairs.len() - rows;
+    let rows = count.min(BANNER_ROWS);
+    let more = more + count - rows;
     let (x0, y0) = origin;
     let x1 = x0 + banner_width_px_at(size);
     let y1 = y0 + banner_height_px_at(rows, more, size);
@@ -274,8 +320,26 @@ pub fn push_conflict_banner_at(
         "CONFLICT ALERT",
     )?;
     let col = BANNER_ID_CHARS * i32::from(size) + 3 * i32::from(size);
-    for (n, (a, b)) in pairs.iter().take(rows).enumerate() {
+    for n in 0..rows {
+        let Some((a, b, marks)) = row(n) else {
+            break;
+        };
         let y = y0 + title_h + 4 + n as i32 * pitch;
+        if !marks.is_empty() && marks.len() <= BANNER_MARK_CHARS {
+            push_text(
+                list,
+                (
+                    (x0 + BANNER_PAD_PX + BANNER_ID_CHARS * i32::from(size) + i32::from(size) / 2)
+                        * 16,
+                    y * 16,
+                ),
+                size,
+                ALIGN_LEFT,
+                palette::ALERT,
+                layer,
+                marks,
+            )?;
+        }
         push_text(
             list,
             ((x0 + BANNER_PAD_PX) * 16, y * 16),
@@ -629,5 +693,61 @@ mod tests {
                 "{rows}"
             );
         }
+    }
+
+    // A graded banner draws the marks of each row between its two names, in the alert colour, nothing for an empty
+    // mark, and asks the list for exactly the texts it draws; the count of the rest is as before.
+    // REQ: OA-DSP-173
+    #[test]
+    fn a_graded_banner_draws_the_marks_between_the_names_and_counts_the_rest() {
+        let pairs = [
+            ("A1", "B1", "!!"),
+            ("A2", "B2", "!"),
+            ("A3", "B3", ""),
+            ("A4", "B4", "!!"),
+            ("A5", "B5", "!"),
+            ("A6", "B6", ""),
+        ];
+        let mut l = list_new(banner_graded_caps(4)).unwrap();
+        let box_ =
+            push_conflict_banner_graded_at(&mut l, (10, 20), &pairs, 1, 14, BANNER_SIZE).unwrap();
+        assert_eq!(box_, [10, 20, 254, 20 + banner_height_px(4, 3)]);
+        let texts: Vec<(String, u8)> = (0..l.texts.x.len())
+            .map(|n| {
+                let s = l.texts.start[n] as usize;
+                (
+                    l.text[s..s + l.texts.len[n] as usize].to_owned(),
+                    l.texts.colour[n],
+                )
+            })
+            .collect();
+        let marks: Vec<&str> = texts
+            .iter()
+            .filter(|(t, _)| t.starts_with('!'))
+            .map(|(t, _)| t.as_str())
+            .collect();
+        // Rows 1, 2 and 4 of the four listed carry a mark; the third, an advisory, none.
+        assert_eq!(marks, ["!!", "!", "!!"]);
+        assert!(texts
+            .iter()
+            .filter(|(t, _)| t.starts_with('!'))
+            .all(|(_, colour)| *colour == palette::ALERT));
+        assert_eq!(texts.last().map(|(t, _)| t.as_str()), Some("+3 MORE"));
+        // The marks stand in the gap: right of the first name's eight characters, left of the second name.
+        let col = BANNER_ID_CHARS * i32::from(BANNER_SIZE);
+        for n in 0..l.texts.x.len() {
+            let s = l.texts.start[n] as usize;
+            if l.text[s..].starts_with('!') {
+                let x = l.texts.x[n] / 16;
+                assert!(x >= 10 + BANNER_PAD_PX + col);
+                assert!(x < 10 + BANNER_PAD_PX + col + 3 * i32::from(BANNER_SIZE));
+            }
+        }
+        // With no marks it draws what the plain banner draws, and asks for what it draws.
+        let plain: Vec<(&str, &str)> = pairs.iter().map(|&(a, b, _)| (a, b)).collect();
+        let mut p = list_new(banner_caps(4)).unwrap();
+        push_conflict_banner(&mut p, (10, 20), &plain, 1, 14).unwrap();
+        assert_eq!(p.texts.x.len() + 3, l.texts.x.len());
+        assert_eq!(banner_graded_caps(4).texts, banner_caps(4).texts + 4);
     }
 }

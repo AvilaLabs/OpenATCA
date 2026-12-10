@@ -630,6 +630,7 @@ impl RouteConform {
                 altitude: AlertState::None,
                 // The decision has no acknowledge input: the tag is solid.
                 route: AlertState::Acknowledged,
+                conflict_grade: 0,
             });
         }
         // Longest raised first, then by address; shown whether or not a block is drawn.

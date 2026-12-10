@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-074",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "A sound made for two aircraft that are moving apart is the alert the DCA controllers (NTSB AIR-26-02) learned to discount; one withheld for a pair that is closing is a missed warning. The test is the solver's own closest approach, and a pair with no track sounds."
+}

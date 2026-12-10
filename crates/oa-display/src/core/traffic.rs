@@ -1664,7 +1664,15 @@ pub struct BlockAlertMark {
     pub altitude: AlertState,
     /// The route conformance tag (`RTE`), after `ALT`, never in place of any other.
     pub route: AlertState,
+    /// The grade of the conflict alert on this aircraft, 1 to 3 (`oa_ca::grade::Grade::rank`), or
+    /// 0 when it has none: the tag is `CA`, `CA!` or `CA!!` by the grade (OA-CA-073, OA-DSP-173).
+    pub conflict_grade: u8,
 }
+
+/// The conflict alert tag by [`BlockAlertMark::conflict_grade`]: an ungraded alert and the least
+/// grade `CA`, then one mark for each grade above. The same words as `oa_ca::grade::Grade::tag`,
+/// which the shells' tests hold equal.
+pub const CA_TAGS: [&str; 4] = ["CA", "CA", "CA!", "CA!!"];
 
 /// How an unacknowledged tag is drawn in this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2614,9 +2622,12 @@ const ROUTE_DEVIATION_TAG: &str = "RTE";
 /// route tag, as [`alert_tags_text`] writes them, and nothing else.
 pub fn is_alert_tag_line(line: &str) -> bool {
     !line.is_empty()
-        && line
-            .split(' ')
-            .all(|word| matches!(word, "CA" | "LA" | ALT_DEVIATION_TAG | ROUTE_DEVIATION_TAG))
+        && line.split(' ').all(|word| {
+            matches!(
+                word,
+                "CA!" | "CA!!" | "CA" | "LA" | ALT_DEVIATION_TAG | ROUTE_DEVIATION_TAG
+            )
+        })
 }
 
 /// The alert tags that show in this frame, as the row of text above the block, or an empty text.
@@ -2630,8 +2641,12 @@ fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash)
     };
     let mut first = true;
     let mut altitude = false;
+    let ca_tag = CA_TAGS
+        .get(usize::from(mark.conflict_grade))
+        .copied()
+        .unwrap_or("CA");
     for (state, tag) in [
-        (mark.conflict, "CA"),
+        (mark.conflict, ca_tag),
         (mark.terrain, "LA"),
         (mark.altitude, ALT_DEVIATION_TAG),
         (mark.route, ROUTE_DEVIATION_TAG),

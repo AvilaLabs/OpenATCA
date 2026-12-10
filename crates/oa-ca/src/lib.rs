@@ -52,6 +52,7 @@ compile_error!("core supports native64 and audited wasm32-unknown-unknown only")
 extern crate alloc;
 
 mod cycle;
+pub mod grade;
 mod grid;
 pub mod keys;
 mod preset;

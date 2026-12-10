@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-103",
+  "function": "offline_encounter_and_migration_evaluation",
+  "rationale": "This measures the alert load, the alarms the sound list would make and the nuisance categories on a recorded hour, reads the frames only and changes nothing the session presents, so it has no direct runtime control effect.",
+  "register_clause": "`regional-nuisance` also prints the load of the alert lists, the alarms and the FAA's seven nuisance categories for the clip; it changes nothing the session presents."
+}

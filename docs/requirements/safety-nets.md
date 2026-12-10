@@ -548,6 +548,28 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     rest counted in `unlisted`). Nothing changes when the keys are equal or the new key is zero.
   - **Tests.** `crates/oa-ca/tests/rename.rs` and `crates/oa-safety/tests/rename.rs`; the session's use is
     OA-REG-100.
+
+- **OA-CA-073** A conflict alert has a severity grade, and the alert lists have a written order (row w2-72). The grade
+  is `oa_ca::grade::grade_at` of the alert and the time: `Warning` for a loss of separation now or within 30 s,
+  `Caution` within 60 s, `Advisory` after that, from the time to loss at the first cycle. The grade is fixed when the
+  alert opens: for 12 s after its start (one en route update) it is the grade of the first cycle, however the later
+  cycles move the peak, so it cannot change between the first frames the controller sees. After that it follows the
+  most urgent prediction of the alert, which only gets sooner, so a grade never falls while the alert is open. A time
+  that is not a number is the least urgent grade. The lists are ordered by `list_order_cmp`: the higher grade first,
+  then the sooner time to loss, then the alert open the longer; `list_order` ends with the lower pair of addresses so
+  that equal alerts keep one order.
+  - **Source.** NTSB AIR-26-02 recommends (A-26-20) that the FAA make the conflict alert "more salient and meaningful ...
+    based on the severity of the conflict triggering the alert", and records that the alert the DCA controllers heard
+    was the same whichever of the three algorithms raised it (section 1.7.8.4). FAA TC-17/61 records supervisory
+    controllers asking for a more salient conflict alert and a change of colour inside 3 miles. Neither gives a
+    grade or a threshold: the three grades, the two times (`WARNING_TTL_S`, `CAUTION_TTL_S`) and the 12 s hold
+    (`GRADE_HOLD_NS`) are Avila Labs' own, labelled ours, for a facility to adapt. The 20 s a controller needs to call
+    and an aircraft to start to move (the FAA's nuisance criterion, HFES 2008) is the basis of the 30 s.
+  - **Tests.** `crates/oa-ca/tests/grade.rs`.
+- **OA-CA-074** `oa_ca::grade::pair_diverging` says whether two tracks are moving apart, or at a steady distance, on the
+  straight lines the alert predicts: the time of closest approach of the solver (`closest_time`) is now. The sound of
+  a conflict alert is never made for a pair of which it is true (row w2-69); the alert itself is still listed and
+  drawn, because the pair is inside the limits. The shortest way over the antimeridian is taken. Tests: `crates/oa-ca/tests/grade.rs`.
 ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
 
 Build order step 7 of docs/M5_DESIGN.md. `oa-msaw` is a core crate; the shell lookups of terrain,

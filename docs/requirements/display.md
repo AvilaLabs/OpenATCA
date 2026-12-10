@@ -2275,3 +2275,21 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     - SHA-256 gives integrity, not authentication.
     - Replay restarts from the beginning, with no process state, supervision or failover.
     - The sealed-data guard has no hard-link exception.
+- **OA-DSP-173** The grade of a conflict alert (OA-CA-073) is drawn on the list, the label and the block, and the lists
+  show the written order (row w2-72). Every drawn word comes from `oa_ca::grade::Grade`, one answer for all of them.
+  - **List.** A row of the CA list begins with the grade word and a space: `WARN`, `CAUT` or `ADV`, as wide as
+    four characters, so a row is at most 38 characters (the heading's width). Rows are in the order of
+    `list_order_cmp`; of alerts alike in grade, time to loss and time open, the pair that cannot be seen comes
+    first, then the alert order the session gives. Rows past the eight the list holds are counted in the heading,
+    `CA <n> (+<k> NOT LISTED)`, and the most urgent alerts are the ones listed.
+  - **Label and block.** The label on the connector and the first row of each aircraft's block read `CA`, `CA!` or
+    `CA!!` by the grade (`traffic::CA_TAGS`, equal to `Grade::tag`); an aircraft in two alerts shows the higher. A
+    grade of 0 (no grade given) draws `CA`. `is_alert_tag_line` accepts the three.
+  - **Demo.** The conflict alert banner of the ERAM look puts `!` or `!!` between the two names of a row (nothing for
+    an advisory) and lists its rows in the same order; `+<k> MORE` counts the rest. The one exception is the pair of the scenario
+    being worked, which the demo keeps first (OA-DEMO-021); it is a demo guide, off in free play.
+  - **Not here.** Approach runway verification (JO 7110.65 5-14-9) is held, by Connor's decision of 9 Dec 2026: held 9 Dec:
+    terminal function, not in the en route demo scope.
+  - **Tests.** `the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit` and
+    `the_row_the_label_and_the_block_tags_carry_the_one_grade` (`surveillance.rs`), `crates/oa-display/src/core/eram.rs`
+    (`a_graded_banner_...`), `crates/oa-demo-engine/tests/scenario_view.rs`.

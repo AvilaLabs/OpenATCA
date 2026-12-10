@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-173",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "The grade is drawn on the list, label and block from one table, so a word that disagrees with another, a tag that is not the grade's or a list that leaves the most urgent alert off its rows would mislead the controller about which conflict to act on first."
+}

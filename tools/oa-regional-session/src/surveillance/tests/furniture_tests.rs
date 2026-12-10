@@ -335,13 +335,16 @@ fn the_step_line_stands_under_the_word_at_a_pinned_gap_on_the_same_centre() {
 // is that the word keeps clear by ink (OA-DSP-124), and the gap measured here is 3 px, on x, at
 // the one pair whose padded boxes overlap: the word's left end (279 px) and the end of the MSAW or
 // CA list row beside it (280 px).
+// The CA list rows now begin with the grade word (five more characters, OA-CA-073), so a full CA list
+// reaches the word and the word moves below it (the next test); the 3 px case is the MSAW list's, whose rows
+// are as wide as they were.
 // Mutation killed: make `append_lost_notice` keep clear by padded bounds (the word then moves,
 // and the 3 px is lost), or by less than the ink.
 // REQ: OA-DSP-124
 #[test]
 fn at_962_by_600_the_word_and_a_row_overlap_by_padded_box_and_stand_three_px_apart_by_ink() {
     let s = session_at(962, 600).expect("session");
-    let d = draw_all(&s, 12, 12);
+    let d = draw_all(&s, 0, 12);
     let rows = bounds_of(&d.list);
     let word = (0..rows.len())
         .find(|&row| text_at(&d.list, row) == "SURVEILLANCE LOST")
@@ -358,6 +361,27 @@ fn at_962_by_600_the_word_and_a_row_overlap_by_padded_box_and_stand_three_px_apa
     }
     assert_eq!(gaps.len(), 1, "{gaps:?}");
     assert_eq!(gaps[0].1, 3, "{gaps:?}");
+}
+
+// With a full CA list at 962 x 600 the grade word makes its rows reach the word, so the word moves below the
+// list and keeps clear of every row by ink.
+// REQ: OA-DSP-124, OA-CA-073
+#[test]
+fn at_962_by_600_a_full_ca_list_moves_the_word_below_it_clear_by_ink() {
+    let s = session_at(962, 600).expect("session");
+    let d = draw_all(&s, 12, 12);
+    let rows = bounds_of(&d.list);
+    let word = (0..rows.len())
+        .find(|&row| text_at(&d.list, row) == "SURVEILLANCE LOST")
+        .expect("the notice is drawn");
+    for row in d.ca.0..d.status.1 {
+        if text_at(&d.list, row).is_empty() || row == word {
+            continue;
+        }
+        let (a, b) = (ink_of(rows[row]), ink_of(rows[word]));
+        let gap = (a.0 - b.2).max(b.0 - a.2).max(a.1 - b.3).max(b.1 - a.3);
+        assert!(gap >= 0, "{} {gap}", text_at(&d.list, row));
+    }
 }
 
 // Derivation: the alert lists are drawn from the top of the scope whatever they hold, and the
@@ -534,7 +558,10 @@ fn an_alert_tag_over_the_furniture_is_still_shown_and_clear_of_it() {
     // The tags are on the block layer; the pair's own label `CA` on the connector is not.
     let tags: Vec<&SurveillanceTextRow> = rows
         .iter()
-        .filter(|r| r.text == "CA" && s.scope.list.texts.layer[r.row] == LAYER_BLOCK)
+        .filter(|r| {
+            oa_display::core::traffic::CA_TAGS.contains(&r.text.as_str())
+                && s.scope.list.texts.layer[r.row] == LAYER_BLOCK
+        })
         .collect();
     assert_eq!(tags.len(), 2, "both tags are shown");
     let (first, end) = s.scope.furniture_rows;

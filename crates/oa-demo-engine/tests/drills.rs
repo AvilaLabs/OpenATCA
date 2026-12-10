@@ -281,7 +281,13 @@ fn the_conflict_alert_drill_says_unavailable_at_once_lists_no_pair_and_the_net_r
     };
     demo.render().unwrap();
     assert_eq!(pairs(&demo), 4);
-    let tags = |demo: &WebDemo| demo.scope_texts().iter().filter(|t| *t == "CA").count();
+    // The tag of a block is `CA`, `CA!` or `CA!!` by the grade of its alert.
+    let tags = |demo: &WebDemo| {
+        demo.scope_texts()
+            .iter()
+            .filter(|t| matches!(t.as_str(), "CA" | "CA!" | "CA!!"))
+            .count()
+    };
     assert_eq!(tags(&demo), 4);
     demo.drill(CA, true).unwrap();
     assert_eq!(demo.drills(), 4);

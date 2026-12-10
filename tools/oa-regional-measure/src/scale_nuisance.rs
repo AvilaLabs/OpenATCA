@@ -136,6 +136,7 @@ pub fn run_clip_probed(
         text.as_bytes(),
     )?;
     let mut nuisance = Nuisance::new(config);
+    let mut load = crate::scale_alert_load::AlertLoad::new();
     nuisance.set_probes(probes);
     let mut previous_rows = 0u64;
     let mut index = 0u32;
@@ -160,6 +161,7 @@ pub fn run_clip_probed(
         );
         nuisance.probe_frame(receipt_ns, &s.tracks, &s.flags, &s.ca_open);
         nuisance.scan_losses(receipt_ns);
+        load.frame(receipt_ns, &s.ca_open, &s.tracks, &s.ca_closed);
         nuisance.observe(
             receipt_ns,
             &s.ca_open,
@@ -180,6 +182,7 @@ pub fn run_clip_probed(
     })?;
     ticker.finish(&mut step)?;
     let mut report = nuisance.report(peak_tracks, msaw);
+    report.push_str(&load.report());
     report.push_str(&format!(
         "reported vertical rates the altitudes disagreed with (rate disagrees) {}\n",
         runtime.rate_disagrees()
@@ -1572,12 +1575,41 @@ impl Nuisance {
             &CaClass::ALL.map(CaClass::name),
             rows.iter().map(|r| (r.0.index(), r.1)),
         ));
+        self.report_categories(&mut out);
         self.report_rates(&mut out);
         self.report_ca_detail(&mut out);
         if msaw_on {
             self.report_msaw(&mut out, hours, aircraft);
         }
         out
+    }
+
+    /// The alerts by the FAA's seven nuisance categories (Q11), as far as a recorded clip can tell
+    /// them apart: see [`CATEGORY_RULES`]. Each alert is in the first category it fits.
+    fn report_categories(&self, out: &mut String) {
+        let mut counts = [0usize; CATEGORY_NAMES.len()];
+        for e in &self.ca {
+            if let Some(slot) = counts.get_mut(category_of(e)) {
+                *slot += 1;
+            }
+        }
+        out.push_str(CATEGORY_RULES);
+        out.push_str("category\talerts\tshare\tper_hour\n");
+        let span_ns = self
+            .first_ns
+            .map_or(0, |first| self.last_ns - first + SECOND_NS);
+        let hours = span_ns as f64 / (3600.0 * 1.0e9);
+        for (name, count) in CATEGORY_NAMES.iter().zip(counts) {
+            out.push_str(&format!(
+                "{name}\t{count}\t{}\t{:.2}\n",
+                share(count, self.ca.len()),
+                if hours > 0.0 {
+                    count as f64 / hours
+                } else {
+                    0.0
+                }
+            ));
+        }
     }
 
     /// Pairs, the limit the code applied, the altitude of the alerts and the flags they carry.
@@ -1849,6 +1881,52 @@ const RULES_CA: &str = "class rules (conflict alert; first cycle in conflict to 
   under 3 s: last cycle in conflict minus first cycle in conflict is under 3 s\n\
   reraised: the pair's previous alert was reported cleared no more than 120 s before this one began\n\
   the code's own limit adds each track's 95 % radius to H and a coast allowance to V; the rules above do not\n";
+
+/// The seven categories of the FAA's nuisance taxonomy (Q11: FAA TC-07/22 and the HFES 2008 paper)
+/// in the order [`category_of`] tries them, then the alerts that were needed and those that could
+/// not be judged. Three of the seven need a controller's word.
+pub const CATEGORY_NAMES: [&str; 9] = [
+    "tracking error",
+    "repeat",
+    "obnoxious (short)",
+    "no action needed",
+    "already addressing (needs a controller)",
+    "someone else's problem (needs a controller)",
+    "other separation type (needs a controller)",
+    "needed (loss or near)",
+    "unverifiable (no altitude on record)",
+];
+
+/// An alert shorter than this, ns, is counted as obnoxious: the FAA's criterion is that an alert
+/// should last long enough for a controller's response to take effect, about 20 s (HFES 2008).
+pub const OBNOXIOUS_NS: i64 = 20 * SECOND_NS;
+
+const CATEGORY_RULES: &str = "nuisance categories (the FAA's seven, FAA TC-07/22; each alert is in the first that fits):\n\
+  needed: the class above is loss or near; unverifiable: no recorded altitude to judge on; neither is a nuisance\n\
+  tracking error: the alert carried a coasting, uncertain or unconfirmed-identity flag\n\
+  repeat: re-raised within 120 s of the pair's previous alert\n\
+  obnoxious (short): shorter than 20 s and not needed\n\
+  no action needed: the other alerts judged nuisance (the pair never came near)\n\
+  already addressing, someone else's problem, other separation type: counted 0 because a replay has no controller, no flight data of who owns an aircraft and no visual separation record; a controller's word is needed\n";
+
+/// The index in [`CATEGORY_NAMES`] of an alert.
+fn category_of(e: &CaEpisode) -> usize {
+    match e.class() {
+        CaClass::Loss | CaClass::Near => return 7,
+        CaClass::Unverifiable => return 8,
+        CaClass::Nuisance => {}
+    }
+    let doubt = oa_ca::AF_COAST | oa_ca::AF_UNCERTAIN | oa_ca::AF_IDENTITY_UNCONFIRMED;
+    if e.flags & doubt != 0 {
+        0
+    } else if e.reraise {
+        1
+    } else if e.duration_ns() < OBNOXIOUS_NS {
+        2
+    } else {
+        3
+    }
+}
 
 const RULES_MSAW: &str = "class rules (terrain warning; first cycle below the floor within the look-ahead to last, judged on the recorded reports):\n\
   window: every second from the first cycle to 60 s after the cycle it was reported cleared (cut at the end of the run)\n\

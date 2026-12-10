@@ -45,6 +45,7 @@ fn mark(rows: &mut Vec<BlockAlertMark>, address: u32, set: impl FnOnce(&mut Bloc
                     terrain: AlertState::None,
                     altitude: AlertState::None,
                     route: AlertState::None,
+                    conflict_grade: 0,
                 },
             );
             at
@@ -132,7 +133,8 @@ pub(crate) fn pointout_marks_into(
 /// The tags and assigned altitudes of one frame, into `out` (each column emptied first, so a frame
 /// refills the room the last one kept).
 ///
-/// - `conflicts` are the open conflict alerts the frame draws: both aircraft of each take `CA`.
+/// - `conflicts` are the open conflict alerts the frame draws: both aircraft of each take `CA`,
+///   with a mark for each grade above the least (`CA!`, `CA!!`).
 /// - `terrain` are the addresses of the open terrain warnings the frame lists: each takes `LA`.
 /// - `altitude` are the altitude-deviation (`ALT`) and route-deviation (`RTE`) tags already decided.
 /// - `policies` carry the assigned and interim altitudes of the corroborated flight views; a
@@ -151,12 +153,14 @@ pub(crate) fn scene_marks_into(
 ) {
     out.alerts.clear();
     for alert in conflicts {
-        mark(&mut out.alerts, alert.addr_a, |entry| {
-            entry.conflict = AlertState::Unacknowledged;
-        });
-        mark(&mut out.alerts, alert.addr_b, |entry| {
-            entry.conflict = AlertState::Unacknowledged;
-        });
+        // An aircraft in two alerts shows the higher grade (OA-DSP-173).
+        let grade = oa_ca::grade::grade_now(alert).rank();
+        for address in [alert.addr_a, alert.addr_b] {
+            mark(&mut out.alerts, address, |entry| {
+                entry.conflict = AlertState::Unacknowledged;
+                entry.conflict_grade = entry.conflict_grade.max(grade);
+            });
+        }
     }
     for address in terrain {
         mark(&mut out.alerts, address, |entry| {
@@ -272,6 +276,7 @@ mod tests {
                     } else {
                         AlertState::None
                     },
+                    conflict_grade: 0,
                 })
                 .collect();
             let mut map: BTreeMap<u32, BlockAlertMark> = BTreeMap::new();
@@ -281,6 +286,7 @@ mod tests {
                 terrain: AlertState::None,
                 altitude: AlertState::None,
                 route: AlertState::None,
+                conflict_grade: 0,
             };
             for &address in &terrain {
                 map.entry(address).or_insert(fresh(address)).terrain = AlertState::Unacknowledged;
@@ -333,6 +339,7 @@ mod tests {
             terrain: AlertState::None,
             altitude: AlertState::Acknowledged,
             route: AlertState::None,
+            conflict_grade: 0,
         };
         let marks = scene_marks(&[], [9, 7].into_iter(), &[alt], &[], None);
         let tags: Vec<_> = marks

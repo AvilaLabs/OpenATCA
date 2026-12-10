@@ -642,6 +642,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   are judged on the last recorded report of each aircraft, not on the tracker, and the table prints every
   class rule. It changes nothing the session presents. The `nuisance` input of `.github/workflows/measure.yml`
   runs it on the real recorded hour; it is a report and gates nothing.
+- **OA-REG-103** `regional-nuisance` also prints, for the clip, the load of the alert lists and the alarms the sound list
+  would have made (rows w2-72 and w2-69), and counts the conflict alerts in the FAA's seven nuisance categories
+  (FAA TC-07/22, HFES 2008) as far as a recording can tell them apart. Each frame the open alerts are put in the
+  written order of OA-CA-073 and the first eight have a row: the report gives the open alerts in a frame (mean, most,
+  and the number of frames at each count), the alerts that held a row when they opened, that waited for one and that never held
+  one, and the worst wait for a row. An alert sounds in a frame in which its pair is not diverging (OA-CA-074) and a
+  pair with no track in the frame sounds; the report gives the alarms per hour and by grade. Acted on is a proxy,
+  stated in the report, since a replay has no controller: the alert sounded and ended because its pair left conflict
+  (not a ground report, a change of key or the end of the clip) after a life of at least 20 s. The categories are
+  tracking error (a coasting, uncertain or unconfirmed-identity flag), repeat (within 120 s of the pair's previous alert),
+  obnoxious (under 20 s), no action needed (the other nuisance), and needed or unverifiable apart from the nuisance
+  ones; already addressing, someone else's problem and other separation type need a controller and are counted 0 and
+  named so. It changes nothing the session presents, and runs on the public hour through the `nuisance` input of
+  `.github/workflows/measure.yml`. Tests: `tools/oa-regional-measure/src/scale_alert_load_tests.rs` and the category
+  tests of `scale_nuisance_tests.rs`.
 - **OA-REG-086** The per-track flight view rows of a cutoff hold a place in a table of the corroborated flight
   views, not the 336-byte view each, so a track with no flight costs one small row (at most 48 bytes, where it
   cost 376) and 12,288 rows are well under a megabyte. The runtime keeps the table between cutoffs with the

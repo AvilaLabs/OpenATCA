@@ -99,6 +99,7 @@ fn an_alert_mark_draws_the_ca_tag_in_the_alert_colour_on_that_block_only() {
         terrain: AlertState::None,
         altitude: AlertState::None,
         route: AlertState::None,
+        conflict_grade: 0,
     }];
     let (marked, stats) = alerted(&mark);
     let tags: Vec<_> = rows(&marked)

@@ -90,8 +90,9 @@ const CA_LIST_ROWS: usize = oa_display::core::alert_list::ROWS;
 /// Texts it adds to the frame: the heading and its rows. The pair's own mark is the `CA` tag of
 /// each aircraft's data block.
 const CA_LIST_TEXTS: usize = 1 + CA_LIST_ROWS;
-/// Bytes of those texts: a heading `CA 4294967295 (+4294967295 NOT LISTED)`, rows of up to 33.
-const CA_LIST_TEXT_BYTES: usize = 40 + CA_LIST_ROWS * (33 + 2);
+/// Bytes of those texts: a heading `CA 4294967295 (+4294967295 NOT LISTED)`, rows of up to 38 (the
+/// grade word, a space and the 33 of an unseen pair's row).
+const CA_LIST_TEXT_BYTES: usize = 40 + CA_LIST_ROWS * (38 + 2);
 /// The first pixel row of the scope, under the status text (the projection's top inset).
 const SCOPE_TOP_PX: i32 = 104;
 /// The first pixel row of the conflict-alert list, under the range text.
@@ -954,15 +955,15 @@ impl DemoEngine {
                 // The conflict-alert list: a heading and its rows.
                 texts: (if config.recorded { 26 } else { 5 })
                     + CA_LIST_TEXTS
-                    + eram::banner_caps(eram::BANNER_ROWS).texts,
+                    + eram::banner_graded_caps(eram::BANNER_ROWS).texts,
                 text_bytes: (if config.recorded {
                     2048 + select::SELECTION_TEXT_BYTES
                 } else {
                     512
                 }) + CA_LIST_TEXT_BYTES
-                    + eram::banner_caps(eram::BANNER_ROWS).text_bytes,
+                    + eram::banner_graded_caps(eram::BANNER_ROWS).text_bytes,
                 lines: cap
-                    + eram::banner_caps(eram::BANNER_ROWS).lines
+                    + eram::banner_graded_caps(eram::BANNER_ROWS).lines
                     + if config.recorded {
                         select::MARK_LINES
                     } else {
@@ -1542,6 +1543,22 @@ impl DemoEngine {
             marks.extend(shown(alert.addr).map(|address| (address, false, true)));
         }
         let merged = terrain::merge_marks(marks);
+        // The highest grade of the open conflict alerts that hold an aircraft (OA-DSP-173).
+        let grade_of = |address: u32| -> u8 {
+            if !self.ca_running() {
+                return 0;
+            }
+            oa_ca::ca_open(&self.ca_state)
+                .iter()
+                .filter(|alert| {
+                    [alert.addr_a, alert.addr_b]
+                        .into_iter()
+                        .any(|key| shown(key) == Some(address))
+                })
+                .map(|alert| oa_ca::grade::grade_now(alert).rank())
+                .max()
+                .unwrap_or(0)
+        };
         let state = |held: bool| {
             if held {
                 AlertState::Unacknowledged
@@ -1557,6 +1574,7 @@ impl DemoEngine {
                 terrain: state(terrain),
                 altitude: AlertState::None,
                 route: AlertState::None,
+                conflict_grade: if conflict { grade_of(address) } else { 0 },
             })
             .collect()
     }
@@ -1577,7 +1595,7 @@ impl DemoEngine {
 
     /// What each open conflict alert is on the scope, in alert order: the callsigns of the pair, where
     /// the two aircraft are on the frame (1/16 pixel) when both can be seen, and how it stands.
-    fn ca_pairs(&self) -> Vec<(String, CaPair)> {
+    fn ca_pairs(&self) -> Vec<(String, CaPair, oa_ca::Alert)> {
         if !self.ca_running() {
             return Vec::new();
         }
@@ -1613,13 +1631,14 @@ impl DemoEngine {
                     (Some(_), Some(_)) => CaPair::OffScreen,
                     _ => CaPair::NoPosition,
                 };
-                (row, state)
+                (row, state, *alert)
             })
             .collect()
     }
 
-    /// The conflict-alert list at the top right, as the product's: `CA <n>` and a row for each pair, the
-    /// pairs that cannot be seen on the scope first, so a pair off the screen is always named.
+    /// The conflict-alert list at the top right, as the product's: `CA <n>` and a row for each pair, each
+    /// beginning with its grade word, in the order of `oa_ca::grade::list_order_cmp` (grade, time to loss, time
+    /// open) and, of pairs alike in those, the ones that cannot be seen on the scope first.
     fn draw_ca_list(&mut self) -> Result<(), DisplayError> {
         use oa_display::core::{alert_list, list::ALIGN_RIGHT, palette};
         let pairs = self.ca_pairs();
@@ -1630,9 +1649,12 @@ impl DemoEngine {
         if self.look == Look::Eram {
             return self.draw_ca_banner(&pairs);
         }
-        // Stable: pairs that cannot be seen first, each group in alert order.
-        let mut order: Vec<&(String, CaPair)> = pairs.iter().collect();
-        order.sort_by_key(|(_, state)| matches!(state, CaPair::Drawn));
+        let mut order: Vec<&(String, CaPair, oa_ca::Alert)> = pairs.iter().collect();
+        order.sort_by(|(_, a_state, a), (_, b_state, b)| {
+            oa_ca::grade::list_order_cmp(a, b).then_with(|| {
+                matches!(a_state, CaPair::Drawn).cmp(&matches!(b_state, CaPair::Drawn))
+            })
+        });
         let listed = order.len().min(CA_LIST_ROWS);
         let mut lines = Vec::with_capacity(1 + listed);
         let mut heading = String::from("CA ");
@@ -1643,8 +1665,13 @@ impl DemoEngine {
             heading.push_str(" NOT LISTED)");
         }
         lines.push(heading);
-        for (row, state) in order.iter().take(listed) {
-            let mut line = row.clone();
+        for (row, state, alert) in order.iter().take(listed) {
+            let mut line = String::from(oa_ca::grade::grade_now(alert).word());
+            while line.len() < 4 {
+                line.push(' ');
+            }
+            line.push(' ');
+            line.push_str(row);
             line.push_str(match state {
                 CaPair::Drawn => "",
                 CaPair::OffScreen => " OFF MAP",
@@ -1678,16 +1705,30 @@ impl DemoEngine {
 
     /// The conflict alert banner of the ERAM look in place of the corner list: a framed `CONFLICT ALERT` and a row for
     /// each pair naming both aircraft, under the status block at the left of the scope. Every open pair is named,
-    /// the ones that cannot be seen on the scope first, as the list names them.
-    fn draw_ca_banner(&mut self, pairs: &[(String, CaPair)]) -> Result<(), DisplayError> {
-        let mut order: Vec<&(String, CaPair)> = pairs.iter().collect();
-        order.sort_by_key(|(row, state)| {
-            (!self.is_scenario_pair(row), matches!(state, CaPair::Drawn))
+    /// in the written order (OA-CA-073), each row with the marks of its grade (`!`, `!!`) between the two names.
+    fn draw_ca_banner(
+        &mut self,
+        pairs: &[(String, CaPair, oa_ca::Alert)],
+    ) -> Result<(), DisplayError> {
+        let mut order: Vec<&(String, CaPair, oa_ca::Alert)> = pairs.iter().collect();
+        // The pair of the scenario being worked first (OA-DEMO-021, the demo's own guide and the one exception to
+        // the written order); the rest in the written order (OA-CA-073), the ones that cannot be seen first of those
+        // alike in it.
+        order.sort_by(|(a_row, a_state, a), (b_row, b_state, b)| {
+            (!self.is_scenario_pair(a_row))
+                .cmp(&!self.is_scenario_pair(b_row))
+                .then_with(|| oa_ca::grade::list_order_cmp(a, b))
+                .then_with(|| {
+                    matches!(a_state, CaPair::Drawn).cmp(&matches!(b_state, CaPair::Drawn))
+                })
         });
-        let rows: Vec<(&str, &str)> = order
+        let rows: Vec<(&str, &str, &str)> = order
             .iter()
             .take(eram::BANNER_ROWS)
-            .map(|(row, _)| row.split_once('/').unwrap_or((row.as_str(), "")))
+            .map(|(row, _, alert)| {
+                let (a, b) = row.split_once('/').unwrap_or((row.as_str(), ""));
+                (a, b, oa_ca::grade::grade_now(alert).marks())
+            })
             .collect();
         let more = order.len().saturating_sub(rows.len());
         let mut origin = (BANNER_LEFT_PX, self.header_px() as i32 + BANNER_GAP_PX);
@@ -1697,7 +1738,7 @@ impl DemoEngine {
             origin = spot;
             self.banner_cover = cover;
         }
-        self.banner_box = Some(eram::push_conflict_banner_at(
+        self.banner_box = Some(eram::push_conflict_banner_graded_at(
             &mut self.display_list,
             origin,
             &rows,
@@ -5263,7 +5304,12 @@ mod tests {
             let texts = frame_texts(&engine);
             // Either way the list names both callsigns; off the scope the row says so.
             assert!(texts.iter().any(|t| t == "CA 1"), "{texts:?}");
-            let row = texts.iter().find(|t| t.starts_with("SYN0001/SYN0002"));
+            // Each row begins with the word of its grade and a space.
+            let row = texts.iter().find(|t| {
+                t.split_once(' ').is_some_and(|(word, rest)| {
+                    ["ADV", "CAUT", "WARN"].contains(&word) && rest.starts_with("SYN0001/SYN0002")
+                })
+            });
             assert_eq!(
                 row.map(|t| t.contains("OFF MAP")),
                 Some(!on_scope),
@@ -5272,7 +5318,11 @@ mod tests {
             // A pair on the scope has the product's `CA` tag on both blocks, in the alert colour, and
             // after the blocks are moved apart each tag is still the row above its own block.
             let tags: Vec<usize> = (0..texts.len())
-                .filter(|&n| texts.get(n).is_some_and(|t| t == "CA"))
+                .filter(|&n| {
+                    texts
+                        .get(n)
+                        .is_some_and(|t| oa_display::core::traffic::CA_TAGS.contains(&t.as_str()))
+                })
                 .collect();
             assert_eq!(tags.len(), if on_scope { 2 } else { 0 }, "{texts:?}");
             assert_eq!(engine.last_traffic.alert_tags, if on_scope { 2 } else { 0 });

@@ -63,7 +63,7 @@ fn ink_items(list: &DisplayList, owners: &[(&str, std::ops::Range<usize>)]) -> V
                 }
             });
         let alert = list.texts.colour[row] == palette::ALERT
-            || text == "CA"
+            || oa_display::core::traffic::CA_TAGS.contains(&text.as_str())
             || text == "LA"
             || text == "SURVEILLANCE LOST"
             || text == "REPORT TO TECHNICIAN";
@@ -171,7 +171,10 @@ fn judge(a: &Ink, b: &Ink) -> Verdict {
 
 fn own_mark_under_list(a: &Ink, b: &Ink) -> bool {
     let list = |x: &Ink| x.owner == "CA list" || x.owner == "LA list";
-    let mark = |x: &Ink| (x.text == "CA" && x.layer == 15) || (x.layer == 13 && x.alert);
+    let mark = |x: &Ink| {
+        (oa_display::core::traffic::CA_TAGS.contains(&x.text.as_str()) && x.layer == 15)
+            || (x.layer == 13 && x.alert)
+    };
     (list(a) && mark(b)) || (list(b) && mark(a))
 }
 
@@ -378,7 +381,7 @@ fn worst_scene_with(
         .map(|row| list.texts.size[row])
         .collect();
     let label_sizes = (0..ca0)
-        .filter(|&row| text_at(list, row) == "CA")
+        .filter(|&row| oa_display::core::traffic::CA_TAGS.contains(&text_at(list, row)))
         .map(|row| list.texts.size[row])
         .collect();
     let list_rows = (ca0..la1)
@@ -558,7 +561,10 @@ fn the_lost_notice_moves_below_a_full_alert_list_and_stays_centred_for_a_shorter
     // At the session's 962 px minimum the 408 px notice (17 characters of 24 px) starts at 277
     // and the list's rows end 280 px from the left, so their ink (2 px in from each padded box)
     // is 3 px apart and the notice stays centred over even a full list.
-    assert_eq!(lost_notice_top(962, 600, 8), 428);
+    // The rows now begin with the grade word, five characters wider (OA-CA-073), so at 962 px a full list
+    // reaches the notice and it moves below the list as it does at 800.
+    assert_eq!(lost_notice_top(962, 600, 8), 448);
+    assert_eq!(lost_notice_top(962, 600, 7), 428);
     // A frame as wide and tall as 1920 by 1080 has the lists in their own band (172 px at size 10)
     // above the radar picture, so the notice is centred in the picture under it and never moves.
     assert_eq!(lost_notice_top(1920, 1080, 8), (280 + 172 + 1080) / 2 - 12);

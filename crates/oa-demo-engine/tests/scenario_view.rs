@@ -78,7 +78,7 @@ fn scenario(owned: &Owned, choice: u32, seconds: usize) -> WebDemo {
 }
 
 /// The two names of the first row of the conflict alert banner, and how many rows the banner has: the texts after its title
-/// come two to a row.
+/// come two to a row, apart from the marks of a row's grade (`!`, `!!`), which stand between its names.
 fn banner(demo: &mut WebDemo) -> (Vec<String>, usize) {
     demo.render().unwrap();
     let texts = demo.scope_texts();
@@ -89,6 +89,7 @@ fn banner(demo: &mut WebDemo) -> (Vec<String>, usize) {
     let names: Vec<String> = texts[at + 1..]
         .iter()
         .take_while(|t| !t.is_empty() && !t.starts_with('+') && !t.starts_with('>'))
+        .filter(|t| !t.chars().all(|c| c == '!'))
         .cloned()
         .collect();
     let rows = names.len() / 2;
@@ -125,6 +126,66 @@ fn the_scenarios_pair_is_listed_first_in_the_banner() {
         assert!(
             busy.is_some(),
             "free play shows several alerts, the pair not first"
+        );
+    });
+}
+
+/// The grade rank of each listed row of the banner, top down (1 no mark, 2 `!`, 3 `!!`), and the count its last row
+/// gives of the pairs not listed: none when it has no such row.
+fn banner_grades(demo: &WebDemo) -> (Vec<u8>, Option<usize>) {
+    let texts = demo.scope_texts();
+    let places = demo.scope_text_places();
+    let title = texts
+        .iter()
+        .position(|t| t == "CONFLICT ALERT")
+        .expect("a banner");
+    let column = places[title + 1].0;
+    let mut rows: Vec<(i32, u8)> = Vec::new();
+    let mut more = None;
+    for n in title + 1..texts.len() {
+        let t = &texts[n];
+        if t.is_empty() {
+            break;
+        }
+        if let Some(count) = t.strip_prefix('+').and_then(|r| r.strip_suffix(" MORE")) {
+            more = count.parse().ok();
+            break;
+        }
+        if places[n].0 == column {
+            rows.push((places[n].1, 1));
+        } else if t.chars().all(|c| c == '!') {
+            if let Some(row) = rows.iter_mut().find(|r| r.0 == places[n].1) {
+                row.1 = 1 + t.len() as u8;
+            }
+        }
+    }
+    (rows.into_iter().map(|r| r.1).collect(), more)
+}
+
+// With more alerts open than the banner has rows, it lists the most urgent first, by the grade marks, and says how
+// many it left out. Free play, where no scenario pair is held first.
+// REQ: OA-CA-073, OA-DSP-173
+#[test]
+fn a_banner_with_more_alerts_than_rows_lists_the_most_urgent_first_and_counts_the_rest() {
+    with_room(|| {
+        let owned = Owned::new();
+        let mut found = None;
+        for seconds in [
+            185, 200, 230, 260, 300, 400, 600, 800, 1000, 1200, 1500, 1800,
+        ] {
+            let free = scenario(&owned, 8, 1_181 + seconds);
+            let (grades, more) = banner_grades(&free);
+            if let Some(more) = more {
+                found = Some((seconds, grades, more));
+                break;
+            }
+        }
+        let (seconds, grades, more) = found.expect("a moment with more alerts than rows");
+        assert_eq!(grades.len(), 4, "{seconds}");
+        assert!(more >= 1);
+        assert!(
+            grades.windows(2).all(|w| w[0] >= w[1]),
+            "{seconds}: {grades:?} is not most urgent first"
         );
     });
 }

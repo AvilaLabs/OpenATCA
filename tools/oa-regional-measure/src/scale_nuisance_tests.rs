@@ -691,3 +691,107 @@ fn the_rate_statistics_text_names_each_figure_and_none_for_an_empty_session() {
     assert!(text.contains("gap over 2 s to 6 s\t1\t110"), "{text}");
     assert!(text.contains("p50 6 p90 6 p99 6 p99.9 6"), "{text}");
 }
+
+/// The count of the category table row that starts with `name`.
+fn category_count(report: &str, name: &str) -> usize {
+    let row = report
+        .lines()
+        .find(|l| l.starts_with(&format!("{name}\t")))
+        .unwrap_or_else(|| panic!("no category {name}: {report}"));
+    row.split('\t').nth(1).unwrap().parse().unwrap()
+}
+
+/// One pair recorded `gap_e7` and `dz` ft apart for 400 s, and the alerts `(start, last, cleared,
+/// flags)` it had, in seconds; the report.
+fn run_alerts(spec: &[(i64, i64, i64, u16)], gap_e7: i32, dz: i32) -> String {
+    let mut n = Nuisance::new(config());
+    for t in 0..=400 {
+        n.note_fix(1, fix(t, 390_000_000, -980_000_000, Some(30_000)));
+        n.note_fix(
+            2,
+            fix(t, 390_000_000 + gap_e7, -980_000_000, Some(30_000 + dz)),
+        );
+        let mut open = Vec::new();
+        let mut closed = Vec::new();
+        for &(start, last, clear, flags) in spec {
+            let mut a = alert(1, 2, start, t.min(last));
+            a.flags = flags;
+            if (start..=last).contains(&t) {
+                open.push(a);
+            } else if t == clear {
+                a.end_ns = last * S;
+                closed.push(a);
+            }
+        }
+        n.observe(t * S, &open, &closed, None);
+    }
+    n.report(0, false)
+}
+
+// REQ: OA-REG-103
+#[test]
+fn the_nuisance_categories_are_named_with_their_rules() {
+    let report = run_alerts(&[(10, 40, 45, 0)], 5_000_000, 3000);
+    for name in CATEGORY_NAMES {
+        assert!(
+            report.lines().any(|l| l.starts_with(&format!("{name}\t"))),
+            "{name}: {report}"
+        );
+    }
+    assert!(
+        report.contains("nuisance categories (the FAA's seven"),
+        "{report}"
+    );
+    assert_eq!(CATEGORY_NAMES.len(), 9);
+}
+
+// REQ: OA-REG-103
+#[test]
+fn a_long_alert_for_a_pair_that_never_met_needs_no_action() {
+    let report = run_alerts(&[(10, 40, 45, 0)], 5_000_000, 3000);
+    assert_eq!(category_count(&report, "no action needed"), 1, "{report}");
+    assert_eq!(category_count(&report, "obnoxious (short)"), 0, "{report}");
+}
+
+// REQ: OA-REG-103
+#[test]
+fn an_alert_of_under_20_s_that_was_not_needed_is_obnoxious() {
+    let report = run_alerts(&[(10, 25, 30, 0)], 5_000_000, 3000);
+    assert_eq!(category_count(&report, "obnoxious (short)"), 1, "{report}");
+    assert_eq!(category_count(&report, "no action needed"), 0, "{report}");
+}
+
+// REQ: OA-REG-103
+#[test]
+fn a_doubt_flag_makes_it_a_tracking_error_and_the_second_within_120_s_a_repeat() {
+    let report = run_alerts(&[(10, 40, 45, oa_ca::AF_COAST)], 5_000_000, 3000);
+    assert_eq!(category_count(&report, "tracking error"), 1, "{report}");
+    let report = run_alerts(&[(10, 40, 45, 0), (100, 130, 135, 0)], 5_000_000, 3000);
+    assert_eq!(category_count(&report, "no action needed"), 1, "{report}");
+    assert_eq!(category_count(&report, "repeat"), 1, "{report}");
+}
+
+// REQ: OA-REG-103
+#[test]
+fn an_alert_that_was_needed_is_in_no_nuisance_category() {
+    // Recorded 830 m and 500 ft apart: loss.
+    let report = run_alerts(&[(10, 12, 15, 0)], 70_000, 500);
+    assert_eq!(
+        category_count(&report, "needed (loss or near)"),
+        1,
+        "{report}"
+    );
+    for name in &CATEGORY_NAMES[..7] {
+        assert_eq!(category_count(&report, name), 0, "{name}: {report}");
+    }
+}
+
+// REQ: OA-REG-103
+#[test]
+fn the_three_categories_that_need_a_controller_are_counted_zero_and_say_so() {
+    let report = run_alerts(&[(10, 40, 45, 0)], 5_000_000, 3000);
+    for name in &CATEGORY_NAMES[4..7] {
+        assert!(name.contains("needs a controller"), "{name}");
+        assert_eq!(category_count(&report, name), 0, "{name}: {report}");
+    }
+}

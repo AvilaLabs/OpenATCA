@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-073",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "A conflict alert with no grade, or a list in no written order, leaves the most urgent alert the same as every other and lets it be listed below the rows or dropped from them; a grade that changes as the alert fires, or falls while it is open, tells the controller that the conflict has eased when it has not."
+}

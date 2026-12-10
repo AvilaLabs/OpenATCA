@@ -202,10 +202,10 @@ pub const MAX_PRESENTATION_UPDATES: usize = 8192;
 const MAX_PAIRS: usize = MAX_TRACKS * (MAX_TRACKS - 1) / 2;
 const CA_CONNECTOR_LAYER: u8 = 12;
 const CA_LABEL_LAYER: u8 = 15;
-/// Bytes of a CA label: `CA`. Who the pair is, and doubt about it, are in the CA list and the
+/// Bytes of a CA label: `CA`, `CA!` or `CA!!`. Who the pair is, and doubt about it, are in the CA list and the
 /// connector (dashed for doubt), because a label with two identities cannot be kept clear of the
 /// other text of a dense scope.
-const CA_LABEL_BYTES: usize = 2;
+const CA_LABEL_BYTES: usize = 4;
 /// A doubted pair's connector is drawn as this many dashes (lines, 2 px wide) from one aircraft
 /// to the other; an undoubted pair's is one line.
 const CA_DASHES_PER_CONNECTOR: usize = 16;
@@ -218,10 +218,11 @@ const CA_DASHED_CONNECTORS: usize = 64;
 /// left off.
 const CA_LIST_ROWS: usize = oa_display::core::alert_list::ROWS;
 const CA_LIST_MARGIN_PX: i32 = oa_display::core::alert_list::MARGIN_PX;
-/// Bytes of the list heading (`CA 4294967295 (+4294967295 NOT LISTED)` is 38) and of one row
-/// (two eight-character identities, `/`, `?` and ` NO POSITION`).
+/// Bytes of the list heading (`CA 4294967295 (+4294967295 NOT LISTED)` is 38) and of one row (the
+/// grade word of four characters and a space, two eight-character identities, `/`, `?` and
+/// ` NO POSITION`).
 const CA_LIST_HEADING_BYTES: usize = 40;
-const CA_LIST_ROW_BYTES: usize = 33;
+const CA_LIST_ROW_BYTES: usize = 38;
 /// Bytes of the note `CA DOUBT NOT DASHED 4294967295` under the CA heading.
 const CA_DOUBT_NOTE_BYTES: usize = 32;
 /// Rows of the MSAW list below its heading `LA <n>`, with the same overflow rule as the CA list.
@@ -4845,6 +4846,7 @@ fn render_ca_overlay_with(
             (point_a, point_b)
         };
         push_ca_connector(list, from, to, dashed)?;
+        let grade = oa_ca::grade::grade_now(alert);
         let mid_x = ((i64::from(point_a.0) + i64::from(point_b.0)) / 2) as i32;
         let mid_y = ((i64::from(point_a.1) + i64::from(point_b.1)) / 2) as i32;
         let label_x = mid_x.clamp(rect.0, rect.2);
@@ -4858,7 +4860,7 @@ fn render_ca_overlay_with(
             oa_display::core::list::ALIGN_CENTRE,
             oa_display::core::palette::ALERT,
             CA_LABEL_LAYER,
-            "CA",
+            grade.tag(),
         )
         .map_err(err)?;
         increment_ca_overlay(&mut stats.pairs_drawn)?;
@@ -4883,7 +4885,7 @@ struct CaListStats {
     not_listed: u32,
 }
 
-/// One row of the CA list: `<A>/<B>`, a `?` when any doubt flag of the alert is set, and why the
+/// One row of the CA list: the grade word, `<A>/<B>`, a `?` when any doubt flag of the alert is set, and why the
 /// pair cannot be seen on the scope, if it cannot.
 fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> String {
     let tag = match state {
@@ -4893,7 +4895,8 @@ fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> Str
         CaPairState::Suppressed => " SUPPRESSED",
     };
     format!(
-        "{}/{}{}{tag}",
+        "{:<4} {}/{}{}{tag}",
+        oa_ca::grade::grade_now(alert).word(),
         ca_identity(names, alert.addr_a),
         ca_identity(names, alert.addr_b),
         if ca_doubt(alert.flags) { "?" } else { "" }
@@ -4901,10 +4904,10 @@ fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> Str
 }
 
 /// The CA list: a heading `CA <n>` (n the total active pairs, drawn or not) and one row for each
-/// pair, at the top right of the scope below the status band. Pairs that cannot be seen (not
-/// drawn, off the map, without a position, suppressed) are listed before the drawn ones, so when
-/// the rows run out the heading says `CA <n> (+<k> NOT LISTED)` and the drawn pairs, which show
-/// on the scope, are the ones left off. When `doubt_solid` doubted connectors were drawn solid
+/// pair, at the top right of the scope below the status band, in the order of
+/// [`oa_ca::grade::list_order_cmp`] (grade, time to loss, time open). Of pairs alike in those,
+/// the ones that cannot be seen (not drawn, off the map, without a position, suppressed) come
+/// before the drawn ones. When the rows run out the heading says `CA <n> (+<k> NOT LISTED)`. When `doubt_solid` doubted connectors were drawn solid
 /// because of the dash cap, the row under the heading says `CA DOUBT NOT DASHED <n>`. Nothing is
 /// drawn for no pairs.
 #[cfg(test)]
@@ -4940,8 +4943,13 @@ fn render_ca_list_with(
         return Ok(CaListStats::default());
     }
     let mut order: Vec<&(oa_ca::Alert, CaPairState)> = pairs.iter().collect();
-    // Stable: pairs that cannot be drawn first, each group in alert order.
-    order.sort_by_key(|(_, state)| matches!(state, CaPairState::Drawn));
+    // The written order (OA-CA-073): grade, then time to loss, then time open. Stable: of two
+    // alerts alike in all three, the pair that cannot be drawn comes first, then alert order.
+    order.sort_by(|(a, a_state), (b, b_state)| {
+        oa_ca::grade::list_order_cmp(a, b).then_with(|| {
+            matches!(a_state, CaPairState::Drawn).cmp(&matches!(b_state, CaPairState::Drawn))
+        })
+    });
     let listed = order.len().min(CA_LIST_ROWS);
     let not_listed = u32::try_from(order.len() - listed).map_err(|_| "CA list overflow")?;
     let heading = if not_listed == 0 {
@@ -5704,6 +5712,7 @@ fn altitude_deviation_marks(
                 // The decision has no acknowledge input: the tag is solid.
                 altitude: AlertState::Acknowledged,
                 route: AlertState::None,
+                conflict_grade: 0,
             });
         }
     }
@@ -14459,10 +14468,16 @@ mod tests {
             .collect();
         assert_eq!(block_texts.len(), 4, "{block_texts:?}");
         assert_eq!(block_texts.iter().filter(|text| **text == "200").count(), 1);
-        assert_eq!(block_texts.iter().filter(|text| **text == "CA").count(), 2);
-        assert!(block_texts
-            .iter()
-            .all(|text| ["200", "CA"].contains(text) || text.starts_with("REGIONAL RESEARCH")));
+        assert_eq!(
+            block_texts
+                .iter()
+                .filter(|text| text.starts_with("CA"))
+                .count(),
+            2
+        );
+        assert!(block_texts.iter().all(|text| text.starts_with("CA")
+            || *text == "200"
+            || text.starts_with("REGIONAL RESEARCH")));
         Ok(())
     }
 
@@ -16963,6 +16978,7 @@ mod tests {
             terrain: AlertState::None,
             altitude: AlertState::None,
             route: AlertState::None,
+            conflict_grade: 0,
         }];
         build_traffic_marked(
             &mut list,
@@ -17155,6 +17171,7 @@ mod tests {
             terrain: AlertState::None,
             altitude: AlertState::None,
             route: AlertState::None,
+            conflict_grade: 0,
         }];
         build_traffic_marked(
             &mut list,
@@ -17963,7 +17980,7 @@ mod tests {
                     && list
                         .text
                         .get(start..start + len)
-                        .is_some_and(|text| text == "CA")
+                        .is_some_and(|text| text.starts_with("CA"))
             })
             .count()
     }
@@ -19066,6 +19083,19 @@ mod tests {
             .collect()
     }
 
+    /// A row of the CA list without the word of its grade and the space after it, when it begins
+    /// with one (OA-DSP-173); any other text as it is.
+    fn bare(row: &str) -> String {
+        for word in ["ADV", "CAUT", "WARN"] {
+            if let Some(rest) = row.strip_prefix(word) {
+                if rest.starts_with(' ') {
+                    return rest.trim_start().to_owned();
+                }
+            }
+        }
+        row.to_owned()
+    }
+
     fn callsign(name: &str) -> [u8; 8] {
         let mut out = [0u8; 8];
         out[..name.len()].copy_from_slice(name.as_bytes());
@@ -19102,7 +19132,10 @@ mod tests {
         alert.flags = 0;
         let (texts, plain) = draw(&mut s, &alert);
         // One label, `CA`: neither identity nor `?`, whatever the callsigns are.
-        assert_eq!(texts, ["CA"]);
+        // The label is the grade's tag, which `grade_now` gives for this alert.
+        let tag =
+            oa_display::core::traffic::CA_TAGS[usize::from(oa_ca::grade::grade_now(&alert).rank())];
+        assert_eq!(texts, [tag]);
         assert_eq!(plain.len(), 1);
         let (x0, y0, x1, y1) = plain[0];
         // Doubt flags of the alert, each on its own: 16 dashes, the first starting on the first
@@ -19120,7 +19153,7 @@ mod tests {
                 ..alert
             };
             let (texts, dashes) = draw(&mut s, &doubtful);
-            assert_eq!(texts, ["CA"], "flag {flag}");
+            assert_eq!(texts, [tag], "flag {flag}");
             assert_eq!(dashes.len(), 16, "flag {flag}");
             assert_eq!((dashes[0].0, dashes[0].1), (x0, y0));
             assert_eq!((dashes[15].2, dashes[15].3), (x1, y1));
@@ -19174,7 +19207,7 @@ mod tests {
             polylines: 0,
             poly_vertices: 0,
             texts: 66,
-            text_bytes: 66 * 2,
+            text_bytes: 66 * 4,
         })
         .expect("list for the connectors");
         let stats = render_ca_overlay(
@@ -19198,7 +19231,7 @@ mod tests {
         let (_, alert, _) = pair_session();
         let mut names = CaNames::new();
         let row = |flags: u16, state, names: &CaNames| {
-            ca_list_row(&oa_ca::Alert { flags, ..alert }, state, names)
+            bare(&ca_list_row(&oa_ca::Alert { flags, ..alert }, state, names))
         };
         // Addresses 0x123456 and 0x123457 read as six hex digits when there is no callsign.
         assert_eq!(row(0, CaPairState::Drawn, &names), "123456/123457");
@@ -19214,7 +19247,7 @@ mod tests {
             ..alert
         };
         assert_eq!(
-            ca_list_row(&swapped, CaPairState::Drawn, &names),
+            bare(&ca_list_row(&swapped, CaPairState::Drawn, &names)),
             "DAL9/UAL123"
         );
         // Doubt is a `?` after the pair, and the reason follows it.
@@ -19327,7 +19360,10 @@ mod tests {
         }
         for row in 0..list.texts.x.len() {
             let layer = list.texts.layer[row];
-            if traffic(layer) || (layer == CA_LABEL_LAYER && text_at(list, row) == "CA") {
+            if traffic(layer)
+                || (layer == CA_LABEL_LAYER
+                    && oa_display::core::traffic::CA_TAGS.contains(&text_at(list, row)))
+            {
                 take(text_row_bounds(list, row).expect("row bounds").y0 * 16);
             }
         }
@@ -19545,7 +19581,10 @@ mod tests {
             }
         );
         assert_eq!(
-            list_texts(&list),
+            list_texts(&list)
+                .iter()
+                .map(|row| bare(row))
+                .collect::<Vec<_>>(),
             [
                 "CA 4",
                 "000020/000021 OFF MAP",
@@ -19583,10 +19622,10 @@ mod tests {
             let shown = list_texts(&list);
             assert_eq!(shown[0], expected_heading);
             assert_eq!(shown.len(), 1 + 8);
-            assert_eq!(shown[1], "000900/000901 SUPPRESSED");
+            assert_eq!(bare(&shown[1]), "000900/000901 SUPPRESSED");
             if count == 9 {
                 // Pairs 0..7 are drawn and listed in order; the last one is not listed.
-                assert_eq!(shown[8], "000106/000206");
+                assert_eq!(bare(&shown[8]), "000106/000206");
                 assert!(!shown.iter().any(|row| row.contains("000107")));
             }
         }
@@ -19618,6 +19657,159 @@ mod tests {
             CaListStats::default()
         );
         assert!(list.texts.x.is_empty());
+    }
+
+    /// The CA list of a frame with `alerts` (all drawn), as its rows and its statistics.
+    fn ca_list_of(alerts: &[oa_ca::Alert]) -> (Vec<String>, CaListStats) {
+        let (s, _, _) = pair_session();
+        let mut list = oa_display::list::list_new(oa_display::list::ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 16,
+            text_bytes: 1024,
+        })
+        .expect("list for the CA list");
+        let pairs: Vec<_> = alerts.iter().map(|a| (*a, CaPairState::Drawn)).collect();
+        let stats = render_ca_list(&mut list, &s.scope.view.proj, &pairs, &CaNames::new(), 0)
+            .expect("rows fit");
+        (list_texts(&list), stats)
+    }
+
+    // The list is in the written order of OA-CA-073 on a frame with more alerts than rows, and the
+    // heading counts the ones left off. Mutation killed: an order by input, by address or by time
+    // open alone, a list that drops the most severe alert, or a heading that does not count.
+    // REQ: OA-CA-073, OA-DSP-173
+    #[test]
+    fn the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit() {
+        let (_, template, _) = pair_session();
+        let s = 1_000_000_000i64;
+        // (number, start s, seconds to loss). Twelve alerts, past the eight rows, in no order.
+        let spec: [(u32, i64, f32); 12] = [
+            (1, 900, 100.0),
+            (2, 950, 5.0),
+            (3, 800, 70.0),
+            (4, 900, 45.0),
+            (5, 900, 5.0),
+            (6, 700, 90.0),
+            (7, 900, 25.0),
+            (8, 990, 70.0),
+            (9, 900, 35.0),
+            (10, 900, 55.0),
+            (11, 900, 110.0),
+            (12, 800, 60.0),
+        ];
+        let alerts: Vec<oa_ca::Alert> = spec
+            .iter()
+            .map(|&(n, start, ttl)| oa_ca::Alert {
+                addr_a: 0x1000 + n,
+                addr_b: 0x2000 + n,
+                start_ns: start * s,
+                end_ns: 1_000 * s,
+                ttl_first_s: ttl,
+                ttl_peak_s: ttl,
+                flags: 0,
+                ..template
+            })
+            .collect();
+        let (shown, stats) = ca_list_of(&alerts);
+        assert_eq!(
+            stats,
+            CaListStats {
+                total: 12,
+                not_listed: 4
+            }
+        );
+        assert_eq!(shown[0], "CA 12 (+4 NOT LISTED)");
+        assert_eq!(shown.len(), 1 + 8);
+        // Warnings by time to loss then time open (5 s open longer first, then 5 s, then 25 s),
+        // cautions by time to loss (35, 45, 55, 60 s), then the advisory that has been open longest
+        // of the shortest time to loss (70 s, open since 800).
+        let order: Vec<u32> = shown[1..]
+            .iter()
+            .map(|row| u32::from_str_radix(&bare(row)[4..6], 16).unwrap())
+            .collect();
+        assert_eq!(order, [5, 2, 7, 9, 4, 10, 12, 3], "{shown:?}");
+        let words: Vec<&str> = shown[1..]
+            .iter()
+            .map(|row| row.split(' ').next().unwrap())
+            .collect();
+        assert_eq!(
+            words,
+            ["WARN", "WARN", "WARN", "CAUT", "CAUT", "CAUT", "CAUT", "ADV"]
+        );
+        // The three left off that are listed last are advisories, and so is the fourth.
+        for left_off in [8u32, 6, 1, 11] {
+            assert!(
+                !shown
+                    .iter()
+                    .any(|row| row.contains(&format!("{:06X}/", 0x1000 + left_off))),
+                "{left_off} {shown:?}"
+            );
+        }
+        // The input order changes nothing.
+        let mut reversed = alerts.clone();
+        reversed.reverse();
+        assert_eq!(ca_list_of(&reversed).0, shown);
+    }
+
+    // The grade of an alert is the word of its row, the tag of its label and of its blocks, all one
+    // answer of `oa_ca::grade`; a block's tag is that of the higher grade of its alerts.
+    // REQ: OA-CA-073, OA-DSP-173
+    #[test]
+    fn the_row_the_label_and_the_block_tags_carry_the_one_grade() {
+        use oa_ca::grade::{grade_now, Grade};
+        let (_, template, _) = pair_session();
+        let s = 1_000_000_000i64;
+        let at = |ttl: f32| oa_ca::Alert {
+            ttl_first_s: ttl,
+            ttl_peak_s: ttl,
+            end_ns: 100 * s,
+            start_ns: 100 * s,
+            ..template
+        };
+        for (ttl, grade) in [
+            (10.0, Grade::Warning),
+            (45.0, Grade::Caution),
+            (90.0, Grade::Advisory),
+        ] {
+            let alert = at(ttl);
+            assert_eq!(grade_now(&alert), grade);
+            let row = ca_list_row(&alert, CaPairState::Drawn, &CaNames::new());
+            assert!(row.starts_with(&format!("{:<4} ", grade.word())), "{row}");
+            // The tag of the display's own table is the grade's.
+            assert_eq!(
+                oa_display::core::traffic::CA_TAGS[usize::from(grade.rank())],
+                grade.tag()
+            );
+        }
+        // The marks of an aircraft in two alerts take the higher grade.
+        let (warning, advisory) = (
+            at(10.0),
+            oa_ca::Alert {
+                addr_b: 0x999,
+                ..at(90.0)
+            },
+        );
+        let marks = crate::block_marks::scene_marks(
+            &[advisory, warning],
+            std::iter::empty(),
+            &[],
+            &[],
+            None,
+        );
+        let grade_of = |address: u32| {
+            marks
+                .alerts
+                .iter()
+                .find(|m| m.address == address)
+                .map(|m| m.conflict_grade)
+        };
+        assert_eq!(grade_of(warning.addr_a), Some(Grade::Warning.rank()));
+        assert_eq!(grade_of(warning.addr_b), Some(Grade::Warning.rank()));
+        assert_eq!(grade_of(0x999), Some(Grade::Advisory.rank()));
     }
 
     // Mutation killed: a rendered frame that lists only the pairs it presents, leaving a suppressed
@@ -19669,7 +19861,8 @@ mod tests {
         let active = frame.ca_open.len() + 1;
         assert_eq!(ca_open(&s.ca).len(), active);
         assert!(texts.contains(&format!("CA {active}")), "{texts:?}");
-        assert!(texts.contains(&"123456/123457 SUPPRESSED".to_owned()));
+        let bare_texts: Vec<String> = texts.iter().map(|t| bare(t)).collect();
+        assert!(bare_texts.contains(&"123456/123457 SUPPRESSED".to_owned()));
         // The suppressed pair has no connector label; every presented pair has exactly one.
         assert_eq!(ca_overlay_labels(&s), frame.ca_open.len());
         let named = frame
@@ -19680,7 +19873,7 @@ mod tests {
         // The pairs the frame did not hide are listed without a reason (and with `?` for doubt).
         let doubt = if ca_doubt(named.flags) { "?" } else { "" };
         assert!(
-            texts.contains(&format!("UAL123/123459{doubt}")),
+            bare_texts.contains(&format!("UAL123/123459{doubt}")),
             "{texts:?}"
         );
         // The data time and its age at the session clock: the newest update is the 2 s scan.
@@ -24033,7 +24226,10 @@ mod tests {
     fn rows_equal(s: &Surveillance, tag: &str) -> usize {
         scope_block_rows(s)
             .iter()
-            .filter(|row| row.as_str() == tag)
+            .filter(|row| {
+                row.as_str() == tag
+                    || (tag == "CA" && oa_display::core::traffic::CA_TAGS.contains(&row.as_str()))
+            })
             .count()
     }
 

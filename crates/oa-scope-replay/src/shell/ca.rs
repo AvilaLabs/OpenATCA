@@ -172,9 +172,16 @@ pub fn replay_ca_cycle(r: &Replay, ca: &mut ReplayCa, t_ns: i64) -> u64 {
     ca.cycles += 1;
     ca.marks.clear();
     for alert in oa_ca::ca_open(&ca.state) {
+        // An aircraft in two alerts takes the higher grade (OA-DSP-173).
+        let grade = oa_ca::grade::grade_now(alert).rank();
         for address in [alert.addr_a, alert.addr_b] {
-            if let Err(at) = ca.marks.binary_search_by_key(&address, |m| m.address) {
-                ca.marks.insert(
+            match ca.marks.binary_search_by_key(&address, |m| m.address) {
+                Ok(at) => {
+                    if let Some(mark) = ca.marks.get_mut(at) {
+                        mark.conflict_grade = mark.conflict_grade.max(grade);
+                    }
+                }
+                Err(at) => ca.marks.insert(
                     at,
                     BlockAlertMark {
                         address,
@@ -183,8 +190,9 @@ pub fn replay_ca_cycle(r: &Replay, ca: &mut ReplayCa, t_ns: i64) -> u64 {
                         terrain: AlertState::None,
                         altitude: AlertState::None,
                         route: AlertState::None,
+                        conflict_grade: grade,
                     },
-                );
+                ),
             }
         }
     }

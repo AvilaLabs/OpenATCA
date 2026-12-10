@@ -10,6 +10,9 @@
 pub mod memory_series;
 #[cfg(test)]
 mod memory_soak_tests;
+pub mod scale_alert_load;
+#[cfg(test)]
+mod scale_alert_load_tests;
 pub mod scale_clip;
 #[cfg(test)]
 mod scale_measure_tests;

@@ -433,6 +433,7 @@ fn an_alert_tag_stands_one_row_above_the_block() {
         terrain: AlertState::None,
         altitude: AlertState::None,
         route: AlertState::None,
+        conflict_grade: 0,
     }];
     let rows = rows_of(
         t,
@@ -465,6 +466,7 @@ fn the_looked_build_passes_the_look_the_alerts_and_the_destinations_to_the_block
         terrain: AlertState::None,
         altitude: AlertState::None,
         route: AlertState::None,
+        conflict_grade: 0,
     }];
     let dests = [BlockDestination {
         address: t.addr,
