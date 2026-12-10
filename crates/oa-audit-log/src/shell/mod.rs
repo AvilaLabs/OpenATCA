@@ -1,7 +1,11 @@
-//! Durable bounded file operations. One fixed-size record is appended per action.
+//! Durable file operations. One variable-length record (V2) is appended per action; V1 files, whose
+//! records are fixed width, are verified and read as they were and never appended to.
 pub mod watch;
 pub use crate::encoding::MAX_RECORDS;
-use crate::encoding::{chain, checkpoint, decode, encode, RECORD_BYTES};
+use crate::encoding::{
+    chain_in, checkpoint, decode, decode_v2, encode_v2, Format, DOMAIN as DOMAIN_V1, DOMAIN_V2,
+    RECORD_BYTES, V2_HEAD_BYTES, V2_MAX_BYTES, V2_MIN_BYTES, V2_TAIL_BYTES,
+};
 use oa_audit_core::{
     parse_principal_registry, receipt_claim, validate_event, AuditError, AuditReceipt, Checkpoint,
     Digest, Event, PrincipalRegistry, Record, RegistryError, MAX_PRINCIPAL_REGISTRY_BYTES,
@@ -14,10 +18,19 @@ use std::path::{Path, PathBuf};
 pub enum LogError {
     Io(io::Error),
     Audit(AuditError),
-    BrokenRecord { sequence: u64, error: AuditError },
+    BrokenRecord {
+        sequence: u64,
+        error: AuditError,
+    },
     CheckpointMismatch,
-    Truncated { sequence: u64 },
-    IncompleteRecord { sequence: u64 },
+    Truncated {
+        sequence: u64,
+    },
+    IncompleteRecord {
+        sequence: u64,
+    },
+    /// The file is a V1 chain, which is read and verified but never appended to.
+    LegacyFormat,
 }
 
 #[derive(Debug)]
@@ -128,11 +141,143 @@ impl Verified {
     }
 }
 
+/// The layout of the file, from its first bytes; none for an empty file.
+fn file_format(file: &mut File) -> Result<Option<Format>, LogError> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut head = [0u8; 18];
+    let read = read_up_to(file, &mut head)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    let seen = head.get(..read).unwrap_or(&[]);
+    if read == head.len() {
+        if seen == DOMAIN_V1 {
+            return Ok(Some(Format::V1));
+        }
+        if seen == DOMAIN_V2 {
+            return Ok(Some(Format::V2));
+        }
+    } else if DOMAIN_V1.starts_with(seen) || DOMAIN_V2.starts_with(seen) {
+        return Err(LogError::IncompleteRecord { sequence: 1 });
+    }
+    Err(LogError::BrokenRecord {
+        sequence: 1,
+        error: AuditError::InvalidChain,
+    })
+}
+
+/// Whether the file at `path` is a V1 chain, which a session must not continue.
+pub fn is_legacy_chain(path: &Path) -> Result<bool, LogError> {
+    let mut file = open_log_read(path)?;
+    Ok(file_format(&mut file)? == Some(Format::V1))
+}
+
+/// Reads into `out` until it is full or the file ends; the count read.
+fn read_up_to(file: &mut File, out: &mut [u8]) -> io::Result<usize> {
+    let mut read = 0usize;
+    while read < out.len() {
+        match file.read(out.get_mut(read..).unwrap_or(&mut []))? {
+            0 => break,
+            count => read = read.saturating_add(count),
+        }
+    }
+    Ok(read)
+}
+
+/// The next record of the file in `format` and the bytes it took, or none at a clean end. A record
+/// that ends early is `IncompleteRecord`; one that does not decode is `BrokenRecord`.
+fn read_record(
+    file: &mut File,
+    format: Format,
+    sequence: u64,
+) -> Result<Option<(Record, u64)>, LogError> {
+    let incomplete = LogError::IncompleteRecord { sequence };
+    let broken = |error| LogError::BrokenRecord { sequence, error };
+    match format {
+        Format::V1 => {
+            let mut bytes = [0u8; RECORD_BYTES];
+            match read_up_to(file, &mut bytes)? {
+                0 => Ok(None),
+                RECORD_BYTES => {
+                    let record = decode(&bytes).map_err(broken)?;
+                    Ok(Some((record, RECORD_BYTES as u64)))
+                }
+                _ => Err(incomplete),
+            }
+        }
+        Format::V2 => {
+            let mut bytes = vec![0u8; V2_HEAD_BYTES];
+            match read_up_to(file, &mut bytes)? {
+                0 => return Ok(None),
+                V2_HEAD_BYTES => {}
+                _ => return Err(incomplete),
+            }
+            if bytes.get(..DOMAIN_V2.len()) != Some(DOMAIN_V2) {
+                return Err(broken(AuditError::InvalidChain));
+            }
+            let target_len = usize::from(*bytes.last().ok_or(incomplete_error(sequence))?);
+            if target_len > oa_audit_core::TARGET_CAPACITY {
+                return Err(broken(AuditError::InvalidChain));
+            }
+            // The target and the details length, then the details and the tail.
+            let more = target_len + 2;
+            bytes.resize(V2_HEAD_BYTES + more, 0);
+            if read_up_to(file, bytes.get_mut(V2_HEAD_BYTES..).unwrap_or(&mut []))? != more {
+                return Err(incomplete);
+            }
+            let at = bytes.len() - 2;
+            let details_len = usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            if details_len > oa_audit_core::DETAILS_CAPACITY {
+                return Err(broken(AuditError::InvalidChain));
+            }
+            let rest = details_len + V2_TAIL_BYTES;
+            let have = bytes.len();
+            bytes.resize(have + rest, 0);
+            if read_up_to(file, bytes.get_mut(have..).unwrap_or(&mut []))? != rest {
+                return Err(incomplete);
+            }
+            let record = decode_v2(&bytes).map_err(broken)?;
+            Ok(Some((record, bytes.len() as u64)))
+        }
+    }
+}
+
+fn incomplete_error(sequence: u64) -> LogError {
+    LogError::IncompleteRecord { sequence }
+}
+
+/// Reads the V2 record that ends at `end` in the file, found by its closing length, with the
+/// length it took. None when `end` does not end in a plausible closing length; a record that is
+/// whole by its length but does not decode is `BrokenRecord`.
+fn read_record_ending_at(file: &mut File, end: u64) -> Result<Option<(Record, u64)>, LogError> {
+    if end < V2_MIN_BYTES as u64 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(end - 4))?;
+    let mut closing = [0u8; 4];
+    if read_up_to(file, &mut closing)? != 4 {
+        return Ok(None);
+    }
+    let length = u64::from(u32::from_le_bytes(closing));
+    if length < V2_MIN_BYTES as u64 || length > V2_MAX_BYTES as u64 || length > end {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(end - length))?;
+    let mut bytes = vec![0u8; length as usize];
+    if read_up_to(file, &mut bytes)? != bytes.len() {
+        return Ok(None);
+    }
+    decode_v2(&bytes)
+        .map(|record| Some((record, length)))
+        .map_err(|error| LogError::BrokenRecord { sequence: 0, error })
+}
+
 /// Verifies the records after `start` up to `expected`, and returns the prefix verified. The
 /// record that ends `start` is read again and must carry the start's tail digest, so a resumed walk
 /// refuses a log whose verified prefix has been replaced at its end; records before it are not
 /// re-read (the full walk from genesis is `verify`). With `at_most` set, the walk stops after that
-/// many records and returns the prefix reached, which is not yet `expected`.
+/// many records and returns the prefix reached, which is not yet `expected`. Both layouts (V1 and
+/// V2) are verified; the layout is the file's own.
 pub fn verify_from(
     file: &mut File,
     start: Verified,
@@ -142,19 +287,40 @@ pub fn verify_from(
 ) -> Result<Verified, LogError> {
     let mut actual = start.checkpoint;
     let mut offset = start.bytes;
-    if start.checkpoint.count > 0 {
-        let record_bytes = u64::try_from(RECORD_BYTES).map_err(|_| LogError::CheckpointMismatch)?;
-        let anchor = offset
-            .checked_sub(record_bytes)
-            .ok_or(LogError::CheckpointMismatch)?;
-        file.seek(SeekFrom::Start(anchor))?;
-        let mut bytes = [0u8; RECORD_BYTES];
-        file.read_exact(&mut bytes)
-            .map_err(|_| LogError::Truncated {
+    let Some(format) = file_format(file)? else {
+        return if start.checkpoint.count > 0 {
+            Err(LogError::Truncated {
                 sequence: start.checkpoint.count,
-            })?;
+            })
+        } else if expected == oa_audit_core::genesis() {
+            Ok(start)
+        } else if expected.count > 0 {
+            Err(LogError::Truncated { sequence: 1 })
+        } else {
+            Err(LogError::CheckpointMismatch)
+        };
+    };
+    if start.checkpoint.count > 0 {
         let sequence = start.checkpoint.count;
-        let record = decode(&bytes).map_err(|error| LogError::BrokenRecord { sequence, error })?;
+        let record = match format {
+            Format::V1 => {
+                let record_bytes =
+                    u64::try_from(RECORD_BYTES).map_err(|_| LogError::CheckpointMismatch)?;
+                let anchor = offset
+                    .checked_sub(record_bytes)
+                    .ok_or(LogError::CheckpointMismatch)?;
+                file.seek(SeekFrom::Start(anchor))?;
+                let mut bytes = [0u8; RECORD_BYTES];
+                file.read_exact(&mut bytes)
+                    .map_err(|_| LogError::Truncated { sequence })?;
+                decode(&bytes).map_err(|error| LogError::BrokenRecord { sequence, error })?
+            }
+            Format::V2 => {
+                read_record_ending_at(file, offset)?
+                    .ok_or(LogError::CheckpointMismatch)?
+                    .0
+            }
+        };
         if record.sequence != sequence || record.digest != start.checkpoint.tail {
             return Err(LogError::CheckpointMismatch);
         }
@@ -168,39 +334,20 @@ pub fn verify_from(
                 bytes: offset,
             });
         }
-        let mut bytes = [0u8; RECORD_BYTES];
-        let mut read = 0usize;
-        while read < RECORD_BYTES {
-            match file.read(bytes.get_mut(read..).ok_or(LogError::CheckpointMismatch)?)? {
-                0 if read == 0 => {
-                    return if actual == expected {
-                        Ok(Verified {
-                            checkpoint: actual,
-                            bytes: offset,
-                        })
-                    } else if actual.count < expected.count {
-                        Err(LogError::Truncated {
-                            sequence: actual.count.saturating_add(1),
-                        })
-                    } else {
-                        Err(LogError::CheckpointMismatch)
-                    };
-                }
-                0 => {
-                    return Err(LogError::IncompleteRecord {
-                        sequence: actual.count.saturating_add(1),
-                    });
-                }
-                count => {
-                    read = read
-                        .checked_add(count)
-                        .ok_or(LogError::CheckpointMismatch)?
-                }
-            }
-        }
         let sequence = actual.count.saturating_add(1);
-        let record = decode(&bytes).map_err(|error| LogError::BrokenRecord { sequence, error })?;
-        let next = chain(actual, record.event)
+        let Some((record, length)) = read_record(file, format, sequence)? else {
+            return if actual == expected {
+                Ok(Verified {
+                    checkpoint: actual,
+                    bytes: offset,
+                })
+            } else if actual.count < expected.count {
+                Err(LogError::Truncated { sequence })
+            } else {
+                Err(LogError::CheckpointMismatch)
+            };
+        };
+        let next = chain_in(format, actual, record.event)
             .map_err(|error| LogError::BrokenRecord { sequence, error })?;
         if record.sequence != next.sequence
             || record.previous != actual.tail
@@ -212,7 +359,7 @@ pub fn verify_from(
             });
         }
         actual = checkpoint(&record);
-        offset = offset.saturating_add(u64::try_from(RECORD_BYTES).unwrap_or(u64::MAX));
+        offset = offset.saturating_add(length);
         if actual.count > expected.count {
             return Err(LogError::CheckpointMismatch);
         }
@@ -307,19 +454,15 @@ fn append_chain(
         }
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
-    verify_tail(&mut file, expected)?;
+    let want = verify_tail(&mut file, expected)?;
     let (first_record, record) = match first {
         Some(first) => {
-            let marker = chain(expected, first)?;
-            let record = chain(checkpoint(&marker), event)?;
+            let marker = chain_in(Format::V2, expected, first)?;
+            let record = chain_in(Format::V2, checkpoint(&marker), event)?;
             (Some(marker), record)
         }
-        None => (None, chain(expected, event)?),
+        None => (None, chain_in(Format::V2, expected, event)?),
     };
-    let want = expected
-        .count
-        .checked_mul(u64::try_from(RECORD_BYTES).map_err(|_| LogError::CheckpointMismatch)?)
-        .ok_or(LogError::CheckpointMismatch)?;
     // The directory entry is made durable before any record is written: a failure here leaves
     // the log empty, as it was, and there is nothing to roll back.
     if creates_directory_entry(expected) {
@@ -331,10 +474,9 @@ fn append_chain(
     }
     // The marker and the entry go down in one write, so a crash leaves both or neither whole
     // records but never the entry without its marker at a record boundary.
-    let mut bytes = Vec::with_capacity(RECORD_BYTES * 2);
+    let mut bytes = Vec::with_capacity(V2_MAX_BYTES * 2);
     for record in first_record.iter().chain(std::iter::once(&record)) {
-        let mut one = [0u8; RECORD_BYTES];
-        encode(record, &mut one).map_err(|error| io::Error::other(format!("{error:?}")))?;
+        let one = encode_v2(record).map_err(|error| io::Error::other(format!("{error:?}")))?;
         bytes.extend_from_slice(&one);
     }
     write_rolling_back(&mut file, want, &mut |file| {
@@ -558,52 +700,76 @@ fn creates_directory_entry(expected: Checkpoint) -> bool {
     expected.count == 0
 }
 
-/// Check the length and the last record of an append descriptor against the trusted checkpoint.
-fn verify_tail(file: &mut File, expected: Checkpoint) -> Result<(), LogError> {
-    let record_bytes = u64::try_from(RECORD_BYTES).map_err(|_| LogError::CheckpointMismatch)?;
-    let want = expected
-        .count
-        .checked_mul(record_bytes)
-        .ok_or(LogError::CheckpointMismatch)?;
+/// Check the last record of an append descriptor against the trusted checkpoint, and return the
+/// length of the file, which is where the append writes and what a failed write is cut back to.
+///
+/// The last record is found by its closing length. A file that ends in something that is not a
+/// whole record is `IncompleteRecord`; a whole last record that does not decode is `BrokenRecord`;
+/// one with an earlier sequence is `Truncated`, one with a later sequence or another digest is
+/// `CheckpointMismatch`. A V1 file is `LegacyFormat`: it is never appended to.
+fn verify_tail(file: &mut File, expected: Checkpoint) -> Result<u64, LogError> {
     let len = file.metadata()?.len();
-    let next = expected.count.saturating_add(1);
-    if len < want {
-        let sequence = (len / record_bytes).saturating_add(1);
-        return Err(if len % record_bytes == 0 {
-            LogError::Truncated { sequence }
-        } else {
-            LogError::IncompleteRecord { sequence }
-        });
+    match file_format(file)? {
+        None => {
+            return if expected == oa_audit_core::genesis() {
+                Ok(0)
+            } else if expected.count > 0 {
+                Err(LogError::Truncated { sequence: 1 })
+            } else {
+                Err(LogError::CheckpointMismatch)
+            };
+        }
+        Some(Format::V1) => return Err(LogError::LegacyFormat),
+        Some(Format::V2) => {}
     }
-    if len > want {
-        return Err(if len - want < record_bytes {
-            LogError::IncompleteRecord { sequence: next }
+    let next = expected.count.saturating_add(1);
+    if expected.count == 0 {
+        return Err(if len < V2_MIN_BYTES as u64 {
+            LogError::IncompleteRecord { sequence: 1 }
         } else {
             LogError::CheckpointMismatch
         });
     }
-    if expected.count == 0 {
-        return if expected == oa_audit_core::genesis() {
-            Ok(())
-        } else {
-            Err(LogError::CheckpointMismatch)
-        };
-    }
-    file.seek(SeekFrom::Start(want - record_bytes))?;
-    let mut bytes = [0u8; RECORD_BYTES];
-    file.read_exact(&mut bytes)?;
-    let sequence = expected.count;
-    let broken = |error| LogError::BrokenRecord { sequence, error };
-    // `decode` re-encodes the record, which refuses one whose digest is not the chain hash of its own
-    // sequence, previous digest and event; what is left is that it sits at the expected position.
-    let record = decode(&bytes).map_err(broken)?;
-    if record.sequence != sequence {
+    let incomplete = LogError::IncompleteRecord { sequence: next };
+    let broken = |error| LogError::BrokenRecord {
+        sequence: expected.count,
+        error,
+    };
+    let (record, length) = match read_record_ending_at(file, len) {
+        Ok(Some(found)) => found,
+        Ok(None) => return Err(incomplete),
+        Err(LogError::BrokenRecord { error, .. }) => return Err(broken(error)),
+        Err(other) => return Err(other),
+    };
+    // The record before it is read too (constant work): the last record must follow it in the
+    // chain, so a record copied onto the end, or garbage that ends in a plausible length, is
+    // refused here and not left for the full walk.
+    let start = len - length;
+    let follows = if record.sequence == 1 {
+        start == 0 && record.previous == [0; 32]
+    } else {
+        match read_record_ending_at(file, start) {
+            Ok(Some((before, _))) => {
+                before.sequence.checked_add(1) == Some(record.sequence)
+                    && before.digest == record.previous
+            }
+            Ok(None) => false,
+            Err(LogError::BrokenRecord { error, .. }) => return Err(broken(error)),
+            Err(other) => return Err(other),
+        }
+    };
+    if !follows {
         return Err(broken(AuditError::InvalidChain));
     }
-    if record.digest != expected.tail {
+    if record.sequence < expected.count {
+        return Err(LogError::Truncated {
+            sequence: record.sequence.saturating_add(1),
+        });
+    }
+    if record.sequence > expected.count || record.digest != expected.tail {
         return Err(LogError::CheckpointMismatch);
     }
-    Ok(())
+    Ok(len)
 }
 
 /// Durably write the intent before invoking a caller's commit operation. An audit error never
@@ -779,6 +945,29 @@ mod tests {
     use super::*;
     use oa_audit_core::{details, target, Action, Role, DETAILS_CAPACITY};
 
+    /// Where each V2 record of `data` ends.
+    fn v2_ends(data: &[u8]) -> Vec<usize> {
+        let mut ends = Vec::new();
+        let mut at = 0;
+        while at < data.len() {
+            let target_len = usize::from(data[at + V2_HEAD_BYTES - 1]);
+            let details_at = at + V2_HEAD_BYTES + target_len;
+            let details_len =
+                usize::from(u16::from_le_bytes([data[details_at], data[details_at + 1]]));
+            at = details_at + 2 + details_len + V2_TAIL_BYTES;
+            ends.push(at);
+        }
+        ends
+    }
+
+    // The V1 layout is only read now; these build it, for the tests of the legacy reader.
+    fn chain(checkpoint: Checkpoint, event: Event) -> Result<Record, AuditError> {
+        chain_in(Format::V1, checkpoint, event)
+    }
+    fn encode(record: &Record, out: &mut [u8; RECORD_BYTES]) -> Result<(), AuditError> {
+        crate::encoding::encode(record, out)
+    }
+
     fn event(action: Action) -> Event {
         let (target, target_len) = target(b"svc-1").unwrap();
         let (details, details_len) = details(b"approved").unwrap();
@@ -851,17 +1040,19 @@ mod tests {
         let second = append(&file, first, event(Action::QuarantineRelease)).unwrap();
         assert_eq!(verify(&file, second).unwrap(), second);
         let data = std::fs::read(&file).unwrap();
-        assert_eq!(data.len(), RECORD_BYTES * 2);
+        let ends = v2_ends(&data);
+        assert_eq!(ends.len(), 2);
+        let one = ends[0];
 
-        std::fs::write(&file, data.get(..RECORD_BYTES).unwrap()).unwrap();
+        std::fs::write(&file, data.get(..one).unwrap()).unwrap();
         assert!(matches!(
             verify(&file, second),
             Err(LogError::Truncated { sequence: 2 })
         ));
 
         let mut reordered = Vec::with_capacity(data.len());
-        reordered.extend_from_slice(data.get(RECORD_BYTES..).unwrap());
-        reordered.extend_from_slice(data.get(..RECORD_BYTES).unwrap());
+        reordered.extend_from_slice(data.get(one..).unwrap());
+        reordered.extend_from_slice(data.get(..one).unwrap());
         std::fs::write(&file, reordered).unwrap();
         assert!(verify(&file, second).is_err());
 
@@ -903,7 +1094,7 @@ mod tests {
         )
         .unwrap();
         let data = std::fs::read(&file).unwrap();
-        std::fs::write(&file, data.get(..(RECORD_BYTES - 1)).unwrap()).unwrap();
+        std::fs::write(&file, data.get(..(data.len() - 1)).unwrap()).unwrap();
         assert!(matches!(
             verify(&file, checkpoint),
             Err(LogError::IncompleteRecord { .. })
@@ -924,13 +1115,13 @@ mod tests {
         )
         .unwrap();
         let mut bytes = std::fs::read(&file).unwrap();
-        let role_offset = b"OA-AUDIT-CHAIN-V1\0".len() + 1 + 8 + 8 + 8;
+        let role_offset = b"OA-AUDIT-CHAIN-V2\0".len() + 1 + 8 + 8 + 8;
         *bytes.get_mut(role_offset).unwrap() = oa_audit_core::Role::Monitor as u8;
-        let digest_start = bytes.len().checked_sub(32).unwrap();
-        bytes.get_mut(digest_start..).unwrap().fill(0);
-        let digest = oa_sha256::core::sha256::sha256(&bytes);
+        // The digest covers every byte before it; the closing length follows it.
+        let digest_start = bytes.len().checked_sub(36).unwrap();
+        let digest = oa_sha256::core::sha256::sha256(bytes.get(..digest_start).unwrap());
         bytes
-            .get_mut(digest_start..)
+            .get_mut(digest_start..digest_start + 32)
             .unwrap()
             .copy_from_slice(&digest);
         std::fs::write(&file, bytes).unwrap();
@@ -1078,10 +1269,8 @@ mod tests {
         let mut file = open_log_append_at(path, &directory)?;
         file.try_lock().unwrap();
         verify_file(&mut file, expected, &mut |_| {})?;
-        let record = chain(expected, event)?;
-        let mut bytes = [0u8; RECORD_BYTES];
-        encode(&record, &mut bytes)?;
-        file.write_all(&bytes)?;
+        let record = chain_in(Format::V2, expected, event)?;
+        file.write_all(&encode_v2(&record)?)?;
         file.sync_all()?;
         directory.sync_all()?;
         Ok(record)
@@ -1102,7 +1291,7 @@ mod tests {
             checkpoint = append(&file, checkpoint, numbered_event(index)).unwrap();
         }
         let data = std::fs::read(&file).unwrap();
-        assert_eq!(data.len(), RECORD_BYTES * 3);
+        assert_eq!(v2_ends(&data).len(), 3);
         (file, checkpoint, data)
     }
 
@@ -1119,10 +1308,8 @@ mod tests {
         let mut checkpoints = Vec::new();
         let mut state = oa_audit_core::genesis();
         for index in 0..2000 {
-            let record = chain(state, numbered_event(index)).unwrap();
-            let mut bytes = [0u8; RECORD_BYTES];
-            encode(&record, &mut bytes).unwrap();
-            expected_bytes.extend_from_slice(&bytes);
+            let record = chain_in(Format::V2, state, numbered_event(index)).unwrap();
+            expected_bytes.extend_from_slice(&encode_v2(&record).unwrap());
             state = checkpoint(&record);
             checkpoints.push(state);
         }
@@ -1148,7 +1335,7 @@ mod tests {
         }
         assert_eq!(
             std::fs::read(&oracle).unwrap(),
-            expected_bytes[..RECORD_BYTES * 100]
+            expected_bytes[..v2_ends(&expected_bytes)[99]]
         );
         for file in [&reference, &fast, &oracle] {
             let _ = std::fs::remove_file(file);
@@ -1160,36 +1347,45 @@ mod tests {
     fn append_refuses_truncation_and_extension_of_the_log() {
         let (file, checkpoint, data) = three_record_log("tail-length");
         let next = || numbered_event(9);
+        let ends = v2_ends(&data);
+        let mut with_fourth = data.clone();
+        let fourth = {
+            let (file4, _, data4) = {
+                let mut cp = checkpoint;
+                let file4 = path("tail-length-fourth");
+                let _ = std::fs::remove_file(&file4);
+                std::fs::write(&file4, &data).unwrap();
+                cp = append(&file4, cp, numbered_event(3)).unwrap();
+                let bytes = std::fs::read(&file4).unwrap();
+                (file4, cp, bytes)
+            };
+            let _ = std::fs::remove_file(file4);
+            data4[data.len()..].to_vec()
+        };
+        with_fourth.extend_from_slice(&fourth);
         let cases: [(Vec<u8>, bool); 7] = [
             (data[..data.len() - 1].to_vec(), false),
-            (data[..RECORD_BYTES * 2].to_vec(), false),
-            (data[..RECORD_BYTES * 2 + 1].to_vec(), false),
+            (data[..ends[1]].to_vec(), false),
+            (data[..ends[1] + 1].to_vec(), false),
             ([&data[..], &[0u8][..]].concat(), false),
-            (
-                [&data[..], &vec![0u8; RECORD_BYTES - 1][..]].concat(),
-                false,
-            ),
-            ([&data[..], &vec![0u8; RECORD_BYTES][..]].concat(), false),
-            ([&data[..], &data[..RECORD_BYTES]].concat(), false),
+            ([&data[..], &[0u8; 100][..]].concat(), false),
+            (with_fourth, false),
+            ([&data[..], &data[..ends[0]]].concat(), false),
         ];
         for (index, (bytes, _)) in cases.iter().enumerate() {
             std::fs::write(&file, bytes).unwrap();
             let result = append(&file, checkpoint, next());
             match index {
-                0 => assert!(matches!(
-                    result,
-                    Err(LogError::IncompleteRecord { sequence: 3 })
-                )),
+                0 | 2 | 3 | 4 => assert!(
+                    matches!(result, Err(LogError::IncompleteRecord { sequence: 4 })),
+                    "case {index}: {result:?}"
+                ),
                 1 => assert!(matches!(result, Err(LogError::Truncated { sequence: 3 }))),
-                2 => assert!(matches!(
-                    result,
-                    Err(LogError::IncompleteRecord { sequence: 3 })
-                )),
-                3 | 4 => assert!(matches!(
-                    result,
-                    Err(LogError::IncompleteRecord { sequence: 4 })
-                )),
-                _ => assert!(matches!(result, Err(LogError::CheckpointMismatch))),
+                5 => assert!(matches!(result, Err(LogError::CheckpointMismatch))),
+                _ => assert!(
+                    matches!(result, Err(LogError::BrokenRecord { sequence: 3, .. })),
+                    "case {index}: {result:?}"
+                ),
             }
             assert_eq!(std::fs::read(&file).unwrap(), *bytes, "case {index}");
             assert!(verify(&file, checkpoint).is_err(), "case {index}");
@@ -1201,8 +1397,8 @@ mod tests {
     #[test]
     fn append_refuses_a_changed_last_record_or_wrong_tail() {
         let (file, checkpoint, data) = three_record_log("tail-last");
-        let last = RECORD_BYTES * 2;
-        let digest_byte = RECORD_BYTES * 3 - 1;
+        let last = v2_ends(&data)[1];
+        let digest_byte = data.len() - 5;
         // Principal field, sequence field, stored digest, and the domain prefix.
         for (offset, sequence_case) in [
             (last + 40, false),
@@ -1237,8 +1433,9 @@ mod tests {
         let (file, checkpoint, data) = three_record_log("tail-out-of-place");
         let mut bytes = data.clone();
         // Record 2 is a well-formed record, but not the one that belongs at position 3.
-        let (head, last) = bytes.split_at_mut(RECORD_BYTES * 2);
-        last.copy_from_slice(&head[RECORD_BYTES..RECORD_BYTES * 2]);
+        let ends = v2_ends(&data);
+        let second = bytes[ends[0]..ends[1]].to_vec();
+        bytes[ends[1]..].copy_from_slice(&second);
         std::fs::write(&file, &bytes).unwrap();
         let result = append(&file, checkpoint, numbered_event(9));
         assert!(
@@ -1284,12 +1481,11 @@ mod tests {
                 "count {count}: {result:?}"
             );
         }
-        // At the largest count the multiplication of its length overflows and the checkpoint is
-        // refused as not matching any file; nothing wraps.
+        // At the largest count nothing is computed from it that could wrap: the file is missing.
         let _ = std::fs::remove_file(&file);
         let result = append(&file, at(u64::MAX), numbered_event(1));
         assert!(
-            matches!(result, Err(LogError::CheckpointMismatch)),
+            matches!(result, Err(LogError::Truncated { sequence: 1 })),
             "{result:?}"
         );
         let _ = std::fs::remove_file(file);
@@ -1411,25 +1607,27 @@ mod tests {
     fn middle_record_change_is_left_to_the_full_verify() {
         let (file, checkpoint, data) = three_record_log("tail-middle");
         let mut bytes = data;
-        bytes[RECORD_BYTES + 40] ^= 1;
+        // The first record: not the last, and not the one before it, which append also reads.
+        bytes[40] ^= 1;
         std::fs::write(&file, &bytes).unwrap();
         let after = append(&file, checkpoint, numbered_event(3)).unwrap();
         assert_eq!(after.count, 4);
         assert_eq!(
-            std::fs::metadata(&file).unwrap().len() as usize,
-            RECORD_BYTES * 4
+            v2_ends(&std::fs::read(&file).unwrap()).len(),
+            4,
+            "the new record is the fourth"
         );
         assert!(matches!(
             verify(&file, after),
-            Err(LogError::BrokenRecord { sequence: 2, .. })
+            Err(LogError::BrokenRecord { sequence: 1, .. })
         ));
         assert!(matches!(
             read_records(&file, after, &mut |_| {}),
-            Err(LogError::BrokenRecord { sequence: 2, .. })
+            Err(LogError::BrokenRecord { sequence: 1, .. })
         ));
         assert!(matches!(
             verify_file(&mut File::open(&file).unwrap(), after, &mut |_| {}),
-            Err(LogError::BrokenRecord { sequence: 2, .. })
+            Err(LogError::BrokenRecord { sequence: 1, .. })
         ));
         let _ = std::fs::remove_file(file);
     }
@@ -1442,17 +1640,11 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         let first = append(&file, genesis, numbered_event(0)).unwrap();
         assert_eq!(first.count, 1);
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().len() as usize,
-            RECORD_BYTES
-        );
+        let one = std::fs::metadata(&file).unwrap().len();
 
         std::fs::write(&file, b"").unwrap();
         append(&file, genesis, numbered_event(0)).unwrap();
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().len() as usize,
-            RECORD_BYTES
-        );
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), one);
 
         let full = std::fs::read(&file).unwrap();
         assert!(matches!(
@@ -1554,6 +1746,7 @@ mod tests {
         let dir = dir_path("poison");
         let file = dir.join("chain.log");
         let first = append(&file, oa_audit_core::genesis(), numbered_event(0)).unwrap();
+        let one = std::fs::metadata(&file).unwrap().len();
         let mut gap = Gap::default();
         WRITE_FAILS.with(|flag| flag.set(true));
         CUT_FAILS.with(|flag| flag.set(true));
@@ -1561,7 +1754,7 @@ mod tests {
         WRITE_FAILS.with(|flag| flag.set(false));
         CUT_FAILS.with(|flag| flag.set(false));
         assert!(matches!(failed, Err(LogError::Io(_))));
-        assert!(std::fs::metadata(&file).unwrap().len() > RECORD_BYTES as u64);
+        assert!(std::fs::metadata(&file).unwrap().len() > one);
         // The cut now works, but the process still refuses: the log is not known to be repaired.
         let refused = append_receipt_resuming(&file, first, numbered_event(2), &mut gap);
         let Err(LogError::Io(error)) = refused else {
@@ -1579,11 +1772,12 @@ mod tests {
         let dir = dir_path("no-poison");
         let file = dir.join("chain.log");
         let first = append(&file, oa_audit_core::genesis(), numbered_event(0)).unwrap();
+        let one = std::fs::metadata(&file).unwrap().len();
         WRITE_FAILS.with(|flag| flag.set(true));
         let failed = append(&file, first, numbered_event(1));
         WRITE_FAILS.with(|flag| flag.set(false));
         assert!(matches!(failed, Err(LogError::Io(_))));
-        assert_eq!(std::fs::metadata(&file).unwrap().len(), RECORD_BYTES as u64);
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), one);
         append(&file, first, numbered_event(1)).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1612,6 +1806,7 @@ mod tests {
         let dir = dir_path("one-write");
         let file = dir.join("chain.log");
         let first = append(&file, oa_audit_core::genesis(), numbered_event(0)).unwrap();
+        let one = std::fs::metadata(&file).unwrap().len();
         let mut gap = Gap::default();
         gap.lose(5);
         WRITE_FAILS.with(|flag| flag.set(true));
@@ -1619,7 +1814,7 @@ mod tests {
         WRITE_FAILS.with(|flag| flag.set(false));
         assert!(failed.is_err());
         // The failed write cut back to the checkpoint: neither the marker nor the entry stayed.
-        assert_eq!(std::fs::metadata(&file).unwrap().len(), RECORD_BYTES as u64);
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), one);
         assert_eq!(gap.lost(), 2);
         let (after, _) =
             append_receipt_resuming(&file, first, numbered_event(2), &mut gap).unwrap();
@@ -1671,5 +1866,118 @@ mod tests {
             end
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn legacy_log(tag: &str, count: u64) -> (PathBuf, Checkpoint, Vec<u8>) {
+        let file = path(tag);
+        let mut state = oa_audit_core::genesis();
+        let mut data = Vec::new();
+        for index in 0..count {
+            let record = chain(state, numbered_event(index)).unwrap();
+            let mut bytes = [0u8; RECORD_BYTES];
+            encode(&record, &mut bytes).unwrap();
+            data.extend_from_slice(&bytes);
+            state = checkpoint(&record);
+        }
+        std::fs::write(&file, &data).unwrap();
+        (file, state, data)
+    }
+
+    // A V1 chain is read and verified as it was, by the full walk, the resumed walk and the
+    // watcher, and is never appended to: the refusal names the format and the file is untouched.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_v1_chain_is_verified_and_read_but_never_appended_to() {
+        let (file, state, data) = legacy_log("legacy", 3);
+        assert_eq!(verify(&file, state).unwrap(), state);
+        let mut seen = 0;
+        assert_eq!(
+            read_records(&file, state, &mut |_| seen += 1).unwrap(),
+            state
+        );
+        assert_eq!(seen, 3);
+        assert!(is_legacy_chain(&file).unwrap());
+        // The resumed walk works on it too.
+        let mut handle = File::open(&file).unwrap();
+        let first = verify_from(
+            &mut handle,
+            Verified::genesis(),
+            state,
+            Some(2),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(first.checkpoint.count, 2);
+        let rest = verify_from(&mut handle, first, state, None, &mut |_| {}).unwrap();
+        assert_eq!(rest.checkpoint, state);
+        // A change in it is found, as before.
+        let mut tampered = data.clone();
+        tampered[RECORD_BYTES + 40] ^= 1;
+        std::fs::write(&file, &tampered).unwrap();
+        assert!(matches!(
+            verify(&file, state),
+            Err(LogError::BrokenRecord { sequence: 2, .. })
+        ));
+        std::fs::write(&file, &data).unwrap();
+        assert!(matches!(
+            append(&file, state, numbered_event(9)),
+            Err(LogError::LegacyFormat)
+        ));
+        assert_eq!(std::fs::read(&file).unwrap(), data);
+        let _ = std::fs::remove_file(file);
+    }
+
+    // A V2 file is told apart from a V1 one by its first bytes alone, and a file that is neither
+    // is a broken first record, not a V2 chain.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn the_format_is_read_from_the_first_bytes() {
+        let file = path("format");
+        let first = append(&file, oa_audit_core::genesis(), numbered_event(0)).unwrap();
+        assert!(!is_legacy_chain(&file).unwrap());
+        assert_eq!(verify(&file, first).unwrap(), first);
+        std::fs::write(&file, b"not a chain at all, nothing like one").unwrap();
+        assert!(matches!(
+            verify(&file, first),
+            Err(LogError::BrokenRecord { sequence: 1, .. })
+        ));
+        // A cut inside the domain is an incomplete first record.
+        std::fs::write(&file, b"OA-AUDIT-CH").unwrap();
+        assert!(matches!(
+            verify(&file, first),
+            Err(LogError::IncompleteRecord { sequence: 1 })
+        ));
+        let _ = std::fs::remove_file(file);
+    }
+
+    // A record cut inside its details length or its closing length is an incomplete record to the
+    // reader, at the sequence of the record that was cut.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_v2_record_cut_in_a_length_field_is_incomplete_at_its_sequence() {
+        let (file, checkpoint, data) = three_record_log("cut-length");
+        let ends = v2_ends(&data);
+        let start = ends[1];
+        let details_len_at = start + V2_HEAD_BYTES + 5;
+        for cut in [details_len_at + 1, ends[2] - 4, ends[2] - 2, ends[2] - 1] {
+            std::fs::write(&file, &data[..cut]).unwrap();
+            let result = verify(&file, checkpoint);
+            assert!(
+                matches!(result, Err(LogError::IncompleteRecord { sequence: 3 })),
+                "cut at {cut}: {result:?}"
+            );
+        }
+        let _ = std::fs::remove_file(file);
+    }
+
+    // The sizes the format promises: an entry with a short target and short details takes a few
+    // hundred bytes, not the 20 KB of a fixed record.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn an_entry_takes_what_it_holds_and_not_the_fixed_width() {
+        let (_, _, data) = three_record_log("sizes");
+        let each = data.len() / 3;
+        assert!(each < 400, "{each} bytes per entry");
+        assert!(each * 50 < RECORD_BYTES);
     }
 }

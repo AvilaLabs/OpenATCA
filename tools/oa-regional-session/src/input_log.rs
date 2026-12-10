@@ -1507,6 +1507,10 @@ fn set_audit(runtime: &mut RegionalRuntime, side: &mut InputSide, registry: &[u8
     let Ok(audit_log) = std::path::absolute(&audit_log) else {
         return done_evidence(Err(crate::entry_audit::AUDIT_PATH_RELATIVE.into()));
     };
+    // Refused when the session starts, never in the middle of it: a V1 chain is not continued.
+    if oa_audit_log::shell::is_legacy_chain(&audit_log).unwrap_or(false) {
+        return done_evidence(Err(crate::entry_audit::AUDIT_CHAIN_LEGACY.into()));
+    }
     let registry = match oa_audit_core::parse_principal_registry(registry) {
         Ok(registry) => registry,
         Err(error) => return done_evidence(Err(format!("principal registry: {error:?}"))),

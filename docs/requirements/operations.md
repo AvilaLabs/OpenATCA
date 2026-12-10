@@ -80,9 +80,19 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 
 - **OA-AUDIT-001** Each audit record binds a positive principal ID, one declared registry role,
   action code, bounded ASCII target, positive caller-supplied nanosecond timestamp, bounded opaque
-  details, sequence number and previous digest. Version 1 uses fixed-width fields, little-endian
-  integers, zero-padded target/details, and the domain `OA-AUDIT-CHAIN-V1\0`; the record digest is
-  SHA-256 over that full canonical encoding with the digest field zeroed. The first sequence is 1
+  details, sequence number and previous digest. New logs are version 2 (variable length, little-endian
+  integers): the domain `OA-AUDIT-CHAIN-V2\0`, the version byte 2, the sequence, time and principal (u64
+  each), the role, the action, the target length (u8) and the target as long as that, the details length
+  (u16) and the details as long as that, the previous digest (32 bytes), the digest (32 bytes) and the
+  record's own length as a u32. The digest is SHA-256 over every byte before the digest field, lengths
+  included, so a cut or altered length does not hash to its digest; the closing length is not hashed and
+  must equal the record's size, which is how the last record of a file is found from its end. A record is at
+  most 20,692 bytes (a full target and full details) and at least 117 (a one-byte target, no details); a
+  controller entry measured on a console run takes about 320 bytes where a V1 record took 20,688. Version 1 (fixed-width fields, zero-padded target and details, domain
+  `OA-AUDIT-CHAIN-V1\0`, digest over the full encoding with the digest field zeroed) is still read and
+  verified by `verify`, `read_records`, the watcher and `oa-audit-verify`, and is never appended to: an
+  append to a V1 file is refused (`LegacyFormat`), and the console refuses to start on one (MSG-536). The
+  format of a file is the one its first bytes name. The first sequence is 1
   with an all-zero previous digest; each following sequence increments by one and binds the prior
   digest. No alternate encoding is accepted.
 - **OA-AUDIT-002** The registry allows `monitor` to verify records, `operate` to release quarantine
@@ -92,11 +102,12 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   lower-level actions; a lower role is refused before
   the action commit. Principal IDs, role claims and timestamps are caller inputs; this registry
   provides no login, credential check, authenticated origin or authority validation.
-- **OA-AUDIT-003** The shell log uses fixed-size records and an OS-held nonblocking exclusive
+- **OA-AUDIT-003** The shell log uses an OS-held nonblocking exclusive
   lock on the opened log descriptor. Lock contention fails closed; closing the descriptor releases
   the lock, so no stale sidecar lock needs recovery. Before appending, the shell checks that the log
-  is exactly the supplied count of records long and that its last record is intact and carries the
-  supplied tail; a change to an earlier record is found by full-chain verification when the log is
+  ends in a whole last record, found by its closing length, that is the supplied count's record and
+  carries the supplied tail, and that follows the record before it in the chain (that record is read
+  too, for constant work per append); a change to an earlier record is found by full-chain verification when the log is
   read or verified. It writes only at EOF, syncs the record before returning a plain receipt value
   (and the containing directory on the append that creates the log), and fails closed on I/O, lock or sync errors. A privileged mutation must
   consume the matching receipt value before commit; audit failure cannot invoke or commit that

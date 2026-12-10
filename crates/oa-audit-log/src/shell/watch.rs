@@ -684,7 +684,7 @@ mod tests {
     // REQ: OA-AUDIT-004
     #[test]
     fn the_watcher_verifies_a_log_past_the_old_cap_and_resumes_from_its_prefix() {
-        use crate::encoding::{chain, checkpoint, encode, RECORD_BYTES};
+        use crate::encoding::{chain_in, checkpoint, encode_v2, Format};
         use oa_audit_core::{details, target, Action, Event, Role};
         use std::io::Write;
 
@@ -707,10 +707,9 @@ mod tests {
         {
             let mut out = std::io::BufWriter::new(fs::File::create(&log).expect("log"));
             for _ in 0..total {
-                let record = chain(position, event).expect("chain");
-                let mut bytes = [0u8; RECORD_BYTES];
-                encode(&record, &mut bytes).expect("encode");
-                out.write_all(&bytes).expect("write");
+                let record = chain_in(Format::V2, position, event).expect("chain");
+                out.write_all(&encode_v2(&record).expect("encode"))
+                    .expect("write");
                 position = checkpoint(&record);
             }
             out.flush().expect("flush");
@@ -734,8 +733,9 @@ mod tests {
         // The end of the verified prefix replaced: the resumed walk refuses it, and so does the
         // full walk it falls back to.
         let mut bytes = fs::read(&log).expect("read");
-        let last = bytes.len() - RECORD_BYTES;
-        *bytes.get_mut(last + 40).expect("inside the record") ^= 1;
+        // Inside the last record's digest.
+        let last = bytes.len() - 50;
+        *bytes.get_mut(last).expect("inside the record") ^= 1;
         fs::write(&log, &bytes).expect("tamper");
         let tampered = poller.poll(&log, &config_path, 2).expect("tampered");
         assert_ne!(tampered.status, WatchStatus::Valid);
@@ -805,6 +805,58 @@ mod tests {
         let next = poller.poll(&log, &config_path, 10).expect("poll");
         assert_eq!(next.status, WatchStatus::ChainBroken);
 
+        fs::remove_file(&config_path).expect("remove config");
+        fs::remove_file(&log).expect("remove log");
+    }
+
+    // A V1 chain is verified by the watcher as it was: valid when whole, not valid when changed.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn the_watcher_verifies_a_v1_chain() {
+        use crate::encoding::{chain_in, checkpoint, encode, Format, RECORD_BYTES};
+        use oa_audit_core::{details, target, Action, Event, Role};
+
+        let log = temp_path("v1-log");
+        let config_path = temp_path("v1-config");
+        let (target, target_len) = target(b"svc-1").expect("target");
+        let (details, details_len) = details(b"legacy").expect("details");
+        let event = Event {
+            principal: 1,
+            role: Role::Configure,
+            action: Action::Certification,
+            target,
+            target_len,
+            time_ns: 1,
+            details,
+            details_len,
+        };
+        let mut position = genesis();
+        let mut data = Vec::new();
+        for _ in 0..5 {
+            let record = chain_in(Format::V1, position, event).expect("chain");
+            let mut bytes = [0u8; RECORD_BYTES];
+            encode(&record, &mut bytes).expect("encode");
+            data.extend_from_slice(&bytes);
+            position = checkpoint(&record);
+        }
+        fs::write(&log, &data).expect("v1 log");
+        write_config(&config_path, 1, position);
+        let mut poller = WatchPoller::new(2).expect("poller");
+        for at in 0..4 {
+            let poll = poller.poll(&log, &config_path, at).expect("poll");
+            assert_eq!(poll.status, WatchStatus::Valid, "poll {at}");
+            assert_eq!(poll.verified_count, Some(5));
+        }
+        *data.get_mut(RECORD_BYTES * 2 + 40).expect("inside") ^= 1;
+        fs::write(&log, &data).expect("tamper");
+        let found = (0..4).any(|at| {
+            poller
+                .poll(&log, &config_path, 10 + at)
+                .expect("poll")
+                .status
+                != WatchStatus::Valid
+        });
+        assert!(found);
         fs::remove_file(&config_path).expect("remove config");
         fs::remove_file(&log).expect("remove log");
     }

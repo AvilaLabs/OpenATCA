@@ -7513,3 +7513,16 @@ no_action = false
 held = false
 technician = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-536"
+text = "audit file is in the old format and cannot be continued; start a new chain file"
+condition = "the console was started on an audit file written in the fixed-width V1 format, which is read and verified but never appended to"
+next_action = "start a new chain file"
+source = "tools/oa-regional-session/src/entry_audit.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false

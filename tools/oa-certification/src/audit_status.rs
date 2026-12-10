@@ -332,6 +332,9 @@ mod tests {
     fn status_verdict_names_each_non_valid_status_the_fixtures_produce() {
         let genesis_tail = oa_sha256::to_hex(&genesis().tail);
         let full_garbage_record = vec![0xff; 262_144];
+        // A record whose domain and fixed head are there and whose body is cut short.
+        let mut cut_record = b"OA-AUDIT-CHAIN-V2\0".to_vec();
+        cut_record.extend_from_slice(&[0; 60]);
         let cases: [(&[u8], String, &str); 5] = [
             (
                 b"",
@@ -349,7 +352,7 @@ mod tests {
                 "checkpoint_unmatched_pending",
             ),
             (
-                &[0xff; 200],
+                &cut_record,
                 config_text(0, &genesis_tail),
                 "incomplete_record_pending",
             ),

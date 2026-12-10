@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-535 texts, 495 of them failures or refusals: 129 already named a next action, 356 changed to name one (199 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+536 texts, 496 of them failures or refusals: 130 already named a next action, 356 changed to name one (199 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -544,3 +544,4 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-533 | `audit chain bookkeeping is full; REPORT TO TECHNICIAN` | the session writes more audit files than its loss bookkeeping can hold and every one has entries lost that are not yet on its chain; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
 | MSG-534 | `audit chain path is relative or holds .. where nothing exists yet; REPORT TO TECHNICIAN` | the audit file's path is relative or has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
 | MSG-535 | `audit file path is not absolute; REPORT TO TECHNICIAN` | the entry chain was started on an audit file path that could not be made absolute against the working directory, so its file would change with the directory | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
+| MSG-536 | `audit file is in the old format and cannot be continued; start a new chain file` | the console was started on an audit file written in the fixed-width V1 format, which is read and verified but never appended to | start a new chain file | `tools/oa-regional-session/src/entry_audit.rs` |

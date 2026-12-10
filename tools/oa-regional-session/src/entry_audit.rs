@@ -106,6 +106,11 @@ const KEY_REFUSED: &str =
 pub(crate) const AUDIT_PATH_RELATIVE: &str =
     "audit file path is not absolute; REPORT TO TECHNICIAN";
 
+/// What a session is refused with when the audit file it would continue is in the old (V1) format,
+/// which is read and verified but never appended to.
+pub(crate) const AUDIT_CHAIN_LEGACY: &str =
+    "audit file is in the old format and cannot be continued; start a new chain file";
+
 /// Entries refused with no slot to count them in ([`GAP_TABLE_FULL`], [`KEY_REFUSED`]), for the
 /// whole process. They are on the fill line and in the manifest.
 static UNCOUNTED_LOSSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

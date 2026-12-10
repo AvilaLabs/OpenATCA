@@ -448,6 +448,35 @@ fn a_relative_audit_path_is_made_absolute_when_the_audit_input_arrives() {
     assert!(path.ends_with("relative-dir/entry.audit"));
 }
 
+// The console refuses to start on a chain file in the old (V1) format, with the message that says
+// to start a new file, and leaves the file as it was.
+// REQ: OA-AUDIT-006
+#[test]
+fn a_v1_chain_file_is_refused_when_the_audit_input_arrives() {
+    let dir = scratch("legacy-chain");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("entry.audit");
+    let mut old = b"OA-AUDIT-CHAIN-V1\0".to_vec();
+    old.extend_from_slice(&[7u8; 64]);
+    std::fs::write(&path, &old).unwrap();
+    let mut runtime = runtime();
+    let mut side = InputSide::none();
+    side.entry_audit_path = Some(path.clone());
+    let applied = super::apply_for_test_set_audit(
+        &mut runtime,
+        &mut side,
+        crate::entry_audit::local_unit_registry_text(),
+    );
+    assert!(
+        matches!(&applied.evidence, super::Evidence::Refused(text) if text.contains("old format")),
+        "{:?}",
+        applied.evidence
+    );
+    assert!(crate::runtime::regional_entry_checkpoint(&runtime).is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn registry_log(len: usize) -> Vec<u8> {
     let mut writer = InputLogWriter::new(Vec::new(), ADAPTATION, 10, 1 << 32).unwrap();
     writer
