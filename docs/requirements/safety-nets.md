@@ -595,11 +595,14 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     alert, which the fixed rule forbids. An alert-control command that names a pair whose alert is only held is
     refused as naming no open conflict alert.
   - **Open table.** The table of open alerts is full of alerts in conflict now or held. A pair that enters conflict
-    while it is full takes the place of the held alert with the oldest last cycle in conflict (the first of equals),
-    which is finished into the log as if its hold had run out and is counted in `open_evicted` (and in `closed`), not in
-    `open_dropped`; the choice is made in a second pass of the cycle, when every alert in conflict this cycle is known,
-    so an alert in conflict is never the one evicted. The new pair is dropped and counted in `open_dropped`, as
-    before, only when every alert in the table is in conflict now.
+    while it is full waits, with what its evaluation saw, for the end of the cycle (the pair is evaluated once, so
+    a suppression is audited once). There, after every alert in conflict this cycle and every alert the cycle keeps
+    alive for a shortfall is known, it takes the place of the held alert with the oldest last cycle in conflict (the
+    first of equals), which is finished into the log as if its hold had run out and is counted in `open_evicted`
+    (and in `closed`), not in `open_dropped`; so an alert in conflict, or kept alive, is never the one evicted. When
+    every held alert is under the 3 s display hold, the oldest held one is still the one evicted: it leaves the
+    scope early, and its suppression ends then. The new pair is dropped and counted in `open_dropped`, as before,
+    only when every alert in the table is in conflict now or kept alive.
   - **Counts.** The raw frame's count of withheld alerts counts every open alert, the held ones included, so it can
     exceed what a shown frame listed; an over-count is the safe direction. The onset ledger of the measurement and the
     other readers of the open table are unchanged and count the held alerts.
@@ -616,8 +619,9 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     (`crates/oa-ca/tests/ca.rs`, with the return exactly 120 s after the last cycle in conflict),
     `every_profile_and_preset_runs_conflict_alert_with_the_120_s_hold_and_120_s_look_ahead`
     (`tools/oa-regional-session/src/surveillance.rs`). Open table:
-    `a_pair_entering_conflict_takes_the_place_of_the_oldest_held_alert_when_the_table_is_full`
-    (`crates/oa-ca/tests/ca.rs`). Display, suppression and refusal
+    `a_pair_entering_conflict_takes_the_place_of_the_oldest_held_alert_when_the_table_is_full`,
+    `an_alert_a_short_cycle_keeps_alive_is_never_the_one_a_full_table_gives_up` and
+    `a_pair_that_waits_for_room_is_suppressed_and_audited_once` (`crates/oa-ca/tests/ca.rs`). Display, suppression and refusal
     (`tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs`):
     `a_pair_out_of_conflict_is_off_the_frame_after_3_s_and_back_as_the_same_alert_inside_the_hold`,
     `a_suppression_ends_when_the_alert_leaves_the_scope_and_the_pair_back_is_shown_unsuppressed` and

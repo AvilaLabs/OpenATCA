@@ -1602,6 +1602,18 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
         let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
         text.replace_range(i..to, "");
     }
+    // The count of held alerts evicted from a full open table (OA-CA-076) is a new counter, zero in
+    // every frame here, not a change of any recorded output: the text is hashed without it.
+    while let Some(i) = text.find("open_evicted: ") {
+        let line = text[..i].rfind('\n').map_or(0, |n| n + 1);
+        if text[line..i].trim().is_empty() {
+            let end = i + text[i..].find('\n').expect("a line ends");
+            text.replace_range(line..=end, "");
+        } else {
+            let end = i + text[i..].find(", ").expect("a comma follows") + 2;
+            text.replace_range(i..end, "");
+        }
+    }
     (
         oa_sha256::to_hex(&oa_sha256::sha256(text.as_bytes())),
         oa_sha256::to_hex(&frame.surveillance.frame_sha256),

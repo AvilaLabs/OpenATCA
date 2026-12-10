@@ -324,10 +324,10 @@ fn track_flags(o: &CaTrack) -> u16 {
 }
 
 /// The alert of a pair first seen in conflict at `t_ns`.
-fn new_alert(a: &CaTrack, b: &CaTrack, t_ns: i64, p: &Prediction) -> Alert {
+fn new_alert(addr_a: u32, addr_b: u32, t_ns: i64, p: &Prediction) -> Alert {
     Alert {
-        addr_a: a.addr,
-        addr_b: b.addr,
+        addr_a,
+        addr_b,
         start_ns: t_ns,
         end_ns: t_ns,
         peak_ns: t_ns,
@@ -352,17 +352,18 @@ fn new_alert(a: &CaTrack, b: &CaTrack, t_ns: i64, p: &Prediction) -> Alert {
 
 /// What the evaluation of a pair saw, for the alert it opens or extends.
 // A7.2: transient, size guard waived
-struct Seen {
-    t_ns: i64,
-    p: Prediction,
-    h_now_m: f64,
-    h_eff_m: f64,
-    v_eff_ft: f64,
-    alt_ft: f64,
-    lat_e7: i32,
-    lon_e7: i32,
-    flags: u16,
-    ground_either: bool,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seen {
+    pub(crate) t_ns: i64,
+    pub(crate) p: Prediction,
+    pub(crate) h_now_m: f64,
+    pub(crate) h_eff_m: f64,
+    pub(crate) v_eff_ft: f64,
+    pub(crate) alt_ft: f64,
+    pub(crate) lat_e7: i32,
+    pub(crate) lon_e7: i32,
+    pub(crate) flags: u16,
+    pub(crate) ground_either: bool,
 }
 
 /// A separation, metres, within which every point of the chart of a frame is inside its domain
@@ -494,7 +495,6 @@ fn evaluate(
     t_ns: i64,
     stats: &mut CycleStats,
     inhibits: &mut Option<&mut InhibitTable>,
-    alerts: &mut AlertLog,
 ) -> bool {
     let (Some(oi), Some(oj), Some(slot)) = (
         st.obs.get(i).copied(),
@@ -654,11 +654,11 @@ fn evaluate(
             // state changes. When suppression ends this same instance becomes visible again.
             let mut suppressed_seen = seen;
             suppressed_seen.flags |= AF_SUPPRESSED;
-            record(st, &oi, &oj, &suppressed_seen, stats, alerts);
+            record(st, &oi, &oj, &suppressed_seen, stats);
             return true;
         }
     }
-    record(st, &oi, &oj, &seen, stats, alerts);
+    record(st, &oi, &oj, &seen, stats);
     true
 }
 
@@ -710,60 +710,56 @@ fn control_suppressed(
     controlled
 }
 
-/// The pairs that found the open table full in the first pass, now that every alert in conflict this
-/// cycle has been recorded: each is evaluated again and, if still in conflict, takes the place of the
-/// held alert with the oldest last conflict, or is dropped and counted when there is none. Only the
-/// counts of the table are taken from this pass; the rest were counted in the first.
-fn second_pass(
-    st: &mut CaState,
-    n_eval: usize,
-    t_ns: i64,
-    stats: &mut CycleStats,
-    inhibits: &mut Option<&mut InhibitTable>,
-    alerts: &mut AlertLog,
-) {
-    if !st.room_deferred {
-        return;
-    }
-    st.room_deferred = false;
-    st.room_final = true;
-    let mut late = CycleStats::default();
-    for k in 0..n_eval {
-        let Some(c) = st.cands.get(k).copied() else {
-            break;
-        };
-        let (Some(oi), Some(oj)) = (st.obs.get(c.i as usize), st.obs.get(c.j as usize)) else {
+/// A pair that entered conflict while the open table was full, with what its evaluation saw: it
+/// waits for [`second_pass`], without being evaluated again.
+// A7.2: transient scratch of one cycle, size guard waived
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Deferred {
+    pub(crate) addr_a: u32,
+    pub(crate) addr_b: u32,
+    pub(crate) seen: Seen,
+}
+
+/// The pairs that found the open table full in the first pass, now that every alert in conflict
+/// this cycle, and every alert the cycle keeps alive, is known: each takes the place of the held
+/// alert with the oldest last conflict, which is finished into the log as if its hold had run out
+/// (counted in `open_evicted`), or is dropped and counted when there is none. When every held
+/// alert is under the 3 s display hold the oldest is still the one evicted: it leaves the scope
+/// early (OA-CA-076).
+fn second_pass(st: &mut CaState, stats: &mut CycleStats, alerts: &mut AlertLog) {
+    let mut k = 0;
+    while let Some(d) = st.deferred.get(k).copied() {
+        k += 1;
+        let key = pair_key(d.addr_a, d.addr_b);
+        let search =
+            |open: &[Alert]| open.binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b));
+        let Err(mut p) = search(&st.open) else {
             continue;
         };
-        let key = pair_key(oi.addr, oj.addr);
-        if st
-            .open
-            .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
-            .is_ok()
-        {
-            continue;
+        if st.open.len() >= st.cfg.max_open {
+            let Some(oldest) = oldest_held(&st.open, d.seen.t_ns) else {
+                stats.open_dropped += 1;
+                continue;
+            };
+            let evicted = st.open.remove(oldest);
+            if !alert_push(alerts, &evicted) {
+                stats.alerts_dropped += 1;
+            }
+            stats.closed += 1;
+            stats.open_evicted += 1;
+            p = search(&st.open).unwrap_or_else(|at| at);
         }
-        evaluate(
-            st,
-            c.i as usize,
-            c.j as usize,
-            t_ns,
-            &mut late,
-            inhibits,
-            alerts,
-        );
+        st.open
+            .insert(p, new_alert(d.addr_a, d.addr_b, d.seen.t_ns, &d.seen.p));
+        stats.opened += 1;
+        extend_alert(st, p, &d.seen);
     }
-    st.room_final = false;
-    stats.opened += late.opened;
-    stats.closed += late.closed;
-    stats.open_dropped += late.open_dropped;
-    stats.open_evicted += late.open_evicted;
-    stats.alerts_dropped += late.alerts_dropped;
+    st.deferred.clear();
 }
 
 /// The index of the alert in the table that is only held (its last conflict before `t_ns`) with
 /// the oldest last conflict; the first of equals, so the choice is the same on every run.
-pub(crate) fn oldest_held(open: &[Alert], t_ns: i64) -> Option<usize> {
+fn oldest_held(open: &[Alert], t_ns: i64) -> Option<usize> {
     let mut best: Option<(usize, i64)> = None;
     for (k, a) in open.iter().enumerate() {
         if a.end_ns < t_ns && best.is_none_or(|(_, e)| a.end_ns < e) {
@@ -774,52 +770,37 @@ pub(crate) fn oldest_held(open: &[Alert], t_ns: i64) -> Option<usize> {
 }
 
 /// Opens the alert of a pair in conflict or extends the one open. A pair entering conflict while
-/// the table is full waits for the second pass of the cycle ([`second_pass`]), where it takes the
-/// place of the alert that is only being held (out of conflict this cycle), the one with the oldest
-/// last conflict, which is finished into the log as if its hold had run out; it is dropped only
-/// when every alert in the table is in conflict now (OA-CA-076).
-fn record(
-    st: &mut CaState,
-    oi: &CaTrack,
-    oj: &CaTrack,
-    s: &Seen,
-    stats: &mut CycleStats,
-    alerts: &mut AlertLog,
-) {
+/// the table is full waits for the second pass of the cycle ([`second_pass`]); it is dropped and
+/// counted here only when the room it waits in is itself full (OA-CA-076).
+fn record(st: &mut CaState, oi: &CaTrack, oj: &CaTrack, s: &Seen, stats: &mut CycleStats) {
     let key = pair_key(oi.addr, oj.addr);
-    let at = match st
+    match st
         .open
         .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
     {
-        Ok(p) => p,
+        Ok(at) => extend_alert(st, at, s),
         Err(p) => {
-            let mut p = p;
             if st.open.len() >= st.cfg.max_open {
-                if !st.room_final {
-                    // Which alerts are only held is known when the cycle has seen every pair.
-                    st.room_deferred = true;
-                    return;
-                }
-                let Some(oldest) = oldest_held(&st.open, s.t_ns) else {
+                if st.deferred.len() < st.cfg.max_open {
+                    st.deferred.push(Deferred {
+                        addr_a: oi.addr,
+                        addr_b: oj.addr,
+                        seen: *s,
+                    });
+                } else {
                     stats.open_dropped += 1;
-                    return;
-                };
-                let evicted = st.open.remove(oldest);
-                if !alert_push(alerts, &evicted) {
-                    stats.alerts_dropped += 1;
                 }
-                stats.closed += 1;
-                stats.open_evicted += 1;
-                p = st
-                    .open
-                    .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
-                    .unwrap_or_else(|at| at);
+                return;
             }
-            st.open.insert(p, new_alert(oi, oj, s.t_ns, &s.p));
+            st.open.insert(p, new_alert(oi.addr, oj.addr, s.t_ns, &s.p));
             stats.opened += 1;
-            p
+            extend_alert(st, p, s);
         }
-    };
+    }
+}
+
+/// Takes one cycle in conflict into the open alert at `at`.
+fn extend_alert(st: &mut CaState, at: usize, s: &Seen) {
     let Some(a) = st.open.get_mut(at) else {
         return;
     };
@@ -1082,6 +1063,7 @@ fn ca_cycle_inner(
     st.origin_vel.clear();
     st.origin_vel.resize(st.obs.len(), None);
     st.cands.clear();
+    st.deferred.clear();
     grid_scan(st, &mut stats);
     advance_rotation(st, &stats);
     let n_eval = st.cands.len().min(st.cfg.eval_budget);
@@ -1097,7 +1079,6 @@ fn ca_cycle_inner(
             t_ns,
             &mut stats,
             &mut inhibits,
-            alerts,
         ) {
             stats.evaluated += 1;
         } else {
@@ -1105,7 +1086,6 @@ fn ca_cycle_inner(
             keep_pair(st, &c, t_ns);
         }
     }
-    second_pass(st, n_eval, t_ns, &mut stats, &mut inhibits, alerts);
     stats.not_evaluated = stats.candidates - stats.evaluated;
     for k in n_eval..st.cands.len() {
         let Some(c) = st.cands.get(k).copied() else {
@@ -1139,6 +1119,7 @@ fn ca_cycle_inner(
             }
         }
     }
+    second_pass(st, &mut stats, alerts);
     alt_lost(st, t_ns, events, &mut stats);
     let hyst = st.cfg.hysteresis_ns;
     let observed_tracks = &st.obs;
@@ -1582,7 +1563,6 @@ mod stage_timing_tests {
                         t_ns,
                         &mut stats,
                         &mut inhibits,
-                        &mut alerts,
                     );
                 }
                 let t5 = Instant::now();

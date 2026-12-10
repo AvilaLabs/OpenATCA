@@ -107,11 +107,9 @@ pub struct CaState {
     pub(crate) scan_from: u32,
     /// The most grid work one track's search spent in the last cycle (`TRACK_WORK_CAP` limits it).
     pub(crate) track_work_max: u64,
-    /// Set by `record` in the first pass of a cycle when a pair in conflict found the open table
-    /// full: the pair is left for the second pass, once every alert in conflict this cycle is known.
-    pub(crate) room_deferred: bool,
-    /// True in the second pass: a full table then gives its oldest held alert to a pair in conflict.
-    pub(crate) room_final: bool,
+    /// The pairs that entered conflict while the open table was full, with what their evaluation saw,
+    /// for the end of the cycle (`second_pass`); empty between cycles.
+    pub(crate) deferred: Vec<crate::cycle::Deferred>,
 }
 
 /// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
@@ -148,8 +146,7 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         rot: state.rot,
         scan_from: state.scan_from,
         track_work_max: state.track_work_max,
-        room_deferred: false,
-        room_final: false,
+        deferred: checkpoint_vec(&state.deferred, state.cfg.max_open)?,
     })
 }
 
@@ -380,8 +377,9 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         rot: 0,
         scan_from: 0,
         track_work_max: 0,
-        room_deferred: false,
-        room_final: false,
+        // Reserved here so a shortfall shows at start, but not lent to the start-time touch: its pages
+        // are written only in a cycle that finds the open table full.
+        deferred: table::<crate::cycle::Deferred>(cfg.max_open)?,
     })
 }
 

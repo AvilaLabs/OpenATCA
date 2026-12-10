@@ -280,6 +280,16 @@
       "test_name": "a_pair_entering_conflict_takes_the_place_of_the_oldest_held_alert_when_the_table_is_full"
     },
     {
+      "requirement_id": "OA-CA-076",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_alert_a_short_cycle_keeps_alive_is_never_the_one_a_full_table_gives_up"
+    },
+    {
+      "requirement_id": "OA-CA-076",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_that_waits_for_room_is_suppressed_and_audited_once"
+    },
+    {
       "requirement_id": "OA-CA-077",
       "file": "tools/oa-regional-session/src/surveillance.rs",
       "test_name": "the_own_rate_reaches_the_alert_for_ten_minutes_inclusive_and_never_a_fast_one"

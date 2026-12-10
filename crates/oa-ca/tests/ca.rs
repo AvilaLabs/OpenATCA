@@ -1562,6 +1562,104 @@ fn a_pair_entering_conflict_takes_the_place_of_the_oldest_held_alert_when_the_ta
     assert_eq!(starts, [0, 10 * S]);
 }
 
+// A cycle that cannot evaluate every candidate keeps the alerts it did not reach alive, and a pair
+// entering conflict while the table is full must not take the place of one of them: the pass that
+// gives room runs after the keeping alive (OA-CA-076).
+// REQ: OA-CA-076
+#[test]
+fn an_alert_a_short_cycle_keeps_alive_is_never_the_one_a_full_table_gives_up() {
+    let mut c = cfg();
+    c.hysteresis_ns = 120 * S;
+    c.max_open = 2;
+    c.eval_budget = 2;
+    let near = |a: u32, x: f64| still(a, x, 0.0, 500.0);
+    let mut r = rig_with(&c);
+    // Two pairs open at 0 s.
+    step(&mut r, 0, &[near(1, 0.0), near(3, 300_000.0)].concat());
+    assert_eq!(ca_open_len(&r.st), 2);
+    // At 1 s a third pair, closer than the others so it is evaluated first, is in conflict, and only
+    // two of the three candidates are evaluated: the table is full of alerts in conflict now.
+    let third = still(5, 600_000.0, 0.0, 100.0);
+    let rows = [near(1, 0.0), near(3, 300_000.0), third].concat();
+    let out = step(&mut r, 1, &rows);
+    assert_eq!(out.stats.open_evicted, 0);
+    assert_eq!(out.stats.closed, 0);
+    let starts: Vec<i64> = ca_open(&r.st).iter().map(|a| a.start_ns).collect();
+    assert_eq!(starts, [0, 0]);
+    assert_eq!(r.alerts.items.len(), 0);
+}
+
+// With the table full, a pair entering conflict under an area inhibition is evaluated once: it is
+// recorded once as suppressed, and takes the place of the held alert (OA-CA-076).
+// REQ: OA-CA-076
+#[test]
+fn a_pair_that_waits_for_room_is_suppressed_and_audited_once() {
+    let mut c = cfg();
+    c.hysteresis_ns = 120 * S;
+    c.max_open = 1;
+    let mut r = rig_with(&c);
+    let mut inhibits = inhibits_new();
+    let vertices = [
+        (414_000_000, -881_000_000),
+        (417_000_000, -881_000_000),
+        (417_000_000, -879_000_000),
+        (414_000_000, -879_000_000),
+    ];
+    let config = InhibitConfig {
+        max_duration_ns: [Some(20 * S); NET_COUNT],
+        max_start_ahead_ns: Some(0),
+        max_extent_e7: Some(30_000_000),
+        max_alert_suppression_ns: Some(20 * S),
+        allow_military_group_suppression: false,
+    };
+    let request = InhibitRequest {
+        net: NetId::ConflictAlert,
+        vertices: &vertices,
+        alt_low_ft: 9_000,
+        alt_high_ft: 11_000,
+        start_ns: 0,
+        end_ns: 10 * S,
+        reason: "SECTOR COORDINATION",
+        author: "SUP A",
+    };
+    inhibit_create(&mut inhibits, &config, &request, S).unwrap();
+    let mut cycle = |r: &mut Rig, t: i64, rows: &[CaTrack]| {
+        ca_cycle_with_inhibits(
+            &mut r.st,
+            t * S,
+            rows,
+            &mut r.alerts,
+            &mut r.events,
+            &mut r.net,
+            &mut inhibits,
+        )
+    };
+    // The pair at 5,000 ft is outside the inhibition's altitudes and opens at 1 s.
+    let low = |d: f64| {
+        [
+            trk(1, 0.0, 60_000.0, 0.0, 0.0, 5_000.0),
+            trk(2, d, 60_000.0, 0.0, 0.0, 5_000.0),
+        ]
+    };
+    cycle(&mut r, 1, &low(500.0));
+    assert_eq!(ca_open_len(&r.st), 1);
+    // At 2 s it is apart, and a pair at 11,000 ft inside the inhibition closes: it is suppressed.
+    let high = [
+        trk(3, -20_000.0, 0.0, 200.0, 0.0, 11_000.0),
+        trk(4, 20_000.0, 0.0, -200.0, 0.0, 11_000.0),
+    ];
+    let rows = [low(100_000.0).to_vec(), high.to_vec()].concat();
+    let out = cycle(&mut r, 2, &rows);
+    assert_eq!((out.stats.open_evicted, out.stats.suppressed), (1, 1));
+    assert_eq!(ca_open_len(&r.st), 1);
+    assert_ne!(ca_open(&r.st)[0].flags & AF_SUPPRESSED, 0);
+    let receipts = suppressed_log(&inhibits)
+        .iter()
+        .filter(|x| (x.addr_a, x.addr_b) == (3, 4))
+        .count();
+    assert_eq!(receipts, 1);
+}
+
 // REQ: OA-CA-012
 #[test]
 fn one_conflict_is_one_alert_with_a_start_a_peak_and_an_end_after_the_hysteresis() {

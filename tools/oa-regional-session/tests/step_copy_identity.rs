@@ -83,10 +83,13 @@ const HOUR_FRAMES: &str = "a26bdb8aef841219eed83f87ac7ffe8602135a24e6a6d087a6d07
 const HOUR_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
 const MSAW_FRAMES: &str = "680f6f4c4922b6a052229aafc93d06aec64c2c54eb3a159a58f81bd2207950ee";
 const MSAW_PIXELS: &str = "a427442ea6bcaaa8633af89de74b146a3e7f0ef67b8afe4f5687b2d0da252ade";
+// Re-recorded (10 Dec 2026, OA-CA-076): the frame report the CLI writes prints `open_evicted: 0` in each
+// frame's conflict-alert counters, and the digest takes the report. With that one line cut from the
+// report the old values come back exactly (checked): 21bfe557...90bf (session) and c196f6f5...6e09 (msaw).
 const CLI_SESSION_FRAME_LINES: &str =
-    "21bfe5571969b8ad8f6e77a1feacaf8c0200531815dd018ff1f1b67d3ea290bf";
+    "6ef965a5d14d6642462364406d18a1f149bcbfc25e62232596c8c59b172ba8a2";
 const CLI_MSAW_FRAME_LINES: &str =
-    "c196f6f5c63e6e8820b386f1305838233b70462104321308486ed1a8c6626e09";
+    "4c40886281a2edab67e86880f39aa9bb33de2c2505cb836265e6af4c4d21de9d";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -123,6 +126,12 @@ fn frame_text(frame: &impl std::fmt::Debug) -> String {
             .find("ground_transitions_applied: ")
             .expect("the next field follows");
         text.replace_range(i..to, "");
+    }
+    // The count of held alerts evicted from a full open table (OA-CA-076) is a new counter, zero in
+    // every frame here, not a change of any recorded output: the text is hashed without it.
+    while let Some(i) = text.find("open_evicted: ") {
+        let end = i + text[i..].find(", ").expect("a comma follows") + 2;
+        text.replace_range(i..end, "");
     }
     text
 }

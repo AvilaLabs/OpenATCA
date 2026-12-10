@@ -11,7 +11,7 @@ use oa_safety::inhibit::{
 };
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
-use crate::cycle::{aged_known, oldest_held};
+use crate::cycle::{aged_known, Deferred, Seen};
 use crate::grid::legacy::grid_scan;
 use crate::grid::{exact_radius, grid_build, MAX_LAT_DEG};
 use crate::solve::{rate_range_bound, Prediction, Vertical};
@@ -298,10 +298,10 @@ fn track_flags(o: &CaTrack) -> u16 {
 }
 
 /// The alert of a pair first seen in conflict at `t_ns`.
-fn new_alert(a: &CaTrack, b: &CaTrack, t_ns: i64, p: &Prediction) -> Alert {
+fn new_alert(addr_a: u32, addr_b: u32, t_ns: i64, p: &Prediction) -> Alert {
     Alert {
-        addr_a: a.addr,
-        addr_b: b.addr,
+        addr_a,
+        addr_b,
         start_ns: t_ns,
         end_ns: t_ns,
         peak_ns: t_ns,
@@ -324,21 +324,6 @@ fn new_alert(a: &CaTrack, b: &CaTrack, t_ns: i64, p: &Prediction) -> Alert {
     }
 }
 
-/// What the evaluation of a pair saw, for the alert it opens or extends.
-// A7.2: transient, size guard waived
-struct Seen {
-    t_ns: i64,
-    p: Prediction,
-    h_now_m: f64,
-    h_eff_m: f64,
-    v_eff_ft: f64,
-    alt_ft: f64,
-    lat_e7: i32,
-    lon_e7: i32,
-    flags: u16,
-    ground_either: bool,
-}
-
 /// Exact geometry of one candidate pair, and the alert it opens or extends. False if the pair
 /// could not be evaluated (a projection failed).
 fn evaluate(
@@ -348,7 +333,6 @@ fn evaluate(
     t_ns: i64,
     stats: &mut CycleStats,
     inhibits: &mut Option<&mut InhibitTable>,
-    alerts: &mut AlertLog,
 ) -> bool {
     let (Some(oi), Some(oj), Some(fi)) = (
         st.obs.get(i).copied(),
@@ -497,37 +481,21 @@ fn evaluate(
             // state changes. When suppression ends this same instance becomes visible again.
             let mut suppressed_seen = seen;
             suppressed_seen.flags |= AF_SUPPRESSED;
-            record(st, &oi, &oj, &suppressed_seen, stats, alerts);
+            record(st, &oi, &oj, &suppressed_seen, stats);
             return true;
         }
     }
-    record(st, &oi, &oj, &seen, stats, alerts);
+    record(st, &oi, &oj, &seen, stats);
     true
 }
 
-/// The second pass of the cycle, as in `cycle.rs`: the pairs that found the open table full.
-fn second_pass(
-    st: &mut CaState,
-    n_eval: usize,
-    t_ns: i64,
-    stats: &mut CycleStats,
-    inhibits: &mut Option<&mut InhibitTable>,
-    alerts: &mut AlertLog,
-) {
-    if !st.room_deferred {
-        return;
-    }
-    st.room_deferred = false;
-    st.room_final = true;
-    let mut late = CycleStats::default();
-    for k in 0..n_eval {
-        let Some(c) = st.cands.get(k).copied() else {
-            break;
-        };
-        let (Some(oi), Some(oj)) = (st.obs.get(c.i as usize), st.obs.get(c.j as usize)) else {
-            continue;
-        };
-        let key = pair_key(oi.addr, oj.addr);
+/// The second pass of the cycle, with its own choice of victim: the pairs that found the open table
+/// full each take the place of the alert, out of conflict this cycle, whose last conflict is the
+/// earliest (the lowest key of equals).
+fn second_pass(st: &mut CaState, stats: &mut CycleStats, alerts: &mut AlertLog) {
+    let waiting: Vec<Deferred> = st.deferred.drain(..).collect();
+    for d in waiting {
+        let key = pair_key(d.addr_a, d.addr_b);
         if st
             .open
             .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
@@ -535,66 +503,65 @@ fn second_pass(
         {
             continue;
         }
-        evaluate(
-            st,
-            c.i as usize,
-            c.j as usize,
-            t_ns,
-            &mut late,
-            inhibits,
-            alerts,
-        );
+        if st.open.len() >= st.cfg.max_open {
+            let victim = st
+                .open
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.end_ns < d.seen.t_ns)
+                .min_by_key(|(k, a)| (a.end_ns, *k))
+                .map(|(k, _)| k);
+            let Some(victim) = victim else {
+                stats.open_dropped += 1;
+                continue;
+            };
+            let gone = st.open.remove(victim);
+            if !alert_push(alerts, &gone) {
+                stats.alerts_dropped += 1;
+            }
+            stats.closed += 1;
+            stats.open_evicted += 1;
+        }
+        let at = st
+            .open
+            .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
+            .unwrap_or_else(|at| at);
+        st.open
+            .insert(at, new_alert(d.addr_a, d.addr_b, d.seen.t_ns, &d.seen.p));
+        stats.opened += 1;
+        extend_alert(st, at, &d.seen);
     }
-    st.room_final = false;
-    stats.opened += late.opened;
-    stats.closed += late.closed;
-    stats.open_dropped += late.open_dropped;
-    stats.open_evicted += late.open_evicted;
-    stats.alerts_dropped += late.alerts_dropped;
 }
 
 /// Opens the alert of a pair in conflict or extends the one open.
-fn record(
-    st: &mut CaState,
-    oi: &CaTrack,
-    oj: &CaTrack,
-    s: &Seen,
-    stats: &mut CycleStats,
-    alerts: &mut AlertLog,
-) {
+fn record(st: &mut CaState, oi: &CaTrack, oj: &CaTrack, s: &Seen, stats: &mut CycleStats) {
     let key = pair_key(oi.addr, oj.addr);
-    let at = match st
+    match st
         .open
         .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
     {
-        Ok(p) => p,
+        Ok(at) => extend_alert(st, at, s),
         Err(p) => {
-            let mut p = p;
             if st.open.len() >= st.cfg.max_open {
-                if !st.room_final {
-                    st.room_deferred = true;
-                    return;
-                }
-                let Some(oldest) = oldest_held(&st.open, s.t_ns) else {
+                if st.deferred.len() < st.cfg.max_open {
+                    st.deferred.push(Deferred {
+                        addr_a: oi.addr,
+                        addr_b: oj.addr,
+                        seen: *s,
+                    });
+                } else {
                     stats.open_dropped += 1;
-                    return;
-                };
-                let evicted = st.open.remove(oldest);
-                if !alert_push(alerts, &evicted) {
-                    stats.alerts_dropped += 1;
                 }
-                stats.closed += 1;
-                stats.open_evicted += 1;
-                p = st
-                    .open
-                    .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
-                    .unwrap_or_else(|at| at);
+                return;
             }
-            st.open.insert(p, new_alert(oi, oj, s.t_ns, &s.p));
+            st.open.insert(p, new_alert(oi.addr, oj.addr, s.t_ns, &s.p));
             stats.opened += 1;
-            p
+            extend_alert(st, p, s);
         }
-    };
+    }
+}
+
+fn extend_alert(st: &mut CaState, at: usize, s: &Seen) {
     let Some(a) = st.open.get_mut(at) else {
         return;
     };
@@ -858,6 +825,7 @@ pub(crate) fn ca_cycle_inner(
         st.frames.push(Some(f));
     }
     st.cands.clear();
+    st.deferred.clear();
     grid_scan(st, &mut stats);
     sort_for_evaluation(st);
     let n_eval = st.cands.len().min(st.cfg.eval_budget);
@@ -872,7 +840,6 @@ pub(crate) fn ca_cycle_inner(
             t_ns,
             &mut stats,
             &mut inhibits,
-            alerts,
         ) {
             stats.evaluated += 1;
         } else {
@@ -880,7 +847,6 @@ pub(crate) fn ca_cycle_inner(
             keep_pair(st, &c, t_ns);
         }
     }
-    second_pass(st, n_eval, t_ns, &mut stats, &mut inhibits, alerts);
     stats.not_evaluated = stats.candidates - stats.evaluated;
     for k in n_eval..st.cands.len() {
         let Some(c) = st.cands.get(k).copied() else {
@@ -916,6 +882,7 @@ pub(crate) fn ca_cycle_inner(
             }
         }
     }
+    second_pass(st, &mut stats, alerts);
     alt_lost(st, t_ns, events, &mut stats);
     let hyst = st.cfg.hysteresis_ns;
     let observed_tracks = &st.obs;
