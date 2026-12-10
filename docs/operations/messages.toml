@@ -2598,9 +2598,9 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-193"
 text = "operator journal exceeds 16 MiB; QUIT and start a new session"
-condition = "the operator journal has reached 16 MiB (OA-REG-082)"
+condition = "the operator journal's 16 MiB window can make no room: the rows waiting for a digest fill it, or older rows cannot be written to the journal log (OA-REG-082)"
 next_action = "QUIT and start a new session"
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_journal.rs"
 failure = true
 in_text = false
 changed = true
@@ -2613,7 +2613,21 @@ id = "MSG-194"
 text = "operator journal size overflow; REPORT TO TECHNICIAN"
 condition = "an internal counter overflows"
 next_action = "REPORT TO TECHNICIAN"
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_journal.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-531"
+text = "operator journal digest outside the window; REPORT TO TECHNICIAN"
+condition = "a deferred digest is filled in for a row no longer held in the journal's window, an internal fault since a row waiting for a digest is never moved"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator_journal.rs"
 failure = true
 in_text = false
 changed = true

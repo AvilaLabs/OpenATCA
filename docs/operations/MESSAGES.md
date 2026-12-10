@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-530 texts, 490 of them failures or refusals: 129 already named a next action, 351 changed to name one (194 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+531 texts, 491 of them failures or refusals: 129 already named a next action, 352 changed to name one (195 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -203,8 +203,9 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-190 | `missing option; give the option a value and start again` | an option value is missing | give the option a value and start again | `tools/oa-regional-session/src/operator.rs` |
 | MSG-191 | `no recorded receipt group remains; enter QUIT` | NEXT is entered after the last receipt group | enter QUIT | `tools/oa-regional-session/src/operator.rs` |
 | MSG-192 | `operator action ordinal overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
-| MSG-193 | `operator journal exceeds 16 MiB; QUIT and start a new session` | the operator journal has reached 16 MiB (OA-REG-082) | QUIT and start a new session | `tools/oa-regional-session/src/operator.rs` |
-| MSG-194 | `operator journal size overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
+| MSG-193 | `operator journal exceeds 16 MiB; QUIT and start a new session` | the operator journal's 16 MiB window can make no room: the rows waiting for a digest fill it, or older rows cannot be written to the journal log (OA-REG-082) | QUIT and start a new session | `tools/oa-regional-session/src/operator_journal.rs` |
+| MSG-194 | `operator journal size overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator_journal.rs` |
+| MSG-531 | `operator journal digest outside the window; REPORT TO TECHNICIAN` | a deferred digest is filled in for a row no longer held in the journal's window, an internal fault since a row waiting for a digest is never moved | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator_journal.rs` |
 | MSG-195 | `processor ID must be positive` | --processor-id is not above zero | the text gives the value | `tools/oa-regional-session/src/operator.rs` |
 | MSG-196 | `receipt batch plus queued local commands exceeds 256 events; REPORT TO TECHNICIAN` | a receipt batch and the waiting entries exceed 256 events | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-197 | `recording contains no receipt groups; use a recording that holds receipts` | the recording holds no receipts | use a recording that holds receipts | `tools/oa-regional-session/src/operator.rs` |

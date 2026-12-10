@@ -107,7 +107,7 @@ impl OperatorJournal {
         let held = at
             .checked_sub(self.base)
             .and_then(|from| self.bytes.get_mut(from..from.checked_add(text.len())?))
-            .ok_or("a journal digest lies outside the journal")?;
+            .ok_or("operator journal digest outside the window; REPORT TO TECHNICIAN")?;
         held.copy_from_slice(text);
         Ok(())
     }
@@ -324,7 +324,7 @@ mod tests {
         assert!(journal.can_hold(40));
         assert_eq!(
             journal.patch(80, b"0123456789"),
-            Err("a journal digest lies outside the journal")
+            Err("operator journal digest outside the window; REPORT TO TECHNICIAN")
         );
         assert_eq!(journal.moved(), None);
     }

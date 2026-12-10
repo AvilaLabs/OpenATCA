@@ -457,7 +457,7 @@ fn a_digest_with_no_place_does_not_stop_the_digests_after_it_reaching_theirs() {
     let settled = runner.finish_log();
     assert_eq!(
         settled,
-        Err("a journal digest lies outside the journal".into())
+        Err("operator journal digest outside the window; REPORT TO TECHNICIAN".into())
     );
     let journal = operator_journal_bytes(&runner.journal).to_vec();
     let place = String::from_utf8_lossy(&journal[second..second + 64]).into_owned();
