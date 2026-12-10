@@ -1076,7 +1076,9 @@ impl Nuisance {
                         self.position_at(episode.pair.0, time_ns + SECOND_NS),
                         self.position_at(episode.pair.1, time_ns + SECOND_NS),
                     ) {
-                        (Some(a2), Some(b2)) => relative_speed_mps(&a, &a2, &b, &b2) < FORMATION_DV_MPS,
+                        (Some(a2), Some(b2)) => {
+                            relative_speed_mps(&a, &a2, &b, &b2) < FORMATION_DV_MPS
+                        }
                         _ => false,
                     };
                 episode.form_run_s = if together { episode.form_run_s + 1 } else { 0 };

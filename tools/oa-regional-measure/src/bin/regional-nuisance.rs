@@ -59,10 +59,7 @@ fn main() -> ExitCode {
             // The frame at or after this Unix second is taken apart in the report.
             "--dump-frame" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
                 Some(at) => dump_at = Some(at),
-                None => {
-                    eprintln!("--dump-frame needs a Unix second\n{USAGE}");
-                    return ExitCode::from(2);
-                }
+                None => return refuse("--dump-frame needs a Unix second"),
             },
             "--no-feed-interval" => {
                 oa_regional_session::surveillance::set_measurement_no_feed_interval()
@@ -96,16 +93,10 @@ fn main() -> ExitCode {
                 });
                 match parsed {
                     Some(v) => trace = Some(v),
-                    None => {
-                        eprintln!("--trace needs ADDR,ADDR FROM TO\n{USAGE}");
-                        return ExitCode::from(2);
-                    }
+                    None => return refuse("--trace needs ADDR,ADDR FROM TO"),
                 }
             }
-            other => {
-                eprintln!("unknown argument {other}\n{USAGE}");
-                return ExitCode::from(2);
-            }
+            other => return refuse(&format!("unknown argument {other}")),
         }
     }
     let Some(clip) = clip else {

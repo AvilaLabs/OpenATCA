@@ -806,8 +806,14 @@ fn the_relative_speed_of_two_aircraft_flying_together_is_zero_and_apart_is_not()
         lon_e7,
         alt_ft: None,
     };
-    let (a, a2) = (fix(400_000_000, -880_000_000), fix(400_000_100, -880_000_000));
-    let (b, b2) = (fix(400_000_000, -879_999_000), fix(400_000_100, -879_999_000));
+    let (a, a2) = (
+        fix(400_000_000, -880_000_000),
+        fix(400_000_100, -880_000_000),
+    );
+    let (b, b2) = (
+        fix(400_000_000, -879_999_000),
+        fix(400_000_100, -879_999_000),
+    );
     assert!(relative_speed_mps(&a, &a2, &b, &b2) < 1e-9);
     // One degree of latitude is 111,195 m: 1e-5 degree in a second is 1.1 m/s.
     let c2 = fix(400_000_200, -879_999_000);
