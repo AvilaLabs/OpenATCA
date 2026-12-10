@@ -367,10 +367,12 @@ fn worst_scene_with(
         &interaction,
         lost,
         "",
-        &markers,
-        false,
-        oa_display::core::alert_markers::FinalNotMonitored::default(),
-        8,
+        FinalMonitorFrame {
+            markers: &markers,
+            degraded: false,
+            not_monitored: oa_display::core::alert_markers::FinalNotMonitored::default(),
+            marker_budget: 8,
+        },
     )
     .expect("controls");
     let list = &s.scope.list;

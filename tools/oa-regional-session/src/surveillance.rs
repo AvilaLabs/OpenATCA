@@ -10838,27 +10838,45 @@ pub(crate) fn surveillance_present_controls_with_mode(
         .map(|(digest, _)| digest)
 }
 
+/// What a frame draws of the final monitor: the markers, whether the monitor is degraded, the
+/// aircraft it did not evaluate, and the marker budget.
+pub(crate) struct FinalMonitorFrame<'a> {
+    pub markers: &'a [oa_display::core::alert_markers::FinalMonitorMarker],
+    pub degraded: bool,
+    pub not_monitored: oa_display::core::alert_markers::FinalNotMonitored,
+    pub marker_budget: usize,
+}
+
 pub(crate) fn surveillance_present_controls_with_final_monitor_budget(
     s: &mut Surveillance,
     interaction: &oa_display::interaction::InteractionState,
     mode: &str,
     console: &str,
-    markers: &[oa_display::core::alert_markers::FinalMonitorMarker],
-    degraded: bool,
-    not_monitored: oa_display::core::alert_markers::FinalNotMonitored,
-    marker_budget: usize,
+    final_monitor: FinalMonitorFrame<'_>,
 ) -> Result<([u8; 32], oa_display::core::alert_markers::MarkerStats), String> {
-    let (digest, stats) = surveillance_present_controls_inner(
-        s,
-        interaction,
-        mode,
-        console,
-        Some((markers, degraded, not_monitored, marker_budget)),
-    )?;
+    let (digest, stats) =
+        surveillance_present_controls_inner(s, interaction, mode, console, Some(final_monitor))?;
     Ok((
         digest,
         stats.ok_or("final-monitor presentation statistics are unavailable")?,
     ))
+}
+
+/// Appends the final-monitor heading, markers and labels to the frame's list.
+fn append_final_monitor(
+    s: &mut Surveillance,
+    f: FinalMonitorFrame<'_>,
+) -> Result<oa_display::core::alert_markers::MarkerStats, String> {
+    oa_display::core::alert_markers::append_final_monitor_frame_counted_with(
+        &mut s.scope.list,
+        &s.scope.view.proj,
+        f.markers,
+        f.degraded,
+        f.not_monitored,
+        f.marker_budget,
+        &s.sizes,
+    )
+    .map_err(err)
 }
 
 /// The 3 NM ring of the selected aircraft, only where 3 NM separation applies to it: inside a 3 NM
@@ -10887,12 +10905,7 @@ fn surveillance_present_controls_inner(
     interaction: &oa_display::interaction::InteractionState,
     mode: &str,
     console: &str,
-    final_monitor: Option<(
-        &[oa_display::core::alert_markers::FinalMonitorMarker],
-        bool,
-        oa_display::core::alert_markers::FinalNotMonitored,
-        usize,
-    )>,
+    final_monitor: Option<FinalMonitorFrame<'_>>,
 ) -> Result<
     (
         [u8; 32],
@@ -10986,23 +10999,10 @@ fn surveillance_present_controls_inner(
     }
     // Appended after the frame's priority-text start, so the final-monitor heading, markers and
     // labels are obstacles to the data blocks placed below, as every other alert text is.
-    let final_monitor_stats =
-        if let Some((markers, degraded, not_monitored, marker_budget)) = final_monitor {
-            Some(
-                oa_display::core::alert_markers::append_final_monitor_frame_counted_with(
-                    &mut s.scope.list,
-                    &s.scope.view.proj,
-                    markers,
-                    degraded,
-                    not_monitored,
-                    marker_budget,
-                    &s.sizes,
-                )
-                .map_err(err)?,
-            )
-        } else {
-            None
-        };
+    let final_monitor_stats = match final_monitor {
+        Some(f) => Some(append_final_monitor(s, f)?),
+        None => None,
+    };
     stage_clock::leave(rows_mark);
     let priority_text_start = s
         .priority_text_start
@@ -13455,10 +13455,12 @@ mod tests {
             &oa_display::interaction::interaction_new(),
             mode_text,
             &operator_console,
-            &[final_marker],
-            true,
-            oa_display::core::alert_markers::FinalNotMonitored::default(),
-            oa_display::core::alert_markers::MAX_ALERT_MARKERS,
+            FinalMonitorFrame {
+                markers: &[final_marker],
+                degraded: true,
+                not_monitored: oa_display::core::alert_markers::FinalNotMonitored::default(),
+                marker_budget: oa_display::core::alert_markers::MAX_ALERT_MARKERS,
+            },
         )
         .expect("compose mode, both alerts, and compact safety headers");
 

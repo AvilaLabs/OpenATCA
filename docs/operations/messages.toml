@@ -7445,6 +7445,11 @@ source = "tools/oa-regional-session/src/operator.rs"
 text = "entry-audit.log"
 why = "the name of a file, not a message shown to anyone"
 
+[[label]]
+source = "tools/oa-regional-session/src/operator.rs"
+text = "refusal-audit.log"
+why = "the name of a file, not a message shown to anyone"
+
 [[message]]
 id = "MSG-532"
 text = "audit chain stopped; a failed write could not be rolled back; REPORT TO TECHNICIAN"

@@ -3374,20 +3374,23 @@ impl Loaded<'_> {
     }
 }
 
-/// As [`init_runner`], with the caller's hold limits when it gave them.
-fn init_runner_with_holds(
+/// The runtime of an operated session and what it was started from: the label of the model, the
+/// verified activation of an issued package and the processor report. A refused issued package
+/// leaves its report in a new output directory.
+type StartedRuntime = (
+    RegionalRuntime,
+    &'static str,
+    Option<oa_adapt::local_inventory::LocalActivation>,
+    String,
+);
+
+fn start_runtime(
     output: &Path,
     model_source: &crate::cli::ModelSource,
-    batches: Vec<RecordedBatch>,
-    input_log: Option<&Path>,
-    holds: Option<oa_hold::Config>,
-    loaded: Loaded<'_>,
-) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
-    let signin = loaded.signin;
-    oa_sealed::refuse(output)?;
-    let cfg = console_config();
-    let profile = crate::runtime::operator_run_profile(loaded.scope);
-    let (runtime, model_label, local_activation, processor_report) = match model_source {
+    cfg: crate::surveillance::SurveillanceConfig,
+    profile: crate::runtime::RegionalRunProfile,
+) -> Result<StartedRuntime, String> {
+    match model_source {
         crate::cli::ModelSource::IssuedPackage {
             root,
             expected_manifest_sha256,
@@ -3465,7 +3468,24 @@ fn init_runner_with_holds(
                 crate::processor_inventory::unpinned_source_report(),
             )
         }
-    };
+    }
+}
+
+/// As [`init_runner`], with the caller's hold limits when it gave them.
+fn init_runner_with_holds(
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    batches: Vec<RecordedBatch>,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    loaded: Loaded<'_>,
+) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
+    let signin = loaded.signin;
+    oa_sealed::refuse(output)?;
+    let cfg = console_config();
+    let profile = crate::runtime::operator_run_profile(loaded.scope);
+    let (runtime, model_label, local_activation, processor_report) =
+        start_runtime(output, model_source, cfg, profile)?;
     let model_sha = regional_adaptation_sha256(&runtime);
     if let Some(activation) = local_activation.as_ref() {
         if model_sha != activation.loaded_adaptation_sha256() {

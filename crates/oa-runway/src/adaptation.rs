@@ -495,7 +495,8 @@ mod tests {
                 format!("final adaptation byte limit or encoding, line {line}")
             );
         }
-        let error = super::final_adaptation_parse(b"OAFM-1\nfacility=ZAU", "ZAU").expect_err("refused");
+        let error =
+            super::final_adaptation_parse(b"OAFM-1\nfacility=ZAU", "ZAU").expect_err("refused");
         assert_eq!(error.line, None);
     }
 

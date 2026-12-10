@@ -2207,10 +2207,12 @@ fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], S
                     &runtime.interaction,
                     mode,
                     console,
-                    &markers,
-                    degraded,
-                    not_monitored,
-                    runtime.final_monitor.marker_budget(),
+                    surveillance::FinalMonitorFrame {
+                        markers: &markers,
+                        degraded,
+                        not_monitored,
+                        marker_budget: runtime.final_monitor.marker_budget(),
+                    },
                 )
             })
             .map(|(digest, stats)| {
