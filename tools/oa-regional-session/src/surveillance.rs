@@ -1931,6 +1931,23 @@ fn rate_to_q4(rate_fpm: i32) -> i16 {
 /// alerts of 416,538 and gained no lead and lost no onset (OA-CA-065).
 const REPORT_RATE_GIVEN_NS: i64 = 25_000_000_000;
 
+/// A measurement's (row w2-72, rule A') vertical acceleration for the margin of an aged reported
+/// rate, feet per minute per second; zero (the default, and every session but a measurement's) is
+/// the rule above.
+static MEASUREMENT_AGED_RATE_FPM_PER_S: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+
+/// With [`MEASUREMENT_AGED_RATE_FPM_PER_S`] set, an aircraft keeps its reported rate for this long,
+/// nanoseconds.
+const MEASUREMENT_AGED_RATE_WINDOW_NS: i64 = 600_000_000_000;
+
+/// Has the sessions of this process keep the last reported rate of an aircraft however old, with a
+/// margin that grows `fpm_per_s` feet per minute each second of its age (capped at the default
+/// bound), for the measurement of rule A'. Not for a live session.
+pub fn set_measurement_aged_rate_fpm_per_s(fpm_per_s: u32) {
+    MEASUREMENT_AGED_RATE_FPM_PER_S.store(fpm_per_s, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// What the margin round a reported vertical rate grows by for each second of the age of the report,
 /// feet per minute (OA-CA-065, ours): a climb or descent may be taken up or given up in the seconds
 /// since the report. Above the 99th percentile of the change of the reported rate per second between
@@ -1958,7 +1975,13 @@ fn reported_rate_outcome(s: &Surveillance, address: u32, time_ns: i64) -> ((i16,
     let Some(known) = s.baro_seen.get(&address) else {
         return (NONE, 1);
     };
-    let Some(rate_fpm) = known.own.rate_fpm_within(time_ns, REPORT_RATE_GIVEN_NS) else {
+    let aged = MEASUREMENT_AGED_RATE_FPM_PER_S.load(core::sync::atomic::Ordering::Relaxed);
+    let window = if aged == 0 {
+        REPORT_RATE_GIVEN_NS
+    } else {
+        MEASUREMENT_AGED_RATE_WINDOW_NS
+    };
+    let Some(rate_fpm) = known.own.rate_fpm_within(time_ns, window) else {
         return (NONE, 2);
     };
     if known.rate_agrees() == Some(false) {
@@ -1968,7 +1991,16 @@ fn reported_rate_outcome(s: &Surveillance, address: u32, time_ns: i64) -> ((i16,
         return (NONE, 4);
     }
     let age = time_ns.saturating_sub(known.source_ns());
-    let growth = (REPORT_RATE_GROWTH_FPM_PER_S * age + 999_999_999) / 1_000_000_000;
+    let per_s = if aged == 0 {
+        REPORT_RATE_GROWTH_FPM_PER_S
+    } else {
+        i64::from(aged)
+    };
+    let mut growth = (per_s * age + 999_999_999) / 1_000_000_000;
+    if aged != 0 {
+        // The margin never exceeds the default bound: the aged rate is never wider than none.
+        growth = growth.min(ca_vrate_bound_fpm() as i64);
+    }
     (
         (
             rate_to_q4(rate_fpm),

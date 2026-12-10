@@ -696,6 +696,23 @@ jobs:
             python3 -I .github/scripts/vbound_compare.py . "$REFERENCE" a1f109 a9ed9a $BOUNDS
             echo '```'
           } | tee sweep-compare.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Stack the candidate rules for the alert flood (row w2-72)
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          # Rule A': an aircraft whose rate was reported keeps it however old, its margin growing at a vertical
+          # acceleration (0.1 g is 193 ft/min per second, 0.2 g is 386); both are ours, not from a standard.
+          for accel in 193 386; do
+            target/release/regional-nuisance --clip "$CLIP" --msaw --aged-rate "$accel" \
+              --list "stack-aged-$accel-alerts.tsv" > "stack-aged-$accel-report.txt"
+          done
+          {
+            echo '```'
+            python3 -I .github/scripts/stack_compare.py nuisance-alerts.tsv \
+              stack-aged-193-alerts.tsv:0.1g stack-aged-386-alerts.tsv:0.2g
+            echo '```'
+          } | tee stack-compare.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Attach the table
         if: always()
         # Pinned to the commit the CI workflow uses.
@@ -705,6 +722,7 @@ jobs:
           path: |
             sweep-*.txt
             sweep-*.tsv
+            stack-*
             nuisance-before-*
             nuisance-report.txt
             nuisance-table.txt

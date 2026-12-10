@@ -587,7 +587,7 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
     assert_eq!(lines.len(), 2, "{list}");
     assert_eq!(
         lines[0],
-        "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\tloss_first_s\tloss_open_s"
+        "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\tloss_first_s\tloss_open_s\tflags_first\tvfr_both\tlow_far\tform_max_s\treraise"
     );
     assert!(
         lines[1].starts_with("a00001\ta00002\t1893456781\t"),
@@ -597,7 +597,7 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
     assert!(lines[1].contains("\t0\t300"), "{list}");
     // The pair is in loss from the alert's first second, and the seconds in loss are counted.
     let cols: Vec<&str> = lines[1].split('\t').collect();
-    assert_eq!(cols.len(), 10, "{list}");
+    assert_eq!(cols.len(), 15, "{list}");
     assert_eq!(cols[8], cols[2], "{list}");
     assert!(cols[9].parse::<u32>().unwrap() > 50, "{list}");
     let lines: Vec<&str> = events.lines().collect();
@@ -794,4 +794,23 @@ fn the_three_categories_that_need_a_controller_are_counted_zero_and_say_so() {
         assert!(name.contains("needs a controller"), "{name}");
         assert_eq!(category_count(&report, name), 0, "{name}: {report}");
     }
+}
+
+// REQ: OA-REG-103
+#[test]
+fn the_relative_speed_of_two_aircraft_flying_together_is_zero_and_apart_is_not() {
+    use crate::scale_nuisance::{relative_speed_mps, Fix};
+    let fix = |lat_e7: i32, lon_e7: i32| Fix {
+        time_ns: 0,
+        lat_e7,
+        lon_e7,
+        alt_ft: None,
+    };
+    let (a, a2) = (fix(400_000_000, -880_000_000), fix(400_000_100, -880_000_000));
+    let (b, b2) = (fix(400_000_000, -879_999_000), fix(400_000_100, -879_999_000));
+    assert!(relative_speed_mps(&a, &a2, &b, &b2) < 1e-9);
+    // One degree of latitude is 111,195 m: 1e-5 degree in a second is 1.1 m/s.
+    let c2 = fix(400_000_200, -879_999_000);
+    let v = relative_speed_mps(&a, &a2, &b, &c2);
+    assert!((v - 1.112).abs() < 0.01, "{v}");
 }

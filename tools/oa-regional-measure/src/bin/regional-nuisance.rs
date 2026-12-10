@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] [--dump-frame UNIX_S] | --rates --clip FILE";
+    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] [--aged-rate FT_PER_MIN_PER_S] [--dump-frame UNIX_S] | --rates --clip FILE";
 
 fn main() -> ExitCode {
     let mut clip: Option<PathBuf> = None;
@@ -65,6 +65,14 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
+            // The acceleration, in ft/min per second, of the margin of an aged reported rate (rule A').
+            "--aged-rate" => match args.next().and_then(|v| v.parse::<u32>().ok()) {
+                Some(v) => oa_regional_session::surveillance::set_measurement_aged_rate_fpm_per_s(v),
+                None => {
+                    eprintln!("--aged-rate needs a whole number\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             "--rates" => rates = true,
             // --trace ADDR_A,ADDR_B FROM_UNIX_S TO_UNIX_S
             "--trace" => {

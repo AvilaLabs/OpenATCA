@@ -41,6 +41,14 @@ const VFR_CODE: u16 = 0o1200;
 /// An aircraft at or below this barometric altitude, feet, is low (above-ground height is not
 /// known in the public run).
 const LOW_FT: i32 = 3000;
+/// Farther than this from the nearest of the 30 airports of [`TERMINALS`] is far from an airport for the
+/// measurement: 5 NM.
+const FAR_FROM_AIRPORT_M: f64 = 9260.0;
+/// Two aircraft in a formation or on two addresses of one aircraft are closer than this, metres, and
+/// their velocities differ by less than [`FORMATION_DV_MPS`], for [`FORMATION_MIN_S`] seconds.
+const FORMATION_H_M: f64 = 185.2;
+const FORMATION_DV_MPS: f64 = 5.0;
+const FORMATION_MIN_S: u32 = 30;
 /// The factor on the minima that makes a near miss.
 pub const NEAR_FACTOR: f64 = 1.5;
 /// The box in which the synthetic terrain floor of the public measurement exists, degrees.
@@ -436,6 +444,22 @@ pub struct Fix {
     pub alt_ft: Option<i32>,
 }
 
+/// The speed of the second aircraft relative to the first, metres per second, from their positions
+/// one second apart (`a`, `a2` and `b`, `b2`), on a flat chart at the first aircraft's latitude.
+pub(crate) fn relative_speed_mps(a: &Fix, a2: &Fix, b: &Fix, b2: &Fix) -> f64 {
+    let m_per_deg = 111_194.9;
+    let cos = (f64::from(a.lat_e7) / 1.0e7).to_radians().cos();
+    let step = |p: &Fix, q: &Fix| {
+        (
+            f64::from(q.lon_e7 - p.lon_e7) / 1.0e7 * m_per_deg * cos,
+            f64::from(q.lat_e7 - p.lat_e7) / 1.0e7 * m_per_deg,
+        )
+    };
+    let (ax, ay) = step(a, a2);
+    let (bx, by) = step(b, b2);
+    ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)).sqrt()
+}
+
 /// Great-circle distance, metres, between two positions in 1e-7 degree.
 pub fn distance_m(a: &Fix, b: &Fix) -> f64 {
     let rad = |e7: i32| f64::from(e7) * 1.0e-7_f64.to_radians();
@@ -524,13 +548,25 @@ struct CaEpisode {
     alt_ft: f32,
     h_eff_m: f32,
     flags: u16,
+    /// The flags of the alert at the first cycle it was seen, which is the cycle it opened: what a
+    /// controller could know of the track when it appeared.
+    flags_first: u16,
     /// The next second to judge.
     next_ns: i64,
     /// At the first second: either aircraft's last reported code was 1200; both aircraft were at
     /// or below 3,000 ft (barometric, not above ground); the midpoint lay in a terminal volume.
     vfr: bool,
+    /// Both aircraft last reported code 1200, and both were at or below 3,000 ft more than 5 NM from
+    /// the nearest of the 30 airports of [`TERMINALS`] (barometric altitude, and those 30 are not
+    /// every towered airport).
+    vfr_both: bool,
+    low_far: bool,
     both_low: bool,
     terminal: bool,
+    /// The longest run of seconds, in frames the alert was open, with the two aircraft under 0.1 NM
+    /// apart and their velocities within [`FORMATION_DV_MPS`], and the run now.
+    form_max_s: u32,
+    form_run_s: u32,
     /// Recorded altitude difference (feet) and distance (metres) at the first second; NaN if the
     /// pair was not both recorded with altitudes then.
     dz_ft: f64,
@@ -891,8 +927,13 @@ impl Nuisance {
             alt_ft: alert.alt_ft,
             h_eff_m: alert.h_eff_m,
             flags: alert.flags,
+            flags_first: alert.flags,
             next_ns: alert.start_ns,
             vfr: false,
+            vfr_both: false,
+            low_far: false,
+            form_max_s: 0,
+            form_run_s: 0,
             both_low: false,
             terminal: false,
             dz_ft: f64::NAN,
@@ -1006,8 +1047,15 @@ impl Nuisance {
                     let code = |addr: u32| self.squawks.get(&addr).copied();
                     episode.vfr = code(episode.pair.0) == Some(VFR_CODE)
                         || code(episode.pair.1) == Some(VFR_CODE);
+                    episode.vfr_both = code(episode.pair.0) == Some(VFR_CODE)
+                        && code(episode.pair.1) == Some(VFR_CODE);
                     if let (Some(alt_a), Some(alt_b)) = (a.alt_ft, b.alt_ft) {
                         episode.both_low = alt_a <= LOW_FT && alt_b <= LOW_FT;
+                        let mid_lat = f64::from(a.lat_e7) / 2.0e7 + f64::from(b.lat_e7) / 2.0e7;
+                        let mid_lon = f64::from(a.lon_e7) / 2.0e7 + f64::from(b.lon_e7) / 2.0e7;
+                        episode.low_far = episode.both_low
+                            && crate::scale_frame_dump::nearest_terminal(mid_lat, mid_lon).1
+                                > FAR_FROM_AIRPORT_M;
                         episode.dz_ft = f64::from((alt_a - alt_b).abs());
                         episode.h_m = distance_m(&a, &b);
                         let lat = (i64::from(a.lat_e7) + i64::from(b.lat_e7)) / 2;
@@ -1023,6 +1071,16 @@ impl Nuisance {
                         }
                     }
                 }
+                let together = distance_m(&a, &b) < FORMATION_H_M
+                    && match (
+                        self.position_at(episode.pair.0, time_ns + SECOND_NS),
+                        self.position_at(episode.pair.1, time_ns + SECOND_NS),
+                    ) {
+                        (Some(a2), Some(b2)) => relative_speed_mps(&a, &a2, &b, &b2) < FORMATION_DV_MPS,
+                        _ => false,
+                    };
+                episode.form_run_s = if together { episode.form_run_s + 1 } else { 0 };
+                episode.form_max_s = episode.form_max_s.max(episode.form_run_s);
                 if let Some((loss, near)) = judge_pair(&self.config, &a, &b) {
                     episode.verified_samples = episode.verified_samples.saturating_add(1);
                     episode.loss |= loss;
@@ -1102,7 +1160,7 @@ impl Nuisance {
     /// loss between the first and last cycle. Call after [`Nuisance::report`].
     pub fn alert_list(&self) -> String {
         let mut out = String::from(
-            "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\tloss_first_s\tloss_open_s\n",
+            "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\tloss_first_s\tloss_open_s\tflags_first\tvfr_both\tlow_far\tform_max_s\treraise\n",
         );
         let number = |v: f64| {
             if v.is_nan() {
@@ -1113,7 +1171,7 @@ impl Nuisance {
         };
         for e in &self.ca {
             out.push_str(&format!(
-                "{:06x}\t{:06x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "{:06x}\t{:06x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 e.pair.0,
                 e.pair.1,
                 e.start_ns / SECOND_NS,
@@ -1127,7 +1185,12 @@ impl Nuisance {
                 } else {
                     (e.loss_first_ns / SECOND_NS).to_string()
                 },
-                e.loss_open_s
+                e.loss_open_s,
+                e.flags_first,
+                u8::from(e.vfr_both),
+                u8::from(e.low_far),
+                e.form_max_s,
+                u8::from(e.reraise)
             ));
         }
         out
@@ -1776,6 +1839,18 @@ impl Nuisance {
             self.ca.iter().filter(|e| e.vfr || e.both_low || e.terminal),
         ));
         out.push_str(&class_row(
+            "both aircraft last reported code 1200 (rule D1, eligibility: Unknown)",
+            self.ca.iter().filter(|e| e.vfr_both),
+        ));
+        out.push_str(&class_row(
+            "both at or below 3,000 ft and over 5 NM from the 30 airports (rule D2, eligibility: Unknown)",
+            self.ca.iter().filter(|e| e.low_far),
+        ));
+        out.push_str(&class_row(
+            "under 0.1 NM with velocities within 5 m/s for 30 s or more (rule E, formation or duplicate address, measured only)",
+            self.ca.iter().filter(|e| e.form_max_s >= FORMATION_MIN_S),
+        ));
+        out.push_str(&class_row(
             "none of those",
             self.ca
                 .iter()
@@ -1909,7 +1984,7 @@ pub const OBNOXIOUS_NS: i64 = 20 * SECOND_NS;
 
 const CATEGORY_RULES: &str = "nuisance categories (the FAA's seven, FAA TC-07/22; each alert is in the first that fits):\n\
   needed: the class above is loss or near; unverifiable: no recorded altitude to judge on; neither is a nuisance\n\
-  tracking error: the alert carried a coasting, uncertain or unconfirmed-identity flag\n\
+  tracking error: the alert carried a coasting, uncertain or unconfirmed-identity flag at the cycle it opened\n\
   repeat: re-raised within 120 s of the pair's previous alert\n\
   obnoxious (short): shorter than 20 s and not needed\n\
   no action needed: the other alerts judged nuisance (the pair never came near)\n\
@@ -1923,7 +1998,7 @@ fn category_of(e: &CaEpisode) -> usize {
         CaClass::Nuisance => {}
     }
     let doubt = oa_ca::AF_COAST | oa_ca::AF_UNCERTAIN | oa_ca::AF_IDENTITY_UNCONFIRMED;
-    if e.flags & doubt != 0 {
+    if e.flags_first & doubt != 0 {
         0
     } else if e.reraise {
         1

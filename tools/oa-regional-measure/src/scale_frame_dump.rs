@@ -35,7 +35,7 @@ fn degrees(e7: i32) -> f64 {
 }
 
 /// The nearest of the thirty terminal reference points: its name and the distance, metres.
-fn nearest_terminal(lat: f64, lon: f64) -> (&'static str, f64) {
+pub(crate) fn nearest_terminal(lat: f64, lon: f64) -> (&'static str, f64) {
     TERMINALS
         .iter()
         .map(|&(name, tlat, tlon)| (name, flat_m(lat, lon, tlat, tlon)))
