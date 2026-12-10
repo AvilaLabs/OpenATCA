@@ -15,7 +15,7 @@ use oa_regional_session::bundle::{self, BuildPolicy};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-bundle export RUN_DIR OUT_DIR | verify BUNDLE [--manifest-sha256 HEX] [--allow-build] | replay BUNDLE [--manifest-sha256 HEX] [--allow-build]";
+const USAGE: &str = "usage: regional-bundle export RUN_DIR OUT_DIR | verify BUNDLE [--manifest-sha256 HEX] [--allow-build] | import BUNDLE [--manifest-sha256 HEX] [--allow-build] | replay BUNDLE [--manifest-sha256 HEX] [--allow-build]";
 
 /// The flags `verify` and `replay` take after the bundle.
 struct Checks {
@@ -60,7 +60,7 @@ fn main() -> ExitCode {
             bundle::export(&first, &out)
                 .map(|receipt| format!("export receipt\n{}", receipt.text()))
         }
-        "verify" | "replay" => {
+        "verify" | "replay" | "import" => {
             let checks = match checks(args) {
                 Ok(checks) => checks,
                 Err(message) => {
@@ -74,7 +74,15 @@ fn main() -> ExitCode {
             } else {
                 BuildPolicy::Own(own)
             };
-            if command == "verify" {
+            if command == "import" {
+                bundle::verify_signed(
+                    &first,
+                    checks.pin,
+                    policy,
+                    &oa_regional_session::bundle_signature::NoVerifier,
+                )
+                .map(|receipt| format!("bundle imported\n{}", receipt.verified_text()))
+            } else if command == "verify" {
                 bundle::verify(&first, checks.pin, policy)
                     .map(|receipt| format!("bundle verified\n{}", receipt.verified_text()))
             } else {

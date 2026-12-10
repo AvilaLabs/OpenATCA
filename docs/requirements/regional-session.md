@@ -794,6 +794,16 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   valid log and is no longer the file the `MANIFEST` names. The settings of the one kind the bundle replays, the
   synthetic scale load, are four lines (the format name, `kind<TAB>scale-load`, the variant `conus` or `dense`, and
   whether the scope was drawn).
+  - **Signature.** The export also writes `MANIFEST.request`, the canonical bytes a signer signs:
+    `OpenATCA-Bundle-Manifest-v1`, the `MANIFEST`'s SHA-256 and its length, each on a line. The `MANIFEST` binds every
+    other file by digest, so a signature over the request covers the whole bundle. The signatures come back as
+    `MANIFEST.sig` (`tools/oa-regional-session/src/bundle_signature.rs`): a format line, `key_id`, the request's SHA-256
+    and one signature each for ECDSA P-384 with SHA-384 and ML-DSA-87, in that order (the cryptography policy draft),
+    in one exact form of at most 16 KiB. `regional-bundle import BUNDLE` refuses a bundle with no `MANIFEST.sig`, one in
+    another form, one made over another `MANIFEST`, and one a `BundleVerifier` refuses, before it reads the other files,
+    then does what `verify` does. This repository makes no signature and holds no key: the verifier of this build,
+    `NoVerifier`, accepts nothing, so `import` refuses every bundle until a real verifier is given, and `verify` and
+    `replay` are unchanged and read a bundle with or without the two files. The bundle is not yet signed (open).
   - **Tests.** `tools/oa-regional-session/src/bundle_tests.rs` (a good bundle, the export refusals, the settings and
     the digest and count spellings) and `tests/regional_bundle_cli.rs` (a kept scale load exported, verified and
     replayed through the programs, and the usage errors).

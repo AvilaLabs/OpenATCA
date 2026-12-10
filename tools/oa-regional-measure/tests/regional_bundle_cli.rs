@@ -231,3 +231,32 @@ fn a_wrong_call_is_a_usage_error() {
         assert!(result.stdout.is_empty(), "{call:?}");
     }
 }
+
+// Derivation: `import` is `verify` for a signed bundle; an exported bundle holds the request a
+// signer signs and no signature, and the build has no verifier, so `import` exits 1 with the
+// missing signature as the reason and `verify` of the same bundle still exits 0.
+// REQ: OA-REG-091
+#[test]
+fn an_import_of_an_unsigned_bundle_exits_one_and_verify_still_passes() {
+    let run = scratch("import");
+    kept_run(&run);
+    let out = run.join("bundle");
+    let exported = bundle(&["export", run.to_str().unwrap(), out.to_str().unwrap()]);
+    assert_eq!(exported.status.code(), Some(0));
+    assert!(out.join("MANIFEST.request").is_file());
+    assert!(!out.join("MANIFEST.sig").exists());
+    let refused = bundle(&["import", out.to_str().unwrap()]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        text(&refused.stderr),
+        "refused: MANIFEST.sig is missing: the bundle is not signed\n"
+    );
+    let verified = bundle(&["verify", out.to_str().unwrap()]);
+    assert_eq!(
+        verified.status.code(),
+        Some(0),
+        "{}",
+        text(&verified.stderr)
+    );
+    let _ = std::fs::remove_dir_all(run);
+}

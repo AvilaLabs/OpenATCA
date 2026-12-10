@@ -101,6 +101,8 @@ fn a_good_bundle_exports_verifies_and_replays_to_its_manifest() {
         names,
         [
             "MANIFEST",
+            // The request a signer signs (OA-REG-091).
+            "MANIFEST.request",
             "adaptation.snapshot",
             "build-id.txt",
             "input.oalog",
@@ -1161,4 +1163,145 @@ fn a_bundle_without_a_scope_says_its_pixels_were_not_rendered() {
         .text()
         .contains("\npixels\tnot rendered\nmanifest_pinned\tno"));
     let _ = std::fs::remove_dir_all(&run);
+}
+
+/// A verifier that accepts one request's signature, to try the import's checks.
+struct Accepts(Vec<u8>);
+
+impl crate::bundle_signature::BundleVerifier for Accepts {
+    fn verify(
+        &self,
+        request: &[u8],
+        _signature: &crate::bundle_signature::BundleSignature,
+    ) -> Result<(), String> {
+        if request == self.0 {
+            Ok(())
+        } else {
+            Err("the signature does not verify".to_owned())
+        }
+    }
+}
+
+fn signature_for(dir: &Path) -> crate::bundle_signature::BundleSignature {
+    let request =
+        crate::bundle_signature::signing_request(&std::fs::read(dir.join(FILE_MANIFEST)).unwrap());
+    crate::bundle_signature::BundleSignature {
+        key_id: "release-1".to_owned(),
+        request_sha256: sha256(&request),
+        signatures: [vec![0xab; 96], vec![0xcd; 4627]],
+    }
+}
+
+// Derivation: the export writes the canonical request beside the `MANIFEST` (its magic, the
+// `MANIFEST`'s digest and length), and a bundle with that file still verifies. The signature file is
+// the exact form the writer makes: the magic, key_id, request digest, then each algorithm's line in
+// its order; it round-trips with a 4,627-byte ML-DSA-87 signature and each departure from the form
+// is refused by what is wrong.
+// REQ: OA-REG-091
+#[test]
+fn the_export_writes_the_request_and_a_signature_file_is_one_exact_form() {
+    use crate::bundle_signature::{signing_request, BundleSignature, FILE_REQUEST};
+    let (dir, _) = bundle("sig-request");
+    let manifest = std::fs::read(dir.join(FILE_MANIFEST)).unwrap();
+    let request = std::fs::read(dir.join(FILE_REQUEST)).unwrap();
+    assert_eq!(request, signing_request(&manifest));
+    assert_eq!(
+        String::from_utf8(request).unwrap(),
+        format!(
+            "OpenATCA-Bundle-Manifest-v1\nmanifest_sha256\t{}\nmanifest_bytes\t{}\n",
+            to_hex(&sha256(&manifest)),
+            manifest.len()
+        )
+    );
+    verify(&dir, None, own()).unwrap();
+    let signature = signature_for(&dir);
+    let text = signature.text();
+    assert!(text.len() < 16 * 1024);
+    assert_eq!(BundleSignature::parse(text.as_bytes()).unwrap(), signature);
+    for (edit, reason) in [
+        (
+            text.replacen("OPENATCA-BUNDLE-SIGNATURE-V1", "OTHER", 1),
+            "is not a bundle signature",
+        ),
+        (
+            text.replacen("key_id\trelease-1", "key_id\t", 1),
+            "key_id is not 1 to 64 printable characters",
+        ),
+        (
+            text.replacen("request_sha256\t", "request_sha256\tX", 1),
+            "request_sha256 is not 64 lower-case hex digits",
+        ),
+        (
+            text.replacen("ECDSA-P384-SHA384", "ML-DSA-87", 1),
+            "the ECDSA-P384-SHA384 signature line is not in its place",
+        ),
+        (
+            text.replacen("ab", "AB", 1),
+            "signature is not lower-case hex",
+        ),
+        (
+            format!("{text}extra\n"),
+            "has text after the last signature",
+        ),
+        (text.trim_end().to_owned(), "is missing"),
+    ] {
+        let error = BundleSignature::parse(edit.as_bytes()).unwrap_err();
+        assert!(error.contains(reason), "{reason}: {error}");
+    }
+    assert!(BundleSignature::parse(&vec![b'x'; 16 * 1024 + 1])
+        .unwrap_err()
+        .contains("over its byte limit"));
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+// Derivation: an import needs a signature that is present, over this bundle's `MANIFEST` as it is
+// now, and accepted by the verifier. A bundle with none, one made over another `MANIFEST`, one the
+// verifier refuses, and any bundle under the build's own verifier, which has none, are each refused;
+// a good one verifies as an unsigned one does, and a bundle that is verified but not signed still
+// passes `verify`.
+// REQ: OA-REG-091
+#[test]
+fn an_import_refuses_a_bundle_without_a_signature_the_verifier_accepts() {
+    use crate::bundle_signature::{check_signature, signing_request, NoVerifier, FILE_SIGNATURE};
+    let (dir, receipt) = bundle("sig-import");
+    let accepts = Accepts(signing_request(
+        &std::fs::read(dir.join(FILE_MANIFEST)).unwrap(),
+    ));
+    let signed = |dir: &Path| verify_signed(dir, None, own(), &accepts);
+    assert_eq!(
+        signed(&dir).unwrap_err(),
+        "MANIFEST.sig is missing: the bundle is not signed"
+    );
+    verify(&dir, None, own()).unwrap();
+    let signature = signature_for(&dir);
+    std::fs::write(dir.join(FILE_SIGNATURE), signature.text()).unwrap();
+    assert_eq!(
+        signed(&dir).unwrap(),
+        Receipt {
+            allow_build: false,
+            ..receipt.clone()
+        }
+    );
+    assert!(verify_signed(&dir, None, own(), &NoVerifier)
+        .unwrap_err()
+        .contains("no signature verifier"));
+    assert!(check_signature(&dir, &Accepts(b"another".to_vec()))
+        .unwrap_err()
+        .contains("does not verify"));
+    // Made over another MANIFEST: the digest in the file is not this bundle's.
+    let other = crate::bundle_signature::BundleSignature {
+        request_sha256: sha256(b"another"),
+        ..signature
+    };
+    std::fs::write(dir.join(FILE_SIGNATURE), other.text()).unwrap();
+    assert_eq!(
+        signed(&dir).unwrap_err(),
+        "MANIFEST.sig was made over another MANIFEST"
+    );
+    // The `MANIFEST` edited after it was signed.
+    std::fs::write(dir.join(FILE_SIGNATURE), signature_for(&dir).text()).unwrap();
+    flip_last_byte(&dir.join(FILE_SETTINGS));
+    refresh(&dir);
+    assert!(signed(&dir).is_err());
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }

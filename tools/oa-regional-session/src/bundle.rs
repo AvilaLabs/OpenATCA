@@ -576,7 +576,11 @@ fn open_bundle(
     }
     let mut extra: Vec<&String> = present
         .iter()
-        .filter(|found| found.as_str() != FILE_MANIFEST && !LISTED.contains(&found.as_str()))
+        .filter(|found| {
+            found.as_str() != FILE_MANIFEST
+                && !LISTED.contains(&found.as_str())
+                && !crate::bundle_signature::SIGNING_FILES.contains(&found.as_str())
+        })
         .collect();
     extra.sort();
     if let Some(name) = extra.first() {
@@ -684,6 +688,19 @@ pub fn verify(
     Ok(opened.receipt(records))
 }
 
+/// [`verify`] for an import: the bundle must also carry a `MANIFEST.sig` that `verifier` accepts
+/// over this bundle's `MANIFEST`, checked first, so an unsigned bundle is refused before its files
+/// are read.
+pub fn verify_signed(
+    dir: &Path,
+    pin: Option<[u8; 32]>,
+    policy: BuildPolicy<'_>,
+    verifier: &dyn crate::bundle_signature::BundleVerifier,
+) -> Result<Receipt, String> {
+    crate::bundle_signature::check_signature(dir, verifier)?;
+    verify(dir, pin, policy)
+}
+
 fn lines_mismatch(lines: u64, records: u64) -> String {
     format!("{FILE_EVIDENCE} holds {lines} lines for {records} records")
 }
@@ -779,6 +796,12 @@ fn export_into(run: &Path, out: &Path) -> Result<Receipt, String> {
         pixels: scan.pixels,
     };
     write_file(&out.join(FILE_MANIFEST), manifest.text().as_bytes())?;
+    // What a signer signs: the request that binds the `MANIFEST`. The signature comes back as
+    // `MANIFEST.sig`, which this tool does not make.
+    write_file(
+        &out.join(crate::bundle_signature::FILE_REQUEST),
+        &crate::bundle_signature::signing_request(manifest.text().as_bytes()),
+    )?;
     verify(out, None, BuildPolicy::Any)
 }
 
