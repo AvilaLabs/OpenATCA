@@ -66,10 +66,14 @@ const MAX_PROCESSOR_REPORT_BYTES: usize = 1024 * 1024;
 const NATIVE_IDLE_LIMIT_SECONDS: u64 = 300;
 const DEFAULT_IDLE_LIMIT_SECONDS: u64 = 60;
 const MAX_NATIVE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
-// A recorded-session demonstration has finite input work even under continuous irrelevant
-// evdev traffic. Each poll performs at most one record read and one bounded VT service.
-const MAX_NATIVE_POLLS: u32 = 100_000;
-const MAX_NATIVE_SESSION_SECONDS: u64 = 1800;
+// Row w2-66: the session has no total of polls or seconds; the console runs until the technician
+// quits or the idle limit ends it. What stays is a bound on the rate of charged polls, so a loop
+// that stopped waiting is still caught. A charged pass waited at least `IDLE_PASS_WAIT_MS` (25 ms)
+// in poll, so at most 40 are charged a second and 2,400 in a window; the limit leaves 25 % over
+// that for the clock's rounding. A measured run on the console's hardware has not been made:
+// the 40 a second is derived from the wait constant, not measured.
+const NATIVE_POLL_WINDOW_MS: u64 = 60_000;
+const MAX_NATIVE_POLLS_PER_WINDOW: u32 = 3_000;
 
 /// A7.2: cold shell action parsed before runtime construction.
 // One console line makes one action: the control command's fixed arrays keep the action plain
@@ -1059,23 +1063,33 @@ fn present_now(read_timed_out: bool, records_since_present: u32) -> bool {
     read_timed_out || records_since_present >= MAX_RECORDS_PER_PRESENT
 }
 
-/// The polls charged to a native session, against [`MAX_NATIVE_POLLS`].
+/// The polls charged to a native session in the current window, against
+/// [`MAX_NATIVE_POLLS_PER_WINDOW`]. A new window opens when the old one has run its length; the
+/// session's length is not limited.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct NativePolls(u32);
+struct NativePolls {
+    window_start_ms: u64,
+    charged: u32,
+}
 
 impl NativePolls {
-    fn charge(&mut self) {
-        self.0 = self.0.saturating_add(1);
+    /// Charges one poll at `now_ms` (milliseconds since the session began).
+    fn charge(&mut self, now_ms: u64) {
+        if now_ms.saturating_sub(self.window_start_ms) >= NATIVE_POLL_WINDOW_MS {
+            self.window_start_ms = now_ms;
+            self.charged = 0;
+        }
+        self.charged = self.charged.saturating_add(1);
     }
 
     fn exhausted(&self) -> bool {
-        self.0 >= MAX_NATIVE_POLLS
+        self.charged > MAX_NATIVE_POLLS_PER_WINDOW
     }
 }
 
-/// Only an active pass whose read timed out after the full wait is charged to `MAX_NATIVE_POLLS`.
-/// Such a pass spent at least `IDLE_PASS_WAIT_MS` in poll, so the budget cannot be reached before
-/// `MAX_NATIVE_SESSION_SECONDS` ends the session. Record passes are bounded by that limit alone.
+/// Only an active pass whose read timed out after the full wait is charged. Such a pass spent at
+/// least `IDLE_PASS_WAIT_MS` in poll, so the window's limit cannot be reached while the waits are
+/// kept. Record passes are not charged.
 fn poll_is_charged(read_timed_out: bool, waited_ms: u32) -> bool {
     read_timed_out && waited_ms >= IDLE_PASS_WAIT_MS
 }
@@ -1166,7 +1180,8 @@ struct SessionRunner {
     recent_results: Vec<(i64, String)>,
     current_frame: Option<RegionalFrame>,
     journal: OperatorJournal,
-    frame_manifest: Vec<String>,
+    /// The newest frames kept as files and manifest rows; older ones are in `frames.log`.
+    frames: crate::operator_frames::FrameRing,
     output: PathBuf,
     settings_sha256: [u8; 32],
     /// Console redraws in the last frames (OA-REG-082); the limits are on this window, never on the
@@ -1753,15 +1768,18 @@ impl SessionRunner {
             ),
         )?;
         let (report_hash, ppm_hash) = save_frame(&self.output, &frame, &self.runtime)?;
-        self.frame_manifest.push(format!(
-            "frame\t{}\t{}\tframe-{:04}.txt\t{}\tframe-{:04}.ppm\t{}\n",
+        self.frames.push(
             frame.sequence,
-            frame.surveillance.time_ns,
-            frame.sequence,
-            oa_sha256::to_hex(&report_hash),
-            frame.sequence,
-            oa_sha256::to_hex(&ppm_hash)
-        ));
+            format!(
+                "frame\t{}\t{}\tframe-{:04}.txt\t{}\tframe-{:04}.ppm\t{}\n",
+                frame.sequence,
+                frame.surveillance.time_ns,
+                frame.sequence,
+                oa_sha256::to_hex(&report_hash),
+                frame.sequence,
+                oa_sha256::to_hex(&ppm_hash)
+            ),
+        )?;
         self.console_redraws.advance_to(frame.sequence);
         self.current_frame = Some(frame);
         Ok(())
@@ -3471,7 +3489,7 @@ fn init_runner_with_holds(
         recent_results: Vec::new(),
         current_frame: None,
         journal: operator_journal_new(),
-        frame_manifest: Vec::with_capacity(MAX_FRAMES),
+        frames: crate::operator_frames::FrameRing::new(output),
         output: output.to_path_buf(),
         settings_sha256,
         console_redraws: crate::redraw_window::RedrawWindow::new(),
@@ -3522,9 +3540,7 @@ fn close_output(
             oa_sha256::to_hex(&oa_sha256::sha256(&audit_bytes))
         ));
     }
-    for row in &runner.frame_manifest {
-        manifest.push_str(row);
-    }
+    manifest.push_str(&runner.frames.manifest()?);
     write_new(&runner.output.join("manifest.tsv"), manifest.as_bytes())?;
     let directory = oa_sealed::open(&runner.output).map_err(|e| e.to_string())?;
     directory.sync_all().map_err(|e| e.to_string())?;
@@ -4181,10 +4197,11 @@ pub fn run_device_session_with_files(
         runner.defer_digests()?;
         let result = (|| {
             while !quit {
-                if native_polls.exhausted()
-                    || start.elapsed().as_secs() >= MAX_NATIVE_SESSION_SECONDS
-                {
-                    return Err("native console session work or duration budget exhausted; start the console again".into());
+                if native_polls.exhausted() {
+                    return Err(
+                        "native console polling rate exceeded its bound; start the console again"
+                            .into(),
+                    );
                 }
                 if last_input.elapsed().as_secs() >= idle_limit_seconds {
                     return Err("native console idle limit reached; start the console again".into());
@@ -4198,7 +4215,7 @@ pub fn run_device_session_with_files(
                 let active = device_actions_enabled(display.lifecycle());
                 if !active {
                     // An inactive pass always waited on the signal fd, so it is charged as before.
-                    native_polls.charge();
+                    native_polls.charge(start.elapsed().as_millis() as u64);
                     if was_active {
                         let discarded_commands = runner.queue.len();
                         let pending_bytes = line.len();
@@ -4284,7 +4301,7 @@ pub fn run_device_session_with_files(
                 }
                 let timed_out = matches!(&input_poll, Err(error) if is_idle_input_timeout(error));
                 if poll_is_charged(timed_out, read_wait_ms) {
-                    native_polls.charge();
+                    native_polls.charge(start.elapsed().as_millis() as u64);
                 }
                 if input_poll.is_ok() {
                     records_since_present = records_since_present.saturating_add(1);
@@ -4654,8 +4671,8 @@ fn save_frame(
 mod native_state_tests {
     use super::{
         device_actions_enabled, first_vt_wait_ms, is_idle_input_timeout, key_read_wait_ms,
-        poll_is_charged, present_now, usable_key_edge, MAX_NATIVE_POLLS,
-        MAX_NATIVE_SESSION_SECONDS, MAX_RECORDS_PER_PRESENT,
+        poll_is_charged, present_now, usable_key_edge, NativePolls, MAX_NATIVE_POLLS_PER_WINDOW,
+        MAX_RECORDS_PER_PRESENT, NATIVE_POLL_WINDOW_MS,
     };
 
     // REQ: OA-REG-016
@@ -4781,11 +4798,37 @@ mod native_state_tests {
         assert!(!poll_is_charged(true, 0));
         assert!(!poll_is_charged(false, 25));
         assert!(!poll_is_charged(false, 0));
-        // Derivation: a charged pass spends at least 25 ms in poll, so a session that is all
-        // charged passes ends at 1800 s / 25 ms = 72,000 charges, under the 100,000 budget.
-        let most_charges = MAX_NATIVE_SESSION_SECONDS * 1000 / 25;
-        assert_eq!(most_charges, 72_000);
-        assert!(most_charges < u64::from(MAX_NATIVE_POLLS));
+        // Derivation: a charged pass spends at least 25 ms in poll, so a window that is all
+        // charged passes holds 60,000 ms / 25 ms = 2,400 charges, under the 3,000 limit.
+        let most_charges = NATIVE_POLL_WINDOW_MS / 25;
+        assert_eq!(most_charges, 2_400);
+        assert!(most_charges < u64::from(MAX_NATIVE_POLLS_PER_WINDOW));
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn the_poll_limit_is_a_rate_so_a_session_of_any_length_never_reaches_it() {
+        // A console that charges a pass every 25 ms for three days is never exhausted.
+        let mut polls = NativePolls::default();
+        let mut now = 0;
+        while now < 3 * 24 * 3_600_000 {
+            polls.charge(now);
+            assert!(!polls.exhausted(), "at {now} ms");
+            now += 25;
+        }
+        // A burst past the limit inside one window is caught, and the next window starts clean.
+        let mut burst = NativePolls::default();
+        for _ in 0..=MAX_NATIVE_POLLS_PER_WINDOW {
+            burst.charge(1_000);
+        }
+        assert!(burst.exhausted());
+        let mut edge = NativePolls::default();
+        for _ in 0..MAX_NATIVE_POLLS_PER_WINDOW {
+            edge.charge(1_000);
+        }
+        assert!(!edge.exhausted());
+        edge.charge(1_000 + NATIVE_POLL_WINDOW_MS);
+        assert!(!edge.exhausted());
     }
 
     // REQ: OA-REG-016

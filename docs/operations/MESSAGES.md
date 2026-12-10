@@ -249,7 +249,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-236 | `issued packages must be verified and activated as one runtime source; REPORT TO TECHNICIAN` | issued packages are given in a way that cannot be verified as one source | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-237 | `native buffer size overflow; REPORT TO TECHNICIAN` | an internal size overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-238 | `native console idle limit reached; start the console again` | the idle limit ended the console session | start the console again | `tools/oa-regional-session/src/operator.rs` |
-| MSG-239 | `native console session work or duration budget exhausted; start the console again` | the session's work or time budget ended it | start the console again | `tools/oa-regional-session/src/operator.rs` |
+| MSG-239 | `native console polling rate exceeded its bound; start the console again` | more polls were charged in one minute than the rate bound allows | start the console again | `tools/oa-regional-session/src/operator.rs` |
 | MSG-240 | `native frame narrower than the regional frame; choose a larger display mode` | the display mode is narrower than the regional frame | choose a larger display mode | `tools/oa-regional-session/src/operator.rs` |
 | MSG-241 | `native frame shorter than the regional frame; choose a larger display mode` | the display mode is shorter than the regional frame | choose a larger display mode | `tools/oa-regional-session/src/operator.rs` |
 | MSG-242 | `native idle limit must be 1..=300 seconds` | the idle limit is outside 1 to 300 | the text gives the range | `tools/oa-regional-session/src/operator.rs` |

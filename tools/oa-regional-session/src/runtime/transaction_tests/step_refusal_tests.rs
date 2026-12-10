@@ -301,21 +301,15 @@ fn the_last_free_route_fence_row_still_admits_the_cutoff() {
 
 // REQ: OA-REG-018
 #[test]
-fn a_frame_table_that_is_full_refuses_every_later_cutoff_without_failing() {
+fn a_frame_ring_length_is_not_a_stop_on_the_frames_a_session_takes() {
     let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
     profile.surveillance.max_frames = 2;
     let mut engine = runtime_with_profile_and_centre(profile, *b"ZAU1");
-    regional_step(&mut engine, &tick(1)).unwrap();
-    regional_step(&mut engine, &tick(2)).unwrap();
-    for second in [3, 4] {
-        let error = regional_step(&mut engine, &tick(second)).unwrap_err();
-        assert_eq!(
-            error,
-            "regional frame capacity exhausted before application"
-        );
+    for second in 1..=6 {
+        regional_step(&mut engine, &tick(second)).unwrap();
         assert!(!engine.failed);
-        assert_eq!(engine.frame_sequence, 2);
     }
+    assert_eq!(engine.frame_sequence, 6);
 }
 
 // REQ: OA-REG-018
@@ -741,4 +735,64 @@ fn a_300_second_pairs_flood_through_the_step_never_steps_the_scope_down() {
         "slowest frame {slowest_ms} ms, slowest conflict alert stage {ca_ms} ms, raw frames {raw}"
     );
     assert_eq!(raw, 0);
+}
+
+/// The reserved and used bytes of every structure of the runtime, summed.
+fn runtime_rows(engine: &RegionalRuntime) -> Vec<(String, u64, u64)> {
+    let mut rows = crate::scale_memory::Rows::default();
+    engine.memory_rows(&mut rows);
+    rows.rows()
+        .iter()
+        .map(|row| {
+            (
+                format!("{} / {}", row.holder, row.name),
+                row.reserved_bytes,
+                row.used_bytes,
+            )
+        })
+        .collect()
+}
+
+fn runtime_bytes(engine: &RegionalRuntime) -> (u64, u64) {
+    let mut rows = crate::scale_memory::Rows::default();
+    engine.memory_rows(&mut rows);
+    rows.rows().iter().fold((0, 0), |(reserved, used), row| {
+        (reserved + row.reserved_bytes, used + row.used_bytes)
+    })
+}
+
+// REQ: OA-REG-097
+#[test]
+fn three_hours_of_one_second_frames_run_on_the_console_profile_with_no_stop_and_flat_memory() {
+    let mut engine = runtime_with_profile_and_centre(OPERATOR_REGIONAL_RUN_PROFILE, *b"ZAU1");
+    crate::runtime::regional_enable_synthetic_msaw(&mut engine).unwrap();
+    // Past the 512 frames the profile used to stop at, to three hours and a minute.
+    let last = 3 * 3_600 + 60;
+    let mut at_warm_up = None;
+    let mut rows_then = Vec::new();
+    for second in 1..=last {
+        let address = 0x00ab_c000 + (second % 3) as u32;
+        let events = vec![position(second, second as u64, address)];
+        regional_step(&mut engine, &batch(second, events)).unwrap();
+        if second == 1_000 {
+            at_warm_up = Some(runtime_bytes(&engine));
+            rows_then = runtime_rows(&engine);
+        }
+    }
+    assert!(!engine.failed);
+    assert_eq!(engine.frame_sequence, last as u64);
+    let grew: Vec<_> = runtime_rows(&engine)
+        .into_iter()
+        .zip(rows_then)
+        .filter(|(now, then)| now.1 != then.1)
+        .collect();
+    assert!(grew.is_empty(), "{grew:?}");
+    // What a structure holds at an instant moves with the cycle (a log cleared each frame); the
+    // room it reserves does not.
+    let (reserved, _) = runtime_bytes(&engine);
+    assert_eq!(
+        reserved,
+        at_warm_up.unwrap().0,
+        "the runtime's reserved bytes after 1,000 frames and after three hours"
+    );
 }
