@@ -85,6 +85,7 @@ jobs:
           for c in $CRATES; do pkgs+=(-p "$c"); done
           # The same flags as the check job in ci.yml: a lint that passes here passes there.
           cargo +1.89.0 clippy --locked --all-targets "${pkgs[@]}" -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::too_many_arguments
+  # The same steps run on every landing in the bundle-sign job of after-land.yml: change one, change the other.
   bundle-sign:
     if: inputs.bundle_sign
     runs-on: ubuntu-24.04
