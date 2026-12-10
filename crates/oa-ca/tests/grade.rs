@@ -169,7 +169,7 @@ fn the_tags_words_and_marks_differ_by_grade() {
 #[test]
 fn a_pair_moving_apart_is_diverging_and_a_pair_closing_is_not() {
     // B is 10 km east of A. A flies east at 250 m/s and B west at 250 m/s: closing.
-    let lon_10km = 10_000.0 / (111_194.9 * 0.7071);
+    let lon_10km = 10_000.0 / (111_194.9 * std::f64::consts::FRAC_1_SQRT_2);
     let (a, b) = (
         track(45.0, 0.0, 250.0, 0.0),
         track(45.0, lon_10km, -250.0, 0.0),
