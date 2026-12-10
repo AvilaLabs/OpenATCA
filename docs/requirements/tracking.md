@@ -835,7 +835,9 @@
 - **OA-TRK-326** Aircraft addresses offered to fusion or radar validation fit 24 bits plus the non-ICAO
   flag (at most `0x01ff_ffff`), or the radar's absent-address marker. An address outside that domain is
   refused and counted before it can enter a pending queue or claim a reserved local radar key.
-  Local key exhaustion is refused without wrapping, issuing the absent marker or reusing a key.
+  Local radar keys are not a lifetime count: after the last key before the absent-address marker the serial comes
+  round to 1 and passes over any key a track still holds, and the marker is never issued. Only if the next 64 keys
+  are all held is the candidate refused and counted.
 - **OA-TRK-327** A standalone, isolated allocation check runs selected real tracker and fusion, conflict-alert cycle and shared-predictor probe, SUA probe, runway final-monitor and assigned-runway-verification entry points after initialization with an observing global allocator. Its three allocation API controls must be observed; each claimed route and normal, degraded or explicit-overload outcome has exercise evidence; and any observed allocation, counter overflow, failed control or missing route fails the check. Results name the exercised synthetic scope and do not imply coverage of every possible input or real-time crate.
 - **OA-TRK-329** The coordinated-turn predictor computes the state mean from ten equally weighted
   spherical-radial points of the stored five-dimensional covariance. A second ten-point set

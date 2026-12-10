@@ -180,9 +180,10 @@ fn build_current_views(
         }) {
             row.generation = previous.generation;
         } else {
-            *next_generation = next_generation
-                .checked_add(1)
-                .ok_or("controller generation exhausted")?;
+            // A generation names a view for as long as a selection holds it, which is minutes; a
+            // counter that comes round after 4.29 billion new ones can meet no selection it was
+            // handed to, so it goes on from 1 (0 is a row not yet given one).
+            *next_generation = next_generation.checked_add(1).unwrap_or(1);
             row.generation = *next_generation;
         }
         out.push(row);
@@ -232,9 +233,10 @@ pub(crate) fn current_views_scan(
         }) {
             row.generation = previous.generation;
         } else {
-            *next_generation = next_generation
-                .checked_add(1)
-                .ok_or("controller generation exhausted")?;
+            // A generation names a view for as long as a selection holds it, which is minutes; a
+            // counter that comes round after 4.29 billion new ones can meet no selection it was
+            // handed to, so it goes on from 1 (0 is a row not yet given one).
+            *next_generation = next_generation.checked_add(1).unwrap_or(1);
             row.generation = *next_generation;
         }
         out.push(row);

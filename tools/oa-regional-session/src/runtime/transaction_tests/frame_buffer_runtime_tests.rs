@@ -237,13 +237,13 @@ fn a_controller_view_refusal_keeps_the_views_of_the_last_frame() {
     let views_before = a.views.clone();
     assert_eq!(views_before, first_on_a.controller_views);
     assert!(!views_before.is_empty());
-    // The second cutoff needs a new generation (a flight lost its plan), and none is left.
+    // The second cutoff's controller views fail to build.
     let second = batch(frames[1].0, &frames[1].1, &frames[1].2);
-    a.next_generation = u32::MAX;
+    a.test_fail_view_build = true;
     let refused = regional_step(&mut a, &second);
     assert_eq!(
         refused.expect_err("refused"),
-        "controller generation exhausted"
+        "test fault: controller views refused"
     );
     assert!(a.frame_buffers.is_none());
     assert_eq!(a.views, views_before, "the views of the last frame stay");
@@ -301,16 +301,16 @@ fn views_built_over_dirty_buffers_with_more_old_rows_than_new_are_the_fresh_ones
 #[test]
 fn a_refused_view_build_over_dirty_buffers_leaves_the_output_empty() {
     let prior: Vec<TargetView> = (5..10).map(|a| view(a, a - 4, 1)).collect();
-    // Row 4 is built (a new generation is taken for it) before row 8 is refused: the counter has
-    // one left, and each of the two new generations needs one.
-    let flights = [evidence(5, 1), evidence(4, 1), evidence(8, 2)];
+    // Row 4 is built (a new generation is taken for it) before row 8 is refused: its claimant
+    // count does not fit the view's 16 bits.
+    let flights = [evidence(5, 1), evidence(4, 1), evidence(8, 70_000)];
     let mut by_address = vec![(1, 1)];
     let mut out = vec![view(99, 99, 9); 7];
-    let mut next = u32::MAX - 1;
+    let mut next = 10;
     let refused = current_views_into(&prior, &flights, &mut next, 12, &mut by_address, &mut out);
     assert_eq!(
-        refused.expect_err("exhausted"),
-        "controller generation exhausted"
+        refused.expect_err("claimants"),
+        "controller identity claimant count overflow"
     );
     assert!(out.is_empty(), "rows built before the refusal are not left");
     // Over the capacity: refused before any row.
@@ -321,4 +321,18 @@ fn a_refused_view_build_over_dirty_buffers_leaves_the_output_empty() {
         "controller view capacity exceeded; REPORT TO TECHNICIAN"
     );
     assert!(out.is_empty());
+}
+
+// The generation counter is not a lifetime count: past the last it goes on from 1, never 0.
+// REQ: OA-REG-081
+#[test]
+fn the_view_generation_comes_round_after_the_last_and_is_never_zero() {
+    let flights = [evidence(5, 1), evidence(4, 1)];
+    let mut by_address = Vec::new();
+    let mut out = Vec::new();
+    let mut next = u32::MAX - 1;
+    current_views_into(&[], &flights, &mut next, 12, &mut by_address, &mut out).expect("builds");
+    let generations: Vec<u32> = out.iter().map(|row| row.generation).collect();
+    assert_eq!(generations, [u32::MAX, 1]);
+    assert_eq!(next, 1);
 }

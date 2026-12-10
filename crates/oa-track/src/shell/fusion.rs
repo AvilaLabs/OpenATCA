@@ -6488,6 +6488,27 @@ fn start_candidate(f: &mut Fusion, radar: usize, addr: u32, m: Measurement, labe
     f.stats.cands_live_max = f.stats.cands_live_max.max(f.cands.len() as u64);
 }
 
+/// The most local radar keys a fusion issues before it comes round: every key from the base up
+/// to, not including, the absent-address marker.
+const LOCAL_KEYS: u32 = NO_ADDR - KEY_RADAR_BASE - 1;
+/// How many keys past the last issued one are tried for a key no track holds.
+const LOCAL_KEY_PROBES: u32 = 64;
+
+/// The next local radar key and its serial: the serial after the last issued, coming round to 1
+/// after the last key and passing over any key the tracker still holds, so the key space is not
+/// a lifetime count. None only if all of the next [`LOCAL_KEY_PROBES`] keys are held.
+fn next_local_key(f: &Fusion) -> Option<(u32, u32)> {
+    let mut serial = f.next_serial;
+    for _ in 0..LOCAL_KEY_PROBES {
+        serial = if serial >= LOCAL_KEYS { 1 } else { serial + 1 };
+        let key = KEY_RADAR_BASE.checked_add(serial)?;
+        if key != NO_ADDR && !tracker_has_key(&f.tracker, key) {
+            return Some((serial, key));
+        }
+    }
+    None
+}
+
 /// A candidate reached M hits: its plots become a track keyed by its address, or a new radar key.
 /// Anonymous candidates keep separate local keys: proximity and Mode A do not establish identity.
 /// Returns the key and the time of the decision when a track was made.
@@ -6495,12 +6516,7 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
     let (key, serial) = if c.addr != NO_ADDR {
         (c.addr, None)
     } else {
-        let Some((serial, key)) = f
-            .next_serial
-            .checked_add(1)
-            .and_then(|serial| KEY_RADAR_BASE.checked_add(serial).map(|key| (serial, key)))
-            .filter(|(_, key)| *key != NO_ADDR)
-        else {
+        let Some((serial, key)) = next_local_key(f) else {
             f.stats.track_refused += 1;
             return None;
         };
@@ -7170,7 +7186,7 @@ mod tests {
 
     // REQ: OA-TRK-326
     #[test]
-    fn local_identity_key_exhaustion_is_refused_without_reusing_a_key() {
+    fn local_identity_keys_come_round_after_the_last_and_skip_a_key_a_track_holds() {
         let mut f = make_fusion(|c| c.tracker.max_tracks = 32);
         f.next_serial = NO_ADDR - KEY_RADAR_BASE - 2;
         let mut c = Cand {
@@ -7194,14 +7210,24 @@ mod tests {
             !out.addr.is_empty(),
             "the last valid key must emit evidence"
         );
-        let serial = f.next_serial;
-        let rows = out.t_ns.len();
-        let confirmed = f.stats.cand_confirmed;
-        assert_eq!(confirm(&mut f, 0, &c, &mut out), None);
-        assert_eq!(f.next_serial, serial);
-        assert_eq!(out.t_ns.len(), rows);
-        assert_eq!(f.stats.cand_confirmed, confirmed);
-        assert_eq!(f.stats.track_refused, 1);
+        // The next key comes round to the first serial. A track that holds it is passed over.
+        assert_eq!(f.next_serial, LOCAL_KEYS);
+        let held = KEY_RADAR_BASE + 1;
+        tracker_update(&mut f.tracker, &adsb_fix(held, 0), &mut f.scratch);
+        assert!(tracker_has_key(&f.tracker, held));
+        output_clear(&mut f.scratch);
+        let mut c2 = c;
+        for (i, m) in c2.meas.iter_mut().take(3).enumerate() {
+            m.toa_ns = 10 * NS_PER_S + i as i64 * NS_PER_S;
+        }
+        let key = confirm(&mut f, 0, &c2, &mut out).map(|x| x.0);
+        assert_eq!(
+            key,
+            Some(KEY_RADAR_BASE + 2),
+            "serial 1 is held, so 2 is issued"
+        );
+        assert_eq!(f.next_serial, 2);
+        assert_eq!(f.stats.track_refused, 0);
         assert!(!out.addr.contains(&NO_ADDR));
     }
 

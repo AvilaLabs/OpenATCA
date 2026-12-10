@@ -352,6 +352,40 @@ pub struct Suppressors {
 
 /// The table, its logs and its counters. Fixed arrays, allocated once (C1); fields are private,
 /// the free functions below are the only way in.
+/// The next control identifier: the one after the last issued, coming round to 1 after the last
+/// before `u32::MAX` and passing over any identifier a control still holds, so the identifiers
+/// are not a lifetime count. None only if every identifier tried is held, which the table's
+/// capacities make impossible (it holds fewer controls than that).
+fn free_id(t: &InhibitTable) -> Option<u32> {
+    let held = |id: u32| {
+        t.items.iter().take(t.len).any(|x| x.id == id)
+            || t.pair_controls
+                .iter()
+                .take(t.pair_controls_len)
+                .any(|x| x.id == id)
+            || t.group_controls
+                .iter()
+                .take(t.group_controls_len)
+                .any(|x| x.id == id)
+    };
+    let mut id = t.next_id;
+    let tries = t
+        .len
+        .saturating_add(t.pair_controls_len)
+        .saturating_add(t.group_controls_len)
+        .saturating_add(1);
+    for _ in 0..tries {
+        if id == u32::MAX || id == 0 {
+            id = 1;
+        }
+        if !held(id) {
+            return Some(id);
+        }
+        id += 1;
+    }
+    None
+}
+
 // A7.2: cold struct, size guard waived (one per facility).
 #[derive(Clone, Debug)]
 pub struct InhibitTable {
@@ -475,10 +509,9 @@ pub fn pair_suppress_create(
         if t.pair_controls_len >= PAIR_SUPPRESS_CAP {
             return Err(InhibitError::AlertControlFull);
         }
-        if t.next_id == u32::MAX {
+        let Some(id) = free_id(t) else {
             return Err(InhibitError::AlertControlIdsExhausted);
-        }
-        let id = t.next_id;
+        };
         if t.pair_controls.iter().take(t.pair_controls_len).any(|old| {
             old.addr_a == addr_a
                 && old.addr_b == addr_b
@@ -502,7 +535,7 @@ pub fn pair_suppress_create(
             author,
         };
         t.pair_controls_len += 1;
-        t.next_id += 1;
+        t.next_id = id + 1;
         Ok(id)
     })();
     if result.is_err() {
@@ -570,10 +603,9 @@ pub fn group_suppress_create(
         if t.group_controls_len >= GROUP_SUPPRESS_CAP {
             return Err(InhibitError::AlertControlFull);
         }
-        if t.next_id == u32::MAX {
+        let Some(id) = free_id(t) else {
             return Err(InhibitError::AlertControlIdsExhausted);
-        }
-        let id = t.next_id;
+        };
         let Some(slot) = t.group_controls.get_mut(t.group_controls_len) else {
             return Err(InhibitError::AlertControlFull);
         };
@@ -587,7 +619,7 @@ pub fn group_suppress_create(
             author,
         };
         t.group_controls_len += 1;
-        t.next_id += 1;
+        t.next_id = id + 1;
         Ok(id)
     })();
     if result.is_err() {
@@ -1081,11 +1113,10 @@ pub fn inhibit_create(
         t.refused_event_full = t.refused_event_full.saturating_add(1);
         return Err(InhibitError::EventLogFull);
     }
-    if t.next_id == u32::MAX {
+    let Some(id) = free_id(t) else {
         t.refused_invalid = t.refused_invalid.saturating_add(1);
         return Err(InhibitError::IdsExhausted);
-    }
-    let id = t.next_id;
+    };
     let Some(slot) = t.items.get_mut(t.len) else {
         t.refused_full = t.refused_full.saturating_add(1);
         return Err(InhibitError::TableFull);
@@ -1102,7 +1133,7 @@ pub fn inhibit_create(
         net: r.net,
     };
     t.len += 1;
-    t.next_id += 1;
+    t.next_id = id + 1;
     log_event(
         t,
         Event {
@@ -1421,4 +1452,54 @@ pub fn inhibits_refused_event_full(t: &InhibitTable) -> u32 {
 /// Requests refused because the table was full.
 pub fn inhibits_refused_full(t: &InhibitTable) -> u32 {
     t.refused_full
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod id_tests {
+    use super::*;
+
+    const S: i64 = 1_000_000_000;
+    const SQUARE: [Vertex; 4] = [
+        (419_000_000, -881_000_000),
+        (421_000_000, -881_000_000),
+        (421_000_000, -879_000_000),
+        (419_000_000, -879_000_000),
+    ];
+
+    fn create(t: &mut InhibitTable) -> u32 {
+        let cfg = InhibitConfig {
+            max_duration_ns: [Some(8 * 3600 * S); NET_COUNT],
+            max_start_ahead_ns: Some(24 * 3600 * S),
+            max_extent_e7: Some(20_000_000),
+            max_alert_suppression_ns: Some(8 * 3600 * S),
+            allow_military_group_suppression: true,
+        };
+        let r = InhibitRequest {
+            net: NetId::Msaw,
+            vertices: &SQUARE,
+            alt_low_ft: 1000,
+            alt_high_ft: 5000,
+            start_ns: 100 * S,
+            end_ns: 100 * S + 3600 * S,
+            reason: "RANGE 3 TEST FIRING",
+            author: "SUP J SMITH",
+        };
+        inhibit_create(t, &cfg, &r, 100 * S).unwrap()
+    }
+
+    // The identifiers are not a lifetime count: after the last one before `u32::MAX` they
+    // come round to 1, and an identifier a control still holds is passed over.
+    // REQ: OA-SAF-011
+    #[test]
+    fn control_identifiers_come_round_and_pass_over_a_held_one() {
+        let mut t = inhibits_new();
+        assert_eq!(create(&mut t), 1);
+        t.next_id = u32::MAX - 1;
+        assert_eq!(create(&mut t), u32::MAX - 1);
+        assert_eq!(t.next_id, u32::MAX);
+        // Round to 1, which a control holds, so 2.
+        assert_eq!(create(&mut t), 2);
+        assert_eq!(create(&mut t), 3);
+    }
 }

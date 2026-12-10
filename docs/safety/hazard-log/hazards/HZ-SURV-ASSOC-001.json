@@ -358,7 +358,7 @@
     {
       "requirement_id": "OA-TRK-326",
       "file": "crates/oa-track/src/shell/fusion.rs",
-      "test_name": "local_identity_key_exhaustion_is_refused_without_reusing_a_key"
+      "test_name": "local_identity_keys_come_round_after_the_last_and_skip_a_key_a_track_holds"
     },
     {
       "requirement_id": "OA-REG-024",

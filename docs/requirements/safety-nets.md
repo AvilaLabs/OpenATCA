@@ -44,6 +44,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   entry is evicted.
 - **OA-SAF-011** Removing an inhibition before its end is an explicit action that names who did it,
   is refused for an unknown id or an invalid name, and is logged with the time and the name.
+  The identifiers of inhibitions and alert controls are one counter that is not a lifetime count: after the last
+  one before `u32::MAX` it comes round to 1 and passes over any identifier a control still holds.
 - **OA-SAF-012** An inhibition whose end has passed is reported once as an expiry event (review) and
   leaves the table; it no longer suppresses; creation is logged with the author.
 - **OA-SAF-013** If the event log is full an expired inhibition stays in the table (counted, not in

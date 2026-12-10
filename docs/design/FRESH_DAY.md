@@ -198,6 +198,25 @@ from zero.
 None. Entries are dated, say what changed and from which day it applies, and never apply to a day already
 graded. The one expected: if Connor decides on the day's METARs, the below-FL180 altitude correction.
 
+## Lifetime limits
+
+A session has no lifetime: nothing may stop it because a count ran out. Each limit that could is listed
+with what is done, or why it cannot run out in ten years at the peak rate (3.15e8 seconds).
+
+| Limit | What is done |
+| --- | --- |
+| Numbered console entries (was 4,096) | A u64 ordinal; only its overflow refuses (row 8). |
+| Barometric evidence (was 1,000,000 addresses) | Expiry at 600 s holds the table flat; expiries are counted and written to the manifest (row 9). |
+| Rolling input log (was 2^24 records, 4 GiB) | The chunks hold the bounds, the closed chunks stay inside a byte cap, oldest deleted first (row 10). The console's own log stays one plain log that replays from its start. |
+| Entry audit chain (was 4,096 records) | No record cap; V2 records are variable length (row 7). |
+| Frames and native session seconds | A ring of 512 frames, older rows in `frames.log`; no stop. |
+| Controller view generation (u32, was an error at the last) | Comes round to 1 after the last and is never 0. A generation names a view for as long as a selection holds it, which is minutes, so a counter that comes round after 4.29 billion new ones meets none it was handed to (row 11). |
+| Control identifiers of inhibitions and alert controls (u32, was refused at the last) | One counter that comes round to 1 after the last and passes over an identifier a control still holds (row 11). At one control a second it would not come round in ten years (3.15e8 is under 4.29e9); the wrap covers a faster source. |
+| Local radar keys (3.22e9 serials, was refused at the last) | The serial comes round to 1 after the last key and passes over a key the tracker still holds; the absent-address marker is never issued (row 11, OA-TRK-326). |
+| MSAW corridor scan stamp (u32) | Already comes round, clearing its stamps (`wrapping_add`, then reset); unchanged. |
+| Flight refusal and conflict logs (1,024 each) | Not a stop. The log keeps its first 1,024 entries and every later one is counted in `refusals_unlisted` and `conflicts_unlisted` (u64, which 3.15e8 seconds at a million a second does not reach). The lists are samples; the counts are the record. Unchanged. |
+| Route revisions and cursors (256 each; 8,192 revisions in the flight-plan profile) | Not changed, and not proven. A session takes route text only from a flight-plan feed, and the console has none (SFDPS has no daily capture, so the plan nets are `NOT RUN`). The default profile refuses the 257th revision, and the flight-plan profile replaces by flight key but never retires a key, so 8,192 distinct flights fill it. With a plan feed that would be a lifetime stop; the reclaiming of the revisions of flights past the 24 h retention is parked below until a plan feed exists. |
+
 ## Parked items
 
 Found while working on this row, not part of it, kept so they are not lost.
@@ -208,3 +227,6 @@ Found while working on this row, not part of it, kept so they are not lost.
 - `cargo clippy --all-targets` on `oa-regional-session` also reports `too_many_lines` in
   `crates/oa-zip/src/inflate.rs` (183 of 150) and `crates/oa-geo/src/geodesic.rs` (184 of 150), files
   this row does not touch. Not checked whether they predate it.
+- Route revisions of flights past the 24 h retention are never retired (see Lifetime limits). Needed
+  before a flight-plan feed runs a session for more than 8,192 flights; the retirement must leave a
+  history-expiry for the key, as a replacement does.
