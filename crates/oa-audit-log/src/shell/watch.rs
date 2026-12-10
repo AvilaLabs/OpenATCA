@@ -687,7 +687,7 @@ mod tests {
         // full walk it falls back to.
         let mut bytes = fs::read(&log).expect("read");
         let last = bytes.len() - RECORD_BYTES;
-        bytes[last + 40] ^= 1;
+        *bytes.get_mut(last + 40).expect("inside the record") ^= 1;
         fs::write(&log, &bytes).expect("tamper");
         let tampered = poller.poll(&log, &config_path, 2).expect("tampered");
         assert_ne!(tampered.status, WatchStatus::Valid);
