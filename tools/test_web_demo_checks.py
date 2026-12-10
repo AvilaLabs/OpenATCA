@@ -218,6 +218,24 @@ class Checks(unittest.TestCase):
         self.assertIn('scopeArea.requestFullscreen()', page)
         self.assertIn('document.fullscreenEnabled', page)
 
+    # REQ: OA-DEMO-033
+    def test_the_page_opens_the_toolbar_and_passes_the_ctrl_chords_of_the_entry_line_to_the_engine(self):
+        page = (build.WEB / 'demo.js').read_text()
+        api = (build.WEB / 'api.js').read_text()
+        self.assertIn('state.demo.setToolbar(2);', page)
+        self.assertIn('ws_set_toolbar', api)
+        self.assertIn('if (event.ctrlKey) {', page)
+        self.assertIn('ctrlOf(event.code)', page)
+        self.assertIn('state.demo.key(usage, 0, true);', page)
+        self.assertIn("=== 'INS'", api)
+
+    # REQ: OA-UI-045
+    def test_a_new_session_opens_with_the_toolbar_open_as_the_demo_chooses(self):
+        page = (build.WEB / 'demo.js').read_text()
+        begin = page[page.index('function begin('):]
+        begin = begin[:begin.index('\n}\n')]
+        self.assertIn('state.demo.setToolbar(2);', begin)
+
     # REQ: OA-DEMO-031
     def test_the_page_has_the_text_size_buttons_and_the_five_steps_and_stores_nothing_for_them(self):
         html = (build.WEB / 'index.html').read_text()

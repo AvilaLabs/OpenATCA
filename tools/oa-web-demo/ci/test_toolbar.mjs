@@ -1,7 +1,10 @@
-// REQ: OA-UI-039 OA-UI-040 OA-UI-041 OA-UI-044 OA-UI-045 OA-DEMO-033 - in the page the toolbar is open under the header, a click on a
-// control is entered as the line a keyboard would type, it answers in under 250 ms, folded it is one row, and Ctrl+R, Ctrl with the
-// arrows, the caret and INS work on the entry line. Chrome over its DevTools protocol on a site built from the real module
-// (OA_WEB_SITE); skipped without one. OA_SHOTS=DIR saves the toolbar open and folded at 1920 by 1000 and at 1366 by 650.
+// REQ: OA-DEMO-033 - in the page the toolbar is open under the header, Ctrl+R, Ctrl with the arrows, the caret and INS work on the
+// entry line.
+// REQ: OA-UI-045 - the page opens the toolbar, its own choice while the default layout is unknown.
+// The same checks cover OA-UI-039, OA-UI-040, OA-UI-041 and OA-UI-044 in the page: a click on a control is entered as the line a
+// keyboard would type, it answers in under 250 ms, and folded it is one row. Chrome over its DevTools protocol on a site built
+// from the real module (OA_WEB_SITE); skipped without one. OA_SHOTS=DIR saves the toolbar open and folded at 1920 by 1000 and at
+// 1366 by 650.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {after, before, describe, test} from 'node:test';
