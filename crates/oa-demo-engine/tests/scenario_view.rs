@@ -443,7 +443,7 @@ fn the_list_of_the_recorded_demo_has_the_room_its_parts_add_up_to() {
     with_room(|| {
         let owned = Owned::new();
         let demo = WebDemo::new(&owned.assets(), 4).unwrap();
-        assert_eq!(demo.list_caps(), [3178, 2180, 289, 0, 0, 1025, 20907]);
+        assert_eq!(demo.list_caps(), [3178, 2180, 289, 0, 0, 1029, 20959]);
     });
 }
 

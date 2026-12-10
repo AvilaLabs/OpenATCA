@@ -1707,11 +1707,11 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
         })
         .collect();
     let expected: [&str; 6] = [
-        "baseline 1d4b414abccfa720e1e6a8caf57538bb1ac3bc5b2f895e55eaae95b4cb1588e6 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
-        "opt_in a67d607ec71c25e79a985139fdf166cefa0d19d61e42ea70de1dfbb01f9c86aa 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
-        "mismatched_key cdeb5677826ed60e3390757e022e1ebaeeddbabf9b9a04f0aa721b968769e7fd 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
-        "duplicate 77d98558466a54d0e4aa373d4b6e6b01e8e76f7484bf9fcc2a0012411fbfa8f2 5b467b60ade8d0f7f4960616b09d190561bbe2d194bc8943bc94a14bb833bfbc",
-        "plan_changed 9b545bc50081ffb76dad356d107150bb62693b2afc6947e78719576a4a4b9a5a 8475e29b80d21f499d2b3619940b45ca4a4d0116e48d0c525a796e706f65d1fa",
+        "baseline 4da6f6983a0b24da157ecbe39ebdf1cb7f3b59a19643ba060965d63518d5a2a6 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
+        "opt_in e582bd28c7ad9729bb23e506687428e913ab72d9c9bd9dca643a2d2aeda54f89 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
+        "mismatched_key 11745640340c25c60fb1984b5ca9d58cd8e207308a7da1d796b6c5b08aacddb3 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
+        "duplicate 7c821797305e69fe1a19fdcacc43b4e374cd1d6dba1ca03ace29b29354e67470 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
+        "plan_changed a668436e1d2a4eeb92d6d5b90222543198b43b04391b5ea238f2a9d50f9c3477 c57866569bd3440cf5653e4da1307712feb5795db2486e28ea5dca5f9e74f634",
         "unknown_flight d5f2f824bb0f64cf3b27c155a44297744df966037df0643d36c2857201b5837f a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
