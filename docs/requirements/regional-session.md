@@ -675,7 +675,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   obnoxious (under 20 s), no action needed (the other nuisance), and needed or unverifiable apart from the nuisance
   ones; already addressing, someone else's problem and other separation type need a controller and are counted 0 and
   named so. It also prints the open alerts per frame without the pairs of two candidate rules, counted and not
-  applied, and the tracking-error alerts by cause (row w2-78): each in the first of one aircraft (the tracker's
+  applied, and the tracking-error alerts by cause (row w2-72): each in the first of one aircraft (the tracker's
   `AF_SAME_AIRCRAFT`, or under 0.1 NM and 100 ft apart at the first second), position jump (a displacement over
   1 NM at over 1,000 kt between consecutive recorded reports in the 30 s before its start), altitude error (a step
   of 1,000 ft or more at over 10,000 ft/min in the same reports) and coast or extrapolation (a coast or uncertain

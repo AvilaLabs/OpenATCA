@@ -23,7 +23,7 @@ use oa_ca::{
     F_IDENTITY_UNCONFIRMED, F_UNCERTAIN, GROUND_UNKNOWN,
 };
 use oa_regional_session::runtime::RegionalRunProfile;
-use oa_regional_session::surveillance::regional_ca_config;
+use oa_regional_session::surveillance::{ca_alert_shown, regional_ca_config};
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     r95_m_of, TrackOutput, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_TICK, O_UNCERTAIN,
@@ -147,7 +147,14 @@ struct Run<'a> {
     matched: BTreeSet<(u32, u32)>,
     subject_addrs: BTreeSet<u32>,
     open_max: usize,
+    /// One record for each stretch of an alert that the scope shows (OA-CA-076): an alert that
+    /// leaves the scope after its 3 s and comes back inside the hold is a new record from the cycle
+    /// it returns, as an alert that came back after the old 3 s hold was.
     recs: HashMap<(u32, u32, i64), AlertRec>,
+    /// The first cycle of the stretch each alert (pair and start) is in now, and those shown in the
+    /// last cycle.
+    stretch: HashMap<(u32, u32, i64), i64>,
+    shown_before: BTreeSet<(u32, u32, i64)>,
 }
 
 /// The separation of the two tracks of an alert in the rows of its first cycle: horizontal
@@ -299,16 +306,18 @@ impl Run<'_> {
     }
 
     fn note(&mut self, alert: &Alert, rows: &HashMap<u32, CaTrack>) {
-        let key = (
+        let id = (
             alert.addr_a.min(alert.addr_b),
             alert.addr_a.max(alert.addr_b),
             alert.start_ns,
         );
+        let from = self.stretch.get(&id).copied().unwrap_or(alert.start_ns);
+        let key = (id.0, id.1, from);
         let start = start_of(alert, rows);
         let rec = self.recs.entry(key).or_insert(AlertRec {
             addr_a: key.0,
             addr_b: key.1,
-            start_ns: alert.start_ns,
+            start_ns: from,
             end_ns: alert.end_ns,
             ttl_first_s: alert.ttl_first_s,
             min_h_miss_m: alert.min_h_miss_m,
@@ -417,6 +426,8 @@ pub fn analyse_msaw(
         subject_addrs: BTreeSet::new(),
         open_max: 0,
         recs: HashMap::new(),
+        stretch: HashMap::new(),
+        shown_before: BTreeSet::new(),
     };
     let mut a = Analysis::default();
     let seconds = by_second(out);
@@ -469,11 +480,31 @@ pub fn analyse_msaw(
         a.work_short += c.work_short;
         a.input_short += c.input_short;
         let index: HashMap<u32, CaTrack> = rows.iter().map(|r| (r.addr, *r)).collect();
-        for alert in ca_open(&ca).iter().chain(alerts.items.iter()) {
+        // Only the alerts the scope shows (in conflict, or ended under 3 s ago) are open to the
+        // counts; an alert held for its 120 s is not.
+        let shown: Vec<&Alert> = ca_open(&ca)
+            .iter()
+            .filter(|alert| ca_alert_shown(alert, cycle_ns))
+            .collect();
+        let mut shown_now = BTreeSet::new();
+        for alert in &shown {
+            let id = (
+                alert.addr_a.min(alert.addr_b),
+                alert.addr_a.max(alert.addr_b),
+                alert.start_ns,
+            );
+            if !run.shown_before.contains(&id) {
+                run.stretch.insert(id, cycle_ns);
+            }
+            shown_now.insert(id);
+            run.note(alert, &index);
+        }
+        run.shown_before = shown_now;
+        for alert in &alerts.items {
             run.note(alert, &index);
         }
         if run.in_window(cycle_ns) {
-            run.open_max = run.open_max.max(ca_open(&ca).len());
+            run.open_max = run.open_max.max(shown.len());
         }
     }
     alert_log_clear(&mut alerts);

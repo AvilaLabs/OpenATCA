@@ -223,6 +223,25 @@ fn another_pair_in_the_same_minutes_is_counted_apart_from_the_event_pair() {
 
 // REQ: OA-PPB-012
 #[test]
+fn an_alert_held_for_its_120_s_is_not_counted_open_with_the_ones_the_scope_shows() {
+    // One pair meets at second 150 and its alert leaves the scope some 15 s later but is held until
+    // some 135 s after that; another pair 100 km north meets at second 330 and is alerted from about
+    // second 210. They are never shown together: at most one alert is open.
+    let first = head_on(0.0, (0x10_0001, 0x10_0002));
+    let mut second = head_on(100_000.0, (0x10_0003, 0x10_0004));
+    second[0].x0 = -66_000.0;
+    second[1].x0 = 66_000.0;
+    let mut all = first.to_vec();
+    all.extend(second);
+    let out = table(&all, 0..=360, TICK);
+    let truth = truth_of(&first, 0..=360);
+    let a = analyse(&out, &truth, &params(Some((0xA0_0001, 0xA0_0002)))).unwrap();
+    assert_eq!(a.alerts.len(), 2);
+    assert_eq!(a.open_max_in_window, 1);
+}
+
+// REQ: OA-PPB-012
+#[test]
 fn a_pair_whose_second_aircraft_has_no_track_is_not_held_and_not_alerted() {
     let flights = head_on(0.0, (0x10_0001, 0x10_0002));
     let out = table(&flights[..1], 0..=170, TICK);
@@ -387,7 +406,12 @@ fn the_configuration_is_the_sessions_with_the_terminal_minima() {
     expect.default_volume.v_ft = 1000.0;
     assert_eq!(mine, expect);
     assert_eq!(mine.look_ahead_ns, 120 * NS);
-    assert_eq!(mine.hysteresis_ns, 3 * NS);
+    // The hold of OA-CA-076: 120 s, of which the scope shows an alert 3 s after its conflict.
+    assert_eq!(mine.hysteresis_ns, 120 * NS);
+    assert_eq!(
+        oa_regional_session::surveillance::CA_DISPLAY_HOLD_NS,
+        3 * NS
+    );
     // The session's own development volume is not the terminal minima.
     assert_ne!(session.default_volume.h_m, 5556.0);
 }

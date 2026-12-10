@@ -936,7 +936,7 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   The card quotes no row of the file.
 - **OA-PPB-012** The incident replay (`ppb-run incident`) gives the fused tracks of a recording to the
   session's conflict alert, which is the configuration the session builds for its offline scale profile
-  (look-ahead 120 s, hysteresis 3 s, its budgets and limits) with the one volume's minima set to the terminal
+  (look-ahead 120 s, hold 120 s, its budgets and limits). The alerts the report counts as open, and the episodes it lists, are those the scope shows (OA-CA-076: in conflict or ended under 3 s ago); an alert that leaves the scope and returns inside the hold is a new episode from the cycle it returns, as one that returned after the old 3 s hold was, and the time of the first alert is not changed by it with the one volume's minima set to the terminal
   minima of `docs/M5_DESIGN.md` (3 NM and 1,000 ft: JO 7110.65 sections 5-5-4 and 4-5-1, to be checked against
   the current edition) unless the command line sets others; the session's own development volume is not a
   minimum. It does so once a second with the rows stamped at that second and flagged as ticks, as the session

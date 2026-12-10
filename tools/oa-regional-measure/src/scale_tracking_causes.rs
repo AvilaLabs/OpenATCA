@@ -1,5 +1,5 @@
 //! The tracking-error alerts of the nuisance measurement by cause, and each cause's share of the open
-//! alerts of a frame (row w2-78). A measurement only: nothing here changes an alert.
+//! alerts of a frame (row w2-72). A measurement only: nothing here changes an alert.
 //!
 //! An alert is a tracking error when the nuisance categories put it there (a doubt flag at the cycle
 //! it opened, and judged not needed on the recorded reports). Its cause is the first of four

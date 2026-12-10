@@ -696,7 +696,7 @@ jobs:
             python3 -I .github/scripts/vbound_compare.py . "$REFERENCE" a1f109 a9ed9a $BOUNDS
             echo '```'
           } | tee sweep-compare.txt | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: The alerts of the built rules, and the candidate rules counted on them (rows w2-72, w2-78)
+      - name: The alerts of the built rules, and the candidate rules counted on them (row w2-72)
         run: |
           set -euo pipefail
           # The hold of a pair (OA-CA-076) and the aged rate (OA-CA-077) are in the build: this is the alert

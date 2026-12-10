@@ -573,7 +573,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   is diverging only when both the horizontal and the vertical separation are increasing. The shortest way over the
   antimeridian is taken. Tests: `crates/oa-ca/tests/grade.rs`.
 
-- **OA-CA-076** A pair has one conflict alert, which is shown only while its pair is in conflict (row w2-78). Two times
+- **OA-CA-076** A pair has one conflict alert, which is shown only while its pair is in conflict (row w2-72). Two times
   are Avila Labs' own. **Identity, 120 s:** the hysteresis of the session's configuration is `CA_ALERT_HOLD_NS`, equal to
   the look-ahead; a pair that leaves conflict and is in conflict again within it is the same alert, with one start, one
   count of cycles, its grade (which never falls) and its place in the counts and the log; the alert ends in the first
@@ -614,7 +614,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   - **Measured.** Post hoc, on the same hour (run 48458097798 of `measure.yml`, the alerts of a pair merged when each
     started within 120 s of the end of the last): 416,538 alerts became 124,734, the loss alerts 39,878 became 22,727
     and none of the 3 s rule's loss alerts was without a loss alert on its pair. The built hold is measured next
-    (rows w2-78); until then this is the post hoc figure.
+    (rows w2-72); until then this is the post hoc figure.
   - **Tests.** Identity: `a_pair_back_in_conflict_within_the_120_s_hold_is_the_one_alert_and_the_hold_ends_it_at_120_s`
     (`crates/oa-ca/tests/ca.rs`, with the return exactly 120 s after the last cycle in conflict),
     `every_profile_and_preset_runs_conflict_alert_with_the_120_s_hold_and_120_s_look_ahead`
@@ -626,7 +626,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     `a_pair_out_of_conflict_is_off_the_frame_after_3_s_and_back_as_the_same_alert_inside_the_hold`,
     `a_suppression_ends_when_the_alert_leaves_the_scope_and_the_pair_back_is_shown_unsuppressed` and
     `a_suppression_whose_pair_parted_is_audited_as_alert_closed`.
-- **OA-CA-077** An aircraft that reported a vertical rate keeps it for 600 s, the margin round it growing with the age of the report (row w2-78). Where OA-CA-065 gave the
+- **OA-CA-077** An aircraft that reported a vertical rate keeps it for 600 s, the margin round it growing with the age of the report (row w2-72). Where OA-CA-065 gave the
   own rate only while the newest report was at most 25 s old, with a margin growing 500 ft/min each second, the own
   rate is given while that report is at most 600 s old, and the margin round it grows with the age at 386 ft/min each
   second (0.2 g, `AGED_RATE_FPM_PER_S`); the growth term is capped at the default bound of OA-CA-064, so the margin
@@ -642,7 +642,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   - **Measured.** Post hoc, on the same run as OA-CA-076 with the rule built in a run of the measurement (0.2 g): on
     top of the hold the loss alerts stay 22,727, none of the hold's loss alerts is without one, near alerts go from
     17,170 to 17,161 (9 near alerts dropped, no loss alert missing) and nuisance alerts from 69,398 to 65,778, 124,734 alerts an hour to 121,486. The built
-    measurement of both is next (row w2-78).
+    measurement of both is next (row w2-72).
   - **Tests.** `the_own_rate_reaches_the_alert_for_ten_minutes_inclusive_and_never_a_fast_one` and
     `what_is_made_of_the_aircrafts_own_report_is_named_and_the_pairs_of_reports_are_measured`
     (`tools/oa-regional-session/src/surveillance.rs`).
