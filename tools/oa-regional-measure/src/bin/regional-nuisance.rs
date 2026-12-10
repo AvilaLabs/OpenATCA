@@ -12,6 +12,14 @@ use std::process::ExitCode;
 const USAGE: &str =
     "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] [--aged-rate FT_PER_MIN_PER_S] [--dump-frame UNIX_S] | --rates --clip FILE";
 
+fn set_aged_rate(value: Option<String>) -> Result<(), String> {
+    let fpm_per_s = value
+        .and_then(|v| v.parse::<u32>().ok())
+        .ok_or_else(|| "--aged-rate needs a whole number".to_string())?;
+    oa_regional_session::surveillance::set_measurement_aged_rate_fpm_per_s(fpm_per_s);
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let mut clip: Option<PathBuf> = None;
     let mut list: Option<PathBuf> = None;
@@ -66,13 +74,12 @@ fn main() -> ExitCode {
                 }
             }
             // The acceleration, in ft/min per second, of the margin of an aged reported rate (rule A').
-            "--aged-rate" => match args.next().and_then(|v| v.parse::<u32>().ok()) {
-                Some(v) => oa_regional_session::surveillance::set_measurement_aged_rate_fpm_per_s(v),
-                None => {
-                    eprintln!("--aged-rate needs a whole number\n{USAGE}");
+            "--aged-rate" => {
+                if let Err(text) = set_aged_rate(args.next()) {
+                    eprintln!("{text}\n{USAGE}");
                     return ExitCode::from(2);
                 }
-            },
+            }
             "--rates" => rates = true,
             // --trace ADDR_A,ADDR_B FROM_UNIX_S TO_UNIX_S
             "--trace" => {
