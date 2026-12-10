@@ -488,14 +488,14 @@ mod tests {
         for (line, at) in [(1u32, 2usize), (2, 9), (3, 22)] {
             let mut bytes = BODY.to_vec();
             bytes[at] = 0xff;
-            let error = super::final_adaptation_parse(&bytes, "ZAU").unwrap_err();
+            let error = super::final_adaptation_parse(&bytes, "ZAU").expect_err("refused");
             assert_eq!(error.line, Some(line));
             assert_eq!(
                 error.to_string(),
                 format!("final adaptation byte limit or encoding, line {line}")
             );
         }
-        let error = super::final_adaptation_parse(b"OAFM-1\nfacility=ZAU", "ZAU").unwrap_err();
+        let error = super::final_adaptation_parse(b"OAFM-1\nfacility=ZAU", "ZAU").expect_err("refused");
         assert_eq!(error.line, None);
     }
 

@@ -439,17 +439,17 @@ mod tests {
         for (line, bad) in [(1, 0xffu8), (2, 0x80), (3, 0xc3), (4, 0x00)] {
             let mut bytes = body.clone().into_bytes();
             bytes[line_starts[line - 1] + 1] = bad;
-            let error = super::ca_preset_parse(&bytes, "ZAU").unwrap_err();
+            let error = super::ca_preset_parse(&bytes, "ZAU").expect_err("refused");
             assert_eq!(error.line, Some(line as u32), "{bad:#x}");
             assert_eq!(
                 error.to_string(),
                 format!("preset byte limit or encoding, line {line}")
             );
         }
-        let error = super::ca_preset_parse(b"OACA-PRESET-1", "ZAU").unwrap_err();
+        let error = super::ca_preset_parse(b"OACA-PRESET-1", "ZAU").expect_err("refused");
         assert_eq!(error.line, None);
         assert_eq!(error.to_string(), "preset byte limit or encoding");
-        let error = super::ca_preset_parse(b"OACA-PRESET-2\n", "ZAU").unwrap_err();
+        let error = super::ca_preset_parse(b"OACA-PRESET-2\n", "ZAU").expect_err("refused");
         assert_eq!(error.to_string(), "preset header");
     }
 
