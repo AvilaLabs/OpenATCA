@@ -10,6 +10,14 @@
 //!   until a controller sets it. A continuous area starts active.
 //! * An area is named as the pilot writes it: the type letter, a hyphen and the designation
 //!   (`R-3401A`, `M-BOARDMAN`, `A-680`). The volumes of one designation share one status.
+//! * A part-time area's schedule is not in the CIFP, so the file may give one: `AREA SCHEDULE
+//!   HHMM-HHMM` is a daily window in UTC (it may cross midnight). A scheduled area the controller
+//!   has not set is active inside its window and inactive outside it. A controller's INACTIVE
+//!   expires at the next change of the schedule (the end of the window it was given in), and the
+//!   area returns to the state its schedule gives. `EXPIRE <minutes>` gives every INACTIVE one more
+//!   limit and the earlier of the two wins. An area with neither a schedule nor `EXPIRE` never
+//!   expires, and the start says so, one line for each part-time area. The times are the file's
+//!   own: nothing here knows when an area is really in use.
 //! * The area file is what turns the feature on. Without it nothing is drawn, nothing is
 //!   reserved and no frame byte changes. The file is plain text, at most [`MAX_FILE_BYTES`]:
 //!   `ALL` carries every area of the model, an area's name carries that area, and a status word
@@ -138,6 +146,31 @@ pub struct SuaArea {
     pub rings: Vec<Vec<(i32, i32)>>,
     /// Volumes of the designation left out: no complete outline.
     pub volumes_left_out: u32,
+    /// The daily window, in minutes after UTC midnight, from the file: from (inclusive) to
+    /// (exclusive), crossing midnight when the second is the smaller.
+    pub schedule: Option<(u16, u16)>,
+    /// The status is the one the schedule gives, not a controller's or the file's own.
+    pub from_schedule: bool,
+    /// A controller's INACTIVE and when it expires, in recorded nanoseconds; the unit that set it.
+    pub hold: Option<SuaHold>,
+}
+
+/// A controller's INACTIVE that is to expire.
+// A7.2: cold struct, size guard waived; one per held area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuaHold {
+    pub until_ns: i64,
+    pub principal: u64,
+}
+
+/// An INACTIVE that expired: the area is back to the state its schedule gives, or unknown.
+// A7.2: cold struct, size guard waived; one per expiry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuaExpiry {
+    pub id: SuaId,
+    pub principal: u64,
+    pub time_ns: i64,
+    pub after: SuaStatus,
 }
 
 /// The areas of a run and what the controllers have set.
@@ -145,6 +178,8 @@ pub struct SuaArea {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SuaSet {
     areas: Vec<SuaArea>,
+    /// The file's `EXPIRE`, in minutes.
+    expire_minutes: Option<u32>,
 }
 
 /// An area file, checked.
@@ -160,6 +195,8 @@ pub struct SuaConfig {
 enum Entry {
     All,
     Area(SuaId, Option<SuaStatus>),
+    Schedule(SuaId, (u16, u16)),
+    Expire(u32),
 }
 
 impl SuaConfig {
@@ -187,6 +224,30 @@ fn parse_entries(text: &str) -> Result<Vec<Entry>, String> {
         match fields.as_slice() {
             [] => {}
             ["ALL"] => out.push(Entry::All),
+            ["EXPIRE", minutes] => {
+                let minutes = minutes
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|m| (1..=MAX_EXPIRE_MINUTES).contains(m))
+                    .ok_or_else(|| {
+                        format!(
+                            "SUA file line {n}: EXPIRE is a whole number of minutes from 1 to {MAX_EXPIRE_MINUTES}"
+                        )
+                    })?;
+                if out.iter().any(|e| matches!(e, Entry::Expire(_))) {
+                    return Err(format!("SUA file line {n}: EXPIRE is given twice"));
+                }
+                out.push(Entry::Expire(minutes));
+            }
+            [id, "SCHEDULE", window] => {
+                let id = parse_id(id).map_err(|e| format!("SUA file line {n}: {e}"))?;
+                let window = parse_window(window).ok_or_else(|| {
+                    format!(
+                        "SUA file line {n}: SCHEDULE is HHMM-HHMM in UTC, two different times from 0000 to 2359"
+                    )
+                })?;
+                out.push(Entry::Schedule(id, window));
+            }
             [id] | [id, _] => {
                 let id = parse_id(id).map_err(|e| format!("SUA file line {n}: {e}"))?;
                 let status = match fields.get(1) {
@@ -207,12 +268,79 @@ fn parse_entries(text: &str) -> Result<Vec<Entry>, String> {
             }
         }
     }
-    if out.is_empty() {
+    if !out
+        .iter()
+        .any(|e| matches!(e, Entry::All | Entry::Area(..) | Entry::Schedule(..)))
+    {
         return Err(
             "SUA file names no area and does not say ALL; name an area or say ALL".to_owned(),
         );
     }
     Ok(out)
+}
+
+/// The longest `EXPIRE`: one week.
+const MAX_EXPIRE_MINUTES: u32 = 10_080;
+
+const MINUTES_PER_DAY: u16 = 1440;
+
+/// `HHMM-HHMM` as minutes after midnight; the two must differ.
+fn parse_window(text: &str) -> Option<(u16, u16)> {
+    let (from, to) = text.split_once('-')?;
+    let minutes = |t: &str| -> Option<u16> {
+        if t.len() != 4 || !t.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let (h, m) = (
+            t.get(..2)?.parse::<u16>().ok()?,
+            t.get(2..)?.parse::<u16>().ok()?,
+        );
+        (h < 24 && m < 60).then_some(h * 60 + m)
+    };
+    let (from, to) = (minutes(from)?, minutes(to)?);
+    (from != to).then_some((from, to))
+}
+
+const NS_PER_MINUTE: i64 = 60_000_000_000;
+
+/// Minutes after UTC midnight at `time_ns` (recorded nanoseconds since the epoch).
+fn minute_of_day(time_ns: i64) -> u16 {
+    let minutes = time_ns
+        .div_euclid(NS_PER_MINUTE)
+        .rem_euclid(i64::from(MINUTES_PER_DAY));
+    u16::try_from(minutes).unwrap_or(0)
+}
+
+/// Whether the window holds the minute.
+fn in_window(window: (u16, u16), minute: u16) -> bool {
+    let (from, to) = window;
+    if from < to {
+        (from..to).contains(&minute)
+    } else {
+        minute >= from || minute < to
+    }
+}
+
+/// The time of the next change of the window's state after `time_ns`: its end while inside, its
+/// start while outside.
+fn next_change_ns(window: (u16, u16), time_ns: i64) -> i64 {
+    let minute = minute_of_day(time_ns);
+    let target = if in_window(window, minute) {
+        window.1
+    } else {
+        window.0
+    };
+    let ahead = (i64::from(target) - i64::from(minute)).rem_euclid(i64::from(MINUTES_PER_DAY));
+    let ahead = if ahead == 0 {
+        i64::from(MINUTES_PER_DAY)
+    } else {
+        ahead
+    };
+    // To the start of the minute `target`: whole minutes ahead of this minute's start.
+    time_ns
+        .div_euclid(NS_PER_MINUTE)
+        .saturating_add(ahead)
+        .saturating_mul(NS_PER_MINUTE)
 }
 
 /// Checks the file's bytes: bounded, text, and at least one line that carries an area.
@@ -305,6 +433,9 @@ impl SuaSet {
                 explicit: false,
                 rings: Vec::new(),
                 volumes_left_out: 0,
+                schedule: None,
+                from_schedule: false,
+                hold: None,
             });
             match oa_airspace::core::geom::boundary_area(model, row) {
                 Ok(shape) => {
@@ -327,8 +458,25 @@ impl SuaSet {
             }
         }
         let mut carried: BTreeMap<SuaId, SuaArea> = BTreeMap::new();
+        let mut expire_minutes = None;
         for entry in entries {
             match entry {
+                Entry::Expire(minutes) => expire_minutes = Some(minutes),
+                Entry::Schedule(id, window) => {
+                    let area = match carried.get_mut(&id) {
+                        Some(area) => area,
+                        None => {
+                            let area = found.get(&id).cloned().ok_or_else(|| {
+                                format!(
+                                    "SUA file names {}, which the airspace model lacks; remove the area from the file",
+                                    id_text(&id)
+                                )
+                            })?;
+                            carried.entry(id).or_insert(area)
+                        }
+                    };
+                    area.schedule = Some(window);
+                }
                 Entry::All => {
                     for (id, area) in &found {
                         carried.entry(*id).or_insert_with(|| area.clone());
@@ -351,6 +499,7 @@ impl SuaSet {
         }
         Ok(SuaSet {
             areas: carried.into_values().collect(),
+            expire_minutes,
         })
     }
 
@@ -358,7 +507,77 @@ impl SuaSet {
     #[cfg(test)]
     pub(crate) fn from_areas(mut areas: Vec<SuaArea>) -> SuaSet {
         areas.sort_by_key(|a| a.id);
-        SuaSet { areas }
+        SuaSet {
+            areas,
+            expire_minutes: None,
+        }
+    }
+
+    /// The same set with the file's `EXPIRE` of this many minutes.
+    #[cfg(test)]
+    pub(crate) fn with_expire(mut self, minutes: u32) -> SuaSet {
+        self.expire_minutes = Some(minutes);
+        self
+    }
+
+    /// One line for each part-time area that has neither a schedule nor an `EXPIRE`, so an
+    /// INACTIVE set on it never expires: the gap is said at the start, not found later.
+    pub fn no_expiry_lines(&self) -> Vec<String> {
+        if self.expire_minutes.is_some() {
+            return Vec::new();
+        }
+        self.areas
+            .iter()
+            .filter(|a| a.start == SuaStatus::Unknown && a.schedule.is_none())
+            .map(|a| {
+                format!(
+                    "SUA {} is part-time with no schedule and no EXPIRE: an INACTIVE set on it never expires",
+                    id_text(&a.id)
+                )
+            })
+            .collect()
+    }
+
+    /// Brings the areas to `time_ns`. A scheduled area nobody has held takes the state its window
+    /// gives; a controller's INACTIVE past its time is dropped and its area goes back to the state
+    /// its schedule gives (unknown with none). The areas that expired are returned, for the
+    /// caller to record and say.
+    pub fn advance(&mut self, time_ns: i64) -> Vec<SuaExpiry> {
+        let mut expired = Vec::new();
+        let minute = minute_of_day(time_ns);
+        for area in &mut self.areas {
+            let by_schedule = area.schedule.map(|window| {
+                if in_window(window, minute) {
+                    SuaStatus::Active
+                } else {
+                    SuaStatus::Inactive
+                }
+            });
+            if let Some(hold) = area.hold {
+                if time_ns < hold.until_ns {
+                    continue;
+                }
+                area.hold = None;
+                area.status = by_schedule.unwrap_or(SuaStatus::Unknown);
+                area.explicit = by_schedule.is_some();
+                area.from_schedule = by_schedule.is_some();
+                expired.push(SuaExpiry {
+                    id: area.id,
+                    principal: hold.principal,
+                    time_ns: hold.until_ns,
+                    after: area.status,
+                });
+            } else if let Some(status) = by_schedule {
+                // The schedule speaks for the area until a controller sets it; a status the
+                // controller set stays until it expires or is set again.
+                if !area.explicit || area.from_schedule {
+                    area.status = status;
+                    area.explicit = true;
+                    area.from_schedule = true;
+                }
+            }
+        }
+        expired
     }
 
     /// The areas, in name order.
@@ -385,6 +604,43 @@ impl SuaSet {
         let before = area.status;
         area.status = status;
         area.explicit = true;
+        Ok(before)
+    }
+
+    /// Sets an area's status as a controller's command at `time_ns`. An INACTIVE is held until
+    /// the next change of the area's schedule (the end of the window it was given in) or `EXPIRE`
+    /// minutes on, whichever is first; with neither it is held for good. The status before, or why
+    /// not.
+    pub fn set_held(
+        &mut self,
+        id: &SuaId,
+        status: SuaStatus,
+        time_ns: i64,
+        principal: u64,
+    ) -> Result<SuaStatus, String> {
+        let expire = self.expire_minutes;
+        let before = self.set(id, status)?;
+        let area = self
+            .areas
+            .binary_search_by(|a| a.id.cmp(id))
+            .ok()
+            .and_then(|i| self.areas.get_mut(i))
+            .ok_or_else(|| format!("{} is not an area this run carries", id_text(id)))?;
+        area.from_schedule = false;
+        area.hold = None;
+        if status == SuaStatus::Inactive {
+            let by_schedule = area.schedule.map(|window| next_change_ns(window, time_ns));
+            let by_limit =
+                expire.map(|m| time_ns.saturating_add(i64::from(m).saturating_mul(NS_PER_MINUTE)));
+            let until = match (by_schedule, by_limit) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            area.hold = until.map(|until_ns| SuaHold {
+                until_ns,
+                principal,
+            });
+        }
         Ok(before)
     }
 
@@ -537,6 +793,59 @@ fn audit_event(
     };
     oa_audit_core::validate_event(&event).map_err(|error| format!("SUA audit event: {error:?}"))?;
     Ok(event)
+}
+
+/// What the console says of an INACTIVE that expired: the area is back to its schedule's state or
+/// unknown, and the controller is asked to enter it again.
+pub fn expiry_line(expiry: &SuaExpiry) -> String {
+    let id = id_text(&expiry.id);
+    format!(
+        "SUA {id} INACTIVE EXPIRED, NOW {}; ENTER SUA {id} ACTIVE OR INACTIVE",
+        expiry.after.word()
+    )
+}
+
+/// Puts an expiry on the entry chain as a `SUA-V1` record of the unit that set the INACTIVE; the
+/// chain's sequence number. An expiry is not a command and has no refusal.
+pub(crate) fn record_expiry(
+    audit: &mut AlertControlAudit,
+    expiry: &SuaExpiry,
+) -> Result<u64, String> {
+    let role = oa_audit_core::authorize_principal(
+        &audit.registry,
+        expiry.principal,
+        Action::ControllerEntry,
+    )
+    .map_err(|error| format!("SUA principal refused: {error:?}; REPORT TO TECHNICIAN"))?;
+    let time_ns = u64::try_from(expiry.time_ns)
+        .map_err(|_| "expiry time overflows; REPORT TO TECHNICIAN".to_owned())?;
+    let id = id_text(&expiry.id);
+    let details = format!(
+        "SUA-V1\nunit\t{}\narea\t{id}\nrequest\tEXPIRE\nresult\texpired\nafter\t{}\n",
+        expiry.principal,
+        expiry.after.word()
+    );
+    let target_text = format!("SUA unit={} {id}", expiry.principal);
+    let (target, target_len) = oa_audit_core::target(target_text.as_bytes())
+        .map_err(|error| format!("SUA audit target: {error:?}"))?;
+    let (details, details_len) = oa_audit_core::details(details.as_bytes())
+        .map_err(|error| format!("SUA audit details: {error:?}"))?;
+    let event = Event {
+        principal: expiry.principal,
+        role,
+        action: Action::ControllerEntry,
+        target,
+        target_len,
+        time_ns,
+        details,
+        details_len,
+    };
+    oa_audit_core::validate_event(&event).map_err(|error| format!("SUA audit event: {error:?}"))?;
+    let (checkpoint, receipt) =
+        crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
+            .map_err(|error| format!("SUA audit append: {error:?}; REPORT TO TECHNICIAN"))?;
+    audit.checkpoint = checkpoint;
+    Ok(receipt.sequence())
 }
 
 /// Takes one command on the entry chain. `outcome` is the area's status now, or the reason the

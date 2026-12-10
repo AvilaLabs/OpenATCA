@@ -1712,6 +1712,11 @@ impl SessionRunner {
             &frame.controller_dispatches,
             frame.surveillance.time_ns,
         )?;
+        // An INACTIVE that expired asks the controller to enter the area again: each says so on the
+        // console row, from the redraws kept for refusals.
+        for line in &frame.sua_expired {
+            self.refusal_row(line, self.next_action)?;
+        }
         let selection_note = if frame.controller_dispatches.is_empty() && batch_full_refused == 0 {
             "SELECT then issue command".to_owned()
         } else {

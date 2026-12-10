@@ -7527,3 +7527,68 @@ no_action = false
 held = false
 technician = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-538"
+text = "SUA file line {n}: EXPIRE is a whole number of minutes from 1 to {MAX_EXPIRE_MINUTES}"
+condition = "an EXPIRE line in the SUA file is not a whole number of minutes from 1 to 10,080"
+next_action = "the text gives the form"
+source = "tools/oa-regional-session/src/sua.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-539"
+text = "SUA file line {n}: EXPIRE is given twice"
+condition = "the SUA file has two EXPIRE lines"
+next_action = "the text names the line: keep one"
+source = "tools/oa-regional-session/src/sua.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-540"
+text = "SUA file line {n}: SCHEDULE is HHMM-HHMM in UTC, two different times from 0000 to 2359"
+condition = "a SCHEDULE line in the SUA file is not two different UTC times"
+next_action = "the text gives the form"
+source = "tools/oa-regional-session/src/sua.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-541"
+text = "SUA {id} INACTIVE EXPIRED, NOW {}; ENTER SUA {id} ACTIVE OR INACTIVE"
+condition = "an INACTIVE set on an area reached its expiry (the end of the area's schedule window or the file's EXPIRE) and the area went back to its schedule's state or unknown"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/sua.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-542"
+text = "SUA {} is part-time with no schedule and no EXPIRE: an INACTIVE set on it never expires"
+condition = "at the start, a part-time area the SUA file gives neither a schedule nor an EXPIRE"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/sua.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false

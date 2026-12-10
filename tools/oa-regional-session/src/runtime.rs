@@ -1267,6 +1267,8 @@ pub struct RegionalFrame {
     /// The parallel-final monitor's result for this frame: `NotConfigured` when the issued
     /// adaptation names no pair, never an empty healthy result.
     pub final_monitor: crate::final_monitor::RegionalFinalMonitorFrame,
+    /// What the console says of each special use area INACTIVE that expired on this frame.
+    pub sua_expired: Vec<String>,
 }
 
 impl RegionalFrame {
@@ -1307,6 +1309,7 @@ impl core::fmt::Debug for RegionalFrame {
             console_text,
             quarantine,
             final_monitor,
+            sua_expired,
             // The probe's aircraft list is published beside the evidence text, not in it, so
             // the text and the digests over it stay those of a frame without a probe cycle.
             conflict_probe: _,
@@ -1337,8 +1340,12 @@ impl core::fmt::Debug for RegionalFrame {
             .field("controller_selection", controller_selection)
             .field("console_text", console_text)
             .field("quarantine", quarantine)
-            .field("final_monitor", final_monitor)
-            .finish()
+            .field("final_monitor", final_monitor);
+        // Printed only when an INACTIVE expired, so a frame without one is the text it always was.
+        if !sua_expired.is_empty() {
+            out.field("sua_expired", sua_expired);
+        }
+        out.finish()
     }
 }
 
@@ -3113,7 +3120,34 @@ pub fn regional_enable_sua(
     // the volumes' own time codes give.
     apply_sua_statuses(runtime);
     runtime.sua_sha256 = Some(config.sha256());
+    // The part-time areas an INACTIVE would never leave are said once, at the start.
+    if let Some(set) = surveillance::surveillance_sua(&runtime.surveillance) {
+        let mut err = std::io::stderr().lock();
+        for line in set.no_expiry_lines() {
+            let _ = std::io::Write::write_all(&mut err, format!("{line}\n").as_bytes());
+        }
+    }
     Ok(())
+}
+
+/// Brings the special use areas to the frame's time: a scheduled area takes the state its window
+/// gives and an INACTIVE past its time expires, each expiry on the entry chain, then the probe
+/// follows. The lines the console says of the expiries, for the frame to carry. It runs in the
+/// step, so a replay of the same inputs reaches the same chain.
+fn advance_sua(runtime: &mut RegionalRuntime, time_ns: i64) -> Result<Vec<String>, String> {
+    let Some(set) = surveillance::surveillance_sua_mut(&mut runtime.surveillance) else {
+        return Ok(Vec::new());
+    };
+    let expired = set.advance(time_ns);
+    apply_sua_statuses(runtime);
+    let mut lines = Vec::new();
+    for expiry in &expired {
+        if let Some(audit) = runtime.entry_audit.as_mut() {
+            crate::sua::record_expiry(audit, expiry)?;
+        }
+        lines.push(crate::sua::expiry_line(expiry));
+    }
+    Ok(lines)
 }
 
 /// The volumes the last probe cycle probed as active or skipped as inactive, by designation, with
@@ -3262,11 +3296,16 @@ pub fn regional_sua(
             audited: true,
         }
     })?;
-    set.set(&receipt.id, receipt.after)
-        .map_err(|reason| SuaRefusal {
-            reason: format!("{reason} after the record"),
-            audited: true,
-        })?;
+    set.set_held(
+        &receipt.id,
+        receipt.after,
+        command.time_ns,
+        command.principal,
+    )
+    .map_err(|reason| SuaRefusal {
+        reason: format!("{reason} after the record"),
+        audited: true,
+    })?;
     // The conflict probe follows the controller's record from the next cycle. What it left out is
     // what the probe really holds against the area's rows in the model, so a volume dropped for
     // want of room is counted with those without an outline.
@@ -4719,6 +4758,7 @@ fn execute(
     stage_clock::leave(data_mark);
     let monitor_mark = stage_clock::enter(Stage::FinalMonitor);
     runtime.final_monitor_display = runtime.final_monitor.evaluate(&surveillance);
+    let sua_expired = advance_sua(runtime, surveillance.time_ns)?;
     if let Some(crda) = runtime.crda.as_deref_mut() {
         crda.evaluate(&surveillance);
         surveillance::surveillance_set_crda(&mut runtime.surveillance, crda.frame());
@@ -4827,6 +4867,7 @@ fn execute(
             source_stats: quarantine_stats(&runtime.quarantine_queue)?,
         },
         final_monitor: runtime.final_monitor_display.checkpoint()?,
+        sua_expired,
     };
     stage_clock::leave(assembly_mark);
     Ok(ExecutedCutoff {

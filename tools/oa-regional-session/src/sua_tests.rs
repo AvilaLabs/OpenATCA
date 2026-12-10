@@ -17,6 +17,9 @@ fn area(name: &str, status: SuaStatus, rings: Vec<Vec<(i32, i32)>>) -> SuaArea {
         explicit: false,
         rings,
         volumes_left_out: 0,
+        schedule: None,
+        from_schedule: false,
+        hold: None,
     }
 }
 
@@ -236,4 +239,147 @@ fn the_log_record_round_trips_and_refuses_what_it_did_not_write() {
     let mut bad = bytes.clone();
     *bad.last_mut().unwrap() = 9;
     assert!(decode_sua_command(&mut Dec::new(&bad)).is_err());
+}
+
+const MIN: i64 = 60_000_000_000;
+/// 2026-12-10 00:00 UTC in nanoseconds.
+const DAY: i64 = 1_796_860_800 * 1_000_000_000;
+
+fn scheduled(name: &str, window: (u16, u16)) -> SuaArea {
+    SuaArea {
+        schedule: Some(window),
+        ..area(name, SuaStatus::Unknown, vec![triangle(0)])
+    }
+}
+
+// Derivation: SCHEDULE is two different four-digit UTC times, hours below 24 and minutes below 60,
+// joined by a hyphen; EXPIRE is a whole number of minutes from 1 to a week and may be given once;
+// a SCHEDULE line alone carries its area.
+// REQ: OA-DSP-136
+#[test]
+fn the_area_file_reads_schedule_and_expire_lines_and_names_a_bad_one() {
+    assert!(parse_file(b"R-3401A SCHEDULE 0800-1700\nEXPIRE 90\n").is_ok());
+    assert!(parse_file(b"R-3401A SCHEDULE 2200-0600\n").is_ok());
+    for (text, line) in [
+        ("R-1 SCHEDULE 0800-0800\n", 1),
+        ("R-1 SCHEDULE 2400-0100\n", 1),
+        ("R-1 SCHEDULE 0860-0900\n", 1),
+        ("R-1 SCHEDULE 800-900\n", 1),
+        ("ALL\nR-1 SCHEDULE 0800\n", 2),
+        ("ALL\nEXPIRE 0\n", 2),
+        ("ALL\nEXPIRE 10081\n", 2),
+        ("ALL\nEXPIRE 5 6\n", 2),
+        ("ALL\nEXPIRE 5\nEXPIRE 6\n", 3),
+    ] {
+        let error = parse_file(text.as_bytes()).err().unwrap();
+        assert!(
+            error.starts_with(&format!("SUA file line {line}:"))
+                || error.contains(&format!("line {line}")),
+            "{text:?}: {error}"
+        );
+    }
+    assert!(parse_file(b"EXPIRE 5\n").is_err());
+}
+
+// Derivation: a scheduled area nobody has held is active inside its window (from the first minute,
+// to but not including the last) and inactive outside it, across midnight too.
+// REQ: OA-DSP-136
+#[test]
+fn a_scheduled_area_follows_its_window_in_utc() {
+    let mut set = SuaSet::from_areas(vec![
+        scheduled("R-1", (8 * 60, 17 * 60)),
+        scheduled("R-2", (22 * 60, 6 * 60)),
+    ]);
+    let status = |set: &SuaSet, name: &str| set.find(&parse_id(name).unwrap()).unwrap().status;
+    for (minute, day, night) in [
+        (7 * 60 + 59, SuaStatus::Inactive, SuaStatus::Inactive),
+        (8 * 60, SuaStatus::Active, SuaStatus::Inactive),
+        (16 * 60 + 59, SuaStatus::Active, SuaStatus::Inactive),
+        (17 * 60, SuaStatus::Inactive, SuaStatus::Inactive),
+        (22 * 60, SuaStatus::Inactive, SuaStatus::Active),
+        (23 * 60 + 59, SuaStatus::Inactive, SuaStatus::Active),
+        (0, SuaStatus::Inactive, SuaStatus::Active),
+        (6 * 60 - 1, SuaStatus::Inactive, SuaStatus::Active),
+        (6 * 60, SuaStatus::Inactive, SuaStatus::Inactive),
+    ] {
+        assert!(set.advance(DAY + i64::from(minute) * MIN).is_empty());
+        assert_eq!(status(&set, "R-1"), day, "R-1 at minute {minute}");
+        assert_eq!(status(&set, "R-2"), night, "R-2 at minute {minute}");
+    }
+}
+
+// Derivation: a controller's INACTIVE inside a window is held to the window's end, EXPIRE minutes
+// from the entry hold it for less when that is earlier, and at the time the area is back to the
+// state its schedule gives and the expiry says whose entry it was. Outside the window the INACTIVE
+// is held to the window's start, where the schedule makes the area active.
+// REQ: OA-DSP-136
+#[test]
+fn an_inactive_expires_at_the_window_end_or_expire_whichever_is_first() {
+    let id = parse_id("R-1").unwrap();
+    let window = (8 * 60, 17 * 60);
+    // Inside, at 16:00: the window ends in 60 minutes.
+    let mut set = SuaSet::from_areas(vec![scheduled("R-1", window)]);
+    set.advance(DAY + 16 * 60 * MIN);
+    set.set_held(&id, SuaStatus::Inactive, DAY + 16 * 60 * MIN, 2)
+        .unwrap();
+    assert!(set.advance(DAY + (16 * 60 + 59) * MIN).is_empty());
+    assert_eq!(set.find(&id).unwrap().status, SuaStatus::Inactive);
+    let expired = set.advance(DAY + 17 * 60 * MIN);
+    assert_eq!(expired.len(), 1);
+    assert_eq!(
+        (expired[0].principal, expired[0].time_ns),
+        (2, DAY + 17 * 60 * MIN)
+    );
+    // The window is over at 17:00: the schedule gives inactive.
+    assert_eq!(expired[0].after, SuaStatus::Inactive);
+    // With EXPIRE 30 the 30 minutes win over the 60.
+    let mut set = SuaSet::from_areas(vec![scheduled("R-1", window)]).with_expire(30);
+    set.advance(DAY + 16 * 60 * MIN);
+    set.set_held(&id, SuaStatus::Inactive, DAY + 16 * 60 * MIN, 1)
+        .unwrap();
+    assert!(set.advance(DAY + (16 * 60 + 29) * MIN).is_empty());
+    let expired = set.advance(DAY + (16 * 60 + 30) * MIN);
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].after, SuaStatus::Active);
+    assert_eq!(set.find(&id).unwrap().status, SuaStatus::Active);
+    // Outside, at 06:00: held to 08:00, where the window makes the area active.
+    let mut set = SuaSet::from_areas(vec![scheduled("R-1", window)]);
+    set.advance(DAY + 6 * 60 * MIN);
+    set.set_held(&id, SuaStatus::Inactive, DAY + 6 * 60 * MIN, 1)
+        .unwrap();
+    let expired = set.advance(DAY + 8 * 60 * MIN);
+    assert_eq!((expired.len(), expired[0].after), (1, SuaStatus::Active));
+    // Active is never held.
+    let mut set = SuaSet::from_areas(vec![scheduled("R-1", window)]);
+    set.set_held(&id, SuaStatus::Active, DAY + 6 * 60 * MIN, 1)
+        .unwrap();
+    assert!(set.advance(DAY + 30 * 60 * MIN).is_empty());
+    assert_eq!(set.find(&id).unwrap().status, SuaStatus::Active);
+}
+
+// Derivation: with no schedule, EXPIRE alone returns the area to unknown after its minutes; with
+// neither the INACTIVE never expires, and the start says so for each part-time area (a continuous
+// area, and every area when EXPIRE is given, are not named).
+// REQ: OA-DSP-136
+#[test]
+fn without_a_schedule_expire_returns_to_unknown_and_without_either_nothing_expires() {
+    let id = parse_id("R-1").unwrap();
+    let mut set = SuaSet::from_areas(vec![
+        area("R-1", SuaStatus::Unknown, vec![triangle(0)]),
+        area("R-2", SuaStatus::Active, vec![triangle(0)]),
+    ]);
+    assert_eq!(
+        set.no_expiry_lines(),
+        ["SUA R-1 is part-time with no schedule and no EXPIRE: an INACTIVE set on it never expires"]
+    );
+    set.set_held(&id, SuaStatus::Inactive, DAY, 1).unwrap();
+    assert!(set.advance(DAY + 1000 * 60 * MIN).is_empty());
+    assert_eq!(set.find(&id).unwrap().status, SuaStatus::Inactive);
+    let mut set = SuaSet::from_areas(vec![area("R-1", SuaStatus::Unknown, vec![triangle(0)])])
+        .with_expire(10);
+    assert!(set.no_expiry_lines().is_empty());
+    set.set_held(&id, SuaStatus::Inactive, DAY, 1).unwrap();
+    let expired = set.advance(DAY + 10 * MIN);
+    assert_eq!((expired.len(), expired[0].after), (1, SuaStatus::Unknown));
+    assert_eq!(set.find(&id).unwrap().status, SuaStatus::Unknown);
 }

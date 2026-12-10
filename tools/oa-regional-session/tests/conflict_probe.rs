@@ -1090,3 +1090,43 @@ fn replacing_the_volumes_keeps_the_controllers_statuses_and_counts_volumes_witho
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Derivation: an INACTIVE set at 100 s on a part-time area under `EXPIRE 1` expires at 160 s, on the
+// first frame at or after it: that frame carries the console line asking the controller to enter
+// the area again, the entry chain holds one SUA-V1 expiry record after the command's, the area is
+// unknown again and the next frame says nothing more.
+// REQ: OA-DSP-136
+#[test]
+fn an_inactive_expires_on_the_frame_at_its_time_and_is_recorded_on_the_chain() {
+    use oa_regional_session::runtime::regional_sua;
+    use oa_regional_session::sua::SuaStatus;
+    let flight = east_flight(1, 41.0, -87.0);
+    let (mut engine, dir) = sua_engine([PART_TIME; 2], [false, true], b"ALL\nEXPIRE 1\n", "expire");
+    let mut feed = Feed::new(&[flight]);
+    for second in 1..=5 {
+        regional_step(&mut engine, &feed.batch(second)).unwrap();
+    }
+    regional_sua(&mut engine, &sua_command(SuaStatus::Inactive)).unwrap();
+    let mut expired_at = Vec::new();
+    for second in 6..=170 {
+        let frame = regional_step(&mut engine, &feed.batch(second)).unwrap();
+        if !frame.sua_expired.is_empty() {
+            expired_at.push((second, frame.sua_expired));
+        }
+    }
+    assert_eq!(
+        expired_at,
+        [(
+            160,
+            vec![
+                "SUA R-100 INACTIVE EXPIRED, NOW UNKNOWN; ENTER SUA R-100 ACTIVE OR INACTIVE"
+                    .to_owned()
+            ]
+        )]
+    );
+    let chain =
+        String::from_utf8_lossy(&std::fs::read(dir.join("entry-audit.log")).unwrap()).into_owned();
+    assert_eq!(chain.matches("request\tEXPIRE").count(), 1);
+    assert_eq!(chain.matches("result\texpired").count(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}

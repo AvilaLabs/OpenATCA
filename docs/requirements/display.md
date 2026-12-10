@@ -1363,6 +1363,16 @@ frame of their feed has been fed (as the ADS-B table is).
   - **File.** Plain text of at most 4,096 bytes: `ALL` carries every area of the model, a name carries that area, and
     a status word after the name starts it so; `#` starts a comment. A name the model lacks, a bad name, a bad status
     word, a file that names no area and a file over its bound each stop the start naming the line.
+  - **Schedule and expiry.** The file may give a part-time area its own daily window, `AREA SCHEDULE HHMM-HHMM` in UTC
+    (it may cross midnight), and may carry one line `EXPIRE <minutes>` (1 to 10,080). These times are the file's own,
+    not the source's. A scheduled area that nobody has set is active inside its window and inactive outside it. An
+    INACTIVE set by a controller expires at the next change of the area's schedule (the end of the window it was given
+    in; the start of the next one when it was given outside) and, with `EXPIRE`, at that many minutes after the entry,
+    whichever is first; the area then returns to the state its schedule gives, or to unknown with none. The expiry is
+    made in the frame step, so a replay reaches it, is one `SUA-V1` record on the entry chain (`request EXPIRE`,
+    `result expired`, under the unit that set the INACTIVE), and shows on the console row as `SUA <area> INACTIVE
+    EXPIRED, NOW <status>; ENTER SUA <area> ACTIVE OR INACTIVE`. ACTIVE never expires. With neither a schedule nor
+    `EXPIRE` nothing expires, and the start writes one line to the terminal for each part-time area, naming it.
   - **Conflict probe.** The probe keeps each volume's own schedule from the source (the time code: continuous, or
     unknown for part time) and applies the controller's status over it at every cycle. A status is the controller's
     only where it was set: named with a status in the area file, or by a command; an area named without a status,
