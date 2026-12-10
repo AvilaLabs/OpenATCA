@@ -1508,8 +1508,13 @@ fn set_audit(runtime: &mut RegionalRuntime, side: &mut InputSide, registry: &[u8
         return done_evidence(Err(crate::entry_audit::AUDIT_PATH_RELATIVE.into()));
     };
     // Refused when the session starts, never in the middle of it: a V1 chain is not continued.
-    if oa_audit_log::shell::is_legacy_chain(&audit_log).unwrap_or(false) {
-        return done_evidence(Err(crate::entry_audit::AUDIT_CHAIN_LEGACY.into()));
+    match oa_audit_log::shell::is_legacy_chain(&audit_log) {
+        Ok(true) => return done_evidence(Err(crate::entry_audit::AUDIT_CHAIN_LEGACY.into())),
+        Ok(false) => {}
+        // No file yet is the usual start; a file that cannot be read is not.
+        Err(oa_audit_log::shell::LogError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return done_evidence(Err(crate::entry_audit::AUDIT_CHAIN_UNREADABLE.into())),
     }
     let registry = match oa_audit_core::parse_principal_registry(registry) {
         Ok(registry) => registry,

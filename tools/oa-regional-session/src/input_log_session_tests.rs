@@ -477,6 +477,44 @@ fn a_v1_chain_file_is_refused_when_the_audit_input_arrives() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A file that is there but cannot be read as a chain refuses the start with its own message; a
+// missing file is the usual start.
+// REQ: OA-AUDIT-006
+#[test]
+fn an_audit_file_that_cannot_be_read_as_a_chain_refuses_the_start() {
+    let dir = scratch("unreadable-chain");
+    let path = dir.join("entry.audit");
+    std::fs::write(&path, b"this is not a chain, not even the start of one").unwrap();
+    let mut runtime = runtime();
+    let mut side = InputSide::none();
+    side.entry_audit_path = Some(path.clone());
+    let applied = super::apply_for_test_set_audit(
+        &mut runtime,
+        &mut side,
+        crate::entry_audit::local_unit_registry_text(),
+    );
+    assert!(
+        matches!(&applied.evidence, super::Evidence::Refused(text) if text.contains("cannot be read as a chain")),
+        "{:?}",
+        applied.evidence
+    );
+    assert!(crate::runtime::regional_entry_checkpoint(&runtime).is_none());
+    // The file is not there at all: the start goes on.
+    std::fs::remove_file(&path).unwrap();
+    let mut runtime = self::runtime();
+    let applied = super::apply_for_test_set_audit(
+        &mut runtime,
+        &mut side,
+        crate::entry_audit::local_unit_registry_text(),
+    );
+    assert!(
+        matches!(applied.evidence, super::Evidence::Done(_)),
+        "{:?}",
+        applied.evidence
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn registry_log(len: usize) -> Vec<u8> {
     let mut writer = InputLogWriter::new(Vec::new(), ADAPTATION, 10, 1 << 32).unwrap();
     writer

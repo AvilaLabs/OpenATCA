@@ -7526,3 +7526,17 @@ changed = false
 no_action = false
 held = false
 technician = false
+
+[[message]]
+id = "MSG-537"
+text = "audit file cannot be read as a chain; REPORT TO TECHNICIAN"
+condition = "the audit file the console would continue exists but cannot be read, or does not start as a chain (an empty file is a new chain)"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_audit.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"

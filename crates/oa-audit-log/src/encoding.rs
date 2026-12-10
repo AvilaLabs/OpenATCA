@@ -33,10 +33,6 @@ pub const MAX_RECORDS: u64 = 65_536;
 pub const RECORD_BYTES: usize =
     DOMAIN.len() + 1 + 8 + 8 + 8 + 1 + 1 + 1 + TARGET_CAPACITY + 2 + DETAILS_CAPACITY + 32 + 32;
 
-pub(super) fn chain(checkpoint: Checkpoint, event: Event) -> Result<Record, AuditError> {
-    chain_in(Format::V2, checkpoint, event)
-}
-
 /// The chain step in `format`: the record that follows `checkpoint` holding `event`.
 ///
 /// V1 hashes the fixed-width record with a zeroed digest field. V2 hashes every byte of the record
@@ -99,7 +95,9 @@ fn v2_hashed_bytes(record: &Record) -> Result<Vec<u8>, AuditError> {
     Ok(out)
 }
 
-/// The V2 bytes of `record`, checked to be the record the chain makes of its event.
+/// The V2 bytes of `record`, checked to be the record the chain makes of its event. The check hashes
+/// the record again (as does `decode_v2`, which re-encodes what it read), so an append hashes each
+/// record twice. A known cost, kept: it is what makes an encoding that is not the chain's refused.
 pub(super) fn encode_v2(record: &Record) -> Result<Vec<u8>, AuditError> {
     let expected = chain_in(
         Format::V2,

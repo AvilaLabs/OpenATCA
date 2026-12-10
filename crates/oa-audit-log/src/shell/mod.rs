@@ -29,6 +29,12 @@ pub enum LogError {
     IncompleteRecord {
         sequence: u64,
     },
+    /// The log is not the length the last append of this session left it at: records were
+    /// removed or inserted, or the file was replaced. A break, never a gap.
+    LengthChanged {
+        expected: u64,
+        found: u64,
+    },
     /// The file is a V1 chain, which is read and verified but never appended to.
     LegacyFormat,
 }
@@ -270,9 +276,17 @@ fn read_record_ending_at(file: &mut File, end: u64) -> Result<Option<(Record, u6
     if read_up_to(file, &mut bytes)? != bytes.len() {
         return Ok(None);
     }
+    // The sequence the bytes name, for the error; a record too broken to name one reports 0.
+    let named = bytes
+        .get(DOMAIN_V2.len() + 1..DOMAIN_V2.len() + 9)
+        .and_then(|field| <[u8; 8]>::try_from(field).ok())
+        .map_or(0, u64::from_le_bytes);
     decode_v2(&bytes)
         .map(|record| Some((record, length)))
-        .map_err(|error| LogError::BrokenRecord { sequence: 0, error })
+        .map_err(|error| LogError::BrokenRecord {
+            sequence: named,
+            error,
+        })
 }
 
 /// Verifies the records after `start` up to `expected`, and returns the prefix verified. The
@@ -424,17 +438,21 @@ fn refuse_chain_gap(event: &Event) -> Result<(), LogError> {
 /// The log has no cap on its record count (row w2-66). A write that fails part way is rolled back:
 /// the file is cut to the length of the checkpoint, so the next append finds the log as it was.
 fn append_record(path: &Path, expected: Checkpoint, event: Event) -> Result<Record, LogError> {
-    append_chain(path, expected, None, event).map(|(_, record)| record)
+    append_chain(path, expected, None, None, event).map(|(_, record, _)| record)
 }
 
 /// As [`append_record`], with an optional record before `event` written in the same append: the
 /// pair is verified, written and synced as one, and rolled back together.
+///
+/// With `expected_len` the log must be exactly that many bytes (what this session's last append
+/// left); the new length is returned with the records.
 fn append_chain(
     path: &Path,
     expected: Checkpoint,
+    expected_len: Option<u64>,
     first: Option<Event>,
     event: Event,
-) -> Result<(Option<Record>, Record), LogError> {
+) -> Result<(Option<Record>, Record, u64), LogError> {
     // Refuse invalid principals/roles/actions before opening or creating any filesystem entry.
     if let Some(first) = &first {
         validate_event(first)?;
@@ -458,6 +476,16 @@ fn append_chain(
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
     let want = verify_tail(&mut file, expected)?;
+    // A genesis append starts a chain: the file is empty or missing (verify_tail), whatever length
+    // an earlier chain at the path left.
+    if let Some(remembered) = expected_len.filter(|_| expected.count != 0) {
+        if remembered != want {
+            return Err(LogError::LengthChanged {
+                expected: remembered,
+                found: want,
+            });
+        }
+    }
     let (first_record, record) = match first {
         Some(first) => {
             let marker = chain_in(Format::V2, expected, first)?;
@@ -497,7 +525,8 @@ fn append_chain(
         }
         LogError::Io(failure.error)
     })?;
-    Ok((first_record, record))
+    let new_len = want.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+    Ok((first_record, record, new_len))
 }
 
 /// The write of an append failed: the error, and whether the cut that should have restored the
@@ -579,6 +608,9 @@ pub struct Gap {
     lost: u64,
     first_ns: u64,
     last_ns: u64,
+    /// The byte length the log had when the last append through this account left it, which the
+    /// next append requires: a log of any other length was changed by someone else.
+    length: Option<u64>,
 }
 
 impl Gap {
@@ -605,6 +637,19 @@ impl Gap {
         }
         self.lost = self.lost.saturating_add(1);
         self.last_ns = time_ns;
+    }
+
+    /// The length the log was left at by the last append through this account, once there is one.
+    pub const fn length(&self) -> Option<u64> {
+        self.length
+    }
+
+    /// Closes the gap, keeping the length.
+    fn close(&mut self) {
+        *self = Self {
+            length: self.length,
+            ..Self::default()
+        };
     }
 
     /// Whether the chain is missing entries it has not yet recorded the gap of.
@@ -653,9 +698,10 @@ pub fn append_receipt_resuming(
     } else {
         None
     };
-    match append_chain(path, expected, marker, event) {
-        Ok((_, record)) => {
-            *gap = Gap::default();
+    match append_chain(path, expected, gap.length, marker, event) {
+        Ok((_, record, new_len)) => {
+            gap.close();
+            gap.length = Some(new_len);
             Ok((
                 checkpoint(&record),
                 receipt_claim(
@@ -687,9 +733,10 @@ pub fn append_gap_marker(
         return Ok(expected);
     }
     let marker = gap_event(*gap, like)?;
-    match append_chain(path, expected, None, marker) {
-        Ok((_, record)) => {
-            *gap = Gap::default();
+    match append_chain(path, expected, gap.length, None, marker) {
+        Ok((_, record, new_len)) => {
+            gap.close();
+            gap.length = Some(new_len);
             Ok(checkpoint(&record))
         }
         Err(error) => Err(error),
@@ -757,7 +804,7 @@ fn verify_tail(file: &mut File, expected: Checkpoint) -> Result<u64, LogError> {
                     && before.digest == record.previous
             }
             Ok(None) => false,
-            Err(LogError::BrokenRecord { error, .. }) => return Err(broken(error)),
+            // The record before it names its own sequence in the error.
             Err(other) => return Err(other),
         }
     };
@@ -1550,7 +1597,8 @@ mod tests {
             Gap {
                 lost: 2,
                 first_ns: numbered_event(3).time_ns,
-                last_ns: numbered_event(4).time_ns
+                last_ns: numbered_event(4).time_ns,
+                length: None,
             }
         );
         // An error that is not an I/O failure is not counted.
@@ -1982,5 +2030,57 @@ mod tests {
         let each = data.len() / 3;
         assert!(each < 400, "{each} bytes per entry");
         assert!(each * 50 < RECORD_BYTES);
+    }
+
+    // The log is the length this session's last append left it at, or the append is refused: records
+    // removed from the middle leave the last two intact, which the tail check alone accepts. The
+    // refusal is a break, not a lost entry, and the file is untouched.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn records_removed_from_the_middle_are_a_break_at_the_next_append() {
+        let dir = dir_path("length");
+        let file = dir.join("chain.log");
+        let mut state = oa_audit_core::genesis();
+        let mut gap = Gap::default();
+        for index in 0..10 {
+            let (next, _) =
+                append_receipt_resuming(&file, state, numbered_event(index), &mut gap).unwrap();
+            state = next;
+        }
+        assert_eq!(gap.length(), Some(std::fs::metadata(&file).unwrap().len()));
+        let data = std::fs::read(&file).unwrap();
+        let ends = v2_ends(&data);
+        // Records 3 to 5 (indexes 2 to 4) deleted.
+        let mut cut = data[..ends[1]].to_vec();
+        cut.extend_from_slice(&data[ends[4]..]);
+        std::fs::write(&file, &cut).unwrap();
+        let result = append_receipt_resuming(&file, state, numbered_event(10), &mut gap);
+        assert!(
+            matches!(result, Err(LogError::LengthChanged { .. })),
+            "{result:?}"
+        );
+        assert!(!gap.alarm(), "a break is not a lost entry");
+        assert_eq!(std::fs::read(&file).unwrap(), cut);
+        // Without the account the tail check alone takes it, and the full walk finds it.
+        let after = append(&file, state, numbered_event(10)).unwrap();
+        assert!(verify(&file, after).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // An error from the record before the last names that record's sequence, not the last's.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_broken_record_before_the_last_is_named_by_its_own_sequence() {
+        let (file, checkpoint, data) = three_record_log("tail-before-last");
+        let mut bytes = data;
+        let first_end = v2_ends(&bytes)[0];
+        bytes[first_end + 40] ^= 1;
+        std::fs::write(&file, &bytes).unwrap();
+        let result = append(&file, checkpoint, numbered_event(9));
+        assert!(
+            matches!(result, Err(LogError::BrokenRecord { sequence: 2, .. })),
+            "{result:?}"
+        );
+        let _ = std::fs::remove_file(file);
     }
 }

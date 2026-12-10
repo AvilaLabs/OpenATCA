@@ -63,6 +63,15 @@ pub(crate) fn append_receipt(
     if lost > 0 {
         slot.last_event = Some(event);
     }
+    // The log is not the length this session left it at: an entry refused as a break, not a gap.
+    // It is counted for the fill row and the manifest, and the append error is the technician's
+    // alarm.
+    if matches!(
+        result,
+        Err(oa_audit_log::shell::LogError::LengthChanged { .. })
+    ) {
+        slot.lost_total = slot.lost_total.saturating_add(1);
+    }
     // The file is the chain's only once an append took: a failed first append can leave an empty
     // file that the next genesis append is still the start of.
     if result.is_ok() {
@@ -110,6 +119,11 @@ pub(crate) const AUDIT_PATH_RELATIVE: &str =
 /// which is read and verified but never appended to.
 pub(crate) const AUDIT_CHAIN_LEGACY: &str =
     "audit file is in the old format and cannot be continued; start a new chain file";
+
+/// What a session is refused with when the audit file it would continue cannot be read or does not
+/// start as a chain.
+pub(crate) const AUDIT_CHAIN_UNREADABLE: &str =
+    "audit file cannot be read as a chain; REPORT TO TECHNICIAN";
 
 /// Entries refused with no slot to count them in ([`GAP_TABLE_FULL`], [`KEY_REFUSED`]), for the
 /// whole process. They are on the fill line and in the manifest.
@@ -743,5 +757,48 @@ mod tests {
         assert!(refused.is_err());
         assert!(uncounted_losses() > before);
         assert_eq!(chain_gap(&bad).1, 0);
+    }
+
+    // Records removed from the middle of the chain, the last two left intact: the next append is
+    // refused as a break (the tail check alone would take it), counted for the fill row, and the
+    // file is left as it is.
+    // REQ: OA-AUDIT-006
+    #[test]
+    fn records_removed_from_the_middle_of_the_session_chain_are_a_break_not_a_gap() {
+        let dir = fresh_dir("middle-removed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("entry-audit.log");
+        let mut state = oa_audit_core::genesis();
+        for time in 1..=10 {
+            state = append_receipt(&path, state, event(time)).unwrap().0;
+        }
+        // Records are laid end to end, each closing with its own length.
+        let data = std::fs::read(&path).unwrap();
+        let mut ends = Vec::new();
+        let mut at = 0;
+        while at < data.len() {
+            let target = usize::from(data[at + 45]);
+            let details_at = at + 46 + target;
+            let details = usize::from(u16::from_le_bytes([data[details_at], data[details_at + 1]]));
+            at = details_at + 2 + details + 68;
+            ends.push(at);
+        }
+        assert_eq!(ends.len(), 10);
+        let mut cut = data[..ends[1]].to_vec();
+        cut.extend_from_slice(&data[ends[4]..]);
+        std::fs::write(&path, &cut).unwrap();
+        let result = append_receipt(&path, state, event(11));
+        assert!(
+            matches!(
+                result,
+                Err(oa_audit_log::shell::LogError::LengthChanged { .. })
+            ),
+            "{:?}",
+            result.map(|_| ())
+        );
+        let (open, total) = chain_gap(&path);
+        assert_eq!((open.alarm(), total), (false, 1), "counted, and not a gap");
+        assert_eq!(std::fs::read(&path).unwrap(), cut);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
