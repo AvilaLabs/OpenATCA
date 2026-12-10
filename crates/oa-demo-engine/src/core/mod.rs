@@ -127,6 +127,9 @@ const TRACK_OUTPUT_CAPACITY: usize = MAX_AIRCRAFT;
 /// The analysis behind it: the busiest hour of the recorded cut holds 76 aircraft at once, so 128
 /// leaves the margin of two thirds; the pair tables grow with its square (8,128 pairs).
 pub const ENGINE_CAPACITY: usize = 128;
+// A demo table under 256 places is a toy table: the flood rules of OA-TRK-450 (pool, reserve) do not
+// apply to it. A larger one would need its aircraft backed, so the capacity is held under 256.
+const _: () = assert!(ENGINE_CAPACITY < 256);
 /// The scan interval of a recorded demo, milliseconds.
 pub const RECORDED_TICK_MS: u32 = 1_000;
 /// The report cadence the tracker is told to expect for recorded traffic, milliseconds (the

@@ -89,7 +89,8 @@ pub(crate) enum Offer {
     Duplicate,
     /// Older than the track's out-of-order window or ring: a replay of what it has seen.
     Late,
-    /// Held by the time gate, or dropped as ahead of it: the tracker is waiting, not failing.
+    /// Held by the time gate, or dropped as ahead of it, or an address the flood rule refused
+    /// (OA-TRK-450): the tracker is waiting or defending its table, not failing.
     Held,
 }
 
@@ -245,6 +246,9 @@ impl RawFallback {
         Self {
             // Reserved but not touched: a page counts once a report lands on it.
             obs: Vec::with_capacity(capacity),
+            // The log holds at most LOG_CAPACITY changes; reserving it whole keeps its size
+            // fixed instead of doubling as the first changes arrive.
+            log: Vec::with_capacity(LOG_CAPACITY),
             capacity,
             ..Self::default()
         }
@@ -1337,5 +1341,24 @@ mod tests {
         }
         assert_eq!(f.log().len(), LOG_CAPACITY);
         assert_eq!(f.counts().log_overflow, 6);
+    }
+
+    // REQ: OA-REG-097
+    #[test]
+    fn the_log_reserves_its_whole_size_so_its_accounted_bytes_never_change() {
+        let mut f = RawFallback::new(10);
+        let (_, log) = f.rows_for_accounting();
+        let reserved = log.capacity();
+        assert!(reserved >= LOG_CAPACITY);
+        let mut t = 1;
+        for _ in 0..(LOG_CAPACITY / 2 + 3) {
+            assert!(frame(&mut f, t, 10, 0));
+            t += 1;
+            for _ in 0..RECOVERY_FRAMES {
+                frame(&mut f, t, 10, 10);
+                t += 1;
+            }
+        }
+        assert_eq!(f.rows_for_accounting().1.capacity(), reserved);
     }
 }

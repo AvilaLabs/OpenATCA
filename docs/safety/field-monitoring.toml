@@ -561,3 +561,24 @@ id = "HZ-WAKE-001"
   counter = "wake_cue_not_drawn_by_reason"
   counts = "Pairs on final the in-trail check could not give a wake spacing for, one count per reason (no type, type not in the table, no wake minimum)."
   hole = "FIELD-MON-WAKE-CUE"
+
+[[hazard]]
+id = "HZ-SURV-IDENT-001"
+  [[hazard.indicator]]
+  means = "Aircraft the tracker refused or held tentative because a source's pool was full or the free places were down to the reserve, and confirmations made without a token in the first 120 s after a start."
+  names = ["pool_refused", "flood_held", "flood_bypassed"]
+  kind = "field"
+  file = "crates/oa-track-core/src/types.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "OA-TRK-450 defines the counters and bounds the table, and sets no rate for them; no in-service baseline exists, and how many real aircraft nothing backs is not measured."
+  next = "Record the three counters over the first field quarter and set the figures; measure the share of the real hour's aircraft that a plan or a plot backs."
+  [[hazard.indicator]]
+  means = "Addresses and callsigns claimed from two places, counted by the session as it draws the claims."
+  names = ["address_claims", "callsign_change_backs", "callsign_not_usable", "refused_full", "holders_full"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/identity_book.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "OA-TRK-448 defines the claims and sets no rate; the real hour of 17 Nov 2026 gave 2 address claims and 9 callsign changes back, which is one hour and not service traffic."
+  next = "Set the figures from the first quarter of reports."

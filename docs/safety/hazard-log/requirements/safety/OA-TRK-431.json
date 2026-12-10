@@ -1,6 +1,6 @@
 {
   "id": "OA-TRK-431",
   "function": "radar_only_split_flag",
-  "hazard_id": "HZ-SURV-ASSOC-001",
+  "hazard_id": "HZ-SURV-IDENT-001",
   "rationale": "Two aircraft joined into one radar-only track show as one when the plots of two radars lie persistently apart; the flag shows it without changing the track, and the off-by-default switch that frees the later radar's plots can make a second track for one aircraft if the flag is false."
 }

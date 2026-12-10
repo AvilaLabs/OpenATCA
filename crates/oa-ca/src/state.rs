@@ -34,13 +34,17 @@ fn checkpoint_vec<T: Clone>(source: &[T], capacity: usize) -> Option<Vec<T>> {
 /// the nearest. The order of evaluation is the cycle's own (`time_to_reach` first).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cand {
+    /// 0 for a pair with a backed track, nearest first; 1 plus the rotation distance of the pair for
+    /// a pair of two unbacked tracks, so that a full table keeps every backed pair before any
+    /// unbacked one and the unbacked ones in the order of the cursor (`CaState::rot`).
+    pub(crate) rank: u64,
     /// Squared flat-earth separation, whole square metres.
     pub(crate) d2: u64,
     pub(crate) i: u32,
     pub(crate) j: u32,
 }
 // Budget: one per pair inside the grid's reach, sorted every cycle.
-const _: () = assert!(core::mem::size_of::<Cand>() == 16);
+const _: () = assert!(core::mem::size_of::<Cand>() == 24);
 
 /// A track's altitude at the last cycle, to see it lost.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -95,6 +99,14 @@ pub struct CaState {
     /// Rows lost before reaching the next cycle, told by the caller.
     pub(crate) lost_input: u64,
     pub(crate) lost_input_overflow: bool,
+    /// The pair key the rotation of unbacked pairs starts from: after a cycle that dropped
+    /// candidates, the first pair after the last unbacked one it kept.
+    pub(crate) rot: u64,
+    /// The address of the first track the last scan did not reach, or 0 when it reached them all:
+    /// the next scan starts there.
+    pub(crate) scan_from: u32,
+    /// The most grid work one track's search spent in the last cycle (`TRACK_WORK_CAP` limits it).
+    pub(crate) track_work_max: u64,
 }
 
 /// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
@@ -128,6 +140,9 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         totals: state.totals,
         lost_input: state.lost_input,
         lost_input_overflow: state.lost_input_overflow,
+        rot: state.rot,
+        scan_from: state.scan_from,
+        track_work_max: state.track_work_max,
     })
 }
 
@@ -355,6 +370,9 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         totals: CycleStats::default(),
         lost_input: 0,
         lost_input_overflow: false,
+        rot: 0,
+        scan_from: 0,
+        track_work_max: 0,
     })
 }
 
@@ -430,6 +448,11 @@ pub fn ca_note_lost_input(st: &mut CaState, n: u64) {
             st.lost_input_overflow = true;
         }
     }
+}
+
+/// The most grid work one track's search spent in the last cycle.
+pub fn ca_last_max_track_work(st: &CaState) -> u64 {
+    st.track_work_max
 }
 
 /// The counts of every cycle so far, summed.

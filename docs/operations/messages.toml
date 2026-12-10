@@ -3222,8 +3222,8 @@ technician = false
 
 [[message]]
 id = "MSG-239"
-text = "native console session work or duration budget exhausted; start the console again"
-condition = "the session's work or time budget ended it"
+text = "native console polling rate exceeded its bound; start the console again"
+condition = "more polls were charged in one minute than the rate bound allows"
 next_action = "start the console again"
 source = "tools/oa-regional-session/src/operator.rs"
 failure = true

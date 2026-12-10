@@ -1,5 +1,5 @@
 //! Tracker findings from a security review, each as a test that fails while the finding is
-//! open. They are ignored so the suite stays green; remove the `ignore` with the fix.
+//! open. A finding still open is ignored so the suite stays green; the `ignore` goes with the fix.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,7 +12,8 @@ mod common;
 use common::*;
 use oa_track::{
     output_len, output_new, tracker_live, tracker_moves_active, tracker_new, tracker_stats,
-    tracker_update, Measurement, TrackerConfig, DEFAULT_CONFIG, M_HAS_VEL, O_MOVE_UNCONFIRMED,
+    tracker_update, Measurement, TrackerConfig, DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL,
+    O_MOVE_UNCONFIRMED,
 };
 
 const S: i64 = 1_000_000_000;
@@ -39,10 +40,13 @@ fn displaced(m: &Measurement, d_lat_deg: f64) -> Measurement {
     f
 }
 
-/// Finding F2: forged addresses fill the whole track table, then a real aircraft is refused.
-// REQ: OA-TRK-015
+/// Finding F2, closed by OA-TRK-450: forged addresses (nothing backs them) cannot fill the table.
+/// 4,096 forged addresses with two reports each are offered; they take the table down to the reserve
+/// of 512 places, the rest are refused and counted, and a real aircraft that a flight plan backs is
+/// taken and confirmed. An unbacked real newcomer shares the pool with the forged ones; that limit is
+/// measured in `crates/oa-track-core/tests/flood_bound.rs`.
+// REQ: OA-TRK-015, OA-TRK-450
 #[test]
-#[ignore = "security finding, open: a flood of forged addresses holds the table for the confirmation window (OA-TRK-015 limit)"]
 fn forged_addresses_cannot_lock_a_real_aircraft_out_of_the_table() {
     let cfg = TrackerConfig {
         out_capacity: 1 << 16,
@@ -54,10 +58,20 @@ fn forged_addresses_cannot_lock_a_real_aircraft_out_of_the_table() {
     let mut rng = Rng(5);
     for i in 0..cfg.max_tracks as u32 {
         for s in [0.0, 1.0] {
-            tracker_update(&mut t, &aircraft(0xB0_0000 + i, s, &mut rng), &mut out);
+            let mut forged = aircraft(0xB0_0000 + i, s, &mut rng);
+            forged.flags &= !M_CORROBORATED;
+            tracker_update(&mut t, &forged, &mut out);
         }
     }
-    assert_eq!(tracker_live(&t).len(), cfg.max_tracks);
+    let st = tracker_stats(&t);
+    // The tracker is new, so the 120 s without a bucket apply and forged pairs confirm: they stop at
+    // the reserve of 512 places that only backed aircraft may use.
+    assert!(
+        tracker_live(&t).len() + 512 <= cfg.max_tracks,
+        "{} forged tracks held",
+        tracker_live(&t).len()
+    );
+    assert!(st.pool_refused > 0);
     for s in 2..8 {
         tracker_update(&mut t, &aircraft(REAL, f64::from(s), &mut rng), &mut out);
     }

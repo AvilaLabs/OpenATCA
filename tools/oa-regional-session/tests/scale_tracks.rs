@@ -82,20 +82,23 @@ fn the_scale_profile_is_the_largest_offline_envelope() {
 // The big tables of the scale profile, each from the traffic it admits (derivations at the
 // functions in `surveillance`), and each above the peak measured at 10,000 aircraft over CONUS in
 // 600 s (seed 20261201): 15,907 candidate pairs, 351 open alerts, 14,100 output rows over CONUS,
-// and 202,169 pairs and 7,186 open alerts in the dense variant. The candidate table and the open
-// alerts are at least four times the densest peak, the output table fifty times the frame peak
+// and 202,169 pairs and 7,186 open alerts in the dense variant. The open alerts are at least four
+// times the densest peak, the candidate table ten times the 13,750 pairs of the 17 Nov whole-US
+// hour (OA-CA-073), the output table fifty times the frame peak
 // (it holds a 60 s gap, OA-REG-061, so it does not shrink with the peak). Every pair of 12,288
-// tracks is 75,491,328, the work budget 8,388,608.
+// tracks is 75,491,328, the work budget 1,572,864.
 // Mutation killed: any constant or comparison in the four sizing functions.
 // REQ: OA-REG-061
 #[test]
 fn the_scale_profile_tables_are_sized_from_the_traffic_it_admits() {
     let profile = RegionalRunProfile::scale_tracks().surveillance;
-    assert_eq!(profile.max_ca_work_per_frame, 8_388_608);
-    assert_eq!(profile.max_candidate_pairs, 1_048_576);
+    assert_eq!(profile.max_ca_work_per_frame, 1_572_864);
+    assert_eq!(profile.max_candidate_pairs, 140_000);
     assert_eq!(profile.max_open_alerts, 32_768);
     assert_eq!(profile.max_drain_rows, 20_480);
-    assert!(profile.max_candidate_pairs >= 4 * 202_169);
+    // 10 times the 13,750 pairs a cycle of the 17 Nov whole-US hour peaked at; 6 times its grid work.
+    assert!(profile.max_candidate_pairs >= 10 * 13_750);
+    assert!(profile.max_ca_work_per_frame >= 6 * 260_420);
     assert!(profile.max_open_alerts >= 4 * 7_186);
     // One frame's rows: a tick of every track and a cutoff's updates, 10,000 + 8,192 at the least.
     assert!(profile.max_drain_rows >= frame_drain_rows(10_000));
@@ -110,8 +113,13 @@ fn the_scale_profile_tables_are_sized_from_the_traffic_it_admits() {
         CANDIDATE_TABLE_CEILING
     );
     assert_eq!(
-        required_candidate_capacity(1_448, u64::MAX),
-        candidate_capacity(1_448, u64::MAX)
+        required_candidate_capacity(529, u64::MAX),
+        candidate_capacity(529, u64::MAX)
+    );
+    // 530 tracks have 140,185 pairs, above the ceiling of 140,000.
+    assert_eq!(
+        required_candidate_capacity(530, u64::MAX),
+        CANDIDATE_TABLE_CEILING
     );
     // The pairs one cycle can find: the smaller of all pairs and the work budget, on both sides.
     assert_eq!(candidate_capacity(100, 4_950), 4_950);
@@ -304,9 +312,11 @@ fn a_gap_of_any_length_is_taken_on_a_table_of_one_cutoff() {
     // 30 s gap of 300 aircraft gives about 9,000 tick rows, and a table of exactly the tracks
     // (one tick row each at the cutoff) takes it. Every aircraft is still tracked (coasting, not
     // dropped: the tracker drops one only after 60 s without an update).
+    // 300 aircraft that nothing backs need a table of 300 plus its reserve (OA-TRK-450): 342 places
+    // keep a reserve of 42 (an eighth), so 342 - 42 = 300 unbacked aircraft are tracked.
     let mut small = RegionalRunProfile::scale_tracks();
-    small.surveillance.max_tracks = 300;
-    small.surveillance.max_drain_rows = 300;
+    small.surveillance.max_tracks = 342;
+    small.surveillance.max_drain_rows = 342;
     let taken = gap_probe(&small_gap_config(), small, 30).unwrap();
     assert_eq!(taken.refusal, None);
     assert_eq!(taken.tracks_before, 300);

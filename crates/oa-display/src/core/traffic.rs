@@ -1557,6 +1557,9 @@ pub struct TrafficBlockPolicy {
     pub ground: TrafficGround,
     /// A flight plan claims this aircraft but is not shown: tag `FP?` at every detail level.
     pub flight_plan_in_doubt: bool,
+    /// The identity claims against this aircraft ([`CLAIM_ADDRESS`], [`CLAIM_CALLSIGN`]): tags
+    /// `ADR?` and `CS2?` at every detail level, after the tags of the flags.
+    pub identity_claims: u8,
     /// The flight's assigned altitude, feet, when it has one single level: the reference of the
     /// altitude conformance check, never drawn by the block itself.
     pub assigned_ft: Option<i32>,
@@ -1566,6 +1569,17 @@ pub struct TrafficBlockPolicy {
     /// has no such view or the view names no owner. The session folds it against its scope unit.
     pub owner_unit: Option<[u8; 8]>,
 }
+
+/// [`TrafficBlockPolicy::identity_claims`]: the address was reported from two places no aircraft
+/// could have flown between, out and back (OA-TRK-448); tag `ADR?`. The tags of the identity claims
+/// are carried by the block policy and not by [`Target::flags`], whose sixteen bits are all in use.
+pub const CLAIM_ADDRESS: u8 = 1;
+/// Two live addresses carry one usable callsign and are not a formation (OA-TRK-448); tag `CS2?`.
+pub const CLAIM_CALLSIGN: u8 = 2;
+
+/// A callsign changed and changed back within 60 s (OA-TRK-448): the block shows the address and
+/// the tag `CS?` of the callsign conflict ([`T_CS_CONFLICT`]), which [`policy_flags`] raises.
+pub const CLAIM_CS_CHANGED: u8 = 4;
 
 /// Both ground bits (128 and 256); a test checks it against the two flags.
 const GROUND_FLAGS: u16 = 0b1_1000_0000;
@@ -1584,12 +1598,14 @@ pub fn effective_flags(flags: u16, ground: TrafficGround) -> u16 {
 /// The flags a block shows: [`effective_flags`], and [`T_FLIGHT_PLAN_DOUBT`] when the policy says
 /// a flight plan is in doubt.
 pub fn policy_flags(flags: u16, policy: &TrafficBlockPolicy) -> u16 {
-    let flags = effective_flags(flags, policy.ground);
+    let mut flags = effective_flags(flags, policy.ground);
     if policy.flight_plan_in_doubt {
-        flags | T_FLIGHT_PLAN_DOUBT
-    } else {
-        flags
+        flags |= T_FLIGHT_PLAN_DOUBT;
     }
+    if policy.identity_claims & CLAIM_CS_CHANGED != 0 {
+        flags |= T_CS_CONFLICT;
+    }
+    flags
 }
 
 /// True when the short tag line of an altitude-only or symbol-only block has anything to say.
@@ -1816,6 +1832,8 @@ struct BlockExtras<'a> {
     mark: bool,
     look: Look,
     destination: Option<[u8; 4]>,
+    /// [`TrafficBlockPolicy::identity_claims`] of the target.
+    claims: u8,
 }
 
 impl BlockExtras<'_> {
@@ -2223,8 +2241,25 @@ pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, meas_age_s: u16, r95_unknown
     tags_text(b, flags & DOUBT_FLAGS, meas_age_s, false, r95_unknown);
 }
 
+/// Adds the tags of the identity claims to the tag row in `b`, space separated.
+pub fn claim_tags_text(b: &mut TextBuf, claims: u8) {
+    for (bit, tag) in [(CLAIM_ADDRESS, "ADR?"), (CLAIM_CALLSIGN, "CS2?")] {
+        if claims & bit != 0 {
+            if !text_is_empty(b) {
+                text_push_char(b, b' ');
+            }
+            text_push_str(b, tag);
+        }
+    }
+}
+
+/// True when the tag line of a block has anything to say: [`doubt_tags_present`] or an identity claim.
+pub fn doubt_or_claim_present(flags: u16, claims: u8) -> bool {
+    doubt_tags_present(flags) || claims & CLAIM_ADDRESS != 0 || claims & CLAIM_CALLSIGN != 0
+}
+
 /// The tags [`tags_text`] can write, in its order, then the point-out tag the block adds.
-const TAG_WORDS: [&str; 18] = [
+const TAG_WORDS: [&str; 20] = [
     "CST",
     "OLD?",
     "UNC",
@@ -2242,6 +2277,8 @@ const TAG_WORDS: [&str; 18] = [
     "DUP",
     "R95?",
     "REACQ",
+    "ADR?",
+    "CS2?",
     POINT_OUT_TAG,
 ];
 
@@ -2699,6 +2736,7 @@ fn draw_data_block(
     if detail == TrafficBlockDetail::SymbolOnly {
         // No altitude and no flight view: only the doubt tags, when there are any.
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
+        claim_tags_text(&mut text, extras.claims);
         return block_line(list, &mut at, &text, ink, align, bpx, stats);
     }
     if detail == TrafficBlockDetail::Full {
@@ -2737,6 +2775,7 @@ fn draw_data_block(
     } else {
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
     }
+    claim_tags_text(&mut text, extras.claims);
     if extras.pointout {
         if !text_is_empty(&text) {
             text_push_char(&mut text, b' ');
@@ -2811,6 +2850,7 @@ fn draw_eram_block(
     }
     if detail == TrafficBlockDetail::SymbolOnly {
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
+        claim_tags_text(&mut text, extras.claims);
         return block_line(list, &mut at, &text, ink, align, bpx, stats);
     }
     let limited = extras.owner == Some(Ownership::NotOwned);
@@ -2853,6 +2893,7 @@ fn draw_eram_block(
     } else {
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
     }
+    claim_tags_text(&mut text, extras.claims);
     if extras.pointout {
         if !text_is_empty(&text) {
             text_push_char(&mut text, b' ');
@@ -3233,6 +3274,10 @@ fn extras_for<'a>(
         mark: st.unknown_mark && owner.is_none(),
         look: marks.look,
         destination: entry_of(marks.destinations, addr, |e| e.address).map(|e| e.text),
+        claims: marks
+            .policy
+            .and_then(|p| entry_of(p, addr, |e| e.address))
+            .map_or(0, |e| e.identity_claims),
     }
 }
 
@@ -3318,6 +3363,7 @@ pub fn build_symbols_not_operational_for_images(
             mark: false,
             look: Look::Product,
             destination: None,
+            claims: 0,
         };
         draw_target_markers(l, (proj, ell), c, t, st, &extras, &mut stats)?;
         if ringed.binary_search(&t.addr).is_ok() {

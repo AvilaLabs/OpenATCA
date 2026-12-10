@@ -114,6 +114,10 @@ name = "regional-recording-import"
 path = "src/bin/regional-recording-import.rs"
 
 [[bin]]
+name = "regional-identity-measure"
+path = "src/bin/regional-identity-measure.rs"
+
+[[bin]]
 name = "regional-bundle"
 path = "src/bin/regional-bundle.rs"
 

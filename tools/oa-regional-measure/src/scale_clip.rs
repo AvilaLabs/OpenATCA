@@ -1208,6 +1208,7 @@ mod tests {
             cpu_ns: 0,
             wait_ns: 0,
             ca_reference_ns: 0,
+            ca_track_work_max: 0,
             stage_ns: [0; crate::stage_clock::STAGE_COUNT],
             pass_counts: Default::default(),
             shadow: Default::default(),
@@ -1504,6 +1505,28 @@ mod tests {
     // REQ: OA-REG-069
     #[test]
     fn a_refused_cutoff_names_its_second() {
+        // The runtime has no quarantine for a weather item, so a cutoff holding one is refused.
+        let run = run_clip_events(&config(), |sink| {
+            for event in events_at(1) {
+                sink(event)?;
+            }
+            let mut weather = events_at(1).remove(0);
+            weather.source = crate::input::SourceKind::Weather;
+            sink(weather)?;
+            for event in events_at(2) {
+                sink(event)?;
+            }
+            Ok(None)
+        });
+        let text = run.err().expect("a weather item is refused");
+        assert!(text.starts_with("second 0: "), "{text}");
+    }
+
+    // A cutoff of more events than the limit from one source is taken without the excess and is not
+    // refused (OA-TRK-451).
+    // REQ: OA-REG-069
+    #[test]
+    fn a_cutoff_over_the_limit_is_taken_without_its_excess() {
         let one = events_at(1).remove(0);
         let run = run_clip_events(&config(), |sink| {
             for _ in 0..=crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT {
@@ -1514,8 +1537,7 @@ mod tests {
             }
             Ok(None)
         });
-        let text = run.err().expect("a cutoff past the event limit is refused");
-        assert!(text.starts_with("second 0: "), "{text}");
+        assert!(run.is_ok(), "{:?}", run.err());
     }
 
     // REQ: OA-REG-069

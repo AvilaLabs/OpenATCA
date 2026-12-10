@@ -89,7 +89,7 @@ fn scale_memory_rows_come_from_size_of_and_the_buffers() {
     // A table sized to the profile reserves more than the run used.
     let pairs = row("CA candidate pairs");
     assert_eq!(pairs.holder, RUNTIME);
-    assert_eq!(pairs.elem_bytes, 16);
+    assert_eq!(pairs.elem_bytes, 24);
     assert!(pairs.reserved_bytes > pairs.peak_used_bytes);
     // The structures private to other crates are in the report: the flight key indexes (three
     // power-of-two cell arrays of 4 bytes) and the scope's target set, scene index and scratch.

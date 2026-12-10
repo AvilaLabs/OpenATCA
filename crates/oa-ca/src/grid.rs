@@ -17,7 +17,9 @@ use alloc::vec::Vec;
 
 use crate::solve::vertical_span;
 use crate::state::{CaState, Cand};
-use crate::types::{CycleStats, COAST_V_ALLOWANCE_FT, F_COAST, F_UNCERTAIN};
+use crate::types::{
+    CaTrack, CycleStats, COAST_V_ALLOWANCE_FT, F_COAST, F_UNBACKED, F_UNCERTAIN, F_UNSCANNED,
+};
 
 /// Metres of a degree of latitude, a lower bound over the sphere the tool measures on.
 pub(crate) const M_PER_DEG_LOW: f64 = 110_900.0;
@@ -314,6 +316,17 @@ pub(crate) fn finds_slow_pair(wi: f64, i: usize, wj: f64, j: usize) -> bool {
     wj < wi || (wj == wi && j > i)
 }
 
+/// The rank of a candidate pair: 0 when either track is backed, else 1 plus the distance of the
+/// pair's key from the rotation cursor (the keys of the tracks are in address order).
+fn pair_rank(rot: u64, a: &CaTrack, b: &CaTrack) -> u64 {
+    if (a.flags & b.flags) & F_UNBACKED == 0 {
+        return 0;
+    }
+    (u64::from(a.addr) << 32 | u64::from(b.addr))
+        .wrapping_sub(rot)
+        .saturating_add(1)
+}
+
 /// Tests the pair of tracks `lo < hi`: the flat or chord separation against the pair's own
 /// radius, then the vertical prefilter, and appends it to the candidates if it passes.
 fn scan_pair(st: &mut CaState, stats: &mut CycleStats, lo: usize, hi: usize) {
@@ -352,6 +365,7 @@ fn scan_pair(st: &mut CaState, stats: &mut CycleStats, lo: usize, hi: usize) {
         }
         stats.candidates += 1;
         let c = Cand {
+            rank: pair_rank(st.rot, &oi, oj),
             d2: d2 as u64,
             i: lo as u32,
             j: hi as u32,
@@ -397,119 +411,177 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
     let (cut, vslow, rslow) = reach_of_slow(st);
     let budget = st.cfg.work_budget;
     let mut work = 0u64;
-    'tracks: for i in 0..n {
+    st.track_work_max = 0;
+    // Each cycle starts at the first track the last one did not reach (by address, for the tracks
+    // change between cycles), so a stack of tracks that spends the budget cannot hold the tracks
+    // after it unscanned for ever (OA-CA-073). A track with no address at or above it starts at
+    // the first.
+    let start = if n == 0 || st.scan_from == 0 {
+        0
+    } else {
+        st.obs.partition_point(|o| o.addr < st.scan_from) % n
+    };
+    let mut reached_all = true;
+    'tracks: for step in 0..n {
+        let i = (start + step) % n;
         let (Some(oi), Some(vi)) = (st.obs.get(i).copied(), st.speed.get(i).copied()) else {
             break;
         };
-        let wi = weight(st, vi, oi.r95_m);
-        let fast_i = wi > cut;
-        let ri = f64::from(oi.r95_m);
-        let search = if fast_i {
-            cheap_radius(st, vi, vmax, ri, rmax)
-        } else {
-            slow_search_radius(st, vi, ri, vslow, rslow, wi)
-        };
-        let rdeg = search / M_PER_DEG_LOW;
-        let la = lat_band(st, oi.lat_deg);
-        // Bands either side the radius can reach; at least one, at most all of them.
-        let k = (oa_math::max_f64(oa_ieee::ceil(rdeg / st.band_deg), 1.0) as usize).min(n_bands);
-        let b0 = la.saturating_sub(k);
-        let b1 = if la + k > last { last } else { la + k };
-        let mut cmin = 1.0f64;
-        for b in b0..=b1 {
-            if work >= budget {
-                stats.tracks_unscanned = (n - i) as u64;
-                break 'tracks;
-            }
-            work += 1;
-            let c = st.cos_edge.get(b).copied().unwrap_or(0.0);
-            if c < cmin {
-                cmin = c;
-            }
-        }
-        // Half-width of the longitude window, degrees; 360 takes every cell of a band.
-        let w = if cmin > 0.02 { rdeg / cmin } else { 360.0 };
-        // The window's edges as fractions of a turn, the same for every band.
-        let turn_lo = (oi.lon_deg - w + 180.0) / 360.0;
-        let turn_hi = (oi.lon_deg + w + 180.0) / 360.0;
-        // Positions in `keys` never go back from one band to the next: every cell of a band is
-        // above every cell of the band before it. `floor` is the least position a search in the
-        // current band can return, `next_floor` the greatest position a piece of it ended at.
-        let (mut floor, mut next_floor) = (0usize, 0usize);
-        for lb in b0..=b1 {
-            let nl = i64::from(st.lon_cells.get(lb).copied().unwrap_or(1));
-            let first = u64::from(st.first_cell.get(lb).copied().unwrap_or(0));
-            let lo = floor_i64(turn_lo * nl as f64);
-            let hi = floor_i64(turn_hi * nl as f64);
-            let (lo, hi) = if hi - lo + 1 >= nl {
-                (0, nl - 1)
+        let track_start = work;
+        'track: {
+            let wi = weight(st, vi, oi.r95_m);
+            let fast_i = wi > cut;
+            let ri = f64::from(oi.r95_m);
+            let search = if fast_i {
+                cheap_radius(st, vi, vmax, ri, rmax)
             } else {
-                (lo, hi)
+                slow_search_radius(st, vi, ri, vslow, rslow, wi)
             };
-            // The window `lo..=hi` is cut where it crosses a multiple of `nl` (the wrap of the
-            // band; at most once, as it is under `nl` cells wide): each piece is a run of
-            // consecutive cell numbers, and the keys are sorted by cell number. A piece costs one
-            // unit, the search for the first key at or after its first cell, and then every key
-            // up to its last cell is met at one unit each; a cell with no track is not visited and
-            // costs nothing. The old scan paid one unit for every cell of the piece, empty or not,
-            // and a piece has at least one cell, so this never costs more than the old scan did,
-            // and finds the same tracks in the same order (the cells of the window in order, the
-            // tracks of a cell by number).
-            let mut at = lo;
-            while at <= hi {
-                let wrap = i64::div_euclid(at, nl)
-                    .saturating_add(1)
-                    .saturating_mul(nl)
-                    .saturating_sub(1);
-                let end = core::cmp::min(wrap, hi);
-                let c_lo = first + i64::rem_euclid(at, nl) as u64;
-                let c_hi = first + i64::rem_euclid(end, nl) as u64;
+            let rdeg = search / M_PER_DEG_LOW;
+            let la = lat_band(st, oi.lat_deg);
+            // Bands either side the radius can reach; at least one, at most all of them.
+            let k =
+                (oa_math::max_f64(oa_ieee::ceil(rdeg / st.band_deg), 1.0) as usize).min(n_bands);
+            let b0 = la.saturating_sub(k);
+            let b1 = if la + k > last { last } else { la + k };
+            let mut cmin = 1.0f64;
+            for b in b0..=b1 {
                 if work >= budget {
-                    stats.tracks_unscanned = (n - i) as u64;
+                    stop_scan(st, stats, start, step, n);
+                    reached_all = false;
                     break 'tracks;
                 }
+                if work - track_start >= TRACK_WORK_CAP {
+                    mark_unscanned(st, i);
+                    stats.tracks_unscanned += 1;
+                    break 'track;
+                }
                 work += 1;
-                let mut p = lower_bound_from(&st.keys, floor, c_lo << 32);
-                while let Some(&key) = st.keys.get(p) {
-                    if key >> 32 > c_hi {
-                        break;
-                    }
+                let c = st.cos_edge.get(b).copied().unwrap_or(0.0);
+                if c < cmin {
+                    cmin = c;
+                }
+            }
+            // Half-width of the longitude window, degrees; 360 takes every cell of a band.
+            let w = if cmin > 0.02 { rdeg / cmin } else { 360.0 };
+            // The window's edges as fractions of a turn, the same for every band.
+            let turn_lo = (oi.lon_deg - w + 180.0) / 360.0;
+            let turn_hi = (oi.lon_deg + w + 180.0) / 360.0;
+            // Positions in `keys` never go back from one band to the next: every cell of a band is
+            // above every cell of the band before it. `floor` is the least position a search in the
+            // current band can return, `next_floor` the greatest position a piece of it ended at.
+            let (mut floor, mut next_floor) = (0usize, 0usize);
+            for lb in b0..=b1 {
+                let nl = i64::from(st.lon_cells.get(lb).copied().unwrap_or(1));
+                let first = u64::from(st.first_cell.get(lb).copied().unwrap_or(0));
+                let lo = floor_i64(turn_lo * nl as f64);
+                let hi = floor_i64(turn_hi * nl as f64);
+                let (lo, hi) = if hi - lo + 1 >= nl {
+                    (0, nl - 1)
+                } else {
+                    (lo, hi)
+                };
+                // The window `lo..=hi` is cut where it crosses a multiple of `nl` (the wrap of the
+                // band; at most once, as it is under `nl` cells wide): each piece is a run of
+                // consecutive cell numbers, and the keys are sorted by cell number. A piece costs one
+                // unit, the search for the first key at or after its first cell, and then every key
+                // up to its last cell is met at one unit each; a cell with no track is not visited and
+                // costs nothing. The old scan paid one unit for every cell of the piece, empty or not,
+                // and a piece has at least one cell, so this never costs more than the old scan did,
+                // and finds the same tracks in the same order (the cells of the window in order, the
+                // tracks of a cell by number).
+                let mut at = lo;
+                while at <= hi {
+                    let wrap = i64::div_euclid(at, nl)
+                        .saturating_add(1)
+                        .saturating_mul(nl)
+                        .saturating_sub(1);
+                    let end = core::cmp::min(wrap, hi);
+                    let c_lo = first + i64::rem_euclid(at, nl) as u64;
+                    let c_hi = first + i64::rem_euclid(end, nl) as u64;
                     if work >= budget {
-                        stats.tracks_unscanned = (n - i) as u64;
+                        stop_scan(st, stats, start, step, n);
+                        reached_all = false;
                         break 'tracks;
                     }
-                    work += 1;
-                    p += 1;
-                    let j = (key & 0xFFFF_FFFF) as usize;
-                    let Some(oj) = st.obs.get(j) else {
-                        continue;
-                    };
-                    let wj = weight(st, st.speed.get(j).copied().unwrap_or(0.0), oj.r95_m);
-                    let fast_j = wj > cut;
-                    // The finder: the one that is fast if only one is; of two that are not fast
-                    // the one that weighs more (the lower number if alike); two fast tracks can
-                    // be one, and `j` is above `i` for the finder.
-                    let mine = match (fast_i, fast_j) {
-                        (true, false) => true,
-                        (false, true) => false,
-                        (true, true) => j > i,
-                        (false, false) => finds_slow_pair(wi, i, wj, j),
-                    };
-                    if mine {
-                        scan_pair(st, stats, i.min(j), i.max(j));
+                    if work - track_start >= TRACK_WORK_CAP {
+                        mark_unscanned(st, i);
+                        stats.tracks_unscanned += 1;
+                        break 'track;
                     }
+                    work += 1;
+                    let mut p = lower_bound_from(&st.keys, floor, c_lo << 32);
+                    while let Some(&key) = st.keys.get(p) {
+                        if key >> 32 > c_hi {
+                            break;
+                        }
+                        if work >= budget {
+                            stop_scan(st, stats, start, step, n);
+                            reached_all = false;
+                            break 'tracks;
+                        }
+                        if work - track_start >= TRACK_WORK_CAP {
+                            mark_unscanned(st, i);
+                            stats.tracks_unscanned += 1;
+                            break 'track;
+                        }
+                        work += 1;
+                        p += 1;
+                        let j = (key & 0xFFFF_FFFF) as usize;
+                        let Some(oj) = st.obs.get(j) else {
+                            continue;
+                        };
+                        let wj = weight(st, st.speed.get(j).copied().unwrap_or(0.0), oj.r95_m);
+                        let fast_j = wj > cut;
+                        // The finder: the one that is fast if only one is; of two that are not fast
+                        // the one that weighs more (the lower number if alike); two fast tracks can
+                        // be one, and `j` is above `i` for the finder.
+                        let mine = match (fast_i, fast_j) {
+                            (true, false) => true,
+                            (false, true) => false,
+                            (true, true) => j > i,
+                            (false, false) => finds_slow_pair(wi, i, wj, j),
+                        };
+                        if mine {
+                            scan_pair(st, stats, i.min(j), i.max(j));
+                        }
+                    }
+                    next_floor = next_floor.max(p);
+                    // The next piece starts after `end`; there is none at the largest `i64`.
+                    let Some(next) = end.checked_add(1) else {
+                        break;
+                    };
+                    at = next;
                 }
-                next_floor = next_floor.max(p);
-                // The next piece starts after `end`; there is none at the largest `i64`.
-                let Some(next) = end.checked_add(1) else {
-                    break;
-                };
-                at = next;
+                floor = next_floor;
             }
-            floor = next_floor;
         }
+        st.track_work_max = st.track_work_max.max(work - track_start);
+    }
+    if reached_all {
+        st.scan_from = 0;
     }
     stats.grid_work = work;
+}
+
+/// Marks the track at `i` as not reached this cycle.
+fn mark_unscanned(st: &mut CaState, i: usize) {
+    if let Some(o) = st.obs.get_mut(i) {
+        o.flags |= F_UNSCANNED;
+    }
+}
+
+/// The scan ran out of work at the track `step` places after `start`: the tracks from it on (in
+/// the order of the scan) are unscanned, and the next cycle starts at the first of them.
+fn stop_scan(st: &mut CaState, stats: &mut CycleStats, start: usize, step: usize, n: usize) {
+    stats.tracks_unscanned += (n - step) as u64;
+    for k in step..n {
+        let at = (start + k) % n;
+        mark_unscanned(st, at);
+        if k == step {
+            st.scan_from = st.obs.get(at).map_or(0, |o| o.addr);
+        }
+    }
 }
 
 /// `oa_ieee::floor(x) as i64`, without the call: the integer part of `x` taken toward zero, one
@@ -601,6 +673,13 @@ fn keep_nearest(v: &mut alloc::vec::Vec<Cand>, cap: usize, c: Cand) -> bool {
     // The old largest went out in place of `c`.
     false
 }
+
+/// The most work one track's search may spend in a cycle (OA-CA-073), 10 times the 672 units of the
+/// busiest track of the 17 Nov whole-US hour (p99 512): a stack of tracks on one spot finds each
+/// other at a cost that grows with the square of the stack, and a track past this stops and is
+/// counted unscanned. Every track is visited within `ceil(tracks x TRACK_WORK_CAP / work budget)`
+/// cycles, since each cycle takes at least `work budget / TRACK_WORK_CAP` of them.
+pub(crate) const TRACK_WORK_CAP: u64 = 6_720;
 
 /// The exact pair radius, metres: beyond it two tracks cannot be inside the largest minimum and
 /// both 95 % radii at any time in the look-ahead, with a margin of 1 % for the scale of the
@@ -724,6 +803,7 @@ pub(crate) mod legacy {
                             }
                             stats.candidates += 1;
                             let c = Cand {
+                                rank: pair_rank(st.rot, &oi, oj),
                                 d2: d2 as u64,
                                 i: i as u32,
                                 j: j as u32,
@@ -745,7 +825,7 @@ mod tests {
     //! The pair tests against the exact ones, on deterministic scatters (the geometry is not
     //! proved: it rests on the trigonometry of `oa_math`, which the Kani harnesses do not reach).
     use super::*;
-    use crate::types::{CaTrack, AIRBORNE};
+    use crate::types::AIRBORNE;
     use oa_geo::aeqd::{frame_new, project};
 
     struct Lcg(u64);

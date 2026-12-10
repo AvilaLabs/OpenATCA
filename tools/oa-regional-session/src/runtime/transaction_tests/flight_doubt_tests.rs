@@ -73,6 +73,59 @@ fn drawn_after(flights: &[(u128, u8, &str)], scan_seconds: &[i64]) -> Vec<String
         .collect()
 }
 
+/// One active flight at `address` with the callsign `N123AB` and the route `KAAA` to `arrival`.
+fn route_flight_rows(
+    receipt_ns: i64,
+    gufi: u128,
+    first_sequence: u32,
+    address: u32,
+    arrival: &str,
+) -> Vec<NormalizedEvent> {
+    [
+        format!("FLIGHT\tPLAN\tPLAN{gufi:08}\t{ACTIVE}"),
+        "FLIGHT\tADDRESS".to_owned(),
+        format!("FLIGHT\tIDENTITY_PARTIAL\tN123AB\tKAAA\t{arrival}"),
+    ]
+    .iter()
+    .zip(first_sequence..)
+    .map(|(body, sequence)| {
+        parse_event_line(&format!(
+            "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tFLIGHT\t{gufi:032x}\t{address:06x}\tZAU\t{body}"
+        ))
+        .expect("valid synthetic flight row")
+    })
+    .collect()
+}
+
+/// The drawn text rows after four scans of the track `N123AB`, the first carrying the rows of two
+/// flights of route `KAAA` to `KBBB`: the first at the track's address, the second at another
+/// address and to `second_arrival`.
+fn drawn_with_two_routes(second_arrival: &str) -> Vec<String> {
+    let mut runtime = runtime_with_centre(*b"ZAU\0");
+    for second in 1..=4_i64 {
+        let receipt_ns = second * surveillance::SECOND_NS;
+        let mut batch = scan_batch(receipt_ns, &[]);
+        if second == 1 {
+            batch
+                .events
+                .extend(route_flight_rows(receipt_ns, 1, 2, TRACK_ADDRESS, "KBBB"));
+            batch.events.extend(route_flight_rows(
+                receipt_ns,
+                2,
+                5,
+                TRACK_ADDRESS + 1,
+                second_arrival,
+            ));
+        }
+        regional_step(&mut runtime, &batch).expect("one track frame");
+    }
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("runtime text rows")
+        .into_iter()
+        .map(|row| row.text)
+        .collect()
+}
+
 const FOUR_SCANS: [i64; 4] = [1, 2, 3, 4];
 const ACTIVE: u8 = oa_flight::ST_ACTIVE;
 
@@ -202,4 +255,18 @@ fn a_plan_is_found_alone_only_with_one_claimant_and_one_view() {
     assert!(!plan_found_alone(result(0, 1)));
     assert!(!plan_found_alone(result(2, 1)));
     assert!(!plan_found_alone(result(1, 2)));
+}
+
+// Two live flights hold one callsign, departure and arrival (`C_TFMS_KEY_TWICE`) and one of them
+// claims the track's address: the block says `FP?` and draws no plan callsign, as for two
+// claimants of the address. With a different arrival the keys differ: no `FP?`, the plan shown.
+// REQ: OA-TRK-448
+#[test]
+fn a_plan_key_held_by_two_live_flights_shows_fp_and_a_different_key_does_not() {
+    let twice = drawn_with_two_routes("KBBB");
+    assert!(shows_fp(&twice), "{twice:?}");
+    assert!(!shows_callsign(&twice), "{twice:?}");
+    let apart = drawn_with_two_routes("KCCC");
+    assert!(!shows_fp(&apart), "{apart:?}");
+    assert!(shows_callsign(&apart), "{apart:?}");
 }

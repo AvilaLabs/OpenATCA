@@ -34,6 +34,9 @@ pub mod hold_console;
 pub mod holds;
 #[cfg(test)]
 mod holds_tests;
+pub mod identity_book;
+pub mod identity_claims;
+pub mod identity_measure;
 pub mod input_log;
 mod input_log_codec;
 mod input_log_codec_ext;
@@ -74,6 +77,7 @@ pub mod nam_flight;
 pub mod nam_handoff;
 pub mod nam_pointout;
 pub mod operator;
+mod operator_frames;
 pub mod performance;
 pub mod probe_cycle;
 mod probe_grid;

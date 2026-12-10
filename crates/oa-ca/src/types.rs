@@ -24,6 +24,15 @@ pub const F_R95_CLAMPED: u8 = 16;
 /// from its own record of the track's radar; it only ever raises a pair's horizontal minimum, and
 /// only inside a volume whose minimum is [`THREE_NM_M`].
 pub const F_SEP_INELIGIBLE: u8 = 32;
+/// [`CaTrack::flags`]: nothing but the track's own reports supports it: no flying flight plan holds
+/// its address and no radar plot of the address lies within 3 NM (OA-TRK-450). Set by the shell. A
+/// pair of two such tracks ranks after every other pair when the candidate table overflows, and
+/// is taken in a rotation across cycles, so none waits for ever (OA-CA-073).
+pub const F_UNBACKED: u8 = 64;
+/// [`CaTrack::flags`] of a row the cycle holds, never one the shell gives: the grid scan did not
+/// reach the track this cycle (its work ran out, or the track met its own limit). A bit the shell
+/// sets on a row is cleared when the row is loaded.
+pub const F_UNSCANNED: u8 = 128;
 /// 3 nautical miles, metres: a volume whose horizontal minimum is this is a 3 NM separation area.
 pub const THREE_NM_M: f64 = 5556.0;
 /// 5 nautical miles, metres: the minimum of a pair in a 3 NM area with a track not eligible.

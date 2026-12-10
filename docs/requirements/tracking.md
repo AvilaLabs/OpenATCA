@@ -87,11 +87,9 @@
   capacity are refused and counted one by one, output rows past the table capacity are counted, and track
   log entries past the log capacity are counted. A full table refuses new tracks and counts them, and the
   condition is visible to the controller (OA-REG-037: `TRACKS NOT SHOWN <n>` in every frame that has a
-  refusal). Limit: a flood of fresh forged addresses can hold every free slot for up to the confirmation
-  window (60 s for an ICAO address), and real newcomers are refused and counted meanwhile. Ending a
-  tentative track for room does not fix this, since it also ends tracks of real aircraft that could still
-  confirm (measured on the sparse ghost scenario of the ICAO window scoring test). A fix needs a way to
-  tell real newcomers from forged ones at admission, which is open.
+  refusal). A flood of fresh forged addresses is bounded by OA-TRK-450: each source's aircraft that
+  nothing backs are held to a pool and a reserve of places is kept for aircraft that something backs. The
+  limit that remains is stated there.
 - **OA-TRK-016** Two aircraft crossing 120 m apart keep their own addresses and each stays within 50 m
   of its own truth: identity is the address, never the kinematics.
 - **OA-TRK-017** After the tracker is built, every tracker-owned vector keeps its capacity through a run with
@@ -169,6 +167,163 @@
     `init_window_extended`.
   - **Evidence.** On scored scenarios where a garbled address recurs on a real track in 30% of its
     reports, the window adds no false track.
+- **OA-TRK-448** A track whose address or callsign is claimed from two places says so, for 60 s, on its data
+  block (OA-DSP-173), and nothing else about it changes: no position, association, gate, alert or output row.
+  - **Two sources are not told apart.** A normalized position event carries no source identity (it has the source
+    kind and the centre only) and the session gives every ADS-B measurement sensor 1, so two ADS-B sources, two
+    receivers or two feeds, cannot be told apart today. The claims below are therefore found from the reports
+    themselves, whichever feed carried them. Radar disagreement with an address is `RADAR?` (the
+    fusion), and two radars on one radar-only track are `2AC?` (OA-TRK-429, OA-TRK-431); this requirement adds
+    what neither covers.
+  - **Address, `ADR?`.** A report of the address implies a speed over 1,000 kt and a distance over 1 nm from the
+    address's previous report (a jump), and a later report within 30 s of the jump is within 1 nm of the position
+    before it (the jump back). The claim lasts 60 s from the jump back. One jump alone is a move and stays
+    `MOV?` (OA-TRK-348). Reports are taken in source-time order; a report not newer than the last is ignored.
+  - **Callsign changed, `CS?`.** An address reports callsign A, then B, then A again, the second A within 60 s of
+    the change to B. One change is normal and is not a claim. The claim lasts 60 s from the return; the block shows
+    the address in place of the callsign, as the callsign conflict does, and the tag `CS?`.
+  - **Callsign held twice, `CS2?`.** Two addresses each reported the same callsign within the last 60 s, the
+    callsign has a usable shape, and the pair is not a formation. A usable shape is an airline callsign (three
+    letters, a digit, then up to three letters or digits), a US registration (N, a digit 1 to 9, then up to four
+    letters or digits), five letters (a foreign registration without its hyphen) or a military tactical callsign
+    (four to six letters, then one to three digits, seven characters at most, such as BLEED31 or FFAB123).
+    Anything else is not a callsign for this rule and is counted (`callsign_not_usable`). A formation is two addresses of the US military block
+    (0xAE0000 to 0xAFFFFF) within 5 nm (9,260 m, inclusive) of each other by their last reports.
+  - **Figures and their sources.** All are ours. 1,000 kt: the repository takes it from RTCA DO-260B, 2.2.3.2.6.1
+    (the airborne ground-speed field maximum, `MAX_TRACK_SPEED_MPS`); the paragraph has not been read against the
+    standard, so the figure is ours until it is. 1 nm: the distance the tag audit already uses for two places of
+    one address. 30 s: inside one confirmation interval (20 s, `ADSB_CONFIRM_WINDOW_NS`) with margin. 60 s: the
+    drop age (OA-TRK-012), so a claim never outlives the track it describes. 5 nm: element spacing measured up to
+    2.6 km on the real hour, with margin; JO 7110.65 treats a standard formation as one aircraft. The shapes and
+    the military block are ours; the block is the US allocation of ICAO Annex 10 Vol III.
+  - **Measured on the real 17 Nov 2026 hour** (`regional-identity-measure`, CI run 48276404454): 2 out-and-back
+    jumps, 120 track-seconds on 2 tracks; 9 callsign changes back, 540 track-seconds on 9 tracks; 17 callsigns
+    held by two or more live addresses in 1,388 reports, of which 5 callsigns (1,152 reports: 00000000, AAAAAAA,
+    N, TEST, VFR) have no usable shape and 12 are usable. Of those 12, the pairs within 5 nm on military addresses
+    are formations and are left out; `CS2?` is shown 2,464 track-seconds on 9 tracks: N898PJ (456 track-seconds,
+    two addresses 593 m apart when found), FFAB123 (1,670 track-seconds, three military addresses first found
+    23,336 m apart, so not a formation), GOLD41 (120 track-seconds, 52,946 m apart) and CREEP31 (218
+    track-seconds: one of its two addresses, ADFF06, is outside the military block, so the pair is not a
+    formation however near).
+  - **Flight plans.** Two live flights claiming one address (`C_ADDRESS_TWICE`) give `FP?` on that aircraft
+    (`AmbiguousAddress`, OA-DSP-085). Two live flights with one callsign, departure and arrival
+    (`C_TFMS_KEY_TWICE`) give the same `FP?` on the aircraft whose address one of them claims, and neither plan
+    is drawn: which of the two the aircraft flies is as open as with two claimants of its address, and `FP?` is
+    what the block says for that (a plan claims the aircraft and is not shown). The doubt is read from the
+    flight table while both flights are live (`flights_sharing_tfms`), not from the conflict log, which is
+    bounded and keeps no end time.
+  - **Bounds.** The session keeps at most `max_tracks` addresses for the claims and four holders of one callsign.
+    An address or holder that does not fit is counted (`refused_full`, `holders_full`) and gets no claim.
+  - **Tests.** `identity_book.rs`: each edge of the jump (1,846 m and 1,857 m, 464 and 619 m/s), of the 30 s and
+    60 s windows (at, and one nanosecond over), of the change back and of the holders, the formation at 9,251 m and
+    9,274 m, and the full book. `identity_claims.rs`: each shape at its edges. `surveillance/tests/identity_claims_tests.rs`:
+    eight aircraft reported through `surveillance_event` to a drawn frame, `ADR?`, `CS?` and `CS2?` on the
+    blocks of the aircraft that make the claims and none on a formation pair or a placeholder callsign.
+    `oa-flight/tests/flight.rs`: `flights_sharing_tfms`; `flight_doubt_tests.rs`: `FP?` for a shared plan key.
+- **OA-TRK-449** The 60 s of OA-TRK-418, the longest time a tentative track of an ICAO address waits for
+  its second report, is a figure of ours, not one set by a standard. No FAA order, ICAO or EUROCONTROL
+  document and no DO-260B paragraph that we have read gives a time after which a first report is
+  abandoned. It is the drop age of OA-TRK-012, and 20 s (`ADSB_CONFIRM_WINDOW_NS`) is the plain window
+  the live profile takes from readsb's coverage-gap definition.
+  - **Reason.** Measured on the real recorded hour of 17 November 2026, 21:00Z (15,139 addresses,
+    4,144,535 reports; `regional-identity-measure`, CI run 48258879772 and its reruns): the second report
+    of an address came within 20 s for 14,649 addresses, in 20 to 30 s for 103, 30 to 45 s for 80, 45 to
+    60 s for 31 and after more than 60 s for 122, and never for 154. A window of 30 s would lose the 111
+    addresses of the 30 to 60 s bins that 60 s keeps, and 45 s the 31 of the last bin.
+  - **What the measurement does not say.** The 214 addresses with a gap of 20 to 60 s include real
+    aircraft that report sparsely and garbled addresses that repeat once; the reports of the two cannot
+    be told apart there. The figure is therefore kept at 60 s, not shortened, and a shorter one needs a
+    way to tell the two apart.
+  - **Limit.** The same 60 s is how long a lone forged address holds a slot (OA-TRK-015, OA-TRK-450).
+  - **Test.** `crates/oa-track-core/src/types.rs`
+    `the_icao_window_is_the_drop_age_of_sixty_seconds_and_the_live_window_twenty` holds both values.
+- **OA-TRK-450** A flood of fresh forged addresses, or of forged tracks that confirm, cannot fill the track table
+  so that real aircraft are refused: aircraft that a flight plan or a radar plot backs are never refused for it, and
+  what is refused is counted and said on the scope. An aircraft is backed (corroborated, `M_CORROBORATED` on the
+  measurement) when the session holds a flight plan for its address that is flying, or when a radar plot of the same
+  address lies within 3 nm (`EVIDENCE_NEAR_M`) of the report in the same bucket; a later backed report of a track
+  already begun backs it from then on. Everything else is unbacked.
+  - **Pool.** A source's unbacked tentative tracks are held to a pool of a quarter of the table (at least 128; a table
+    of under 256 places is a test or a toy and has no pool limit and no reserve). A new unbacked address over the pool
+    is refused and counted (`pool_refused`); a track leaves the pool when it confirms, is backed or ends. The table
+    being full is counted apart (`capacity_refused`) and is checked first. No track is ever ended to make room.
+  - **Reserve.** No unbacked address is taken, and no unbacked tentative track is confirmed, while the free places are
+    512 or fewer (an eighth of the table for a table under 2,048). A source's pool is therefore the smaller of a
+    quarter of the table and the free places above the reserve. Backed aircraft use the reserve and are refused only
+    when the table is genuinely full. A refusal for the reserve is counted in `pool_refused`; a track held tentative
+    for it is counted once in `flood_held`.
+  - **Confirmation bucket.** An unbacked tentative track that has its reports is confirmed with a token of its
+    source's bucket: 32 a second, at most 128 saved (kept in thousandths, refilled by whole thousandths so that
+    asking often loses no time). Without a token it stays tentative and is counted once in `flood_held`. Backed
+    tracks need no token.
+  - **Start-up.** In the first 120 s after the tracker's first report the buckets are not asked and the pool limit is
+    lifted, because a tracker that restarts mid-traffic is a failover and an aircraft nothing backs must not wait for
+    its track: a source's pool is then the free places above the reserve, and a tentative track already holding its
+    place is confirmed on its reports without the reserve test (confirming takes no place). Each confirmation made so
+    is counted (`flood_bypassed`). The reserve still holds at admission, so a flood that begins with the tracker can
+    hold forged tracks only as far as the reserve: the table less 512 places (an eighth under 2,048).
+  - **Table sizing.** A table of N places holds at most N - R aircraft that nothing backs (R as above), however few the
+    sources: table >= peak + R. The scale profile's 12,288 places hold the 7,300 aircraft of the busiest hour with
+    4,476 to spare above the reserve; a table of exactly the peak refuses the last R aircraft that nothing backs and says so (FLOOD HELD,
+    OA-REG-037). Past the first 120 s a single source is held to its pool, so more than a quarter of the table
+    unbacked needs several sources or a backing plan or plot.
+  - **Figures and their sources.** All ours; no standard sets an admission quota for a tracker. 32 a second and 128:
+    the births of the real 17 Nov 2026 hour after its first minute were p50 2, p95 5, p99 7, max 10 a second and at most
+    36 in any 5 s (OA-TRK-449), so 32 is 3.2 times the peak second and 128 is 3.5 times the peak 5 s. 512 places: 60 s of
+    the p99 of 7 births a second is about 420, rounded up. A quarter of the table: the share one source may hold of what
+    it can offer. 120 s: twice the 60 s drop age (OA-TRK-012), long enough that every track a restart finds in the air has
+    reported twice.
+  - **What it bounds.** After the first 120 s a source holds at most 32 x 60 + 128 = 2,048 confirmed forged tracks (they
+    live 60 s after their last report), plus its pool of 3,072 of the 12,288 of the session profile, 5,120 in all. That
+    leaves 7,168 for real traffic, 210 fewer than the 7,378 live tracks of the busiest real hour. A flood sustained from
+    one source at that instant could therefore cost aircraft that nothing backs up to about 210 places, and never a
+    backed aircraft one. On the 4,096 table (the default) the same sum does not hold, and only the reserve protects
+    backed aircraft there.
+  - **Honest limit.** Under a flood that lasts, an aircraft nothing backs (a VFR aircraft with no plan and no radar
+    plot) shares its source's pool with the forged addresses and can be refused for as long as the flood lasts. The
+    bound offered is for backed aircraft, and for unbacked ones only the share of the pool.
+  - **Measured** (`crates/oa-track-core/tests/flood_bound.rs`, `measure`, release build, synthetic reports; newcomers
+    arrive one a second for 300 s of attack, half backed; delays are seconds from first report to confirmed).
+    On the 12,288 table with 7,300 real aircraft and on the 4,096 table with 3,000, at lone forged addresses and at
+    forged addresses with two reports each, 100, 1,000 and 10,000 a second, and both at 1,000: backed newcomers
+    were confirmed on their second report, 0.5 s, p50 to max, never 0 not confirmed, 0 refused for capacity, in every
+    run. Unbacked newcomers, 12,288 table: lone 100/s p50 0.5 s, max 29.0 s, 4 of 150 never; lone 1,000/s 73 never;
+    lone 10,000/s 138 never; pairs 100/s 6 never; pairs 1,000/s 103; pairs 10,000/s 138. Unbacked on the 4,096 table:
+    72, 138, 139 never at lone 100, 1,000 and 10,000/s, and 136 to 139 never at pairs. Confirmed forged tracks, most
+    live: 12,288 table 1,497 (pairs 100/s), 227 (pairs 1,000/s), 132 (pairs 10,000/s), 172 (both 1,000/s); 4,096
+    table 268, 0, 0, 0 (the reserve stops their confirmation). A flood that begins with the tracker, inside the
+    first 120 s: backed 0.5 s and never 0 in every run on both tables, capacity refused 0, forged confirmed 722 on the
+    4,096 table at most and 4,400 on the 12,288 table (pairs 100/s). Cold start, 7,300 aircraft that nothing backs on
+    the 12,288 table (3,000 on the 4,096 table), each reporting every 1, 5 or 12 s from the first second, seconds from
+    first report to confirmed. With the pool lifted for 120 s: p50 = p95 = max = 1.0, 5.0, 12.0 s, never 0 (the delay
+    is one report interval; every aircraft is tracked within one, the bar being three plus the confirmation reports).
+    With the pool and its 3,072 places in force during the window, the same aircraft took p50 2.0, 10.0, 24.0 s,
+    p95 3.0, 15.0, 36.0 s, max 3.0, 15.0, 36.0 s, never 0. Without the start-up window at all the 1 s cold start took
+    up to 91 s (3,000) and 225 s (7,300).
+- **OA-TRK-451** No input source can take the whole of a limit that the others share, on any input path, and what a
+  source loses to its own excess is counted and shown. Each path below has a per-source rule, or a written reason why
+  it has one source only.
+  - **Receipt cutoff** (256 critical events, 8,192 in the recorded-hour profile). Every source (surveillance, flight,
+    route, weather, adaptation) is guaranteed an equal share of the limit; what sources under their share leave unused
+    is lent to the sources over it, level by level, so the places go to the demand no other source can be refused for
+    (`cutoff_allowance`, exact at its edges). A cutoff within the limit loses nothing, so every recorded replay is
+    unchanged. A source over its share loses only its own excess, the later events of that source, in input order;
+    phase candidates are not counted as before. The refused count is kept per source and the source's feed line on
+    the scope reads `FEED <name> REJECTED - REPORT TO TECHNICIAN, COUNT <n>` for ten seconds after the cutoff (a worse
+    state, slow or lost, keeps its own words). The refusal of the whole receipt remains behind it as the fail-closed
+    backstop, for an accounting that lets too many through.
+  - **Fusion addressed queue.** One source: position events carry no source identity (D1), so the queue cannot be
+    divided by source; it is bounded as a whole and sheds in rotation (`pending_max`, OA-TRK-304).
+  - **Quarantine.** Per source already: three queues of 128 (`oa-quarantine`, `MAX_PENDING_PER_SOURCE`).
+  - **Flight table, route plans, operator queue.** One source each by construction (the flight source, the route source,
+    the console): 8,192 flights, 8,192 current route plans, 8 queued operator requests.
+  - **Not yet divided.** The session total of events (100,000, and 10,000,000 in the recorded profile) is one count for
+    the five sources: a source that sends the whole of it ends the session for the others. The radar rows (8,388,608),
+    the radar sites file, the SCDS frames and the STDDS parser have limits that were not examined for a per-source
+    split in this row. Tracker updates made directly (`tracker_update`) are bounded by OA-TRK-450.
+  - **Tests.** `oa-regional-input` `session.rs` (`cutoff_allowance` at its edges and over 20,000 random demands);
+    `oa-regional-session` `step_refusal_tests.rs` (a flood of 5,000 positions beside one route item takes 255 and 1, the
+    feed reads rejected with 4,745, then live after ten seconds; one over the limit takes 256 and says 1).
 - **OA-TRK-434** The guard of OA-TRK-418 gives the same answer, and finds the same confirmed track,
   as predicting every confirmed track, while it predicts only those that could be within 926 m.
   - **Bound.** A confirmed track is passed over only when the report lies farther than 926 m plus

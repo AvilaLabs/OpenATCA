@@ -1878,3 +1878,76 @@ fn the_digest_covers_a_flights_aircraft_type_and_assigned_altitude() {
     assert_ne!(base, flights_digest(&build("A320", 30_000)));
     assert_ne!(base, flights_digest(&build("B738", 31_000)));
 }
+
+// Two live flights holding one full TFMS key each see the other; a partial key, a different
+// arrival and a flight whose plans ended are not shared (OA-TRK-448).
+// REQ: OA-TRK-448
+#[test]
+fn flights_sharing_a_tfms_key_count_the_other_live_holders() {
+    let mut t = table();
+    let (a, b, c) = (gk(1), gk(2), gk(3));
+    for k in [a, b, c] {
+        live(&mut t, k);
+    }
+    let identity = |k: FlightKey, ts: i64, arr: &str| {
+        let mut o = op(OP_IDENTITY, k, ZAU, ts);
+        o.callsign = code("TST123");
+        o.dep = code("KAAA");
+        o.arr = code(arr);
+        o
+    };
+    let shared =
+        |t: &FlightTable, k: FlightKey| flights_sharing_tfms(t, &flight_get(t, &k).unwrap());
+    assert_eq!(apply(&mut t, &identity(a, 7_000, "KBBB")), Outcome::Applied);
+    assert_eq!(shared(&t, a), 0, "alone");
+    assert_eq!(apply(&mut t, &identity(b, 8_000, "KBBB")), Outcome::Applied);
+    assert_eq!((shared(&t, a), shared(&t, b)), (1, 1));
+    assert_eq!(apply(&mut t, &identity(c, 9_000, "KCCC")), Outcome::Applied);
+    assert_eq!(
+        (shared(&t, a), shared(&t, b), shared(&t, c)),
+        (1, 1, 0),
+        "another arrival is another key"
+    );
+    assert_eq!(apply(&mut t, &identity(c, 9_500, "KBBB")), Outcome::Applied);
+    assert_eq!((shared(&t, a), shared(&t, b), shared(&t, c)), (2, 2, 2));
+    assert_eq!(
+        apply(&mut t, &op(OP_CANCEL, b, ZAU, 10_000)),
+        Outcome::Applied
+    );
+    assert_eq!(
+        (shared(&t, a), shared(&t, c)),
+        (1, 1),
+        "a flight whose plans ended holds the key no more"
+    );
+}
+
+// Derivation: the TFMS index is open addressing, so keys that differ in one field can sit in the same
+// probe run. 15 flights with one callsign and arrival and 15 departures, then 15 with one callsign and
+// departure and 15 arrivals, hold 15 different keys each: none shares a key with another, and the
+// count must be 0 for every one (a field compared with `||` would find a neighbour).
+// REQ: OA-TRK-448
+#[test]
+fn flights_whose_keys_differ_in_one_field_share_nothing() {
+    for vary_departure in [true, false] {
+        let mut t = table();
+        for i in 1..=15u128 {
+            let k = gk(i);
+            live(&mut t, k);
+            let mut o = op(OP_IDENTITY, k, ZAU, 7_000 + i as i64);
+            o.callsign = code("TST123");
+            let varied = code(&format!("K{i:03}"));
+            if vary_departure {
+                o.dep = varied;
+                o.arr = code("KBBB");
+            } else {
+                o.dep = code("KAAA");
+                o.arr = varied;
+            }
+            assert_eq!(apply(&mut t, &o), Outcome::Applied);
+        }
+        for i in 1..=15u128 {
+            let f = flight_get(&t, &gk(i)).unwrap();
+            assert_eq!(flights_sharing_tfms(&t, &f), 0, "{vary_departure} {i}");
+        }
+    }
+}

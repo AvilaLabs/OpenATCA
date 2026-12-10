@@ -367,6 +367,7 @@ fn an_altitude_only_block_carries_the_mark_on_its_altitude_line() {
             flight_callsign: (address != 3).then(|| id8("XYZ")),
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,

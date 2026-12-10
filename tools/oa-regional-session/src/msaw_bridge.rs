@@ -159,6 +159,7 @@ pub struct RegionalMsaw {
     last_ns: Option<i64>,
     max_rows: usize,
     max_points: usize,
+    /// The profile's frame ring length, reported; the service has no cycle stop.
     max_cycles: usize,
     cycles: usize,
     failed: bool,
@@ -303,8 +304,6 @@ pub(crate) fn regional_msaw_alert_limit(service: &RegionalMsaw) -> usize {
 pub enum CycleErrorKind {
     /// The cycle time was not positive and increasing.
     Time,
-    /// The selected profile's cycle limit was reached.
-    CycleLimit,
     /// The input set was admitted after this frame's cutoff.
     Admission,
     /// More rows than the service holds, or more path points than its budget.
@@ -751,12 +750,7 @@ fn evaluate_cycle(
             "MSAW cycle time must be positive and increase".into(),
         ));
     }
-    if service.cycles >= service.max_cycles {
-        return Err((
-            CycleErrorKind::CycleLimit,
-            "MSAW selected-profile cycle limit exceeded before evaluation".into(),
-        ));
-    }
+    // No stop on the cycle count (row w2-66): the service keeps nothing per cycle.
     if time_ns / 1_000_000 < service.admitted_cutoff_ms {
         return Err((
             CycleErrorKind::Admission,
@@ -780,7 +774,7 @@ fn evaluate_cycle(
         ));
     }
     service.last_ns = Some(time_ns);
-    service.cycles += 1;
+    service.cycles = service.cycles.saturating_add(1);
     service.rows.clear();
     service.samples.clear();
     alert_log_clear(&mut service.alerts);
@@ -1626,7 +1620,7 @@ mod tests {
     // The pre-pass refuses it before the first item, so nothing needs rolling back.
     // REQ: OA-RPL-037
     #[test]
-    fn over_budget_cutoff_is_refused_before_any_mutation_and_the_valid_clear_continues() {
+    fn over_budget_cutoff_is_trimmed_to_its_budget_and_the_valid_clear_continues() {
         let mut aborted = regional(regional_msaw_synthetic(32).unwrap());
         let mut control = regional(regional_msaw_synthetic(32).unwrap());
         let aborted_seed = seed_descending_pair(&mut aborted);
@@ -1648,9 +1642,15 @@ mod tests {
             })
             .collect();
         let oversized = cursor_batch(events);
-        let error = crate::runtime::regional_step_optional(&mut aborted, &oversized)
-            .expect_err("one row beyond the shared cutoff budget is refused");
-        assert!(error.contains("ReceiptGroupFull"));
+        // One row beyond the limit is the source's own excess: the cutoff is taken without it
+        // (OA-TRK-451), in both runtimes alike.
+        let taken = crate::runtime::regional_step_optional(&mut aborted, &oversized)
+            .expect("one row beyond the shared cutoff budget is trimmed, not refused")
+            .expect("the trimmed cutoff makes a frame");
+        assert_eq!(taken.input.input_events, 256);
+        crate::runtime::regional_step_optional(&mut control, &oversized)
+            .expect("the control takes the same cutoff")
+            .expect("the control makes a frame");
         assert_eq!(
             crate::runtime::regional_phase_candidates_dropped(&aborted),
             crate::runtime::regional_phase_candidates_dropped(&control)
@@ -1658,7 +1658,7 @@ mod tests {
 
         let clear_sequence =
             first_sequence + u64::try_from(limit + 1).expect("bounded clear sequence");
-        let mut clear = position_for_address(4, 0xabc102, None, None, clear_sequence);
+        let mut clear = position_for_address(5, 0xabc102, None, None, clear_sequence);
         clear.identity.flight_gufi = 0;
         clear.kind = crate::EventKind::GroundUnknown;
         let clear_batch = cursor_batch(vec![clear]);

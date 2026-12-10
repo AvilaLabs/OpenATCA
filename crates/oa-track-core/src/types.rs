@@ -65,6 +65,11 @@ pub const M_LOW_QUALITY: u8 = 4;
 /// or addressed plot of a radar), not an ADS-B report. The filter never re-anchors a track on a
 /// radar plot it has refused as a jump (OA-TRK-438).
 pub const M_RADAR_PLOT: u8 = 8;
+/// [`Measurement::flags`]: something other than the report itself backs the address: a flight
+/// plan held for it (the session) or a radar plot of it within the gate (the fusion). A track
+/// begun by such a report is in no source's pool and is confirmed without a token
+/// (OA-TRK-450); the bit says nothing about the position and is not hashed into any row.
+pub const M_CORROBORATED: u8 = 16;
 
 /// One sensor measurement: the interface radar plugs into later. `toa_ns` is the time of
 /// applicability (Unix ns), never the arrival time.
@@ -908,6 +913,18 @@ pub struct TrackerStats {
     /// Sum and count of the position normalised innovation squared (expected 2 per update).
     pub nis_sum: f64,
     pub nis_n: u64,
+    /// New addresses nothing backs that were refused: the pool of their source was full (a quarter
+    /// of the table), or the free places were down to the reserve kept for backed ones
+    /// (OA-TRK-450). Not in
+    /// `capacity_refused`, which counts a full table.
+    pub pool_refused: u64,
+    /// Uncorroborated tracks that had their reports and were held tentative for want of a token
+    /// of their source's bucket, or because the free places were down to the reserve, once per
+    /// track (OA-TRK-450).
+    pub flood_held: u64,
+    /// Confirmations of uncorroborated tracks made without a token because the tracker was in the
+    /// first 120 s after its start (OA-TRK-450).
+    pub flood_bypassed: u64,
 }
 
 #[cfg(test)]
@@ -1101,6 +1118,17 @@ mod tests {
             };
             assert_eq!(check_config(&c), want, "speed {speed}");
         }
+    }
+
+    // Derivation: the ICAO window of a tentative track is the drop age, 60 s (OA-TRK-449, ours: the
+    // measured gaps of the real hour keep it), the plain window of the live profile is 20 s, and
+    // the drop age is 60 s; all three in nanoseconds, so a change of any one fails here.
+    // REQ: OA-TRK-449
+    #[test]
+    fn the_icao_window_is_the_drop_age_of_sixty_seconds_and_the_live_window_twenty() {
+        assert_eq!(DEFAULT_CONFIG.init_confirm_window_icao_ns, 60_000_000_000);
+        assert_eq!(DEFAULT_CONFIG.drop_after_ns, 60_000_000_000);
+        assert_eq!(crate::params::ADSB_CONFIRM_WINDOW_NS, 20_000_000_000);
     }
 
     // REQ: OA-TRK-011

@@ -18,8 +18,8 @@ use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
     AF_GROUND_CLOSED, AF_IDENTITY_UNCONFIRMED, AF_ONE_GROUND, AF_RADAR_ONLY, AF_RATE_UNKNOWN,
     AF_SUPPRESSED, AF_UNCERTAIN, COAST_V_ALLOWANCE_FT, F_COAST, F_IDENTITY_UNCONFIRMED,
-    F_R95_CLAMPED, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM,
-    ON_GROUND,
+    F_R95_CLAMPED, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, F_UNSCANNED, MAX_ABS_ALT_FT,
+    MAX_ABS_VRATE_FPM, ON_GROUND,
 };
 use crate::volume::pair_minima;
 
@@ -202,7 +202,7 @@ fn load(st: &mut CaState, rows: &[CaTrack], stats: &mut CycleStats) -> u64 {
             stats.rows_over_capacity += 1;
         } else {
             let mut o = *o;
-            o.flags &= !F_R95_CLAMPED;
+            o.flags &= !(F_R95_CLAMPED | F_UNSCANNED);
             let r = f64::from(o.r95_m);
             if !(r.is_finite() && (0.0..=cap).contains(&r)) {
                 if r.is_finite() && r > cap {
@@ -238,6 +238,15 @@ fn load(st: &mut CaState, rows: &[CaTrack], stats: &mut CycleStats) -> u64 {
 }
 
 /// True if a row with this address is in the cycle's loaded rows (they are in address order).
+/// Whether the track of `addr` is here and the grid scan did not reach it this cycle.
+fn unscanned(st: &CaState, addr: u32) -> bool {
+    st.obs
+        .binary_search_by_key(&addr, |o| o.addr)
+        .ok()
+        .and_then(|at| st.obs.get(at))
+        .is_some_and(|o| o.flags & F_UNSCANNED != 0)
+}
+
 fn present(st: &CaState, addr: u32) -> bool {
     st.obs.binary_search_by_key(&addr, |o| o.addr).is_ok()
 }
@@ -658,7 +667,13 @@ fn control_suppressed(
     control_work_budget: u32,
 ) -> bool {
     let key = pair_key(oi.addr, oj.addr);
-    let existing = st.open.iter().find(|a| pair_key(a.addr_a, a.addr_b) == key);
+    // `open` is kept sorted by pair key (see `record`), so the alert of the pair is found by search:
+    // a scan of every open alert for every pair in conflict was quadratic in a frame of conflicts.
+    let existing = st
+        .open
+        .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
+        .ok()
+        .and_then(|at| st.open.get(at));
     let alert_start_ns = existing.map_or(seen.t_ns, |a| a.start_ns);
     let overflow_before = oa_safety::inhibit::suppressed_overflow(table);
     let altitude = alt_known.then_some(oa_ieee::round(seen.alt_ft) as i32);
@@ -969,6 +984,7 @@ fn ca_cycle_inner(
     st.origin_vel.resize(st.obs.len(), None);
     st.cands.clear();
     grid_scan(st, &mut stats);
+    advance_rotation(st, &stats);
     let n_eval = st.cands.len().min(st.cfg.eval_budget);
     sort_for_evaluation(st, n_eval);
     for k in 0..n_eval {
@@ -997,14 +1013,12 @@ fn ca_cycle_inner(
         keep_pair(st, &c, t_ns);
     }
     if stats.tracks_unscanned > 0 {
-        let first = st.obs.len() - (stats.tracks_unscanned as usize).min(st.obs.len());
-        let from = st.obs.get(first).map_or(u32::MAX, |o| o.addr);
-        // Tracks are in address order: an unscanned track has an address at or above `from`.
+        // The tracks the scan did not reach carry `F_UNSCANNED`.
         for p in 0..st.open.len() {
             let Some(e) = st.open.get(p).map(|o| (o.addr_a, o.addr_b)) else {
                 break;
             };
-            if e.0 >= from || e.1 >= from {
+            if unscanned(st, e.0) || unscanned(st, e.1) {
                 keep_alive(st, e.0, e.1, t_ns);
             }
         }
@@ -1093,6 +1107,19 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
 /// each use and left holding the sorted keys after it). The order is total (`Cand` has distinct
 /// `(i, j)` per candidate), so any correct sort gives the one result. A cycle with more
 /// candidates than the key table holds sorts by the comparator that recomputes the key.
+/// After a cycle that dropped candidates, starts the next one's unbacked pairs at the first pair
+/// after the last unbacked one this cycle kept, so that every unbacked pair is taken within
+/// `ceil(pairs / room)` cycles (OA-CA-073). A cycle that dropped none leaves the cursor.
+fn advance_rotation(st: &mut CaState, stats: &CycleStats) {
+    if stats.candidates_dropped == 0 {
+        return;
+    }
+    let last = st.cands.iter().map(|c| c.rank).filter(|r| *r > 0).max();
+    if let Some(last) = last {
+        st.rot = st.rot.wrapping_add(last);
+    }
+}
+
 fn sort_for_evaluation(st: &mut CaState, n_eval: usize) {
     let mut cands = core::mem::take(&mut st.cands);
     let mut keyed = core::mem::take(&mut st.sort_keys);

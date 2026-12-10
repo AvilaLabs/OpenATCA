@@ -169,6 +169,39 @@ pub fn flights_claiming_address(
     r
 }
 
+/// How many other live flights hold the same full TFMS key (callsign, departure and arrival) as
+/// `f`: 0 when the key is not complete or no other live flight holds it. Walks the TFMS chain,
+/// newest first, at most the length of the table (OA-TRK-448: the plan of an aircraft is in doubt
+/// while a second live plan carries the same key).
+pub fn flights_sharing_tfms(t: &FlightTable, f: &Flight) -> usize {
+    if !tfms_complete(f) {
+        return 0;
+    }
+    let flights = &t.flights;
+    let same = |s: u32| {
+        flights
+            .get(s as usize)
+            .is_some_and(|g| g.callsign == f.callsign && g.dep == f.dep && g.arr == f.arr)
+    };
+    let Some(mut cur) = index_find(&t.by_tfms, hash_tfms(&f.callsign, &f.dep, &f.arr), same) else {
+        return 0;
+    };
+    let mut n = 0usize;
+    for _ in 0..t.flights.len() {
+        let Some(g) = t.flights.get(cur as usize).filter(|_| same(cur)) else {
+            break;
+        };
+        if g.key != f.key && flight_is_live(g) {
+            n += 1;
+        }
+        if g.tfms_next == 0 {
+            break;
+        }
+        cur = g.tfms_next - 1;
+    }
+    n
+}
+
 /// A copy of the flight with this key.
 pub fn flight_get(t: &FlightTable, k: &FlightKey) -> Option<Flight> {
     slot_of_key(t, k).and_then(|s| t.flights.get(s as usize).copied())

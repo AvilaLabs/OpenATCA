@@ -961,10 +961,6 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // Re-recorded (9 Dec 2026, row w2-62): the digest is now a4dc9682...b0 (was db8b6531...2f66) for the new ca_rate_outcomes and
 // ca_rate_unknown_causes counters and the feed-interval coasting label (the flags' coasting bit); every alert and safety field is
 // identical to main's, checked by dumping both runs, and the 300th frame hash is unchanged.
-// Re-recorded (9 Dec 2026, rows w2-72 and w2-69) for the graded conflict alert: the alert list rows begin with the grade
-// word, the list is in the written order, and the pair labels and block tags read CA, CA! or CA!!. With the word, the
-// tags and the order put back the old digests return (300th frame 6e1c6d38...daf1, output a4dc9682...b0); the 300th
-// frame hash is now d5475fda...0923 and the output digest 296e2130...b9bc.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -972,10 +968,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "d5475fda7f90fb47c9153b7f59909e32d5c664f14a0b1f6d0ba7ff23433a0923"
+        "6e1c6d38cf098fa00d118bd9fa9bf85cab3084860a4f6a33754132c87a8adaf1"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "296e2130a56ffbf4adad9a5e1408f226937b26d0fa455bf82072f1ee1926b9bc"
+        "2a85c9f3fe2f6d68cb6dffbe895979e32efedd3d100cb16386743e429109b052"
     );
 }

@@ -362,6 +362,11 @@ fn callsigns_equal(left: &[u8; 8], right: &[u8; 8]) -> bool {
     body(left).zip(body(right)).is_some_and(|(a, b)| a == b)
 }
 
+/// The most grid work one track's search spent in the last conflict-alert cycle.
+pub(crate) fn regional_ca_track_work_max(runtime: &RegionalRuntime) -> u64 {
+    surveillance::surveillance_ca_track_work_max(&runtime.surveillance)
+}
+
 // A7.2: cold subsystem composition. All core memory belongs to its originating subsystem.
 pub struct RegionalRuntime {
     model: Model,
@@ -845,6 +850,7 @@ impl RegionalRunProfile {
     pub const fn scale_tracks() -> Self {
         let mut profile = Self::recorded_peak();
         profile.surveillance.max_tracks = surveillance::MAX_OFFLINE_TRACKS;
+        profile.surveillance.max_ca_work_per_frame = surveillance::SCALE_CA_WORK_PER_FRAME;
         profile.surveillance.max_candidate_pairs = surveillance::required_candidate_capacity(
             surveillance::MAX_OFFLINE_TRACKS,
             profile.surveillance.max_ca_work_per_frame,
@@ -919,9 +925,9 @@ pub const DEFAULT_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile 
         max_open_alerts: surveillance::SCALE_OPEN_ALERTS,
         max_candidate_pairs: surveillance::required_candidate_capacity(
             surveillance::MAX_OFFLINE_TRACKS,
-            surveillance::MAX_OFFLINE_CA_WORK_PER_FRAME,
+            surveillance::SCALE_CA_WORK_PER_FRAME,
         ),
-        max_ca_work_per_frame: surveillance::MAX_OFFLINE_CA_WORK_PER_FRAME,
+        max_ca_work_per_frame: surveillance::SCALE_CA_WORK_PER_FRAME,
         ..surveillance::DEFAULT_SURVEILLANCE_PROFILE
     },
     max_flights: 8192,
@@ -3620,6 +3626,22 @@ fn issued_final_monitor(
     Ok(Some((adaptation, oa_sha256::sha256(bytes))))
 }
 
+/// The fewest track places an operational (issued-package) runtime may have. A table of fewer is a
+/// test, demo or toy profile: the flood rule (OA-TRK-450) has no pool limit and no reserve for it, so
+/// an operational runtime with one would have no defence against a flood of forged addresses.
+pub const MIN_OPERATIONAL_TRACKS: usize = 256;
+
+/// Startup refusal text for an operational profile whose track table is under
+/// [`MIN_OPERATIONAL_TRACKS`].
+pub fn operational_profile_refusal(profile: &RegionalRunProfile) -> Option<String> {
+    (profile.surveillance.max_tracks < MIN_OPERATIONAL_TRACKS).then(|| {
+        format!(
+            "operational profile has {} track places; at least {MIN_OPERATIONAL_TRACKS} are needed for the flood rule",
+            profile.surveillance.max_tracks
+        )
+    })
+}
+
 /// Startup refusal text for an issued package that carries no CA preset.
 const ISSUED_PACKAGE_WITHOUT_CA_PRESET: &str =
     "issued package carries no CA preset; conflict alert will not start on development settings";
@@ -3659,6 +3681,11 @@ fn regional_new_with_source_identity_and_checkpoint(
     }
     if session_namespace == 0 {
         return Err("session namespace must be nonzero".into());
+    }
+    if issued_manifest_sha256.is_some() {
+        if let Some(refusal) = operational_profile_refusal(&profile) {
+            return Err(refusal);
+        }
     }
     if profile.max_flights == 0
         || profile.max_flights > crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS
@@ -4104,7 +4131,11 @@ fn execute(
                 );
             }
             route::route_event(&mut runtime.routes, &runtime.model, event)?;
-            surveillance::surveillance_event(&mut runtime.surveillance, event)?;
+            let backed = flight::address_has_flying_flight(
+                &runtime.flights,
+                event.identity.aircraft_address,
+            );
+            surveillance::surveillance_event_backed(&mut runtime.surveillance, event, backed)?;
             flight::flight_commit_order(&mut order_cursor, event);
             continue;
         }
@@ -4218,7 +4249,10 @@ fn execute(
         // recheck because surveillance_event is also a standalone public boundary; preflight
         // classification must not weaken validation at the state mutation point.
         let commit_mark = stage_clock::enter(Stage::SurveillanceEvents);
-        let committed = surveillance::surveillance_event(&mut runtime.surveillance, event);
+        let backed =
+            flight::address_has_flying_flight(&runtime.flights, event.identity.aircraft_address);
+        let committed =
+            surveillance::surveillance_event_backed(&mut runtime.surveillance, event, backed);
         stage_clock::leave(commit_mark);
         committed.map_err(|error| format!("accepted surveillance commit invariant: {error}"))?;
         flight::flight_commit_order(&mut order_cursor, event);
@@ -4366,7 +4400,13 @@ fn execute(
                 && candidate.is_some_and(|view| {
                     flight_identity_matches(observed, observation, &view, runtime_centre, freshness)
                 });
+            // Two live plans with one callsign, departure and arrival (`C_TFMS_KEY_TWICE`): which
+            // of them the aircraft flies is open, the same doubt as two claimants of its address, so
+            // neither plan is drawn and the block says `FP?`.
+            let plan_key_shared = candidate
+                .is_some_and(|view| flight::flight_plan_key_shared(flight_driver, view.gufi));
             let identity_corroborated = identity_matched
+                && !plan_key_shared
                 && candidate.is_some_and(|view| {
                     matches!(
                         view.plan_state,
@@ -4411,7 +4451,9 @@ fn execute(
                     .flatten(),
                 // The session sets the ground state when it takes the policy.
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
-                flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched),
+                flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched)
+                    || plan_key_shared,
+                identity_claims: 0,
                 assigned_ft: conformance_levels.0,
                 interim_ft: conformance_levels.1,
                 owner_unit: view.and_then(|row| stated_owner(&row)),
@@ -4909,10 +4951,23 @@ fn regional_step_inner(
     if runtime.failed {
         return Err("session failed; reconstruct from the admitted input prefix".into());
     }
+    // A source over its share of the cutoff loses only its own excess (OA-TRK-451).
+    let trimmed = trim_to_source_shares(runtime, batch);
+    let (batch, refused) = match &trimmed {
+        Some((kept, refused)) => (kept, Some(*refused)),
+        None => (batch, None),
+    };
     let plan_mark = stage_clock::enter(Stage::Plan);
     let plan = refuse_before_mutation(runtime, batch, performance);
     stage_clock::leave(plan_mark);
     let plan = plan?;
+    if let Some(refused) = refused {
+        surveillance::surveillance_note_input_refused(
+            &mut runtime.surveillance,
+            refused,
+            batch.receipt_ns,
+        );
+    }
     // From here the step applies its items in place. Any `Err` is an invariant failure after the
     // first item: the session is failed, never served partly applied (OA-REG-018).
     let result = apply_cutoff(runtime, batch, performance, plan);
@@ -4920,6 +4975,57 @@ fn regional_step_inner(
         runtime.failed = true;
     }
     result
+}
+
+/// The cutoff without the events of the sources that sent more than their share, and how many of
+/// each source were left out; none when the cutoff is within the limit, which is every cutoff of
+/// the recorded replays. Each source keeps its first events up to its allowance
+/// (`session::cutoff_allowance`); phase candidates are not counted, as the limit never counted them.
+/// This is the overload path and allocates a new batch; the whole-receipt refusal of the pre-pass
+/// stays behind it as the backstop if this accounting ever lets too many through.
+fn trim_to_source_shares(
+    runtime: &RegionalRuntime,
+    batch: &ReceiptBatch,
+) -> Option<(ReceiptBatch, [u64; 5])> {
+    let limit = runtime.cutoff_budget.limit();
+    let mut demand = [0usize; 5];
+    for event in batch.events.iter().filter(|e| !is_phase_candidate(e)) {
+        let slot = demand.get_mut(crate::session::source_index(event.source))?;
+        *slot += 1;
+    }
+    if demand.iter().sum::<usize>() <= limit {
+        return None;
+    }
+    let allowed = crate::session::cutoff_allowance(demand, limit);
+    let mut kept_per = [0usize; 5];
+    let mut refused = [0u64; 5];
+    let mut events = Vec::with_capacity(batch.events.len());
+    for event in &batch.events {
+        if is_phase_candidate(event) {
+            events.push(*event);
+            continue;
+        }
+        let ix = crate::session::source_index(event.source);
+        let (Some(kept), Some(allow), Some(refuse)) =
+            (kept_per.get_mut(ix), allowed.get(ix), refused.get_mut(ix))
+        else {
+            return None;
+        };
+        if *kept < *allow {
+            *kept += 1;
+            events.push(*event);
+        } else {
+            *refuse += 1;
+        }
+    }
+    Some((
+        ReceiptBatch {
+            receipt_ns: batch.receipt_ns,
+            source_clock_regressions: batch.source_clock_regressions,
+            events,
+        },
+        refused,
+    ))
 }
 
 fn apply_cutoff(
@@ -7223,6 +7329,53 @@ mod transaction_tests {
         assert_eq!(traffic.altitude_only_blocks, 0);
     }
 
+    // Derivation: every profile an operator or a recorded run uses keeps at least 256 track places
+    // (the smallest is the 4,096 of `recorded_peak`); the historic 32-place test profile is under it and
+    // is refused as an operational one, as is a profile at 255, while 256 passes.
+    // REQ: OA-TRK-450
+    #[test]
+    fn an_operational_profile_under_256_track_places_is_refused() {
+        let mut named = vec![
+            ("default", DEFAULT_REGIONAL_RUN_PROFILE),
+            ("operator", OPERATOR_REGIONAL_RUN_PROFILE),
+            (
+                "operator at a size",
+                operator_run_profile(Some((1200, 900))),
+            ),
+            ("recorded_peak", RegionalRunProfile::recorded_peak()),
+            (
+                "recorded_peak_rendered",
+                RegionalRunProfile::recorded_peak_rendered(),
+            ),
+            ("scale_tracks", RegionalRunProfile::scale_tracks()),
+            (
+                "scale_tracks_rendered",
+                RegionalRunProfile::scale_tracks_rendered(),
+            ),
+            (
+                "recorded_hour_rendered",
+                RegionalRunProfile::recorded_hour_rendered(),
+            ),
+            (
+                "flight_plan_capacity",
+                RegionalRunProfile::flight_plan_capacity(),
+            ),
+        ];
+        for (name, profile) in &named {
+            assert_eq!(operational_profile_refusal(profile), None, "{name}");
+            assert!(profile.surveillance.max_tracks >= 4_096, "{name}");
+        }
+        let mut small = SMALL_EDGE_TEST_PROFILE;
+        assert_eq!(small.surveillance.max_tracks, 32);
+        assert!(operational_profile_refusal(&small)
+            .is_some_and(|text| text.contains("32 track places")));
+        small.surveillance.max_tracks = MIN_OPERATIONAL_TRACKS - 1;
+        assert!(operational_profile_refusal(&small).is_some());
+        small.surveillance.max_tracks = MIN_OPERATIONAL_TRACKS;
+        assert_eq!(operational_profile_refusal(&small), None);
+        named.clear();
+    }
+
     #[test]
     fn recorded_profile_is_separate_and_stays_within_predeclared_bounds() {
         let default = DEFAULT_REGIONAL_RUN_PROFILE;
@@ -7350,12 +7503,12 @@ mod transaction_tests {
             surveillance::tracker_drop_after_ns(&legacy.surveillance),
             oa_track::DEFAULT_CONFIG.drop_after_ns
         );
-        assert!(regional_step(&mut legacy, &batch).is_err());
-        assert!(
-            !legacy.failed,
-            "rejected cutoff must leave original runtime usable"
-        );
-        assert_eq!(legacy.frame_sequence, legacy_sequence_before);
+        // The one position past the legacy limit is the source's own excess (OA-TRK-451): the cutoff
+        // is taken with 256 and the session is usable.
+        let taken = regional_step(&mut legacy, &batch).unwrap();
+        assert_eq!(taken.input.input_events, 256);
+        assert!(!legacy.failed);
+        assert_eq!(legacy.frame_sequence, legacy_sequence_before + 1);
         assert_eq!(
             regional_step(
                 &mut legacy,
@@ -7367,8 +7520,8 @@ mod transaction_tests {
             )
             .unwrap()
             .sequence,
-            legacy_sequence_before + 1,
-            "valid continuation after rejection must use the untouched frame sequence"
+            legacy_sequence_before + 2,
+            "the next cutoff follows the trimmed one"
         );
 
         let mut hour = regional_new_with_profile(
@@ -8749,7 +8902,7 @@ mod memory_guard_tests {
         // larger (768 to 800).
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_614_432, 64, 8_614_368)
+            (8_616_352, 64, 8_616_288)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -8785,11 +8938,12 @@ mod memory_guard_tests {
         before.surveillance.max_open_alerts = 196_608;
         let before = reserved(before);
         println!("scale profile reserved bytes: before {before}, after {after}");
-        // Candidate pairs 112 MiB, sort keys 72 MiB (capped at 4,194,304 before), the open
-        // alerts and the closed-alert log 15 MiB each.
+        // Candidate pairs 189 MiB (24 bytes each, 8,248,608 fewer), sort keys 124 MiB (32 bytes
+        // each, 4,054,304 fewer; capped at 4,194,304 before), the open alerts and the closed-alert
+        // log 15 MiB each.
         assert_eq!(
             before - after,
-            (7_340_032 * 16) + (3_145_728 * 24) + 2 * (163_840 * 96)
+            (8_248_608 * 24) + (4_054_304 * 32) + 2 * (163_840 * 96)
         );
         // The scale profile does not prefault; a profile that does writes at most what it reserves.
         assert!(!RegionalRunProfile::scale_tracks().prefault_at_start);
@@ -8805,7 +8959,7 @@ mod memory_guard_tests {
         let reserved = reserved_bytes(&mut on) + reserved_bytes(&mut *probe);
         let prefaulted =
             prefault_all(&mut on).prefaulted_bytes + prefault_all(&mut *probe).prefaulted_bytes;
-        assert_eq!((reserved, prefaulted), (9_064_864, 9_064_800));
+        assert_eq!((reserved, prefaulted), (9_066_784, 9_066_720));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="

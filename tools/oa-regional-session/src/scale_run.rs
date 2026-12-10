@@ -90,6 +90,8 @@ pub struct FrameSample {
     pub wait_ns: u64,
     /// On-CPU nanoseconds of a standalone CA cycle on the same tracks; 0 when not asked for.
     pub ca_reference_ns: u64,
+    /// The most grid work one track's search spent in the frame's conflict-alert cycle.
+    pub ca_track_work_max: u64,
     /// Nanoseconds of the step in each stage of [`crate::stage_clock::Stage`], in its order; all
     /// zero when the stage clock is off.
     pub stage_ns: [u64; STAGE_COUNT],
@@ -189,6 +191,11 @@ pub fn centre_for(variant: LoadVariant) -> SurveillanceConfig {
             range_nm: 150.0,
         },
     }
+}
+
+/// Pairs a cycle evaluated: the candidates it found less those it did not evaluate.
+fn evaluated_of(c: &Counters) -> u64 {
+    c.ca_candidates.saturating_sub(c.ca_not_evaluated)
 }
 
 pub fn counters_of(frame: &RegionalFrame, previous_rows: &mut u64) -> Counters {
@@ -494,6 +501,7 @@ pub fn measure_step_with(
         cpu_ns: cpu_after.saturating_sub(cpu_before),
         wait_ns: wait_after.saturating_sub(wait_before),
         ca_reference_ns: 0,
+        ca_track_work_max: crate::runtime::regional_ca_track_work_max(runtime),
         stage_ns,
         pass_counts,
         shadow,
@@ -642,6 +650,50 @@ pub fn spread(result: &RunResult, pick: impl Fn(&FrameSample) -> u64) -> (u64, u
     )
 }
 
+/// The conflict-alert cost lines of the report: the cost of an evaluated pair, from the frames that
+/// ran with the stage clock on (the busiest frame by pairs evaluated, and the whole window), and the
+/// busiest track's grid work.
+fn ca_cost_lines(out: &mut String, result: &RunResult) {
+    let ca_at = crate::stage_clock::stage_index(crate::stage_clock::Stage::ConflictAlert);
+    let timed: Vec<&FrameSample> = result
+        .frames
+        .iter()
+        .filter(|f| f.stage_ns.get(ca_at).copied().unwrap_or(0) != 0)
+        .collect();
+    if let Some(busiest) = timed.iter().max_by_key(|f| evaluated_of(&f.counters)) {
+        let ns = busiest.stage_ns.get(ca_at).copied().unwrap_or(0);
+        let evaluated = evaluated_of(&busiest.counters).max(1);
+        let (all_ns, all_pairs) = timed.iter().fold((0u64, 0u64), |(n, p), f| {
+            (
+                n.saturating_add(f.stage_ns.get(ca_at).copied().unwrap_or(0)),
+                p.saturating_add(evaluated_of(&f.counters)),
+            )
+        });
+        line(
+            out,
+            "CA busiest frame (most pairs evaluated)",
+            format!(
+                "second {}  candidates {}  evaluated {}  CA stage {} ms  {} ns per evaluated pair",
+                busiest.second,
+                busiest.counters.ca_candidates,
+                evaluated_of(&busiest.counters),
+                ns / 1_000_000,
+                ns / evaluated
+            ),
+        );
+        line(
+            out,
+            "CA stage ns per evaluated pair, whole window",
+            format!("{}", all_ns / all_pairs.max(1)),
+        );
+    }
+    line(
+        out,
+        "CA busiest track's grid work",
+        four(spread(result, |f| f.ca_track_work_max)),
+    );
+}
+
 /// One row of the table: a label and the formatted value.
 fn line(out: &mut String, label: &str, value: String) {
     out.push_str(&format!("  {label:<34}{value}\n"));
@@ -744,7 +796,7 @@ pub fn report_body(result: &RunResult) -> String {
         "displayed on the scope",
         four(spread(result, |f| u64::from(f.displayed))),
     );
-    let picks: [CounterRow; 24] = [
+    let picks: [CounterRow; 25] = [
         ("tracker capacity_refused", true, |c| {
             c.tracker_capacity_refused
         }),
@@ -762,6 +814,7 @@ pub fn report_body(result: &RunResult) -> String {
         ("CA rows_over_capacity", true, |c| c.ca_rows_over_capacity),
         ("CA tracks_unscanned", true, |c| c.ca_tracks_unscanned),
         ("CA candidates / frame", false, |c| c.ca_candidates),
+        ("CA pairs evaluated / frame", false, |c| evaluated_of(c)),
         ("CA candidates_dropped", true, |c| c.ca_candidates_dropped),
         ("CA not_evaluated", true, |c| c.ca_not_evaluated),
         ("CA grid_work / frame", false, |c| c.ca_grid_work),
@@ -795,6 +848,7 @@ pub fn report_body(result: &RunResult) -> String {
         };
         line(&mut out, label, format!("{}{flag}", four(values)));
     }
+    ca_cost_lines(&mut out, result);
     let off = spread(result, |f| f.counters.display_off_screen);
     let refused = spread(result, |f| f.counters.display_refused);
     line(

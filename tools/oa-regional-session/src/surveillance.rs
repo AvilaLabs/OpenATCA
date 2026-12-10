@@ -12,7 +12,7 @@ use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use crate::raw_fallback::{Offer, RawFrameStats};
 use crate::stage_clock::{self, Stage};
 use crate::track_counts::{
-    alert_track_lost_text, tracker_stats_delta, tracks_not_shown_text, LostAlertTrack,
+    alert_track_lost_text, tracker_stats_delta, tracks_not_shown_breakdown_text, LostAlertTrack,
     TrackLossFrame, TrackLossState,
 };
 use oa_airspace::core::model::Model;
@@ -32,9 +32,9 @@ use oa_display::core::raster::frame_digest_with;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{
-    block_span, doubt_tags_present, flash_at, is_tag_line, policy_flags, targets_columns,
-    AlertState, BlockAlertMark, BlockMarks, BlockSpans, TrafficGround, TrafficStyle, DEFAULT_STYLE,
-    LAYER_BLOCK, LAYER_EMERGENCY, MAX_BLOCK_LINES,
+    block_span, flash_at, is_tag_line, policy_flags, targets_columns, AlertState, BlockAlertMark,
+    BlockMarks, BlockSpans, TrafficGround, TrafficStyle, DEFAULT_STYLE, LAYER_BLOCK,
+    LAYER_EMERGENCY, MAX_BLOCK_LINES,
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
@@ -49,10 +49,10 @@ use oa_scope_replay::store::{
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_config, tracker_counts,
-    tracker_last_update_ns, tracker_live_iter, tracker_new, tracker_newest_update_ns,
-    tracker_stats, tracker_update, Measurement, OutRow, TrackOutput, Tracker, TrackerStats,
-    DEFAULT_CONFIG, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT,
-    O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
+    tracker_is_backed, tracker_last_update_ns, tracker_live_iter, tracker_new,
+    tracker_newest_update_ns, tracker_stats, tracker_update, Measurement, OutRow, TrackOutput,
+    Tracker, TrackerStats, DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL, M_LOW_QUALITY, NONE_I32,
+    NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
@@ -114,11 +114,12 @@ pub const fn candidate_capacity(max_tracks: usize, work_per_frame: u64) -> usize
 }
 
 /// The most candidate pairs a profile must be able to hold, whatever its work budget allows.
-/// The 10,000-aircraft loads measured 15,907 pairs a cycle over CONUS and 202,169 packed into the
-/// dense variant (seed 20261201, 600 s); 1,048,576 is 5.2 times the larger, 16 MiB of table and
-/// 24 MiB of sort keys. A cycle that finds more keeps the nearest pairs and counts every drop
-/// (`candidates_dropped`), which degrades the net, as it did when the table held every pair.
-pub const CANDIDATE_TABLE_CEILING: usize = 1 << 20;
+/// The 17 Nov whole-US hour peaked at 13,750 pairs a cycle (p50 12,385, p99 13,311) and the
+/// 10,000-aircraft loads at 15,907 over CONUS; 140,000 is 10.2 times the real peak, 3.2 MiB of table.
+/// The dense synthetic variant packs 202,169 and so overflows it. A cycle that finds more keeps
+/// every pair with a backed track, nearest first, then the pairs of two unbacked tracks in a
+/// rotation (OA-CA-073), and counts every drop (`candidates_dropped`), which degrades the net.
+pub const CANDIDATE_TABLE_CEILING: usize = 140_000;
 
 /// The least `max_candidate_pairs` a profile may set: [`candidate_capacity`], but never above
 /// [`CANDIDATE_TABLE_CEILING`]. Profiles that reserve more keep it.
@@ -133,6 +134,13 @@ pub const fn required_candidate_capacity(max_tracks: usize, work_per_frame: u64)
 /// at (351 over CONUS), 3 MiB for the state and for the closed-alert log each. A full table drops
 /// the alert that would open and counts it (`open_dropped`), as before.
 pub const SCALE_OPEN_ALERTS: usize = 32_768;
+
+/// Grid work one conflict-alert cycle of the scale profile may spend: 1,572,864, 6.0 times the 260,420
+/// the 17 Nov whole-US hour peaked at (p50 252,777). The scan costs about 35 to 40 ns a unit, so the
+/// cycle's finding of pairs is held to about 60 ms where the 8,388,608 of the recorded profile took
+/// 320 ms to find 7 million pairs of a flood on one spot, 6 times the cost of evaluating the 140,000
+/// it keeps. Tracks the scan does not reach are counted (`tracks_unscanned`), which degrades the net.
+pub const SCALE_CA_WORK_PER_FRAME: u64 = 1_572_864;
 
 /// The smaller of two sizes, written without a comparison so that equal inputs have one reading.
 const fn smaller(a: u64, b: u64) -> u64 {
@@ -270,6 +278,8 @@ const MAX_CLOSED_ALERTS_PER_CYCLE: usize = MAX_PAIRS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurveillanceProfile {
     pub max_tracks: usize,
+    /// The newest frames the console keeps as files (the ring); the session itself has no
+    /// frame limit.
     pub max_frames: usize,
     pub max_drain_rows: usize,
     pub max_baro_evidence: usize,
@@ -344,6 +354,10 @@ pub const DEFAULT_SURVEILLANCE_PROFILE: SurveillanceProfile = SurveillanceProfil
     distance_mm: None,
     brightness_pct: None,
 };
+/// How long after a cutoff that refused a source's excess the feed shows it (OA-TRK-451). Ours: a
+/// controller must have time to read it; ten seconds is five of the feed's own two-second slow ages.
+const INPUT_REFUSED_SHOWN_NS: i64 = 10 * SECOND_NS;
+
 const FEED_NAMES: [[u8; 8]; 5] = [
     *b"TRACK\0\0\0",
     *b"FLIGHT\0\0",
@@ -407,6 +421,9 @@ pub struct Surveillance {
     alert_policy: oa_safety::inhibit::InhibitConfig,
     seen: [Option<i64>; 5],
     down: [bool; 5],
+    /// Per input source: events refused over its share of a cutoff since the start, and the receipt
+    /// time of the last such cutoff (OA-TRK-451). The feed shows REJECTED for a while after.
+    input_refused: [(u64, i64); 5],
     track_down: bool,
     track_measurement_seen_ns: Option<i64>,
     /// The raw picture's table and the step-down decision (OA-DSP-146).
@@ -499,6 +516,8 @@ pub struct Surveillance {
     fast_rates_table_full: u64,
     rate_disagrees: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
+    /// The identity claims of the position reports (OA-TRK-448): `ADR?`, `CS?` and `CS2?`.
+    identity: crate::identity_book::IdentityBook,
     /// The callsign each track last reported, as the scope's targets read it: `track_callsigns`
     /// as a table, kept with it by [`track_callsign_set`] and [`track_callsign_drop`].
     scope_callsigns: Callsigns,
@@ -561,6 +580,9 @@ pub struct Surveillance {
     loss: TrackLossState,
     /// The not-shown count and the lost alerting tracks the current frame's strip carries.
     notice_tracks_not_shown: u32,
+    /// Of the frame's events, the addresses refused for a full table and those refused or held by
+    /// the flood rule (OA-TRK-450), for the breakdown of the notice.
+    notice_flood: (u32, u32),
     /// Tracks marked ISR in the last finished frame (OA-DSP-140), drawn on the track-loss row.
     notice_isr: u32,
     /// The session's record of radar plots and the 3 NM eligibility verdicts (OA-CA-070).
@@ -747,6 +769,13 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         address_entry_bytes::<FastRate>(),
         s.fast_rates.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
+    );
+    rows.lower_bound(
+        RUNTIME,
+        "identity claims book",
+        std::mem::size_of::<(u32, u64)>() * 8,
+        s.identity.len(),
+        "BTreeMap: about 64 bytes an address, node overhead and the callsign holders not visible",
     );
     rows.lower_bound(
         RUNTIME,
@@ -1052,6 +1081,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         alert_policy: source.alert_policy,
         seen: source.seen,
         down: source.down,
+        input_refused: source.input_refused,
         track_down: source.track_down,
         track_measurement_seen_ns: source.track_measurement_seen_ns,
         raw: source.raw.clone(),
@@ -1111,6 +1141,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         fast_rates_table_full: source.fast_rates_table_full,
         rate_disagrees: source.rate_disagrees,
         track_callsigns: source.track_callsigns.clone(),
+        identity: source.identity.clone(),
         scope_callsigns: source.scope_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
         alt_raised: source.alt_raised.clone(),
@@ -1144,6 +1175,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             .transpose()?,
         loss: source.loss.clone(),
         notice_tracks_not_shown: source.notice_tracks_not_shown,
+        notice_flood: source.notice_flood,
         notice_isr: source.notice_isr,
         separation: source.separation.checkpoint_clone()?,
         notice_lost_tracks: source.notice_lost_tracks.clone(),
@@ -1852,7 +1884,7 @@ pub enum ProductAvailability {
     NotConfigured,
     Withheld(ProductUnavailableReason),
 }
-// A7.2: cold owned frame evidence, retained at most MAX_FRAMES times.
+// A7.2: cold owned frame evidence, the newest MAX_FRAMES kept; older frames go to the log.
 
 fn err(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
@@ -2596,6 +2628,7 @@ pub fn surveillance_new_with_profile_and_ca(
         alert_policy: crate::alert_control::policy_from_preset(preset.map(|(p, _)| p)),
         seen: [None; 5],
         down: [false; 5],
+        input_refused: [(0, 0); 5],
         track_down: false,
         msaw: None,
         msaw_marker_budget: 0,
@@ -2615,6 +2648,7 @@ pub fn surveillance_new_with_profile_and_ca(
         fast_rates_table_full: 0,
         rate_disagrees: 0,
         track_callsigns: BTreeMap::new(),
+        identity: crate::identity_book::IdentityBook::new(profile.max_tracks),
         scope_callsigns: Callsigns::default(),
         alt_conform: BTreeMap::new(),
         alt_raised: BTreeMap::new(),
@@ -2647,6 +2681,7 @@ pub fn surveillance_new_with_profile_and_ca(
         ca_onsets: None,
         loss: TrackLossState::default(),
         notice_tracks_not_shown: 0,
+        notice_flood: (0, 0),
         notice_isr: 0,
         separation: crate::separation_mode::SeparationMode::new(&ca_config, profile.max_tracks),
         notice_lost_tracks: Vec::new(),
@@ -3332,6 +3367,11 @@ pub(crate) fn surveillance_take_ca_onsets(
 }
 
 /// The conflict-alert settings this session runs on.
+/// The most grid work one track's search spent in the last conflict-alert cycle.
+pub(crate) fn surveillance_ca_track_work_max(s: &Surveillance) -> u64 {
+    oa_ca::ca_last_max_track_work(&s.ca)
+}
+
 pub(crate) fn surveillance_ca_run_settings(s: &Surveillance) -> CaRunSettings {
     s.ca_run
 }
@@ -3618,9 +3658,9 @@ pub(crate) fn surveillance_begin_refusal(s: &Surveillance, time_ns: i64) -> Resu
     if oa_sealed::in_sealed_window(time_ns) {
         return Err("sealed frame receipt timestamp refused".into());
     }
-    if s.frames >= s.profile.max_frames {
-        return Err("regional frame capacity exhausted before application".into());
-    }
+    // No stop on the frame count (row w2-66): the session keeps nothing per frame, so the count
+    // is a position, not a use of room. `max_frames` is the length of the ring of newest frames
+    // the console keeps as files.
     if let Some(previous) = s.previous_ns {
         let gap = time_ns
             .checked_sub(previous)
@@ -3658,13 +3698,14 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.ground_transitions_stale = 0;
     s.raw.begin_frame(time_ns);
     s.previous_ns = Some(time_ns);
-    s.frames += 1; // bounded above before the operation
+    s.frames = s.frames.saturating_add(1); // a 64-bit count at one frame a second
     s.presentation.advance_to(s.frames as u64);
     s.completed = false;
     s.overlay_base = None;
     s.map_labels_yielded = 0;
     s.data_blocks_not_placed = 0;
     s.notice_tracks_not_shown = 0;
+    s.notice_flood = (0, 0);
     s.notice_isr = 0;
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
@@ -3942,6 +3983,7 @@ fn counters_unmoved(before: &TrackerStats, after: &TrackerStats) -> bool {
         && after.jump_rejected == before.jump_rejected
         && after.numerical_refused == before.numerical_refused
         && after.capacity_refused == before.capacity_refused
+        && after.pool_refused == before.pool_refused
         && after.moves_internal_refused == before.moves_internal_refused
         && after.moves_decision_rejected == before.moves_decision_rejected
 }
@@ -3992,6 +4034,8 @@ macro_rules! other_counters {
             moves_internal_refused,
             moves_peak_active,
             nis_n,
+            flood_held,
+            flood_bypassed,
             ended,
         )
     };
@@ -4005,7 +4049,7 @@ macro_rules! other_counter_names {
 
 /// Names of the tracker counters other than the disposition ones, in the order
 /// [`other_counters_moved`] reports them.
-pub(crate) const OTHER_COUNTER_NAMES: [&str; 41] = other_counters!(other_counter_names);
+pub(crate) const OTHER_COUNTER_NAMES: [&str; 43] = other_counters!(other_counter_names);
 
 /// Which of [`OTHER_COUNTER_NAMES`] moved between `before` and `after`.
 fn other_counters_moved(
@@ -4045,7 +4089,11 @@ fn raw_outcome(before: &TrackerStats, after: &TrackerStats) -> Offer {
         Offer::Late
     } else if after.time_held > before.time_held
         || after.time_future_dropped > before.time_future_dropped
+        || after.pool_refused > before.pool_refused
     {
+        // A new address the flood rule refused (its source's pool is full, or the free places are at
+        // the reserve for backed aircraft: OA-TRK-450) is a counted, deliberate disposition and the
+        // tracker is doing what it is built to do, so it is not a refusal that steps the scope down.
         Offer::Held
     } else {
         Offer::Refused
@@ -4058,6 +4106,7 @@ fn clear_after_time_step_back(s: &mut Surveillance) {
     s.baro_seen.clear();
     s.fast_rates.clear();
     s.track_callsigns.clear();
+    s.identity.clear();
     s.scope_callsigns = Callsigns::default();
     s.alt_conform.clear();
     s.ground_transitions.clear();
@@ -4113,6 +4162,16 @@ fn note_shadow_scans(tracker: &oa_track::Tracker, before: (u64, u64)) {
 }
 
 pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(), String> {
+    surveillance_event_backed(s, event, false)
+}
+
+/// As [`surveillance_event`], with whether a flight plan held for the report's address backs it: a
+/// track the report begins is then in no source's pool and needs no token (OA-TRK-450).
+pub fn surveillance_event_backed(
+    s: &mut Surveillance,
+    event: &NormalizedEvent,
+    flight_backed: bool,
+) -> Result<(), String> {
     surveillance_stage_event(s, event).map_err(|error| error.message().to_owned())?;
     match event.kind {
         EventKind::FeedState { available, .. } => {
@@ -4150,6 +4209,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             let pos_var = (pos_sigma_m * pos_sigma_m) as f32;
             let vel_var = (vel_sigma_mps * vel_sigma_mps) as f32;
             let measurement_flags = (if accuracy.has_velocity { M_HAS_VEL } else { 0 })
+                | (if flight_backed { M_CORROBORATED } else { 0 })
                 | (if accuracy.low_quality {
                     M_LOW_QUALITY
                 } else {
@@ -4179,6 +4239,13 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             // A drill makes the tracker take nothing, as a failed one would.
             let at = (event.source_ns, event.receipt_ns, latitude_e7, longitude_e7);
             let injected = s.raw.note_report(event.identity.aircraft_address, at);
+            s.identity.push(
+                event.identity.aircraft_address,
+                event.source_ns,
+                latitude_e7,
+                longitude_e7,
+                track_callsign,
+            );
             let queued = offer_and_answer(s, &measurement, injected, &before, shadow_before);
             let after = *tracker_stats(s.trk());
             s.loss
@@ -5399,6 +5466,9 @@ fn append_current_track_row(
         .flags
         .push(coasting_label(s, address, time_ns, row.flags));
     let mut ca_flags = 0;
+    if !tracker_is_backed(s.trk(), address) {
+        ca_flags |= oa_ca::F_UNBACKED;
+    }
     if coasting_by_report_age(s, address, time_ns, row.flags) {
         ca_flags |= F_COAST;
     }
@@ -5899,6 +5969,7 @@ fn begin_products(
     }
     if !s.unbuilt {
         prune_track_callsigns(s, tracks, time_ns);
+        s.identity.prune(time_ns);
     }
     Ok(())
 }
@@ -5924,6 +5995,7 @@ fn run_frame_products(
                     }
                     policy.ground =
                         ground_for_block(&s.ground_transitions, track.address, context.time_ns);
+                    policy.identity_claims = s.identity.claims(track.address, context.time_ns);
                     policies.push(policy);
                 }
                 policies.sort_unstable_by_key(|policy| policy.address);
@@ -6419,6 +6491,7 @@ fn prepare_raw_scope(
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: None,
@@ -6872,7 +6945,11 @@ fn strip_notice_parts(s: &Surveillance) -> Result<(Option<String>, Vec<String>),
         loss.push(text.clone());
     }
     if s.notice_tracks_not_shown > 0 {
-        loss.push(tracks_not_shown_text(s.notice_tracks_not_shown));
+        loss.push(tracks_not_shown_breakdown_text(
+            s.notice_tracks_not_shown,
+            s.notice_flood.0,
+            s.notice_flood.1,
+        ));
     }
     if let Some(text) = alert_track_lost_text(&s.notice_lost_tracks) {
         loss.push(text);
@@ -8096,6 +8173,10 @@ fn account_frame_loss(
     let alert_track_lost = s.loss.shown_lost(time_ns);
     if include_surveillance {
         s.notice_tracks_not_shown = tracks_not_shown;
+        s.notice_flood = (
+            u32::try_from(delta.capacity_refused).unwrap_or(u32::MAX),
+            u32::try_from(delta.pool_refused.saturating_add(delta.flood_held)).unwrap_or(u32::MAX),
+        );
         s.notice_lost_tracks = alert_track_lost.clone();
     }
     FrameLoss {
@@ -8226,7 +8307,10 @@ fn blockless_targets(
                 .ok()
                 .and_then(|index| policies?.get(index))?;
             (policy.detail == oa_display::core::traffic::TrafficBlockDetail::SymbolOnly
-                && !doubt_tags_present(policy_flags(flags, policy)))
+                && !oa_display::core::traffic::doubt_or_claim_present(
+                    policy_flags(flags, policy),
+                    policy.identity_claims,
+                ))
             .then_some(address)
         })
         .collect();
@@ -10490,6 +10574,16 @@ fn declutter_blocks(
     Ok(yielded)
 }
 
+/// Notes the events a cutoff refused over a source's share, per source, at the cutoff's receipt time.
+pub(crate) fn surveillance_note_input_refused(s: &mut Surveillance, refused: [u64; 5], at_ns: i64) {
+    for (slot, &n) in s.input_refused.iter_mut().zip(&refused) {
+        if n > 0 {
+            slot.0 = slot.0.saturating_add(n);
+            slot.1 = at_ns;
+        }
+    }
+}
+
 pub(crate) fn feed_statuses_with_track_period(
     s: &Surveillance,
     time_ns: i64,
@@ -10549,6 +10643,17 @@ pub(crate) fn feed_statuses_with_track_period(
                     FeedState::Live
                 }
             }
+        };
+        // A source that sent more than its share of a cutoff is shown as rejected for a while after,
+        // with the count of what was refused; a worse state (slow, lost) keeps its own words.
+        let (refused, last_ns) = required(&s.input_refused, i)?;
+        let state = if refused > 0
+            && time_ns.saturating_sub(last_ns) < INPUT_REFUSED_SHOWN_NS
+            && matches!(state, FeedState::Live)
+        {
+            FeedState::RejectedInput { count: refused }
+        } else {
+            state
         };
         feeds.push(FeedStatus { name, state });
     }
@@ -11565,8 +11670,11 @@ mod tests {
     };
     use crate::track_counts::NotShownBasis;
 
+    mod flood_notice_tests;
+    mod flood_raw_tests;
     mod frame_index_tests;
     mod furniture_tests;
+    mod identity_claims_tests;
     mod overlap_tests;
     mod pointout_tests;
     mod radar_fusion_tests;
@@ -13938,6 +14046,7 @@ mod tests {
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: assigned.get(),
                 interim_ft: None,
                 owner_unit: None,
@@ -14065,6 +14174,7 @@ mod tests {
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: None,
@@ -14254,6 +14364,7 @@ mod tests {
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: Some(30_000),
                 interim_ft: None,
                 owner_unit: None,
@@ -14449,6 +14560,7 @@ mod tests {
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: None,
@@ -15117,6 +15229,7 @@ mod tests {
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: None,
@@ -17000,6 +17113,7 @@ mod tests {
             flight_callsign: None,
             ground: TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,
@@ -18681,6 +18795,7 @@ mod tests {
                     .then_some(*b"UAL1\0\0\0\0"),
                 ground: TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: None,
@@ -19948,6 +20063,7 @@ mod tests {
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: owner.get(),
@@ -20009,6 +20125,7 @@ mod tests {
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: None,
@@ -21565,6 +21682,7 @@ mod tests {
             flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
             ground: TrafficGround::Airborne,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,
@@ -21586,7 +21704,9 @@ mod tests {
             &list,
             &block_projection(),
             &targets_columns(&set),
-            &if detail == TrafficBlockDetail::SymbolOnly && !doubt_tags_present(target.flags) {
+            &if detail == TrafficBlockDetail::SymbolOnly
+                && !oa_display::core::traffic::doubt_tags_present(target.flags)
+            {
                 vec![target.addr]
             } else {
                 vec![]
@@ -21643,6 +21763,7 @@ mod tests {
                 flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
                 ground: TrafficGround::Airborne,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: None,
@@ -21690,6 +21811,7 @@ mod tests {
             flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
             ground: TrafficGround::Airborne,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: None,
             interim_ft: None,
             owner_unit: None,
@@ -22448,6 +22570,7 @@ mod tests {
                 flight_callsign: None,
                 ground,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: None,
@@ -22574,6 +22697,7 @@ mod tests {
                 flight_callsign: None,
                 ground: TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: None,
@@ -22648,6 +22772,7 @@ mod tests {
                 flight_callsign: None,
                 ground: TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: None,
                 interim_ft: None,
                 owner_unit: None,
@@ -24354,6 +24479,7 @@ mod tests {
                 flight_callsign: None,
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: false,
+                identity_claims: 0,
                 assigned_ft: assigned,
                 interim_ft: None,
                 owner_unit: None,
@@ -24709,6 +24835,7 @@ mod tests {
             flight_callsign: None,
             ground: oa_display::core::traffic::TrafficGround::NotReported,
             flight_plan_in_doubt: false,
+            identity_claims: 0,
             assigned_ft: Some(30_000),
             interim_ft: None,
             owner_unit: None,

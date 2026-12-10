@@ -19,7 +19,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-013** Bounded recorded ADS-B and SFDPS imports preserve exact native receipt provenance, admit events no earlier than the next whole-second cutoff, retain source timestamps and count unsupported, malformed, sealed and capacity-refused work, and rows withheld from tracking as surface vehicles or obstacles (`adsb_surface_obstacle_no_baro`). Closed imports use guarded new outputs and a completion marker written last.
 - **OA-REG-014** Vertical profile integration is opt-in and uses only explicit eligible performance evidence for the exact full flight key. Missing, duplicate or foreign evidence has a visible per-flight refusal and cannot change horizontal forecasts or observed safety nets.
 - **OA-REG-015** Operated replay selection checks the exact displayed address, generation and full identity; refusal clears selection and remains visible. Bounded console redraws replace only control primitives, preserve the observation epoch and safety presentation, and retain selection/input evidence.
-- **OA-REG-016** The operated recorded-session console caps action parsing, inserts explicitly bound local commands in source order with sequence audit, refuses stale or ambiguous targets, and closes a manifest only after frame and journal files are durably written. Script-mode CLI tests verify accepted commands, visible refusals and every listed output hash; native input is accepted only on the active VT and idle polling is not input loss. On an active display the first VT service of a pass waits 0 ms and the key read waits at most 25 ms, so a key never waits behind the VT signal poll; a VT signal is still seen within 25 ms and before any key is dispatched, and every other lifecycle keeps the 25 ms wait. The picture is presented when the key read finds nothing queued or after 8 records handled since the last present, never in between; only an idle pass that waited the full 25 ms counts against the 100,000-pass budget, so the 1,800 s session limit stays the bound (at most 72,000 such passes).
+- **OA-REG-016** The operated recorded-session console caps action parsing, inserts explicitly bound local commands in source order with sequence audit, refuses stale or ambiguous targets, and closes a manifest only after frame and journal files are durably written. Script-mode CLI tests verify accepted commands, visible refusals and every listed output hash; native input is accepted only on the active VT and idle polling is not input loss. On an active display the first VT service of a pass waits 0 ms and the key read waits at most 25 ms, so a key never waits behind the VT signal poll; a VT signal is still seen within 25 ms and before any key is dispatched, and every other lifecycle keeps the 25 ms wait. The picture is presented when the key read finds nothing queued or after 8 records handled since the last present, never in between; only an idle pass that waited the full 25 ms is charged, against a limit of 3,000 charged passes in any 60 s window (at most 2,400 such passes fit in one, from the 25 ms wait); the session has no limit on its length, and the idle limit still ends an unattended console.
 - **OA-REG-017** Recorded ADS-B source rows and SFDPS decoded rows are classified before normalized output is committed. A refused item retains a source-local frame/row locator and class-partition accounting; healthy sibling items continue, while queue overflow is surfaced as immediate manual handling. Classification occurs after bounded work and is not parser preemption.
 - **OA-REG-018** Runtime flight, route, and surveillance items are staged before accepted state mutation. Known malformed, unsupported, and bounded-capacity refusals enter class-partitioned quarantine without changing that item's accepted state; a following healthy item may commit. A rejected filed-route amendment retains a bounded full-key availability fence for as-of queries, so no older route becomes current at a cutoff after the refusal. A step changes the runtime in place, with no copy: every malformed, unsupported or capacity refusal of a batch is decided before its first item changes any state, so a refused batch leaves the runtime unchanged and the next frame is accepted. Any failure after the first change fails the session: no later frame, pixel or receipt is served from it, and it is rebuilt from the admitted input prefix (OA-REG-006). A partly applied step is never served. Quarantine timing is observational and does not preempt work.
 - **OA-REG-019** An explicitly selected recorded-replay CLI profile applies its versioned fixed capacities without changing default limits; rendered high-volume replay retains finite track, alert, pair, work, frame, and presentation bounds, and capacity exhaustion remains a refusal.
@@ -89,6 +89,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   covariance, and tentative tracks whose confirmation window expired, are counted per frame as
   distinct aircraft (or events, marked as such, when an event names none). Any count above zero shows
   `TRACKS NOT SHOWN <n>` and degrades conflict alert and MSAW for that frame as input missing.
+  Aircraft that nothing backs and the tracker refused or held to keep its table for others (the pool of
+  their source was full, or the free places were down to the reserve; OA-TRK-450) are counted in the
+  same figure, and when there are any the notice reads `TRACKS NOT SHOWN <n> TABLE FULL <a> FLOOD HELD <b>`,
+  with `a` the aircraft refused for a full table and `b` those refused or held by the flood rule; with none
+  held the wording is the one above. Tests: `flood_notice_tests.rs`.
 - **OA-REG-038** Each frame, every live confirmed track without a row for the nets is counted as
   `live_without_row` and joins the count of OA-REG-037.
 - **OA-REG-039** A track dropped at its coast limit is counted as `tracks_dropped`. One that was in an
@@ -601,7 +606,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 
     | Table | Capacity | When full | Count read |
     | --- | --- | --- | --- |
-    | Track table | the profile's tracks (12,288) | the report is refused | `capacity_refused` |
+    | Track table | the profile's tracks (12,288) | the report is refused; a source's aircraft that nothing backs are refused earlier (OA-TRK-450) | `capacity_refused`, `pool_refused`, `flood_held` |
     | Conflict alert candidate pairs | the profile's pairs | the nearest are kept, the rest dropped | `candidates_dropped` |
     | Conflict alert open alerts | 32,768 | the alert is not opened | `open_dropped` |
     | Conflict alert log, altitude-loss log | open alerts, tracks | the entry is dropped | `overflow` |
@@ -919,6 +924,16 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     altitude in feet, east and north velocity in millimetres a second, the tracker's flags), and `alerts.tsv`, a line
     for each conflict-alert episode the session closed and, at the end, each still open. Terrain, final-monitor and
     Mode C alerts are not in it yet. It changes no output of the run, which a test checks by the safety digest.
+  - **Frames have no stop (row w2-66).** The surveillance session and the MSAW service keep nothing per frame, so
+    neither stops at a frame count (the stop at the 513th frame of the console profile is gone; a test steps the
+    console profile through three hours and a minute of one-second frames, with the synthetic MSAW service
+    attached, and checks the reserved bytes of every structure are the same at frame 1,000 and at the end).
+    `max_frames` (512) is the length of the console's ring: the newest 512 frames stay as files and as manifest
+    rows, and when a newer frame pushes one out its manifest row is appended to `frames.log` and its two files
+    are removed. The manifest names the log with its SHA-256 and row count; a session of 512 frames or fewer
+    writes no log and its manifest is as before. The native console has no limit on its length either: the
+    1,800 s stop is gone, and the poll budget is a rate (3,000 charged passes in any 60 s window, against the
+    2,400 the 25 ms wait allows), which a three-day run of charged passes never reaches.
   - **Where the harness lives (row w2-66).** The scale load, the whole-NAS replay, the input-response and nuisance
     measurements and the memory series are in `tools/oa-regional-measure`, which depends on this crate and is
     depended on by no program of it; `.github/scripts/check_product_dependencies.py` fails CI when a product

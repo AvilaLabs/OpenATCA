@@ -1,0 +1,48 @@
+name: identity measure
+# Row w2-63: what the real recorded hour (public adsb.lol data, ODbL) says about first reports,
+# births and identity claims. Reads the recorded events only and changes no tracker. Runs when a push
+# to wip/identity-floods changes this file (edit the run number below to run it again).
+# run 6
+on:
+  push:
+    branches: ['wip/identity-floods']
+    paths: ['.github/workflows/identity-measure.yml']
+permissions:
+  contents: read
+jobs:
+  # Row w2-63: what the real recorded hour says about first reports, births and identity claims.
+  identity-measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the measurement
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-identity-measure
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Measure the real recorded hour
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          target/release/regional-identity-measure "$CLIP" | tee "$RUNNER_TEMP/identity.out"
+          { echo '```'; cat "$RUNNER_TEMP/identity.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
