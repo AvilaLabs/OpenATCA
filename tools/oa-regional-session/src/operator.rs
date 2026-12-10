@@ -3451,22 +3451,22 @@ fn start_runtime(
             }
             let processor_report =
                 oa_adapt::local_inventory::render_processor_report_tsv("STARTUP", &report);
-            (
+            Ok((
                 runtime,
                 "ISSUED_PACKAGE_PIN_VERIFIED",
                 Some(activation),
                 processor_report,
-            )
+            ))
         }
         _ => {
             let (model, model_sha, model_label) = load_model(model_source)?;
             let runtime = regional_new_with_profile(model, model_sha, *b"ZAU1", cfg, profile)?;
-            (
+            Ok((
                 runtime,
                 model_label,
                 None,
                 crate::processor_inventory::unpinned_source_report(),
-            )
+            ))
         }
     }
 }
