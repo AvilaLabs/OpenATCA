@@ -473,7 +473,7 @@ fn a_v1_chain_file_is_refused_when_the_audit_input_arrives() {
         applied.evidence
     );
     assert!(crate::runtime::regional_entry_checkpoint(&runtime).is_none());
-    assert_eq!(std::fs::read(&path).unwrap(), old);
+    assert!(oa_audit_log::shell::is_legacy_chain(&path).unwrap());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

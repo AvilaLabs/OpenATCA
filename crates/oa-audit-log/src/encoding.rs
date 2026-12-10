@@ -398,7 +398,6 @@ mod tests {
 
     // The hash input is every byte before the digest field, lengths included, and the closing
     // length is the size of the whole record.
-    // REQ: OA-AUDIT-004
     fn assert_layout(record: &Record, bytes: &[u8]) {
         let total = bytes.len();
         assert_eq!(

@@ -225,8 +225,11 @@ fn read_record(
             if read_up_to(file, bytes.get_mut(V2_HEAD_BYTES..).unwrap_or(&mut []))? != more {
                 return Err(incomplete);
             }
-            let at = bytes.len() - 2;
-            let details_len = usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            let length_bytes: [u8; 2] = bytes
+                .get(V2_HEAD_BYTES + target_len..)
+                .and_then(|tail| tail.try_into().ok())
+                .ok_or(incomplete_error(sequence))?;
+            let details_len = usize::from(u16::from_le_bytes(length_bytes));
             if details_len > oa_audit_core::DETAILS_CAPACITY {
                 return Err(broken(AuditError::InvalidChain));
             }
