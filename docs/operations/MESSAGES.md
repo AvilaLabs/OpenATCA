@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-537 texts, 497 of them failures or refusals: 130 already named a next action, 357 changed to name one (200 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+536 texts, 496 of them failures or refusals: 129 already named a next action, 357 changed to name one (200 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -153,7 +153,6 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-140 | `--replay-log takes only a model source and --check-evidence` | --replay-log is given with other options | the text names the options that may go with it | `tools/oa-regional-session/src/operator.rs` |
 | MSG-141 | `--scope-size is WxH pixels, {}x{} to {MAX_SCOPE_SIDE} a side` | --scope-size is not WxH within the limits | the text gives the form and the limits | `tools/oa-regional-session/src/operator.rs` |
 | MSG-142 | `--script cannot be combined with device options` | --script is given with device options | the text names the clash | `tools/oa-regional-session/src/operator.rs` |
-| MSG-143 | `ACTION LIMIT {MAX_SCRIPT_ACTIONS} REACHED; {refused} REFUSED; QUIT AND START A NEW SESSION` | the 4,097th numbered entry of a session (OA-REG-082) | QUIT and start a new session | `tools/oa-regional-session/src/operator.rs` |
 | MSG-144 | `CA control requires a completed current frame; enter NEXT` | a CA control is entered before the first frame | enter NEXT | `tools/oa-regional-session/src/operator.rs` |
 | MSG-145 | `CA control requires an ACTOR; enter ACTOR 1 or ACTOR 2` | a CA control is entered before ACTOR is set | enter ACTOR 1 or ACTOR 2 | `tools/oa-regional-session/src/operator.rs` |
 | MSG-146 | `CA_SUPPRESS requires a selected flight; SELECT one` | CA_SUPPRESS is entered with nothing selected | SELECT a flight | `tools/oa-regional-session/src/operator.rs` |

@@ -1061,7 +1061,6 @@ fn is_idle_input_timeout(error: &oa_display_present::InputDeviceError) -> bool {
 /// The limit an entry ran into. The entry is refused; the session goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Limit {
-    Actions,
     Presentation,
     Journal,
 }
@@ -1070,15 +1069,12 @@ impl Limit {
     /// The console row text: what was refused and what the technician does next.
     fn row(self, refused: u64) -> String {
         match self {
-            Self::Actions => format!(
-                "ACTION LIMIT {MAX_SCRIPT_ACTIONS} REACHED; {refused} REFUSED; QUIT AND START A NEW SESSION"
-            ),
-            Self::Presentation => format!(
-                "PRESENTATION WINDOW FULL; {refused} REFUSED; TRY AGAIN SHORTLY"
-            ),
-            Self::Journal => format!(
-                "JOURNAL FULL; {refused} REFUSED, NOT LOGGED; ROTATE THE JOURNAL"
-            ),
+            Self::Presentation => {
+                format!("PRESENTATION WINDOW FULL; {refused} REFUSED; TRY AGAIN SHORTLY")
+            }
+            Self::Journal => {
+                format!("JOURNAL FULL; {refused} REFUSED, NOT LOGGED; ROTATE THE JOURNAL")
+            }
         }
     }
 }
@@ -1086,7 +1082,6 @@ impl Limit {
 /// Entries refused at each limit, and journal rows dropped because the journal had no room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct LimitCounts {
-    actions: u64,
     presentation: u64,
     journal: u64,
     rows_dropped: u64,
@@ -1095,14 +1090,13 @@ struct LimitCounts {
 impl LimitCounts {
     fn slot(&mut self, limit: Limit) -> &mut u64 {
         match limit {
-            Limit::Actions => &mut self.actions,
             Limit::Presentation => &mut self.presentation,
             Limit::Journal => &mut self.journal,
         }
     }
 
-    fn refused(&self) -> [u64; 3] {
-        [self.actions, self.presentation, self.journal]
+    fn refused(&self) -> [u64; 2] {
+        [self.presentation, self.journal]
     }
 }
 
@@ -1388,9 +1382,6 @@ impl SessionRunner {
         if quit {
             return None;
         }
-        if self.next_action >= MAX_SCRIPT_ACTIONS as u64 {
-            return Some(Limit::Actions);
-        }
         if self.console_redraws.used() + self.entry_peak.1.max(PRESENTATION_ENTRY_UPDATES)
             > crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE
         {
@@ -1586,11 +1577,11 @@ impl SessionRunner {
                 }
                 let counts = self.limits;
                 if counts != LimitCounts::default() {
-                    let [actions, presentation, journal] = counts.refused();
+                    let [presentation, journal] = counts.refused();
                     operator_journal_push(
                         &mut self.journal,
                         format!(
-                            "LIMIT_REFUSALS\t{actions}\t{presentation}\t{journal}\t{}\n",
+                            "LIMIT_REFUSALS\t{presentation}\t{journal}\t{}\n",
                             counts.rows_dropped
                         ),
                     )?;
@@ -6523,32 +6514,27 @@ mod entry_console_tests {
         assert_eq!(operator_journal_bytes(&runner.journal).len(), bytes);
     }
 
-    // Derivation: the limit is 4,096 numbered entries. With 4,094 made, the 4,095th and 4,096th
-    // are taken (ACTOR sets the unit); the 4,097th is refused and does not change the unit,
-    // takes no ordinal, is counted, and is drawn on the console row with what to do next. The
-    // session is still running (`action` returns false), further tries are refused alike, and a
-    // QUIT still ends it.
+    // Derivation: a numbered entry has a u64 ordinal and no limit on how many a session makes
+    // (row w2-66). Past the old bound of 4,096 an entry is taken as before and numbered 4,097; at
+    // the largest ordinal the next entry is refused with the overflow message, and the unit is
+    // not changed. A QUIT still ends the session.
     // REQ: OA-REG-082
     #[test]
-    fn the_4097th_action_is_refused_and_the_session_goes_on() {
+    fn a_session_numbers_its_entries_past_4096_and_refuses_only_at_the_u64_end() {
         let (mut runner, output) = ready("limit-actions");
         runner.next_action = 4_094;
         run(&mut runner, 0, "ACTOR 1");
-        assert_eq!((runner.next_action, runner.actor), (4_095, Some(1)));
         run(&mut runner, 0, "ACTOR 2");
-        assert_eq!((runner.next_action, runner.actor), (4_096, Some(2)));
         run(&mut runner, 0, "ACTOR 1");
-        assert_eq!((runner.next_action, runner.actor), (4_096, Some(2)));
-        assert_eq!(runner.limits.refused(), [1, 0, 0]);
-        let text = journal(&runner);
-        assert!(rows(&text, "CONSOLE").iter().any(|row| row
-            .contains("ACTION LIMIT 4096 REACHED; 1 REFUSED; QUIT AND START A NEW SESSION")));
-        run(&mut runner, 0, "ACTOR 1");
-        assert_eq!(runner.limits.refused(), [2, 0, 0]);
-        assert!(runner.action(Action::Quit, stamp(0)).unwrap());
-        let text = journal(&runner);
-        assert!(text.contains("LIMIT_REFUSALS\t2\t0\t0\t0\n"));
-        assert!(text.contains("QUIT\t4097\t"));
+        assert_eq!((runner.next_action, runner.actor), (4_097, Some(1)));
+        assert_eq!(runner.limits.refused(), [0, 0]);
+        assert!(!journal(&runner).contains("ACTION LIMIT"));
+        runner.next_action = u64::MAX - 1;
+        run(&mut runner, 0, "ACTOR 2");
+        assert_eq!((runner.next_action, runner.actor), (u64::MAX, Some(2)));
+        let refused = runner.action(Action::Actor(1), stamp(0));
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!((runner.next_action, runner.actor), (u64::MAX, Some(2)));
         let _ = fs::remove_dir_all(output);
     }
 
@@ -6569,7 +6555,7 @@ mod entry_console_tests {
         runner.console_redraws.set_used(8_049);
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(runner.actor, Some(1));
-        assert_eq!(runner.limits.refused(), [0, 1, 0]);
+        assert_eq!(runner.limits.refused(), [1, 0]);
         assert_eq!(runner.console_redraws.used(), 8_050);
         assert!(rows(&journal(&runner), "CONSOLE")
             .iter()
@@ -6579,7 +6565,7 @@ mod entry_console_tests {
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(
             (runner.limits.refused(), runner.console_redraws.used()),
-            ([0, 3, 0], 8_192)
+            ([3, 0], 8_192)
         );
         assert_eq!(runner.actor, Some(1));
         assert!(runner.action(Action::Quit, stamp(0)).unwrap());
@@ -6598,16 +6584,13 @@ mod entry_console_tests {
         let (mut runner, output) = ready("limit-journal-edge");
         pad_journal_to(&mut runner, edge);
         run(&mut runner, 0, "ACTOR 1");
-        assert_eq!(
-            (runner.actor, runner.limits.refused()),
-            (Some(1), [0, 0, 0])
-        );
+        assert_eq!((runner.actor, runner.limits.refused()), (Some(1), [0, 0]));
         let (mut runner, output2) = ready("limit-journal-over-by-one");
         pad_journal_to(&mut runner, edge + 1);
         let before = operator_journal_bytes(&runner.journal).len();
         run(&mut runner, 0, "ACTOR 1");
         assert_eq!((runner.actor, runner.next_action), (None, 2));
-        assert_eq!(runner.limits.refused(), [0, 0, 1]);
+        assert_eq!(runner.limits.refused(), [0, 1]);
         assert!(operator_journal_bytes(&runner.journal).len() > before);
         assert!(
             journal(&runner).contains("JOURNAL FULL; 1 REFUSED, NOT LOGGED; ROTATE THE JOURNAL")
@@ -6616,7 +6599,7 @@ mod entry_console_tests {
         pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
         run(&mut runner, 0, "ACTOR 1");
         run(&mut runner, 0, "ACTOR 1");
-        assert_eq!((runner.actor, runner.limits.refused()), (None, [0, 0, 2]));
+        assert_eq!((runner.actor, runner.limits.refused()), (None, [0, 2]));
         assert_eq!(
             operator_journal_bytes(&runner.journal).len(),
             MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM
@@ -6627,7 +6610,7 @@ mod entry_console_tests {
         let (mut runner, output4) = ready("limit-journal-over");
         pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES);
         run(&mut runner, 0, "ACTOR 1");
-        assert_eq!((runner.actor, runner.limits.refused()), (None, [0, 0, 1]));
+        assert_eq!((runner.actor, runner.limits.refused()), (None, [0, 1]));
         for dir in [output, output2, output3, output4] {
             let _ = fs::remove_dir_all(dir);
         }

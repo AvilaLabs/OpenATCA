@@ -1936,19 +1936,6 @@ held = false
 technician = false
 
 [[message]]
-id = "MSG-143"
-text = "ACTION LIMIT {MAX_SCRIPT_ACTIONS} REACHED; {refused} REFUSED; QUIT AND START A NEW SESSION"
-condition = "the 4,097th numbered entry of a session (OA-REG-082)"
-next_action = "QUIT and start a new session"
-source = "tools/oa-regional-session/src/operator.rs"
-failure = true
-in_text = true
-changed = false
-no_action = false
-held = false
-technician = false
-
-[[message]]
 id = "MSG-144"
 text = "CA control requires a completed current frame; enter NEXT"
 condition = "a CA control is entered before the first frame"

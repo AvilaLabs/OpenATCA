@@ -544,11 +544,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `surveillance/tests/frame_index_tests.rs`, the callsign rows and marks buffer tests in
     `surveillance.rs`, `tools/test_alloc_sites.py`, and the check's own tests.
 - **OA-REG-082** A limit on the console refuses the one entry that meets it; the session goes on. Three limits
-  did end it: 4,096 numbered entries, the presentation budget of 8,192 console redraws (now a window of the
-  last 64 frames, below), and the 16 MiB operator journal. Each is now checked before the entry starts, so a refused entry changes nothing and writes no input
+  did end it: 4,096 numbered entries (now a u64 ordinal with no limit, below), the presentation budget of 8,192
+  console redraws (now a window of the last 64 frames, below), and the 16 MiB operator journal. Each is now checked before the entry starts, so a refused entry changes nothing and writes no input
   to the input log.
-  - **Actions.** The 4,097th entry and each after it is refused; the console row reads `ACTION LIMIT 4096
-    REACHED; N REFUSED; QUIT AND START A NEW SESSION`. A QUIT is never held back by a limit.
+  - **Actions.** A numbered entry has a u64 ordinal and a session has no limit on how many it makes: the 4,097th
+    and every later one is taken as the first was. Only the largest ordinal (2^64 - 1, which a session cannot
+    reach) ends the numbering, with `operator action ordinal overflow; REPORT TO TECHNICIAN`. The row `ACTION
+    LIMIT 4096 REACHED` is gone (MSG-143 retired). The script file keeps its own bound of 4,096 actions.
   - **Presentation.** The limit is on the redraws made in the last 64 frames, never on the session. An entry
     starts only while 8,048 or fewer of those are used (it makes at most 16); the last 128 are kept for
     refusal rows and input-loss notices. A typed key is refused, and the line it was part of dropped, when its
@@ -575,7 +577,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     goes on.
   - **Counts.** Each refusal is counted by limit and journaled while there is room; the row is drawn on the
     first refusal and at each doubling of the count, so the redraws are bounded. A closing QUIT writes
-    `LIMIT_REFUSALS` with the three counts and the rows dropped.
+    `LIMIT_REFUSALS` with the presentation and journal counts and the rows dropped.
   - **Audit.** A refused entry has no flight, so the flight-entry audit chain (OA-UI-026) takes no record of
     it; the journal row and the count are its record. A limit that needs an audit record of its own is open.
   - **Not changed.** The end-of-session checks (queued commands, unresolved input loss), the native session
