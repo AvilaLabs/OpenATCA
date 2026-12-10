@@ -27,8 +27,8 @@ use oa_track::radar::{plot_convert, radar_geom, RadarPlot, RadarSite, NONE_CODE,
 use oa_track::{
     output_clear, output_len, output_new, tracker_advance, tracker_counts, tracker_flush,
     tracker_log, tracker_new, tracker_predict, tracker_stats, tracker_update, Measurement, OutRow,
-    TrackOutput, Tracker, TrackerConfig, DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL, NONE_I32, NO_ADDR, NO_IDENT,
-    O_COAST, RADAR_KEY_BASE,
+    TrackOutput, Tracker, TrackerConfig, DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL, NONE_I32,
+    NO_ADDR, NO_IDENT, O_COAST, RADAR_KEY_BASE,
 };
 
 const S: i64 = 1_000_000_000;
