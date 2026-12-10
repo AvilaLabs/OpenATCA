@@ -175,6 +175,7 @@ fn canonical_key(path: &std::path::Path) -> Option<std::path::PathBuf> {
 #[cfg(unix)]
 fn file_identity(path: &std::path::Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
+    // seal-allow: lstat of the session's own audit chain, for its file identity; opens and reads nothing
     std::fs::symlink_metadata(path)
         .ok()
         .map(|meta| (meta.dev(), meta.ino()))
@@ -187,6 +188,7 @@ fn file_identity(_path: &std::path::Path) -> Option<(u64, u64)> {
 
 /// Whether nothing is in the file yet: it is missing or empty, so a genesis append starts a chain.
 fn file_is_new(path: &std::path::Path) -> bool {
+    // seal-allow: lstat of the session's own audit chain, for its length; opens and reads nothing
     std::fs::symlink_metadata(path).map_or(true, |meta| meta.len() == 0)
 }
 
