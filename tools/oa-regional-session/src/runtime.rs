@@ -2190,6 +2190,7 @@ fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], S
             runtime.final_monitor_display.status,
             crate::final_monitor::FinalMonitorStatus::Degraded(_)
         );
+        let not_monitored = runtime.final_monitor_display.not_monitored();
         runtime
             .final_monitor_display
             .markers()
@@ -2201,6 +2202,7 @@ fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], S
                     console,
                     &markers,
                     degraded,
+                    not_monitored,
                     runtime.final_monitor.marker_budget(),
                 )
             })

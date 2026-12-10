@@ -336,6 +336,11 @@ pub fn regional_status_plan_with(sizes: &TextSizes) -> Result<RegionalStatusPlan
         max_chars: OVERFLOW_ROW_MAX_CHARS,
         ..alert_style
     };
+    // The final monitor's row also says what the monitor did not evaluate.
+    let final_overflow_style = RowStyle {
+        max_chars: crate::core::alert_markers::FINAL_ROW_MAX_CHARS,
+        ..overflow_style
+    };
     let notice_style = RowStyle {
         size: sizes.strip_notice,
         pitch_px: pitch(
@@ -372,7 +377,7 @@ pub fn regional_status_plan_with(sizes: &TextSizes) -> Result<RegionalStatusPlan
     y = next_anchor(safety_second)?;
     let msaw_overflow = placement_at(y, overflow_style)?;
     y = next_anchor(msaw_overflow)?;
-    let final_overflow = placement_at(y, overflow_style)?;
+    let final_overflow = placement_at(y, final_overflow_style)?;
     y = next_anchor(final_overflow)?;
     let data_block_omitted = placement_at(y, notice_style)?;
     y = next_anchor(data_block_omitted)?;
@@ -809,7 +814,7 @@ mod tests {
                 210,
                 10,
                 14,
-                67,
+                72,
                 palette::ALERT,
             ),
             (

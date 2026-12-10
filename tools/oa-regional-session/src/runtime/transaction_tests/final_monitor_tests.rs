@@ -971,6 +971,10 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // moves them to the new ones.
 // Re-recorded again (10 Dec 2026, OA-CA-076): the output digest takes the frame text, which now prints `open_evicted: 0`
 // (the eviction fix); it is now e4a560bf...c4fc, and without that line the digest is 5f8251a0...1b8c again. The frame hash is unchanged.
+// Re-recorded (10 Dec 2026, row w3-03) for the final-monitor row of aircraft not monitored: 9 of the 300 frames now draw
+// `FINAL NOT MONITORED STALE 1 UNCERTAIN 0 CAPACITY 0` under the heading, so those frame hashes differ and the output digest is now
+// ec2a68e4...53f2 (was e4a560bf...c4fc). The 300th frame's hash is unchanged. Cut proof: with the counts handed to the strip as
+// zero the old digest comes back exactly (checked).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -982,6 +986,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "e4a560bf7b71f67628e72c3fd054e39f597c9d01798eca36a1ab1d5b455cc4fc"
+        "ec2a68e46dd9fecb9797c0b5e59b69738a7182cb7243b0a91acf3f5a55f253f2"
     );
 }

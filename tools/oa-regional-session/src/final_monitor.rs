@@ -89,6 +89,9 @@ pub struct RegionalFinalMonitorPair {
     /// Tracks left out of the evaluation, and shown as not monitored, because their uncertainty
     /// exceeds the pair's adapted clearance.
     pub unusable_uncertainty: u16,
+    /// Tracks left out of the evaluation, and shown as not monitored, because their prediction
+    /// is 4.8 s old or older.
+    pub stale: u16,
     /// Tracks left out of the evaluation, and shown as not monitored, because the segment holds
     /// more than the core takes in one update.
     pub over_capacity: u16,
@@ -130,6 +133,20 @@ impl RegionalFinalMonitorFrame {
             timing: self.timing,
             display_stats: self.display_stats,
         })
+    }
+
+    /// The aircraft left out of the evaluation on this frame, by reason, summed over the pairs.
+    pub(crate) fn not_monitored(&self) -> oa_display::core::alert_markers::FinalNotMonitored {
+        let sum = |count: fn(&RegionalFinalMonitorPair) -> u16| {
+            self.pairs
+                .iter()
+                .fold(0u16, |total, pair| total.saturating_add(count(pair)))
+        };
+        oa_display::core::alert_markers::FinalNotMonitored {
+            stale: sum(|pair| pair.stale),
+            uncertain: sum(|pair| pair.unusable_uncertainty),
+            capacity: sum(|pair| pair.over_capacity),
+        }
     }
 
     /// The display packets: one marker per alerting aircraft and one protection-lost marker per
@@ -204,6 +221,7 @@ struct PairFrame {
     timing: Option<RegionalFinalMonitorTiming>,
     tracks: u16,
     unusable_uncertainty: u16,
+    stale: u16,
     over_capacity: u16,
 }
 
@@ -446,6 +464,7 @@ impl ConfiguredPair {
             timing,
             tracks: u16::try_from(feed.len()).unwrap_or(u16::MAX),
             unusable_uncertainty: 0,
+            stale: 0,
             over_capacity: 0,
         }
     }
@@ -512,6 +531,7 @@ impl ConfiguredPair {
         }
         result.tracks = u16::try_from(feed.len()).unwrap_or(u16::MAX);
         result.unusable_uncertainty = u16::try_from(unusable.len()).unwrap_or(u16::MAX);
+        result.stale = u16::try_from(stale.len()).unwrap_or(u16::MAX);
         result.over_capacity = u16::try_from(over.len()).unwrap_or(u16::MAX);
         result
             .degraded
@@ -576,6 +596,7 @@ impl ConfiguredPair {
                 timing,
                 tracks: u16::try_from(rows).unwrap_or(u16::MAX),
                 unusable_uncertainty: 0,
+                stale: 0,
                 over_capacity: 0,
             };
         }
@@ -586,6 +607,7 @@ impl ConfiguredPair {
             timing,
             tracks: u16::try_from(rows).unwrap_or(u16::MAX),
             unusable_uncertainty: 0,
+            stale: 0,
             over_capacity: 0,
         }
     }
@@ -897,6 +919,7 @@ impl FinalMonitorSession {
                 status: result.status,
                 tracks: result.tracks,
                 unusable_uncertainty: result.unusable_uncertainty,
+                stale: result.stale,
                 over_capacity: result.over_capacity,
             });
             if out.status == FinalMonitorStatus::Available {
@@ -1606,11 +1629,35 @@ mod tests {
             FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePrediction)
         );
         assert_eq!(result.unusable_uncertainty, 2);
+        assert_eq!(result.stale, 1);
+        assert_eq!(result.over_capacity, 0);
         assert_eq!(result.tracks, 4);
         let mut listed: Vec<_> = result.degraded.iter().map(|d| d.address).collect();
         listed.sort_unstable();
         assert_eq!(listed, [7, 8, 9]);
         assert_eq!(result.alerts.len(), 1);
+    }
+
+    // Mutation killed: sum a reason from the wrong pair field, or drop a pair from the sum.
+    // REQ: OA-RWY-030
+    #[test]
+    fn the_frame_sums_the_aircraft_not_monitored_by_reason_over_its_pairs() {
+        let pair = |stale, unusable_uncertainty, over_capacity| RegionalFinalMonitorPair {
+            id: pair_id(),
+            status: FinalMonitorStatus::Available,
+            tracks: 0,
+            unusable_uncertainty,
+            stale,
+            over_capacity,
+        };
+        let mut frame = RegionalFinalMonitorFrame::not_configured();
+        assert!(frame.not_monitored() == Default::default());
+        frame.pairs = vec![pair(1, 2, 3), pair(10, 20, 30)];
+        let counts = frame.not_monitored();
+        assert_eq!(
+            (counts.stale, counts.uncertain, counts.capacity),
+            (11, 22, 33)
+        );
     }
 
     // Mutation killed: shift the uncertainty limit by one step either way, or compare with a

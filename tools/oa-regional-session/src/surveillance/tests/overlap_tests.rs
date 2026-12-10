@@ -369,6 +369,7 @@ fn worst_scene_with(
         "",
         &markers,
         false,
+        oa_display::core::alert_markers::FinalNotMonitored::default(),
         8,
     )
     .expect("controls");

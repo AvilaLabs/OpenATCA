@@ -48,6 +48,28 @@ const ALERT_OUTER_RADIUS_PX: i32 = 16;
 const ALERT_INNER_RADIUS_PX: i32 = 12;
 const MIN_ALERT_VIEW_WIDTH: u32 = 500;
 
+/// Aircraft on a final segment the final monitor did not evaluate on this frame, by the reason.
+/// Shown as one strip row only when one of them is not zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FinalNotMonitored {
+    /// Left out because their last prediction is 4.8 s old or older.
+    pub stale: u16,
+    /// Left out because their uncertainty is above the pair's adapted clearance.
+    pub uncertain: u16,
+    /// Left out because the segment held more than the core takes in one update.
+    pub capacity: u16,
+}
+
+impl FinalNotMonitored {
+    fn any(self) -> bool {
+        self.stale != 0 || self.uncertain != 0 || self.capacity != 0
+    }
+}
+
+/// The most a count in the not-monitored text shows. The counts come from the tracks on a final
+/// segment, far below it; the limit only fixes the longest text the row is reserved for.
+const NOT_MONITORED_SHOWN_MAX: u16 = 999;
+
 #[derive(Clone, Copy)]
 enum AlertHeaderSource {
     Msaw,
@@ -206,6 +228,7 @@ struct AlertPresentationMode<'a> {
     /// Doubt of the visible markers, parallel to them; `None` draws every ring solid.
     doubts: Option<&'a [MarkerDoubt]>,
     sizes: &'a TextSizes,
+    not_monitored: FinalNotMonitored,
 }
 
 fn bad_alert(what: &'static str) -> DisplayError {
@@ -323,18 +346,33 @@ fn required_row_width_px(
     })
 }
 
+/// The row under the heading: what was not drawn, and for the final monitor what was not
+/// monitored. With both the two read one after the other on the row.
 fn overflow_text(
     source: AlertHeaderSource,
     omitted: u64,
     refused_warning: u64,
+    not_monitored: FinalNotMonitored,
 ) -> crate::core::text::TextBuf {
     let mut text = text_new();
+    if omitted == 0 && not_monitored.any() {
+        text_push_str(&mut text, "FINAL");
+        push_not_monitored(&mut text, not_monitored);
+        return text;
+    }
     match source {
         AlertHeaderSource::Msaw => text_push_str(&mut text, "MSAW +"),
         AlertHeaderSource::FinalMonitor { .. } => text_push_str(&mut text, "FINAL +"),
     }
     text_push_dec(&mut text, omitted, 0);
     text_push_str(&mut text, " NOT SHOWN");
+    if matches!(source, AlertHeaderSource::FinalMonitor { .. })
+        && not_monitored.any()
+        && omitted <= FINAL_ROW_OMITTED_MAX
+    {
+        text_push_str(&mut text, ";");
+        push_not_monitored(&mut text, not_monitored);
+    }
     if matches!(source, AlertHeaderSource::Msaw) && refused_warning > 0 {
         text_push_str(&mut text, " (");
         text_push_dec(&mut text, refused_warning, 0);
@@ -342,6 +380,45 @@ fn overflow_text(
     }
     text
 }
+
+fn push_not_monitored(text: &mut crate::core::text::TextBuf, counts: FinalNotMonitored) {
+    text_push_str(text, " NOT MONITORED STALE ");
+    text_push_dec(
+        text,
+        u64::from(counts.stale.min(NOT_MONITORED_SHOWN_MAX)),
+        0,
+    );
+    text_push_str(text, " UNCERTAIN ");
+    text_push_dec(
+        text,
+        u64::from(counts.uncertain.min(NOT_MONITORED_SHOWN_MAX)),
+        0,
+    );
+    text_push_str(text, " CAPACITY ");
+    text_push_dec(
+        text,
+        u64::from(counts.capacity.min(NOT_MONITORED_SHOWN_MAX)),
+        0,
+    );
+}
+
+/// The most omitted markers the final monitor's row shows beside the aircraft not monitored. A
+/// frame cannot omit more: the producer's rows are bounded far below it. If one ever did, the row
+/// would read the omitted count alone.
+const FINAL_ROW_OMITTED_MAX: u64 = 999;
+
+/// The longest text the final monitor's second row can hold: the most omitted digits with every
+/// count at its shown maximum.
+pub const FINAL_ROW_MAX_CHARS: usize = "FINAL +".len()
+    + 3
+    + " NOT SHOWN".len()
+    + ";".len()
+    + " NOT MONITORED STALE ".len()
+    + 3
+    + " UNCERTAIN ".len()
+    + 3
+    + " CAPACITY ".len()
+    + 3;
 
 fn maximum_header_stats(source: AlertHeaderSource, total: usize) -> MarkerStats {
     let mut category_best = MarkerStats::default();
@@ -437,9 +514,23 @@ pub fn alert_render_budget_with(
         } else {
             0
         },
+        FinalNotMonitored::default(),
     );
     minimum_width_px = minimum_width_px.max(required_row_width_px(overflow_row, &overflow)?);
-    let overflow_bytes = text_str(&overflow).len();
+    let mut overflow_bytes = text_str(&overflow).len();
+    if matches!(source, AlertHeaderSource::FinalMonitor { .. }) {
+        let both = overflow_text(
+            source,
+            FINAL_ROW_OMITTED_MAX,
+            0,
+            FinalNotMonitored {
+                stale: NOT_MONITORED_SHOWN_MAX,
+                uncertain: NOT_MONITORED_SHOWN_MAX,
+                capacity: NOT_MONITORED_SHOWN_MAX,
+            },
+        );
+        overflow_bytes = overflow_bytes.max(text_str(&both).len());
+    }
     let circles = draws
         .checked_mul(ALERT_CIRCLES_PER_MARKER)
         .ok_or(DisplayError::TooLarge {
@@ -640,6 +731,32 @@ pub fn append_final_monitor_frame_with_budget_with(
         FinalOptions {
             overflow_reserved: true,
             sizes,
+            not_monitored: FinalNotMonitored::default(),
+        },
+    )
+}
+
+/// [`append_final_monitor_frame_with_budget_with`] with the aircraft left out of the evaluation,
+/// by reason. When any count is not zero the row under the heading says so.
+pub fn append_final_monitor_frame_counted_with(
+    list: &mut DisplayList,
+    projection: &Projection,
+    markers: &[FinalMonitorMarker],
+    degraded: bool,
+    not_monitored: FinalNotMonitored,
+    marker_budget: usize,
+    sizes: &TextSizes,
+) -> Result<MarkerStats, DisplayError> {
+    append_final_monitor_frame_impl(
+        list,
+        projection,
+        markers,
+        degraded,
+        marker_budget,
+        FinalOptions {
+            overflow_reserved: true,
+            sizes,
+            not_monitored,
         },
     )
 }
@@ -649,6 +766,7 @@ pub fn append_final_monitor_frame_with_budget_with(
 struct FinalOptions<'a> {
     overflow_reserved: bool,
     sizes: &'a TextSizes,
+    not_monitored: FinalNotMonitored,
 }
 
 fn append_final_monitor_frame_impl(
@@ -662,6 +780,7 @@ fn append_final_monitor_frame_impl(
     let FinalOptions {
         overflow_reserved,
         sizes,
+        not_monitored,
     } = options;
     let plan = regional_status_plan_with(sizes)?;
     if projection.top_inset < plan.top_inset_px() || projection.height <= projection.top_inset {
@@ -701,6 +820,7 @@ fn append_final_monitor_frame_impl(
             header_source: source,
             doubts: None,
             sizes,
+            not_monitored,
         },
     )
 }
@@ -1222,6 +1342,7 @@ fn append_alert_markers_titled(
             header_source,
             doubts: doubts.and(validated.doubts.get(..validated.visible_count)),
             sizes,
+            not_monitored: FinalNotMonitored::default(),
         },
     )
 }
@@ -1241,8 +1362,14 @@ fn append_validated_markers(
     let plan = regional_status_plan_with(mode.sizes)?;
     let (header_text, heading_row) = checked_header(projection, stats, mode.header_source, &plan)?;
     let (_, overflow_row) = alert_status_rows(&plan, mode.header_source)?;
-    let overflow = (stats.omitted > 0)
-        .then(|| overflow_text(mode.header_source, stats.omitted, refused_warning));
+    let overflow = (stats.omitted > 0 || mode.not_monitored.any()).then(|| {
+        overflow_text(
+            mode.header_source,
+            stats.omitted,
+            refused_warning,
+            mode.not_monitored,
+        )
+    });
     let overflow_bytes = overflow.as_ref().map_or(0, |text| text_str(text).len());
     if let Some(text) = overflow.as_ref() {
         if crate::core::text::text_clipped(text)

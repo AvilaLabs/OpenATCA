@@ -1733,3 +1733,64 @@ mod text_sizes {
         assert_eq!(f.texts.size.first().copied(), Some(17));
     }
 }
+
+// Derivation: a degraded final monitor that left aircraft out says so on the row under its heading,
+// by reason; with none left out the row is not drawn, and with markers over the budget the same row
+// reads both the count not shown and the count not monitored.
+// REQ: OA-DSP-077
+#[test]
+fn the_final_row_gives_the_aircraft_not_monitored_by_reason() {
+    use oa_display::profile::TEXT_SIZES_TODAY;
+    let p = regional_projection(800);
+    let draw = |not_monitored: FinalNotMonitored, markers: &[FinalMonitorMarker], budget| {
+        let mut list = list_for_render_budget(
+            alert_render_budget(AlertRenderKind::FinalMonitor { degraded: true }, 8).unwrap(),
+        );
+        append_final_monitor_frame_counted_with(
+            &mut list,
+            &p,
+            markers,
+            true,
+            not_monitored,
+            budget,
+            &TEXT_SIZES_TODAY,
+        )
+        .unwrap();
+        texts(&list)
+    };
+    let none = draw(FinalNotMonitored::default(), &[], 8);
+    assert!(!none.iter().any(|text| text.contains("NOT MONITORED")));
+    let counts = FinalNotMonitored {
+        stale: 2,
+        uncertain: 1,
+        capacity: 3,
+    };
+    let rows = draw(counts, &[], 8);
+    assert!(rows
+        .iter()
+        .any(|text| text == "FINAL NOT MONITORED STALE 2 UNCERTAIN 1 CAPACITY 3"));
+    let overflow_row = regional_status_plan()
+        .unwrap()
+        .row(StatusStripRow::FinalOverflow)
+        .unwrap();
+    let mut list = list_for_render_budget(
+        alert_render_budget(AlertRenderKind::FinalMonitor { degraded: true }, 8).unwrap(),
+    );
+    append_final_monitor_frame_counted_with(&mut list, &p, &[], true, counts, 8, &TEXT_SIZES_TODAY)
+        .unwrap();
+    assert!(list.texts.y.contains(&(overflow_row.y_px() * 16)));
+    // Two markers over a budget of one: the row reads what was not shown, then what was not monitored.
+    let (lat_e7, lon_e7) = unproject(&p, 100 * 16, 300 * 16).unwrap();
+    let make = |address| FinalMonitorMarker {
+        address,
+        lat_e7,
+        lon_e7,
+        severity: FinalMonitorSeverity::Warning as u8,
+        position_known: 1,
+        reserved: [0; 2],
+    };
+    let both = draw(counts, &[make(1), make(2)], 1);
+    assert!(both
+        .iter()
+        .any(|text| text == "FINAL +1 NOT SHOWN; NOT MONITORED STALE 2 UNCERTAIN 1 CAPACITY 3"));
+}

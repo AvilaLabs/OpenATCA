@@ -1465,6 +1465,13 @@ alone.
   - **Degraded.** An aircraft with no prediction update for more than 4.8 s is degraded on its own,
     marked `L`, and counted on the `FINAL DEGRADED` strip heading while it stays stale. The mark
     clears when its reports resume.
+  - **Not monitored, by reason.** While the monitor is degraded and has left aircraft out of the
+    evaluation, the strip row under the heading reads `FINAL NOT MONITORED STALE <n> UNCERTAIN <n>
+    CAPACITY <n>`: the aircraft left out because their prediction is stale, because their uncertainty
+    is above the pair's clearance, and because the segment held more than the core takes in one
+    update, summed over the pairs. It is the row of the markers not shown, and with both it reads
+    `FINAL +<n> NOT SHOWN; NOT MONITORED STALE <n> UNCERTAIN <n> CAPACITY <n>`. With nothing left out
+    the row is not drawn, and the strip is no taller than before.
   - **Uncertainty.** An aircraft whose position uncertainty (R95) is above the pair's adapted clearance
     is left out of the zone evaluation on its own and is never allowed to stop the evaluation of
     another aircraft: the others are judged and alert as usual. The excluded aircraft is marked `L`,

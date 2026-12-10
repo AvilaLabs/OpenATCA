@@ -10845,6 +10845,7 @@ pub(crate) fn surveillance_present_controls_with_final_monitor_budget(
     console: &str,
     markers: &[oa_display::core::alert_markers::FinalMonitorMarker],
     degraded: bool,
+    not_monitored: oa_display::core::alert_markers::FinalNotMonitored,
     marker_budget: usize,
 ) -> Result<([u8; 32], oa_display::core::alert_markers::MarkerStats), String> {
     let (digest, stats) = surveillance_present_controls_inner(
@@ -10852,7 +10853,7 @@ pub(crate) fn surveillance_present_controls_with_final_monitor_budget(
         interaction,
         mode,
         console,
-        Some((markers, degraded, marker_budget)),
+        Some((markers, degraded, not_monitored, marker_budget)),
     )?;
     Ok((
         digest,
@@ -10889,6 +10890,7 @@ fn surveillance_present_controls_inner(
     final_monitor: Option<(
         &[oa_display::core::alert_markers::FinalMonitorMarker],
         bool,
+        oa_display::core::alert_markers::FinalNotMonitored,
         usize,
     )>,
 ) -> Result<
@@ -10984,21 +10986,23 @@ fn surveillance_present_controls_inner(
     }
     // Appended after the frame's priority-text start, so the final-monitor heading, markers and
     // labels are obstacles to the data blocks placed below, as every other alert text is.
-    let final_monitor_stats = if let Some((markers, degraded, marker_budget)) = final_monitor {
-        Some(
-            oa_display::core::alert_markers::append_final_monitor_frame_with_budget_with(
-                &mut s.scope.list,
-                &s.scope.view.proj,
-                markers,
-                degraded,
-                marker_budget,
-                &s.sizes,
+    let final_monitor_stats =
+        if let Some((markers, degraded, not_monitored, marker_budget)) = final_monitor {
+            Some(
+                oa_display::core::alert_markers::append_final_monitor_frame_counted_with(
+                    &mut s.scope.list,
+                    &s.scope.view.proj,
+                    markers,
+                    degraded,
+                    not_monitored,
+                    marker_budget,
+                    &s.sizes,
+                )
+                .map_err(err)?,
             )
-            .map_err(err)?,
-        )
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     stage_clock::leave(rows_mark);
     let priority_text_start = s
         .priority_text_start
@@ -13453,6 +13457,7 @@ mod tests {
             &operator_console,
             &[final_marker],
             true,
+            oa_display::core::alert_markers::FinalNotMonitored::default(),
             oa_display::core::alert_markers::MAX_ALERT_MARKERS,
         )
         .expect("compose mode, both alerts, and compact safety headers");
