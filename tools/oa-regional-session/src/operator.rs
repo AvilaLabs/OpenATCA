@@ -3525,6 +3525,10 @@ fn close_output(
             ));
         }
     }
+    let baro_expired = crate::runtime::regional_baro_expired(&runner.runtime);
+    if baro_expired > 0 {
+        manifest.push_str(&format!("baro_evidence_expired\t{baro_expired}\n"));
+    }
     let uncounted = crate::entry_audit::uncounted_losses();
     if uncounted > 0 {
         manifest.push_str(&format!("entry_audit_uncounted\t{uncounted}\n"));
@@ -7087,5 +7091,26 @@ mod relief_page_tests {
             "{manifest}"
         );
         let _ = fs::remove_dir_all(output);
+    }
+
+    // The addresses whose barometric evidence expired over the session are in the manifest, and a
+    // session with none writes no line.
+    // REQ: OA-REG-028
+    #[test]
+    fn closing_a_session_names_the_expired_baro_evidence_in_the_manifest() {
+        let (mut quiet, quiet_output) =
+            super::entry_console_tests::runner_with_rows("close-no-expiry", 5_000_000_000, "");
+        let manifest = closed_manifest(&mut quiet);
+        assert!(!manifest.contains("baro_evidence_expired"), "{manifest}");
+        let (mut runner, output) =
+            super::entry_console_tests::runner_with_rows("close-expiry", 5_000_000_000, "");
+        crate::runtime::regional_set_baro_expired_for_test(&mut runner.runtime, 1_234_567);
+        let manifest = closed_manifest(&mut runner);
+        assert!(
+            manifest.contains("\nbaro_evidence_expired\t1234567\n"),
+            "{manifest}"
+        );
+        let _ = fs::remove_dir_all(output);
+        let _ = fs::remove_dir_all(quiet_output);
     }
 }

@@ -408,7 +408,7 @@
     {
       "requirement_id": "OA-REG-028",
       "file": "tools/oa-regional-session/src/surveillance.rs",
-      "test_name": "the_baro_table_at_capacity_counts_a_new_aircraft_and_still_updates_a_known_one"
+      "test_name": "the_baro_table_keeps_every_new_aircraft_and_still_updates_a_known_one"
     },
     {
       "requirement_id": "OA-REG-028",

@@ -560,7 +560,7 @@
     {
       "requirement_id": "OA-REG-082",
       "file": "tools/oa-regional-session/src/operator.rs",
-      "test_name": "the_4097th_action_is_refused_and_the_session_goes_on"
+      "test_name": "a_session_numbers_its_entries_past_4096_and_refuses_only_at_the_u64_end"
     },
     {
       "requirement_id": "OA-REG-082",

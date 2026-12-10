@@ -60,8 +60,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     are kept. Before, such a report was refused whole: in the real 17 Nov 21Z hour, 852 reports
     with good positions were lost this way.
 - **OA-REG-028** Barometric evidence older than 600 s, the longest age any MSAW consumer accepts, is
-  pruned each frame. When the table is still full, a new aircraft is counted in `baro_table_full`,
-  its altitude age is unknown, and its event is kept.
+  pruned each frame, whether or not the address still has a track. The table has no size bound and
+  no lifetime count stops it: it holds the addresses of the last 600 s and so stays flat however many
+  addresses the session sees. Every address that expires is counted, and the count is written at
+  close to the manifest as `baro_evidence_expired`. `baro_table_full` stays in the frame and is
+  always 0.
 - **OA-REG-029** Every SFDPS count of the adapter reaches the import aggregate and the import report;
   a test destructures both structures so a new count cannot be left out.
 - **OA-REG-030** A gap over 60 s between receipt groups is a feed outage, counted per feed
@@ -612,7 +615,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     | Conflict alert candidate pairs | the profile's pairs | the nearest are kept, the rest dropped | `candidates_dropped` |
     | Conflict alert open alerts | 32,768 | the alert is not opened, unless an alert only held can give its place (OA-CA-076, `open_evicted`) | `open_dropped` |
     | Conflict alert log, altitude-loss log | open alerts, tracks | the entry is dropped | `overflow` |
-    | Barometric evidence | 1,000,000 | the evidence is not kept | `baro_table_full` |
+    | Barometric evidence | no limit (expiry at 600 s) | nothing is refused | `baro_table_full` (always 0) |
     | Fast reported rates (OA-CA-064) | 1,000,000 | the aircraft has the default bound | `fast_rates_table_full` |
     | First reports | the profile's tracks | the report is not kept | `first_reports_overflow` |
     | Terrain warning open alerts | `max_open` | the alert is logged at once and dropped from the table | `open_full` |

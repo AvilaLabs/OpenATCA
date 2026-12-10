@@ -282,6 +282,8 @@ pub struct SurveillanceProfile {
     /// frame limit.
     pub max_frames: usize,
     pub max_drain_rows: usize,
+    /// The most fast-climbing addresses whose reported rate is held. The barometric evidence table
+    /// has no such bound: it is held flat by expiry.
     pub max_baro_evidence: usize,
     pub max_open_alerts: usize,
     pub max_candidate_pairs: usize,
@@ -513,6 +515,9 @@ pub struct Surveillance {
     unbuilt: bool,
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
+    /// Addresses whose barometric evidence expired, over the session. It counts what leaves the
+    /// table, which is what holds the table flat (no lifetime bound stops it).
+    baro_expired: u64,
     fast_rates_table_full: u64,
     rate_disagrees: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
@@ -1138,6 +1143,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         unbuilt: false,
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
+        baro_expired: source.baro_expired,
         fast_rates_table_full: source.fast_rates_table_full,
         rate_disagrees: source.rate_disagrees,
         track_callsigns: source.track_callsigns.clone(),
@@ -1841,7 +1847,9 @@ pub struct SurveillanceFrame {
     /// Tracks the tracker dropped, at their coast limit, over declared feed outages so far.
     pub tracks_dropped_in_outage: u64,
     /// Altitude reports whose aircraft had no room in the barometric evidence table, so its
-    /// altitude age is unknown to MSAW (the session total).
+    /// altitude age is unknown to MSAW (the session total). The table has no size bound now, only
+    /// the expiry of [`BARO_EVIDENCE_MAX_AGE_NS`], so this stays 0; the field keeps the frame's
+    /// text, which the recorded digests hash.
     pub baro_table_full: u64,
     /// Confirmed tracks in this frame whose latest report fails the 91.227 bar
     /// (`O_LOW_QUALITY`): tracked and shown, not hidden.
@@ -1909,7 +1917,9 @@ const BARO_EVIDENCE_MAX_AGE_NS: i64 = oa_msaw::MAX_LOOK_AHEAD_S as i64 * 1_000_0
 
 /// The newest accepted barometric altitude of an aircraft: when it was measured and its value,
 /// with what the aircraft's own reports say of its vertical rate.
-/// A7.2: cold per-aircraft evidence, bounded by the profile's `max_baro_evidence`.
+/// A7.2: cold per-aircraft evidence, held flat by expiry: an address with no evidence newer than
+/// [`BARO_EVIDENCE_MAX_AGE_NS`] is dropped, so the table holds the addresses of the last ten
+/// minutes and never the session's lifetime count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BaroEvidence {
     own: oa_msaw::OwnRate,
@@ -2084,8 +2094,8 @@ pub fn take_measurement_trace() -> Vec<TraceRow> {
 }
 
 /// Keeps the newest measured altitude of `address`, and the vertical rate its report carried (if
-/// any). A new aircraft with no room in the table is counted and left without evidence, so MSAW
-/// reads its altitude age as unknown.
+/// any). The table has no size limit: expiry (`prune_baro_evidence`) keeps it to the addresses of
+/// the last [`BARO_EVIDENCE_MAX_AGE_NS`].
 fn note_baro_evidence(
     s: &mut Surveillance,
     address: u32,
@@ -2104,15 +2114,13 @@ fn note_baro_evidence(
                 s.rate_disagrees = s.rate_disagrees.saturating_add(1);
             }
         }
-    } else if s.baro_seen.len() < s.profile.max_baro_evidence {
+    } else {
         s.baro_seen.insert(
             address,
             BaroEvidence {
                 own: oa_msaw::OwnRate::new(source_ns, alt_ft, reported_rate_fpm),
             },
         );
-    } else {
-        s.baro_table_full = s.baro_table_full.saturating_add(1);
     }
 }
 
@@ -2181,13 +2189,28 @@ fn note_radar_altitude_evidence(s: &mut Surveillance) {
     }
 }
 
-/// Drops the evidence older than any consumer accepts at `now_ns`.
-fn prune_baro_evidence(baro_seen: &mut BTreeMap<u32, BaroEvidence>, now_ns: i64) {
+/// Drops the evidence older than any consumer accepts at `now_ns`, whether or not the address
+/// still has a track, and returns how many addresses went.
+fn prune_baro_evidence(baro_seen: &mut BTreeMap<u32, BaroEvidence>, now_ns: i64) -> u64 {
+    let before = baro_seen.len();
     baro_seen.retain(|_, evidence| {
         now_ns
             .checked_sub(evidence.source_ns())
             .is_none_or(|age| age <= BARO_EVIDENCE_MAX_AGE_NS)
     });
+    (before - baro_seen.len()) as u64
+}
+
+/// The addresses whose barometric evidence expired over the session (written to the manifest at
+/// close).
+pub(crate) fn surveillance_baro_expired(s: &Surveillance) -> u64 {
+    s.baro_expired
+}
+
+/// Sets the expiry count, for a test of the manifest.
+#[cfg(test)]
+pub(crate) fn surveillance_set_baro_expired_for_test(s: &mut Surveillance, count: u64) {
+    s.baro_expired = count;
 }
 
 /// The altitude MSAW judges: the lower of the last measured altitude and the tracker's altitude at
@@ -2353,11 +2376,11 @@ pub fn surveillance_fill(s: &Surveillance, out: &mut crate::fill_monitor::FillSa
         ),
         (
             Table::BaroEvidence,
-            sample(
-                s.baro_seen.len(),
-                s.profile.max_baro_evidence,
-                s.baro_table_full,
-            ),
+            FillSample {
+                used: s.baro_seen.len() as u64,
+                capacity: crate::fill_monitor::NO_LIMIT,
+                refused: s.baro_table_full,
+            },
         ),
         (
             Table::FirstReports,
@@ -2614,6 +2637,7 @@ pub fn surveillance_new_with_profile_and_ca(
         unbuilt: false,
         tracks_dropped_in_outage: 0,
         baro_table_full: 0,
+        baro_expired: 0,
         fast_rates_table_full: 0,
         rate_disagrees: 0,
         track_callsigns: BTreeMap::new(),
@@ -5294,7 +5318,8 @@ fn build_current_frame_rows(
         }
     };
     prune_ground_to_live(&mut s.ground_transitions, &index.live);
-    prune_baro_evidence(&mut s.baro_seen, time_ns);
+    let expired = prune_baro_evidence(&mut s.baro_seen, time_ns);
+    s.baro_expired = s.baro_expired.saturating_add(expired);
     prune_fast_rates(&mut s.fast_rates, time_ns);
     // Only rows stamped at the frame time reach the nets: a live confirmed track with none is
     // counted, never silently absent.
@@ -16123,21 +16148,17 @@ mod tests {
         Ok(())
     }
 
+    // The table has no lifetime bound: a known aircraft updates (a newer report replaces, an older
+    // or equal one does not), a new one is always kept, and nothing is counted as refused.
     // REQ: OA-REG-028
     #[test]
-    fn the_baro_table_at_capacity_counts_a_new_aircraft_and_still_updates_a_known_one() {
-        // A capacity of 3: 2 entries leave room, 3 fill it, a 4th aircraft finds no room.
+    fn the_baro_table_keeps_every_new_aircraft_and_still_updates_a_known_one() {
         let mut s = new_surveillance();
         s.profile.max_baro_evidence = 3;
-        note_baro_evidence(&mut s, 1, SECOND_NS, 1_000, None);
-        note_baro_evidence(&mut s, 2, SECOND_NS, 2_000, None);
-        assert_eq!((s.baro_seen.len(), s.baro_table_full), (2, 0));
-        note_baro_evidence(&mut s, 3, SECOND_NS, 3_000, None);
-        assert_eq!((s.baro_seen.len(), s.baro_table_full), (3, 0));
-        note_baro_evidence(&mut s, 4, SECOND_NS, 4_000, None);
-        assert_eq!((s.baro_seen.len(), s.baro_table_full), (3, 1));
-        assert!(!s.baro_seen.contains_key(&4));
-        // A known aircraft at capacity: a newer report replaces, an older or equal one does not.
+        for address in 1..=4 {
+            note_baro_evidence(&mut s, address, SECOND_NS, 1_000 * address as i32, None);
+        }
+        assert_eq!((s.baro_seen.len(), s.baro_table_full), (4, 0));
         note_baro_evidence(&mut s, 2, 2 * SECOND_NS, 2_500, None);
         let mut own = oa_msaw::OwnRate::new(SECOND_NS, 2_000, None);
         own.note(2 * SECOND_NS, 2_500, None);
@@ -16145,13 +16166,58 @@ mod tests {
         note_baro_evidence(&mut s, 2, 2 * SECOND_NS, 9_999, None);
         note_baro_evidence(&mut s, 2, SECOND_NS, 9_999, None);
         assert_eq!(s.baro_seen[&2].alt_ft(), 2_500);
-        assert_eq!((s.baro_seen.len(), s.baro_table_full), (3, 1));
-        // Room made by pruning is used again.
+        // Expiry makes the room, and counts what it removed.
         let now = 2 * SECOND_NS + BARO_EVIDENCE_MAX_AGE_NS + 1;
-        prune_baro_evidence(&mut s.baro_seen, now);
+        assert_eq!(prune_baro_evidence(&mut s.baro_seen, now), 4);
         assert_eq!(s.baro_seen.len(), 0);
-        note_baro_evidence(&mut s, 4, now, 4_000, None);
-        assert_eq!((s.baro_seen.len(), s.baro_table_full), (1, 1));
+    }
+
+    // More than a million addresses pass through over the session, each seen for a few seconds
+    // and never again. The table holds the last ten minutes only, so it and the resident memory
+    // stay flat, and every address that left is counted.
+    // REQ: OA-REG-028
+    #[test]
+    fn a_million_addresses_churning_through_hold_the_baro_table_and_memory_flat() {
+        let resident_kib = || -> u64 {
+            std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|text| {
+                    text.lines()
+                        .find_map(|line| line.strip_prefix("VmRSS:"))
+                        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
+                })
+                .unwrap_or(0)
+        };
+        const PER_SECOND: u32 = 100;
+        const SECONDS: u32 = 12_000;
+        let mut s = new_surveillance();
+        let mut largest = 0usize;
+        let mut warm_kib = 0;
+        let mut expired = 0u64;
+        for second in 0..SECONDS {
+            let now = i64::from(second) * SECOND_NS;
+            for k in 0..PER_SECOND {
+                note_baro_evidence(&mut s, second * PER_SECOND + k + 1, now, 5_000, None);
+            }
+            if second % 10 == 0 {
+                expired += prune_baro_evidence(&mut s.baro_seen, now);
+                largest = largest.max(s.baro_seen.len());
+            }
+            if second == 2_000 {
+                warm_kib = resident_kib();
+            }
+        }
+        assert!(u64::from(SECONDS * PER_SECOND) > 1_000_000);
+        // Ten minutes of addresses and the ten seconds between prunes.
+        let window = (610 * PER_SECOND) as usize;
+        assert!(largest <= window, "{largest} held at most {window}");
+        assert_eq!(
+            expired + s.baro_seen.len() as u64,
+            u64::from(SECONDS * PER_SECOND)
+        );
+        assert_eq!(s.baro_table_full, 0);
+        let grown_kib = resident_kib().saturating_sub(warm_kib);
+        assert!(grown_kib < 8 * 1024, "resident memory grew {grown_kib} KiB");
     }
 
     // REQ: OA-REG-028

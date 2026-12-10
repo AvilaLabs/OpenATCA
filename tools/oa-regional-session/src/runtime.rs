@@ -5259,6 +5259,16 @@ pub(crate) fn regional_set_entry_checkpoint(
     }
 }
 
+/// The addresses whose barometric evidence expired over the session.
+pub(crate) fn regional_baro_expired(runtime: &RegionalRuntime) -> u64 {
+    surveillance::surveillance_baro_expired(&runtime.surveillance)
+}
+
+#[cfg(test)]
+pub(crate) fn regional_set_baro_expired_for_test(runtime: &mut RegionalRuntime, count: u64) {
+    surveillance::surveillance_set_baro_expired_for_test(&mut runtime.surveillance, count);
+}
+
 /// The digest of the key changes the last frame applied (OA-REG-100), or none when it applied
 /// none: the evidence of a frame without one is what it always was.
 pub(crate) fn regional_key_rename_evidence(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
