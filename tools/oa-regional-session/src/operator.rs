@@ -5291,7 +5291,11 @@ mod entry_console_tests {
     }
 
     /// `runner` over the rows received up to `until_ns`, then `extra` recorded rows.
-    fn runner_with_rows(name: &str, until_ns: u64, extra: &str) -> (SessionRunner, PathBuf) {
+    pub(super) fn runner_with_rows(
+        name: &str,
+        until_ns: u64,
+        extra: &str,
+    ) -> (SessionRunner, PathBuf) {
         let source = fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
         )
@@ -6965,5 +6969,106 @@ mod relief_page_tests {
                 assert!(shown.len() <= MAX_ACTION_BYTES);
             }
         }
+    }
+
+    /// An entry the chain could not take: a directory stands where the audit file belongs.
+    fn lose_entries_then_free_the_path(audit: &std::path::Path, times: &[u64]) {
+        let (target, target_len) = oa_audit_core::target(b"ENTRY close").unwrap();
+        let (details, details_len) = oa_audit_core::details(b"close").unwrap();
+        fs::create_dir(audit).unwrap();
+        for &time_ns in times {
+            let event = oa_audit_core::Event {
+                principal: 1,
+                role: oa_audit_core::Role::Operate,
+                action: oa_audit_core::Action::ControllerEntry,
+                target,
+                target_len,
+                time_ns,
+                details,
+                details_len,
+            };
+            assert!(
+                crate::entry_audit::append_receipt(audit, oa_audit_core::genesis(), event).is_err()
+            );
+        }
+        fs::remove_dir(audit).unwrap();
+    }
+
+    fn closed_manifest(runner: &SessionRunner) -> String {
+        close_output(runner, [1; 32], [2; 32], [3; 32], [4; 32]).unwrap();
+        fs::read_to_string(runner.output.join("manifest.tsv")).unwrap()
+    }
+
+    // A session that ends with entries lost: the final marker is written, and the manifest
+    // names the count and no open gap.
+    // REQ: OA-AUDIT-006
+    #[test]
+    fn closing_a_session_with_a_gap_writes_a_last_marker_and_the_loss_count_in_the_manifest() {
+        let (mut runner, output) =
+            super::entry_console_tests::runner_with_rows("close-gap", 5_000_000_000, "");
+        let audit = output.join(ENTRY_AUDIT_FILE);
+        crate::runtime::regional_set_entry_audit(
+            &mut runner.runtime,
+            crate::alert_control::AlertControlAudit {
+                audit_log: audit.clone(),
+                checkpoint: oa_audit_core::genesis(),
+                registry: crate::entry_audit::local_unit_registry().unwrap(),
+            },
+        );
+        lose_entries_then_free_the_path(&audit, &[10, 20]);
+        let manifest = closed_manifest(&runner);
+        assert!(manifest.contains("\nentry_audit_lost\t2\n"), "{manifest}");
+        assert!(!manifest.contains("entry_audit_open_gap"), "{manifest}");
+        assert!(manifest.contains("\nentry_audit\tentry-audit.log\t"));
+        let mut actions = Vec::new();
+        let end = oa_audit_core::Checkpoint {
+            count: 1,
+            ..oa_audit_core::genesis()
+        };
+        let _ = oa_audit_log::shell::read_records(&audit, end, &mut |record| {
+            actions.push(record.event.action);
+        });
+        assert_eq!(actions, [oa_audit_core::Action::ChainGap]);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // The log cannot take the marker (it is not where the session thinks): the open gap stays
+    // and the manifest carries its count and times.
+    // REQ: OA-AUDIT-006
+    #[test]
+    fn closing_a_session_whose_gap_cannot_be_closed_names_it_in_the_manifest() {
+        let (mut runner, output) =
+            super::entry_console_tests::runner_with_rows("close-open-gap", 5_000_000_000, "");
+        let audit = output.join(ENTRY_AUDIT_FILE);
+        crate::runtime::regional_set_entry_audit(
+            &mut runner.runtime,
+            crate::alert_control::AlertControlAudit {
+                audit_log: audit.clone(),
+                checkpoint: oa_audit_core::genesis(),
+                registry: crate::entry_audit::local_unit_registry().unwrap(),
+            },
+        );
+        lose_entries_then_free_the_path(&audit, &[10, 20]);
+        // Another writer put a record on the chain: the session's checkpoint no longer matches.
+        let (target, target_len) = oa_audit_core::target(b"OTHER").unwrap();
+        let (details, details_len) = oa_audit_core::details(b"x").unwrap();
+        let event = oa_audit_core::Event {
+            principal: 1,
+            role: oa_audit_core::Role::Operate,
+            action: oa_audit_core::Action::ControllerEntry,
+            target,
+            target_len,
+            time_ns: 5,
+            details,
+            details_len,
+        };
+        oa_audit_log::shell::append(&audit, oa_audit_core::genesis(), event).unwrap();
+        let manifest = closed_manifest(&runner);
+        assert!(manifest.contains("\nentry_audit_lost\t2\n"), "{manifest}");
+        assert!(
+            manifest.contains("\nentry_audit_open_gap\t2\t10\t20\n"),
+            "{manifest}"
+        );
+        let _ = fs::remove_dir_all(output);
     }
 }
