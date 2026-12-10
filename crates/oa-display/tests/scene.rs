@@ -2414,6 +2414,48 @@ fn the_legend_has_a_colour_key_that_does_not_use_the_alert_colour() {
     }
 }
 
+// Derivation: with the key narrowed to what a frame shows, an entry the frame does not show is not
+// listed and the others keep their order; with none shown the word KEY goes too; the default
+// (None) lists all five, as the test above pins.
+// REQ: OA-DSP-025
+#[test]
+fn a_key_narrowed_to_the_frame_lists_only_the_entries_it_shows() {
+    use oa_display::scene::KeyEntries;
+    let m = model(Tail::Border);
+    let names = [
+        "KEY",
+        "WHITE OWNED TRACK",
+        "GREEN OTHER TRACK",
+        "RED ALERT ONLY",
+        "DASHED LOW BOUNDARY",
+    ];
+    let listed = |entries: Option<KeyEntries>| {
+        let (l, _, _) = build(&m, 30.0, |v| v.key_present = entries);
+        texts(&l)
+            .into_iter()
+            .filter(|t| names.contains(t))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(None), names);
+    let shown = KeyEntries {
+        owned_track: false,
+        other_track: true,
+        alert: false,
+        dashed_low_boundary: true,
+    };
+    assert_eq!(
+        listed(Some(shown)),
+        ["KEY", "GREEN OTHER TRACK", "DASHED LOW BOUNDARY"]
+    );
+    let none = KeyEntries {
+        other_track: false,
+        dashed_low_boundary: false,
+        ..shown
+    };
+    assert!(listed(Some(none)).is_empty());
+}
+
 // ---- The map labels, legend and hidden legend take their sizes from TextSizes ----------------------
 
 mod text_sizes {

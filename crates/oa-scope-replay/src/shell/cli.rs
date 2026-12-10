@@ -141,7 +141,7 @@ const USAGE: &str = "usage: oa-scope-replay --snapshot <file> --adsb <clip.oaf> 
 --duration-s <n> --step-s <n> --out-dir <dir> [--vector-min <0|1|2|4|8>] \
 [--leader-dir <N|NE|E|SE|S|SW|W|NW|C>] [--leader-len <0-3>] [--trail-n <n>] \
 [--trail-step-s <n>] [--reacq-s <n>] [--max-targets <n>] [--warmup-s <n>] [--hashes-only] \
-[--overwrite] [--allow-loss] [--diagnostics] [--raw-only --raw-receipt recorded|archive-reconstructed]
+[--overwrite] [--allow-loss] [--diagnostics] [--key-present-only] [--raw-only --raw-receipt recorded|archive-reconstructed]
 [--raw-witness-out <file>|--verify-raw-witness <file>] [--resume-raw-publication] \
 [--position-profile <file>]";
 
@@ -205,6 +205,9 @@ pub struct ReplayArgs {
     pub allow_loss: bool,
     /// Show the developer readouts in the legend (off on a controller screen).
     pub diagnostics: bool,
+    /// List in the colour key only the entries a frame shows (off by default: the key is the
+    /// same on every frame). Changes the pixels, so it cannot be combined with a raw witness.
+    pub key_present_only: bool,
     /// Opt-in independent raw display with caller-declared receipt timestamp provenance.
     pub raw_receipt: Option<RawReceiptMode>,
     /// Write or verify a bounded raw replay witness; valid only in raw-only mode.
@@ -347,6 +350,7 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
     let (mut hashes_only, mut overwrite, mut allow_loss, mut raw_only, mut resume_raw_publication) =
         (false, false, false, false, false);
     let mut diagnostics = false;
+    let mut key_present_only = false;
     let mut raw_receipt = None;
     let mut raw_witness = None;
     let mut position = None;
@@ -429,6 +433,7 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
             "--overwrite" => overwrite = true,
             "--allow-loss" => allow_loss = true,
             "--diagnostics" => diagnostics = true,
+            "--key-present-only" => key_present_only = true,
             "--raw-only" => raw_only = true,
             "--resume-raw-publication" => resume_raw_publication = true,
             "--raw-receipt" => {
@@ -482,6 +487,12 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
     if raw_only != raw_receipt.is_some() {
         return Err(CliError::Usage(
             "--raw-only requires exactly one --raw-receipt declaration, and --raw-receipt requires --raw-only".into(),
+        ));
+    }
+    if raw_witness.is_some() && key_present_only {
+        return Err(CliError::Usage(
+            "--key-present-only changes the pixels and cannot be combined with a raw witness"
+                .into(),
         ));
     }
     if raw_witness.is_some() && diagnostics {
@@ -582,6 +593,7 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
         overwrite,
         allow_loss,
         diagnostics,
+        key_present_only,
         raw_receipt,
         raw_witness,
         resume_raw_publication,
@@ -1209,6 +1221,15 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         // The conflict alert runs before the frame is built: its pairs are tagged on the blocks.
         let convert = replay_prepare(&mut r, &store, &calls, t_ns);
         let open = replay_ca_cycle(&r, &mut ca, t_ns);
+        if a.key_present_only {
+            r.view.key_present = Some(oa_display::core::scene::KeyEntries {
+                // The replay is given no ownership, so no track is drawn as owned.
+                owned_track: false,
+                other_track: oa_display::core::traffic::targets_len(&r.set) > 0,
+                alert: open > 0,
+                dashed_low_boundary: true,
+            });
+        }
         // Each frame's leaders are a function of that frame alone, so a frame does not depend on
         // the one before it.
         leaders.clear();

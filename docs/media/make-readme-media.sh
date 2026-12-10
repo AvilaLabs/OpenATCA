@@ -5,7 +5,8 @@
 #
 # 1. The example `readme_media` writes an invented airspace snapshot and an invented ADS-B clip
 #    (no FAA data; seeded, so the same files every run).
-# 2. The release `oa-scope-replay` draws 30 frames, one every 2 s, 1280x800.
+# 2. The release `oa-scope-replay` draws 30 frames, one every 2 s, 1280x800. `--key-present-only`
+#    keeps the colour key to what each frame shows (a product frame lists every entry).
 # 3. ImageMagick (a local tool, not a dependency of the repository) makes the PNG and the GIF.
 #
 # CARGO may name the cargo command to use, for example `CARGO="cargo +1.89.0"`.
@@ -32,7 +33,7 @@ rm -rf "$work/frames"
 "$target/oa-scope-replay" \
     --snapshot "$work/synthetic.snap" --adsb "$work/synthetic.oaf" \
     --centre "$centre" --range-nm "$range_nm" --size 1280x800 \
-    --start "$start" --duration-s 60 --step-s 2 --warmup-s 120 \
+    --start "$start" --duration-s 60 --step-s 2 --warmup-s 120 --key-present-only \
     --out-dir "$work/frames" | tee "$work/replay-report.txt"
 grep -q '^loss     none' "$work/replay-report.txt" || { echo "the replay reported a loss" >&2; exit 1; }
 

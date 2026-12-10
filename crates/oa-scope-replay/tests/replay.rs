@@ -1298,12 +1298,13 @@ fn the_vector_leader_and_diagnostics_flags_reach_the_frames() {
         "the same run twice"
     );
     // Each control changes the picture: the vector (off by default), the fixed leader, the
-    // readouts of the legend.
+    // readouts of the legend, the key narrowed to what the frame shows.
     for flags in [
         &["--vector-min", "2"][..],
         &["--leader-dir", "NW", "--hashes-only"][..],
         &["--leader-len", "3", "--leader-dir", "E", "--hashes-only"][..],
         &["--diagnostics", "--hashes-only"][..],
+        &["--key-present-only", "--hashes-only"][..],
     ] {
         let mut flags = flags.to_vec();
         flags.push("--hashes-only");

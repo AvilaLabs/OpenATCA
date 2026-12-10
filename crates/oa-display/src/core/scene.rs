@@ -263,6 +263,19 @@ pub struct View {
     /// Developer readouts in the legend (`HIDDEN NM:`, `LABELS DROPPED`, `NOT PLACED`). Off on a
     /// controller screen; the command lines switch it on with `--diagnostics`.
     pub diagnostics: bool,
+    /// When set, the colour key lists only the entries it names as present in the frame. `None`
+    /// (the default) lists every entry on every frame.
+    pub key_present: Option<KeyEntries>,
+}
+
+/// The colour key's entries that a frame can show, for [`View::key_present`].
+// A7.2: cold struct, size guard waived (one per frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyEntries {
+    pub owned_track: bool,
+    pub other_track: bool,
+    pub alert: bool,
+    pub dashed_low_boundary: bool,
 }
 
 /// A view with every layer on and the default thresholds.
@@ -319,6 +332,7 @@ pub fn view_new_with_top_inset(
         label_max_nm: DEFAULT_LABEL_MAX_NM,
         major_label_max_nm: DEFAULT_MAJOR_LABEL_MAX_NM,
         diagnostics: false,
+        key_present: None,
     })
 }
 
@@ -1949,13 +1963,28 @@ fn legend(
     // named in its own colour. Red is for alerts only, so it is named here in the text colour: the
     // alert colour is drawn only when something needs attention.
     let mut kx = x;
-    for (name, colour) in [
-        ("KEY", palette::DIM_TEXT),
-        ("WHITE OWNED TRACK", palette::TEXT),
-        ("GREEN OTHER TRACK", palette::TARGET),
-        ("RED ALERT ONLY", palette::TEXT),
-        ("DASHED LOW BOUNDARY", palette::DIM_TEXT),
+    let shown = v.key_present.unwrap_or(KeyEntries {
+        owned_track: true,
+        other_track: true,
+        alert: true,
+        dashed_low_boundary: true,
+    });
+    let any_shown =
+        shown.owned_track || shown.other_track || shown.alert || shown.dashed_low_boundary;
+    for (name, colour, present) in [
+        ("KEY", palette::DIM_TEXT, any_shown),
+        ("WHITE OWNED TRACK", palette::TEXT, shown.owned_track),
+        ("GREEN OTHER TRACK", palette::TARGET, shown.other_track),
+        ("RED ALERT ONLY", palette::TEXT, shown.alert),
+        (
+            "DASHED LOW BOUNDARY",
+            palette::DIM_TEXT,
+            shown.dashed_low_boundary,
+        ),
     ] {
+        if !present {
+            continue;
+        }
         legend_text(l, st, width16, (kx, y), colour, sizes, name)?;
         kx = kx
             .saturating_add(legend_width16_size(name.len(), sizes.legend))
