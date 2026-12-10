@@ -215,18 +215,20 @@ impl ToolbarState {
     }
 
     /// Whether a group of the map is drawn. [`Group::Data`] always is.
-    pub const fn group_shown(&self, g: Group) -> bool {
-        !g.is_map() || self.shown[g.index()]
+    /// An index past the array cannot happen (the enums map to it); it would draw the group.
+    pub fn group_shown(&self, g: Group) -> bool {
+        !g.is_map() || self.shown.get(g.index()).copied().unwrap_or(true)
     }
 
     /// Whether a view is shown.
-    pub const fn view_shown(&self, v: View) -> bool {
-        self.views[v.index()]
+    pub fn view_shown(&self, v: View) -> bool {
+        self.views.get(v.index()).copied().unwrap_or(true)
     }
 
     /// The brightness of a group, percent.
-    pub const fn bright(&self, g: Group) -> u8 {
-        self.brightness[g.index()]
+    /// Full brightness if the index were ever past the array, so nothing is drawn too dim.
+    pub fn bright(&self, g: Group) -> u8 {
+        self.brightness.get(g.index()).copied().unwrap_or(100)
     }
 
     /// The name of the map selected, with its number, and a `*` when a filter has changed what it shows.
