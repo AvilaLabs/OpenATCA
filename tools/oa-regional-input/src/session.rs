@@ -968,13 +968,13 @@ mod profile_limit_tests {
     // the old 10,000,000 and the u32 range, and refuses only at the wrap.
     // REQ: OA-REG-013
     #[test]
-    fn a_continuous_cursor_has_no_cap_on_its_total_and_refuses_only_the_wrap() {
+    fn a_continuous_cursor_has_no_cap_on_its_total_and_refuses_only_the_wrap(
+    ) -> Result<(), SessionError> {
         use crate::session::{
             session_cursor_new_continuous, session_cursor_new_with_budget, CutoffBudget,
         };
-        let budget = CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT).unwrap();
-        let mut capped =
-            session_cursor_new_with_budget(MAX_RECORDED_PROFILE_EVENTS, budget).unwrap();
+        let budget = CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT)?;
+        let mut capped = session_cursor_new_with_budget(MAX_RECORDED_PROFILE_EVENTS, budget)?;
         capped.total_events = MAX_RECORDED_PROFILE_EVENTS as u64;
         assert_eq!(
             push_event(&mut capped, event_at(1, 1_000_000_000)),
@@ -990,5 +990,6 @@ mod profile_limit_tests {
             Err(SessionError::EventCountOverflow)
         );
         assert_eq!(session_total_events(&cursor), u64::MAX);
+        Ok(())
     }
 }
