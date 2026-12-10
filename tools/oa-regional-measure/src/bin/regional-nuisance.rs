@@ -12,6 +12,11 @@ use std::process::ExitCode;
 const USAGE: &str =
     "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] [--aged-rate FT_PER_MIN_PER_S] [--dump-frame UNIX_S] | --rates --clip FILE";
 
+fn refuse(text: &str) -> ExitCode {
+    eprintln!("{text}\n{USAGE}");
+    ExitCode::from(2)
+}
+
 fn set_aged_rate(value: Option<String>) -> Result<(), String> {
     let fpm_per_s = value
         .and_then(|v| v.parse::<u32>().ok())
@@ -69,15 +74,13 @@ fn main() -> ExitCode {
                     .ok_or_else(|| "--vrate-bound needs a whole number".to_string())
                     .and_then(oa_regional_session::surveillance::set_measurement_vrate_bound_fpm);
                 if let Err(text) = set {
-                    eprintln!("{text}\n{USAGE}");
-                    return ExitCode::from(2);
+                    return refuse(&text);
                 }
             }
             // The acceleration, in ft/min per second, of the margin of an aged reported rate (rule A').
             "--aged-rate" => {
                 if let Err(text) = set_aged_rate(args.next()) {
-                    eprintln!("{text}\n{USAGE}");
-                    return ExitCode::from(2);
+                    return refuse(&text);
                 }
             }
             "--rates" => rates = true,
