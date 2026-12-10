@@ -223,7 +223,7 @@ fn a_trust_file_out_of_form_is_refused() {
         oa_bundle_sig::hex(&keys.mldsa_public)
     );
     assert!(reason(&bad_ecdsa).contains("is not 97 bytes"));
-    assert!(reason(&good.trim_end().replace('\t', " ")).contains("is not key, key_id"));
+    assert!(reason(&good.replace('\t', " ")).contains("is not key, key_id"));
     assert!(reason(good.trim_end()).contains("has no line end"));
     let short = good.trim_end().rsplit_once('\t').unwrap().0.to_owned() + "\t00\n";
     assert!(reason(&short).contains("is not 2592 bytes"));
