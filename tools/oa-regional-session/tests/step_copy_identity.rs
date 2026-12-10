@@ -72,16 +72,28 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // All frame digests and the CLI frame-line digests were re-recorded again (9 Dec 2026, row w2-62) for the new frame fields
 // `ca_rate_unknown_causes` and `ca_rate_outcomes`: with those two arrays cut from the text, every recorded value before this
 // change comes back; the pixel digests and the image digest of every CLI frame line are unchanged.
-const DEFAULT_FRAMES: &str = "a26bdb8aef841219eed83f87ac7ffe8602135a24e6a6d087a6d074cb4ec692f4";
+// Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
+// that line the old value a26bdb8a...92f4 comes back.
+const DEFAULT_FRAMES: &str = "b8c8cec7be0de76662c77287cda8c0a582505b2d7fa47917cb8fa95d917f8ee8";
+// Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
+// that line the old value c2896995...5e99 comes back.
 const SMALL_DEFAULT_FRAMES: &str =
-    "c28969958db9b6744ece2038cb8ab1bc314fab4dc6fc5219caf24d5b15685e99";
-const SMALL_MSAW_FRAMES: &str = "8c431cc0cb156f8598522af93730161d560547ee818a8efa4da9a1cbe7b45730";
+    "1943862b8ee1341635fc22e7047c5a3c73bcda46eba26fd53c6fa79890cdaa86";
+// Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
+// that line the old value 8c431cc0...5730 comes back.
+const SMALL_MSAW_FRAMES: &str = "b4572401c693cfb2fa7a4b81f75498317f2bd862831b7e58b4b4b6ed0c0f313b";
 const DEFAULT_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
-const PEAK_FRAMES: &str = "c28969958db9b6744ece2038cb8ab1bc314fab4dc6fc5219caf24d5b15685e99";
+// Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
+// that line the old value c2896995...5e99 comes back.
+const PEAK_FRAMES: &str = "1943862b8ee1341635fc22e7047c5a3c73bcda46eba26fd53c6fa79890cdaa86";
 const PEAK_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
-const HOUR_FRAMES: &str = "a26bdb8aef841219eed83f87ac7ffe8602135a24e6a6d087a6d074cb4ec692f4";
+// Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
+// that line the old value a26bdb8a...92f4 comes back.
+const HOUR_FRAMES: &str = "b8c8cec7be0de76662c77287cda8c0a582505b2d7fa47917cb8fa95d917f8ee8";
 const HOUR_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
-const MSAW_FRAMES: &str = "680f6f4c4922b6a052229aafc93d06aec64c2c54eb3a159a58f81bd2207950ee";
+// Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
+// that line the old value 680f6f4c...50ee comes back.
+const MSAW_FRAMES: &str = "77cd5a781a1b04fbed3e0e4023d68ffd72da32421271d0a9e45aab86a86165cd";
 const MSAW_PIXELS: &str = "a427442ea6bcaaa8633af89de74b146a3e7f0ef67b8afe4f5687b2d0da252ade";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame report the CLI writes prints `open_evicted: 0` in each
 // frame's conflict-alert counters, and the digest takes the report. With that one line cut from the
@@ -126,12 +138,6 @@ fn frame_text(frame: &impl std::fmt::Debug) -> String {
             .find("ground_transitions_applied: ")
             .expect("the next field follows");
         text.replace_range(i..to, "");
-    }
-    // The count of held alerts evicted from a full open table (OA-CA-076) is a new counter, zero in
-    // every frame here, not a change of any recorded output: the text is hashed without it.
-    while let Some(i) = text.find("open_evicted: ") {
-        let end = i + text[i..].find(", ").expect("a comma follows") + 2;
-        text.replace_range(i..end, "");
     }
     text
 }

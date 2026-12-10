@@ -894,13 +894,6 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
             let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
             text.replace_range(i..to, "");
         }
-        // The count of held alerts evicted from a full open table (OA-CA-076) is a new counter, zero in
-        // every frame here, not a change of any recorded output: the digest is taken without it.
-        while let Some(i) = text.find("open_evicted: ") {
-            let from = i + "open_evicted: ".len();
-            let to = from + text[from..].find(", ").unwrap() + 2;
-            text.replace_range(i..to, "");
-        }
         digest.update(text.as_bytes()).expect("short message");
     }
     oa_sha256::to_hex(&digest.finalize())
@@ -975,7 +968,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // 5214bee2...820c (was 359e8db1...df1d) and the digest 5f8251a0...1b8c (was ae2b62b1...fe62). Two cuts, each checked.
 // With the hold back at 3 s (`CA_ALERT_HOLD_NS`) both values of OA-CA-077 above come back exactly. With the hold of 120 s and
 // `ca_alert_shown` always true, the frame hash is 476ed4ba...fbc5 and the digest 05dad355...cd73, so the display hold is what
-// moves them to the new ones. The digest is taken without the `open_evicted` counter (zero in every frame here).
+// moves them to the new ones.
+// Re-recorded again (10 Dec 2026, OA-CA-076): the output digest takes the frame text, which now prints `open_evicted: 0`
+// (the eviction fix); it is now e4a560bf...c4fc, and without that line the digest is 5f8251a0...1b8c again. The frame hash is unchanged.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -987,6 +982,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "5f8251a097cbe63f27a138d8a14f23fc483c94db2ff9ffae4bab253616ac1b8c"
+        "e4a560bf7b71f67628e72c3fd054e39f597c9d01798eca36a1ab1d5b455cc4fc"
     );
 }

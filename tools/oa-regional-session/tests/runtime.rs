@@ -1602,18 +1602,6 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
         let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
         text.replace_range(i..to, "");
     }
-    // The count of held alerts evicted from a full open table (OA-CA-076) is a new counter, zero in
-    // every frame here, not a change of any recorded output: the text is hashed without it.
-    while let Some(i) = text.find("open_evicted: ") {
-        let line = text[..i].rfind('\n').map_or(0, |n| n + 1);
-        if text[line..i].trim().is_empty() {
-            let end = i + text[i..].find('\n').expect("a line ends");
-            text.replace_range(line..=end, "");
-        } else {
-            let end = i + text[i..].find(", ").expect("a comma follows") + 2;
-            text.replace_range(i..end, "");
-        }
-    }
     (
         oa_sha256::to_hex(&oa_sha256::sha256(text.as_bytes())),
         oa_sha256::to_hex(&frame.surveillance.frame_sha256),
@@ -1726,13 +1714,18 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
             format!("{name} {text} {rendered}")
         })
         .collect();
+    // Re-recorded (10 Dec 2026, OA-CA-076): the frame text now prints `open_evicted: 0`, the counter of held
+    // alerts evicted from a full open table (the eviction fix). Cut that one line from the text and the six
+    // first values return to the ones recorded on main (baseline f8496c27...b329, opt_in 5f453a5a...d8,
+    // mismatched_key 8f7b0b6c...ad88, duplicate 8460a953...a2e, plan_changed 72a8dbb2...4f23,
+    // unknown_flight 51eaab1f...9d02); the second values never moved.
     let expected: [&str; 6] = [
-        "baseline f8496c2754772434d22b2a3dd243fab7d1e199eeca98f5c02109d31e5700b329 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
-        "opt_in 5f453a5a395eb5b6151560b500d8fae32e37c766004222313a6de4aa15adbdd8 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
-        "mismatched_key 8f7b0b6c251d5447c4cf783eb13378d09416dcb9e514f655b6484aab2782ad88 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
-        "duplicate 8460a9532a3b51ae31a3c3b18f0677b49b2fee7cc1e1ad3d5cf2f16d1c668a2e 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
-        "plan_changed 72a8dbb294e2abfe6d800cba09b71c60a108396aa61ae09541da6c8ab0434f23 c57866569bd3440cf5653e4da1307712feb5795db2486e28ea5dca5f9e74f634",
-        "unknown_flight 51eaab1fe77a0d0196968c4afa35be1d6d7bee0358b4b13e0b393d3c93da9d02 a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
+        "baseline d9ff1e006992953d0ee7517825e54ba5f40225a2976a764f5bd1af077fc04b88 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
+        "opt_in 220078ba8479501c4de5f32f4c5bf38573d300f67598464ab2501b9ffe47a433 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
+        "mismatched_key cc5f1b1d299aa574a81f13d077588b1969fa4da9b404b10fb67e73dcc3341048 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
+        "duplicate c622ee0b140951074f40faf672ae70b1c8369c4063291528a1b37d4169a78759 1a6afe962fcbbb4fc353da3a7264eed447ed34a59693171ed2bfdc5dc456d12f",
+        "plan_changed 2f948723e78d616533ff9181f98dc2d91f368d6e68fef6e562faf03b23481364 c57866569bd3440cf5653e4da1307712feb5795db2486e28ea5dca5f9e74f634",
+        "unknown_flight 65f743ab4dafe616b67e020c9c46aa1884195194a35ac7b0afe57864927704ae a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
 }
