@@ -63,6 +63,12 @@ fn band(value: f64, edges: &[f64]) -> usize {
     edges.iter().take_while(|&&e| value >= e).count()
 }
 
+fn bump(counts: &mut [usize], at: usize) {
+    if let Some(n) = counts.get_mut(at) {
+        *n += 1;
+    }
+}
+
 fn bands(out: &mut String, title: &str, names: &[&str], counts: &[usize]) {
     let _ = write!(out, "{title}:");
     for (name, n) in names.iter().zip(counts) {
@@ -99,7 +105,7 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
     for alert in &order {
         aircraft.insert(alert.addr_a);
         aircraft.insert(alert.addr_b);
-        grades[usize::from(grade_now(alert).rank())] += 1;
+        bump(&mut grades, usize::from(grade_now(alert).rank()));
         for (bit, n) in flags.iter_mut().enumerate() {
             if alert.flags & (1 << bit) != 0 {
                 *n += 1;
@@ -115,15 +121,27 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
             degrees(b.lat_e7),
             degrees(b.lon_e7),
         );
-        h[band(dist / NM_M, &[1.0, 2.0, 3.0, 5.0, 8.0])] += 1;
+        bump(&mut h, band(dist / NM_M, &[1.0, 2.0, 3.0, 5.0, 8.0]));
         let dzf = f64::from((a.altitude_ft - b.altitude_ft).abs());
-        dz[band(dzf, &[500.0, 1000.0, 3000.0, 6000.0, 12000.0])] += 1;
+        bump(
+            &mut dz,
+            band(dzf, &[500.0, 1000.0, 3000.0, 6000.0, 12000.0]),
+        );
         let mean_alt = f64::from(a.altitude_ft + b.altitude_ft) / 2.0;
-        alt[band(mean_alt, &[1500.0, 3000.0, 10000.0, 18000.0])] += 1;
-        age[band(age_s(a).max(age_s(b)), &[1.0, 5.0, 15.0, 30.0])] += 1;
-        slow[band(speed_kt(a).min(speed_kt(b)), &[40.0, 100.0])] += 1;
+        bump(
+            &mut alt,
+            band(mean_alt, &[1500.0, 3000.0, 10000.0, 18000.0]),
+        );
+        bump(
+            &mut age,
+            band(age_s(a).max(age_s(b)), &[1.0, 5.0, 15.0, 30.0]),
+        );
+        bump(
+            &mut slow,
+            band(speed_kt(a).min(speed_kt(b)), &[40.0, 100.0]),
+        );
         let (_, td) = nearest_terminal(degrees(a.lat_e7), degrees(a.lon_e7));
-        term[band(td / NM_M, &[5.0, 10.0, 30.0])] += 1;
+        bump(&mut term, band(td / NM_M, &[5.0, 10.0, 30.0]));
     }
     let _ = writeln!(
         out,
@@ -135,7 +153,7 @@ pub fn frame_dump(time_ns: i64, open: &[Alert], tracks: &[ObservedTrack]) -> Str
         &mut out,
         "grade now",
         &["advisory", "caution", "warning"],
-        &grades[1..],
+        grades.get(1..).unwrap_or(&[]),
     );
     bands(
         &mut out,

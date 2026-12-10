@@ -255,9 +255,9 @@ impl AlertLoad {
             if self.worst_wait_open { " (an alert still waiting at the end of the clip, so at least this)" } else { "" }
         ));
         out.push_str(&format!(
-            "alerts raised {opened} ({} per hour); sounded {sounded} ({} per hour); never sounded because the pair was diverging {}\n",
-            format!("{:.2}", per_hour(opened)),
-            format!("{:.2}", per_hour(sounded)),
+            "alerts raised {opened} ({:.2} per hour); sounded {sounded} ({:.2} per hour); never sounded because the pair was diverging {}\n",
+            per_hour(opened),
+            per_hour(sounded),
             self.never_sounded
         ));
         out.push_str(&format!(
