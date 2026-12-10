@@ -26,6 +26,7 @@
     "OA-UI-038",
     "OA-CA-074",
     "OA-CA-075",
+    "OA-CA-077",
     "OA-DSP-174",
     "OA-UI-039",
     "OA-UI-040",
@@ -44,7 +45,7 @@
     },
     {
       "document": "docs/requirements/safety-nets.md",
-      "locator": "OA-CA-074 and OA-CA-075"
+      "locator": "OA-CA-074, OA-CA-075 and OA-CA-077"
     },
     {
       "document": "docs/requirements/display.md",
@@ -246,6 +247,16 @@
       "requirement_id": "OA-CA-075",
       "file": "crates/oa-ca/tests/grade.rs",
       "test_name": "the_test_for_diverging_takes_the_short_way_over_the_antimeridian"
+    },
+    {
+      "requirement_id": "OA-CA-077",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_own_rate_reaches_the_alert_for_ten_minutes_inclusive_and_never_a_fast_one"
+    },
+    {
+      "requirement_id": "OA-CA-077",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "what_is_made_of_the_aircrafts_own_report_is_named_and_the_pairs_of_reports_are_measured"
     },
     {
       "requirement_id": "OA-DSP-174",

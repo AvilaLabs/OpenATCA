@@ -573,6 +573,27 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   is diverging only when both the horizontal and the vertical separation are increasing. The shortest way over the
   antimeridian is taken. Tests: `crates/oa-ca/tests/grade.rs`.
 
+- **OA-CA-077** An aircraft that reported a vertical rate keeps it for 600 s, the margin round it growing with the age of the report (row w2-78). Where OA-CA-065 gave the
+  own rate only while the newest report was at most 25 s old, with a margin growing 500 ft/min each second, the own
+  rate is given while that report is at most 600 s old, and the margin round it grows with the age at 386 ft/min each
+  second (0.2 g, `AGED_RATE_FPM_PER_S`); the growth term is capped at the default bound of OA-CA-064, so the margin
+  can exceed that bound by the base term of OA-CA-065 (the larger of 1,000 ft/min and a quarter of the rate), and the
+  range is not always inside the range of no rate; the full bound stays for an
+  aircraft that has never reported a rate or whose reports disagree with its altitudes or are fast. The range is
+  otherwise that of OA-CA-065.
+  - **Source.** Ours. The acceleration is from no standard: the transport-category normal vertical load and a
+    flight-test reference were not found. 0.2 g was chosen because on the 17 November 2026 hour it dropped 9 of 17,170
+    near alerts and 0.1 g dropped 20; neither dropped a loss alert. Unknown: the vertical acceleration a transport
+    aircraft reaches in normal flight. Next: find it in a transport-category certification reference or flight-test
+    source, or ask a controller whether a margin this size matches what they expect.
+  - **Measured.** Post hoc, on the same run as the 120 s hold (row w2-78) with the rule built in a run of the measurement (0.2 g): on
+    top of the hold the loss alerts stay 22,727, none of the hold's loss alerts is without one, near alerts go from
+    17,170 to 17,161 (9 near alerts dropped, no loss alert missing) and nuisance alerts from 69,398 to 65,778, 124,734 alerts an hour to 121,486. The built
+    measurement of both is next (row w2-78).
+  - **Tests.** `the_own_rate_reaches_the_alert_for_ten_minutes_inclusive_and_never_a_fast_one` and
+    `what_is_made_of_the_aircrafts_own_report_is_named_and_the_pairs_of_reports_are_measured`
+    (`tools/oa-regional-session/src/surveillance.rs`).
+
 - **OA-CA-073** A flood of forged tracks cannot take the conflict-alert cycle's time or leave the real aircraft
   unscanned or unevaluated for long. The cycle is bounded in three places, each counted and each shown by the
   degraded state of the conflict-alert net, whose count is every pair and track left out.
@@ -715,11 +736,10 @@ FAA value.
 - **OA-CA-065** The unknown vertical rate of a track is not held to the default bound of OA-CA-064 where the
   aircraft itself reported one. When the tracker's rate for a track is unknown (the track is coasting between reports,
   or the rate's variance is too high) and the aircraft has an own rate (below) from its newest accepted barometric
-  altitude report at most 25 s older than the cycle (inclusive; 25 s so that the 12 s scans of a radar fall inside
-  it twice over, and above the 99th percentile of the gap between consecutive reports of one aircraft, below), and the
+  altitude report at most 600 s older than the cycle (inclusive; 25 s before OA-CA-077), and the
   altitudes do not disagree with it (below), the range of the unknown rate is
   `[min(r - m, 0), max(r + m, 0)]` in feet per minute, `r` the own rate and
-  `m = max(1,000, 0.25 |r|) + 500 age`, `age` the age of the report in seconds, rounded up to a whole foot a minute;
+  `m = max(1,000, 0.25 |r|) + min(386 age, 10,000)` (500 age before OA-CA-077, the growth term capped at the default bound of OA-CA-064), `age` the age of the report in seconds, rounded up to a whole foot a minute;
   the first two terms are equal at `|r|` of 4,000 ft/min, the third is the growth of the margin with the age of the
   report (a rate may be taken up or given up in the seconds since it was reported), and the range always holds zero
   because an aircraft may level off. Otherwise, the range is that of OA-CA-064, `[-B, B]`. The altitude of the
@@ -841,7 +861,7 @@ FAA value.
   and `a_pair_with_one_unknown_rate_is_counted_even_when_no_rate_can_bring_it_inside_the_limit`
   (`crates/oa-ca/tests/ca.rs`), `the_altitude_of_a_known_rate_moves_its_drift_times_its_age_and_no_other_does`
   (`crates/oa-ca/src/cycle.rs`), and `a_reported_rate_is_kept_in_steps_of_four_and_rounds_to_the_nearest`,
-  `the_own_rate_reaches_the_alert_for_twenty_five_seconds_inclusive_and_never_a_fast_one`,
+  `the_own_rate_reaches_the_alert_for_ten_minutes_inclusive_and_never_a_fast_one`,
   `a_reported_rate_the_altitudes_disagree_with_is_not_given_and_is_counted`,
   `the_drift_of_a_known_rate_is_three_sigma_with_a_floor_of_500_feet_a_minute` and
   `a_track_of_unknown_rate_carries_the_rate_its_aircraft_reported_and_no_other` (`tools/oa-regional-session`).

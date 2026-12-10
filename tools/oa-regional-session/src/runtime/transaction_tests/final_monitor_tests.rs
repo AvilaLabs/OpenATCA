@@ -961,6 +961,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // Re-recorded (9 Dec 2026, row w2-62): the digest is now a4dc9682...b0 (was db8b6531...2f66) for the new ca_rate_outcomes and
 // ca_rate_unknown_causes counters and the feed-interval coasting label (the flags' coasting bit); every alert and safety field is
 // identical to main's, checked by dumping both runs, and the 300th frame hash is unchanged.
+// Re-recorded (10 Dec 2026, OA-CA-077) for the aged reported vertical rate: the 300th frame's hash is now 359e8db1...df1d (was
+// ee97de04...3ae3) and the digest ae2b62b1...fe62 (was 9f8aba77...d69c). Cut proof: with the rate's window back at 25 s and its
+// growth at 500 ft/min each second, uncapped, both old values come back exactly (checked).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -968,10 +971,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "ee97de04d9cf1391bd9e1b40924c056143b80daf4b1a16529378530bb7763ae3"
+        "359e8db19387380b61bc627ebb6a0d0bc76ffd3cceecfe302a285b612ef8df1d"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "9f8aba77e4f3ddaa6ac71d887be35537e5385296699c2fe61d5cc1e64aefd69c"
+        "ae2b62b1af8295ea2a751028a4b3513ca0bcc8933f15251edbfe8eeecf25fe62"
     );
 }

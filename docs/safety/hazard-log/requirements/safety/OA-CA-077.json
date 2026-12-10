@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-077",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "An aircraft whose reported vertical rate has aged was held to the full 10,000 ft/min bound, which opens alerts for pairs thousands of feet apart; its own rate with a margin that grows with the age keeps the alert for what the aircraft can do. A margin too small for the aircraft's acceleration would hide a loss, so the margin grows at 0.2 g, from no standard (Unknown), and the growth is capped at the full bound, so the margin can exceed that bound by the base term of OA-CA-065; the 9 near alerts of 17,170 it dropped on the 17 November 2026 hour were not loss alerts, and no loss alert was missing."
+}
