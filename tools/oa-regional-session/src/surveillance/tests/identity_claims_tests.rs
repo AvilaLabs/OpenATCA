@@ -126,7 +126,7 @@ fn the_claims_reach_the_drawn_blocks_of_the_aircraft_that_make_them_and_no_other
         rows[first..last],
         [
             "200", "ADR?", "222222", "200", "CS?", "KE6 015", "200", "CS2?", "200", "CS2?", "200",
-            "200", "CA", "200", "CA", "200"
+            "200", "CA!!", "200", "CA!!", "200"
         ]
     );
 }

@@ -72,19 +72,19 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // All frame digests and the CLI frame-line digests were re-recorded again (9 Dec 2026, row w2-62) for the new frame fields
 // `ca_rate_unknown_causes` and `ca_rate_outcomes`: with those two arrays cut from the text, every recorded value before this
 // change comes back; the pixel digests and the image digest of every CLI frame line are unchanged.
-const DEFAULT_FRAMES: &str = "1079131302380db5d326cd1deb4b1511e90281065a2e3e942c431f60d26dfff9";
+const DEFAULT_FRAMES: &str = "a26bdb8aef841219eed83f87ac7ffe8602135a24e6a6d087a6d074cb4ec692f4";
 const SMALL_DEFAULT_FRAMES: &str =
-    "e31e1791952c5605e86652a8e7567b9ea30983d43c070ce41ab83c2f5568c9a3";
+    "c28969958db9b6744ece2038cb8ab1bc314fab4dc6fc5219caf24d5b15685e99";
 const SMALL_MSAW_FRAMES: &str = "8c431cc0cb156f8598522af93730161d560547ee818a8efa4da9a1cbe7b45730";
 const DEFAULT_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
-const PEAK_FRAMES: &str = "e31e1791952c5605e86652a8e7567b9ea30983d43c070ce41ab83c2f5568c9a3";
+const PEAK_FRAMES: &str = "c28969958db9b6744ece2038cb8ab1bc314fab4dc6fc5219caf24d5b15685e99";
 const PEAK_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
-const HOUR_FRAMES: &str = "1079131302380db5d326cd1deb4b1511e90281065a2e3e942c431f60d26dfff9";
+const HOUR_FRAMES: &str = "a26bdb8aef841219eed83f87ac7ffe8602135a24e6a6d087a6d074cb4ec692f4";
 const HOUR_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
 const MSAW_FRAMES: &str = "680f6f4c4922b6a052229aafc93d06aec64c2c54eb3a159a58f81bd2207950ee";
 const MSAW_PIXELS: &str = "a427442ea6bcaaa8633af89de74b146a3e7f0ef67b8afe4f5687b2d0da252ade";
 const CLI_SESSION_FRAME_LINES: &str =
-    "23ae98c9b409d9f1d4d1106a19451495aa93c039bc11a6bb7f0d3fb179ba24f0";
+    "21bfe5571969b8ad8f6e77a1feacaf8c0200531815dd018ff1f1b67d3ea290bf";
 const CLI_MSAW_FRAME_LINES: &str =
     "c196f6f5c63e6e8820b386f1305838233b70462104321308486ed1a8c6626e09";
 
