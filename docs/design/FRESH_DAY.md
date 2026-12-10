@@ -197,3 +197,14 @@ from zero.
 
 None. Entries are dated, say what changed and from which day it applies, and never apply to a day already
 graded. The one expected: if Connor decides on the day's METARs, the below-FL180 altitude correction.
+
+## Parked items
+
+Found while working on this row, not part of it, kept so they are not lost.
+
+- `radar_import_cli::a_repeated_or_incomplete_radar_option_is_a_usage_error_before_any_output` failed
+  once under the full parallel pregate load and passed five times run alone (10 December 2026). It is
+  flaky under load. Cleanup list.
+- `cargo clippy --all-targets` on `oa-regional-session` also reports `too_many_lines` in
+  `crates/oa-zip/src/inflate.rs` (183 of 150) and `crates/oa-geo/src/geodesic.rs` (184 of 150), files
+  this row does not touch. Not checked whether they predate it.
