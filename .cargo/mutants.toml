@@ -49,6 +49,12 @@ exclude_re = [
   # (tests/select.rs, tests/select_geometry.rs), and returns `with_demo`'s status. The wasm parity
   # check (tools/oa-web-demo/check_parity.mjs) calls it in the browser build.
   '^tools/oa-web-demo/src/abi\.rs:\d+:\d+: replace ws_hover -> i32 with (-1|0|1)$',
+  # `max_duration_ns > 0` is implied by the rest of `control_window`: `start < end` and a span of at
+  # most the limit refuse a limit of 0 or less, so `>` and `>=` refuse the same windows.
+  '^crates/oa-safety/src/inhibit\.rs:475:21: replace > with >= in control_window$',
+  # The address swap that puts a pair in canonical order differs between `<` and `<=` only for equal
+  # addresses, where both branches give the same pair (and `pair_suppress_create` refuses it next).
+  '^crates/oa-safety/src/inhibit\.rs:(492:40: replace < with <= in pair_suppress_create|642:38: replace < with <= in alert_control_suppress|1252:38: replace < with <= in inhibit_suppress_pair)$',
 ]
 # The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
 # that the input crate itself compiles only under `cfg(test)`; their own tests judge them.
