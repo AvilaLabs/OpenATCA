@@ -299,7 +299,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   the lag the strip shows, and a crash can lose the cutoffs not yet synced, at most ten seconds' worth and the
   one being synced. The writer publishes the cutoffs and records on disk (the durable watermark). When more
   than two earlier cutoffs are not yet on disk the strip shows INPUT LOG BEHIND n S, after INPUT LOG STOPPED
-  where both apply, and the line clears when one or none is behind; a `durable` line in a file beside the
+  where both apply, and the line clears when one or none is behind. The line is a record of the log (input
+  kind 37), written and applied before the cutoff whose frame first shows it and again whenever the lag it
+  names changes, so a replay of the log shows it at the same frame as the live run and the evidence digests
+  agree; it has its own line in the evidence. A measurement that compares two runs byte for byte keeps the
+  sync beside the step, where the line cannot be raised. A `durable` line in a file beside the
   evidence (`<log>.durable`, or `durable.txt` in a rolling log's folder; the evidence itself stays one line to
   a record) gives the records and cutoffs on disk, the cutoffs handed over, the times the line was raised, the largest
   lag, whether it was raised at the end, and the times a full channel made the step wait. A full channel

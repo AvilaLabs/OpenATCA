@@ -5295,6 +5295,12 @@ pub fn regional_log_behind(runtime: &RegionalRuntime) -> Option<u32> {
     runtime.log_behind
 }
 
+/// Tests: the seconds the status strip was given for the "log behind" line at the last cutoff.
+#[cfg(test)]
+pub(crate) fn regional_log_behind_notice(runtime: &RegionalRuntime) -> Option<u32> {
+    surveillance::log_behind_notice(&runtime.surveillance)
+}
+
 /// Where the entry chain stands: the position the session expects its log to be at.
 pub fn regional_entry_checkpoint(runtime: &RegionalRuntime) -> Option<oa_audit_core::Checkpoint> {
     runtime.entry_audit.as_ref().map(|audit| audit.checkpoint)

@@ -7158,6 +7158,12 @@ pub(crate) fn set_log_behind_notice(s: &mut Surveillance, seconds: Option<u32>) 
     s.notice_log_behind = seconds;
 }
 
+/// Tests: the seconds the strip is given for the "log behind" line.
+#[cfg(test)]
+pub(crate) fn log_behind_notice(s: &Surveillance) -> Option<u32> {
+    s.notice_log_behind
+}
+
 /// The strip line of a log that is writing behind the step: fixed words, then the seconds it is
 /// behind (OA-REG-078).
 pub(crate) fn log_behind_text(seconds: u32) -> String {

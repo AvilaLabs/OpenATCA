@@ -707,6 +707,10 @@ pub fn measure_with(
         &dir.join("session.oalog"),
         regional_adaptation_sha256(&runtime),
     )?;
+    // This run is compared byte for byte with another of the same load (the digests taken after
+    // the flip), so its log must not depend on how fast the disk is: the sync stays beside the
+    // step, where the "log behind" line cannot be raised (OA-REG-078).
+    log.sync_beside_step();
     log.side_mut().entry_audit_path = Some(dir.join(AUDIT_FILE));
     log.apply_strict(
         &mut runtime,

@@ -9,7 +9,7 @@
 )]
 
 use crate::durable_sync::{SyncJob, CHANNEL_CUTOFFS};
-use crate::input_log::{Durable, LogInput, SessionLog};
+use crate::input_log::{replay_log, Durable, Evidence, LogInput, SessionLog};
 use crate::runtime::{regional_adaptation_sha256, regional_log_behind, RegionalRuntime};
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for};
@@ -110,8 +110,9 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 // Derivation: the writer is held on its first sync (a closed gate), so nothing after it can reach
 // the disk. Six steps are applied on this thread while it is held. A step that waited for the disk
 // would not return, and the 30 s limit on the gate would end the wait instead: the six steps
-// finish in well under that, each publishes a frame, and the log holds six records plus the
-// header though none is on disk. Opening the gate then puts all six on disk.
+// finish in well under that, each publishes a frame, and the log holds nine records though none
+// is on disk: the six steps and the three "log behind" records of the steps that find 3, 4 and 5
+// cutoffs not on disk (past 2). Opening the gate then puts all of them on disk.
 // REQ: OA-REG-078
 #[test]
 fn a_held_writer_does_not_hold_the_step() {
@@ -125,20 +126,21 @@ fn a_held_writer_does_not_hold_the_step() {
     assert!(started.elapsed() < Duration::from_secs(20), "a step waited");
     gate.entered.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!(gate.session.durable_watermark(), Some((0, 0)));
-    assert_eq!(gate.session.log().records(), 6);
+    assert_eq!(gate.session.log().records(), 9);
     for _ in 0..6 {
         gate.release.send(Ok(())).unwrap();
     }
     let drained = gate.session.drain_writer().unwrap();
     assert_eq!((drained.requested_cutoffs, drained.durable_cutoffs), (6, 6));
-    assert_eq!(drained.durable_records, 6);
+    assert_eq!(drained.durable_records, 9);
     assert!(gate.session.stop().is_none());
 }
 
 // Derivation: with the writer held, the cutoffs not on disk as the nth step is written are n - 1
 // (the first held, the rest queued). The line is raised past 2, so by the fourth step (3 behind),
-// and the runtime carries 3. Opening the gate puts all four on disk; the fifth step then finds 0
-// behind, which is at or under the cleared level, and the line is gone.
+// and the runtime carries 3. Opening the gate puts all four on disk, with the one "log behind"
+// record, five records; the fifth step then finds 0 behind, which is at or under the cleared
+// level, and the line is gone.
 // REQ: OA-REG-078
 #[test]
 fn log_behind_is_raised_past_two_seconds_and_cleared_when_the_writer_has_caught_up() {
@@ -150,14 +152,20 @@ fn log_behind_is_raised_past_two_seconds_and_cleared_when_the_writer_has_caught_
         seen.push(regional_log_behind(&runtime));
     }
     assert_eq!(seen, [None, None, None, Some(3)]);
+    // The strip is given the same figure at the cutoff's frame.
+    assert_eq!(
+        crate::runtime::regional_log_behind_notice(&runtime),
+        Some(3)
+    );
     for _ in 0..5 {
         gate.release.send(Ok(())).unwrap();
     }
     wait_until("the writer to catch up", || {
-        gate.session.durable_watermark() == Some((4, 4))
+        gate.session.durable_watermark() == Some((4, 5))
     });
     gate.session.apply_live(&mut runtime, &steps(5).remove(4));
     assert_eq!(regional_log_behind(&runtime), None);
+    assert_eq!(crate::runtime::regional_log_behind_notice(&runtime), None);
     let drained = gate.session.drain_writer().unwrap();
     assert_eq!(drained.behind.episodes, 1);
     assert_eq!(drained.behind.max_lag, 3);
@@ -167,6 +175,8 @@ fn log_behind_is_raised_past_two_seconds_and_cleared_when_the_writer_has_caught_
 // Derivation: the first sync is held in the writer and CHANNEL_CUTOFFS more fit in the channel, so
 // step CHANNEL_CUTOFFS + 2 finds no room. It waits (does not return) while the gate is closed,
 // and when the gate opens it goes on: every record reaches the disk, and the wait is counted once.
+// With the writer held the steps from the fourth on each find a longer lag than the one before, so
+// each is preceded by a "log behind" record: the log holds the twelve steps and nine of those.
 // REQ: OA-REG-078
 #[test]
 fn a_full_channel_holds_the_step_and_counts_it_and_no_record_is_lost() {
@@ -196,7 +206,7 @@ fn a_full_channel_holds_the_step_and_counts_it_and_no_record_is_lost() {
     let drained = gate.session.drain_writer().unwrap();
     assert_eq!(drained.durable_cutoffs, all.len() as u64);
     assert_eq!(drained.behind.full_waits, 1);
-    assert_eq!(gate.session.log().records(), all.len() as u64);
+    assert_eq!(gate.session.log().records(), 2 * all.len() as u64 - 3);
 }
 
 /// A runtime that keeps the entry audit file in `dir`, and a first step whose batch holds an
@@ -344,4 +354,43 @@ fn the_group_commit_gives_the_bytes_evidence_and_frames_of_the_sequential_form()
     }
     assert_eq!(results[0].2, 10);
     assert_eq!(results[0], results[1]);
+}
+
+// Derivation: the "log behind" line is on the console in the live run, so it is in the frames the
+// live run's evidence has the digests of; a replay that did not show it would give other digests.
+// The line is therefore a record of the log, written before the cutoff it first shows at. Five
+// steps with the writer held show it at the fourth (3 behind) and clear it at the fifth, so the
+// log holds two more records than steps; replaying it gives the evidence of every record, the
+// notices' included, line for line.
+// REQ: OA-REG-078
+#[test]
+fn a_log_behind_line_shown_live_is_a_record_and_a_replay_gives_the_same_evidence() {
+    let mut runtime = runtime();
+    let mut gate = gated(&runtime);
+    let mut live = Vec::new();
+    let all = steps(5);
+    for (n, input) in all.iter().enumerate() {
+        if n == 4 {
+            for _ in 0..5 {
+                gate.release.send(Ok(())).unwrap();
+            }
+            wait_until("the writer to catch up", || {
+                gate.session.durable_watermark() == Some((4, 5))
+            });
+        }
+        let applied = gate.session.apply_live(&mut runtime, input);
+        if let Some(notice) = gate.session.take_notice_evidence() {
+            live.push(notice.line());
+        }
+        live.push(applied.evidence.line());
+    }
+    assert_eq!(live.len(), 7, "{live:?}");
+    assert!(live[3].contains("log behind 3 s"), "{live:?}");
+    assert!(live[5].contains("log caught up"), "{live:?}");
+    gate.session.drain_writer().unwrap();
+    let bytes = gate.session.into_log().into_inner().bytes;
+    let mut fresh = self::runtime();
+    let replayed = replay_log(&mut fresh, &bytes).unwrap();
+    let replayed: Vec<_> = replayed.iter().map(Evidence::line).collect();
+    assert_eq!(live, replayed);
 }

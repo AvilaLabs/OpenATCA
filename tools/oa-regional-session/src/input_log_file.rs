@@ -636,6 +636,13 @@ impl FileLog {
         let _ = regional_defer_digests(runtime, deferrable);
         let mut applied = self.session.apply_live(runtime, input);
         let _ = regional_defer_digests(runtime, false);
+        // A "log behind" record the cutoff was preceded by comes first, with its own line.
+        let mut record = record;
+        if let Some(notice) = self.session.take_notice_evidence() {
+            self.settle(runtime);
+            self.write_evidence(record, &notice);
+            record = record.saturating_add(1);
+        }
         // The record is in the log (its evidence belongs beside it) unless the append failed.
         if self.session.log().records() > record {
             if deferrable
@@ -746,6 +753,12 @@ impl FileLog {
         self.pending_len = 0;
         self.note_stop();
         (failed, last)
+    }
+
+    /// Tests: the writer is held on a sync that ends when the returned sender is used.
+    #[cfg(test)]
+    pub(crate) fn hold_writer_for_test(&mut self) -> std::sync::mpsc::Sender<()> {
+        self.session.hold_writer_for_test()
     }
 
     /// Tests: the log stops as it does at a limit or a failed write.

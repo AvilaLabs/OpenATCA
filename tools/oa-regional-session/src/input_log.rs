@@ -136,6 +136,12 @@ pub enum LogInput {
     },
     /// Attaches the synthetic-terrain MSAW service.
     EnableSyntheticMsaw,
+    /// The state of the "log behind" line as a cutoff is stepped: `lag` earlier cutoffs not yet on
+    /// disk, or 0 for the line cleared. It is logged so that a replay shows the line where the live
+    /// run showed it (OA-REG-078).
+    LogBehind {
+        lag: u32,
+    },
     /// Attaches MSAW from the session's manifest, loaded as of `cutoff_ms`.
     EnableMsaw {
         cutoff_ms: i64,
@@ -419,6 +425,10 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             }
             35
         }
+        LogInput::LogBehind { lag } => {
+            enc.u32(*lag);
+            37
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -564,6 +574,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
             gap_s: dec.u32()?,
             work_cap: dec.u16()?,
         }),
+        37 => LogInput::LogBehind { lag: dec.u32()? },
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
 }
@@ -1244,6 +1255,14 @@ pub fn apply_with(
         LogInput::EnableSyntheticMsaw => {
             done_evidence(regional_enable_synthetic_msaw(runtime).map(|()| "msaw synthetic".into()))
         }
+        LogInput::LogBehind { lag } => {
+            regional_set_log_behind(runtime, (*lag > 0).then_some(*lag));
+            done_evidence(Ok(if *lag > 0 {
+                format!("log behind {lag} s")
+            } else {
+                "log caught up".into()
+            }))
+        }
         LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
         LogInput::RecordEntry(entry) => apply_entry(runtime, entry),
         LogInput::NamPeer(config) => apply_nam_peer(side, config),
@@ -1637,6 +1656,11 @@ pub struct SessionLog<W: Write> {
     writer: Option<SyncWriter>,
     /// What the writer left on disk, once it has been drained.
     drained: Option<Drained>,
+    /// The lag the "log behind" line shows now, as the log last recorded it.
+    behind_shown: Option<u32>,
+    /// The evidence of the "log behind" record the last input was preceded by, for the caller that
+    /// writes the evidence lines to take.
+    notice_applied: Option<Evidence>,
     stop: Option<LogStop>,
     unlogged: u64,
 }
@@ -1669,6 +1693,8 @@ impl<W: Write> SessionLog<W> {
             prepare: None,
             writer: None,
             drained: None,
+            behind_shown: None,
+            notice_applied: None,
             stop: None,
             unlogged: 0,
         })
@@ -1813,6 +1839,7 @@ impl<W: Write> SessionLog<W> {
             Some(prepare) if self.stop.is_none() && closes_cutoff(input) => prepare,
             _ => return self.apply_live_sequential(runtime, input),
         };
+        self.note_behind(runtime);
         if let Err(error) = self.log.append(input) {
             self.unlogged = self.unlogged.saturating_add(1);
             self.stop = Some(LogStop {
@@ -1838,13 +1865,7 @@ impl<W: Write> SessionLog<W> {
         let Some(writer) = self.writer.as_mut() else {
             return apply_with(runtime, &mut self.side, input);
         };
-        let lag = writer.lag();
-        let raised = writer.note_lag(lag);
         let submitted = writer.submit(job, records);
-        regional_set_log_behind(
-            runtime,
-            raised.then(|| u32::try_from(lag).unwrap_or(u32::MAX)),
-        );
         let failed = match submitted {
             Ok(cutoff) if wait_for_it => {
                 let waited = std::time::Instant::now();
@@ -1868,6 +1889,51 @@ impl<W: Write> SessionLog<W> {
             });
         }
         apply_with(runtime, &mut self.side, input)
+    }
+
+    /// Reads how far behind the step the log is, as a cutoff is about to be written, and when the
+    /// "log behind" line changes records the change before the cutoff and applies it: the cutoff's
+    /// frame shows the line, and a replay of the log shows it at the same frame.
+    fn note_behind(&mut self, runtime: &mut RegionalRuntime) {
+        let Some(writer) = self.writer.as_mut() else {
+            return;
+        };
+        let lag = writer.lag();
+        let raised = writer.note_lag(lag);
+        let shown = raised.then(|| u32::try_from(lag).unwrap_or(u32::MAX));
+        if shown == self.behind_shown {
+            return;
+        }
+        let notice = LogInput::LogBehind {
+            lag: shown.unwrap_or(0),
+        };
+        // A log that cannot take the record meets the same failure at the cutoff's own.
+        if self.log.append(&notice).is_ok() {
+            self.behind_shown = shown;
+            self.notice_applied = Some(apply_with(runtime, &mut self.side, &notice).evidence);
+        }
+    }
+
+    /// Tests: a sync that does not finish until `release` is signalled, handed to the writer like a
+    /// slow disk's, so the cutoffs after it queue behind it.
+    #[cfg(test)]
+    pub(crate) fn hold_writer_for_test(&mut self) -> std::sync::mpsc::Sender<()> {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        if let Some(writer) = self.writer.as_mut() {
+            let _ = writer.submit(
+                Box::new(move || {
+                    let _ = held.recv_timeout(std::time::Duration::from_secs(30));
+                    Ok(())
+                }),
+                0,
+            );
+        }
+        release
+    }
+
+    /// The evidence of the "log behind" record written before the last input, if there was one.
+    pub fn take_notice_evidence(&mut self) -> Option<Evidence> {
+        self.notice_applied.take()
     }
 
     /// Reads a sync that failed on the writer thread: the log is closed where it stands, as a

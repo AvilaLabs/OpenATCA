@@ -219,9 +219,16 @@ impl SyncWriter {
             .failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // A test never waits for ever: a sync that is lost makes it fail in half a minute.
+        #[cfg(test)]
+        let give_up = Instant::now() + std::time::Duration::from_secs(30);
         loop {
             if self.shared.durable_cutoffs.load(Ordering::Acquire) >= cutoff {
                 return Ok(());
+            }
+            #[cfg(test)]
+            if Instant::now() > give_up {
+                return Err("the test gave up waiting for the sync".into());
             }
             if let Some(reason) = slot.clone() {
                 return Err(reason);

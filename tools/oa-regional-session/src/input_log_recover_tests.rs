@@ -164,3 +164,49 @@ fn a_clean_stop_drains_the_writer_and_the_evidence_states_what_is_durable() {
         )
     );
 }
+
+// Derivation: a file log whose writer is held on a first sync finds 1, 2, 3, 4 and 5 cutoffs not on
+// disk as its five steps are written, so the line is raised at the third (3 behind) and changes at
+// the fourth and fifth: three "log behind" records beside the five steps, eight in all. The
+// evidence file has one line for each, numbered in the order of the records, and a replay of the
+// log gives the text of every line.
+// REQ: OA-REG-078
+#[test]
+fn a_log_behind_record_has_its_own_evidence_line_in_the_order_of_the_records() {
+    let dir = scratch("behind-lines");
+    let mut runtime = runtime();
+    let path = dir.join("run.log");
+    let mut log = FileLog::create(&path, regional_adaptation_sha256(&runtime)).unwrap();
+    let release = log.hold_writer_for_test();
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 50,
+        variant: LoadVariant::Conus,
+    });
+    for second in 1..=5 {
+        let input = LogInput::Step {
+            batch: load.batch(second).unwrap(),
+            stamp: crate::commands::read_stamp(),
+        };
+        log.apply(&mut runtime, &input);
+    }
+    release.send(()).unwrap();
+    let summary = log.finish();
+    assert_eq!(summary.records, 8);
+    let evidence = String::from_utf8(read(&evidence_path(&path))).unwrap();
+    let lines: Vec<&str> = evidence
+        .lines()
+        .filter(|line| !line.starts_with(DURABLE_MARK))
+        .collect();
+    assert_eq!(lines.len(), 8, "{evidence}");
+    for (n, line) in lines.iter().enumerate() {
+        assert!(line.starts_with(&format!("{n}\t")), "{line}");
+    }
+    assert!(lines[2].contains("log behind 3 s"), "{}", lines[2]);
+    let mut fresh = self::runtime();
+    let replayed = crate::input_log::replay_log(&mut fresh, &read(&path)).unwrap();
+    for (n, evidence) in replayed.iter().enumerate() {
+        assert_eq!(lines[n], format!("{n}\t{}", evidence.line()));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
