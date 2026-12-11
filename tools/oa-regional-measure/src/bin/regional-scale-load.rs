@@ -317,6 +317,8 @@ fn recovery(args: &Args, dir: &Path) -> ExitCode {
                 let _ = std::fs::remove_file(&log);
                 let _ =
                     std::fs::remove_file(oa_regional_session::input_log_file::evidence_path(&log));
+                let _ =
+                    std::fs::remove_file(oa_regional_session::input_log_file::durable_path(&log));
                 let _ = std::fs::remove_dir(dir);
             } else {
                 eprintln!("the log and its evidence are kept in {}", dir.display());
@@ -379,6 +381,7 @@ fn input_response(args: &Args, dir: &Path) -> ExitCode {
         for file in [
             log.clone(),
             oa_regional_session::input_log_file::evidence_path(&log),
+            oa_regional_session::input_log_file::durable_path(&log),
             dir.join(scale_response::AUDIT_FILE),
         ] {
             let _ = std::fs::remove_file(file);
