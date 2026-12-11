@@ -552,6 +552,8 @@ impl Commands {
 
 /// One audited command's waits on the log and the audit chain, and its response time, nanoseconds.
 type AuditedWait = (oa_regional_session::wait_split::Split, u64);
+/// A part of the wait, read from one command's figures.
+type Part = fn(&AuditedWait) -> u64;
 
 /// The audited commands' waits, by part: p50, p95 and max, milliseconds. `else` is the response
 /// less the parts, which is the step's own wait, the command's compute and anything not timed.
@@ -560,7 +562,7 @@ fn split_lines(splits: &[AuditedWait]) -> String {
     if splits.is_empty() {
         return String::new();
     }
-    let parts: [(&str, fn(&AuditedWait) -> u64); 6] = [
+    let parts: [(&str, Part); 6] = [
         (
             "writer queue (alignment with the batch and the syncs ahead)",
             |x| x.0.log_queue_ns,
