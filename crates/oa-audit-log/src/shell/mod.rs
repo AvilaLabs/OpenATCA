@@ -909,10 +909,10 @@ pub fn cut_torn_tail(path: &Path) -> Result<TornTail, LogError> {
             }
         }
     }
+    // The file is set to the end of the last whole record, and synced; for a whole chain this is
+    // the length it has.
     let cut_bytes = total.saturating_sub(offset);
-    if cut_bytes > 0 {
-        file.set_len(offset).and_then(|()| file.sync_all())?;
-    }
+    file.set_len(offset).and_then(|()| file.sync_all())?;
     Ok(TornTail {
         verified: Verified {
             checkpoint: actual,
@@ -1659,6 +1659,65 @@ mod tests {
         std::fs::write(&file, &forged).unwrap();
         assert!(cut_torn_tail(&file).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), forged, "nothing was cut");
+        let _ = std::fs::remove_file(file);
+    }
+
+    // Derivation: a chain of three records, the last of them altered in any one byte. Whatever the
+    // byte, the answer is one of two: an error with the file untouched (the record is whole and
+    // does not verify, or does not decode), or a cut of exactly that last record (the byte made
+    // its length read as a file that ends too soon, which a crash also does) with the checkpoint
+    // of the second. Never an acceptance of the altered record: the checkpoint returned is never
+    // the one of three records, and the altered byte never stays in the file as a good record.
+    // This holds the three links of a record (its number, the digest before it and its own
+    // digest) to be each checked: an alteration of one of them alone is refused.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_last_record_altered_in_any_one_byte_is_refused_or_cut_and_never_accepted() {
+        let file = path("last-altered");
+        let _ = std::fs::remove_file(&file);
+        let mut at = oa_audit_core::genesis();
+        let mut second = oa_audit_core::genesis();
+        for n in 0..3 {
+            at = append(&file, at, numbered_event(n)).unwrap();
+            if n == 1 {
+                second = at;
+            }
+        }
+        let good = std::fs::read(&file).unwrap();
+        let before_last = good.len() - {
+            let two = path("last-altered-two");
+            let _ = std::fs::remove_file(&two);
+            let mut x = oa_audit_core::genesis();
+            for n in 0..2 {
+                x = append(&two, x, numbered_event(n)).unwrap();
+            }
+            assert_eq!(x, second);
+            let len = std::fs::read(&two).unwrap().len();
+            let _ = std::fs::remove_file(two);
+            good.len() - len
+        };
+        let (mut refused, mut cut) = (0, 0);
+        for index in before_last..good.len() {
+            let mut altered = good.clone();
+            altered[index] ^= 0x01;
+            std::fs::write(&file, &altered).unwrap();
+            match cut_torn_tail(&file) {
+                Err(_) => {
+                    refused += 1;
+                    assert_eq!(std::fs::read(&file).unwrap(), altered, "byte {index}");
+                }
+                Ok(done) => {
+                    cut += 1;
+                    assert_eq!(done.verified.checkpoint, second, "byte {index}");
+                    assert_eq!(
+                        std::fs::read(&file).unwrap(),
+                        good[..before_last],
+                        "byte {index}"
+                    );
+                }
+            }
+        }
+        assert!(refused > 0 && refused + cut == good.len() - before_last);
         let _ = std::fs::remove_file(file);
     }
 
