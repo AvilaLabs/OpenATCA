@@ -988,8 +988,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     - The route events of the SFDPS adapter are 0 and so are its handoff events (the recorder's hour carried
       484,419 flight events for ZJX: plan, identity, address and altitude operations only). A probe that probes no flight
       and a conformance that judges 250 flights are therefore not a units or route-parse fault: no route reaches the
-      runtime from SFDPS, and the conformance judged only the flights with a route from another source. The route
-      and the handoff are the next input to find (the SFDPS route of flight and its handoff messages are not mapped by
+      runtime from SFDPS (where the routes of the 250 judged flights came from is not known: the feed carried
+      none). The route and the handoff are the next input to find (the SFDPS route of flight and its handoff messages are not mapped by
       the adapter), not a defect of the join.
   - **One-times pace on a real adaptation (row w2-66).** `--pace` makes each update wait for its own second on the wall
     clock (the first update of the clip is second zero), `--snapshot FILE` builds the runtime from an adaptation snapshot
