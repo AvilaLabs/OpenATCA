@@ -991,6 +991,16 @@ This is a bounded normalized-input composition, not facility, deadline or operat
       runtime from SFDPS (where the routes of the 250 judged flights came from is not known: the feed carried
       none). The route and the handoff are the next input to find (the SFDPS route of flight and its handoff messages are not mapped by
       the adapter), not a defect of the join.
+  - **Handoffs from SFDPS (row w2-51).** The SFDPS handoff is the element `flight/enRoute/boundaryCrossings/handoff` of the
+    publication (its event, transferring, receiving and accepting units; OA-FLT-010, OA-FLT-018), decoded by `oa-fixm`
+    and made an operation by `oa-flight-sfdps`. Before this change none of them reached the flight table: the
+    normalizer checked a handoff unit as plain padded text, which a unit code with a sector code behind it (`ZJX` and `05`
+    in eight bytes, a zero between the parts) is not, so every acceptance and take-control was refused, and the whole row
+    with it; an offer and an update were unsupported. An offer (event INITIATION), an update, an acceptance and a take-control
+    now map to the handoff operation of the flight table with the receiving or accepting unit, checked as the controlling
+    unit is (a unit code and a sector code). A retraction and a failure name no unit and the engine refuses one that does not
+    name the offering unit; a requested altitude has no normalized form: they stay unsupported, and a row that holds one is
+    refused whole as before (counted per kind in `sfdps_unsupported_operations`).
   - **One-times pace on a real adaptation (row w2-66).** `--pace` makes each update wait for its own second on the wall
     clock (the first update of the clip is second zero), `--snapshot FILE` builds the runtime from an adaptation snapshot
     of the area (centre code `ZJX1`, the Jacksonville Center view at 330 NM) with the parallel pairs read from that

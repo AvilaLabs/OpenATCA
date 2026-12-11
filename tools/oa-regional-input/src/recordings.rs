@@ -3055,20 +3055,37 @@ fn normalized_flight_operation(
                 arrival: arr,
             }
         }
-        OP_HO_ACCEPT if valid_padded_ascii(&unit_b) => FlightOperation::Handoff {
+        // The handoff's units are as the controlling unit is, a unit code and a sector code in
+        // eight bytes (OA-FLT-018); the unit the engine takes is the receiving or accepting one.
+        OP_HO_INITIATE if valid_handoff_unit(&unit_b) => FlightOperation::Handoff {
+            operation: HandoffOperation::Offer,
+            unit: unit_b,
+        },
+        OP_HO_UPDATE if valid_handoff_unit(&unit_b) => FlightOperation::Handoff {
+            operation: HandoffOperation::Update,
+            unit: unit_b,
+        },
+        OP_HO_ACCEPT if valid_handoff_unit(&unit_b) => FlightOperation::Handoff {
             operation: HandoffOperation::Accept,
             unit: unit_b,
         },
-        OP_HO_TAKE if valid_padded_ascii(&unit_b) => FlightOperation::Handoff {
+        OP_HO_TAKE if valid_handoff_unit(&unit_b) => FlightOperation::Handoff {
             operation: HandoffOperation::Take,
             unit: unit_b,
         },
-        // These source lifecycle events remain unsupported because this representation cannot
-        // preserve their remaining event-specific fields.
-        OP_HO_INITIATE | OP_HO_UPDATE | OP_HO_RETRACT | OP_HO_FAIL | OP_REQUEST => return None,
+        // These source lifecycle events remain unsupported: a retraction or a failure names no
+        // unit, and the engine refuses one that does not name the offering unit; a request has no
+        // normalized form.
+        OP_HO_RETRACT | OP_HO_FAIL | OP_REQUEST => return None,
         _ => return None,
     };
     Some((op, if kind == OP_ADDRESS { address } else { 0 }))
+}
+
+/// A handoff unit: padded ASCII as before, or a unit code and a sector code as the controlling unit
+/// is (`ZJX` and `05` in eight bytes), which has a zero between its two parts.
+fn valid_handoff_unit(bytes: &[u8; 8]) -> bool {
+    valid_padded_ascii(bytes) || valid_padded_unit_parts(bytes)
 }
 
 fn valid_optional_padded_ascii(bytes: &[u8]) -> bool {
@@ -4076,7 +4093,71 @@ mod tests {
             doubt: 0,
             aircraft_type: [0; 4],
         });
-        assert_eq!(initiation, None);
+        assert_eq!(
+            initiation,
+            Some((
+                FlightOperation::Handoff {
+                    operation: crate::input::HandoffOperation::Offer,
+                    unit: *b"TO      "
+                },
+                0
+            ))
+        );
+    }
+
+    // Derivation: the SFDPS handoff units are a unit code and a sector code in eight bytes, with a
+    // zero between the parts, as the controlling unit is. The four operations that name the
+    // receiving or accepting unit map to an offer, an update, an acceptance and a take with that
+    // unit; a unit with a byte after a zero inside a part, or none at all, maps to nothing; a
+    // retraction, a failure and a request have no normalized form.
+    // REQ: OA-FLT-018
+    #[test]
+    fn handoff_operations_map_with_a_unit_code_and_sector_unit_and_the_rest_stay_unsupported() {
+        use crate::input::{FlightOperation, HandoffOperation};
+        let input = |kind, unit_b: [u8; 8]| NormalizedFlightOperationInput {
+            kind,
+            alt: Alt::default(),
+            plan_id: [0; 12],
+            state: 0,
+            unit_a: [0; 8],
+            unit_b,
+            address: 0,
+            callsign: [0; 8],
+            dep: [0; 12],
+            arr: [0; 12],
+            doubt: 0,
+            aircraft_type: [0; 4],
+        };
+        let unit = *b"ZJX\0";
+        let mut with_sector = [0u8; 8];
+        with_sector[..4].copy_from_slice(&unit);
+        with_sector[4..6].copy_from_slice(b"05");
+        for (kind, operation) in [
+            (OP_HO_INITIATE, HandoffOperation::Offer),
+            (OP_HO_UPDATE, HandoffOperation::Update),
+            (OP_HO_ACCEPT, HandoffOperation::Accept),
+            (OP_HO_TAKE, HandoffOperation::Take),
+        ] {
+            assert_eq!(
+                normalized_flight_operation(input(kind, with_sector)),
+                Some((
+                    FlightOperation::Handoff {
+                        operation,
+                        unit: with_sector
+                    },
+                    0
+                )),
+                "{kind}"
+            );
+            assert_eq!(normalized_flight_operation(input(kind, [0; 8])), None);
+            let mut broken = with_sector;
+            broken[6] = b'X';
+            broken[5] = 0;
+            assert_eq!(normalized_flight_operation(input(kind, broken)), None);
+        }
+        for kind in [OP_HO_RETRACT, OP_HO_FAIL, OP_REQUEST] {
+            assert_eq!(normalized_flight_operation(input(kind, with_sector)), None);
+        }
     }
 
     // REQ: OA-FLT-045
