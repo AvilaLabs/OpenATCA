@@ -126,6 +126,7 @@ pub mod sua;
 mod sua_tests;
 pub mod surveillance;
 pub mod track_counts;
+pub mod wait_split;
 pub mod wake_session;
 #[cfg(test)]
 mod wake_session_tests;

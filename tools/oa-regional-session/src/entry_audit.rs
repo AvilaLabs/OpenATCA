@@ -56,7 +56,9 @@ pub(crate) fn append_receipt(
     // A deliberately caused I/O failure (a full disk, a removed directory) can only inflate these
     // counts: a gap states what was lost, and nothing a caller can do makes the log say less.
     let before = slot.gap.lost();
+    let appending = std::time::Instant::now();
     let result = oa_audit_log::shell::append_receipt_resuming(path, expected, event, &mut slot.gap);
+    crate::wait_split::note_audit(crate::wait_split::since_ns(appending));
     // Cumulative, so the monitor sees each new loss however many gaps were closed before.
     let lost = slot.gap.lost().saturating_sub(before);
     slot.lost_total = slot.lost_total.saturating_add(lost);

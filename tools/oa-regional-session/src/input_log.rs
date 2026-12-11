@@ -1846,7 +1846,17 @@ impl<W: Write> SessionLog<W> {
             raised.then(|| u32::try_from(lag).unwrap_or(u32::MAX)),
         );
         let failed = match submitted {
-            Ok(cutoff) if wait_for_it => writer.wait_for(cutoff).err(),
+            Ok(cutoff) if wait_for_it => {
+                let waited = std::time::Instant::now();
+                let outcome = writer.wait_for(cutoff).err();
+                let (queue_ns, sync_ns) = writer.last_timing();
+                crate::wait_split::note_log_wait(
+                    crate::wait_split::since_ns(waited),
+                    queue_ns,
+                    sync_ns,
+                );
+                outcome
+            }
             Ok(_) => None,
             Err(reason) => Some(reason),
         };

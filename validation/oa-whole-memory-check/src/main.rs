@@ -128,7 +128,7 @@ fn config(args: &Args) -> WholeNasConfig {
             dir: args.out.join("input-log"),
             seed: 0,
             every_s: EVERY_S,
-        group_commit: true,
+            group_commit: true,
         }),
         safety_digest: args.safety_digest,
         grade_files: args.grade_files,

@@ -220,6 +220,8 @@ pub struct CommandsRun {
     pub every_s: u64,
     /// The log's records, and why it stopped if it did.
     pub log_line: String,
+    /// Where the audited commands' waits went, one line per part (empty with none).
+    pub audited_split: String,
 }
 
 pub struct Commands {
@@ -245,6 +247,8 @@ pub struct Commands {
     /// Commands that have left `samples`, and the samples at its front already written.
     gone: u64,
     rows_written: usize,
+    /// Each audited command's waits on the log and the audit chain, and its response time.
+    splits: Vec<(oa_regional_session::wait_split::Split, u64)>,
 }
 
 impl Commands {
@@ -296,6 +300,7 @@ impl Commands {
             stats: CommandStats::new(),
             gone: 0,
             rows_written: 0,
+            splits: Vec::new(),
         })
     }
 
@@ -421,6 +426,7 @@ impl Commands {
         console.tool_drawn = None;
         console.trace.clear();
         console.log.defer_digests(console.runtime, true)?;
+        let _ = oa_regional_session::wait_split::take();
         let mut sample = time_command(kind, &expected, delivered, || {
             let shown = console.take(&line, first)?;
             let row_changed = regional_pixels(console.runtime)
@@ -431,6 +437,11 @@ impl Commands {
                 tool_drawn: console.tool_drawn,
             })
         })?;
+        let split = oa_regional_session::wait_split::take();
+        if kind == Kind::Audited {
+            self.splits
+                .push((split, sample.wait_ns.saturating_add(sample.compute_ns)));
+        }
         sample.inputs = std::mem::take(&mut console.trace);
         if sample.seen {
             sample.present_ns = time_present(
@@ -534,8 +545,54 @@ impl Commands {
             audit_bytes,
             every_s: self.config.every_s,
             log_line: summary.line(),
+            audited_split: split_lines(&self.splits),
         }
     }
+}
+
+/// The audited commands' waits, by part: p50, p95 and max, milliseconds. `else` is the response
+/// less the parts, which is the step's own wait, the command's compute and anything not timed.
+fn split_lines(splits: &[(oa_regional_session::wait_split::Split, u64)]) -> String {
+    use crate::scale_response::millis_text as m;
+    if splits.is_empty() {
+        return String::new();
+    }
+    let parts: [(
+        &str,
+        fn(&(oa_regional_session::wait_split::Split, u64)) -> u64,
+    ); 6] = [
+        (
+            "writer queue (alignment with the batch and the syncs ahead)",
+            |x| x.0.log_queue_ns,
+        ),
+        ("writer fdatasync", |x| x.0.log_sync_ns),
+        ("step waiting for the log", |x| x.0.log_wait_ns),
+        ("audit chain append and its sync", |x| x.0.audit_ns),
+        (
+            "else (response less the log wait and the audit append)",
+            |x| {
+                x.1.saturating_sub(x.0.log_wait_ns.saturating_add(x.0.audit_ns))
+            },
+        ),
+        ("response", |x| x.1),
+    ];
+    let mut out = String::from("audited wait split\tpart\tp50_ms\tp95_ms\tmax_ms\n");
+    for (name, get) in parts {
+        let mut v: Vec<u64> = splits.iter().map(get).collect();
+        v.sort_unstable();
+        let at = |p: usize| {
+            v.get((v.len().saturating_mul(p) / 100).min(v.len() - 1))
+                .copied()
+                .unwrap_or(0)
+        };
+        out.push_str(&format!(
+            "audited wait split\t{name}\t{}\t{}\t{}\n",
+            m(at(50)),
+            m(at(95)),
+            m(v.last().copied().unwrap_or(0))
+        ));
+    }
+    out
 }
 
 /// Whether the response part of the day passes: every command seen and every kind's screen time
@@ -580,6 +637,7 @@ pub fn report_lines(run: &CommandsRun) -> String {
         if passes(run) { "PASS" } else { "FAIL" },
         LIMIT_P95_NS / 1_000_000
     ));
+    out.push_str(&run.audited_split);
     out.push_str("not measured\taccepted audited commands that change a track or an alert (a suppression or inhibit of a real alert); the audited entry here is refused by the session and recorded on the audit chain\n");
     out.push_str(&format!(
         "input log\t{} compressed bytes written in the run; a rolling window of {KEEP_CHUNKS} chunks of {} s stays on disk, with the evidence lines of the same chunks\n",

@@ -12,6 +12,7 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Instant;
 
 /// Cutoffs the channel holds: ten seconds at one cutoff a second. A crash loses at most these and
 /// the one being synced.
@@ -35,6 +36,9 @@ struct Shared {
     durable_records: AtomicU64,
     /// The first sync that failed, or the writer's panic: the log closes where it stands.
     failure: Mutex<Option<String>>,
+    /// The queue time and the sync time of the cutoff last finished, nanoseconds (measurement).
+    last_queue_ns: AtomicU64,
+    last_sync_ns: AtomicU64,
     /// Woken after each sync, so a caller waiting for one cutoff can look again.
     done: Condvar,
 }
@@ -82,7 +86,7 @@ pub struct Drained {
 
 /// The writer thread and the caller's side of it. A7.2: cold struct; one per log.
 pub struct SyncWriter {
-    send: Option<SyncSender<(SyncJob, u64)>>,
+    send: Option<SyncSender<(SyncJob, u64, Instant)>>,
     shared: Arc<Shared>,
     handle: Option<std::thread::JoinHandle<()>>,
     requested: u64,
@@ -96,23 +100,30 @@ impl SyncWriter {
         let shared = Arc::new(Shared {
             durable_cutoffs: AtomicU64::new(0),
             durable_records: AtomicU64::new(0),
+            last_queue_ns: AtomicU64::new(0),
+            last_sync_ns: AtomicU64::new(0),
             failure: Mutex::new(None),
             done: Condvar::new(),
         });
-        let (send, receive) = sync_channel::<(SyncJob, u64)>(CHANNEL_CUTOFFS);
+        let (send, receive) = sync_channel::<(SyncJob, u64, Instant)>(CHANNEL_CUTOFFS);
         let theirs = Arc::clone(&shared);
         let handle = std::thread::Builder::new()
             .name("input-log-sync".into())
             .spawn(move || {
-                for (job, records) in receive {
+                for (job, records, queued) in receive {
                     if theirs.failure().is_some() {
                         // After a failure nothing more is claimed durable; the queue is emptied
                         // so no caller waits on a full channel.
                         continue;
                     }
+                    let started = Instant::now();
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    let queue_ns = crate::wait_split::ns_between(queued, started);
+                    let sync_ns = crate::wait_split::since_ns(started);
                     match outcome {
                         Ok(Ok(())) => {
+                            theirs.last_queue_ns.store(queue_ns, Ordering::Relaxed);
+                            theirs.last_sync_ns.store(sync_ns, Ordering::Relaxed);
                             theirs.durable_records.store(records, Ordering::Release);
                             theirs.durable_cutoffs.fetch_add(1, Ordering::Release);
                             // Wake under the lock, so a waiter cannot miss it between its check
@@ -147,7 +158,7 @@ impl SyncWriter {
         let Some(send) = self.send.as_ref() else {
             return Err("the sync writer is finished".into());
         };
-        match send.try_send((job, records)) {
+        match send.try_send((job, records, Instant::now())) {
             Ok(()) => {}
             Err(TrySendError::Full(item)) => {
                 self.behind.full_waits = self.behind.full_waits.saturating_add(1);
@@ -185,6 +196,14 @@ impl SyncWriter {
         (
             self.shared.durable_cutoffs.load(Ordering::Acquire),
             self.shared.durable_records.load(Ordering::Acquire),
+        )
+    }
+
+    /// The queue time and the sync time of the cutoff last finished, nanoseconds.
+    pub fn last_timing(&self) -> (u64, u64) {
+        (
+            self.shared.last_queue_ns.load(Ordering::Relaxed),
+            self.shared.last_sync_ns.load(Ordering::Relaxed),
         )
     }
 
