@@ -615,6 +615,8 @@ pub struct WholeNasRun {
     pub safety_sha256: [u8; 32],
     /// Compressed bytes of the hourly track files (0 when not written).
     pub track_bytes: u64,
+    /// What the SFDPS plans of the run carried and joined; `None` when no SFDPS was given.
+    pub plans: Option<crate::whole_nas_plans::PlanCounts>,
 }
 
 /// The holder of the rows of what a whole-NAS run keeps beside the runtime, in the memory series.
@@ -1083,23 +1085,76 @@ pub fn run_whole_nas_events(
         commands: stepper.commands.take().map(Commands::finish),
         safety_sha256: stepper.safety,
         track_bytes: stepper.recorder.take().map_or(Ok(0), DayRecorder::finish)?,
+        plans: None,
     })
 }
 
 /// [`run_whole_nas_events`] over a clip file read through the importer's normalizer.
 pub fn run_whole_nas_file(config: &WholeNasConfig, clip: &Path) -> Result<WholeNasRun, String> {
-    let inputs = [StreamInput {
+    run_whole_nas_file_with_plans(config, clip, &[])
+}
+
+/// The centre code SFDPS gives the flights of Jacksonville Center, and of Chicago Center for a
+/// synthetic run, whose runtime is ZAU1.
+const FLIGHT_CENTRE_ZJX: [u8; 4] = *b"ZJX\0";
+const FLIGHT_CENTRE_ZAU: [u8; 4] = *b"ZAU\0";
+
+/// Whether an event goes on to the runtime: a flight event of the centre `flight_centre` is kept
+/// and given the runtime's code `centre`; a flight event of another centre is dropped (SFDPS
+/// carries every centre's copy of a flight); a feed-state row, which is about the whole feed, and
+/// every other event pass unchanged.
+fn keep_own_flight(event: &mut NormalizedEvent, flight_centre: [u8; 4], centre: [u8; 4]) -> bool {
+    if event.source != crate::input::SourceKind::Flight
+        || matches!(event.kind, crate::input::EventKind::FeedState { .. })
+    {
+        return true;
+    }
+    if event.centre == flight_centre {
+        event.centre = centre;
+        return true;
+    }
+    false
+}
+
+/// [`run_whole_nas_file`] with recorded SFDPS files streamed beside the clip (OA-RPL-002), so the
+/// runtime has flight plans to join to the tracks (OA-REG-002). Only the flights of the run's own
+/// centre are kept, recoded to the runtime's code; a feed-state row passes unchanged. With no
+/// file the run is the one without plans and `plans` is `None`.
+pub fn run_whole_nas_file_with_plans(
+    config: &WholeNasConfig,
+    clip: &Path,
+    sfdps: &[PathBuf],
+) -> Result<WholeNasRun, String> {
+    let mut inputs = vec![StreamInput {
         source: RecordingSource::Adsb,
         path: clip.to_path_buf(),
     }];
-    run_whole_nas_events(config, |sink| {
-        let centre = if config.real.is_some() {
-            REAL_CENTRE
-        } else {
-            CENTRE
-        };
-        stream_normalized_events(&inputs, None, centre, |event, _provenance| sink(event)).map(Some)
-    })
+    inputs.extend(sfdps.iter().map(|path| StreamInput {
+        source: RecordingSource::Sfdps,
+        path: path.clone(),
+    }));
+    let (centre, flight_centre) = if config.real.is_some() {
+        (REAL_CENTRE, FLIGHT_CENTRE_ZJX)
+    } else {
+        (CENTRE, FLIGHT_CENTRE_ZAU)
+    };
+    let tally = std::cell::RefCell::new(crate::whole_nas_plans::PlanTally::default());
+    let mut run = run_whole_nas_events(config, |sink| {
+        stream_normalized_events(&inputs, None, centre, |mut event, _provenance| {
+            if !keep_own_flight(&mut event, flight_centre, centre) {
+                return Ok(());
+            }
+            if !sfdps.is_empty() {
+                tally.borrow_mut().note(&event);
+            }
+            sink(event)
+        })
+        .map(Some)
+    })?;
+    if !sfdps.is_empty() {
+        run.plans = Some(tally.into_inner().counts());
+    }
+    Ok(run)
 }
 
 /// Nanoseconds as milliseconds with two decimals, rounded half up.
@@ -1149,6 +1204,15 @@ fn percent(part: u64, whole: u64) -> String {
     format!("{}.{:02}%", hundredths / 100, hundredths % 100)
 }
 
+/// What a net could not do for want of plans: `text` when the run read none, else nothing (the
+/// plans it was given are in the plan lines of the report).
+fn no_plans(run: &WholeNasRun, text: &str) -> String {
+    match &run.plans {
+        Some(plans) if plans.plans_read > 0 => String::new(),
+        _ => text.to_string(),
+    }
+}
+
 /// The nets of a run, one row each.
 pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
     let n = &run.nets;
@@ -1196,7 +1260,7 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
                 n.probe_cycles, n.probe_flights, n.probe_probed, n.probe_pairs
             ),
             gated: true,
-            missing: "no flight plans, so no flight is probed and no pair is evaluated".to_string(),
+            missing: no_plans(run, "no flight plans, so no flight is probed and no pair is evaluated"),
         },
         NetRow {
             name: "final approach monitor",
@@ -1232,7 +1296,7 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
                 run.mci.pairs_formed
             ),
             gated: true,
-            missing: "no flight plans, so no track is controlled and no pair is formed".to_string(),
+            missing: no_plans(run, "no flight plans, so no track is controlled and no pair is formed"),
         },
         NetRow {
             name: "route conformance",
@@ -1243,7 +1307,7 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
                 n.route_judged, n.route_unassociated
             ),
             gated: true,
-            missing: "no flight plans, so no route to judge a track against".to_string(),
+            missing: no_plans(run, "no flight plans, so no route to judge a track against"),
         },
         NetRow {
             name: "level bust",
@@ -1251,7 +1315,7 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
             evaluations: n.level_bust_tracks,
             detail: format!("track-updates held to an altitude {}", n.level_bust_tracks),
             gated: false,
-            missing: "no flight plans, so no assigned altitude: it cannot look at any track".to_string(),
+            missing: no_plans(run, "no flight plans, so no assigned altitude: it cannot look at any track"),
         },
         NetRow {
             name: "scope drawn",
@@ -1498,6 +1562,9 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
         ))
         }
         None => out.push_str("normalizer: stream ended early at --to\n"),
+    }
+    if let Some(plans) = &run.plans {
+        out.push_str(&crate::whole_nas_plans::plan_lines(plans));
     }
     for (text, updates) in &run.warnings {
         out.push_str(&format!("warning on {updates} updates: {text}\n"));
@@ -1784,7 +1851,74 @@ mod tests {
             commands: None,
             safety_sha256: [0; 32],
             track_bytes: 0,
+            plans: None,
         }
+    }
+
+    // Derivation: a flight event of ZJX is kept and recoded to ZJX1; the same flight's copy under
+    // ZAU is dropped; a feed-state row of any centre and a surveillance event pass unchanged.
+    // REQ: OA-RPL-002
+    #[test]
+    fn only_the_runtimes_own_centre_flights_are_kept_and_recoded() {
+        use crate::input::{EventKind, FlightOperation, Identity, SourceKind};
+        let base = crate::input::parse_event_line(
+            "v1\t20\t10\t6\tSURVEILLANCE\t00000000000000000000000000003344\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0",
+        )
+        .unwrap();
+        let flight = |centre: [u8; 4]| {
+            let mut e = base;
+            e.source = SourceKind::Flight;
+            e.identity = Identity {
+                flight_gufi: 1,
+                aircraft_address: 0,
+            };
+            e.kind = EventKind::Flight(FlightOperation::Depart);
+            e.centre = centre;
+            e
+        };
+        let (own, other) = (*b"ZJX\0", *b"ZAU\0");
+        let mut a = flight(own);
+        assert!(keep_own_flight(&mut a, own, REAL_CENTRE));
+        assert_eq!(a.centre, REAL_CENTRE);
+        let mut b = flight(other);
+        assert!(!keep_own_flight(&mut b, own, REAL_CENTRE));
+        let mut c = base;
+        c.centre = other;
+        assert!(keep_own_flight(&mut c, own, REAL_CENTRE));
+        assert_eq!(c.centre, other, "a surveillance event is not recoded");
+    }
+
+    // Derivation: with plans read the four nets that needed them no longer say they had none; with
+    // none read (or no SFDPS given) they say so, and the report carries the plan lines only when
+    // plans were given.
+    // REQ: OA-REG-097
+    #[test]
+    fn a_run_with_plans_reports_them_and_the_nets_no_longer_say_there_were_none() {
+        let mut run = fake(vec![update(10); 4], passing_nets(4));
+        let gaps = |run: &WholeNasRun| -> usize {
+            net_rows(run)
+                .iter()
+                .filter(|r| r.missing.starts_with("no flight plans"))
+                .count()
+        };
+        assert_eq!(gaps(&run), 4);
+        assert!(!report(&run, &Limits::default()).contains("flight plans (SFDPS"));
+        run.plans = Some(crate::whole_nas_plans::PlanCounts::default());
+        assert_eq!(gaps(&run), 4, "SFDPS given but no plan read: still none");
+        run.plans = Some(crate::whole_nas_plans::PlanCounts {
+            plans_read: 3,
+            plans_with_address: 2,
+            plans_joined: 1,
+            plans_without_track: 2,
+            tracks: 5,
+            tracks_without_plan: 4,
+            ..Default::default()
+        });
+        assert_eq!(gaps(&run), 0);
+        let text = report(&run, &Limits::default());
+        assert!(text.contains(
+            "plans read 3, with a Mode S address 2, joined to a track 1, with no track 2"
+        ));
     }
 
     // REQ: OA-REG-097

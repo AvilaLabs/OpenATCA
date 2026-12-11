@@ -30,6 +30,7 @@ pub mod whole_nas;
 pub mod whole_nas_commands;
 pub mod whole_nas_frames;
 pub mod whole_nas_pace;
+pub mod whole_nas_plans;
 pub mod whole_nas_record;
 
 // The session's modules the harness reaches, under their own names, so the code moved here reads as it did.

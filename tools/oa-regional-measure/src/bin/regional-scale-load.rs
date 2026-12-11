@@ -433,8 +433,8 @@ fn run_drill(args: &Args, drill: &oa_regional_session::scale_drill::Drill) -> Ex
 /// with the scope drawn on every update (OA-REG-097). With `--gate`, exit 1 when it fails.
 fn whole_nas(args: &Args) -> ExitCode {
     use oa_regional_measure::whole_nas::{
-        failures, report, run_whole_nas_file, write_memory_tsv, write_updates_csv, Limits,
-        WholeNasConfig, FRAME_SIZE,
+        failures, report, run_whole_nas_file_with_plans, write_memory_tsv, write_updates_csv,
+        Limits, WholeNasConfig, FRAME_SIZE,
     };
     let Some(clip) = &args.clip.clip else {
         eprintln!("regional-scale-load: --whole-nas needs --clip FILE");
@@ -489,7 +489,7 @@ fn whole_nas(args: &Args) -> ExitCode {
             None => None,
         },
     };
-    let run = match run_whole_nas_file(&config, clip) {
+    let run = match run_whole_nas_file_with_plans(&config, clip, &args.clip.sfdps) {
         Ok(run) => run,
         Err(message) => {
             eprintln!("run failed: {message}");

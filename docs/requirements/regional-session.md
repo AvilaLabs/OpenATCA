@@ -963,6 +963,19 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     apart) placed under four busy approach areas so that recorded traffic reaches them; they are not any airport's
     runways. The Mode C limits (60 s, 1,000 ft base, 5,000 m, 1,000 ft) and the route limits (5 km, 3 updates to raise,
     3 to end, 256 flights an update) are made up for the measurement. The report prints which of these each net ran on.
+  - **Flight plans from recorded SFDPS (row w2-51).** `--sfdps FILE` (repeatable) streams recorded SFDPS beside the clip
+    through the importer's normalizer (OA-RPL-002), as the plain `--clip` run does. Only the flights of the run's own
+    centre are kept (ZJX on a real snapshot, ZAU on the synthetic adaptation) and are given the runtime's code; a feed-state
+    row passes unchanged. The runtime joins a track to a flight as OA-REG-002 says, on the positive full aircraft address,
+    keeping every claimant; no join by callsign is added. The conflict probe (OA-REG-073) and route conformance
+    (OA-FLT-062) then see the plans, and the report writes, from what the feed carried: plans read (distinct flights with
+    an event), plans that carry a Mode S address (the most that can join), plans joined to a track (an address a track of
+    the feed carries too), plans with no track, tracks (aircraft with a position report) and tracks with no plan, and the
+    flight, route and handoff events. The tracks of this count are the aircraft the feed reported, not the tracker's
+    confirmed table. A net's `missing` text no longer says there were no plans once a plan was read. The SFDPS files stay
+    local (FAA data); CI runs the counts and the centre filter on small synthetic fixtures only. Tests:
+    `whole_nas_plans.rs` (the counts by the address join, a plan with no address, no plans) and `whole_nas.rs` (the centre
+    filter and recode; the report and the nets' text with and without plans).
   - **One-times pace on a real adaptation (row w2-66).** `--pace` makes each update wait for its own second on the wall
     clock (the first update of the clip is second zero), `--snapshot FILE` builds the runtime from an adaptation snapshot
     of the area (centre code `ZJX1`, the Jacksonville Center view at 330 NM) with the parallel pairs read from that
