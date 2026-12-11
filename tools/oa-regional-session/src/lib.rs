@@ -12,6 +12,7 @@ pub mod alert_control;
 mod block_grid;
 mod block_marks;
 pub mod bundle;
+pub mod bundle_program;
 pub mod bundle_signature;
 pub mod ca_console;
 mod ca_onset;

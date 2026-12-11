@@ -260,3 +260,86 @@ fn an_import_of_an_unsigned_bundle_exits_one_and_verify_still_passes() {
     );
     let _ = std::fs::remove_dir_all(run);
 }
+
+/// Writes an executable script that stands in for the signer program.
+fn stub_signer(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+// Derivation: `import` runs the signer program it is given on the bundle and the pinned key file, and
+// accepts only when the program reports both signatures valid; it prints the digest of the key file.
+// With no program, or one that says another thing, it exits 1 with the reason. The signature in the
+// bundle is in form and over this bundle's request, so only the program's answer decides.
+// REQ: OA-REG-091
+#[test]
+fn an_import_is_accepted_only_on_the_signer_programs_report() {
+    let run = scratch("import-signer");
+    kept_run(&run);
+    let out = run.join("bundle");
+    let exported = bundle(&["export", run.to_str().unwrap(), out.to_str().unwrap()]);
+    assert_eq!(exported.status.code(), Some(0));
+    let request = std::fs::read(out.join("MANIFEST.request")).unwrap();
+    let digest = Command::new("sha256sum")
+        .arg(out.join("MANIFEST.request"))
+        .output()
+        .unwrap();
+    assert!(!request.is_empty());
+    let digest = text(&digest.stdout);
+    let digest = digest.split_whitespace().next().unwrap();
+    let signature = format!(
+        "OPENATCA-BUNDLE-SIGNATURE-V1\nkey_id\trelease-1\nrequest_sha256\t{digest}\nsignature\tECDSA-P384-SHA384\tab\nsignature\tML-DSA-87\tcd\n"
+    );
+    std::fs::write(out.join("MANIFEST.sig"), signature).unwrap();
+    let trust = run.join("trust.txt");
+    std::fs::write(&trust, "OPENATCA-BUNDLE-TRUST-V1\nkey\trelease-1\taa\tbb\n").unwrap();
+    let signer = run.join("signer");
+    stub_signer(&signer, "echo \"$2: both signatures verify\"");
+    let (bundle_arg, trust_arg, signer_arg) = (
+        out.to_str().unwrap(),
+        trust.to_str().unwrap(),
+        signer.to_str().unwrap(),
+    );
+    let imported = bundle(&[
+        "import", bundle_arg, "--signer", signer_arg, "--trust", trust_arg,
+    ]);
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{}",
+        text(&imported.stderr)
+    );
+    let stdout = text(&imported.stdout);
+    assert!(stdout.starts_with("bundle imported\n"));
+    let sum = Command::new("sha256sum").arg(&trust).output().unwrap();
+    assert_eq!(
+        field(&stdout, "trust_key_sha256"),
+        text(&sum.stdout).split_whitespace().next().unwrap()
+    );
+    // No program given, and no key file given: refused, as before.
+    for args in [
+        vec!["import", bundle_arg, "--trust", trust_arg],
+        vec!["import", bundle_arg, "--signer", signer_arg],
+    ] {
+        let refused = bundle(&args);
+        assert_eq!(refused.status.code(), Some(1), "{args:?}");
+        assert!(
+            text(&refused.stderr).starts_with("refused: MANIFEST.sig: no "),
+            "{args:?}"
+        );
+    }
+    // A program that fails is a refusal; the flags belong to import alone.
+    stub_signer(
+        &signer,
+        "echo 'oa-bundle-sign: the ML-DSA-87 signature does not verify' >&2\nexit 1",
+    );
+    let failed = bundle(&[
+        "import", bundle_arg, "--signer", signer_arg, "--trust", trust_arg,
+    ]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(text(&failed.stderr).contains("the ML-DSA-87 signature does not verify"));
+    let misplaced = bundle(&["verify", bundle_arg, "--signer", signer_arg]);
+    assert_eq!(misplaced.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(run);
+}

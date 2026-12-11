@@ -813,9 +813,18 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     and one signature each for ECDSA P-384 with SHA-384 and ML-DSA-87, in that order (the cryptography policy draft),
     in one exact form of at most 16 KiB. `regional-bundle import BUNDLE` refuses a bundle with no `MANIFEST.sig`, one in
     another form, one made over another `MANIFEST`, and one a `BundleVerifier` refuses, before it reads the other files,
-    then does what `verify` does. This repository makes no signature and holds no key: the verifier of this build,
-    `NoVerifier`, accepts nothing, so `import` refuses every bundle until a real verifier is given, and `verify` and
-    `replay` are unchanged and read a bundle with or without the two files. The signing tool `tools/oa-bundle-sign`, built apart from the main workspace (its own `Cargo.lock`, built and tested
+    then does what `verify` does. This repository makes no signature and holds no key, and the session crate links no cryptographic library.
+    The verifier of `import` is `ProgramVerifier` (`tools/oa-regional-session/src/bundle_program.rs`): it runs the signer as a
+    separate program, `PROGRAM verify BUNDLE KEYFILE`, with an empty environment, where `PROGRAM` is the path given by
+    `--signer` (never looked for on `PATH`; a path with no directory part is refused) and `KEYFILE` the pinned public key
+    file given by `--trust`. It accepts only when the program exits 0 and prints exactly `BUNDLE: both signatures verify`,
+    and refuses otherwise with the reason: no program given, no key file given, program missing or not runnable, exit
+    non-zero (naming the ECDSA-P384-SHA384 or ML-DSA-87 signature when the program says that one failed, else the status
+    and its first line), output not understood, key file unreadable, or key file changed while the program ran. With
+    neither option `import` still refuses every bundle (`NoVerifier` is the check's default and is kept for tests). A
+    bundle that is accepted prints `trust_key_sha256`, the SHA-256 of the key file the signatures were checked against,
+    after the lines of `verify`. `verify` and `replay` are unchanged, take neither option, and read a bundle with or
+    without the two files. The signing tool `tools/oa-bundle-sign`, built apart from the main workspace (its own `Cargo.lock`, built and tested
     only by the `bundle-sign` job of `.github/workflows/lane.yml`), signs the `MANIFEST`'s request with both algorithms
     and verifies a `MANIFEST.sig` against a trust file that pins each `key_id`'s two public keys; both signatures must
     verify, and a file with one algorithm, an unknown `key_id`, another `MANIFEST` or a flipped bit is refused by its own
@@ -823,12 +832,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     aws-lc-fips-sys 0.14.2. The validated module is AWS-LC FIPS 4.0.0 (CMVP 5595/5596). The ECDSA, ML-DSA, SHA and
     bcm.c sources are identical to the certified source (checked 10 Dec against commit 1276fc7d, archive sha256
     33b5443d...); cipher.c, e_aesccm.c, dh.c, p_hkdf.c, p_hmac.c and p_kem.c differ, so this binary is not the validated
-    module (open item BUNDLE-SIGNER-VALIDATED-MODULE). `regional-bundle import` keeps `NoVerifier`: the verifier is not
-    linked into the session crate, so a bundle is not yet accepted by `import` (open).
+    module (open item BUNDLE-SIGNER-VALIDATED-MODULE). This build is not described as FIPS validated, and `import` relies on whichever signer
+    program it is given; the one an installation relies on must be the validated module (same open item).
   - **Tests.** `tools/oa-regional-session/src/bundle_tests.rs` (a good bundle, the export refusals, the settings and
     the digest and count spellings) and `tests/regional_bundle_cli.rs` (a kept scale load exported, verified and
     replayed through the programs, and the usage errors), `crates/oa-bundle-sig/tests/sig.rs` (the request, the signature
-    file's form and the check against a `MANIFEST`), and `tools/oa-bundle-sign/tests/sign_verify.rs` and
+    file's form and the check against a `MANIFEST`), `tools/oa-regional-session/src/bundle_program_tests.rs` (a stub signer program for the accepted case, each refusal and the missing
+    program, key file or path, and the real signer when `OA_BUNDLE_SIGN_PROGRAM` names it, which the `bundle-sign` job sets),
+    `tools/oa-regional-measure/tests/regional_bundle_cli.rs` (`import` through the program), and `tools/oa-bundle-sign/tests/sign_verify.rs` and
     `tools/oa-bundle-sign/tests/module_identity.rs` (real keys made for each test, never committed).
 - **OA-REG-092** `regional-bundle verify BUNDLE [--manifest-sha256 HEX] [--allow-build]` reads nothing but the bundle and
   applies no record. Each file is opened once and read once: the adaptation snapshot, settings, build id and `MANIFEST`

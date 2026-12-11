@@ -136,3 +136,10 @@ jobs:
         run: cargo +1.89.0 test --locked --manifest-path tools/oa-bundle-sign/Cargo.toml
       - name: Clippy
         run: cargo +1.89.0 clippy --locked --all-targets --manifest-path tools/oa-bundle-sign/Cargo.toml -- -D warnings
+      - name: Build the signer
+        run: cargo +1.89.0 build --locked --manifest-path tools/oa-bundle-sign/Cargo.toml
+      - name: Import verifies through the real signer
+        # The session crate never links AWS-LC: its test runs the program built just above.
+        run: |
+          OA_BUNDLE_SIGN_PROGRAM="$PWD/tools/oa-bundle-sign/target/debug/oa-bundle-sign" \
+            cargo +1.89.0 test --locked -p oa-regional-session --lib bundle_program

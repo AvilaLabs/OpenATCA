@@ -17,10 +17,15 @@ regional-recording-import --sfdps FILE --adsb FILE --centre ZAU1 --out NEW_DIR
 regional-bundle export RUN_DIR NEW_DIR
 regional-bundle verify BUNDLE [--manifest-sha256 HEX] [--allow-build]
 regional-bundle replay BUNDLE [--manifest-sha256 HEX] [--allow-build]
+regional-bundle import BUNDLE --signer PROGRAM --trust KEYFILE [--manifest-sha256 HEX] [--allow-build]
 ```
 
 `regional-bundle` packs a recorded session (adaptation, input log, evidence, settings, build id and a `MANIFEST`) so
 that it can be verified and replayed cold on another machine (OA-REG-091 to OA-REG-095, `docs/design/PORTABILITY.md`).
+`import` verifies the bundle's signatures by running the signer program `PROGRAM` (`tools/oa-bundle-sign`, built apart because it
+links AWS-LC) as `PROGRAM verify BUNDLE KEYFILE` and accepts only when it exits 0 and reports both signatures valid
+(ECDSA P-384 and ML-DSA-87). The program is given by path and never searched for on `PATH`; with no `--signer` or no `--trust`
+every bundle is refused. An accepted bundle prints `trust_key_sha256`, the SHA-256 of the key file.
 
 `regional-recording-import` reads up to eight explicitly typed OAF files, including bounded gzip
 inputs, and writes `normalized.tsv`, `provenance.tsv`, `quarantine.tsv`, `counts.tsv`,

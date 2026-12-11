@@ -12,21 +12,27 @@
 //! record in the repository says who runs it).
 
 use oa_regional_session::bundle::{self, BuildPolicy};
+use oa_regional_session::bundle_program::{imported_text, ProgramVerifier};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-bundle export RUN_DIR OUT_DIR | verify BUNDLE [--manifest-sha256 HEX] [--allow-build] | import BUNDLE [--manifest-sha256 HEX] [--allow-build] | replay BUNDLE [--manifest-sha256 HEX] [--allow-build]";
+const USAGE: &str = "usage: regional-bundle export RUN_DIR OUT_DIR | verify BUNDLE [--manifest-sha256 HEX] [--allow-build] | import BUNDLE [--signer PROGRAM] [--trust KEYFILE] [--manifest-sha256 HEX] [--allow-build] | replay BUNDLE [--manifest-sha256 HEX] [--allow-build]";
 
 /// The flags `verify` and `replay` take after the bundle.
 struct Checks {
     pin: Option<[u8; 32]>,
     allow_build: bool,
+    /// The signer program and the pinned public key file, which `import` takes and no other command.
+    signer: Option<PathBuf>,
+    trust: Option<PathBuf>,
 }
 
 fn checks(mut args: impl Iterator<Item = String>) -> Result<Checks, String> {
     let mut out = Checks {
         pin: None,
         allow_build: false,
+        signer: None,
+        trust: None,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -37,6 +43,12 @@ fn checks(mut args: impl Iterator<Item = String>) -> Result<Checks, String> {
                 })?);
             }
             "--allow-build" => out.allow_build = true,
+            "--signer" if out.signer.is_none() => {
+                out.signer = Some(args.next().ok_or_else(|| USAGE.to_string())?.into());
+            }
+            "--trust" if out.trust.is_none() => {
+                out.trust = Some(args.next().ok_or_else(|| USAGE.to_string())?.into());
+            }
             _ => return Err(USAGE.to_string()),
         }
     }
@@ -69,19 +81,26 @@ fn main() -> ExitCode {
                 }
             };
             let own = bundle::own_build_id();
+            if command != "import" && (checks.signer.is_some() || checks.trust.is_some()) {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
             let policy = if checks.allow_build {
                 BuildPolicy::Any
             } else {
                 BuildPolicy::Own(own)
             };
             if command == "import" {
-                bundle::verify_signed(
-                    &first,
-                    checks.pin,
-                    policy,
-                    &oa_regional_session::bundle_signature::NoVerifier,
-                )
-                .map(|receipt| format!("bundle imported\n{}", receipt.verified_text()))
+                // Without the signer program or the key file every bundle is refused; the
+                // program is never looked for on PATH.
+                let verifier =
+                    ProgramVerifier::new(checks.signer.as_deref(), checks.trust.as_deref(), &first);
+                bundle::verify_signed(&first, checks.pin, policy, &verifier).map(|receipt| {
+                    format!(
+                        "bundle imported\n{}",
+                        imported_text(&receipt.verified_text(), &verifier)
+                    )
+                })
             } else if command == "verify" {
                 bundle::verify(&first, checks.pin, policy)
                     .map(|receipt| format!("bundle verified\n{}", receipt.verified_text()))
