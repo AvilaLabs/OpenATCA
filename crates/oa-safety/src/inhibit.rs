@@ -1502,4 +1502,93 @@ mod id_tests {
         assert_eq!(create(&mut t), 2);
         assert_eq!(create(&mut t), 3);
     }
+
+    fn config() -> InhibitConfig {
+        InhibitConfig {
+            max_duration_ns: [Some(8 * 3600 * S); NET_COUNT],
+            max_start_ahead_ns: Some(24 * 3600 * S),
+            max_extent_e7: Some(20_000_000),
+            max_alert_suppression_ns: Some(8 * 3600 * S),
+            allow_military_group_suppression: true,
+        }
+    }
+
+    fn text() -> AlertControlText<'static> {
+        AlertControlText {
+            reason: "COORDINATED",
+            author: "SUP A",
+        }
+    }
+
+    /// A pair control ending at `end_ns`, made at 5 s.
+    fn pair(t: &mut InhibitTable, end_ns: i64) -> u32 {
+        let request = PairSuppressRequest {
+            addr_a: 11,
+            addr_b: 22,
+            alert_start_ns: 4 * S,
+            start_ns: 5 * S,
+            end_ns,
+            text: text(),
+        };
+        pair_suppress_create(t, &config(), &request, 5 * S).unwrap()
+    }
+
+    /// A group control ending at `end_ns`, made at 5 s.
+    fn group(t: &mut InhibitTable, end_ns: i64) -> u32 {
+        let request = GroupSuppressRequest {
+            members: &[11, 22],
+            start_ns: 5 * S,
+            end_ns,
+            purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+            text: text(),
+        };
+        group_suppress_create(t, &config(), &request, 5 * S).unwrap()
+    }
+
+    // Controls are made, spent and dropped one after another, so nothing holds an identifier and
+    // the counter alone gives the next: each is the last plus one, never a reused one.
+    // REQ: OA-SAF-011
+    #[test]
+    fn a_pair_control_takes_the_identifier_after_the_last_once_that_was_dropped() {
+        let mut t = inhibits_new();
+        for expected in 1..=4 {
+            assert_eq!(pair(&mut t, 10 * S), expected);
+            assert_eq!(alert_control_expire(&mut t, 10 * S), 1);
+            assert!(pair_suppressions(&t).is_empty());
+        }
+    }
+
+    // REQ: OA-SAF-011
+    #[test]
+    fn a_group_control_takes_the_identifier_after_the_last_once_that_was_dropped() {
+        let mut t = inhibits_new();
+        for expected in 1..=4 {
+            assert_eq!(group(&mut t, 10 * S), expected);
+            assert_eq!(alert_control_expire(&mut t, 10 * S), 1);
+            assert!(group_suppressions(&t).is_empty());
+        }
+    }
+
+    // After the wrap the first identifier is held by one kind of control only, and every kind of
+    // request passes over it: the check looks in the inhibitions, the pair controls and the group
+    // controls, each by itself.
+    // REQ: OA-SAF-011
+    #[test]
+    fn the_identifier_after_the_wrap_is_passed_over_whichever_kind_of_control_holds_it() {
+        // Held by an inhibition only.
+        let mut t = inhibits_new();
+        assert_eq!(create(&mut t), 1);
+        t.next_id = u32::MAX;
+        assert_eq!(group(&mut t, 10 * S), 2);
+        // Held by a pair control only.
+        let mut t = inhibits_new();
+        assert_eq!(pair(&mut t, 10 * S), 1);
+        t.next_id = u32::MAX;
+        assert_eq!(create(&mut t), 2);
+        // Held by a group control only.
+        let mut t = inhibits_new();
+        assert_eq!(group(&mut t, 10 * S), 1);
+        t.next_id = u32::MAX;
+        assert_eq!(pair(&mut t, 10 * S), 2);
+    }
 }

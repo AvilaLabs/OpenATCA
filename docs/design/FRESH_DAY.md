@@ -226,7 +226,7 @@ with what is done, or why it cannot run out in ten years at the peak rate (3.15e
 | Local radar keys (3.22e9 serials, was refused at the last) | The serial comes round to 1 after the last key and passes over a key the tracker still holds; the absent-address marker is never issued (row 11, OA-TRK-326). |
 | MSAW corridor scan stamp (u32) | Already comes round, clearing its stamps (`wrapping_add`, then reset); unchanged. |
 | Flight refusal and conflict logs (1,024 each) | Not a stop. The log keeps its first 1,024 entries and every later one is counted in `refusals_unlisted` and `conflicts_unlisted` (u64, which 3.15e8 seconds at a million a second does not reach). The lists are samples; the counts are the record. Unchanged. |
-| Route revisions and cursors (256 each; 8,192 revisions in the flight-plan profile) | Not changed, and not proven. A session takes route text only from a flight-plan feed, and the console has none (SFDPS has no daily capture, so the plan nets are `NOT RUN`). The default profile refuses the 257th revision, and the flight-plan profile replaces by flight key but never retires a key, so 8,192 distinct flights fill it. With a plan feed that would be a lifetime stop; the reclaiming of the revisions of flights past the 24 h retention is parked below until a plan feed exists. |
+| Route revisions, fences and cursors (256 each; 8,192 revisions in the flight-plan profile) | Retired after 24 h in both profiles by one pass a minute, the interval kept in the key's history expiry for 24 h more, so a lookup reports it expired. Bounded by the flights of 48 hours; the capacity limits flights at once (OA-REG-018). |
 
 ## Parked items
 
@@ -238,6 +238,6 @@ Found while working on this row, not part of it, kept so they are not lost.
 - `cargo clippy --all-targets` on `oa-regional-session` also reports `too_many_lines` in
   `crates/oa-zip/src/inflate.rs` (183 of 150) and `crates/oa-geo/src/geodesic.rs` (184 of 150), files
   this row does not touch. Not checked whether they predate it.
-- Route revisions of flights past the 24 h retention are never retired (see Lifetime limits). Needed
-  before a flight-plan feed runs a session for more than 8,192 flights; the retirement must leave a
-  history-expiry for the key, as a replacement does.
+- `oa-regional-measure` `whole_nas_response::commands_every_second_leave_every_track_and_alert_and_every_net_count_unchanged`
+  failed once on the screen p95 limit under a load average of 15 to 19 from other jobs, and passed three times
+  in a row when run alone (10 December 2026). Load-sensitive timing. Cleanup list.
