@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// The largest trust file read for its digest, bytes (the signer's own limit).
 pub const MAX_TRUST_FILE_BYTES: usize = 64 * 1024;
+/// The one variable the program is given: its own sealed-data guard needs the data root to read a file.
+const DATA_ROOT: &str = "OPENATCA_DATA";
 /// How long the signer program may run before it is killed and the bundle refused.
 pub const SIGNER_TIMEOUT: Duration = Duration::from_secs(60);
 /// The most output of either stream that is kept, bytes.
@@ -70,6 +72,7 @@ impl ProgramVerifier {
             .arg(&self.bundle)
             .arg(trust)
             .env_clear()
+            .envs(std::env::var_os(DATA_ROOT).map(|root| (DATA_ROOT, root)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -170,13 +170,17 @@ fn a_trust_file_that_changes_during_the_check_is_refused() {
     assert_eq!(verifier.trust_sha256(), None);
 }
 
-// Derivation: the program runs with an empty environment, so nothing in the caller's reaches it.
+// Derivation: the program gets the data root its own guard needs and nothing else of the caller's
+// environment.
 // REQ: OA-REG-091
 #[test]
-fn the_program_gets_no_environment() {
+fn the_program_gets_only_the_data_root() {
+    let root = std::env::var("OPENATCA_DATA").unwrap_or_default();
     let (bundle, trust, program) = setup(
         "env",
-        &format!("[ -z \"$OPENATCA_DATA$HOME\" ] || exit 7\n{ACCEPTS}"),
+        &format!(
+            "[ -z \"$HOME$USER\" ] || exit 7\n[ \"$OPENATCA_DATA\" = '{root}' ] || exit 8\n{ACCEPTS}"
+        ),
     );
     let (result, _) = run(&bundle, Some(&trust), Some(&program));
     assert_eq!(result, Ok(()));

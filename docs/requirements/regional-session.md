@@ -815,7 +815,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     another form, one made over another `MANIFEST`, and one a `BundleVerifier` refuses, before it reads the other files,
     then does what `verify` does. This repository makes no signature and holds no key, and the session crate links no cryptographic library.
     The verifier of `import` is `ProgramVerifier` (`tools/oa-regional-session/src/bundle_program.rs`): it runs the signer as a
-    separate program, `PROGRAM verify BUNDLE KEYFILE`, with an empty environment, where `PROGRAM` is the path given by
+    separate program, `PROGRAM verify BUNDLE KEYFILE`, with only the data root (`OPENATCA_DATA`) in its environment, where `PROGRAM` is the path given by
     `--signer` (never looked for on `PATH`; a path with no directory part is refused) and `KEYFILE` the pinned public key
     file given by `--trust`. It accepts only when the program exits 0 and prints exactly `BUNDLE: both signatures verify`,
     and refuses otherwise with the reason: no program given, no key file given, program missing or not runnable, exit
