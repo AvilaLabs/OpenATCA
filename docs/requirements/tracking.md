@@ -300,6 +300,18 @@
     With the pool and its 3,072 places in force during the window, the same aircraft took p50 2.0, 10.0, 24.0 s,
     p95 3.0, 15.0, 36.0 s, max 3.0, 15.0, 36.0 s, never 0. Without the start-up window at all the 1 s cold start took
     up to 91 s (3,000) and 225 s (7,300).
+  - **Measured at the window's end** (`flood_bound.rs`, `measure_start_sweep`, release build, pairs at 100 and 1,000 a
+    second for 120 s, 3,000 real aircraft on the 4,096 table and 7,300 on the 12,288 table, an attack beginning 0, 60,
+    119, 120, 121, 150, 200 and 300 s after the tracker's first report). Backed newcomers: 0.5 s from first report to
+    confirmed, never 0 not confirmed, 0 refused for capacity, in all 32 runs. From 120 s on every run is the same as
+    from 300 s: the window's end is sharp (a start at 121, 150, 200 or 300 s gives the same counts as 120 s). Confirmed
+    forged tracks, most live, 12,288 table: 1,497 (100 a second) and 227 (1,000 a second) from 120 s on, against 4,431 and
+    4,471 for an attack inside the window (0 and 60 s) and 1,566 and 1,226 at 119 s; 4,096 table: 268 and 0 from 120 s
+    on, 578 to 1,000 inside it. All are under the table less its reserve, as the **Start-up** text bounds them. Unbacked
+    newcomers on the 12,288 table at 100 a second: 15 of 60 never confirmed for an attack from 0 s, 8 from 60 s, 0 from 119 s
+    on; at 1,000 a second 44, 44, 29, then 28 from 120 s on; on the 4,096 table 44 to 47 of 60 at both rates (the pool
+    shared with the flood, the honest limit above). The skip therefore costs nothing after 120 s and what it admits in the
+    window is held by the reserve.
 - **OA-TRK-451** No input source can take the whole of a limit that the others share, on any input path, and what a
   source loses to its own excess is counted and shown. Each path below has a per-source rule, or a written reason why
   it has one source only.

@@ -584,3 +584,76 @@ fn measure() {
         }
     }
 }
+
+// Derivation: the start-up window ends 120 s after the tracker's first report. An attack that begins
+// at the end of it (120 s) and later (150, 200 and 300 s) is held to the pool, the reserve and the
+// bucket as one that begins at 130 s is: no backed newcomer is refused or delayed, the table is never
+// full, and the forged confirmed tracks stay under the table less its reserve. Pairs at 100 a second
+// are the flood that confirms the most.
+// REQ: OA-TRK-450
+#[test]
+fn an_attack_that_begins_after_the_start_up_window_is_held_like_one_at_130_seconds() {
+    for from_s in [120, 150, 200, 300] {
+        let o = run_from(
+            4096,
+            3_000,
+            Attack {
+                lone_per_s: 0,
+                pairs_per_s: 100,
+            },
+            60,
+            from_s,
+        );
+        assert_eq!(o.backed.never, 0, "from {from_s}: {}", fmt_q(&o.backed));
+        assert!(
+            o.backed.confirmed_s.iter().all(|&v| v <= 0.5 + 1e-9),
+            "from {from_s}: {}",
+            fmt_q(&o.backed)
+        );
+        assert_eq!(o.capacity_refused, 0, "from {from_s}");
+        assert!(
+            o.forged_confirmed_max < 1_096,
+            "from {from_s}: {}",
+            o.forged_confirmed_max
+        );
+    }
+}
+
+// The figures of the start-up window's end: an attack beginning at 0, 60, 119, 120, 121, 150, 200 and
+// 300 s after the tracker's first report, on both tables.
+#[test]
+#[ignore = "measurement, run by the flood-measure workflow"]
+fn measure_start_sweep() {
+    for (table, background) in [(4096usize, 3000u32), (12_288, 7_300)] {
+        for (label, a) in [
+            (
+                "pairs 100/s",
+                Attack {
+                    lone_per_s: 0,
+                    pairs_per_s: 100,
+                },
+            ),
+            (
+                "pairs 1000/s",
+                Attack {
+                    lone_per_s: 0,
+                    pairs_per_s: 1_000,
+                },
+            ),
+        ] {
+            for from_s in [0, 60, 119, 120, 121, 150, 200, 300] {
+                let o = run_from(table, background, a, 120, from_s);
+                eprintln!(
+                    "table {table} {label} from {from_s} s: backed [{}] unbacked [{}] forged confirmed max {} pool max {} capacity_refused {} pool_refused {} flood_held {}",
+                    fmt_q(&o.backed),
+                    fmt_q(&o.unbacked),
+                    o.forged_confirmed_max,
+                    o.pool_max,
+                    o.capacity_refused,
+                    o.pool_refused,
+                    o.flood_held
+                );
+            }
+        }
+    }
+}
