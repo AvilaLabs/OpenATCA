@@ -138,6 +138,7 @@ mod tests {
     use super::*;
     use crate::input::{parse_event_line, Identity};
 
+    #[allow(clippy::expect_used)]
     fn track(address: &str) -> NormalizedEvent {
         parse_event_line(&format!(
             "v1\t20\t10\t6\tSURVEILLANCE\t00000000000000000000000000003344\t{address}\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0"
