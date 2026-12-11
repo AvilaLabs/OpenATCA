@@ -223,6 +223,34 @@ impl<'b> FrameReader<'b> {
         }
     }
 
+    /// Moves the bytes held, a partial frame, to the start of the buffer, charging them to the
+    /// compaction allowance as a push charges them. A push moves them only when the end of the
+    /// buffer is reached, so a reader that is never emptied writes the whole buffer once before
+    /// it moves anything; a caller whose frames are small against the buffer calls this before
+    /// each push and writes only its first pages. A refusal changes nothing.
+    pub fn compact_with_remaining_budget(
+        &mut self,
+        budget: &mut FrameWorkBudget,
+    ) -> Result<(), FrameWorkRefusal> {
+        if self.start == self.end {
+            self.start = 0;
+            self.end = 0;
+            return Ok(());
+        }
+        if self.start == 0 {
+            return Ok(());
+        }
+        let held = (self.end - self.start) as u64;
+        check_work(held, budget.compacted_bytes, FrameWorkKind::CompactedBytes)?;
+        check_counter(self.work.compacted_bytes, held)?;
+        budget.compacted_bytes -= held;
+        self.buf.copy_within(self.start..self.end, 0);
+        self.end -= self.start;
+        self.start = 0;
+        self.work.compacted_bytes = self.work.compacted_bytes.saturating_add(held);
+        Ok(())
+    }
+
     /// The next validated frame or input error. `None` means more bytes are needed unless
     /// [`last_work_refusal`](Self::last_work_refusal) reports that the finite compatibility
     /// allowance was insufficient; use [`next_with_budget`](Self::next_with_budget) to handle

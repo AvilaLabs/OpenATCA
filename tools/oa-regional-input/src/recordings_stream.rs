@@ -777,6 +777,12 @@ impl<'a> OafStream<'a> {
             .checked_add(u64::try_from(bytes.len()).map_err(|_| "expanded byte count overflow")?)
             .ok_or("per-stream expanded byte count overflow")?;
         while !bytes.is_empty() {
+            // The bytes of a frame not yet whole are held at the start of the buffer, so the
+            // frames of a recording, a few hundred bytes of a 4 MiB buffer, write only its first
+            // pages and the rest stays the kernel's zero pages (row w2-43).
+            self.reader
+                .compact_with_remaining_budget(&mut FrameWorkBudget::for_capacity(MAX_FRAME_LEN))
+                .map_err(|error| format!("OAF input work refusal: {error:?}"))?;
             let taken = self
                 .reader
                 .push_with_budget(bytes, FrameWorkBudget::for_capacity(MAX_FRAME_LEN))
@@ -976,12 +982,7 @@ pub fn stream_oaf_segments_in_window(
         .try_reserve_exact(inputs.len())
         .map_err(|_| "OAF scratch inventory allocation refused")?;
     for _ in inputs {
-        let mut buffer = Vec::new();
-        buffer
-            .try_reserve_exact(MAX_FRAME_LEN)
-            .map_err(|_| "OAF scratch allocation refused")?;
-        buffer.resize(MAX_FRAME_LEN, 0);
-        scratch.push(buffer);
+        scratch.push(crate::recordings_reader::zeroed_frame_buffer());
     }
     let mut streams = Vec::new();
     streams

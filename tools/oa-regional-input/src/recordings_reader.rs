@@ -129,6 +129,15 @@ impl From<io::Error> for RecordingReadError {
     }
 }
 
+/// The buffer a [`FrameReader`] needs, [`MAX_FRAME_LEN`] bytes of zeros, as a zeroed allocation:
+/// its pages are the kernel's zero pages until a frame is written into them. A frame of a recording
+/// is a few hundred bytes of the 4 MiB, and writing the zeros with `resize` had made all of it
+/// resident (row w2-43). The allocation is one of 4 MiB made once per input at the start of a read,
+/// and is not refused but aborted on where it cannot be had.
+pub(crate) fn zeroed_frame_buffer() -> Vec<u8> {
+    vec![0u8; MAX_FRAME_LEN]
+}
+
 fn counts_mut(counts: &mut RecordingCounts, source: RecordingSource) -> &mut StreamCounts {
     match source {
         RecordingSource::Sfdps => &mut counts.sfdps,
@@ -299,11 +308,7 @@ pub fn scan_oaf_bytes(
     let mut out = Vec::new();
     out.try_reserve_exact(remaining_frame_capacity.min(1024))
         .map_err(|_| RecordingReadError::FrameBufferAllocation)?;
-    let mut scratch = Vec::new();
-    scratch
-        .try_reserve_exact(MAX_FRAME_LEN)
-        .map_err(|_| RecordingReadError::FrameBufferAllocation)?;
-    scratch.resize(MAX_FRAME_LEN, 0);
+    let mut scratch = zeroed_frame_buffer();
     let mut reader =
         FrameReader::new(&mut scratch).map_err(|_| RecordingReadError::InputTooLarge)?;
     let mut input_pos = 0usize;

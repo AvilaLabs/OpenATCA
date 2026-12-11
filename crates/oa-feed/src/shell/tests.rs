@@ -3082,6 +3082,72 @@ fn push_compaction_allowance_is_exact_at_the_limit_and_refused_one_below() {
     assert_eq!(r.buffered_len(), 500 + free + 1);
 }
 
+// Derivation: after a frame of 5 bytes of payload is taken and the first 500 bytes of a 1,000-byte
+// payload frame are held, 500 bytes sit behind the consumed frame, so a compaction moves 500 bytes:
+// an allowance of 499 refuses it and changes nothing, 500 passes, and the held bytes then start
+// at the buffer's first byte with the rest of the second frame completing it. Nothing held, or
+// the held bytes already at the start, is no move and charges nothing.
+// REQ: OA-FEED-182
+#[test]
+fn compaction_moves_the_held_bytes_to_the_start_for_exactly_their_count() {
+    let first = msg(1, b"first");
+    let second = msg(2, &[7u8; 1000]);
+    let partial = &second[..500];
+    let mut buf = big_buf();
+    let mut r = FrameReader::new(&mut buf).unwrap();
+    let wire = cat(&[&first, partial]);
+    assert_eq!(
+        r.push_with_budget(&wire, fresh_budget(MAX_FRAME_LEN)),
+        Ok(wire.len())
+    );
+    let mut none = fresh_budget(MAX_FRAME_LEN);
+    assert_eq!(r.compact_with_remaining_budget(&mut none), Ok(()));
+    assert_eq!(r.work_stats().compacted_bytes, 0, "held from the start");
+    assert_eq!(
+        r.next_with_budget(fresh_budget(MAX_FRAME_LEN))
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .seq,
+        1
+    );
+    assert_eq!(r.buffered_len(), partial.len());
+    let mut below = crate::FrameWorkBudget {
+        compacted_bytes: 499,
+        ..fresh_budget(MAX_FRAME_LEN)
+    };
+    let refusal = r.compact_with_remaining_budget(&mut below).unwrap_err();
+    assert_eq!(refusal.kind, crate::FrameWorkKind::CompactedBytes);
+    assert_eq!((refusal.required, refusal.available), (500, 499));
+    assert_eq!(below.compacted_bytes, 499);
+    assert_eq!(r.work_stats().compacted_bytes, 0);
+    let mut exact = crate::FrameWorkBudget {
+        compacted_bytes: 500,
+        ..fresh_budget(MAX_FRAME_LEN)
+    };
+    assert_eq!(r.compact_with_remaining_budget(&mut exact), Ok(()));
+    assert_eq!(exact.compacted_bytes, 0);
+    assert_eq!(r.work_stats().compacted_bytes, 500);
+    assert_eq!(r.buffered_len(), partial.len());
+    // Held at the start now: a second call moves and charges nothing.
+    let mut again = crate::FrameWorkBudget {
+        compacted_bytes: 0,
+        ..fresh_budget(MAX_FRAME_LEN)
+    };
+    assert_eq!(r.compact_with_remaining_budget(&mut again), Ok(()));
+    assert_eq!(r.work_stats().compacted_bytes, 500);
+    // The rest of the second frame completes it, with its offset in the stream unchanged.
+    assert_eq!(r.push(&second[500..]), second.len() - 500);
+    let f = r.next().unwrap().unwrap();
+    assert_eq!((f.seq, f.offset, f.payload.len()), (2, first.len() as u64, 1000));
+    assert!(f.payload.iter().all(|&b| b == 7));
+    // Everything taken: the next call finds nothing held and only resets the reader.
+    let mut spare = fresh_budget(MAX_FRAME_LEN);
+    assert_eq!(r.compact_with_remaining_budget(&mut spare), Ok(()));
+    assert_eq!(r.buffered_len(), 0);
+    assert_eq!(r.work_stats().compacted_bytes, 500);
+}
+
 // REQ: OA-FEED-184
 #[test]
 fn resync_scan_allowance_is_exact_at_avail_minus_three_and_refused_below() {
