@@ -16,12 +16,18 @@ def write(path: Path, text: str = "") -> None:
 class Discovery(unittest.TestCase):
     def test_every_source_binary_is_listed(self):
         # A bin file added anywhere in a member must show up: scan the tree independently.
+        # Paths the root workspace excludes (tools/oa-bundle-sign builds aws-lc on its own) are out of scope.
         listed = set(r.workspace_bins(REPO))
+        excluded = {REPO / e for e in r._manifest(REPO / "Cargo.toml")["workspace"].get("exclude", [])}
         on_disk = set()
         for main in list((REPO / "crates").glob("*/src/main.rs")) + list((REPO / "tools").glob("*/src/main.rs")):
+            if main.parents[1] in excluded:
+                continue
             if "[[bin]]" not in (main.parents[1] / "Cargo.toml").read_text(encoding="utf-8"):
                 on_disk.add(main.parents[1].name)
         for src in list((REPO / "crates").glob("*/src/bin/*.rs")) + list((REPO / "tools").glob("*/src/bin/*.rs")):
+            if src.parents[2] in excluded:
+                continue
             if f"src/bin/{src.name}" not in (src.parents[2] / "Cargo.toml").read_text(encoding="utf-8"):
                 on_disk.add(src.stem)
         self.assertTrue(on_disk <= listed, sorted(on_disk - listed))
