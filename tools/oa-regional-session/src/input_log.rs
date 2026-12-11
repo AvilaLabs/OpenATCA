@@ -1834,6 +1834,53 @@ impl<W: Write> SessionLog<W> {
     /// disk before the input it follows. A failed sync is read at the next input and closes the
     /// log where it stands; every input goes on being applied.
     fn apply_live_grouped(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+        // Entry audit records written by the input are not synced here: their sync goes to the
+        // writer, behind the input's own record, and the input is acknowledged once it has run.
+        oa_audit_log::shell::defer_syncs(true);
+        let applied = self.apply_live_grouped_inner(runtime, input);
+        oa_audit_log::shell::defer_syncs(false);
+        self.hand_over_audit_sync();
+        applied
+    }
+
+    /// Hands the writer the sync of the audit chain's records the last input wrote, if it wrote
+    /// any, and waits for it: the input is acknowledged only once its audit record is on disk.
+    /// A sync that fails closes the log where it stands, as any failed sync does.
+    fn hand_over_audit_sync(&mut self) {
+        let Some(job) = oa_audit_log::shell::take_deferred_syncs() else {
+            return;
+        };
+        let Some(writer) = self.writer.as_mut() else {
+            let _ = job();
+            return;
+        };
+        let outcome = writer.submit_audit(job).and_then(|number| {
+            let waited = std::time::Instant::now();
+            let done = writer.wait_for_audit(number);
+            let (queue_ns, sync_ns) = writer.last_timing();
+            crate::wait_split::note_audit_wait(
+                crate::wait_split::since_ns(waited),
+                queue_ns,
+                sync_ns,
+            );
+            done
+        });
+        if let Err(reason) = outcome {
+            if self.stop.is_none() {
+                let error = self.log.fail_sync(reason);
+                self.stop = Some(LogStop {
+                    records: self.log.records(),
+                    reason: error.text(),
+                });
+            }
+        }
+    }
+
+    fn apply_live_grouped_inner(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        input: &LogInput,
+    ) -> Applied {
         self.take_writer_failure();
         let prepare = match self.prepare {
             Some(prepare) if self.stop.is_none() && closes_cutoff(input) => prepare,

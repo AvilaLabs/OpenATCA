@@ -310,7 +310,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   makes the step wait for room and the wait is a missed deadline if it passes the second: no record is dropped.
   A step that can write the entry audit file (an operator entry in the batch, with the audit configured) waits
   until its own record is on disk before it writes the audit record, so no audit record is durable before its
-  input and an audited command is acknowledged only after its record is durable. A clean stop drains the
+  input and an audited command is acknowledged only after its record is durable. The step does not sync the entry audit chain: it writes the record, with the same bytes and hash links as before, and
+  hands the file's sync to the writer, behind the input's own sync; the input is acknowledged once that sync has
+  run, and only that input waits. A sync of the audit chain that fails closes the log where it stands. A clean stop drains the
   writer and syncs before the run reports done; a sync that failed is read at the next input and closes the log
   where it stands, as any failed write does. `input_log_recover` recovers a log after a crash without applying
   it: the records up to the last whole, hash-linked one, the bytes cut after them and the chain digest it ends

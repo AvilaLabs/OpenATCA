@@ -13,6 +13,9 @@ static LOG_QUEUE_NS: AtomicU64 = AtomicU64::new(0);
 static LOG_SYNC_NS: AtomicU64 = AtomicU64::new(0);
 static LOG_WAIT_NS: AtomicU64 = AtomicU64::new(0);
 static AUDIT_NS: AtomicU64 = AtomicU64::new(0);
+static AUDIT_WAIT_NS: AtomicU64 = AtomicU64::new(0);
+static AUDIT_QUEUE_NS: AtomicU64 = AtomicU64::new(0);
+static AUDIT_SYNC_NS: AtomicU64 = AtomicU64::new(0);
 
 /// The time an audited step spent in each wait, nanoseconds.
 // A7.2: cold struct, size guard waived; one per measured command.
@@ -25,8 +28,14 @@ pub struct Split {
     pub log_sync_ns: u64,
     /// The step's own time waiting for that cutoff to be durable.
     pub log_wait_ns: u64,
-    /// The step's time in the entry audit chain's append, the chain's sync in it.
+    /// The step's time in the entry audit chain's append: the write, with the sync left to the
+    /// writer.
     pub audit_ns: u64,
+    /// The step's time waiting for the audit chain's sync to run, and that sync's time in the
+    /// writer's queue and in the fdatasync itself.
+    pub audit_wait_ns: u64,
+    pub audit_queue_ns: u64,
+    pub audit_sync_ns: u64,
 }
 
 /// One audited cutoff's wait on the writer: how long the step waited, and the queue and sync time
@@ -35,6 +44,14 @@ pub(crate) fn note_log_wait(wait_ns: u64, queue_ns: u64, sync_ns: u64) {
     LOG_WAIT_NS.fetch_add(wait_ns, Ordering::Relaxed);
     LOG_QUEUE_NS.fetch_add(queue_ns, Ordering::Relaxed);
     LOG_SYNC_NS.fetch_add(sync_ns, Ordering::Relaxed);
+}
+
+/// One wait on the audit chain's sync: how long the step waited, and the queue and sync time of
+/// the job it waited for.
+pub(crate) fn note_audit_wait(wait_ns: u64, queue_ns: u64, sync_ns: u64) {
+    AUDIT_WAIT_NS.fetch_add(wait_ns, Ordering::Relaxed);
+    AUDIT_QUEUE_NS.fetch_add(queue_ns, Ordering::Relaxed);
+    AUDIT_SYNC_NS.fetch_add(sync_ns, Ordering::Relaxed);
 }
 
 /// One append to the entry audit chain.
@@ -49,6 +66,9 @@ pub fn take() -> Split {
         log_sync_ns: LOG_SYNC_NS.swap(0, Ordering::Relaxed),
         log_wait_ns: LOG_WAIT_NS.swap(0, Ordering::Relaxed),
         audit_ns: AUDIT_NS.swap(0, Ordering::Relaxed),
+        audit_wait_ns: AUDIT_WAIT_NS.swap(0, Ordering::Relaxed),
+        audit_queue_ns: AUDIT_QUEUE_NS.swap(0, Ordering::Relaxed),
+        audit_sync_ns: AUDIT_SYNC_NS.swap(0, Ordering::Relaxed),
     }
 }
 

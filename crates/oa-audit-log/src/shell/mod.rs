@@ -447,6 +447,50 @@ fn append_record(path: &Path, expected: Checkpoint, event: Event) -> Result<Reco
     append_chain(path, expected, None, None, event).map(|(_, record, _)| record)
 }
 
+thread_local! {
+    /// Whether appends on this thread leave the file's sync to the caller (see [`defer_syncs`]).
+    static DEFER_SYNCS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The files appended to while deferring, each with a record written and not yet synced.
+    static DEFERRED: std::cell::RefCell<Vec<File>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A sync left to the caller: runs where it is sent, and is `Ok` when the records written before
+/// it are on disk.
+pub type DeferredSync = Box<dyn FnOnce() -> io::Result<()> + Send + 'static>;
+
+/// From now on, until it is turned off, an append on this thread writes its record but does not
+/// sync the file: the file is handed back by [`take_deferred_syncs`] as a sync for the caller to
+/// run, on another thread if it likes (row w2-66, OA-REG-078). The record's bytes, the chain and
+/// the checks are those of an append that syncs; only the time of the sync differs. Until the sync
+/// has run the record may be lost in a crash, and the caller must not say it is recorded before.
+pub fn defer_syncs(on: bool) {
+    DEFER_SYNCS.with(|flag| flag.set(on));
+}
+
+/// The syncs of the appends made on this thread since the last call, as one job that syncs every
+/// file they wrote, or `None` when there were none.
+pub fn take_deferred_syncs() -> Option<DeferredSync> {
+    let files = DEFERRED.with(|held| std::mem::take(&mut *held.borrow_mut()));
+    if files.is_empty() {
+        return None;
+    }
+    Some(Box::new(move || {
+        for file in &files {
+            file.sync_all()?;
+        }
+        Ok(())
+    }))
+}
+
+/// Keeps `file` for a deferred sync. The lock the append took is let go first: the file the sync
+/// holds shares it, and would keep the log locked against the next append until the sync ran.
+fn keep_for_sync(file: &File) -> io::Result<()> {
+    let copy = file.try_clone()?;
+    file.unlock()?;
+    DEFERRED.with(|held| held.borrow_mut().push(copy));
+    Ok(())
+}
+
 /// As [`append_record`], with an optional record before `event` written in the same append: the
 /// pair is verified, written and synced as one, and rolled back together.
 ///
@@ -523,6 +567,10 @@ fn append_chain(
             return Err(io::Error::other("write refused by the test"));
         }
         file.write_all(&bytes)?;
+        if DEFER_SYNCS.with(std::cell::Cell::get) {
+            // A file that cannot be kept is synced now, as an append does without deferral.
+            return keep_for_sync(file).or_else(|_| file.sync_all());
+        }
         file.sync_all()
     })
     .map_err(|failure| {
@@ -1660,6 +1708,43 @@ mod tests {
         assert!(cut_torn_tail(&file).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), forged, "nothing was cut");
         let _ = std::fs::remove_file(file);
+    }
+
+    // Derivation: three events appended with the sync deferred leave the same bytes as three
+    // appended with it, because only the time of the sync differs. The file is not left locked by
+    // the deferral (the second and third appends meet no "locked" refusal though the first one's sync
+    // has not run), one job covers all three, and the job runs once and is then gone.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_deferred_sync_leaves_the_bytes_of_a_synced_append_and_the_log_unlocked() {
+        let plain = path("sync-plain");
+        let deferred = path("sync-deferred");
+        let _ = std::fs::remove_file(&plain);
+        let _ = std::fs::remove_file(&deferred);
+        let mut at = oa_audit_core::genesis();
+        for n in 0..3 {
+            at = append(&plain, at, numbered_event(n)).unwrap();
+        }
+        let mut later = oa_audit_core::genesis();
+        defer_syncs(true);
+        for n in 0..3 {
+            later = append(&deferred, later, numbered_event(n)).unwrap();
+        }
+        defer_syncs(false);
+        let job = take_deferred_syncs().expect("the appends left a sync");
+        assert_eq!(later, at);
+        assert_eq!(
+            std::fs::read(&plain).unwrap(),
+            std::fs::read(&deferred).unwrap()
+        );
+        job().unwrap();
+        assert!(take_deferred_syncs().is_none());
+        // With the deferral off an append syncs as before and leaves nothing to take.
+        later = append(&deferred, later, numbered_event(3)).unwrap();
+        assert_eq!(later.count, 4);
+        assert!(take_deferred_syncs().is_none());
+        let _ = std::fs::remove_file(plain);
+        let _ = std::fs::remove_file(deferred);
     }
 
     // Derivation: a chain of three records, the last of them altered in any one byte. Whatever the

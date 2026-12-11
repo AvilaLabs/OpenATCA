@@ -562,22 +562,31 @@ fn split_lines(splits: &[AuditedWait]) -> String {
     if splits.is_empty() {
         return String::new();
     }
-    let parts: [(&str, Part); 6] = [
+    let parts: [(&str, Part); 9] = [
         (
-            "writer queue (alignment with the batch and the syncs ahead)",
+            "input log: writer queue (alignment with the batch and the syncs ahead)",
             |x| x.0.log_queue_ns,
         ),
-        ("writer fdatasync", |x| x.0.log_sync_ns),
-        ("step waiting for the log", |x| x.0.log_wait_ns),
-        ("audit chain append and its sync", |x| x.0.audit_ns),
-        (
-            "else (response less the log wait and the audit append)",
-            |x| {
-                x.1.saturating_sub(x.0.log_wait_ns.saturating_add(x.0.audit_ns))
-            },
-        ),
+        ("input log: writer fdatasync", |x| x.0.log_sync_ns),
+        ("input log: step waiting for it", |x| x.0.log_wait_ns),
+        ("audit chain: write by the step (no sync)", |x| x.0.audit_ns),
+        ("audit chain: sync waiting in the writer's queue", |x| {
+            x.0.audit_queue_ns
+        }),
+        ("audit chain: writer sync", |x| x.0.audit_sync_ns),
+        ("audit chain: step waiting for the sync", |x| {
+            x.0.audit_wait_ns
+        }),
+        ("else (response less the waits above)", |x| {
+            x.1.saturating_sub(
+                x.0.log_wait_ns
+                    .saturating_add(x.0.audit_ns)
+                    .saturating_add(x.0.audit_wait_ns),
+            )
+        }),
         ("response", |x| x.1),
     ];
+
     let mut out = String::from("audited wait split\tpart\tp50_ms\tp95_ms\tmax_ms\n");
     for (name, get) in parts {
         let mut v: Vec<u64> = splits.iter().map(get).collect();

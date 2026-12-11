@@ -36,6 +36,8 @@ struct Shared {
     durable_records: AtomicU64,
     /// The first sync that failed, or the writer's panic: the log closes where it stands.
     failure: Mutex<Option<String>>,
+    /// Syncs of the entry audit chain that have finished (see [`SyncWriter::submit_audit`]).
+    audit_done: AtomicU64,
     /// The queue time and the sync time of the cutoff last finished, nanoseconds (measurement).
     last_queue_ns: AtomicU64,
     last_sync_ns: AtomicU64,
@@ -86,10 +88,11 @@ pub struct Drained {
 
 /// The writer thread and the caller's side of it. A7.2: cold struct; one per log.
 pub struct SyncWriter {
-    send: Option<SyncSender<(SyncJob, u64, Instant)>>,
+    send: Option<SyncSender<(SyncJob, u64, Instant, bool)>>,
     shared: Arc<Shared>,
     handle: Option<std::thread::JoinHandle<()>>,
     requested: u64,
+    audit_requested: u64,
     behind: BehindSummary,
     raised: bool,
 }
@@ -100,17 +103,18 @@ impl SyncWriter {
         let shared = Arc::new(Shared {
             durable_cutoffs: AtomicU64::new(0),
             durable_records: AtomicU64::new(0),
+            audit_done: AtomicU64::new(0),
             last_queue_ns: AtomicU64::new(0),
             last_sync_ns: AtomicU64::new(0),
             failure: Mutex::new(None),
             done: Condvar::new(),
         });
-        let (send, receive) = sync_channel::<(SyncJob, u64, Instant)>(CHANNEL_CUTOFFS);
+        let (send, receive) = sync_channel::<(SyncJob, u64, Instant, bool)>(CHANNEL_CUTOFFS);
         let theirs = Arc::clone(&shared);
         let handle = std::thread::Builder::new()
             .name("input-log-sync".into())
             .spawn(move || {
-                for (job, records, queued) in receive {
+                for (job, records, queued, audit) in receive {
                     if theirs.failure().is_some() {
                         // After a failure nothing more is claimed durable; the queue is emptied
                         // so no caller waits on a full channel.
@@ -124,8 +128,12 @@ impl SyncWriter {
                         Ok(Ok(())) => {
                             theirs.last_queue_ns.store(queue_ns, Ordering::Relaxed);
                             theirs.last_sync_ns.store(sync_ns, Ordering::Relaxed);
-                            theirs.durable_records.store(records, Ordering::Release);
-                            theirs.durable_cutoffs.fetch_add(1, Ordering::Release);
+                            if audit {
+                                theirs.audit_done.fetch_add(1, Ordering::Release);
+                            } else {
+                                theirs.durable_records.store(records, Ordering::Release);
+                                theirs.durable_cutoffs.fetch_add(1, Ordering::Release);
+                            }
                             // Wake under the lock, so a waiter cannot miss it between its check
                             // and its wait.
                             drop(
@@ -146,6 +154,7 @@ impl SyncWriter {
             shared,
             handle: Some(handle),
             requested: 0,
+            audit_requested: 0,
             behind: BehindSummary::default(),
             raised: false,
         })
@@ -158,7 +167,7 @@ impl SyncWriter {
         let Some(send) = self.send.as_ref() else {
             return Err("the sync writer is finished".into());
         };
-        match send.try_send((job, records, Instant::now())) {
+        match send.try_send((job, records, Instant::now(), false)) {
             Ok(()) => {}
             Err(TrySendError::Full(item)) => {
                 self.behind.full_waits = self.behind.full_waits.saturating_add(1);
@@ -169,6 +178,20 @@ impl SyncWriter {
         }
         self.requested = self.requested.saturating_add(1);
         Ok(self.requested)
+    }
+
+    /// Hands over the sync of the entry audit chain's file(s) for the records an input wrote, and
+    /// returns its number among the audit syncs (counting from 1). It runs after every sync handed
+    /// over before it, so the input's own record is on disk first. It is not a cutoff: it does not
+    /// count toward the lag or the durable cutoffs. A full channel makes this wait for room.
+    pub fn submit_audit(&mut self, job: SyncJob) -> Result<u64, String> {
+        let Some(send) = self.send.as_ref() else {
+            return Err("the sync writer is finished".into());
+        };
+        send.send((job, 0, Instant::now(), true))
+            .map_err(|_| "the sync writer stopped".to_string())?;
+        self.audit_requested = self.audit_requested.saturating_add(1);
+        Ok(self.audit_requested)
     }
 
     /// Earlier cutoffs not yet on disk, as of now; call it before [`SyncWriter::submit`] for the
@@ -214,6 +237,15 @@ impl SyncWriter {
 
     /// Waits until cutoff `cutoff` is on disk. `Err` is the failure that came first.
     pub fn wait_for(&self, cutoff: u64) -> Result<(), String> {
+        self.wait_on(&self.shared.durable_cutoffs, cutoff)
+    }
+
+    /// Waits until audit sync number `audit` has run. `Err` is the failure that came first.
+    pub fn wait_for_audit(&self, audit: u64) -> Result<(), String> {
+        self.wait_on(&self.shared.audit_done, audit)
+    }
+
+    fn wait_on(&self, counter: &AtomicU64, cutoff: u64) -> Result<(), String> {
         let mut slot = self
             .shared
             .failure
@@ -223,7 +255,7 @@ impl SyncWriter {
         #[cfg(test)]
         let give_up = Instant::now() + std::time::Duration::from_secs(30);
         loop {
-            if self.shared.durable_cutoffs.load(Ordering::Acquire) >= cutoff {
+            if counter.load(Ordering::Acquire) >= cutoff {
                 return Ok(());
             }
             #[cfg(test)]

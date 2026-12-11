@@ -394,3 +394,98 @@ fn a_log_behind_line_shown_live_is_a_record_and_a_replay_gives_the_same_evidence
     let replayed: Vec<_> = replayed.iter().map(Evidence::line).collect();
     assert_eq!(live, replayed);
 }
+
+/// An operator command the session audits (refused for want of an open alert, which is audited too).
+fn pair_command(second: i64) -> LogInput {
+    LogInput::AlertControl(crate::alert_control::AlertControlCommand {
+        principal: 51,
+        time_ns: u64::try_from(second * 1_000_000_000).unwrap(),
+        reason: "SECTOR COORDINATION".to_owned(),
+        role: None,
+        request: crate::alert_control::AlertControlRequest::PairSuppress {
+            addr_a: 1,
+            addr_b: 2,
+            duration_ns: 60_000_000_000,
+        },
+    })
+}
+
+// Derivation: an audited command is not a cutoff, so its record on the entry audit chain is the
+// one thing it waits for. With the writer held on an earlier sync, the command's record is written
+// (the file exists) but its sync queues behind the held one, so the call does not return; when the
+// gate opens it does. The step that makes the command never syncs.
+// REQ: OA-REG-078
+#[test]
+fn an_audit_record_is_acknowledged_only_once_its_sync_has_run_on_the_writer() {
+    let dir = std::env::temp_dir().join(format!("oa-group-audit-sync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut runtime, _, path) = audited(&dir);
+    let mut gate = gated(&runtime);
+    let release = gate.session.hold_writer_for_test();
+    let released = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| {
+            gate.session.apply_live(&mut runtime, &pair_command(1));
+            released.store(true, Ordering::SeqCst);
+        });
+        wait_until("the audit record to be written", || path.exists());
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            assert!(
+                !released.load(Ordering::SeqCst),
+                "acknowledged before its sync"
+            );
+            std::thread::yield_now();
+        }
+        release.send(()).unwrap();
+        call.join().unwrap();
+    });
+    assert!(released.load(Ordering::SeqCst));
+    assert!(gate.session.stop().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: leaving the audit chain's sync to the writer changes when the disk is told, not what
+// is written. The same three commands and two steps through the sequential form and through the
+// group commit leave the same bytes in the audit file, record for record.
+// REQ: OA-REG-078
+#[test]
+fn the_audit_chain_has_the_bytes_of_the_sequential_form_when_its_sync_is_left_to_the_writer() {
+    let mut files = Vec::new();
+    for grouped in [false, true] {
+        let dir = std::env::temp_dir().join(format!(
+            "oa-group-audit-bytes-{grouped}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut runtime, _, path) = audited(&dir);
+        let mut session = SessionLog::durable(
+            regional_adaptation_sha256(&runtime),
+            Vec::new(),
+            100,
+            1 << 26,
+        )
+        .unwrap();
+        if grouped {
+            session.group_commit().unwrap();
+        }
+        let plain = steps(2);
+        for input in [
+            pair_command(1),
+            plain[0].clone(),
+            pair_command(2),
+            pair_command(3),
+            plain[1].clone(),
+        ] {
+            session.apply_live(&mut runtime, &input);
+        }
+        session.drain_writer();
+        // seal-allow: test reads back a file it wrote in its temp dir
+        files.push(std::fs::read(&path).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    assert!(files[0].len() > 500, "{} bytes", files[0].len());
+    assert_eq!(files[0], files[1]);
+}
