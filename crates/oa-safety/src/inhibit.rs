@@ -1591,4 +1591,386 @@ mod id_tests {
         t.next_id = u32::MAX;
         assert_eq!(pair(&mut t, 10 * S), 2);
     }
+
+    const TEXT: AlertControlText<'static> = AlertControlText {
+        reason: "COORDINATED",
+        author: "SUP A",
+    };
+
+    // The pair 5, 9 for the alert that began at 4 s, in force from `start` to `end`, made at 10 s.
+    fn pair_at(t: &mut InhibitTable, start: i64, end: i64) -> Result<u32, InhibitError> {
+        pair_with(t, 5, 9, 4 * S, start * S, end * S)
+    }
+
+    fn pair_with(
+        t: &mut InhibitTable,
+        addr_a: u32,
+        addr_b: u32,
+        alert_start_ns: i64,
+        start_ns: i64,
+        end_ns: i64,
+    ) -> Result<u32, InhibitError> {
+        let r = PairSuppressRequest {
+            addr_a,
+            addr_b,
+            alert_start_ns,
+            start_ns,
+            end_ns,
+            text: TEXT,
+        };
+        pair_suppress_create(t, &config(), &r, 10 * S)
+    }
+
+    fn group_at(
+        t: &mut InhibitTable,
+        members: &[u32],
+        start: i64,
+        end: i64,
+    ) -> Result<u32, InhibitError> {
+        group_text(t, members, start * S, end * S, TEXT)
+    }
+
+    fn group_text(
+        t: &mut InhibitTable,
+        members: &[u32],
+        start_ns: i64,
+        end_ns: i64,
+        text: AlertControlText<'_>,
+    ) -> Result<u32, InhibitError> {
+        let r = GroupSuppressRequest {
+            members,
+            start_ns,
+            end_ns,
+            purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+            text,
+        };
+        group_suppress_create(t, &config(), &r, 10 * S)
+    }
+
+    // The lookup budget a caller must supply is the whole of the bounded control tables.
+    // REQ: OA-SAF-023
+    #[test]
+    fn the_control_lookup_budget_is_every_pair_and_group_slot() {
+        assert_eq!(CONTROL_LOOKUP_WORK_MAX, 128 + 16 * 64);
+    }
+
+    // An identifier held only by a pair control, or only by a group control, is passed over.
+    // REQ: OA-SAF-011
+    #[test]
+    fn an_identifier_held_by_one_kind_of_control_is_passed_over() {
+        let mut t = inhibits_new();
+        assert_eq!(pair_at(&mut t, 20, 30), Ok(1));
+        t.next_id = 1;
+        assert_eq!(free_id(&t), Some(2));
+        let mut t = inhibits_new();
+        assert_eq!(group_at(&mut t, &[5, 9], 20, 30), Ok(1));
+        t.next_id = 1;
+        assert_eq!(free_id(&t), Some(2));
+    }
+
+    // The next identifier after a control is the one after its own.
+    // REQ: OA-SAF-011
+    #[test]
+    fn a_control_leaves_the_next_identifier_after_its_own() {
+        let mut t = inhibits_new();
+        t.next_id = 7;
+        assert_eq!(pair_at(&mut t, 20, 30), Ok(7));
+        assert_eq!(t.next_id, 8);
+        assert_eq!(group_at(&mut t, &[5, 9], 20, 30), Ok(8));
+        assert_eq!(t.next_id, 9);
+    }
+
+    // The reason and the author are kept as given, and a text exactly as long as its field is
+    // accepted while one byte more is refused.
+    // REQ: OA-SAF-021, OA-SAF-022
+    #[test]
+    fn control_texts_are_kept_and_the_field_length_is_exact() {
+        let mut t = inhibits_new();
+        assert_eq!(pair_at(&mut t, 20, 30), Ok(1));
+        assert_eq!(text_of(&pair_suppressions(&t)[0].reason), "COORDINATED");
+        assert_eq!(text_of(&pair_suppressions(&t)[0].author), "SUP A");
+        assert_eq!(group_at(&mut t, &[5, 9], 20, 30), Ok(2));
+        assert_eq!(text_of(&group_suppressions(&t)[0].reason), "COORDINATED");
+        assert_eq!(text_of(&group_suppressions(&t)[0].author), "SUP A");
+        let reason = "R".repeat(REASON_BYTES);
+        let author = "A".repeat(AUTHOR_BYTES);
+        let full = AlertControlText {
+            reason: &reason,
+            author: &author,
+        };
+        assert!(group_text(&mut t, &[6, 9], 20 * S, 30 * S, full).is_ok());
+        assert_eq!(text_of(&group_suppressions(&t)[1].reason), reason.as_str());
+        assert_eq!(text_of(&group_suppressions(&t)[1].author), author.as_str());
+        let long_reason = "R".repeat(REASON_BYTES + 1);
+        let long_author = "A".repeat(AUTHOR_BYTES + 1);
+        for text in [
+            AlertControlText {
+                reason: &long_reason,
+                author: "SUP A",
+            },
+            AlertControlText {
+                reason: "COORDINATED",
+                author: &long_author,
+            },
+        ] {
+            assert!(matches!(
+                group_text(&mut t, &[7, 9], 20 * S, 30 * S, text),
+                Err(InhibitError::BadText(_))
+            ));
+        }
+    }
+
+    // A control is refused unless its window is finite, ends after now and is within the limit,
+    // and each condition alone refuses it.
+    // REQ: OA-SAF-021
+    #[test]
+    fn a_control_window_must_be_non_empty_end_after_now_and_fit_the_limit() {
+        let mut t = inhibits_new();
+        let bad = InhibitError::BadAlertControl;
+        // End at or before the start, the end before now, the end at now.
+        assert_eq!(pair_at(&mut t, 30, 20), Err(bad.clone()));
+        assert_eq!(pair_at(&mut t, 20, 20), Err(bad.clone()));
+        assert_eq!(pair_at(&mut t, 2, 5), Err(bad.clone()));
+        assert_eq!(pair_at(&mut t, 2, 10), Err(bad.clone()));
+        // Longer than the limit by one nanosecond, and no limit configured, or none above zero.
+        let limit = 8 * 3600 * S;
+        assert_eq!(
+            pair_with(&mut t, 5, 9, 4 * S, 20 * S, 20 * S + limit + 1),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            pair_with(&mut t, 5, 9, 4 * S, 20 * S, 20 * S + limit),
+            Ok(1)
+        );
+        let r = PairSuppressRequest {
+            addr_a: 6,
+            addr_b: 9,
+            alert_start_ns: 4 * S,
+            start_ns: 20 * S,
+            end_ns: 30 * S,
+            text: TEXT,
+        };
+        let mut none = config();
+        none.max_alert_suppression_ns = None;
+        assert_eq!(
+            pair_suppress_create(&mut t, &none, &r, 10 * S),
+            Err(bad.clone())
+        );
+        none.max_alert_suppression_ns = Some(0);
+        assert_eq!(pair_suppress_create(&mut t, &none, &r, 10 * S), Err(bad));
+        // A window that ends just after now is accepted.
+        assert_eq!(pair_with(&mut t, 6, 9, 4 * S, 2 * S, 11 * S), Ok(2));
+        assert_eq!(alert_control_refused(&t), 7);
+    }
+
+    // A pair is two distinct non-zero aircraft, the alert cannot begin after now, and the same
+    // alert may not be controlled twice over overlapping windows.
+    // REQ: OA-SAF-021
+    #[test]
+    fn a_pair_control_names_two_aircraft_and_an_alert_that_has_begun() {
+        let mut t = inhibits_new();
+        let bad = InhibitError::BadAlertControl;
+        assert_eq!(
+            pair_with(&mut t, 0, 9, 4 * S, 20 * S, 30 * S),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            pair_with(&mut t, 9, 0, 4 * S, 20 * S, 30 * S),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            pair_with(&mut t, 0, 0, 4 * S, 20 * S, 30 * S),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            pair_with(&mut t, 9, 9, 4 * S, 20 * S, 30 * S),
+            Err(bad.clone())
+        );
+        // The alert begins after now, with a valid window, and an invalid window with an alert
+        // that has begun.
+        assert_eq!(
+            pair_with(&mut t, 5, 9, 11 * S, 20 * S, 30 * S),
+            Err(bad.clone())
+        );
+        assert_eq!(pair_with(&mut t, 5, 9, 4 * S, 30 * S, 20 * S), Err(bad));
+        // Beginning exactly now is a begun alert; given in either order, the pair is one pair.
+        assert_eq!(pair_with(&mut t, 9, 5, 10 * S, 20 * S, 30 * S), Ok(1));
+        assert_eq!(
+            (
+                pair_suppressions(&t)[0].addr_a,
+                pair_suppressions(&t)[0].addr_b
+            ),
+            (5, 9)
+        );
+        assert_eq!(alert_control_refused(&t), 6);
+    }
+
+    // Windows that only touch do not overlap; any that share time do, for one pair and alert.
+    // REQ: OA-SAF-021
+    #[test]
+    fn pair_control_windows_overlap_only_when_they_share_time() {
+        let mut t = inhibits_new();
+        assert_eq!(pair_at(&mut t, 20, 30), Ok(1));
+        let bad = InhibitError::BadAlertControl;
+        assert_eq!(pair_at(&mut t, 25, 35), Err(bad.clone()));
+        assert_eq!(pair_at(&mut t, 15, 25), Err(bad.clone()));
+        assert_eq!(pair_at(&mut t, 15, 35), Err(bad.clone()));
+        assert_eq!(pair_at(&mut t, 22, 28), Err(bad));
+        assert_eq!(pair_at(&mut t, 30, 40), Ok(2));
+        assert_eq!(pair_at(&mut t, 12, 20), Ok(3));
+        // Another alert start or another pair is no overlap.
+        assert_eq!(pair_with(&mut t, 5, 9, 5 * S, 20 * S, 30 * S), Ok(4));
+        assert_eq!(pair_with(&mut t, 5, 8, 4 * S, 20 * S, 30 * S), Ok(5));
+    }
+
+    // A group is two to 64 distinct non-zero aircraft, kept in address order.
+    // REQ: OA-SAF-022
+    #[test]
+    fn a_group_control_keeps_its_members_sorted_and_refuses_bad_sets() {
+        let mut t = inhibits_new();
+        let bad = InhibitError::BadAlertControl;
+        assert_eq!(group_at(&mut t, &[30, 10, 20, 25], 20, 30), Ok(1));
+        assert_eq!(&group_suppressions(&t)[0].members[..4], &[10, 20, 25, 30]);
+        assert_eq!(group_suppressions(&t)[0].member_count, 4);
+        assert_eq!(group_at(&mut t, &[], 20, 30), Err(bad.clone()));
+        assert_eq!(group_at(&mut t, &[7], 20, 30), Err(bad.clone()));
+        assert_eq!(group_at(&mut t, &[7, 0], 20, 30), Err(bad.clone()));
+        assert_eq!(group_at(&mut t, &[7, 7], 20, 30), Err(bad.clone()));
+        assert_eq!(group_at(&mut t, &[7, 9, 7], 20, 30), Err(bad.clone()));
+        assert_eq!(group_at(&mut t, &[9, 7, 8, 9], 20, 30), Err(bad.clone()));
+        // The largest set is accepted, and one more is refused as too large before its text.
+        let max: Vec<u32> = (1..=GROUP_TRACK_CAP as u32).rev().collect();
+        assert_eq!(group_at(&mut t, &max, 20, 30), Ok(2));
+        assert_eq!(
+            &group_suppressions(&t)[1].members[..],
+            &(1..=GROUP_TRACK_CAP as u32).collect::<Vec<_>>()[..]
+        );
+        let over: Vec<u32> = (1..=GROUP_TRACK_CAP as u32 + 1).collect();
+        let empty_reason = AlertControlText {
+            reason: "",
+            author: "SUP A",
+        };
+        assert_eq!(
+            group_text(&mut t, &over, 20 * S, 30 * S, empty_reason),
+            Err(bad.clone())
+        );
+        assert_eq!(alert_control_refused(&t), 7);
+    }
+
+    // Windows that only touch do not overlap; any that share time do, for one member set.
+    // REQ: OA-SAF-022
+    #[test]
+    fn group_control_windows_overlap_only_when_they_share_time() {
+        let mut t = inhibits_new();
+        assert_eq!(group_at(&mut t, &[5, 9], 20, 30), Ok(1));
+        let bad = InhibitError::BadAlertControl;
+        assert_eq!(group_at(&mut t, &[9, 5], 25, 35), Err(bad.clone()));
+        assert_eq!(group_at(&mut t, &[5, 9], 15, 25), Err(bad.clone()));
+        assert_eq!(group_at(&mut t, &[5, 9], 15, 35), Err(bad.clone()));
+        assert_eq!(group_at(&mut t, &[5, 9], 22, 28), Err(bad));
+        assert_eq!(group_at(&mut t, &[5, 9], 30, 40), Ok(2));
+        assert_eq!(group_at(&mut t, &[5, 9], 12, 20), Ok(3));
+        // Another set, a larger one or a smaller one, is no overlap.
+        assert_eq!(group_at(&mut t, &[5, 8], 20, 30), Ok(4));
+        assert_eq!(group_at(&mut t, &[5, 9, 11], 20, 30), Ok(5));
+    }
+
+    // The lookup refusals start at none, and so do the refusals of the area table.
+    // REQ: OA-SAF-011
+    #[test]
+    fn the_refusal_counters_start_at_zero_and_count_their_own_cause() {
+        let mut t = inhibits_new();
+        assert_eq!(alert_control_work_refused(&t), 0);
+        assert_eq!(inhibits_refused_invalid(&t), 0);
+        assert_eq!(inhibits_refused_full(&t), 0);
+        assert_eq!(inhibits_refused_event_full(&t), 0);
+        let mut bad = config();
+        bad.max_extent_e7 = None;
+        let r = request(1000, 5000);
+        assert_eq!(
+            inhibit_create(&mut t, &bad, &r, 100 * S),
+            Err(InhibitError::NoExtentConfigured)
+        );
+        assert_eq!(inhibits_refused_invalid(&t), 1);
+        assert_eq!(inhibits_refused_full(&t), 0);
+        assert_eq!(inhibits_refused_event_full(&t), 0);
+    }
+
+    fn request<'a>(alt_low_ft: i32, alt_high_ft: i32) -> InhibitRequest<'a> {
+        InhibitRequest {
+            net: NetId::Msaw,
+            vertices: &SQUARE,
+            alt_low_ft,
+            alt_high_ft,
+            start_ns: 100 * S,
+            end_ns: 100 * S + 3600 * S,
+            reason: "RANGE 3 TEST FIRING",
+            author: "SUP J SMITH",
+        }
+    }
+
+    // A band of one altitude is a band, an extent of zero is no extent configured, and an area
+    // exactly as large as the extent is allowed.
+    // REQ: OA-SAF-011
+    #[test]
+    fn a_one_altitude_band_is_valid_and_a_zero_extent_is_not_configured() {
+        let mut t = inhibits_new();
+        assert!(inhibit_create(&mut t, &config(), &request(3000, 3000), 100 * S).is_ok());
+        assert_eq!(
+            inhibit_create(&mut t, &config(), &request(3001, 3000), 100 * S),
+            Err(InhibitError::BadBand)
+        );
+        let mut zero = config();
+        zero.max_extent_e7 = Some(0);
+        assert_eq!(
+            inhibit_create(&mut t, &zero, &request(1000, 5000), 100 * S),
+            Err(InhibitError::NoExtentConfigured)
+        );
+        let mut exact = config();
+        exact.max_extent_e7 = Some(2_000_000);
+        assert!(inhibit_create(&mut t, &exact, &request(1000, 5000), 100 * S).is_ok());
+    }
+
+    fn candidate(addr_a: u32, addr_b: u32) -> AlertCandidate {
+        AlertCandidate {
+            net: NetId::Msaw,
+            addr_a,
+            addr_b,
+            alert_start_ns: 7 * S,
+            lat_e7: 420_000_000,
+            lon_e7: -880_000_000,
+            alt_ft: Some(2000),
+            now_ns: 200 * S,
+            control_work_budget: CONTROL_LOOKUP_WORK_MAX,
+        }
+    }
+
+    // An area inhibition that hides a pair records the pair in address order, once for each
+    // inhibition in force, in the log.
+    // REQ: OA-SAF-011
+    #[test]
+    fn an_area_inhibition_hiding_a_pair_logs_one_record_each_in_address_order() {
+        let mut t = inhibits_new();
+        let first = inhibit_create(&mut t, &config(), &request(1000, 5000), 100 * S).unwrap();
+        let second = inhibit_create(&mut t, &config(), &request(0, 9000), 100 * S).unwrap();
+        for (a, b) in [(11, 22), (22, 11)] {
+            suppressed_clear(&mut t);
+            let s = inhibit_suppress_pair(&mut t, &candidate(a, b));
+            assert_eq!(s.count, 2);
+            let log = suppressed_log(&t);
+            assert_eq!(log.len(), 2);
+            for (entry, id) in log.iter().zip([first, second]) {
+                assert_eq!(
+                    (
+                        entry.inhibition_id,
+                        entry.addr_a,
+                        entry.addr_b,
+                        entry.source
+                    ),
+                    (id, 11, 22, 0)
+                );
+                assert_eq!(entry.alert_start_ns, 7 * S);
+            }
+        }
+    }
 }
