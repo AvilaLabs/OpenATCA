@@ -332,9 +332,15 @@
   - **Session total of events** (100,000 for a default offline input, up to 10,000,000 in the recorded profile; a
     continuous session has none). Each source is guaranteed a hundredth of the total (`SOURCE_SHARE_DIVISOR`) whatever
     the others send; a source over its hundredth is admitted only while the unused hundredths of the other four stay
-    free, so a source that sends the whole of it ends only its own events, at 96 in every hundred, and every other
-    source still gets its hundredth. What it loses is counted per source (`session_source_refused`) and ends as the
-    refusal of the whole total does (`SessionFull`). Ours: a hundredth, not an equal fifth, because the sources differ
+    free, so a source that sends the whole of it loses only its own events, past 96 in every hundred, and every other
+    source still gets its hundredth. A refusal for a share is its own outcome (`SourceShareFull`): that one event is
+    dropped, the cursor is unchanged, the input goes on, and the loss is counted per source
+    (`session_source_refused`). Only the refusal of the whole total (`SessionFull`) ends the input. Where the loss is
+    shown: the staging report of the `oa-regional-session` binary carries `source_share_refused`, the source and the count, to
+    its report for each source that lost any; the session and recording paths (the offline session, the recorded
+    hour with its preflight and its stream, and the recording parse that sets rows aside) drop the event and add it to
+    the rows refused but not listed, which their runs report, without the split by source; the recording parse
+    without a set-aside list has nowhere to count it and still stops. Ours: a hundredth, not an equal fifth, because the sources differ
     greatly in size (one surveillance feed is most of an hour) and a larger guarantee stops a single-source input
     reaching its own cap; the share is a floor, and the rest of the total is lent, as the cutoff's is.
   - **Not divided, and why.** The radar rows file (8,388,608 rows), the radar sites file (4,096), the SCDS frames
@@ -343,7 +349,9 @@
     (`tracker_update`) are bounded by OA-TRK-450.
   - **Tests.** `oa-regional-input` `session.rs` (`cutoff_allowance` at its edges and over 20,000 random demands; the source shares of the
     session total: 960 of 1,000 for a source alone, 10 for each of the others, one refusal counted for the source and
-    three for the later ones);
+    three for the later ones, the last meeting the whole total instead);
+    `oa-regional-session` `main.rs` (a flood of 1,000 surveillance rows on a cap of 1,000 followed by an adaptation row:
+    the run completes with 961 events, the 40 refused are reported for surveillance and the adaptation row is admitted);
     `oa-regional-session` `step_refusal_tests.rs` (a flood of 5,000 positions beside one route item takes 255 and 1, the
     feed reads rejected with 4,745, then live after ten seconds; one over the limit takes 256 and says 1).
 - **OA-TRK-434** The guard of OA-TRK-418 gives the same answer, and finds the same confirmed track,

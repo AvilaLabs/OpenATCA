@@ -10,10 +10,14 @@ use std::path::{Path, PathBuf};
 
 use oa_regional_session::{
     flush_receipt_group, parse_event_line_counted, push_event,
-    session_cursor_new_with_profile_limits, session_total_events, summarize_input_batch_with_limit,
-    FrameEvidence, InputError, MAX_EVENTS_PER_RECEIPT, MAX_EVENT_LINE_BYTES,
-    MAX_RECORDED_PROFILE_EVENTS, MAX_SESSION_EVENTS, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+    session_cursor_new_with_profile_limits, session_source_refused, session_total_events,
+    summarize_input_batch_with_limit, FrameEvidence, InputError, MAX_EVENTS_PER_RECEIPT,
+    MAX_EVENT_LINE_BYTES, MAX_RECORDED_PROFILE_EVENTS, MAX_SESSION_EVENTS,
+    RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
 };
+
+/// The names of the five sources in the order of the per-source tables.
+const SOURCE_NAMES: [&str; 5] = ["surveillance", "flight", "route", "weather", "adaptation"];
 
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 /// Explicit one-hour profile input envelope. This bounds the retained byte buffer independently
@@ -1015,6 +1019,9 @@ fn parse_input_counted(
         };
         let completed = match push_event(&mut cursor, event) {
             Ok(completed) => completed,
+            // A source over its share of the total loses this event alone (OA-TRK-451): it is
+            // counted in the report by source and the rows after it are read as before.
+            Err(oa_regional_session::SessionError::SourceShareFull) => continue,
             Err(error) => {
                 let message = match error {
                     oa_regional_session::SessionError::CursorClosed => "session cursor is closed",
@@ -1042,6 +1049,9 @@ fn parse_input_counted(
                     oa_regional_session::SessionError::SessionFull => {
                         "session event capacity reached"
                     }
+                    oa_regional_session::SessionError::SourceShareFull => {
+                        "source share of the session total reached"
+                    }
                     oa_regional_session::SessionError::NoPendingGroup => {
                         "receipt group state invalid"
                     }
@@ -1067,6 +1077,7 @@ fn parse_input_counted(
                 .map_err(|_| CliError::TooManyEvents)?,
         );
     }
+    aside.share_refused = session_source_refused(&cursor);
     Ok(evidence)
 }
 
@@ -1164,6 +1175,12 @@ fn write_report(
         writeln!(file, "rows_set_aside\t{set_aside}").map_err(CliError::Io)?;
         for (row, _) in &aside.rows {
             writeln!(file, "row_set_aside\t{}\t{:?}", row.line, row.kind).map_err(CliError::Io)?;
+        }
+    }
+    // Written only when a source lost events to its share of the session total (OA-TRK-451).
+    for (name, count) in SOURCE_NAMES.iter().zip(aside.share_refused) {
+        if count > 0 {
+            writeln!(file, "source_share_refused\t{name}\t{count}").map_err(CliError::Io)?;
         }
     }
     writeln!(file, "subsystem_execution\tNOT_IMPLEMENTED").map_err(CliError::Io)?;
@@ -1981,6 +1998,60 @@ mod tests {
             assert_eq!(aside.rows[0].0.line, 3);
             assert_eq!(frames, clean_frames);
         }
+    }
+
+    // Derivation: a cursor of 1,000 events guarantees each source a hundredth, 10; a surveillance
+    // flood of 1,000 rows is admitted while the other four sources' unused 40 stay free, so 960
+    // are admitted and 40 are refused as that source's own. The adaptation row after them is under
+    // its share, so it is admitted and the run completes: 961 events in all, the 40 counted by
+    // source in the report. The refusal of the whole total would have ended the run at row 961.
+    // REQ: OA-TRK-451
+    #[test]
+    fn a_surveillance_flood_past_its_share_leaves_the_rows_after_it_and_is_counted_by_source() {
+        const POS: &str = "v1\t{receipt}\t{source}\t{sequence}\tSURVEILLANCE\t00000000000000000000000000003344\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0";
+        let mut rows: Vec<String> = (1..=1_000u64)
+            .map(|n| {
+                POS.replace("{receipt}", &(1_000_000 + n * 1_000).to_string())
+                    .replace("{source}", &(999_000 + n * 1_000).to_string())
+                    .replace("{sequence}", &n.to_string())
+            })
+            .collect();
+        rows.push(
+            ROW.replace("1000", "5000000")
+                .replace("900", "4999000")
+                .replace("{sequence}", "1"),
+        );
+        let text = format!("OA-RS\t1\n{}\n", rows.join("\n"));
+        let mut aside = oa_regional_session::operator::SetAsideRows::default();
+        let frames = super::parse_input_counted(
+            text.as_bytes(),
+            1_000,
+            MAX_EVENTS_PER_RECEIPT,
+            &mut 0,
+            &mut aside,
+        )
+        .expect("the run completes");
+        let admitted: u64 = frames.iter().map(|f| u64::from(f.input_events)).sum();
+        assert_eq!(admitted, 961);
+        assert_eq!(aside.share_refused, [40, 0, 0, 0, 0]);
+        assert!(aside.rows.is_empty() && aside.unlisted == 0);
+        assert_eq!(
+            frames.last().map(|f| f.source_events),
+            Some([0, 0, 0, 0, 1]),
+            "the adaptation row after the flood is admitted"
+        );
+        let dir = input_test_path("share-refused");
+        super::write_report(&dir, &frames, 0, &aside).expect("report");
+        let report = std::fs::read_to_string(dir.join("session-report.tsv")).expect("read");
+        assert!(
+            report.contains("source_share_refused\tsurveillance\t40\n"),
+            "{report}"
+        );
+        assert!(
+            !report.contains("source_share_refused\tadaptation"),
+            "{report}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

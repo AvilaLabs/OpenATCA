@@ -18,7 +18,7 @@ use crate::surveillance::SurveillanceConfig;
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH};
 use crate::{
     flush_receipt_group, parse_event_line, push_event, session_total_events, ReceiptBatch,
-    SessionCursor,
+    SessionCursor, SessionError,
 };
 #[cfg(test)]
 use crate::{MAX_EVENTS_PER_RECEIPT, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT};
@@ -535,7 +535,18 @@ fn validate_recorded_hour_input(
         if offset % crate::surveillance::SECOND_NS != 0 {
             return Err("recorded-hour input receipt is not on a one-second frame boundary".into());
         }
-        let count = if window.is_warmup_tick(event.receipt_ns) {
+        let warmup = window.is_warmup_tick(event.receipt_ns);
+        // An event over its source's share of the total is dropped and counted with the rows
+        // refused but not listed (OA-TRK-451); it is not an admitted event.
+        match push_event(&mut cursor, event) {
+            Ok(_completed_group) => {}
+            Err(SessionError::SourceShareFull) => {
+                aside.unlisted = aside.unlisted.saturating_add(1);
+                continue;
+            }
+            Err(error) => return Err(format!("input order: {error:?}")),
+        }
+        let count = if warmup {
             &mut counts.warmup_events
         } else {
             &mut counts.display_events
@@ -543,8 +554,6 @@ fn validate_recorded_hour_input(
         *count = count
             .checked_add(1)
             .ok_or("recorded-hour event count overflow")?;
-        let _completed_group =
-            push_event(&mut cursor, event).map_err(|error| format!("input order: {error:?}"))?;
     }
     let _final_group =
         flush_receipt_group(&mut cursor).map_err(|error| format!("input order: {error:?}"))?;
@@ -632,8 +641,12 @@ impl<'a> RecordedHourTickStream<'a> {
                                 .into(),
                         );
                     }
-                    self.pending = push_event(&mut self.cursor, event)
-                        .map_err(|error| format!("input order: {error:?}"))?;
+                    // Dropped here as the preflight dropped it (OA-TRK-451).
+                    self.pending = match push_event(&mut self.cursor, event) {
+                        Ok(pending) => pending,
+                        Err(SessionError::SourceShareFull) => continue,
+                        Err(error) => return Err(format!("input order: {error:?}")),
+                    };
                 }
                 None => {
                     self.exhausted = true;
@@ -1818,10 +1831,13 @@ fn admit_session_input<'a>(
                         continue;
                     }
                 };
-                if let Some(batch) = push_event(&mut cursor, event)
-                    .map_err(|error| format!("input order: {error:?}"))?
-                {
-                    batches.push(batch);
+                match push_event(&mut cursor, event) {
+                    Ok(Some(batch)) => batches.push(batch),
+                    Ok(None) => {}
+                    // Over its source's share of the total: dropped and counted with the rows
+                    // refused but not listed (OA-TRK-451).
+                    Err(SessionError::SourceShareFull) => rejected_unlisted += 1,
+                    Err(error) => return Err(format!("input order: {error:?}")),
                 }
             }
             if let Some(batch) = flush_receipt_group(&mut cursor)

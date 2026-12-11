@@ -260,6 +260,9 @@ pub enum SessionError {
     ReceiptGroupFull,
     EventCountOverflow,
     SessionFull,
+    /// A source is over its share of the session total (OA-TRK-451): this event alone is refused,
+    /// the cursor is unchanged and the others go on.
+    SourceShareFull,
     NoPendingGroup,
 }
 
@@ -460,7 +463,7 @@ pub fn push_event(
             if let Some(refused) = cursor.source_refused.get_mut(source_ix) {
                 *refused = refused.saturating_add(1);
             }
-            return Err(SessionError::SessionFull);
+            return Err(SessionError::SourceShareFull);
         }
     }
     let previous_source_ns = cursor.prior_source_ns.get(source_ix).copied().flatten();
@@ -1053,9 +1056,9 @@ mod profile_limit_tests {
 
     // Derivation: a cursor of 1,000 events guarantees each source 10 (a hundredth). Surveillance
     // alone is admitted while the other four sources' unused 40 stay free, so 960, then refused and
-    // counted as its own; every other source then takes its 50 whatever surveillance sent and no
-    // more, and the cursor ends full at exactly 1,000. An event in the 1,001st place is the whole
-    // total's refusal, not a source's.
+    // counted as its own (`SourceShareFull`, the cursor unchanged); every other source then takes
+    // its 10 whatever surveillance sent and no more, and the cursor ends full at exactly 1,000.
+    // The event in the 1,001st place is the whole total's refusal (`SessionFull`), not a source's.
     // REQ: OA-TRK-451
     #[test]
     #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -1076,7 +1079,7 @@ mod profile_limit_tests {
             seq += 1;
             match push(&mut cursor, SourceKind::Surveillance, seq) {
                 Ok(()) => surveillance += 1,
-                Err(SessionError::SessionFull) => break,
+                Err(SessionError::SourceShareFull) => break,
                 Err(other) => panic!("{other:?}"),
             }
         }
@@ -1098,12 +1101,13 @@ mod profile_limit_tests {
                 assert_eq!(push(&mut cursor, source, k), Ok(()), "{source:?} {k}");
             }
             // The eleventh is over its share and the rest is not free (the unused shares of the
-            // sources still to come, or none at all when it is the last).
-            assert_eq!(
-                push(&mut cursor, source, 51),
-                Err(SessionError::SessionFull),
-                "{n}"
-            );
+            // sources still to come); the last meets the whole total, which is full.
+            let expected = if n == 3 {
+                SessionError::SessionFull
+            } else {
+                SessionError::SourceShareFull
+            };
+            assert_eq!(push(&mut cursor, source, 51), Err(expected), "{n}");
         }
         assert_eq!(session_total_events(&cursor), 1_000);
         let counts = session_source_events(&cursor);

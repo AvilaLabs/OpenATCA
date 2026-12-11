@@ -671,6 +671,9 @@ pub fn parse_recording(bytes: &[u8]) -> Result<Vec<RecordedBatch>, String> {
 pub struct SetAsideRows {
     pub rows: Vec<(crate::runtime::RejectedRow, usize)>,
     pub unlisted: u64,
+    /// Events each source lost to its share of the session total, by source (OA-TRK-451), for the
+    /// input paths that report them by source.
+    pub share_refused: [u64; 5],
 }
 
 /// As [`parse_recording`], but a row whose content does not parse is set aside in `aside`. The
@@ -742,7 +745,19 @@ fn parse_recording_with(
             event,
             ordinal,
         };
-        let complete = push_event(&mut cursor, event).map_err(|e| format!("input order: {e:?}"))?;
+        let complete = match push_event(&mut cursor, event) {
+            Ok(complete) => complete,
+            // Over its source's share of the total: with a set-aside the event is dropped and
+            // counted with the rows refused but not listed (OA-TRK-451); without one, as before.
+            Err(crate::session::SessionError::SourceShareFull) if aside.is_some() => {
+                if let Some(aside) = aside.as_deref_mut() {
+                    aside.unlisted += 1;
+                }
+                ordinal -= 1;
+                continue;
+            }
+            Err(e) => return Err(format!("input order: {e:?}")),
+        };
         if let Some(batch) = complete {
             batches.push(RecordedBatch {
                 receipt_ns: batch.receipt_ns,
@@ -5865,6 +5880,7 @@ mod entry_console_tests {
                 (RejectedRow { line: 9, kind }, 1),
             ],
             unlisted: 0,
+            share_refused: [0; 5],
         };
         let lines = |runner: &SessionRunner| -> Vec<u64> {
             regional_rejected_rows(&runner.runtime)
