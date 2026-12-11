@@ -94,6 +94,9 @@ pub struct RouteStore {
     pub refusal_capacity: usize,
     pub reclaim_current_by_key: bool,
     pub history_watermark_ms: i64,
+    /// The receipt time before which the retirement pass does not run again, so it costs one
+    /// scan a minute and none per insert.
+    pub next_retire_ms: i64,
     pub cursors: Vec<t::ActiveRouteCursor>,
     pub cursor_text_hashes: Vec<[u8; 32]>,
     pub rejected_legacy_routes: u64,
@@ -115,6 +118,7 @@ pub(crate) fn checkpoint_clone(store: &RouteStore) -> Result<RouteStore, String>
         refusal_capacity: store.refusal_capacity,
         reclaim_current_by_key: store.reclaim_current_by_key,
         history_watermark_ms: store.history_watermark_ms,
+        next_retire_ms: store.next_retire_ms,
         cursors: crate::checkpoint::clone_vec(&store.cursors, store.cursors.capacity())?,
         cursor_text_hashes: crate::checkpoint::clone_vec(
             &store.cursor_text_hashes,
@@ -142,6 +146,7 @@ pub fn route_store_new_with_capacity(
         refusal_capacity: revision_capacity,
         reclaim_current_by_key,
         history_watermark_ms: 0,
+        next_retire_ms: 0,
         cursors: Vec::with_capacity(MAX_ROUTE_REVISIONS),
         cursor_text_hashes: Vec::with_capacity(MAX_ROUTE_REVISIONS),
         rejected_legacy_routes: 0,
@@ -226,7 +231,7 @@ pub fn route_history_expired(
     key: t::FlightKey,
     cutoff_ms: i64,
 ) -> Result<bool, &'static str> {
-    if store.reclaim_current_by_key && cutoff_ms < store.history_watermark_ms {
+    if cutoff_ms < store.history_watermark_ms {
         return Ok(true);
     }
     if store.history_expiries.len() > store.revision_capacity {
@@ -278,7 +283,113 @@ pub(crate) fn source_time_is_retained(store: &RouteStore, source_ms: i64) -> boo
     !store.reclaim_current_by_key || source_ms >= store.history_watermark_ms
 }
 
+/// How often the retirement pass runs, in receipt milliseconds.
+const ROUTE_RETIRE_EVERY_MS: i64 = 60_000;
+
+/// Records that `key` had a route from `from_ms` to `until_ms` that is gone, in the key's one
+/// history expiry. False, and nothing recorded, when the table is full and the key has none.
+fn expire_route_interval(
+    store: &mut RouteStore,
+    key: t::FlightKey,
+    from_ms: i64,
+    until_ms: i64,
+) -> bool {
+    if let Some(expiry) = store
+        .history_expiries
+        .iter_mut()
+        .find(|expiry| expiry.key == key)
+    {
+        expiry.from_available_ms = expiry.from_available_ms.min(from_ms);
+        if until_ms > expiry.until_available_ms {
+            expiry.until_available_ms = until_ms;
+            expiry.until_inclusive = false;
+        }
+        return true;
+    }
+    if store.history_expiries.len() >= store.revision_capacity {
+        return false;
+    }
+    store.history_expiries.push(RouteHistoryExpiry {
+        key,
+        from_available_ms: from_ms,
+        until_available_ms: until_ms,
+        until_inclusive: false,
+    });
+    true
+}
+
+/// Retires what is past the 24 h retention at `now_ms`, so no table of the store counts the
+/// session's lifetime: a revision whose availability is older than the retention, a refusal fence
+/// as old, and a cursor as old. What goes is not unknown afterwards: its interval is in the key's
+/// history expiry (lookups report it expired), and a lookup before the watermark is expired.
+/// It runs once every [`ROUTE_RETIRE_EVERY_MS`], one pass over the tables, never per insert.
+/// A revision whose key has no room for a history expiry stays until there is room.
+pub(crate) fn retire_stale_routes(store: &mut RouteStore, now_ms: i64) {
+    if now_ms < store.next_retire_ms {
+        return;
+    }
+    store.next_retire_ms = now_ms.saturating_add(ROUTE_RETIRE_EVERY_MS);
+    let watermark = now_ms.saturating_sub(CURRENT_ROUTE_HISTORY_RETENTION_MS);
+    if watermark <= 0 {
+        return;
+    }
+    store.history_watermark_ms = store.history_watermark_ms.max(watermark);
+    let mut index = 0;
+    while let Some(revision) = store.revisions.get(index) {
+        let (key, from_ms) = (revision.evidence.key, revision.evidence.available_ms);
+        if from_ms >= watermark {
+            index += 1;
+            continue;
+        }
+        // The interval ends where the next revision of the key begins, or now if none does. The
+        // current-route pool holds one revision a key, so it has no other to look for.
+        let until_ms = if store.reclaim_current_by_key {
+            now_ms
+        } else {
+            store
+                .revisions
+                .iter()
+                .filter(|other| other.evidence.key == key && other.evidence.available_ms > from_ms)
+                .map(|other| other.evidence.available_ms)
+                .min()
+                .unwrap_or(now_ms)
+        };
+        if expire_route_interval(store, key, from_ms, until_ms) {
+            store.revisions.swap_remove(index);
+        } else {
+            index += 1;
+        }
+    }
+    if !store.reclaim_current_by_key {
+        // The pool that replaces by key keeps its own fences and cursors (advance_route_history_watermark).
+        let mut index = 0;
+        while let Some(fence) = store.route_refusals.get(index).copied() {
+            if fence.available_ms < watermark
+                && expire_route_interval(store, fence.key, fence.available_ms, now_ms)
+            {
+                store.route_refusals.swap_remove(index);
+            } else {
+                index += 1;
+            }
+        }
+        let mut index = 0;
+        while let Some(cursor) = store.cursors.get(index) {
+            if cursor.source_ms < watermark && store.cursor_text_hashes.get(index).is_some() {
+                store.cursors.swap_remove(index);
+                store.cursor_text_hashes.swap_remove(index);
+            } else {
+                index += 1;
+            }
+        }
+        store.history_expiries.retain(|expiry| {
+            expiry.until_available_ms > watermark
+                || (expiry.until_inclusive && expiry.until_available_ms == watermark)
+        });
+    }
+}
+
 pub(crate) fn advance_route_history_watermark(store: &mut RouteStore, now_ms: i64) {
+    retire_stale_routes(store, now_ms);
     if !store.reclaim_current_by_key {
         return;
     }
@@ -1858,7 +1969,8 @@ mod refusal_fence_tests {
     fn history_watermark_reclaims_only_rows_outside_supported_asof_window() {
         let plan = key(*b"PLAN00000001");
         let mut store = route_store_new_with_capacity([0; 32], 4, true);
-        store.revisions.push(stored_revision(plan, 10, 10));
+        // Current at the watermark: a revision available before it is retired (OA-REG-028).
+        store.revisions.push(stored_revision(plan, 10, 130));
         store.route_refusals.push(RouteRefusalFence {
             key: plan,
             source_ms: Some(11),
@@ -1903,6 +2015,125 @@ mod refusal_fence_tests {
         store.revisions.push(stored_revision(plan, 12, watermark));
         advance_route_history_watermark(&mut store, watermark + 1);
         assert!(store.route_refusals.is_empty());
+    }
+
+    const HOUR_MS: i64 = 3_600_000;
+    const DAY_MS: i64 = 24 * HOUR_MS;
+
+    fn plan_key(n: u32) -> t::FlightKey {
+        let mut id = [0u8; 12];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        key(id)
+    }
+
+    // One flight amended every six minutes for thirty hours (300 revisions, over the 256 of the
+    // table): the table holds only what is inside the retention, the old intervals are expired,
+    // and no revision is ever refused. Both profiles.
+    // REQ: OA-REG-018
+    #[test]
+    fn a_flight_amended_for_thirty_hours_never_fills_the_route_store() {
+        for reclaim in [false, true] {
+            let mut store = route_store_new_with_capacity([0; 32], 256, reclaim);
+            let plan = plan_key(1);
+            let base = 2 * DAY_MS;
+            let mut most = 0;
+            for n in 0..300i64 {
+                let at = base + n * 6 * 60_000;
+                advance_route_history_watermark(&mut store, at);
+                assert!(
+                    revision_admission_ok(&store, plan),
+                    "revision {n} refused (reclaim {reclaim})"
+                );
+                route_commit_stage(
+                    &mut store,
+                    RouteStage::Revision(stored_revision(plan, at, at)),
+                );
+                most = most.max(store.revisions.len());
+            }
+            let end = base + 299 * 6 * 60_000;
+            // Under 24 h of six-minute amendments (240) and the ten between the passes.
+            assert!(
+                most <= 24 * 10 + 11,
+                "{most} revisions held at most (reclaim {reclaim})"
+            );
+            assert!(store.history_expiries.len() <= 1);
+            // A time the retired revisions covered is expired, not unknown or current.
+            assert!(route_history_expired(&store, plan, base + HOUR_MS).unwrap());
+            assert!(route_history_expired(&store, plan, end - 25 * HOUR_MS).unwrap());
+            assert!(!route_history_expired(&store, plan, end).unwrap());
+        }
+    }
+
+    // Many flights, each filed once and never heard of again, for three days at one a minute
+    // (4,320, more than a table of 3,000 would hold if nothing were retired): the revisions, the fences and the
+    // history expiries stay within a bound of what 48 hours holds, and nothing is refused.
+    // REQ: OA-REG-018
+    #[test]
+    fn many_flights_over_three_days_hold_every_route_table_to_a_bound() {
+        for reclaim in [false, true] {
+            let capacity = 3_000;
+            let mut store = route_store_new_with_capacity([0; 32], capacity, reclaim);
+            let base = 2 * DAY_MS;
+            let (mut most_rev, mut most_exp) = (0, 0);
+            let mut refused = 0;
+            for n in 0..4_320u32 {
+                let at = base + i64::from(n) * 60_000;
+                // A flight a minute: 1,440 a day, so 24 h of them are held, and the expiries
+                // of the day before.
+                let plan = plan_key(n);
+                advance_route_history_watermark(&mut store, at);
+                if !revision_admission_ok(&store, plan) {
+                    refused += 1;
+                    continue;
+                }
+                route_commit_stage(
+                    &mut store,
+                    RouteStage::Revision(stored_revision(plan, at, at)),
+                );
+                most_rev = most_rev.max(store.revisions.len());
+                most_exp = most_exp.max(store.history_expiries.len());
+            }
+            // A flight is held for a day and its expiry for another, 2,880 of them: inside 3,000.
+            assert_eq!(refused, 0, "reclaim {reclaim}");
+            assert!(
+                most_rev <= capacity,
+                "{most_rev} revisions (reclaim {reclaim})"
+            );
+            assert!(
+                most_exp <= capacity,
+                "{most_exp} expiries (reclaim {reclaim})"
+            );
+            assert!(
+                store.revisions.len() <= 1_440 + 2,
+                "{}",
+                store.revisions.len()
+            );
+            // The first flight's route is gone and its interval expired.
+            assert!(route_history_expired(&store, plan_key(0), base + 60_000).unwrap());
+        }
+    }
+
+    // The pass runs once a minute, not on every call.
+    // REQ: OA-REG-018
+    #[test]
+    fn the_retirement_pass_runs_once_a_minute() {
+        let mut store = route_store_new_with_capacity([0; 32], 256, false);
+        let plan = plan_key(1);
+        let base = 3 * DAY_MS;
+        route_commit_stage(
+            &mut store,
+            RouteStage::Revision(stored_revision(plan, 10, 10)),
+        );
+        retire_stale_routes(&mut store, base);
+        assert!(store.revisions.is_empty());
+        route_commit_stage(
+            &mut store,
+            RouteStage::Revision(stored_revision(plan, 20, 20)),
+        );
+        retire_stale_routes(&mut store, base + 59_999);
+        assert_eq!(store.revisions.len(), 1, "not yet a minute on");
+        retire_stale_routes(&mut store, base + 60_000);
+        assert!(store.revisions.is_empty());
     }
 }
 

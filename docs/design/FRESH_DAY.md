@@ -187,6 +187,17 @@ The accuracy figures of the project switch to the latest graded day that is not 
 its day, the independent-set count it rests on, and the replay's commit. The same figure computed on the
 day before is kept beside it.
 
+## Route store retirement
+
+The route store (route revisions, refusal fences, cursors) has no lifetime count (OA-REG-018). One pass
+every 60 s of receipt time retires what is available more than 24 h before, in the pool that replaces by
+flight key and in the default one. A retired interval stays in the key's history expiry for 24 h more, so a
+lookup reports it expired and not unknown, and a lookup before the 24 h watermark is expired. The tables
+hold the flights of 48 hours, so their capacity bounds flights at once. A test drives 300 revisions of one
+flight over 30 hours and 4,320 flights over three days through both profiles and asserts the bounds. In
+the table of lifetime limits, the row for route revisions and cursors reads: retired after 24 h, expiry
+kept 24 h more, one pass a minute, bounded by the flights of 48 hours.
+
 ## The seven in a row
 
 Seven consecutive graded days, each passing as defined above. A skipped day, a day with a missed deadline,
