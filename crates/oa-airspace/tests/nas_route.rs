@@ -151,11 +151,7 @@ fn the_text_is_split_at_its_separators_and_the_time_is_kept_apart() {
     let r = split_nas_route("KAAA./.3224N/08345W..KBBB").unwrap();
     assert_eq!(r.elements, ["3224N08345W"]);
     for bad in ["", "KAAA", "KAAA..\u{7f}", &"A.".repeat(600)] {
-        assert_eq!(
-            split_nas_route(bad).map_err(|e| e.reason).err().is_some(),
-            true,
-            "{bad:?}"
-        );
+        assert!(split_nas_route(bad).is_err(), "{bad:?}");
     }
 }
 
