@@ -20,6 +20,10 @@ fn events_at(second: u32) -> Vec<NormalizedEvent> {
 }
 
 fn run(commands: Option<CommandConfig>) -> WholeNasRun {
+    run_for(commands, 12)
+}
+
+fn run_for(commands: Option<CommandConfig>, seconds: u32) -> WholeNasRun {
     let config = WholeNasConfig {
         pace: true,
         safety_digest: true,
@@ -29,7 +33,7 @@ fn run(commands: Option<CommandConfig>) -> WholeNasRun {
     run_whole_nas_events(
         &config,
         |sink| -> Result<Option<NormalizedStreamSummary>, String> {
-            for second in 1..=12 {
+            for second in 1..=seconds {
                 for event in events_at(second) {
                     sink(event)?;
                 }
@@ -82,6 +86,35 @@ fn commands_every_second_leave_every_track_and_alert_and_every_net_count_unchang
     assert!(dir
         .join(oa_regional_measure::scale_response::AUDIT_FILE)
         .is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A paced minute with the day's own rate of commands, one every ten seconds in turn through every
+// kind, decides the same tracks and alerts as the run without them. A paced run takes as long as
+// the clock, so the ten minutes of the 8 December ZJX cut were run once by hand (the same digest).
+// REQ: OA-REG-097
+#[test]
+fn a_command_every_ten_seconds_decides_the_same_tracks_and_alerts() {
+    let dir = std::env::temp_dir().join(format!("oa-commands-ten-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = run_for(None, 60);
+    let with = run_for(
+        Some(CommandConfig {
+            dir: dir.clone(),
+            seed: 3,
+            every_s: 10,
+        }),
+        60,
+    );
+    assert_ne!(plain.safety_sha256, [0; 32]);
+    assert_eq!(with.safety_sha256, plain.safety_sha256);
+    assert_eq!(with.nets, plain.nets);
+    let commands = with.commands.as_ref().unwrap();
+    assert!(commands.samples.len() >= 5, "{}", commands.samples.len());
+    for kind in KINDS {
+        assert!(commands.samples.iter().any(|s| s.kind == kind));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
