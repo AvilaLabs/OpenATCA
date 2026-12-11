@@ -746,7 +746,6 @@ fn parse_recording_with(
             ordinal,
         };
         let complete = match push_event(&mut cursor, event) {
-            Ok(complete) => complete,
             // Over its source's share of the total: with a set-aside the event is dropped and
             // counted with the rows refused but not listed (OA-TRK-451); without one, as before.
             Err(crate::session::SessionError::SourceShareFull) if aside.is_some() => {
@@ -756,7 +755,7 @@ fn parse_recording_with(
                 ordinal -= 1;
                 continue;
             }
-            Err(e) => return Err(format!("input order: {e:?}")),
+            other => other.map_err(|e| format!("input order: {e:?}"))?,
         };
         if let Some(batch) = complete {
             batches.push(RecordedBatch {
