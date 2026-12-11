@@ -450,3 +450,26 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
     request, approval and radio-stays-with-the-owner behaviours rest on JO 7110.65BB 5-4-7; the 60 s limit, the
     refusal and cancel and the wording are ours, and the duties after approval are not modelled; a
     point-out cannot be undone (`UNDO` says `UNDO REFUSED: CANNOT RESTORE`), it is cancelled by its owner.
+- **OA-FLT-073** A filed NAS route string (`agreed/route@nasRouteText` of an SFDPS flight message, row w2-51) is resolved to
+  the identity-qualified route steps of OA-NAM-038 against the snapshot, by `oa_airspace::shell::nas_route`, on the resolver
+  that OA-NAM-038 names (no second route model, no second step grammar). All or nothing: a route with one element that does not
+  resolve is refused whole, counted by that element's reason, and the flight has no route; a partial route would make route
+  conformance (OA-FLT-062) alarm falsely.
+  - **Text.** The two ends are the departure and the destination airport and are the resolver's departure and destination;
+    the elements between them are, in order, fixes and navaids, airway designators between two fixes, SID and STAR names,
+    and latitude and longitude as `DDMMN/DDDMMW`. The string's separators (`.`, `..`, a lone `/` as in `./.`, a `*` after an
+    airport) join, and so are not elements. The trailing `/hhmm` is a time, not part of the path: it is dropped from
+    the path and returned as evidence. These separator rules are ours, read from the 977 distinct route texts of the SFDPS
+    hour of 10 December 2026 (ZJX, 15:00 to 16:00 UTC); the FAA publishes the element, not a grammar we hold.
+  - **Airways** are expanded from the entry fix to the exit fix over the airway legs of the snapshot in their NASR order, with
+    the flight's level checked against the legs' minimum enroute altitude (a flight with no level is refused for an airway);
+    **SIDs and STARs** are the CIFP procedures of the departure or destination airport with their transitions, chosen by the
+    name or by the filed last or first point of the procedure (OA-NAM-038).
+  - **A name with several candidates and no route context** takes the candidate nearest the previous resolved point (the
+    departure airport for the first) by geodesic distance (WGS84, `oa-geo`), and the choice, its token, candidate count and
+    distance are returned as evidence; two candidates whose distances differ by under 1 NM (1,852 m) refuse the route as
+    ambiguous. This is ours: an ICAO Item 15 route keeps refusing such a name (`AmbiguityPolicy::Refuse`).
+  - **A fix-radial-distance** (`PIE353066`) needs the navaid's magnetic variation and a point of the snapshot at the
+    computed position (OA-NAM-038). The snapshot holds neither, so such a route is refused for the missing variation.
+  - **Limits.** A text over `MAX_NAS_ROUTE_TEXT_BYTES` (1,024: three times the 305-byte longest text of that hour; ours) or
+    with a byte outside printable ASCII is refused. Names the reason of each refusal (`NasRouteReason::name`).

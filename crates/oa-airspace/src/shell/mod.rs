@@ -5,5 +5,6 @@
 
 pub mod build;
 pub mod load;
+pub mod nas_route;
 pub mod route_parse;
 pub mod sources;

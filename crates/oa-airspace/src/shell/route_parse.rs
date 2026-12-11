@@ -234,7 +234,34 @@ pub struct ResolvedItem15 {
     /// the expanded geometry for a caller that maintains the filed profile.
     pub level_changes: Vec<FiledLevelChange>,
     pub bearing_distance: Vec<BearingDistanceEvidence>,
+    /// Each name with more than one candidate that the nearest-previous policy settled (empty
+    /// under the refusing policy), in route order.
+    pub distance_choices: Vec<DistanceChoice>,
 }
+
+/// What to do with a point name that has more than one candidate and no route context to settle it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AmbiguityPolicy {
+    /// Refuse the route (an ICAO Item 15: no identity is guessed).
+    Refuse,
+    /// Take the candidate nearest the previous resolved point (the departure airport for the
+    /// first); two candidates whose distances differ by under [`TIE_DISTANCE_M`] refuse the route.
+    NearestPrevious,
+}
+
+/// One nearest-previous choice, kept as evidence that the identity was chosen by distance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived; returned once per route resolution.
+pub struct DistanceChoice {
+    pub token: String,
+    pub chosen: route::FixIdentity,
+    pub candidates: u8,
+    /// The chosen candidate's distance from the point it was measured from, whole metres.
+    pub distance_m: u32,
+}
+
+/// Two ambiguous candidates this close in distance (1 NM) are not told apart.
+pub const TIE_DISTANCE_M: f64 = 1_852.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived; this Field 15 detail is transient shell parse output, not
@@ -486,6 +513,10 @@ fn resolve_point(
             // filed spellings without preference rules.
         } else if references.len() == 1 {
             source_qualified = references;
+        } else if source_qualified.is_empty() {
+            // Several references and a variation for none: the missing variation is the
+            // first thing that stops the point, whichever reference was meant.
+            return Err(Item15Reject::MissingVariation);
         } else {
             return Err(Item15Reject::AmbiguousPoint);
         }
@@ -1078,6 +1109,27 @@ pub fn resolve_icao_item15(
     destination: &str,
     variations: &[MagneticVariationSource],
 ) -> Result<ResolvedItem15, Item15Reject> {
+    resolve_item15_with(
+        m,
+        elements,
+        level_ft,
+        departure,
+        destination,
+        variations,
+        AmbiguityPolicy::Refuse,
+    )
+}
+
+/// [`resolve_icao_item15`] with a stated policy for a name that stays ambiguous.
+pub fn resolve_item15_with(
+    m: &model::Model,
+    elements: &[String],
+    level_ft: Option<i32>,
+    departure: &str,
+    destination: &str,
+    variations: &[MagneticVariationSource],
+    policy: AmbiguityPolicy,
+) -> Result<ResolvedItem15, Item15Reject> {
     if elements.is_empty() || elements.len() > MAX_ROUTE_STEPS {
         return Err(Item15Reject::Capacity);
     }
@@ -1111,6 +1163,7 @@ pub fn resolve_icao_item15(
     let mut steps = Vec::new();
     let mut evidence = Vec::new();
     let mut level_changes = Vec::new();
+    let mut distance_choices = Vec::new();
     let mut previous = None;
     let mut current_altitude = level_ft;
     let mut i = 0usize;
@@ -1283,6 +1336,11 @@ pub fn resolve_icao_item15(
                     last
                 } else if candidates.len() == 1 {
                     *candidates.first().ok_or(Item15Reject::UnknownPoint)?
+                } else if policy == AmbiguityPolicy::NearestPrevious {
+                    let choice = nearest_previous(m, name, &candidates, previous, departure)?;
+                    let key = choice.chosen;
+                    distance_choices.push(choice);
+                    key
                 } else {
                     return Err(Item15Reject::AmbiguousPoint);
                 };
@@ -1313,6 +1371,7 @@ pub fn resolve_icao_item15(
             initial_level_ft: level_ft,
             level_changes,
             bearing_distance: evidence,
+            distance_choices,
         }),
         route::RouteFailure::Ambiguous | route::RouteFailure::ProcedureConflict => {
             Err(Item15Reject::AmbiguousPoint)
@@ -1328,6 +1387,62 @@ pub fn resolve_icao_item15(
         route::RouteFailure::MeaNotSatisfied => Err(Item15Reject::AltitudeBelowMea),
         _ => Err(Item15Reject::Discontinuity),
     }
+}
+
+/// The candidate nearest the previous resolved point, or the departure airport when there is
+/// none. Candidates with no position, or two whose distances differ by under [`TIE_DISTANCE_M`],
+/// are refused as ambiguous.
+fn nearest_previous(
+    m: &model::Model,
+    token: &str,
+    candidates: &[route::FixIdentity],
+    previous: Option<route::FixIdentity>,
+    departure: &str,
+) -> Result<DistanceChoice, Item15Reject> {
+    let at = |lat: i32, lon: i32| {
+        oa_geo::LatLon::new(f64::from(lat) / 1e7, f64::from(lon) / 1e7)
+            .map_err(|_| Item15Reject::Model)
+    };
+    let origin = match previous {
+        Some(key) => {
+            let (lat, lon) = exact_position(m, key)?;
+            at(lat, lon)?
+        }
+        None => {
+            let airports = airport_candidates(m, departure)?;
+            let [(ix, _, _)] = airports.as_slice() else {
+                return Err(Item15Reject::AmbiguousPoint);
+            };
+            let row = ix.get() as usize;
+            at(
+                *m.points.lat.get(row).ok_or(Item15Reject::Model)?,
+                *m.points.lon.get(row).ok_or(Item15Reject::Model)?,
+            )?
+        }
+    };
+    let ellipsoid = oa_geo::wgs84();
+    let mut measured = Vec::with_capacity(candidates.len());
+    for key in candidates {
+        let (lat, lon) = exact_position(m, *key)?;
+        let distance = ellipsoid
+            .inverse(origin, at(lat, lon)?)
+            .map_err(|_| Item15Reject::Model)?
+            .distance_m;
+        measured.push((distance, *key));
+    }
+    measured.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let [(best, key), (next, _), ..] = measured.as_slice() else {
+        return Err(Item15Reject::UnknownPoint);
+    };
+    if next - best < TIE_DISTANCE_M {
+        return Err(Item15Reject::AmbiguousPoint);
+    }
+    Ok(DistanceChoice {
+        token: token.to_owned(),
+        chosen: *key,
+        candidates: u8::try_from(measured.len()).unwrap_or(u8::MAX),
+        distance_m: u32::try_from(oa_ieee::round(*best) as i64).unwrap_or(u32::MAX),
+    })
 }
 
 /// Convert a filed magnetic bearing and distance using a caller-supplied source variation.
