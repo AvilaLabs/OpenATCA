@@ -329,11 +329,21 @@
   - **Quarantine.** Per source already: three queues of 128 (`oa-quarantine`, `MAX_PENDING_PER_SOURCE`).
   - **Flight table, route plans, operator queue.** One source each by construction (the flight source, the route source,
     the console): 8,192 flights, 8,192 current route plans, 8 queued operator requests.
-  - **Not yet divided.** The session total of events (100,000, and 10,000,000 in the recorded profile) is one count for
-    the five sources: a source that sends the whole of it ends the session for the others. The radar rows (8,388,608),
-    the radar sites file, the SCDS frames and the STDDS parser have limits that were not examined for a per-source
-    split in this row. Tracker updates made directly (`tracker_update`) are bounded by OA-TRK-450.
-  - **Tests.** `oa-regional-input` `session.rs` (`cutoff_allowance` at its edges and over 20,000 random demands);
+  - **Session total of events** (100,000 for a default offline input, up to 10,000,000 in the recorded profile; a
+    continuous session has none). Each source is guaranteed a hundredth of the total (`SOURCE_SHARE_DIVISOR`) whatever
+    the others send; a source over its hundredth is admitted only while the unused hundredths of the other four stay
+    free, so a source that sends the whole of it ends only its own events, at 96 in every hundred, and every other
+    source still gets its hundredth. What it loses is counted per source (`session_source_refused`) and ends as the
+    refusal of the whole total does (`SessionFull`). Ours: a hundredth, not an equal fifth, because the sources differ
+    greatly in size (one surveillance feed is most of an hour) and a larger guarantee stops a single-source input
+    reaching its own cap; the share is a floor, and the rest of the total is lent, as the cutoff's is.
+  - **Not divided, and why.** The radar rows file (8,388,608 rows), the radar sites file (4,096), the SCDS frames
+    (4 MiB each) and the STDDS parser (64 unknown fields and 4,096 source ids per message) are limits on one file or one
+    message from one source: there is no second source in the same limit to take from. Tracker updates made directly
+    (`tracker_update`) are bounded by OA-TRK-450.
+  - **Tests.** `oa-regional-input` `session.rs` (`cutoff_allowance` at its edges and over 20,000 random demands; the source shares of the
+    session total: 960 of 1,000 for a source alone, 10 for each of the others, one refusal counted for the source and
+    three for the later ones);
     `oa-regional-session` `step_refusal_tests.rs` (a flood of 5,000 positions beside one route item takes 255 and 1, the
     feed reads rejected with 4,745, then live after ten seconds; one over the limit takes 256 and says 1).
 - **OA-TRK-434** The guard of OA-TRK-418 gives the same answer, and finds the same confirmed track,

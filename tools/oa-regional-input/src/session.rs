@@ -220,6 +220,16 @@ pub const MAX_SESSION_EVENTS: usize = 100_000;
 /// stop on this refusal; this is not a parser or archive-size allowance.
 pub const MAX_RECORDED_PROFILE_EVENTS: usize = 10_000_000;
 
+/// The share of a cursor's total of events that each source is guaranteed whatever the others send,
+/// as a divisor: a hundredth. A source over its share is admitted only while the unused shares of
+/// all the others stay free (OA-TRK-451). Ours: the five sources are not equal in size (one
+/// surveillance feed is the bulk of an hour), so the lent part is large and the guarantee small;
+/// a hundredth of the 100,000 default is 1,000 events, of the recorded profile 100,000, and a
+/// source that has the cursor to itself can still take 96 in every hundred. A larger share breaks a
+/// single-source input that is meant to reach the cap (the recorded-hour test of 8,193 events on a
+/// cap of 10,000).
+pub const SOURCE_SHARE_DIVISOR: u64 = 100;
+
 /// Staged, same-receipt event group. A7.2: cold shell struct; not subsystem state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceiptBatch {
@@ -265,6 +275,9 @@ pub struct SessionCursor {
     /// The most events one offline input may hold; none for a continuous session, whose total is
     /// a u64 count with no cap (row w2-66).
     max_events: Option<u64>,
+    /// Events admitted from each source, and refused for the share of the others (OA-TRK-451).
+    source_totals: [u64; 5],
+    source_refused: [u64; 5],
     budget: CutoffBudget,
     closed: bool,
 }
@@ -283,6 +296,8 @@ pub fn session_cursor_new() -> SessionCursor {
         source_clock_regressions: 0,
         total_events: 0,
         max_events: Some(MAX_SESSION_EVENTS as u64),
+        source_totals: [0; 5],
+        source_refused: [0; 5],
         budget,
         closed: false,
     }
@@ -320,6 +335,8 @@ pub fn session_cursor_new_with_budget(
         source_clock_regressions: 0,
         total_events: 0,
         max_events: Some(max_events as u64),
+        source_totals: [0; 5],
+        source_refused: [0; 5],
         budget,
         closed: false,
     })
@@ -339,6 +356,8 @@ pub fn session_cursor_new_continuous(budget: CutoffBudget) -> SessionCursor {
         source_clock_regressions: 0,
         total_events: 0,
         max_events: None,
+        source_totals: [0; 5],
+        source_refused: [0; 5],
         budget,
         closed: false,
     }
@@ -347,6 +366,35 @@ pub fn session_cursor_new_continuous(budget: CutoffBudget) -> SessionCursor {
 /// Returns the number of events admitted to this cursor.
 pub fn session_total_events(cursor: &SessionCursor) -> u64 {
     cursor.total_events
+}
+
+/// Events admitted from each source, in the order of [`source_index`].
+pub fn session_source_events(cursor: &SessionCursor) -> [u64; 5] {
+    cursor.source_totals
+}
+
+/// Events each source had refused because they would have taken the guaranteed share of the other
+/// sources (counted apart from the refusal at the whole total), in the order of [`source_index`].
+pub fn session_source_refused(cursor: &SessionCursor) -> [u64; 5] {
+    cursor.source_refused
+}
+
+/// Whether source `ix` may add an event to a cursor holding `total` events of which `counts` are
+/// each source's, under the cap `max`: it may while it is under its guaranteed share, and over it
+/// only while the share the others have not used is still free.
+fn within_source_share(total: u64, counts: &[u64; 5], ix: usize, max: u64) -> bool {
+    let share = max / SOURCE_SHARE_DIVISOR;
+    let own = counts.get(ix).copied().unwrap_or(0);
+    if own < share {
+        return true;
+    }
+    let reserved: u64 = counts
+        .iter()
+        .enumerate()
+        .filter(|&(j, _)| j != ix)
+        .map(|(_, &c)| share.saturating_sub(c))
+        .sum();
+    total.saturating_add(reserved) < max
 }
 
 /// The place of a source in the five-wide per-source tables.
@@ -406,8 +454,15 @@ pub fn push_event(
     {
         return Err(SessionError::SessionFull);
     }
-
     let source_ix = source_index(event.source);
+    if let Some(max) = cursor.max_events {
+        if !within_source_share(cursor.total_events, &cursor.source_totals, source_ix, max) {
+            if let Some(refused) = cursor.source_refused.get_mut(source_ix) {
+                *refused = refused.saturating_add(1);
+            }
+            return Err(SessionError::SessionFull);
+        }
+    }
     let previous_source_ns = cursor.prior_source_ns.get(source_ix).copied().flatten();
     let previous_sequence = cursor.prior_sequence.get(source_ix).copied().flatten();
     let source_regressed = previous_source_ns.is_some_and(|prior| event.source_ns < prior);
@@ -475,6 +530,9 @@ pub fn push_event(
     *prior_sequence_slot = Some(event.sequence);
     cursor.source_clock_regressions = next_regressions.ok_or(SessionError::EventCountOverflow)?;
     cursor.total_events = next_total;
+    if let Some(count) = cursor.source_totals.get_mut(source_ix) {
+        *count = count.saturating_add(1);
+    }
     Ok(completed)
 }
 
@@ -991,5 +1049,88 @@ mod profile_limit_tests {
         );
         assert_eq!(session_total_events(&cursor), u64::MAX);
         Ok(())
+    }
+
+    // Derivation: a cursor of 1,000 events guarantees each source 10 (a hundredth). Surveillance
+    // alone is admitted while the other four sources' unused 40 stay free, so 960, then refused and
+    // counted as its own; every other source then takes its 50 whatever surveillance sent and no
+    // more, and the cursor ends full at exactly 1,000. An event in the 1,001st place is the whole
+    // total's refusal, not a source's.
+    // REQ: OA-TRK-451
+    #[test]
+    fn a_source_over_its_share_cannot_take_what_the_others_have_not_used() {
+        use super::{session_source_events, session_source_refused, source_index};
+        let mut cursor = session_cursor_new_with_limit(1_000).unwrap();
+        let base = 1_800_000_000_000_000_000i64;
+        let mut next = 0u64;
+        let mut push = |cursor: &mut super::SessionCursor, source: SourceKind, seq: u64| {
+            next += 1;
+            let mut e = event_at(seq, base + next as i64);
+            e.source = source;
+            push_event(cursor, e).map(|_| ())
+        };
+        let mut seq = 0;
+        let mut surveillance = 0;
+        loop {
+            seq += 1;
+            match push(&mut cursor, SourceKind::Surveillance, seq) {
+                Ok(()) => surveillance += 1,
+                Err(SessionError::SessionFull) => break,
+                Err(other) => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(surveillance, 960);
+        assert_eq!(
+            session_source_refused(&cursor)[source_index(SourceKind::Surveillance)],
+            1
+        );
+        for (n, source) in [
+            SourceKind::Flight,
+            SourceKind::Route,
+            SourceKind::Weather,
+            SourceKind::Adaptation,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for k in 1..=10u64 {
+                assert_eq!(push(&mut cursor, source, k), Ok(()), "{source:?} {k}");
+            }
+            // The eleventh is over its share and the rest is not free (the unused shares of the
+            // sources still to come, or none at all when it is the last).
+            assert_eq!(
+                push(&mut cursor, source, 51),
+                Err(SessionError::SessionFull),
+                "{n}"
+            );
+        }
+        assert_eq!(session_total_events(&cursor), 1_000);
+        let counts = session_source_events(&cursor);
+        assert_eq!(counts, [960, 10, 10, 10, 10]);
+        let refused = session_source_refused(&cursor);
+        assert_eq!(
+            refused.iter().sum::<u64>(),
+            1 + 3,
+            "three of the last four were over their share; the last met the whole total"
+        );
+    }
+
+    // Derivation: a cursor that runs until stopped has no total, so no share is held back, and a
+    // source under a hundredth of a capped cursor is never refused whatever the others sent.
+    // REQ: OA-TRK-451
+    #[test]
+    fn a_continuous_cursor_has_no_share_and_a_source_under_its_share_is_never_refused() {
+        use super::{
+            session_cursor_new_continuous, session_source_refused, CutoffBudget,
+            SOURCE_SHARE_DIVISOR,
+        };
+        let budget = CutoffBudget::for_profile(MAX_EVENTS_PER_RECEIPT).unwrap();
+        let mut cursor = session_cursor_new_continuous(budget);
+        for seq in 1..=5_000u64 {
+            let e = event_at(seq, 1_800_000_000_000_000_000 + seq as i64);
+            assert!(push_event(&mut cursor, e).is_ok());
+        }
+        assert_eq!(session_source_refused(&cursor), [0; 5]);
+        assert_eq!(SOURCE_SHARE_DIVISOR, 100);
     }
 }
