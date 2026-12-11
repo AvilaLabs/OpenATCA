@@ -336,8 +336,8 @@
     source still gets its hundredth. A refusal for a share is its own outcome (`SourceShareFull`): that one event is
     dropped, the cursor is unchanged, the input goes on, and the loss is counted per source
     (`session_source_refused`). Only the refusal of the whole total (`SessionFull`) ends the input. Where the loss is
-    shown: the staging report of the `oa-regional-session` binary carries `source_share_refused`, the source and the count, to
-    its report for each source that lost any; the session and recording paths (the offline session, the recorded
+    shown: the staging report of the `oa-regional-session` binary has a line `source_share_refused`, the source and the
+    count, for each source that lost any; the session and recording paths (the offline session, the recorded
     hour with its preflight and its stream, and the recording parse that sets rows aside) drop the event and add it to
     the rows refused but not listed, which their runs report, without the split by source; the recording parse
     without a set-aside list has nowhere to count it and still stops. Ours: a hundredth, not an equal fifth, because the sources differ
