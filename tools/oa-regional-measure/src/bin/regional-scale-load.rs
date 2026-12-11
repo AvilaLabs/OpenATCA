@@ -25,7 +25,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--memory-series] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--receive-window START,END] [--memory-series] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -91,6 +91,8 @@ struct Args {
     command_seed: u64,
     safety_digest: bool,
     grade_files: bool,
+    /// `--receive-window START,END` (UTC epoch seconds): the half-open interval the whole-NAS run reads of the clip and of the SFDPS.
+    receive_window: Option<(i64, i64)>,
     memory_series: bool,
 }
 
@@ -144,6 +146,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         safety_digest: false,
         memory_series: false,
         grade_files: false,
+        receive_window: None,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -207,6 +210,16 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--command-seed" => out.command_seed = number(args.next())?,
             "--safety-digest" => out.safety_digest = true,
             "--grade-files" => out.grade_files = true,
+            "--receive-window" => {
+                let text = args.next().ok_or_else(|| USAGE.to_string())?;
+                let parsed = text
+                    .split_once(',')
+                    .and_then(|(a, b)| Some((a.parse::<i64>().ok()?, b.parse::<i64>().ok()?)));
+                out.receive_window = match parsed {
+                    Some((a, b)) if 0 < a && a < b => Some((a, b)),
+                    _ => return Err("regional-scale-load: --receive-window START,END needs two UTC epoch seconds, the first before the second".to_string()),
+                };
+            }
             "--memory-series" => out.memory_series = true,
             "--record" => {
                 out.record = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
@@ -247,6 +260,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             memory_series: out.memory_series,
         },
     )?;
+    if out.receive_window.is_some() && !out.whole_nas {
+        return Err("regional-scale-load: --receive-window needs --whole-nas".to_string());
+    }
     if let Some(dir) = &out.frames_dir {
         FramesConfig::new(dir, out.frames_every, out.frames_view.unwrap_or_default())?;
     }
@@ -489,13 +505,14 @@ fn whole_nas(args: &Args) -> ExitCode {
             None => None,
         },
     };
-    let run = match run_whole_nas_file_with_plans(&config, clip, &args.clip.sfdps) {
-        Ok(run) => run,
-        Err(message) => {
-            eprintln!("run failed: {message}");
-            return ExitCode::from(1);
-        }
-    };
+    let run =
+        match run_whole_nas_file_with_plans(&config, clip, &args.clip.sfdps, args.receive_window) {
+            Ok(run) => run,
+            Err(message) => {
+                eprintln!("run failed: {message}");
+                return ExitCode::from(1);
+            }
+        };
     if let Some(dir) = &args.clip.out {
         // A run with a record directory has appended updates.csv as it went.
         if args.record.is_none() {

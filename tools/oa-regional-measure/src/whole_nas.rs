@@ -1091,7 +1091,7 @@ pub fn run_whole_nas_events(
 
 /// [`run_whole_nas_events`] over a clip file read through the importer's normalizer.
 pub fn run_whole_nas_file(config: &WholeNasConfig, clip: &Path) -> Result<WholeNasRun, String> {
-    run_whole_nas_file_with_plans(config, clip, &[])
+    run_whole_nas_file_with_plans(config, clip, &[], None)
 }
 
 /// The centre code SFDPS gives the flights of Jacksonville Center, and of Chicago Center for a
@@ -1124,7 +1124,12 @@ pub fn run_whole_nas_file_with_plans(
     config: &WholeNasConfig,
     clip: &Path,
     sfdps: &[PathBuf],
+    receive_window_s: Option<(i64, i64)>,
 ) -> Result<WholeNasRun, String> {
+    // The importer's whole-day cap (10 million normalized events) is for a day; an hour of SFDPS
+    // is read as a window, which needs the clip too and skips every frame outside it.
+    let window_ns =
+        receive_window_s.map(|(a, b)| (a.saturating_mul(SECOND_NS), b.saturating_mul(SECOND_NS)));
     let mut inputs = vec![StreamInput {
         source: RecordingSource::Adsb,
         path: clip.to_path_buf(),
@@ -1140,7 +1145,7 @@ pub fn run_whole_nas_file_with_plans(
     };
     let tally = std::cell::RefCell::new(crate::whole_nas_plans::PlanTally::default());
     let mut run = run_whole_nas_events(config, |sink| {
-        stream_normalized_events(&inputs, None, centre, |mut event, _provenance| {
+        stream_normalized_events(&inputs, window_ns, centre, |mut event, _provenance| {
             if !keep_own_flight(&mut event, flight_centre, centre) {
                 return Ok(());
             }
