@@ -14,6 +14,7 @@
 use crate::alert_control::{
     AlertControlAudit, AlertControlCommand, AlertControlReceipt, AlertControlRefusal,
 };
+use crate::durable_sync::{Drained, SyncJob, SyncWriter};
 use crate::entry_audit::Stamp;
 use crate::holds::{HoldCommand, HoldReceipt, HoldRefusal};
 use crate::input::InputError;
@@ -39,7 +40,6 @@ use crate::msaw_bridge::load_msaw_manifest;
 use crate::msaw_provider::regional::RegionalData;
 use crate::nam_flight::NamFlightResult;
 use crate::nam_handoff::NamIngressResult;
-use crate::runtime::regional_set_log_stopped;
 use crate::runtime::{
     regional_adaptation_sha256, regional_ca_control, regional_clear_selection,
     regional_console_overlay, regional_ctl_apply, regional_deselect, regional_enable_msaw,
@@ -50,6 +50,7 @@ use crate::runtime::{
     regional_take_arm, regional_take_cancel, regional_take_confirm, regional_take_expire,
     QuarantineMaintenanceReceipt, RegionalFrame, RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
 };
+use crate::runtime::{regional_set_log_behind, regional_set_log_stopped};
 use crate::sectors::{SectorCommand, SectorReceipt, SectorRefusal};
 use crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
 use crate::signin::{SignInCommand, SignInReceipt, SignInRefusal};
@@ -723,6 +724,17 @@ impl<W: Write> InputLogWriter<W> {
         })
     }
 
+    /// The sink, for the part of a sync that touches its buffers.
+    pub(crate) fn sink_mut(&mut self) -> &mut W {
+        &mut self.sink
+    }
+
+    /// Counts a sync handed to the writer thread: it was made, and will be on disk when the
+    /// watermark reaches it.
+    pub(crate) fn note_sync(&mut self) {
+        self.syncs = self.syncs.saturating_add(1);
+    }
+
     /// Counts a sync that failed outside the sink (its worker panicked) and closes the log, as a
     /// failed sync does.
     pub(crate) fn fail_sync(&mut self, reason: String) -> LogWriteError {
@@ -814,6 +826,8 @@ pub struct StreamReader<R: std::io::Read> {
     buffer: Vec<u8>,
     next_sequence: u64,
     tail: [u8; 32],
+    /// Bytes of the header and the whole records read so far.
+    consumed: u64,
 }
 
 /// A reader over bytes already in memory.
@@ -858,7 +872,13 @@ impl<R: std::io::Read> StreamReader<R> {
             buffer: vec![0u8; RECORD_FRAME_BYTES + MAX_RECORD_BODY_BYTES],
             next_sequence: 0,
             tail: oa_sha256::sha256(&head),
+            consumed: HEADER_BYTES as u64,
         })
+    }
+
+    /// Bytes of the header and the whole, verified records read so far.
+    pub fn consumed_bytes(&self) -> u64 {
+        self.consumed
     }
 
     /// The most bytes the reader holds for a record, however large the log.
@@ -932,6 +952,7 @@ impl<R: std::io::Read> StreamReader<R> {
             .map_err(|error| fault(at, format!("record body: {}", error.text())))?;
         self.next_sequence += 1;
         self.tail = digest;
+        self.consumed = self.consumed.saturating_add(used as u64);
         Ok(Some((at, input)))
     }
 
@@ -1568,11 +1589,25 @@ pub(crate) fn overlap_is_safe(runtime: &RegionalRuntime, input: &LogInput) -> bo
 /// A sink that can make what it holds durable (an fsync for a file).
 pub trait Durable: Write {
     fn make_durable(&mut self) -> std::io::Result<()>;
+
+    /// The sync in two parts: what touches the sink's own buffers is done now, on the caller's
+    /// thread, and the returned job is the wait for the disk, which the group commit runs on its
+    /// writer thread. A sink that cannot split makes itself durable now and returns a job with
+    /// nothing left to do.
+    fn prepare_sync(&mut self) -> std::io::Result<SyncJob> {
+        self.make_durable()?;
+        Ok(Box::new(|| Ok(())))
+    }
 }
 
 impl Durable for std::fs::File {
     fn make_durable(&mut self) -> std::io::Result<()> {
         self.sync_data()
+    }
+
+    fn prepare_sync(&mut self) -> std::io::Result<SyncJob> {
+        let file = self.try_clone()?;
+        Ok(Box::new(move || file.sync_data()))
     }
 }
 
@@ -1596,6 +1631,12 @@ pub struct SessionLog<W: Write> {
     log: InputLogWriter<W>,
     pub side: InputSide,
     durable: Option<fn(&mut W) -> std::io::Result<()>>,
+    /// With a group commit (see [`SessionLog::group_commit`]): the first part of a sync, and the
+    /// writer thread that runs the second.
+    prepare: Option<fn(&mut W) -> std::io::Result<SyncJob>>,
+    writer: Option<SyncWriter>,
+    /// What the writer left on disk, once it has been drained.
+    drained: Option<Drained>,
     stop: Option<LogStop>,
     unlogged: u64,
 }
@@ -1625,6 +1666,9 @@ impl<W: Write> SessionLog<W> {
             log: InputLogWriter::new(sink, adaptation, max_records, max_bytes)?,
             side: InputSide::none(),
             durable: None,
+            prepare: None,
+            writer: None,
+            drained: None,
             stop: None,
             unlogged: 0,
         })
@@ -1659,6 +1703,9 @@ impl<W: Write> SessionLog<W> {
     where
         W: Send,
     {
+        if self.writer.is_some() {
+            return self.apply_live_grouped(runtime, input);
+        }
         let overlapped = match self.durable {
             Some(make_durable)
                 if self.stop.is_none()
@@ -1754,6 +1801,113 @@ impl<W: Write> SessionLog<W> {
         }
     }
 
+    /// The group commit's form (OA-REG-078). At a frame cutoff the record is written and the
+    /// sync of it handed to the writer thread; the step does not wait for the disk, so a frame
+    /// can be shown before its record is durable, by up to the lag the strip shows. A step that
+    /// can write the entry audit file waits for its own record first, so no audit record is on
+    /// disk before the input it follows. A failed sync is read at the next input and closes the
+    /// log where it stands; every input goes on being applied.
+    fn apply_live_grouped(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+        self.take_writer_failure();
+        let prepare = match self.prepare {
+            Some(prepare) if self.stop.is_none() && closes_cutoff(input) => prepare,
+            _ => return self.apply_live_sequential(runtime, input),
+        };
+        if let Err(error) = self.log.append(input) {
+            self.unlogged = self.unlogged.saturating_add(1);
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason: error.text(),
+            });
+            return apply_with(runtime, &mut self.side, input);
+        }
+        let records = self.log.records();
+        let job = match prepare(self.log.sink_mut()) {
+            Ok(job) => job,
+            Err(error) => {
+                let error = self.log.fail_sync(error.to_string());
+                self.stop = Some(LogStop {
+                    records,
+                    reason: error.text(),
+                });
+                return apply_with(runtime, &mut self.side, input);
+            }
+        };
+        self.log.note_sync();
+        let wait_for_it = !overlap_is_safe(runtime, input);
+        let Some(writer) = self.writer.as_mut() else {
+            return apply_with(runtime, &mut self.side, input);
+        };
+        let lag = writer.lag();
+        let raised = writer.note_lag(lag);
+        let submitted = writer.submit(job, records);
+        regional_set_log_behind(
+            runtime,
+            raised.then(|| u32::try_from(lag).unwrap_or(u32::MAX)),
+        );
+        let failed = match submitted {
+            Ok(cutoff) if wait_for_it => writer.wait_for(cutoff).err(),
+            Ok(_) => None,
+            Err(reason) => Some(reason),
+        };
+        if let Some(reason) = failed {
+            let error = self.log.fail_sync(reason);
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason: error.text(),
+            });
+        }
+        apply_with(runtime, &mut self.side, input)
+    }
+
+    /// Reads a sync that failed on the writer thread: the log is closed where it stands, as a
+    /// failed sync of the sequential form closes it.
+    fn take_writer_failure(&mut self) {
+        if self.stop.is_some() {
+            return;
+        }
+        let Some(reason) = self.writer.as_ref().and_then(SyncWriter::failure) else {
+            return;
+        };
+        let error = self.log.fail_sync(reason);
+        self.stop = Some(LogStop {
+            records: self.log.records(),
+            reason: error.text(),
+        });
+    }
+
+    /// Back to the sync beside the step: what the writer holds is drained first, and a failure
+    /// it met closes the log as it would have at the end.
+    pub fn sync_beside_step(&mut self) {
+        let _ = self.drain_writer();
+        self.drained = None;
+        self.prepare = None;
+    }
+
+    /// Cutoffs and records on disk as of now, for a log with a group commit that is running.
+    pub fn durable_watermark(&self) -> Option<(u64, u64)> {
+        self.writer.as_ref().map(SyncWriter::durable)
+    }
+
+    /// Lets every handed-over sync finish and stops the writer thread; what is on disk is final
+    /// after this. A sync that failed closes the log where it stands. `None` for a log with no
+    /// group commit.
+    pub fn drain_writer(&mut self) -> Option<Drained> {
+        if let Some(mut writer) = self.writer.take() {
+            self.drained = Some(writer.finish());
+            if self.stop.is_none() {
+                if let Some(reason) = self.drained.as_ref().and_then(|d| d.failure.clone()) {
+                    let error = self.log.fail_sync(reason);
+                    self.stop = Some(LogStop {
+                        records: self.log.records(),
+                        reason: error.text(),
+                    });
+                }
+            }
+        }
+        self.drained.clone()
+    }
+
     /// The form that logs, syncs and only then applies, in that order, on one thread. A failed
     /// record or sync stops the logging and the input is applied anyway.
     pub(crate) fn apply_live_sequential(
@@ -1845,6 +1999,19 @@ impl<W: Write> SessionLog<W> {
 }
 
 impl<W: Durable> SessionLog<W> {
+    /// From now on the sync at a frame cutoff runs on a writer thread behind the step. A log that
+    /// is not durable, or one that has the writer already, is left as it is; if the system gives
+    /// no thread the log keeps syncing beside the step, as before.
+    pub fn group_commit(&mut self) -> Result<(), String> {
+        if self.durable.is_none() || self.writer.is_some() {
+            return Ok(());
+        }
+        let writer = SyncWriter::start().map_err(|error| format!("sync writer: {error}"))?;
+        self.prepare = Some(W::prepare_sync);
+        self.writer = Some(writer);
+        Ok(())
+    }
+
     /// As [`SessionLog::new`], and the log is fsynced at every frame cutoff (counted).
     pub fn durable(
         adaptation: [u8; 32],

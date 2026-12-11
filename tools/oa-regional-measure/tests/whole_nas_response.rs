@@ -55,6 +55,7 @@ fn commands_every_second_leave_every_track_and_alert_and_every_net_count_unchang
         dir: dir.clone(),
         seed: 3,
         every_s: 1,
+        group_commit: true,
     }));
     assert_ne!(plain.safety_sha256, [0; 32]);
     assert_eq!(with.safety_sha256, plain.safety_sha256);
@@ -104,6 +105,7 @@ fn a_command_every_ten_seconds_decides_the_same_tracks_and_alerts() {
             dir: dir.clone(),
             seed: 3,
             every_s: 10,
+            group_commit: true,
         }),
         60,
     );
@@ -118,6 +120,38 @@ fn a_command_every_ten_seconds_decides_the_same_tracks_and_alerts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Derivation: the group commit changes when the log is made durable, not what the session decides.
+// The same 20 s feed with a command every 2 s (ten commands, every kind) gives one safety digest
+// whether the log's sync runs on its writer thread or beside the step, and both equal the run
+// without commands.
+// REQ: OA-REG-078, OA-REG-097
+#[test]
+fn the_group_commit_and_the_sync_beside_the_step_decide_the_same_tracks_and_alerts() {
+    let dir = std::env::temp_dir().join(format!("oa-commands-group-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let plain = run_for(None, 20);
+    let mut digests = Vec::new();
+    for group_commit in [true, false] {
+        let sub = dir.join(if group_commit { "group" } else { "beside" });
+        std::fs::create_dir_all(&sub).unwrap();
+        let with = run_for(
+            Some(CommandConfig {
+                dir: sub,
+                seed: 3,
+                every_s: 2,
+                group_commit,
+            }),
+            20,
+        );
+        assert_eq!(with.commands.as_ref().unwrap().samples.len(), 9);
+        digests.push(with.safety_sha256);
+    }
+    assert_ne!(plain.safety_sha256, [0; 32]);
+    assert_eq!(digests[0], plain.safety_sha256);
+    assert_eq!(digests[1], plain.safety_sha256);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // REQ: OA-REG-097
 #[test]
 fn a_command_not_seen_or_a_screen_time_over_the_limit_fails_the_response_part() {
@@ -128,6 +162,7 @@ fn a_command_not_seen_or_a_screen_time_over_the_limit_fails_the_response_part() 
         dir: dir.clone(),
         seed: 3,
         every_s: 1,
+        group_commit: true,
     }));
     let mut commands = with.commands.unwrap();
     assert!(passes(&commands));

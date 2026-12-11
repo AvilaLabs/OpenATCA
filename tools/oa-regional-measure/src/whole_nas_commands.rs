@@ -74,6 +74,9 @@ pub struct CommandConfig {
     pub seed: u64,
     /// Seconds between two commands; [`EVERY_S`] in a day's run.
     pub every_s: u64,
+    /// Whether the input log's sync runs on its writer thread behind the step (OA-REG-078); off,
+    /// the step waits for it, as it did before the group commit.
+    pub group_commit: bool,
 }
 
 /// The figures of one kind of command, kept in fixed-size histograms (row w2-66): the times of the
@@ -261,6 +264,9 @@ impl Commands {
                 cap_bytes: 40 << 30,
             },
         )?;
+        if !config.group_commit {
+            log.sync_beside_step();
+        }
         log.side_mut().entry_audit_path = Some(config.dir.join(crate::scale_response::AUDIT_FILE));
         log.apply_strict(
             runtime,

@@ -293,13 +293,30 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   listed field, and the pixel digest is the one of the drawn frame.
 - **OA-REG-078** A failing input log never stops the session or withholds a frame. The log stops where it is, the
   records written so far stay a valid prefix, later inputs are applied and counted as not logged, and the
-  controller's strip says so from the next frame. At a frame cutoff the record is written first, then its sync
-  runs beside the step, and the frame is released when both have finished. A step that can write the entry
-  audit file syncs first, so no audit record is durable before its input. If no worker thread can be made,
-  the sync runs first on the session's thread and is counted. Measured at 10,000 aircraft on one GitHub runner
-  (run 47027385324): the log added a median of 5.8 to 5.9 ms to a frame and at most 95 ms, with a sync of up to
-  232 ms beside it. A sync longer than the step still delays the frame by the difference. One runner and one
-  kind of disk; not measured on a physical disk.
+  controller's strip says so from the next frame. What is durable when (the group commit): at a frame cutoff
+  the record is written and its sync is handed to one writer thread, over a channel that holds ten
+  cutoffs; the step does not wait for the disk, so a frame can be shown before its record is on disk, by up to
+  the lag the strip shows, and a crash can lose the cutoffs not yet synced, at most ten seconds' worth and the
+  one being synced. The writer publishes the cutoffs and records on disk (the durable watermark). When more
+  than two earlier cutoffs are not yet on disk the strip shows INPUT LOG BEHIND n S, after INPUT LOG STOPPED
+  where both apply, and the line clears when one or none is behind; a `durable` line in a file beside the
+  evidence (`<log>.durable`, or `durable.txt` in a rolling log's folder; the evidence itself stays one line to
+  a record) gives the records and cutoffs on disk, the cutoffs handed over, the times the line was raised, the largest
+  lag, whether it was raised at the end, and the times a full channel made the step wait. A full channel
+  makes the step wait for room and the wait is a missed deadline if it passes the second: no record is dropped.
+  A step that can write the entry audit file (an operator entry in the batch, with the audit configured) waits
+  until its own record is on disk before it writes the audit record, so no audit record is durable before its
+  input and an audited command is acknowledged only after its record is durable. A clean stop drains the
+  writer and syncs before the run reports done; a sync that failed is read at the next input and closes the log
+  where it stands, as any failed write does. `input_log_recover` recovers a log after a crash without applying
+  it: the records up to the last whole, hash-linked one, the bytes cut after them and the chain digest it ends
+  at (the durable watermark it recovered to) are written beside the log and the original is not changed; a
+  chain of entry audit records torn in its last record is cut back to the last whole record by
+  `oa_audit_log::shell::cut_torn_tail`, and a record that is whole and does not verify is never cut. If no
+  thread can be made for the writer, the sync runs beside the step as before (the step then waits for it).
+  Measured at 10,000 aircraft on one GitHub runner (run 47027385324) before the group commit: the log added a
+  median of 5.8 to 5.9 ms to a frame and at most 95 ms, with a sync of up to 232 ms beside it. Not measured on
+  a physical disk.
 - **OA-REG-079** `regional-scale-load --recovery DIR` measures how long a session takes to rebuild itself from
   its input log. It runs the synthetic scale load (no recording, no FAA data) for the warm-up and the measured
   seconds, one logged receipt cutoff per second, with a file-backed input log and its evidence file in the new

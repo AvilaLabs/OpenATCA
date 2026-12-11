@@ -597,6 +597,8 @@ pub struct Surveillance {
     notice_refused_inputs: Option<String>,
     /// Inputs not logged since the input log stopped; drawn on the track-loss row.
     notice_log_stopped: Option<u64>,
+    /// Seconds the input log is behind the step, while raised.
+    notice_log_behind: Option<u32>,
     /// Test fault injection: addresses whose frame-time rows are discarded, as a tracker that
     /// lost a row would leave them.
     #[cfg(test)]
@@ -1187,6 +1189,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_lost_tracks: source.notice_lost_tracks.clone(),
         notice_refused_inputs: source.notice_refused_inputs.clone(),
         notice_log_stopped: source.notice_log_stopped,
+        notice_log_behind: source.notice_log_behind,
         #[cfg(test)]
         test_hidden_rows: source.test_hidden_rows.clone(),
         #[cfg(test)]
@@ -2680,6 +2683,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_lost_tracks: Vec::new(),
         notice_refused_inputs: None,
         notice_log_stopped: None,
+        notice_log_behind: None,
         #[cfg(test)]
         test_hidden_rows: Vec::new(),
         #[cfg(test)]
@@ -3748,6 +3752,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
     s.notice_log_stopped = None;
+    s.notice_log_behind = None;
     s.notice_route = None;
     s.notice_alt.clear();
     s.notice_hold = None;
@@ -7124,6 +7129,7 @@ fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result
     let routed = !route.is_empty();
     loss.splice(0..0, route);
     if s.notice_log_stopped.is_some()
+        || s.notice_log_behind.is_some()
         || unaudited > 0
         || pointouts_unrecorded_here(s) > 0
         || isr.is_some()
@@ -7145,6 +7151,17 @@ fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result
 /// Sets the count the input-log-stopped line carries this frame (drawn on the status strip).
 pub(crate) fn set_log_stopped_notice(s: &mut Surveillance, unlogged: Option<u64>) {
     s.notice_log_stopped = unlogged;
+}
+
+/// Sets the seconds the input log is behind the step this frame (drawn on the status strip).
+pub(crate) fn set_log_behind_notice(s: &mut Surveillance, seconds: Option<u32>) {
+    s.notice_log_behind = seconds;
+}
+
+/// The strip line of a log that is writing behind the step: fixed words, then the seconds it is
+/// behind (OA-REG-078).
+pub(crate) fn log_behind_text(seconds: u32) -> String {
+    format!("INPUT LOG BEHIND {seconds} S")
 }
 
 /// The strip line a stopped input log shows: fixed words, then how many inputs went unlogged.
@@ -7252,6 +7269,7 @@ fn pointouts_unrecorded_here(s: &Surveillance) -> u64 {
 /// alert ends not on the chain, and the point-out ends not on the chain.
 fn lead_lines(s: &Surveillance, unlogged: Option<u64>, unaudited: u64) -> Vec<String> {
     let mut lead: Vec<String> = unlogged.map(log_stopped_text).into_iter().collect();
+    lead.extend(s.notice_log_behind.map(log_behind_text));
     if unaudited > 0 {
         lead.push(alert_end_not_audited_text(unaudited));
     }

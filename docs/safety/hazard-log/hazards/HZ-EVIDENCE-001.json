@@ -558,6 +558,21 @@
       "test_name": "input_log_stages_are_measured_at_a_small_size"
     },
     {
+      "requirement_id": "OA-REG-078",
+      "file": "tools/oa-regional-session/src/input_log_group_tests.rs",
+      "test_name": "a_held_writer_does_not_hold_the_step"
+    },
+    {
+      "requirement_id": "OA-REG-078",
+      "file": "tools/oa-regional-session/src/input_log_group_tests.rs",
+      "test_name": "an_audited_command_is_acknowledged_only_after_its_record_is_durable"
+    },
+    {
+      "requirement_id": "OA-REG-078",
+      "file": "tools/oa-regional-session/src/input_log_recover_tests.rs",
+      "test_name": "a_kill_mid_write_recovers_to_the_last_whole_record_and_states_the_watermark"
+    },
+    {
       "requirement_id": "OA-REG-082",
       "file": "tools/oa-regional-session/src/operator.rs",
       "test_name": "a_session_numbers_its_entries_past_4096_and_refuses_only_at_the_u64_end"

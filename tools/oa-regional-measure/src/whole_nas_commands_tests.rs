@@ -131,6 +131,7 @@ fn the_memory_series_itemises_the_run_and_the_two_display_buffers_and_changes_no
             dir: log,
             seed: 3,
             every_s: 1,
+            group_commit: true,
         }),
         ..WholeNasConfig::default()
     };

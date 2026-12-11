@@ -385,3 +385,32 @@ fn a_row_too_long_at_its_shortest_cuts_the_log_lines_and_never_the_lost_alert() 
          PASSED 1024 HOLD FLIGHT GONE 1024 | ALERT TRACK LOST UAL12 +3"
     );
 }
+
+// Derivation: the log-behind line with one digit is "INPUT LOG BEHIND 3 S" (20 characters) and the
+// log-stopped line is "INPUT LOG STOPPED 7" (19); the stop line leads, joined by " | " (3): 42.
+// The other notice "TRACKS NOT SHOWN 9" (18) after both gives 63. A row of 63 keeps all three, one
+// of 62 drops the other notice, and a log that is only behind leads the row alone.
+// REQ: OA-REG-078, OA-DSP-096
+#[test]
+fn a_log_that_is_behind_leads_the_row_after_a_stopped_one() {
+    let mut s = loss_session(4);
+    let other = vec!["TRACKS NOT SHOWN 9".to_owned()];
+    assert_eq!(log_behind_text(3), "INPUT LOG BEHIND 3 S");
+    s.notice_log_behind = Some(3);
+    assert_eq!(
+        loss_row_with_lead_lines(&s, &other, Some(7), 0, 63),
+        "INPUT LOG STOPPED 7 | INPUT LOG BEHIND 3 S | TRACKS NOT SHOWN 9"
+    );
+    assert_eq!(
+        loss_row_with_lead_lines(&s, &other, Some(7), 0, 62),
+        "INPUT LOG STOPPED 7 | INPUT LOG BEHIND 3 S"
+    );
+    assert_eq!(
+        loss_row_with_lead_lines(&s, &[], None, 0, 119),
+        "INPUT LOG BEHIND 3 S"
+    );
+    let (_, loss) = strip_notice_parts(&s).unwrap();
+    assert!(loss.iter().all(|part| !part.contains("BEHIND")), "{loss:?}");
+    s.notice_log_behind = None;
+    assert_eq!(loss_row_with_lead_lines(&s, &[], None, 0, 119), "");
+}

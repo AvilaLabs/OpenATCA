@@ -1,0 +1,347 @@
+//! The group commit (OA-REG-078): the sync of a cutoff's record runs on a writer thread behind the
+//! step, the step does not wait for the disk, and what is shown, applied and written is what the
+//! sequential form gives.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use crate::durable_sync::{SyncJob, CHANNEL_CUTOFFS};
+use crate::input_log::{Durable, LogInput, SessionLog};
+use crate::runtime::{regional_adaptation_sha256, regional_log_behind, RegionalRuntime};
+use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
+use crate::scale_run::{centre_for, new_runtime, profile_for};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// A sink whose sync (the job the writer thread runs) says it has started, then waits for the
+/// test to say how it ends. The delay is the gate, not a sleep.
+struct Gate {
+    bytes: Vec<u8>,
+    entered: Sender<()>,
+    release: Arc<Mutex<Receiver<Result<(), String>>>>,
+}
+
+impl Write for Gate {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Durable for Gate {
+    fn make_durable(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn prepare_sync(&mut self) -> std::io::Result<SyncJob> {
+        let (entered, release) = (self.entered.clone(), Arc::clone(&self.release));
+        Ok(Box::new(move || {
+            let _ = entered.send(());
+            let release = release.lock().unwrap();
+            // A limit, so a test that fails before it releases the sync does not hang.
+            match release.recv_timeout(Duration::from_secs(30)) {
+                Ok(Err(why)) => Err(std::io::Error::other(why)),
+                Ok(Ok(())) | Err(_) => Ok(()),
+            }
+        }))
+    }
+}
+
+fn runtime() -> RegionalRuntime {
+    new_runtime(centre_for(LoadVariant::Conus), profile_for(true), false).unwrap()
+}
+
+fn steps(count: u32) -> Vec<LogInput> {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 200,
+        variant: LoadVariant::Conus,
+    });
+    (1..=count)
+        .map(|second| LogInput::Step {
+            batch: load.batch(second).unwrap(),
+            stamp: crate::commands::read_stamp(),
+        })
+        .collect()
+}
+
+struct Gated {
+    session: SessionLog<Gate>,
+    entered: Receiver<()>,
+    release: Sender<Result<(), String>>,
+}
+
+fn gated(runtime: &RegionalRuntime) -> Gated {
+    let (entered_tx, entered) = channel();
+    let (release, release_rx) = channel();
+    let sink = Gate {
+        bytes: Vec::new(),
+        entered: entered_tx,
+        release: Arc::new(Mutex::new(release_rx)),
+    };
+    let mut session =
+        SessionLog::durable(regional_adaptation_sha256(runtime), sink, 100, 1 << 26).unwrap();
+    session.group_commit().unwrap();
+    Gated {
+        session,
+        entered,
+        release,
+    }
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::yield_now();
+    }
+}
+
+// Derivation: the writer is held on its first sync (a closed gate), so nothing after it can reach
+// the disk. Six steps are applied on this thread while it is held. A step that waited for the disk
+// would not return, and the 30 s limit on the gate would end the wait instead: the six steps
+// finish in well under that, each publishes a frame, and the log holds six records plus the
+// header though none is on disk. Opening the gate then puts all six on disk.
+// REQ: OA-REG-078
+#[test]
+fn a_held_writer_does_not_hold_the_step() {
+    let mut runtime = runtime();
+    let mut gate = gated(&runtime);
+    let started = Instant::now();
+    for input in steps(6) {
+        let applied = gate.session.apply_live(&mut runtime, &input);
+        assert!(applied.frame.is_some(), "the step published a frame");
+    }
+    assert!(started.elapsed() < Duration::from_secs(20), "a step waited");
+    gate.entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(gate.session.durable_watermark(), Some((0, 0)));
+    assert_eq!(gate.session.log().records(), 6);
+    for _ in 0..6 {
+        gate.release.send(Ok(())).unwrap();
+    }
+    let drained = gate.session.drain_writer().unwrap();
+    assert_eq!((drained.requested_cutoffs, drained.durable_cutoffs), (6, 6));
+    assert_eq!(drained.durable_records, 6);
+    assert!(gate.session.stop().is_none());
+}
+
+// Derivation: with the writer held, the cutoffs not on disk as the nth step is written are n - 1
+// (the first held, the rest queued). The line is raised past 2, so by the fourth step (3 behind),
+// and the runtime carries 3. Opening the gate puts all four on disk; the fifth step then finds 0
+// behind, which is at or under the cleared level, and the line is gone.
+// REQ: OA-REG-078
+#[test]
+fn log_behind_is_raised_past_two_seconds_and_cleared_when_the_writer_has_caught_up() {
+    let mut runtime = runtime();
+    let mut gate = gated(&runtime);
+    let mut seen = Vec::new();
+    for input in steps(4) {
+        gate.session.apply_live(&mut runtime, &input);
+        seen.push(regional_log_behind(&runtime));
+    }
+    assert_eq!(seen, [None, None, None, Some(3)]);
+    for _ in 0..5 {
+        gate.release.send(Ok(())).unwrap();
+    }
+    wait_until("the writer to catch up", || {
+        gate.session.durable_watermark() == Some((4, 4))
+    });
+    gate.session.apply_live(&mut runtime, &steps(5).remove(4));
+    assert_eq!(regional_log_behind(&runtime), None);
+    let drained = gate.session.drain_writer().unwrap();
+    assert_eq!(drained.behind.episodes, 1);
+    assert_eq!(drained.behind.max_lag, 3);
+    assert!(!drained.behind.open_at_end);
+}
+
+// Derivation: the first sync is held in the writer and CHANNEL_CUTOFFS more fit in the channel, so
+// step CHANNEL_CUTOFFS + 2 finds no room. It waits (does not return) while the gate is closed,
+// and when the gate opens it goes on: every record reaches the disk, and the wait is counted once.
+// REQ: OA-REG-078
+#[test]
+fn a_full_channel_holds_the_step_and_counts_it_and_no_record_is_lost() {
+    let mut runtime = runtime();
+    let mut gate = gated(&runtime);
+    let all = steps(CHANNEL_CUTOFFS as u32 + 2);
+    let (last, first) = all.split_last().unwrap();
+    for input in first {
+        gate.session.apply_live(&mut runtime, input);
+    }
+    let returned = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| {
+            gate.session.apply_live(&mut runtime, last);
+            returned.store(true, Ordering::SeqCst);
+        });
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            assert!(!returned.load(Ordering::SeqCst), "the step did not wait");
+            std::thread::yield_now();
+        }
+        for _ in 0..all.len() {
+            gate.release.send(Ok(())).unwrap();
+        }
+        call.join().unwrap();
+    });
+    let drained = gate.session.drain_writer().unwrap();
+    assert_eq!(drained.durable_cutoffs, all.len() as u64);
+    assert_eq!(drained.behind.full_waits, 1);
+    assert_eq!(gate.session.log().records(), all.len() as u64);
+}
+
+/// A runtime that keeps the entry audit file in `dir`, and a first step whose batch holds an
+/// operator request (a command pattern of the operator tests: a registry of principal 51).
+fn audited(dir: &std::path::Path) -> (RegionalRuntime, LogInput, std::path::PathBuf) {
+    let mut runtime = runtime();
+    let path = dir.join("entry-audit.log");
+    crate::runtime::regional_set_entry_audit(
+        &mut runtime,
+        crate::alert_control::AlertControlAudit {
+            audit_log: path.clone(),
+            checkpoint: oa_audit_core::genesis(),
+            registry: oa_audit_core::parse_principal_registry(
+                b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n51\toperate\n",
+            )
+            .unwrap(),
+        },
+    );
+    let LogInput::Step { mut batch, stamp } = steps(1).remove(0) else {
+        unreachable!("steps builds steps")
+    };
+    let mut event = batch.events[0];
+    event.kind = crate::input::EventKind::Operator(crate::input::OperatorCommand {
+        plan_id: *b"PLAN00000001",
+        target_generation: 0,
+        view_sequence: 0,
+        actor_unit: 51,
+        intent: oa_display::interaction::Intent::ClearInterimAltitude,
+    });
+    event.source = crate::input::SourceKind::Flight;
+    batch.events.push(event);
+    (runtime, LogInput::Step { batch, stamp }, path)
+}
+
+// Derivation: a step whose batch holds an audited operator request waits for its own record to be
+// on disk before the entry audit record is written (the audit record may not precede its input).
+// With the writer held, the call does not return and no audit file exists; once the gate opens it
+// returns, the record is on disk (watermark 1) and the audit file exists.
+// REQ: OA-REG-078
+#[test]
+fn an_audited_command_is_acknowledged_only_after_its_record_is_durable() {
+    let dir = std::env::temp_dir().join(format!("oa-group-audited-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut runtime, input, path) = audited(&dir);
+    let mut gate = gated(&runtime);
+    let released = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| {
+            gate.session.apply_live(&mut runtime, &input);
+            released.store(true, Ordering::SeqCst);
+        });
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            assert!(!released.load(Ordering::SeqCst), "acknowledged too early");
+            assert!(!path.exists(), "an audit record before its input");
+            std::thread::yield_now();
+        }
+        gate.release.send(Ok(())).unwrap();
+        call.join().unwrap();
+    });
+    assert!(path.exists(), "the audit record was written after the wait");
+    assert_eq!(gate.session.durable_watermark().unwrap().0, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the first sync fails. The failure is read at the next input, which closes the log
+// where it stands (the records held), and every input after it is applied and counted as not
+// logged, with its frame published, as for any failed sync.
+// REQ: OA-REG-078
+#[test]
+fn a_sync_that_fails_behind_the_step_closes_the_log_at_the_next_input() {
+    let mut runtime = runtime();
+    let mut gate = gated(&runtime);
+    gate.release.send(Err("disk gone".into())).unwrap();
+    let all = steps(12);
+    let mut frames = Vec::new();
+    let mut inputs = all.iter();
+    // Until the writer has reported the failure, the steps are logged.
+    for input in inputs.by_ref() {
+        frames.push(gate.session.apply_live(&mut runtime, input).frame.is_some());
+        if gate.session.stop().is_some() {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    let stop = gate.session.stop().cloned().expect("logging stopped");
+    assert!(stop.reason.contains("disk gone"), "{}", stop.reason);
+    let before = gate.session.unlogged();
+    for input in inputs.take(2) {
+        frames.push(gate.session.apply_live(&mut runtime, input).frame.is_some());
+    }
+    assert!(frames.iter().all(|published| *published));
+    assert_eq!(gate.session.unlogged(), before + 2);
+    for _ in 0..12 {
+        let _ = gate.release.send(Ok(()));
+    }
+    let drained = gate.session.drain_writer().unwrap();
+    assert_eq!(drained.failure.as_deref(), Some("disk gone"));
+    assert_eq!(drained.durable_cutoffs, 0);
+}
+
+// Derivation: grouping the sync changes when the disk is told, not what is logged or shown. Ten
+// steps through the sequential form and through the group commit give the same frames, pixels,
+// evidence lines, log bytes and chain tail.
+// REQ: OA-REG-078
+#[test]
+fn the_group_commit_gives_the_bytes_evidence_and_frames_of_the_sequential_form() {
+    let inputs = steps(10);
+    let mut results = Vec::new();
+    for grouped in [false, true] {
+        let mut runtime = runtime();
+        let mut session = SessionLog::durable(
+            regional_adaptation_sha256(&runtime),
+            Vec::new(),
+            100,
+            1 << 26,
+        )
+        .unwrap();
+        if grouped {
+            session.group_commit().unwrap();
+        }
+        let seen: Vec<_> = inputs
+            .iter()
+            .map(|input| {
+                let applied = if grouped {
+                    session.apply_live(&mut runtime, input)
+                } else {
+                    session.apply_live_sequential(&mut runtime, input)
+                };
+                (
+                    applied.evidence.line(),
+                    format!("{:?}", applied.frame),
+                    crate::runtime::regional_pixels(&runtime)
+                        .ok()
+                        .map(<[u8]>::to_vec),
+                )
+            })
+            .collect();
+        let drained = session.drain_writer();
+        assert_eq!(drained.is_some(), grouped);
+        let log = session.into_log();
+        let (tail, syncs) = (log.tail(), log.syncs());
+        results.push((seen, tail, syncs, log.into_inner()));
+    }
+    assert_eq!(results[0].2, 10);
+    assert_eq!(results[0], results[1]);
+}

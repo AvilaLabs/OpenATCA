@@ -482,6 +482,7 @@ fn whole_nas(args: &Args) -> ExitCode {
             dir: dir.clone(),
             seed: args.command_seed,
             every_s: oa_regional_measure::whole_nas_commands::EVERY_S,
+            group_commit: true,
         }),
         safety_digest: args.safety_digest,
         grade_files: args.grade_files,

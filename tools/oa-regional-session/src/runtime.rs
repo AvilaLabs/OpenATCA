@@ -409,6 +409,8 @@ pub struct RegionalRuntime {
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
+    /// Seconds the input log is behind the step, while it is raised (OA-REG-078).
+    log_behind: Option<u32>,
     views: Vec<oa_display::interaction::TargetView>,
     observed: Vec<crate::surveillance::ObservedTrack>,
     /// The per-cutoff buffers, kept between cutoffs (RULESET C3); created by the first cutoff,
@@ -723,6 +725,7 @@ impl RegionalRuntime {
             code_bank_sha256: self.code_bank_sha256,
             sua_sha256: self.sua_sha256,
             log_stopped: self.log_stopped,
+            log_behind: self.log_behind,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
             frame_buffers: None,
@@ -3826,6 +3829,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         code_bank_sha256: None,
         sua_sha256: None,
         log_stopped: None,
+        log_behind: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
         frame_buffers: None,
@@ -4331,6 +4335,7 @@ fn execute(
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
     surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);
+    surveillance::set_log_behind_notice(&mut runtime.surveillance, runtime.log_behind);
     // The holds notice is read once per cutoff, at the session clock of the cutoff.
     let hold_notice = runtime.holds.as_deref().and_then(|holds| {
         holds.cutoff_notice(batch.receipt_ns, &hold_flight_lookup(&runtime.flights))
@@ -5277,6 +5282,17 @@ pub fn regional_set_entry_stamp(runtime: &mut RegionalRuntime, stamp: crate::ent
 /// record. Display only: no state, evidence or digest reads it.
 pub fn regional_set_log_stopped(runtime: &mut RegionalRuntime, unlogged: Option<u64>) {
     runtime.log_stopped = unlogged;
+}
+
+/// Sets the seconds the input log is behind the step, or `None` when it is not (drawn on the
+/// status strip from the next frame, OA-REG-078).
+pub fn regional_set_log_behind(runtime: &mut RegionalRuntime, seconds: Option<u32>) {
+    runtime.log_behind = seconds;
+}
+
+/// The seconds the input log is behind the step as of the last cutoff, while raised.
+pub fn regional_log_behind(runtime: &RegionalRuntime) -> Option<u32> {
+    runtime.log_behind
 }
 
 /// Where the entry chain stands: the position the session expects its log to be at.

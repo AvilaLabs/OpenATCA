@@ -1,0 +1,166 @@
+//! What is left of a log after a crash, and what a finished log says it made durable (OA-REG-078).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use crate::input_log::LogInput;
+use crate::input_log_file::{durable_path, evidence_path, FileLog, DURABLE_MARK};
+use crate::input_log_recover::{recover_log_file, recover_prefix};
+use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
+use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
+use crate::scale_run::{centre_for, new_runtime, profile_for};
+use std::path::PathBuf;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oa-recover-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn runtime() -> RegionalRuntime {
+    new_runtime(centre_for(LoadVariant::Conus), profile_for(true), false).unwrap()
+}
+
+/// A finished plain log of `count` steps in `dir`, and the summary of its run.
+fn finished(dir: &std::path::Path, count: u32) -> (PathBuf, crate::input_log_file::LogSummary) {
+    let mut runtime = runtime();
+    let path = dir.join("run.log");
+    let mut log = FileLog::create(&path, regional_adaptation_sha256(&runtime)).unwrap();
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 50,
+        variant: LoadVariant::Conus,
+    });
+    for second in 1..=count {
+        let input = LogInput::Step {
+            batch: load.batch(second).unwrap(),
+            stamp: crate::commands::read_stamp(),
+        };
+        log.apply(&mut runtime, &input);
+    }
+    (path, log.finish())
+}
+
+fn read(path: &std::path::Path) -> Vec<u8> {
+    // seal-allow: test reads back a file it wrote in its temp dir
+    std::fs::read(path).unwrap()
+}
+
+// Derivation: a log of 5 steps that finished cleanly has 5 whole records and nothing after them,
+// so recovery keeps the whole file, cuts 0 bytes, and ends at the chain digest the run reported.
+// REQ: OA-REG-078
+#[test]
+fn a_log_that_finished_recovers_whole() {
+    let dir = scratch("clean");
+    let (path, summary) = finished(&dir, 5);
+    let bytes = read(&path);
+    let recovery = recover_prefix(&bytes[..], bytes.len() as u64).unwrap();
+    assert_eq!(recovery.records, summary.records);
+    assert_eq!(recovery.whole_bytes, bytes.len() as u64);
+    assert_eq!(recovery.cut_bytes, 0);
+    assert_eq!(recovery.tail, summary.tail);
+    assert_eq!(recovery.fault, None);
+}
+
+// Derivation: a kill in the middle of writing the last record leaves the file 17 bytes short of
+// it. Recovery keeps the records before it (the count of the clean log less one), cuts the 17
+// bytes' worth of torn record (its whole length less 17 is what the file still holds of it), names
+// the truncation, and ends at the chain digest after the last whole record, which is the digest
+// of the clean log's chain one record earlier. The recovered file holds exactly the whole bytes
+// and recovers again with nothing cut; the recovery line states the watermark.
+// REQ: OA-REG-078
+#[test]
+fn a_kill_mid_write_recovers_to_the_last_whole_record_and_states_the_watermark() {
+    let dir = scratch("torn");
+    let (path, summary) = finished(&dir, 5);
+    let clean = read(&path);
+    let clean_recovery = recover_prefix(&clean[..], clean.len() as u64).unwrap();
+    // The chain digest after the fourth step is the one the fifth record names as its previous.
+    let torn_len = clean.len() - 17;
+    std::fs::write(&path, &clean[..torn_len]).unwrap();
+    let recovery = recover_log_file(&path).unwrap();
+    assert_eq!(recovery.records, summary.records - 1);
+    assert!(recovery.cut_bytes > 0 && recovery.cut_bytes < clean_recovery.whole_bytes);
+    assert_eq!(recovery.whole_bytes + recovery.cut_bytes, torn_len as u64);
+    assert!(
+        recovery
+            .fault
+            .as_deref()
+            .unwrap_or("")
+            .contains("truncated"),
+        "{:?}",
+        recovery.fault
+    );
+    let recovered = read(&dir.join("run.log.recovered"));
+    assert_eq!(recovered.len() as u64, recovery.whole_bytes);
+    assert_eq!(recovered[..], clean[..recovered.len()]);
+    let again = recover_prefix(&recovered[..], recovered.len() as u64).unwrap();
+    assert_eq!((again.records, again.cut_bytes), (recovery.records, 0));
+    assert_eq!(again.tail, recovery.tail);
+    let line = String::from_utf8(read(&dir.join("run.log.recovery"))).unwrap();
+    assert_eq!(line, format!("{}\n", recovery.line()));
+    assert!(line.starts_with(&format!("recovered\t{}\t", recovery.records)));
+    // The torn original is left as the crash left it.
+    assert_eq!(read(&path).len(), torn_len);
+}
+
+// Derivation: a byte changed in the third record's body breaks that record's digest. Recovery
+// keeps the two records before it and names the mismatch; nothing after the break is trusted,
+// though the later records are whole.
+// REQ: OA-REG-078
+#[test]
+fn recovery_stops_at_the_first_record_that_does_not_verify() {
+    let dir = scratch("altered");
+    let (path, _) = finished(&dir, 5);
+    let mut bytes = read(&path);
+    let clean = recover_prefix(&bytes[..], bytes.len() as u64).unwrap();
+    let first = recover_prefix(&bytes[..], 0).unwrap();
+    assert_eq!(first.cut_bytes, 0);
+    // Reach record 3 through the records before it: it starts after 2 records past the header.
+    let mut offset = 40usize;
+    for _ in 0..2 {
+        let len = u32::from_le_bytes(bytes[offset + 9..offset + 13].try_into().unwrap()) as usize;
+        offset += 8 + 1 + 4 + len + 64;
+    }
+    bytes[offset + 14] ^= 0x55;
+    let recovery = recover_prefix(&bytes[..], bytes.len() as u64).unwrap();
+    assert_eq!(recovery.records, 2);
+    assert_eq!(recovery.whole_bytes, offset as u64);
+    assert_eq!(recovery.cut_bytes, bytes.len() as u64 - offset as u64);
+    assert!(recovery.fault.unwrap().contains("record 2"));
+    assert!(clean.records > 2);
+}
+
+// Derivation: a clean stop drains the writer before the run reports done, so the durable file
+// beside the evidence holds the line for all 5 cutoffs: 5 records on disk, 5 cutoffs durable of 5 handed over,
+// and no wait for room (five cutoffs are far under the ten the channel holds). Whether "log
+// behind" was raised depends on the disk, so only its fields' presence is checked here.
+// REQ: OA-REG-078
+#[test]
+fn a_clean_stop_drains_the_writer_and_the_evidence_states_what_is_durable() {
+    let dir = scratch("durable");
+    let (path, summary) = finished(&dir, 5);
+    let drained = summary.durable.clone().expect("a group commit ran");
+    assert_eq!((drained.requested_cutoffs, drained.durable_cutoffs), (5, 5));
+    assert_eq!(drained.durable_records, summary.records);
+    assert_eq!(drained.failure, None);
+    let evidence = String::from_utf8(read(&evidence_path(&path))).unwrap();
+    assert!(
+        evidence.lines().all(|line| !line.starts_with(DURABLE_MARK)),
+        "the evidence stays one line to a record"
+    );
+    let text = String::from_utf8(read(&durable_path(&path))).unwrap();
+    let last = text.trim_end();
+    let fields: Vec<&str> = last.split('\t').collect();
+    assert_eq!(fields[0], DURABLE_MARK);
+    assert_eq!(fields[1], summary.records.to_string());
+    assert_eq!(&fields[2..4], ["5", "5"]);
+    assert_eq!(fields.len(), 8, "{last}");
+    assert_eq!(fields[7], "0", "no wait for room");
+    assert_eq!(
+        summary.line(),
+        format!(
+            "input log: {} records, 5 fsyncs, 0 failures",
+            summary.records
+        )
+    );
+}

@@ -2,6 +2,7 @@
 //! record and fsynced per frame cutoff; beside it the run writes `<log>.evidence`, one line per
 //! record, which a replay from the log alone is checked against.
 
+use crate::durable_sync::{Drained, SyncJob};
 use crate::fill_monitor::FillSample;
 use crate::input_log::{
     defers_digest, replay_stream, Applied, Durable, Evidence, InputSide, LogFault, LogInput,
@@ -91,6 +92,13 @@ impl Durable for Sink {
         match self {
             Sink::Plain(file) => file.sync_data(),
             Sink::Rolling(rolling) => rolling.make_durable(),
+        }
+    }
+
+    fn prepare_sync(&mut self) -> std::io::Result<SyncJob> {
+        match self {
+            Sink::Plain(file) => file.prepare_sync(),
+            Sink::Rolling(rolling) => rolling.prepare_sync(),
         }
     }
 }
@@ -276,12 +284,14 @@ impl Rolling {
     }
 
     /// Ends the chunk, starts the next, and deletes the one that has left the window.
-    fn roll(&mut self) -> std::io::Result<()> {
+    fn roll(&mut self, sync_now: bool) -> std::io::Result<()> {
         let (file, written, compressed) =
             (&mut self.file, &self.written, &mut self.chunk_compressed);
         self.gz
             .finish(&mut |bytes| Self::emit(file, written, compressed, bytes))?;
-        self.file.sync_data()?;
+        if sync_now {
+            self.file.sync_data()?;
+        }
         self.closed.push_back((self.index, self.chunk_compressed));
         self.index += 1;
         self.chunk.store(self.index, Ordering::Relaxed);
@@ -344,9 +354,29 @@ impl Durable for Rolling {
             || self.chunk_records >= CHUNK_MAX_RECORDS
             || self.chunk_bytes >= CHUNK_MAX_BYTES
         {
-            self.roll()?;
+            self.roll(true)?;
         }
         Ok(())
+    }
+
+    /// As [`Rolling::make_durable`], with the wait for the disk left to the job: the compressor is
+    /// flushed here, and the job syncs the chunk as it is now. A chunk that ends at this cutoff
+    /// is closed here and the job syncs it, trailer and all, so the next chunk starts while the
+    /// last one is still being synced.
+    fn prepare_sync(&mut self) -> std::io::Result<SyncJob> {
+        let (file, written, compressed) =
+            (&mut self.file, &self.written, &mut self.chunk_compressed);
+        self.gz
+            .flush(&mut |bytes| Self::emit(file, written, compressed, bytes))?;
+        let chunk = self.file.try_clone()?;
+        self.syncs += 1;
+        if self.syncs >= self.config.chunk_syncs
+            || self.chunk_records >= CHUNK_MAX_RECORDS
+            || self.chunk_bytes >= CHUNK_MAX_BYTES
+        {
+            self.roll(false)?;
+        }
+        Ok(Box::new(move || chunk.sync_data()))
     }
 }
 
@@ -354,6 +384,8 @@ impl Durable for Rolling {
 // A7.2: cold struct, size guard waived; one per run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogSummary {
+    /// What the writer thread left on disk, for a log with a group commit.
+    pub durable: Option<Drained>,
     pub records: u64,
     pub syncs: u64,
     pub failures: u64,
@@ -388,6 +420,8 @@ pub struct FileLog {
     evidence: BufWriter<EvidenceSink>,
     /// The evidence line for a stop is written once, when the stop is first seen.
     stop_written: bool,
+    /// Where the line that states what was durable is written when the log finishes.
+    durable_path: PathBuf,
     /// Whether control redraws are hashed after the frame is shown (see [`FileLog::defer_digests`]).
     deferring: bool,
     /// The records whose evidence line waits for the digest of a held control frame, oldest first.
@@ -463,6 +497,7 @@ impl FileLog {
             EvidenceSink::Plain(evidence),
             adaptation,
             (max_records, max_bytes),
+            durable_path(path),
         )
     }
 
@@ -473,6 +508,7 @@ impl FileLog {
         adaptation: [u8; 32],
         rolling: RollingConfig,
     ) -> Result<(Self, Arc<AtomicU64>), String> {
+        let rolling_dir = rolling.dir.clone();
         let sink = Rolling::create(rolling)?;
         let written = sink.written.clone();
         // The evidence rolls with the log: its chunk of the same number, the same window.
@@ -487,6 +523,7 @@ impl FileLog {
             evidence,
             adaptation,
             (u64::MAX, u64::MAX),
+            rolling_dir.join(DURABLE_FILE),
         )?;
         Ok((log, written))
     }
@@ -496,13 +533,18 @@ impl FileLog {
         evidence: EvidenceSink,
         adaptation: [u8; 32],
         (max_records, max_bytes): (u64, u64),
+        durable_path: PathBuf,
     ) -> Result<Self, String> {
-        let session = SessionLog::durable(adaptation, sink, max_records, max_bytes)
+        let mut session = SessionLog::durable(adaptation, sink, max_records, max_bytes)
             .map_err(|error| error.text())?;
+        // The sync runs behind the step (OA-REG-078). With no thread to run it on, the log keeps
+        // the sync beside the step, which waits for it.
+        let _ = session.group_commit();
         Ok(Self {
             session,
             evidence: BufWriter::new(evidence),
             stop_written: false,
+            durable_path,
             deferring: false,
             pending: [0; HELD_MAX],
             pending_len: 0,
@@ -531,6 +573,13 @@ impl FileLog {
         ]
     }
 
+    /// From now on the sync at a cutoff runs beside the step, which waits for it (the form before
+    /// the group commit, OA-REG-078). Called before the first input.
+    pub fn sync_beside_step(&mut self) {
+        self.session.sync_beside_step();
+    }
+
+    /// The side state of the log's session.
     pub fn side_mut(&mut self) -> &mut InputSide {
         &mut self.session.side
     }
@@ -739,6 +788,9 @@ impl FileLog {
     /// Flushes both files and fsyncs the evidence. A failure here is a stop like any other: it is
     /// in the summary, and the run it ends is already complete.
     pub fn finish(mut self) -> LogSummary {
+        // Every handed-over sync is finished before the run is called done; a sync that failed
+        // closes the log here, where it stands.
+        let durable = self.session.drain_writer();
         // A frame still held has no digest to give; its line says so.
         for i in 0..self.pending_len {
             let record = self.pending.get(i).copied().unwrap_or(0);
@@ -769,10 +821,20 @@ impl FileLog {
             );
             let _ = self.evidence.flush();
         }
+        if let Some(drained) = &durable {
+            // What is on disk when the writer stopped, and how far behind it ran: a file of its
+            // own beside the evidence, which stays one line to a record.
+            let _ = create_new(&self.durable_path).and_then(|mut file| {
+                writeln!(file, "{}", durable_line(drained))
+                    .and_then(|()| file.sync_all())
+                    .map_err(|error| error.to_string())
+            });
+        }
         let stop = self.session.stop().cloned();
         let unlogged = self.session.unlogged();
         let log = self.session.into_log();
         LogSummary {
+            durable,
             records: log.records(),
             syncs: log.syncs(),
             failures: log.failures(),
@@ -785,6 +847,37 @@ impl FileLog {
 
 /// The evidence file's line where logging stopped: records held, then the first failure's reason.
 pub const STOP_MARK: &str = "stopped";
+/// The first word of the line a log with a group commit writes when it finishes: what was on disk
+/// when the writer stopped, and how far behind the step it ran. The line is the only one in
+/// `<log>.durable` (a plain log) or `durable.txt` (a rolling one), a file beside the evidence, which
+/// stays one line to a record.
+pub const DURABLE_MARK: &str = "durable";
+/// The file of a rolling log's folder that holds the durable line.
+pub const DURABLE_FILE: &str = "durable.txt";
+
+/// The durable line's file beside a plain log.
+pub fn durable_path(log: &Path) -> PathBuf {
+    let mut name = log.as_os_str().to_owned();
+    name.push(".durable");
+    PathBuf::from(name)
+}
+
+/// The durable line: the records and cutoffs on disk, the cutoffs handed over, the
+/// times "log behind" was raised, the most cutoffs the disk was behind, whether it was still
+/// raised, and how often the step waited for room.
+pub fn durable_line(drained: &Drained) -> String {
+    format!(
+        "{DURABLE_MARK}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        drained.durable_records,
+        drained.durable_cutoffs,
+        drained.requested_cutoffs,
+        drained.behind.episodes,
+        drained.behind.max_lag,
+        u8::from(drained.behind.open_at_end),
+        drained.behind.full_waits
+    )
+}
+
 /// The evidence file's last line after a stop: how many inputs were applied without a record.
 pub const UNLOGGED_MARK: &str = "unlogged";
 

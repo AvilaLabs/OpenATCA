@@ -851,6 +851,77 @@ pub fn read_records(
     verify_file(&mut file, expected, visitor)
 }
 
+/// What a chain's torn tail was cut to: the records that stay and the bytes that went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TornTail {
+    pub verified: Verified,
+    pub cut_bytes: u64,
+}
+
+/// Recovers a chain after a crash in the middle of an append: the records that verify from the
+/// first are kept, and a last record the file ends in the middle of is cut off, then the file is
+/// synced. Nothing else is cut. A record that is whole and does not verify, a chain that breaks
+/// before its end, or a file that is not a chain is an error and the file is left as it is: a
+/// forgery is never made to look like a crash. The checkpoint returned is the one to resume from.
+pub fn cut_torn_tail(path: &Path) -> Result<TornTail, LogError> {
+    let parent = path
+        .parent()
+        .filter(|candidate| !candidate.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory = open_directory(parent)?;
+    let mut file = open_log_append_at(path, &directory)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "audit log is locked").into());
+        }
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    let total = file.metadata()?.len();
+    let Some(format) = file_format(&mut file)? else {
+        return Ok(TornTail {
+            verified: Verified::genesis(),
+            cut_bytes: total,
+        });
+    };
+    file.seek(SeekFrom::Start(0))?;
+    let mut actual = oa_audit_core::genesis();
+    let mut offset = 0u64;
+    loop {
+        let sequence = actual.count.saturating_add(1);
+        match read_record(&mut file, format, sequence) {
+            Ok(None) | Err(LogError::IncompleteRecord { .. }) => break,
+            Err(other) => return Err(other),
+            Ok(Some((record, length))) => {
+                let next = chain_in(format, actual, record.event)
+                    .map_err(|error| LogError::BrokenRecord { sequence, error })?;
+                if record.sequence != next.sequence
+                    || record.previous != actual.tail
+                    || record.digest != next.digest
+                {
+                    return Err(LogError::BrokenRecord {
+                        sequence,
+                        error: AuditError::InvalidChain,
+                    });
+                }
+                actual = checkpoint(&record);
+                offset = offset.saturating_add(length);
+            }
+        }
+    }
+    let cut_bytes = total.saturating_sub(offset);
+    if cut_bytes > 0 {
+        file.set_len(offset).and_then(|()| file.sync_all())?;
+    }
+    Ok(TornTail {
+        verified: Verified {
+            checkpoint: actual,
+            bytes: offset,
+        },
+        cut_bytes,
+    })
+}
+
 fn check_seal(guard: &oa_sealed::Sealed, path: &Path) -> io::Result<()> {
     guard
         .check(path)
@@ -1544,6 +1615,50 @@ mod tests {
             matches!(result, Err(LogError::Truncated { sequence: 1 })),
             "{result:?}"
         );
+        let _ = std::fs::remove_file(file);
+    }
+
+    // Derivation: three records are appended; a crash in the middle of the fourth leaves 9 bytes
+    // of it (a record is far longer, so 9 is a head cut short). The cut keeps the three whole
+    // records, removes the 9 bytes, and returns the checkpoint after the third (count 3, the file
+    // as long as it was before the fourth). The chain then verifies and the next append goes on.
+    // A flipped byte in the second record is a forgery, not a crash: nothing is cut and the error
+    // names it.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_chain_torn_in_its_last_record_is_cut_back_to_the_last_whole_one_and_a_forgery_is_not() {
+        let file = path("torn-tail");
+        let _ = std::fs::remove_file(&file);
+        let mut at = oa_audit_core::genesis();
+        for n in 0..3 {
+            at = append(&file, at, numbered_event(n)).unwrap();
+        }
+        let whole = std::fs::read(&file).unwrap();
+        let fourth = append(&file, at, numbered_event(3)).unwrap();
+        assert_eq!(fourth.count, 4);
+        let all = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &all[..whole.len() + 9]).unwrap();
+        assert!(
+            verify(&file, fourth).is_err(),
+            "a torn chain is refused as it stands"
+        );
+        let cut = cut_torn_tail(&file).unwrap();
+        assert_eq!(cut.cut_bytes, 9);
+        assert_eq!(cut.verified.checkpoint, at);
+        assert_eq!(cut.verified.bytes, whole.len() as u64);
+        assert_eq!(std::fs::read(&file).unwrap(), whole);
+        verify(&file, at).unwrap();
+        let again = append(&file, at, numbered_event(9)).unwrap();
+        assert_eq!(again.count, 4);
+        // Nothing to cut in a whole chain.
+        assert_eq!(cut_torn_tail(&file).unwrap().cut_bytes, 0);
+        // A forgery is left alone.
+        let mut forged = std::fs::read(&file).unwrap();
+        let middle = whole.len() / 2;
+        forged[middle] ^= 0x40;
+        std::fs::write(&file, &forged).unwrap();
+        assert!(cut_torn_tail(&file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), forged, "nothing was cut");
         let _ = std::fs::remove_file(file);
     }
 

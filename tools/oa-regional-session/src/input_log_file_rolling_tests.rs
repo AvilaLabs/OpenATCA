@@ -191,3 +191,45 @@ fn a_chunk_that_reaches_its_record_bound_ends_at_the_cutoff() {
     assert_eq!(sink.index, 1, "one record does not end the next");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Derivation: splitting the sync into the flush now and the wait for the disk later changes when
+// the disk is told, not what a chunk holds. Nine cutoffs of 4,000 bytes in chunks of two leave the
+// same chunk names and, inflated, the same bytes whether each sync is made at once or prepared and
+// its job run after the next cutoff has been written, and every chunk that was closed is
+// complete (it inflates).
+// REQ: OA-REG-078
+#[test]
+fn a_prepared_sync_leaves_the_chunks_a_sync_at_once_leaves() {
+    let mut seen = Vec::new();
+    for prepared in [false, true] {
+        let dir = scratch(if prepared { "prepared" } else { "at-once" });
+        let mut sink = Rolling::create(RollingConfig {
+            dir: dir.clone(),
+            chunk_syncs: 2,
+            keep: 3,
+            cap_bytes: u64::MAX,
+        })
+        .unwrap();
+        let mut late = Vec::new();
+        for cutoff in 0u8..9 {
+            sink.write_all(&vec![cutoff; 4000]).unwrap();
+            sink.flush().unwrap();
+            if prepared {
+                // The job of the cutoff before runs after this cutoff's record is written.
+                late.push(sink.prepare_sync().unwrap());
+                if late.len() > 1 {
+                    late.remove(0)().unwrap();
+                }
+            } else {
+                sink.make_durable().unwrap();
+            }
+        }
+        for job in late {
+            job().unwrap();
+        }
+        let names = names(&dir);
+        let inflated: Vec<Vec<u8>> = names.iter().map(|n| inflate(&dir.join(n))).collect();
+        seen.push((names, inflated));
+    }
+    assert_eq!(seen[0], seen[1]);
+}

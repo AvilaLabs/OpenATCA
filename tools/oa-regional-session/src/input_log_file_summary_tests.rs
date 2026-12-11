@@ -14,6 +14,7 @@ use crate::scale_run::{centre_for, new_runtime, profile_for};
 #[test]
 fn the_summary_line_is_exact_with_and_without_a_stop() {
     let mut summary = LogSummary {
+        durable: None,
         records: 12,
         syncs: 5,
         failures: 0,

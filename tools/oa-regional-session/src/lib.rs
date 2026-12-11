@@ -25,6 +25,7 @@ pub mod conflict_probe;
 pub mod crda_session;
 #[cfg(test)]
 mod crda_session_tests;
+pub mod durable_sync;
 pub mod entry_audit;
 pub mod feed_interval;
 pub mod fill_monitor;
@@ -49,6 +50,8 @@ mod input_log_cost_tests;
 #[cfg(test)]
 mod input_log_ext_tests;
 pub mod input_log_file;
+#[cfg(test)]
+mod input_log_group_tests;
 pub mod input_log_more;
 #[cfg(test)]
 mod input_log_more_codec_tests;
@@ -56,6 +59,9 @@ mod input_log_more_codec_tests;
 mod input_log_overlap_tests;
 #[cfg(test)]
 mod input_log_radar_tests;
+pub mod input_log_recover;
+#[cfg(test)]
+mod input_log_recover_tests;
 mod input_log_state;
 #[cfg(test)]
 mod input_log_state_tests;
