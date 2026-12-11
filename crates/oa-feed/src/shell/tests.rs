@@ -3139,7 +3139,10 @@ fn compaction_moves_the_held_bytes_to_the_start_for_exactly_their_count() {
     // The rest of the second frame completes it, with its offset in the stream unchanged.
     assert_eq!(r.push(&second[500..]), second.len() - 500);
     let f = r.next().unwrap().unwrap();
-    assert_eq!((f.seq, f.offset, f.payload.len()), (2, first.len() as u64, 1000));
+    assert_eq!(
+        (f.seq, f.offset, f.payload.len()),
+        (2, first.len() as u64, 1000)
+    );
     assert!(f.payload.iter().all(|&b| b == 7));
     // Everything taken: the next call finds nothing held and only resets the reader.
     let mut spare = fresh_budget(MAX_FRAME_LEN);
