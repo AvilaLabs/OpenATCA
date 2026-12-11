@@ -1,0 +1,14 @@
+# The day's METARs (row w2-66). Copy this and fresh-day-metar.timer.example to ~/.config/systemd/user/
+# (dropping .example), then
+#   systemctl --user daemon-reload && systemctl --user enable --now fresh-day-metar.timer
+# It downloads from the Iowa Environmental Mesonet archive once a day, about 0.6 MB (approved by
+# Connor, 9 December 2026). Nothing goes to GitHub.
+[Unit]
+Description=Fetch yesterday's METARs for the fresh day
+
+[Service]
+Type=oneshot
+Environment=OA_DATA=%h/Documents/Avila-Labs/openatca-data
+ExecStart=%h/Documents/Avila-Labs/openatca-audit/fresh-day/tools/fresh-day/fetch-metar-yesterday.sh
+TimeoutStartSec=15min
+MemoryMax=512M

@@ -39,7 +39,9 @@ the Denver tiles. The ZJX set is `--lat-from 27 --lat-to 35 --lon-from 77 --lon-
 
 `fetch-metar-day.sh --day YYYY.MM.DD` fetches the day's METAR and SPECI reports for the online stations inside the
 day's adsb.lol box from the Iowa Environmental Mesonet archive into `raw/metar/DAY/`, with stations.txt and SOURCE.txt.
-The day must be over.
+The day must be over. `fetch-metar-yesterday.sh` fetches the day before in UTC, once (a day already there is left
+alone, a failed folder is moved aside), and names a station count other than 314 in `STATIONS_DIFFER`; the units
+`fresh-day-metar.service.example` and `.timer.example` run it daily at 07:30 UTC. They are examples until installed.
 
 The SFDPS capture runs beside the STDDS one as the user unit `openatca-sfdps` (scripts `run-sfdps.sh` and
 `prune-sfdps.sh` next to the STDDS ones in `scds/stdds-bin`): one folder `scds/sfdps-day-YYYYMMDD` per UTC day, the three

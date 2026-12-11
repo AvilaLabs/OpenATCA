@@ -1,0 +1,12 @@
+# Daily, in the morning with the adsb.lol day fetch: the day is over by 00:00 UTC, and the archive
+# of the IEM holds its reports within the hour. Persistent runs a missed start when the laptop wakes.
+[Unit]
+Description=Fetch yesterday's METARs for the fresh day, daily
+
+[Timer]
+OnCalendar=*-*-* 07:30:00 UTC
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
