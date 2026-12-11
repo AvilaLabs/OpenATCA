@@ -976,6 +976,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     local (FAA data); CI runs the counts and the centre filter on small synthetic fixtures only. Tests:
     `whole_nas_plans.rs` (the counts by the address join, a plan with no address, no plans) and `whole_nas.rs` (the centre
     filter and recode; the report and the nets' text with and without plans).
+  - **Measured, 10 December 2026, 15:00 to 16:00 UTC (row w2-51).** The ZJX adsb.lol cut of that day with the SFDPS capture
+    of that day (`--receive-window 1796914800,1796918400`, the real ZJX snapshot, one run not paced; the files stay local):
+    - plans read 1,284; with a Mode S address 509 (39.6 per cent: only 13,227 of the hour's SFDPS events from all
+      centres were address events); joined to a track 475 (93.3 per cent of those with an address); plans with no track
+      809; tracks 2,254, with no plan 1,780 (overflights and aircraft of other centres' plans, and every plan with no
+      address).
+    - conflict probe: 720 cycles, 275 active flights, **0 flights probed, 0 pairs**. Route conformance: judged against a
+      route 250 of 442,921 evaluations, tracks with no flight 442,671. Level bust: 1,344 track-updates held to an
+      assigned altitude. Mode C intruder alert: 871,196 target-updates controlled, 2,803,497 untracked.
+    - The route events of the SFDPS adapter are 0 and so are its handoff events (the recorder's hour carried
+      484,419 flight events for ZJX: plan, identity, address and altitude operations only). A probe that probes no flight
+      and a conformance that judges 250 flights are therefore not a units or route-parse fault: no route reaches the
+      runtime from SFDPS, and the conformance judged only the flights with a route from another source. The route
+      and the handoff are the next input to find (the SFDPS route of flight and its handoff messages are not mapped by
+      the adapter), not a defect of the join.
   - **One-times pace on a real adaptation (row w2-66).** `--pace` makes each update wait for its own second on the wall
     clock (the first update of the clip is second zero), `--snapshot FILE` builds the runtime from an adaptation snapshot
     of the area (centre code `ZJX1`, the Jacksonville Center view at 330 NM) with the parallel pairs read from that
