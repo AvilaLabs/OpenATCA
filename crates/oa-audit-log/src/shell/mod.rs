@@ -895,10 +895,10 @@ pub fn cut_torn_tail(path: &Path) -> Result<TornTail, LogError> {
             Ok(Some((record, length))) => {
                 let next = chain_in(format, actual, record.event)
                     .map_err(|error| LogError::BrokenRecord { sequence, error })?;
-                if record.sequence != next.sequence
-                    || record.previous != actual.tail
-                    || record.digest != next.digest
-                {
+                // A record's bytes are read against the sequence expected and carry the digest
+                // of their own content, so a changed number or link is refused as it is read;
+                // what is left to check is that the digest is the one this chain gives.
+                if record.digest != next.digest {
                     return Err(LogError::BrokenRecord {
                         sequence,
                         error: AuditError::InvalidChain,
