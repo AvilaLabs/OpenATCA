@@ -167,6 +167,9 @@ pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
         false,
     )?;
     let mut file = FileLog::create(log, regional_adaptation_sha256(&runtime))?;
+    // The run's records are counted and replayed against its evidence, so they must not depend on
+    // the disk's speed: the sync stays beside the step, where no "log behind" record is written.
+    file.sync_beside_step();
     let mut live_ns = 0u64;
     for second in 1..=config.warmup_s + config.seconds {
         let batch = load.batch(second)?;

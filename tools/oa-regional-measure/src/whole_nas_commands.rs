@@ -248,7 +248,7 @@ pub struct Commands {
     gone: u64,
     rows_written: usize,
     /// Each audited command's waits on the log and the audit chain, and its response time.
-    splits: Vec<(oa_regional_session::wait_split::Split, u64)>,
+    splits: Vec<AuditedWait>,
 }
 
 impl Commands {
@@ -550,17 +550,17 @@ impl Commands {
     }
 }
 
+/// One audited command's waits on the log and the audit chain, and its response time, nanoseconds.
+type AuditedWait = (oa_regional_session::wait_split::Split, u64);
+
 /// The audited commands' waits, by part: p50, p95 and max, milliseconds. `else` is the response
 /// less the parts, which is the step's own wait, the command's compute and anything not timed.
-fn split_lines(splits: &[(oa_regional_session::wait_split::Split, u64)]) -> String {
+fn split_lines(splits: &[AuditedWait]) -> String {
     use crate::scale_response::millis_text as m;
     if splits.is_empty() {
         return String::new();
     }
-    let parts: [(
-        &str,
-        fn(&(oa_regional_session::wait_split::Split, u64)) -> u64,
-    ); 6] = [
+    let parts: [(&str, fn(&AuditedWait) -> u64); 6] = [
         (
             "writer queue (alignment with the batch and the syncs ahead)",
             |x| x.0.log_queue_ns,
