@@ -9583,6 +9583,98 @@ mod tests {
         ));
     }
 
+    /// `radar_backs_report` on a fusion whose one radar's bucket holds a single plot of `plot_addr`
+    /// at `plot_alt_ft`, `(dx, dy)` metres east and north of the fix of [`adsb_fix`] for `report`.
+    fn radar_backs_trial(
+        f: &mut Fusion,
+        report: &Measurement,
+        plot_addr: u32,
+        plot_alt_ft: i32,
+        dx: f64,
+        dy: f64,
+    ) -> bool {
+        let frame = oa_geo::aeqd::frame_new(
+            f64::from(report.lat_e7) / 1e7,
+            f64::from(report.lon_e7) / 1e7,
+        );
+        let (lat, lon) = oa_geo::aeqd::unproject(&frame, dx, dy).unwrap();
+        let (rho, az) = polar_of(&radar_geom(&SITE), lat, lon, 20_000.0 * FT_M);
+        f.bucket_plots.clear();
+        f.bucket_plots.push(RadarPlot {
+            time_ns: report.toa_ns,
+            range_m: rho,
+            az_deg: az,
+            alt_ft: plot_alt_ft,
+            addr: plot_addr,
+            label: plot_addr,
+            mode_a: NONE_CODE,
+        });
+        if let Some(span) = f.spans.get_mut(0) {
+            *span = SourceSpan {
+                start: 0,
+                plots: 1,
+                decided: 0,
+            };
+        }
+        radar_backs_report(f, report)
+    }
+
+    // Derivation: the rule asks only for an address with no confirmed track, and a plot backs a report
+    // of its own address only. A report with an address and no track is backed by a plot of that
+    // address 100 m away; a report with no address is not backed by a plot with none, and not by a
+    // plot of an address; an address with a confirmed track is not asked; a report with no altitude is
+    // not backed by a plot with none (nothing places the plot), and is by one that has it.
+    // REQ: OA-TRK-450
+    #[test]
+    fn radar_backs_report_asks_only_an_address_with_no_track_and_needs_a_height() {
+        const ADDR: u32 = 0xA10000;
+        let mut f = make_fusion(|_| {});
+        let report = adsb_fix(ADDR, 10 * NS_PER_S);
+        assert!(radar_backs_trial(
+            &mut f, &report, ADDR, 20_000, 100.0, 100.0
+        ));
+        assert!(!radar_backs_trial(
+            &mut f,
+            &report,
+            ADDR + 1,
+            20_000,
+            100.0,
+            100.0
+        ));
+        let anonymous = Measurement {
+            addr: NO_ADDR,
+            ..report
+        };
+        assert!(!radar_backs_trial(
+            &mut f, &anonymous, NO_ADDR, 20_000, 100.0, 100.0
+        ));
+        assert!(!radar_backs_trial(
+            &mut f, &anonymous, ADDR, 20_000, 100.0, 100.0
+        ));
+        // No altitude on the report: a plot with an altitude places itself and backs it; one without
+        // has no height to be placed at.
+        let no_alt = Measurement {
+            alt_ft: NONE_I32,
+            ..report
+        };
+        assert!(radar_backs_trial(
+            &mut f, &no_alt, ADDR, 20_000, 100.0, 100.0
+        ));
+        assert!(!radar_backs_trial(
+            &mut f, &no_alt, ADDR, NONE_ALT, 100.0, 100.0
+        ));
+        // The same plot, now that the address has a confirmed track, backs nothing.
+        let mut out = output_new(1 << 18);
+        for k in 0..6i64 {
+            fusion_adsb(&mut f, &adsb_fix(ADDR, k * NS_PER_S));
+            fusion_advance(&mut f, k * NS_PER_S, &mut out);
+        }
+        assert!(tracker_is_confirmed(fusion_tracker(&f), ADDR));
+        assert!(!radar_backs_trial(
+            &mut f, &report, ADDR, 20_000, 100.0, 100.0
+        ));
+    }
+
     // REQ: OA-TRK-172
     #[test]
     fn a_plot_time_outside_the_trackers_limit_is_refused_and_counted_without_a_panic() {

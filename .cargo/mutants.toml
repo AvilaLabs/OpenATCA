@@ -58,6 +58,10 @@ exclude_re = [
   # `maybe_confirm` sets `MARK_HELD` only when `marks & MARK_HELD == 0`, so the bit is clear and
   # `marks | MARK_HELD` equals `marks ^ MARK_HELD`.
   '^crates/oa-track-core/src/tracker\.rs:1257:59: replace \| with \^ in maybe_confirm$',
+  # The height's spread (30 ft) given to `plot_convert` for a plot with no altitude only feeds the
+  # covariance of the converted plot; `radar_backs_report` reads the converted position alone, which
+  # does not depend on it.
+  '^crates/oa-track/src/shell/fusion\.rs:1985:83: replace \* with [+/] in radar_backs_report$',
   # `max_duration_ns > 0` is implied by the rest of `control_window`: `start < end` and a span of at
   # most the limit refuse a limit of 0 or less, so `>` and `>=` refuse the same windows.
   '^crates/oa-safety/src/inhibit\.rs:475:21: replace > with >= in control_window$',
