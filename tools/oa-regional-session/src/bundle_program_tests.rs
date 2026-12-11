@@ -55,8 +55,17 @@ fn run(
     trust: Option<&Path>,
     program: Option<&Path>,
 ) -> (Result<(), String>, ProgramVerifier) {
+    run_within(bundle, trust, program, SIGNER_TIMEOUT)
+}
+
+fn run_within(
+    bundle: &Path,
+    trust: Option<&Path>,
+    program: Option<&Path>,
+    timeout: Duration,
+) -> (Result<(), String>, ProgramVerifier) {
     let _guard = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
-    let verifier = ProgramVerifier::new(program, trust, bundle);
+    let verifier = ProgramVerifier::new(program, trust, bundle).with_timeout(timeout);
     let result = check_signature(bundle, &verifier);
     (result, verifier)
 }
@@ -221,4 +230,35 @@ fn the_real_signer_accepts_its_own_signature_and_refuses_another_keys() {
     let other = ProgramVerifier::new(Some(&signer), Some(&trust_two), &bundle);
     let reason = check_signature(&bundle, &other).unwrap_err();
     assert!(reason.contains("does not verify"), "{reason}");
+}
+
+// Derivation: a program that is still running at the bound is killed and the bundle refused with the
+// timeout as the reason, in about the bound and not the time the program would have taken; one that
+// finishes inside the bound is unaffected.
+// REQ: OA-REG-091
+#[test]
+fn a_program_that_outlasts_the_bound_is_killed_and_refused() {
+    let (bundle, trust, program) = setup("timeout", &format!("sleep 30\n{ACCEPTS}"));
+    let started = Instant::now();
+    let (result, verifier) = run_within(
+        &bundle,
+        Some(&trust),
+        Some(&program),
+        Duration::from_millis(300),
+    );
+    let reason = result.unwrap_err();
+    assert!(
+        reason.contains("did not finish in 0.3 s and was killed"),
+        "{reason}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(verifier.trust_sha256(), None);
+    let (bundle, trust, program) = setup("in-time", ACCEPTS);
+    let (result, _) = run_within(
+        &bundle,
+        Some(&trust),
+        Some(&program),
+        Duration::from_secs(30),
+    );
+    assert_eq!(result, Ok(()));
 }

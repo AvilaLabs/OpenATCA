@@ -11,11 +11,18 @@
 use crate::bundle_signature::{BundleSignature, BundleVerifier};
 use oa_sha256::{sha256, to_hex};
 use std::cell::Cell;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// The largest trust file read for its digest, bytes (the signer's own limit).
 pub const MAX_TRUST_FILE_BYTES: usize = 64 * 1024;
+/// How long the signer program may run before it is killed and the bundle refused.
+pub const SIGNER_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most output of either stream that is kept, bytes.
+const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// The most of the program's error text a refusal repeats, bytes.
 const MAX_REASON_BYTES: usize = 200;
 
@@ -27,6 +34,7 @@ pub struct ProgramVerifier {
     trust: Option<PathBuf>,
     bundle: PathBuf,
     trust_sha256: Cell<Option<[u8; 32]>>,
+    timeout: Duration,
 }
 
 impl ProgramVerifier {
@@ -38,7 +46,14 @@ impl ProgramVerifier {
             trust: trust.map(Path::to_path_buf),
             bundle: bundle.to_path_buf(),
             trust_sha256: Cell::new(None),
+            timeout: SIGNER_TIMEOUT,
         }
+    }
+
+    /// The same verifier with another bound on how long the program may run.
+    pub fn with_timeout(mut self, timeout: Duration) -> ProgramVerifier {
+        self.timeout = timeout;
+        self
     }
 
     /// The SHA-256 of the trust file the last accepted check used; `None` before one.
@@ -46,11 +61,93 @@ impl ProgramVerifier {
         self.trust_sha256.get()
     }
 
+    /// Runs the program on the bundle and key file and returns what it did, or the reason it could
+    /// not: not runnable, or still running at the bound, when it is killed and waited for.
+    fn run(&self, program: &Path, trust: &Path) -> Result<Finished, String> {
+        // seal-allow: runs the signer program named by the operator on the bundle and key file the operator gave
+        let mut child = Command::new(program)
+            .arg("verify")
+            .arg(&self.bundle)
+            .arg(trust)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| {
+                format!(
+                    "the signer program {} cannot be run: {error}",
+                    program.display()
+                )
+            })?;
+        let streams = [
+            child.stdout.take().map(drain),
+            child.stderr.take().map(drain),
+        ];
+        let deadline = Instant::now() + self.timeout;
+        let timed_out = |child: &mut std::process::Child| {
+            let _ = child.kill();
+            let _ = child.wait();
+            format!(
+                "the signer program {} did not finish in {} s and was killed",
+                program.display(),
+                self.timeout.as_secs_f64()
+            )
+        };
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() >= deadline => return Err(timed_out(&mut child)),
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("the signer program cannot be waited for: {error}"));
+                }
+            }
+        };
+        let mut bytes = [Vec::new(), Vec::new()];
+        for (slot, stream) in bytes.iter_mut().zip(streams) {
+            if let Some(receiver) = stream {
+                let left = deadline.saturating_duration_since(Instant::now());
+                *slot = receiver
+                    .recv_timeout(left)
+                    .map_err(|_| timed_out(&mut child))?;
+            }
+        }
+        let [stdout, stderr] = bytes;
+        Ok(Finished {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+
     fn trust_digest(&self, trust: &Path) -> Result<[u8; 32], String> {
         crate::cli::read_guarded(trust, MAX_TRUST_FILE_BYTES)
             .map(|bytes| sha256(&bytes))
             .map_err(|error| format!("trust file {}: {error}", trust.display()))
     }
+}
+
+/// What the program did.
+// A7.2: cold struct, size guard waived; one per import.
+struct Finished {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Reads the first bytes of a stream on another thread; the receiver gets them when it ends.
+fn drain<R: Read + Send + 'static>(stream: R) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut limited = stream.take(MAX_OUTPUT_BYTES as u64);
+        let _ = limited.read_to_end(&mut bytes);
+        let _ = sender.send(bytes);
+    });
+    receiver
 }
 
 /// The reason line of the signer's error text: its first line, bounded.
@@ -86,20 +183,7 @@ impl BundleVerifier for ProgramVerifier {
             );
         };
         let before = self.trust_digest(trust)?;
-        // seal-allow: runs the signer program named by the operator on the bundle and key file the operator gave
-        let output = Command::new(program)
-            .arg("verify")
-            .arg(&self.bundle)
-            .arg(trust)
-            .env_clear()
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| {
-                format!(
-                    "the signer program {} cannot be run: {error}",
-                    program.display()
-                )
-            })?;
+        let output = self.run(program, trust)?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             for algorithm in crate::bundle_signature::ALGORITHMS {

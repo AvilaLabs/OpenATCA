@@ -820,7 +820,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     file given by `--trust`. It accepts only when the program exits 0 and prints exactly `BUNDLE: both signatures verify`,
     and refuses otherwise with the reason: no program given, no key file given, program missing or not runnable, exit
     non-zero (naming the ECDSA-P384-SHA384 or ML-DSA-87 signature when the program says that one failed, else the status
-    and its first line), output not understood, key file unreadable, or key file changed while the program ran. With
+    and its first line), output not understood (the program is killed and refused if it is still running after 60 s), key file unreadable, or key file changed while the program ran. With
     neither option `import` still refuses every bundle (`NoVerifier` is the check's default and is kept for tests). A
     bundle that is accepted prints `trust_key_sha256`, the SHA-256 of the key file the signatures were checked against,
     after the lines of `verify`. `verify` and `replay` are unchanged, take neither option, and read a bundle with or
