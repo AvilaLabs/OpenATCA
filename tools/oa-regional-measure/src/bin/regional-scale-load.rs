@@ -103,6 +103,40 @@ fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
         .map_err(|_| USAGE.to_string())
 }
 
+/// `--receive-window START,END`: two UTC epoch seconds, the first before the second.
+fn receive_window(value: Option<String>) -> Result<(i64, i64), String> {
+    let text = value.ok_or_else(|| USAGE.to_string())?;
+    let parsed = text
+        .split_once(',')
+        .and_then(|(a, b)| Some((a.parse::<i64>().ok()?, b.parse::<i64>().ok()?)));
+    match parsed {
+        Some((a, b)) if 0 < a && a < b => Ok((a, b)),
+        _ => Err("regional-scale-load: --receive-window START,END needs two UTC epoch seconds, the first before the second".to_string()),
+    }
+}
+
+/// The whole-NAS options that mean nothing without `--whole-nas`, and the pairs that need each other.
+fn check_options(out: &Args) -> Result<(), String> {
+    oa_regional_measure::whole_nas::refuse_options(&oa_regional_measure::whole_nas::OptionsGiven {
+        whole_nas: out.whole_nas,
+        gate: out.gate,
+        msaw_inputs: out.msaw_inputs.is_some(),
+        keep_background_cache: out.keep_background_cache,
+        memory: out.memory,
+        out: out.clip.out.is_some(),
+        frames_dir: out.frames_dir.is_some(),
+        frames_every: out.frames_every.is_some(),
+        frames_view: out.frames_view.is_some(),
+        pace: out.pace,
+        snapshot: out.snapshot.is_some(),
+        record: out.record.is_some(),
+        commands: out.commands.is_some(),
+        safety_digest: out.safety_digest,
+        grade_files: out.grade_files,
+        memory_series: out.memory_series,
+    })
+}
+
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut out = Args {
         variants: vec![LoadVariant::Conus, LoadVariant::Dense],
@@ -210,16 +244,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--command-seed" => out.command_seed = number(args.next())?,
             "--safety-digest" => out.safety_digest = true,
             "--grade-files" => out.grade_files = true,
-            "--receive-window" => {
-                let text = args.next().ok_or_else(|| USAGE.to_string())?;
-                let parsed = text
-                    .split_once(',')
-                    .and_then(|(a, b)| Some((a.parse::<i64>().ok()?, b.parse::<i64>().ok()?)));
-                out.receive_window = match parsed {
-                    Some((a, b)) if 0 < a && a < b => Some((a, b)),
-                    _ => return Err("regional-scale-load: --receive-window START,END needs two UTC epoch seconds, the first before the second".to_string()),
-                };
-            }
+            "--receive-window" => out.receive_window = Some(receive_window(args.next())?),
             "--memory-series" => out.memory_series = true,
             "--record" => {
                 out.record = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
@@ -240,29 +265,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             }
         }
     }
-    oa_regional_measure::whole_nas::refuse_options(
-        &oa_regional_measure::whole_nas::OptionsGiven {
-            whole_nas: out.whole_nas,
-            gate: out.gate,
-            msaw_inputs: out.msaw_inputs.is_some(),
-            keep_background_cache: out.keep_background_cache,
-            memory: out.memory,
-            out: out.clip.out.is_some(),
-            frames_dir: out.frames_dir.is_some(),
-            frames_every: out.frames_every.is_some(),
-            frames_view: out.frames_view.is_some(),
-            pace: out.pace,
-            snapshot: out.snapshot.is_some(),
-            record: out.record.is_some(),
-            commands: out.commands.is_some(),
-            safety_digest: out.safety_digest,
-            grade_files: out.grade_files,
-            memory_series: out.memory_series,
-        },
-    )?;
-    if out.receive_window.is_some() && !out.whole_nas {
-        return Err("regional-scale-load: --receive-window needs --whole-nas".to_string());
-    }
+    check_options(&out)?;
     if let Some(dir) = &out.frames_dir {
         FramesConfig::new(dir, out.frames_every, out.frames_view.unwrap_or_default())?;
     }
