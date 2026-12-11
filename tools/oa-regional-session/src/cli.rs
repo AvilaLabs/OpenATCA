@@ -1616,14 +1616,28 @@ fn construct_session_runtime(
                 cfg = resolve_regional_review_view(&model, view)?;
             }
             let snapshot_sha = oa_sha256::sha256(&model_bytes);
-            regional_new_with_profile_and_quarantine_audit_checkpoint(
+            let mut runtime = regional_new_with_profile_and_quarantine_audit_checkpoint(
                 model,
                 snapshot_sha,
                 centre,
                 cfg,
                 profile,
                 audit_checkpoint,
-            )?
+            )?;
+            // The navaid variations of a route-reference snapshot sit beside it (OA-FLT-073); a
+            // snapshot with none reads a radial-distance fix as a refusal.
+            let mut beside = path.as_os_str().to_owned();
+            beside.push(".variations");
+            let beside = std::path::PathBuf::from(beside);
+            if beside.is_file() {
+                let text = std::fs::read_to_string(&beside)
+                    .map_err(|e| format!("variations {}: {e}", beside.display()))?;
+                runtime.set_nas_route_variations(
+                    oa_airspace::shell::nas_route::variations_from_text(&snapshot_sha, &text)
+                        .map_err(|e| format!("{}: {e}", beside.display()))?,
+                );
+            }
+            runtime
         }
         ModelSource::Synthetic => {
             let model_bytes = oa_airspace::core::snapshot::encode(&synthetic_model()?)

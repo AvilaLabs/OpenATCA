@@ -541,13 +541,14 @@ fn other_kinds() -> Vec<oa_regional_session::EventKind> {
             plan_id: [1; 12],
             meter_fix: [2; 8],
             text_len: 7,
-            text: [b'x'; 256],
+            text: [b'x'; 1024],
+            requested_altitude_ft: 35_000,
         },
         EventKind::ActiveCursor {
             plan_id: [1; 12],
             route_payload_sha256: [9; 32],
             fix_len: 3,
-            fix: [b'y'; 256],
+            fix: [b'y'; 1024],
         },
         EventKind::FeedState {
             available: false,

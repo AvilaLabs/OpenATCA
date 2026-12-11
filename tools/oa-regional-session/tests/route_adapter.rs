@@ -101,6 +101,7 @@ fn file_route(
             meter_fix: [0; 8],
             text_len: u16::try_from(text.len()).expect("test route length fits u16"),
             text: bytes,
+            requested_altitude_ft: oa_regional_session::input::NO_REQUESTED_ALTITUDE,
         },
     )
 }

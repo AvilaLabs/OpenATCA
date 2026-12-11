@@ -99,6 +99,7 @@ pub mod rate_stats;
 pub mod raw_fallback;
 mod redraw_window;
 pub mod relief_brief;
+pub mod nas_route_stage;
 pub mod route;
 pub mod route_conform;
 #[cfg(test)]

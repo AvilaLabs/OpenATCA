@@ -187,6 +187,9 @@ pub enum Item15Reject {
     AmbiguousPoint,
     UnknownAirway,
     AirwayDoesNotContainPoint,
+    /// The airway is flown against its coded direction, or over a leg whose constraints the
+    /// model cannot qualify in that direction (no opposite GPS MEA; the conversion refuses it).
+    UnsupportedAirwayConstraint,
     Discontinuity,
     UnsupportedProcedure,
     MissingVariation,
@@ -294,7 +297,7 @@ fn route_label<const N: usize>(s: &str, empty_ok: bool) -> Result<route::Label<N
     })
 }
 
-fn point_identity(m: &model::Model, row: usize) -> Result<route::FixIdentity, Item15Reject> {
+pub(crate) fn point_identity(m: &model::Model, row: usize) -> Result<route::FixIdentity, Item15Reject> {
     let kind = *m.points.kind.get(row).ok_or(Item15Reject::Model)?;
     if kind == 0 || kind > model::point_kind::MAX {
         return Err(Item15Reject::Model);
@@ -476,7 +479,20 @@ fn bearing_distance_parts(token: &str) -> Result<Option<(&str, u16, u16)>, Item1
 
 fn exact_position(m: &model::Model, key: route::FixIdentity) -> Result<(i32, i32), Item15Reject> {
     let mut result = None;
+    let wanted = key
+        .ident
+        .bytes
+        .get(..usize::from(key.ident.len))
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .ok_or(Item15Reject::Model)?;
     for row in 0..m.points.kind.len() {
+        // Only a row of the wanted identifier is made an identity: a row elsewhere whose scope
+        // text does not fit a label (a NASR navaid of the same name in another city, `KS/GREAT
+        // BEND`) is no reason to refuse this one.
+        let ident = route_string(m, *m.points.ident.get(row).ok_or(Item15Reject::Model)?)?;
+        if ident != wanted {
+            continue;
+        }
         if identity_eq(point_identity(m, row)?, key) {
             if result.is_some() {
                 return Err(Item15Reject::AmbiguousPoint);
@@ -492,14 +508,75 @@ fn exact_position(m: &model::Model, key: route::FixIdentity) -> Result<(i32, i32
     result.ok_or(Item15Reject::UnknownPoint)
 }
 
+/// What a filed point name resolved to: points of the model, or a point of no row (a filed
+/// latitude and longitude, or a fix-radial-distance, at a position no model point holds).
+struct Resolved {
+    ids: Vec<route::FixIdentity>,
+    coordinate: Option<CoordinatePoint>,
+}
+
+#[derive(Clone, Copy)]
+struct CoordinatePoint {
+    ident: route::Label<{ route::IDENT_BYTES }>,
+    lat_e7: i32,
+    lon_e7: i32,
+}
+
+impl Resolved {
+    fn points(ids: Vec<route::FixIdentity>) -> Self {
+        Self {
+            ids,
+            coordinate: None,
+        }
+    }
+    /// The model points only: a coordinate point is no airway end and no procedure edge.
+    fn model_points(self) -> Result<Vec<route::FixIdentity>, Item15Reject> {
+        if self.ids.is_empty() {
+            Err(Item15Reject::UnknownPoint)
+        } else {
+            Ok(self.ids)
+        }
+    }
+}
+
+fn coordinate_point(token: &str, lat_e7: i32, lon_e7: i32) -> Result<CoordinatePoint, Item15Reject> {
+    Ok(CoordinatePoint {
+        ident: route_label(token, false)?,
+        lat_e7,
+        lon_e7,
+    })
+}
+
+fn coordinate_identity(point: CoordinatePoint) -> route::FixIdentity {
+    route::FixIdentity {
+        ident: point.ident,
+        region: route::Label {
+            bytes: [0; 4],
+            len: 0,
+        },
+        scope: route::Label {
+            bytes: [0; 12],
+            len: 0,
+        },
+        class: route::COORDINATE_POINT_CLASS,
+    }
+}
+
 fn resolve_point(
     m: &model::Model,
     token: &str,
     variations: &[MagneticVariationSource],
     evidence: &mut Vec<BearingDistanceEvidence>,
-) -> Result<Vec<route::FixIdentity>, Item15Reject> {
+) -> Result<Resolved, Item15Reject> {
     if let Some((lat, lon)) = coordinate_e7(token)? {
-        return exact_coordinate_candidates(m, lat, lon);
+        return match exact_coordinate_candidates(m, lat, lon) {
+            Ok(ids) => Ok(Resolved::points(ids)),
+            Err(Item15Reject::UnknownPoint) => Ok(Resolved {
+                ids: Vec::new(),
+                coordinate: Some(coordinate_point(token, lat, lon)?),
+            }),
+            Err(other) => Err(other),
+        };
     }
     if let Some((ref_name, bearing, distance)) = bearing_distance_parts(token)? {
         let references = named_candidates(m, ref_name)?;
@@ -536,8 +613,21 @@ fn resolve_point(
         let destination =
             item15_bearing_distance_e7(lat, lon, bearing, distance, variation.variation_cdeg)
                 .map_err(|_| Item15Reject::InvalidVariation)?;
-        let candidates = exact_coordinate_candidates(m, destination.0, destination.1)?;
-        for target in candidates.iter().copied() {
+        let (ids, coordinate) = match exact_coordinate_candidates(m, destination.0, destination.1)
+        {
+            Ok(ids) => (ids, None),
+            Err(Item15Reject::UnknownPoint) => (
+                Vec::new(),
+                Some(coordinate_point(token, destination.0, destination.1)?),
+            ),
+            Err(other) => return Err(other),
+        };
+        let targets = if let Some(point) = coordinate {
+            vec![coordinate_identity(point)]
+        } else {
+            ids.clone()
+        };
+        for target in targets {
             evidence.push(BearingDistanceEvidence {
                 reference,
                 bearing_magnetic_deg: bearing,
@@ -549,9 +639,9 @@ fn resolve_point(
                 target,
             });
         }
-        return Ok(candidates);
+        return Ok(Resolved { ids, coordinate });
     }
-    named_candidates(m, token)
+    Ok(Resolved::points(named_candidates(m, token)?))
 }
 
 fn route_empty_plan() -> RoutePlan {
@@ -603,11 +693,16 @@ fn unique_step(out: &mut Vec<RouteStep>, value: RouteStep) -> Result<(), Item15R
     Ok(())
 }
 
+/// The most candidate-scan work one resolution may do, in table rows visited: 8 times the
+/// conversion's own work limit, so a national route-reference model (about 70,000 points) takes
+/// a route of the 32 elements the plan holds. Ours: set from that size.
+pub const MAX_RESOLVE_WORK: usize = 8 * route::MAX_ROUTE_WORK as usize;
+
 fn bounded_candidate_work(parts: &[usize]) -> Result<usize, Item15Reject> {
     parts
         .iter()
         .try_fold(0usize, |sum, part| sum.checked_add(*part))
-        .filter(|sum| *sum <= route::MAX_ROUTE_WORK as usize)
+        .filter(|sum| *sum <= MAX_RESOLVE_WORK)
         .ok_or(Item15Reject::Capacity)
 }
 
@@ -642,6 +737,7 @@ fn airway_candidate(
     let mut found = false;
     let mut gap = false;
     let mut low = false;
+    let mut unsupported = false;
     let mut ambiguous = false;
     let scan_cost = bounded_candidate_work(&[
         m.points
@@ -671,7 +767,7 @@ fn airway_candidate(
         for entry in entries {
             for exit in exits {
                 work = work.checked_add(scan_cost).ok_or(Item15Reject::Capacity)?;
-                if work > route::MAX_ROUTE_WORK as usize {
+                if work > MAX_RESOLVE_WORK {
                     return Err(Item15Reject::Capacity);
                 }
                 let step = RouteStep::Airway {
@@ -688,6 +784,7 @@ fn airway_candidate(
                         gap = true
                     }
                     Err(route::RouteFailure::MeaNotSatisfied) => low = true,
+                    Err(route::RouteFailure::UnsupportedConstraint) => unsupported = true,
                     Err(route::RouteFailure::MalformedModel) => return Err(Item15Reject::Model),
                     Err(route::RouteFailure::WorkLimit | route::RouteFailure::PointLimit) => {
                         return Err(Item15Reject::Capacity);
@@ -702,6 +799,7 @@ fn airway_candidate(
         [] if ambiguous => Err(Item15Reject::AmbiguousPoint),
         [] if gap => Err(Item15Reject::Discontinuity),
         [] if low => Err(Item15Reject::AltitudeBelowMea),
+        [] if unsupported => Err(Item15Reject::UnsupportedAirwayConstraint),
         [] if found => Err(Item15Reject::AirwayDoesNotContainPoint),
         [] => Err(Item15Reject::UnknownAirway),
         _ => Err(Item15Reject::AmbiguousPoint),
@@ -815,7 +913,7 @@ fn procedure_candidate(
                 work = work
                     .checked_add(per_candidate)
                     .ok_or(Item15Reject::Capacity)?;
-                if work > route::MAX_ROUTE_WORK as usize {
+                if work > MAX_RESOLVE_WORK {
                     return Err(Item15Reject::Capacity);
                 }
                 match route_once(m, step) {
@@ -938,7 +1036,7 @@ fn procedure_for_edge_point(
                 work = work
                     .checked_add(per_candidate)
                     .ok_or(Item15Reject::Capacity)?;
-                if work > route::MAX_ROUTE_WORK as usize {
+                if work > MAX_RESOLVE_WORK {
                     return Err(Item15Reject::Capacity);
                 }
                 let step = RouteStep::Procedure {
@@ -1165,6 +1263,8 @@ pub fn resolve_item15_with(
     let mut level_changes = Vec::new();
     let mut distance_choices = Vec::new();
     let mut previous = None;
+    // Where the last point was when it is a coordinate point, which has no identity to keep.
+    let mut coordinate_pos: Option<(i32, i32)> = None;
     let mut current_altitude = level_ft;
     let mut i = 0usize;
     while i < atoms.len() {
@@ -1195,7 +1295,9 @@ pub fn resolve_item15_with(
                         (destination, model::proc_kind::STAR)
                     };
                     let mut edge_evidence = Vec::new();
-                    if let Ok(candidates) = resolve_point(m, name, variations, &mut edge_evidence) {
+                    if let Ok(candidates) = resolve_point(m, name, variations, &mut edge_evidence)
+                        .and_then(Resolved::model_points)
+                    {
                         match procedure_for_edge_point(m, apt, kind, &candidates, at_departure) {
                             Ok(Some(step)) => {
                                 steps.push(step);
@@ -1272,8 +1374,9 @@ pub fn resolve_item15_with(
                 ) = (atoms.get(i + 1), atoms.get(i + 2))
                 {
                     if named_airway(m, airway_name)? {
-                        let entries = resolve_point(m, name, variations, &mut evidence)?;
-                        let exits = resolve_point(m, exit_name, variations, &mut evidence)?;
+                        let entries = resolve_point(m, name, variations, &mut evidence)?.model_points()?;
+                        let exits =
+                            resolve_point(m, exit_name, variations, &mut evidence)?.model_points()?;
                         let mut contextual_entries = entries;
                         if let Some(last) = previous {
                             if contextual_entries.iter().any(|key| identity_eq(*key, last)) {
@@ -1323,13 +1426,25 @@ pub fn resolve_item15_with(
                         }
                     }
                 }
-                let candidates = match resolve_point(m, name, variations, &mut evidence) {
+                let resolved = match resolve_point(m, name, variations, &mut evidence) {
                     Ok(values) => values,
                     Err(Item15Reject::UnknownPoint) if named_airway(m, name)? => {
                         return Err(Item15Reject::UnknownAirway);
                     }
                     Err(error) => return Err(error),
                 };
+                if let Some(point) = resolved.coordinate {
+                    steps.push(RouteStep::Coordinate {
+                        ident: point.ident,
+                        lat_e7: point.lat_e7,
+                        lon_e7: point.lon_e7,
+                    });
+                    previous = None;
+                    coordinate_pos = Some((point.lat_e7, point.lon_e7));
+                    i += 1;
+                    continue;
+                }
+                let candidates = resolved.ids;
                 let key = if let Some(last) =
                     previous.filter(|last| candidates.iter().any(|key| identity_eq(*key, *last)))
                 {
@@ -1337,7 +1452,8 @@ pub fn resolve_item15_with(
                 } else if candidates.len() == 1 {
                     *candidates.first().ok_or(Item15Reject::UnknownPoint)?
                 } else if policy == AmbiguityPolicy::NearestPrevious {
-                    let choice = nearest_previous(m, name, &candidates, previous, departure)?;
+                    let choice =
+                        nearest_previous(m, name, &candidates, previous, coordinate_pos, departure)?;
                     let key = choice.chosen;
                     distance_choices.push(choice);
                     key
@@ -1397,18 +1513,20 @@ fn nearest_previous(
     token: &str,
     candidates: &[route::FixIdentity],
     previous: Option<route::FixIdentity>,
+    coordinate_pos: Option<(i32, i32)>,
     departure: &str,
 ) -> Result<DistanceChoice, Item15Reject> {
     let at = |lat: i32, lon: i32| {
         oa_geo::LatLon::new(f64::from(lat) / 1e7, f64::from(lon) / 1e7)
             .map_err(|_| Item15Reject::Model)
     };
-    let origin = match previous {
-        Some(key) => {
+    let origin = match (previous, coordinate_pos) {
+        (Some(key), _) => {
             let (lat, lon) = exact_position(m, key)?;
             at(lat, lon)?
         }
-        None => {
+        (None, Some((lat, lon))) => at(lat, lon)?,
+        (None, None) => {
             let airports = airport_candidates(m, departure)?;
             let [(ix, _, _)] = airports.as_slice() else {
                 return Err(Item15Reject::AmbiguousPoint);
@@ -1431,11 +1549,21 @@ fn nearest_previous(
         measured.push((distance, *key));
     }
     measured.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let [(best, key), (next, _), ..] = measured.as_slice() else {
+    let [(best, key), (next, other), ..] = measured.as_slice() else {
         return Err(Item15Reject::UnknownPoint);
     };
     if next - best < TIE_DISTANCE_M {
-        return Err(Item15Reject::AmbiguousPoint);
+        // Equally near, but candidates within 1 NM of each other are one place (a VOR and the
+        // NDB or DME at its site) and either gives the same route; two places are refused.
+        let (lat_a, lon_a) = exact_position(m, *key)?;
+        let (lat_b, lon_b) = exact_position(m, *other)?;
+        let apart = ellipsoid
+            .inverse(at(lat_a, lon_a)?, at(lat_b, lon_b)?)
+            .map_err(|_| Item15Reject::Model)?
+            .distance_m;
+        if apart >= TIE_DISTANCE_M {
+            return Err(Item15Reject::AmbiguousPoint);
+        }
     }
     Ok(DistanceChoice {
         token: token.to_owned(),

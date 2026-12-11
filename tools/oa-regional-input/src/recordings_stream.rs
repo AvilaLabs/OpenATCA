@@ -130,6 +130,7 @@ pub struct NormalizedInputCounts {
     pub sfdps_rows_decoded: u64,
     pub sfdps_rows_refused: u64,
     pub sfdps_rows_no_operations: u64,
+    pub sfdps_route_text_unusable: u64,
     pub sfdps_operations_unusable: u64,
     pub sfdps_owner_unknown: u64,
     pub sfdps_rows_positive_address: u64,
@@ -1133,6 +1134,7 @@ fn accumulate_adapter_diagnostics(
             add!(sfdps_rows_decoded);
             add!(sfdps_rows_refused);
             add!(sfdps_rows_no_operations);
+            add!(sfdps_route_text_unusable);
             add!(sfdps_operations_unusable);
             add!(sfdps_owner_unknown);
             add!(sfdps_rows_positive_address);
@@ -3715,6 +3717,7 @@ mod tests {
             sfdps_frames_over_capacity: 196,
             sfdps_rows_refused: 203,
             sfdps_rows_no_operations: 210,
+            sfdps_route_text_unusable: 0,
             sfdps_no_status: 217,
             sfdps_operations_unusable: 224,
             sfdps_owner_unknown: 231,
@@ -3791,6 +3794,7 @@ mod tests {
             sfdps_frames_over_capacity,
             sfdps_rows_refused,
             sfdps_rows_no_operations,
+            sfdps_route_text_unusable: _,
             sfdps_no_status,
             sfdps_operations_unusable,
             sfdps_owner_unknown,
@@ -3907,6 +3911,7 @@ mod tests {
             sfdps_rows_decoded,
             sfdps_rows_refused,
             sfdps_rows_no_operations,
+            sfdps_route_text_unusable: _,
             sfdps_operations_unusable,
             sfdps_owner_unknown,
             sfdps_rows_positive_address,

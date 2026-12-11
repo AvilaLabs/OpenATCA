@@ -532,12 +532,14 @@ fn encode_route(enc: &mut Enc, kind: &EventKind) {
             meter_fix,
             text_len,
             text,
+            requested_altitude_ft,
         } => {
             enc.u8(6);
             enc.raw(&plan_id);
             enc.raw(&meter_fix);
             enc.u16(text_len);
             enc.raw(&text);
+            enc.i32(requested_altitude_ft);
         }
         EventKind::ActiveCursor {
             plan_id,
@@ -587,11 +589,13 @@ fn decode_text_kinds(dec: &mut Dec<'_>, tag: u8) -> Result<EventKind, CodecError
         let meter_fix: [u8; MAX_LABEL_BYTES] = dec.arr()?;
         let text_len = dec.u16()?;
         let text: [u8; MAX_FILED_ROUTE_BYTES] = dec.arr()?;
+        let requested_altitude_ft = dec.i32()?;
         return Ok(EventKind::FiledRoute {
             plan_id,
             meter_fix,
             text_len,
             text,
+            requested_altitude_ft,
         });
     }
     let route_payload_sha256 = dec.arr()?;

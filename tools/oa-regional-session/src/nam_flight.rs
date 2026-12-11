@@ -869,7 +869,9 @@ fn nam_route_reject(reason: RouteReject) -> Item15Reject {
         RouteReject::UnknownAirway => Item15Reject::UnknownAirway,
         RouteReject::AirwayDoesNotContainPoint => Item15Reject::AirwayDoesNotContainPoint,
         RouteReject::Discontinuity => Item15Reject::Discontinuity,
-        RouteReject::UnsupportedProcedure => Item15Reject::UnsupportedProcedure,
+        RouteReject::UnsupportedProcedure | RouteReject::UnsupportedAirwayConstraint => {
+            Item15Reject::UnsupportedProcedure
+        }
         RouteReject::MissingVariation => Item15Reject::MissingVariation,
         RouteReject::InvalidVariation => Item15Reject::InvalidVariation,
         RouteReject::MissingRouteLevel => Item15Reject::MissingRouteLevel,

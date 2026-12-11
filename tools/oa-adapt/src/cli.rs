@@ -23,7 +23,7 @@
 //!
 //! `build` writes `<snapshot>` and `<snapshot>.report.txt`. `diff` prints to standard output.
 
-use oa_airspace::build::{build_model, BuildParams, MAX_ARTCC_LEN, MAX_BUFFER_M, NM_M};
+use oa_airspace::build::{BuildParams, MAX_ARTCC_LEN, MAX_BUFFER_M, NM_M};
 use oa_airspace::diff::{diff_models, render_diff};
 use oa_airspace::load::{parse_expectation, Expectation, LoadError};
 use oa_airspace::report::{render_report, ReportInput};
@@ -92,7 +92,8 @@ impl std::error::Error for CliError {}
 /// The usage text.
 pub const USAGE: &str = "usage:
   oa-adapt build --nasr <zip> --cifp <zip> --artcc <ID> [--buffer-nm <NM>]
-                 [--expect-sha256 <file>=<hex>]... [--allow-cycle-mismatch] --out <snapshot>
+                 [--expect-sha256 <file>=<hex>]... [--allow-cycle-mismatch] [--route-reference]
+                 --out <snapshot>
   oa-adapt diff <snapshot-a> <snapshot-b>
   oa-adapt package --snapshot <snapshot> --out-root <new-directory> --release <id>
                    --facility <ARTCC> --change-ref <approved-record>
@@ -127,6 +128,9 @@ pub struct BuildArgs {
     pub out: PathBuf,
     /// `--allow-cycle-mismatch`.
     pub allow_cycle_mismatch: bool,
+    /// `--route-reference`: every NASR fix, navaid, airport and airway of the country
+    /// (OA-FLT-073), procedures and volumes still those of the area.
+    pub route_reference: bool,
 }
 
 /// A `--buffer-nm` value to whole metres; rejects non-finite, negative and over-limit values.
@@ -180,6 +184,7 @@ pub fn parse_build_args(args: &[String]) -> Result<BuildArgs, CliError> {
     let mut expect = Vec::new();
     let mut out = None;
     let mut allow_cycle_mismatch = false;
+    let mut route_reference = false;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         // A value is the next argument; a missing, empty or flag-looking one is an error (a
@@ -212,6 +217,7 @@ pub fn parse_build_args(args: &[String]) -> Result<BuildArgs, CliError> {
                 expect.push(e);
             }
             "--allow-cycle-mismatch" => allow_cycle_mismatch = true,
+            "--route-reference" => route_reference = true,
             "--out" => set_once(&mut out, "--out", PathBuf::from(value("--out")?))?,
             other => return Err(CliError::Usage(format!("unknown argument {other:?}"))),
         }
@@ -224,6 +230,7 @@ pub fn parse_build_args(args: &[String]) -> Result<BuildArgs, CliError> {
         expect,
         out: need(out, "--out")?,
         allow_cycle_mismatch,
+        route_reference,
     })
 }
 
@@ -231,6 +238,13 @@ pub fn parse_build_args(args: &[String]) -> Result<BuildArgs, CliError> {
 pub fn report_path(out: &Path) -> PathBuf {
     let mut s = out.as_os_str().to_owned();
     s.push(".report.txt");
+    PathBuf::from(s)
+}
+
+/// The file of navaid magnetic variations beside a route-reference snapshot.
+pub fn variations_path(out: &Path) -> PathBuf {
+    let mut s = out.as_os_str().to_owned();
+    s.push(".variations");
     PathBuf::from(s)
 }
 
@@ -287,7 +301,13 @@ pub fn run_build(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         buffer_m: a.buffer_m,
         allow_cycle_mismatch: a.allow_cycle_mismatch,
     };
-    let built = build_model(&src, &params).map_err(|e| failed("build", e))?;
+    let scope = if a.route_reference {
+        oa_airspace::shell::build::Scope::RouteReference
+    } else {
+        oa_airspace::shell::build::Scope::Area
+    };
+    let built = oa_airspace::shell::build::build_model_scoped(&src, &params, scope)
+        .map_err(|e| failed("build", e))?;
     let bytes = encode(&built.model).map_err(|e| failed("snapshot encode", e))?;
     let digest = sha256(&bytes);
     let report = render_report(&ReportInput {
@@ -303,6 +323,17 @@ pub fn run_build(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     let rp = report_path(&a.out);
     std::fs::write(&rp, report.as_bytes())
         .map_err(|e| failed(&format!("write {}", rp.display()), e))?;
+    if a.route_reference {
+        // The navaids' own NASR magnetic variations, beside the snapshot (its format has no
+        // column for them); a radial-distance fix of a route text is read through them.
+        let variations =
+            oa_airspace::shell::nas_route::nasr_variations(&built.model, &src.nasr.navaids);
+        let path = variations_path(&a.out);
+        let text = oa_airspace::shell::nas_route::variations_to_text(&digest, &variations);
+        std::fs::write(&path, text.as_bytes())
+            .map_err(|e| failed(&format!("write {}", path.display()), e))?;
+        let _ = writeln!(out, "variations {} ({} navaids)", path.display(), variations.len());
+    }
     let _ = writeln!(out, "snapshot {} ({} bytes)", a.out.display(), bytes.len());
     let _ = writeln!(out, "sha256   {}", to_hex(&digest));
     let _ = writeln!(out, "report   {}", rp.display());

@@ -13,8 +13,13 @@ pub const MAX_ROUTE_FIXES: usize = 16;
 /// Maximum bytes in one source label or fix name.
 pub const MAX_LABEL_BYTES: usize = 8;
 /// Maximum bytes preserved from one filed route expression. Route interpretation belongs to the
-/// independent route converter; this adapter retains bounded source text only.
-pub const MAX_FILED_ROUTE_BYTES: usize = 256;
+/// independent route converter; this adapter retains bounded source text only. 1,024 is the
+/// route-text translator's own limit (`MAX_NAS_ROUTE_TEXT_BYTES`); the longest NAS route text of
+/// the 10 Dec 2026 15:00 to 16:00 UTC whole-NAS hour was 305 bytes, so a text of that hour fits
+/// with room.
+pub const MAX_FILED_ROUTE_BYTES: usize = 1024;
+/// `FiledRoute::requested_altitude_ft` when the plan carried no simple requested altitude.
+pub const NO_REQUESTED_ALTITUDE: i32 = i32::MIN;
 
 /// Input source category. The stable order is used only for equal-receipt event ordering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -259,6 +264,9 @@ pub enum EventKind {
         meter_fix: [u8; MAX_LABEL_BYTES],
         text_len: u16,
         text: [u8; MAX_FILED_ROUTE_BYTES],
+        /// The plan's simple requested altitude in feet, or [`NO_REQUESTED_ALTITUDE`]; the level
+        /// a route text's airways are checked at.
+        requested_altitude_ft: i32,
     },
     /// Explicit active suffix. The full qualified fix is parsed by the route adapter and the
     /// route-text digest must match the selected revision; no progress is inferred by proximity.
@@ -724,6 +732,7 @@ fn parse_filed_route(parts: &[&str]) -> Result<EventKind, InputError> {
         meter_fix,
         text_len,
         text,
+        requested_altitude_ft: NO_REQUESTED_ALTITUDE,
     })
 }
 

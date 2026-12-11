@@ -52,7 +52,8 @@ impl NasRouteReason {
                 Item15Reject::AmbiguousPoint => "ambiguous point",
                 Item15Reject::UnknownAirway => "unknown airway",
                 Item15Reject::AirwayDoesNotContainPoint => "airway does not contain point",
-                Item15Reject::Discontinuity => "discontinuity",
+                Item15Reject::UnsupportedAirwayConstraint => "airway against its direction",
+                Item15Reject::Discontinuity => "discontinuity (gap or dogleg)",
                 Item15Reject::UnsupportedProcedure => "unsupported procedure",
                 Item15Reject::MissingVariation => "radial-distance fix: no magnetic variation",
                 Item15Reject::InvalidVariation => "invalid magnetic variation",
@@ -74,6 +75,9 @@ pub struct NasRoute {
     pub elements: Vec<String>,
     /// The trailing `/hhmm`, kept as evidence; it is a time and no part of the path.
     pub time_hhmm: Option<u16>,
+    /// SID or STAR names dropped from either end because the snapshot has no such procedure
+    /// (the route is then the part of the filed route between them).
+    pub dropped_procedures: Vec<String>,
 }
 
 /// A resolved NAS route with what was taken from the text.
@@ -123,6 +127,7 @@ pub fn split_nas_route(text: &str) -> Result<NasRoute, NasRouteRefusal> {
         destination,
         elements: tokens,
         time_hhmm,
+        dropped_procedures: Vec::new(),
     })
 }
 
@@ -153,18 +158,50 @@ pub fn resolve_nas_route(
     if route.elements.is_empty() {
         return Err(refusal(NasRouteReason::NoPoints));
     }
+    let (departure, destination) = (route.departure.clone(), route.destination.clone());
     let resolve = |elements: &[String]| {
         resolve_item15_with(
             m,
             elements,
             level_ft,
-            &route.departure,
-            &route.destination,
+            &departure,
+            &destination,
             variations,
             AmbiguityPolicy::NearestPrevious,
         )
     };
-    match resolve(&route.elements) {
+    // A procedure of an airport the snapshot has no procedures for cannot be expanded; a name
+    // at either end that ends in a digit and is no point or airway of the snapshot is dropped, and
+    // the route is then the part before the last or after the first point, which is a prefix or
+    // suffix of the filed route (a track outside it is not judged). Ours: the name rule.
+    let mut elements = route.elements.clone();
+    let mut dropped = Vec::new();
+    let result = loop {
+        match resolve(&elements) {
+            Err(Item15Reject::UnknownPoint) if elements.len() > 1 => {
+                let last = elements.last().cloned().unwrap_or_default();
+                let first = elements.first().cloned().unwrap_or_default();
+                let named = |name: &str| name.bytes().last().is_some_and(|b| b.is_ascii_digit());
+                let probe = |keep: &[String]| resolve(keep).is_ok();
+                if named(&last) && probe(elements.get(..elements.len() - 1).unwrap_or(&[])) {
+                    dropped.push(last);
+                    elements.pop();
+                } else if named(&first) && probe(elements.get(1..).unwrap_or(&[])) {
+                    dropped.push(first);
+                    elements.remove(0);
+                } else {
+                    break resolve(&elements);
+                }
+            }
+            other => break other,
+        }
+    };
+    let route = NasRoute {
+        elements: elements.clone(),
+        dropped_procedures: dropped,
+        ..route
+    };
+    match result {
         Ok(resolved) => Ok(ResolvedNasRoute { resolved, route }),
         Err(reject) => {
             // The first prefix that fails the same way names the element.
@@ -181,4 +218,156 @@ pub fn resolve_nas_route(
             })
         }
     }
+}
+
+/// The magnetic variation of each navaid of the model, from the navaid's own NASR `NAV_BASE`
+/// record (`MAG_VARN` degrees, `MAG_VARN_HEMIS` `E` or `W`, `MAG_VARN_YEAR` as the epoch).
+/// A navaid row is matched to a NASR record by identifier, a navaid kind and a position within
+/// 1 NM; one with no variation on its record gets none (a radial from it is then refused).
+/// East is positive. No model of the variation is used.
+pub fn nasr_variations(
+    m: &crate::core::model::Model,
+    navaids: &[oa_nasr::nav::Navaid],
+) -> Vec<MagneticVariationSource> {
+    use crate::core::model::{self, str_at};
+    let mut by_ident: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for row in 0..m.points.kind.len() {
+        let kind = m.points.kind.get(row).copied().unwrap_or(0);
+        if !(model::point_kind::VOR..=model::point_kind::NDB).contains(&kind) {
+            continue;
+        }
+        if let Some(ident) = m.points.ident.get(row).and_then(|ix| str_at(&m.strings, *ix)) {
+            by_ident.entry(ident).or_default().push(row);
+        }
+    }
+    let ellipsoid = oa_geo::wgs84();
+    let mut out = Vec::new();
+    for nav in navaids {
+        let (Some(degrees), Some(hemisphere)) = (nav.mag_varn, nav.mag_varn_hemis.as_deref())
+        else {
+            continue;
+        };
+        let sign = match hemisphere {
+            "E" => 1.0,
+            "W" => -1.0,
+            _ => continue,
+        };
+        let Ok(at) = oa_geo::LatLon::new(nav.position.lat, nav.position.lon) else {
+            continue;
+        };
+        let cdeg = (sign * degrees * 100.0).round();
+        if !(-18_000.0..=18_000.0).contains(&cdeg) {
+            continue;
+        }
+        for row in by_ident.get(nav.nav_id.as_str()).into_iter().flatten() {
+            let (Some(lat), Some(lon)) = (m.points.lat.get(*row), m.points.lon.get(*row)) else {
+                continue;
+            };
+            let Ok(there) = oa_geo::LatLon::new(f64::from(*lat) / 1e7, f64::from(*lon) / 1e7)
+            else {
+                continue;
+            };
+            let near = ellipsoid
+                .inverse(at, there)
+                .is_ok_and(|inverse| inverse.distance_m <= 1_852.0);
+            let Ok(reference) = crate::shell::route_parse::point_identity(m, *row) else {
+                continue;
+            };
+            if near && !out.iter().any(|v: &MagneticVariationSource| v.reference == reference) {
+                out.push(MagneticVariationSource {
+                    reference,
+                    variation_cdeg: cdeg as i16,
+                    epoch: nav.mag_varn_year.map(|year| year.to_string()),
+                    document: "NASR NAV_BASE MAG_VARN, MAG_VARN_HEMIS".to_owned(),
+                    locator: format!("{} {} line {}", nav.nav_id, nav.nav_type, nav.line),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The first line of a variations file; the second names the snapshot it was made for.
+const VARIATIONS_MAGIC: &str = "openatca-nasr-navaid-variations-v1";
+
+/// A variations file: the header, the SHA-256 of the snapshot the references name, then one line
+/// per navaid with tab-separated identifier, region, scope, point class, variation in hundredths
+/// of a degree (east positive), epoch year (empty when none), source document and locator. A
+/// file beside the snapshot, so the snapshot format does not change; ours, with its reason.
+pub fn variations_to_text(snapshot_sha256: &[u8; 32], variations: &[MagneticVariationSource]) -> String {
+    let mut out = format!("{VARIATIONS_MAGIC}\n");
+    for byte in snapshot_sha256 {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out.push('\n');
+    let text = |bytes: &[u8], len: u8| String::from_utf8_lossy(bytes.get(..usize::from(len)).unwrap_or(&[])).into_owned();
+    for v in variations {
+        let r = &v.reference;
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            text(&r.ident.bytes, r.ident.len),
+            text(&r.region.bytes, r.region.len),
+            text(&r.scope.bytes, r.scope.len),
+            r.class,
+            v.variation_cdeg,
+            v.epoch.as_deref().unwrap_or(""),
+            v.document,
+            v.locator,
+        ));
+    }
+    out
+}
+
+/// Reads a variations file for the snapshot with the given digest; a file made for another
+/// snapshot, or a line that does not read, is an error naming it.
+pub fn variations_from_text(
+    snapshot_sha256: &[u8; 32],
+    text: &str,
+) -> Result<Vec<MagneticVariationSource>, String> {
+    let mut lines = text.lines();
+    if lines.next() != Some(VARIATIONS_MAGIC) {
+        return Err("variations file: unknown header".to_owned());
+    }
+    let mut want = String::new();
+    for byte in snapshot_sha256 {
+        want.push_str(&format!("{byte:02x}"));
+    }
+    if lines.next() != Some(want.as_str()) {
+        return Err("variations file: made for another snapshot".to_owned());
+    }
+    let mut out = Vec::new();
+    for (index, line) in lines.enumerate() {
+        let bad = || format!("variations file: line {} does not read", index + 3);
+        let parts: Vec<&str> = line.split('\t').collect();
+        let [ident, region, scope, class, cdeg, epoch, document, locator] = parts.as_slice() else {
+            return Err(bad());
+        };
+        let (Some(ident), Some(region), Some(scope)) =
+            (to_label(ident, false), to_label(region, true), to_label(scope, true))
+        else {
+            return Err(bad());
+        };
+        out.push(MagneticVariationSource {
+            reference: crate::core::route::FixIdentity {
+                ident,
+                region,
+                scope,
+                class: class.parse().map_err(|_| bad())?,
+            },
+            variation_cdeg: cdeg.parse().map_err(|_| bad())?,
+            epoch: Some((*epoch).to_owned()).filter(|e| !e.is_empty()),
+            document: (*document).to_owned(),
+            locator: (*locator).to_owned(),
+        });
+    }
+    Ok(out)
+}
+
+fn to_label<const N: usize>(s: &str, empty_ok: bool) -> Option<crate::core::route::Label<N>> {
+    if (!empty_ok && s.is_empty()) || s.len() > N || !s.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let mut bytes = [0; N];
+    bytes.get_mut(..s.len())?.copy_from_slice(s.as_bytes());
+    Some(crate::core::route::Label { bytes, len: u8::try_from(s.len()).ok()? })
 }

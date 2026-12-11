@@ -199,6 +199,9 @@ pub struct RecordedAdapterCounts {
     pub sfdps_frames_over_capacity: u64,
     pub sfdps_rows_refused: u64,
     pub sfdps_rows_no_operations: u64,
+    /// Rows whose filed route text was not carried: not ASCII, over the event's 1,024 bytes, or
+    /// the row had no flight operation to name its GUFI.
+    pub sfdps_route_text_unusable: u64,
     pub sfdps_no_status: u64,
     pub sfdps_operations_unusable: u64,
     pub sfdps_owner_unknown: u64,
@@ -279,6 +282,7 @@ fn zero_recorded_adapter_counts() -> RecordedAdapterCounts {
         sfdps_frames_over_capacity: 0,
         sfdps_rows_refused: 0,
         sfdps_rows_no_operations: 0,
+        sfdps_route_text_unusable: 0,
         sfdps_no_status: 0,
         sfdps_operations_unusable: 0,
         sfdps_owner_unknown: 0,
@@ -2923,6 +2927,66 @@ fn adapt_sfdps_frame(
                 frame_started,
             )?;
             continue;
+        }
+        // The row's filed route text, as its own item after the row's flight operations, keyed
+        // by the row's GUFI alone: the runtime finds the flight's full key in its table.
+        let route_text = oa_fixm::route_text(&events, row);
+        if !route_text.is_empty() {
+            let usable = route_text.is_ascii()
+                && route_text.len() <= crate::input::MAX_FILED_ROUTE_BYTES
+                && pending
+                    .last()
+                    .is_some_and(|(last, _)| last.identity.flight_gufi != 0);
+            match pending.last().filter(|_| usable) {
+                Some((last, operation_index)) => {
+                    let mut text = [0u8; crate::input::MAX_FILED_ROUTE_BYTES];
+                    if let Some(window) = text.get_mut(..route_text.len()) {
+                        window.copy_from_slice(route_text.as_bytes());
+                    }
+                    let plan_id = ops
+                        .iter()
+                        .find(|op| op.kind == OP_SET_PLAN)
+                        .map_or([0; 12], |op| op.plan_id);
+                    let requested_altitude_ft = if events.requested_form.get(row).copied()
+                        == Some(oa_fixm::ALT_FORM_SIMPLE)
+                    {
+                        events
+                            .requested_ft
+                            .get(row)
+                            .copied()
+                            .unwrap_or(crate::input::NO_REQUESTED_ALTITUDE)
+                    } else {
+                        crate::input::NO_REQUESTED_ALTITUDE
+                    };
+                    let event = NormalizedEvent {
+                        receipt_ns: last.receipt_ns,
+                        input_receipt_ns: last.input_receipt_ns,
+                        source_ns: last.source_ns,
+                        sequence: 0,
+                        source_message_id: None,
+                        source: SourceKind::Route,
+                        identity: Identity {
+                            flight_gufi: last.identity.flight_gufi,
+                            aircraft_address: 0,
+                        },
+                        centre: last.centre,
+                        kind: EventKind::FiledRoute {
+                            plan_id,
+                            meter_fix: [0; crate::input::MAX_LABEL_BYTES],
+                            text_len: u16::try_from(route_text.len())
+                                .map_err(|_| AdapterError::CountOverflow)?,
+                            text,
+                            requested_altitude_ft,
+                        },
+                    };
+                    let operation_index = *operation_index;
+                    pending.push((event, operation_index));
+                }
+                None => {
+                    out.counts.sfdps_route_text_unusable =
+                        out.counts.sfdps_route_text_unusable.saturating_add(1);
+                }
+            }
         }
         let pending_count =
             u64::try_from(pending.len()).map_err(|_| AdapterError::CountOverflow)?;

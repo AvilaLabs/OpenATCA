@@ -1915,6 +1915,26 @@ fn store_pos(
 
 /// Builds the model for one ARTCC (OA-ASP-001).
 pub fn build_model(src: &Sources, params: &BuildParams) -> Result<BuildOutput, BuildError> {
+    build_model_scoped(src, params, Scope::Area)
+}
+
+/// What the points and airways of a build cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// The selection area and what its airways and procedures reference (OA-ASP-002).
+    Area,
+    /// As `Area`, and also every NASR fix, navaid and airport and every NASR airway of the
+    /// country, for resolving a filed route text that names points of other centres
+    /// (OA-FLT-073). Procedures, boundaries and volumes stay those of the area.
+    RouteReference,
+}
+
+/// [`build_model`] with the scope of its points and airways stated.
+pub fn build_model_scoped(
+    src: &Sources,
+    params: &BuildParams,
+    scope: Scope,
+) -> Result<BuildOutput, BuildError> {
     if params.artcc.is_empty()
         || params.artcc.len() > MAX_ARTCC_LEN
         || !params.artcc.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -2307,11 +2327,13 @@ pub fn build_model(src: &Sources, params: &BuildParams) -> Result<BuildOutput, B
             Some(Res::Found(c)) => Some(*c),
             _ => None,
         };
-        if !(0..refs.len()).any(|i| {
-            found(i)
-                .and_then(|c| reg.cands.get(c))
-                .is_some_and(|c| c.in_area)
-        }) {
+        if scope == Scope::Area
+            && !(0..refs.len()).any(|i| {
+                found(i)
+                    .and_then(|c| reg.cands.get(c))
+                    .is_some_and(|c| c.in_area)
+            })
+        {
             continue;
         }
         let joined = |i: usize| match (a.segments.get(i), a.segments.get(i + 1)) {
@@ -2671,7 +2693,28 @@ pub fn build_model(src: &Sources, params: &BuildParams) -> Result<BuildOutput, B
     // 7. Assembly.
     // Points included: in the area, referenced, or owned by an included airport.
     let mut order: Vec<usize> = (0..reg.cands.len())
-        .filter(|&i| reg.cands.get(i).is_some_and(|c| c.in_area || c.referenced))
+        .filter(|&i| {
+            reg.cands.get(i).is_some_and(|c| {
+                c.in_area
+                    || c.referenced
+                    || (scope == Scope::RouteReference
+                        // A NASR fix that CIFP also codes as a terminal waypoint is still a
+                        // fix a route names; a terminal waypoint only CIFP has is not.
+                        && (c.kind != point_kind::TERMINAL_WAYPOINT || c.nasr)
+                        && matches!(
+                            c.kind,
+                            point_kind::FIX
+                                | point_kind::VOR
+                                | point_kind::VORTAC
+                                | point_kind::VOR_DME
+                                | point_kind::DME
+                                | point_kind::TACAN
+                                | point_kind::NDB
+                                | point_kind::AIRPORT
+                                | point_kind::TERMINAL_WAYPOINT
+                        ))
+            })
+        })
         .collect();
     order.sort_by(|&a, &b| {
         let (Some(x), Some(y)) = (reg.cands.get(a), reg.cands.get(b)) else {

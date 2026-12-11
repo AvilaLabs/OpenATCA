@@ -578,6 +578,7 @@ fn every_event_kind_has_its_exact_bytes() {
                 meter_fix: seq(40),
                 text_len: 11,
                 text: text_256(b"DCT ABC DEF"),
+                requested_altitude_ft: 35_000,
             },
             B::default()
                 .u8(6)
@@ -585,6 +586,7 @@ fn every_event_kind_has_its_exact_bytes() {
                 .raw(&seq::<8>(40))
                 .u16(11)
                 .raw(&text_256(b"DCT ABC DEF"))
+                .i32(35_000)
                 .done(),
         ),
         (

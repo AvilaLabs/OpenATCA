@@ -707,6 +707,32 @@ pub fn route_stage_event(
     model: &Model,
     event: &NormalizedEvent,
 ) -> Result<RouteStage, String> {
+    route_stage_event_with(store, model, event, None)
+}
+
+/// What the NAS route text of a filed route came to (OA-FLT-073).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NasOutcome {
+    Resolved,
+    /// Refused, named by [`oa_airspace::shell::nas_route::NasRouteReason::name`].
+    Refused(&'static str),
+}
+
+/// A filed route whose text is NAS route text, to be resolved against the national route
+/// reference with the level the runtime chose; the event already carries the flight's full key.
+pub struct NasStage<'a> {
+    pub level_ft: Option<i32>,
+    pub variations: &'a [oa_airspace::shell::route_parse::MagneticVariationSource],
+    pub outcome: std::cell::Cell<Option<NasOutcome>>,
+}
+
+/// [`route_stage_event`], resolving a filed route's text as NAS route text when `nas` is given.
+pub fn route_stage_event_with(
+    store: &RouteStore,
+    model: &Model,
+    event: &NormalizedEvent,
+    nas: Option<&NasStage<'_>>,
+) -> Result<RouteStage, String> {
     match event.kind {
         EventKind::FiledRoute {
             plan_id,
@@ -748,12 +774,32 @@ pub fn route_stage_event(
                 Ok(value) => value,
                 Err(_) => return refuse(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID),
             };
-            let plan = match parse_route_steps(text_view) {
-                Ok(value) => value,
-                Err(_) => return refuse(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID),
+            let (converted, report) = if let Some(nas) = nas {
+                match oa_airspace::shell::nas_route::resolve_nas_route(
+                    model,
+                    text_view,
+                    nas.level_ft,
+                    nas.variations,
+                ) {
+                    Ok(resolved) => {
+                        nas.outcome.set(Some(NasOutcome::Resolved));
+                        (resolved.resolved.route, resolved.resolved.report)
+                    }
+                    Err(refusal) => {
+                        nas.outcome
+                            .set(Some(NasOutcome::Refused(refusal.reason.name())));
+                        return refuse(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID);
+                    }
+                }
+            } else {
+                let plan = match parse_route_steps(text_view) {
+                    Ok(value) => value,
+                    Err(_) => return refuse(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID),
+                };
+                let mut converted = empty_converted_route();
+                let report = convert_route(model, &plan, &mut converted);
+                (converted, report)
             };
-            let mut converted = empty_converted_route();
-            let report = convert_route(model, &plan, &mut converted);
             if report.failure == RouteFailure::MalformedModel {
                 return Err("route model integrity failure".into());
             }

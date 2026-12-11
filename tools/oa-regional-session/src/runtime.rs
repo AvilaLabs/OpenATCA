@@ -375,6 +375,8 @@ pub struct RegionalRuntime {
     flights: FlightDriver,
     surveillance: Surveillance,
     routes: RouteStore,
+    /// The navaid variations and counts of the NAS route texts (OA-FLT-073).
+    nas_routes: crate::nas_route_stage::NasRouteState,
     nam_flights: NamFlightRuntime,
     centre: [u8; 4],
     frame_sequence: u64,
@@ -630,6 +632,20 @@ pub struct PhaseCandidateTotals {
 }
 
 impl RegionalRuntime {
+    /// Gives the runtime the navaids' magnetic variations a radial-distance fix of a NAS route
+    /// text is read through (OA-FLT-073).
+    pub fn set_nas_route_variations(
+        &mut self,
+        variations: Vec<oa_airspace::shell::route_parse::MagneticVariationSource>,
+    ) {
+        self.nas_routes.variations = variations;
+    }
+
+    /// What became of the NAS route texts of the session, by outcome (OA-FLT-073).
+    pub fn nas_route_counts(&self) -> &crate::nas_route_stage::NasRouteCounts {
+        &self.nas_routes.counts
+    }
+
     /// The reported vertical rates the altitudes of their aircraft disagreed with, in the session
     /// (OA-CA-065).
     pub fn rate_disagrees(&self) -> u64 {
@@ -701,6 +717,7 @@ impl RegionalRuntime {
             flights: flight::checkpoint_clone(&self.flights)?,
             surveillance: surveillance::checkpoint_clone(&self.surveillance)?,
             routes: route::checkpoint_clone(&self.routes)?,
+            nas_routes: self.nas_routes.clone(),
             nam_flights: nam_flight::checkpoint_clone(&self.nam_flights)?,
             centre: self.centre,
             frame_sequence: self.frame_sequence,
@@ -3807,6 +3824,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         )
         .map_err(|e| format!("flight startup: {e:?}"))?,
         routes,
+        nas_routes: crate::nas_route_stage::NasRouteState::default(),
         nam_flights,
         centre,
         frame_sequence: 0,
@@ -4191,7 +4209,13 @@ fn execute(
             continue;
         }
 
-        let route_stage = route::route_stage_event(&runtime.routes, &runtime.model, event)?;
+        let route_stage = crate::nas_route_stage::stage(
+            &runtime.routes,
+            &runtime.model,
+            &mut runtime.flights,
+            &mut runtime.nas_routes,
+            event,
+        )?;
         let stage_mark = stage_clock::enter(Stage::SurveillanceEvents);
         let surveillance_stage = phase_stage.unwrap_or_else(|| {
             surveillance::surveillance_stage_event(&runtime.surveillance, event)
