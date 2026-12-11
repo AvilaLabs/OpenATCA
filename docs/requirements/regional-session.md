@@ -985,12 +985,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     - conflict probe: 720 cycles, 275 active flights, **0 flights probed, 0 pairs**. Route conformance: judged against a
       route 250 of 442,921 evaluations, tracks with no flight 442,671. Level bust: 1,344 track-updates held to an
       assigned altitude. Mode C intruder alert: 871,196 target-updates controlled, 2,803,497 untracked.
-    - The route events of the SFDPS adapter are 0 and so are its handoff events (the recorder's hour carried
-      484,419 flight events for ZJX: plan, identity, address and altitude operations only). A probe that probes no flight
-      and a conformance that judges 250 flights are therefore not a units or route-parse fault: no route reaches the
-      runtime from SFDPS (where the routes of the 250 judged flights came from is not known: the feed carried
-      none). The route and the handoff are the next input to find (the SFDPS route of flight and its handoff messages are not mapped by
-      the adapter), not a defect of the join.
+    - The route events of the SFDPS adapter are 0, and so were its handoff events until the handoff mapping below (the
+      recorder's hour carried 484,419 flight events for ZJX: plan, identity, address and altitude operations only). A
+      probe that probes no flight is therefore not a units or route-parse fault: no route reaches the runtime from SFDPS.
+    - **Where the "judged" routes came from: nowhere.** The count is of track-updates of a flight put to the route
+      check (`CutoffWork.judged` is counted for every flight sent to the check, whatever it answers). With no route held
+      the check answers "no route" for each and judges nothing. The report now says "put to the route check ... (one whose
+      flight holds no route is not judged)", and says, when plans were read and no route reached the runtime, that no flight
+      holds a route. The 250 of the first run and the 266 of the re-run (318 active flights) are of this kind.
   - **Handoffs from SFDPS (row w2-51).** The SFDPS handoff is the element `flight/enRoute/boundaryCrossings/handoff` of the
     publication (its event, transferring, receiving and accepting units; OA-FLT-010, OA-FLT-018), decoded by `oa-fixm`
     and made an operation by `oa-flight-sfdps`. Before this change none of them reached the flight table: the
@@ -1001,6 +1003,27 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     unit is (a unit code and a sector code). A retraction and a failure name no unit and the engine refuses one that does not
     name the offering unit; a requested altitude has no normalized form: they stay unsupported, and a row that holds one is
     refused whole as before (counted per kind in `sfdps_unsupported_operations`).
+  - **The SFDPS route is not usable as it stands (row w2-51, finding).** The route of flight is the element
+    `agreed/route@nasRouteText` (for example `KMSP./.STL.J151.GETME..VLKNN..MGMRY..ACORI..BULZI.Q81.NICKI..PLYER.TYNEE4.KRSW/1626`),
+    decoded by `oa-fixm`. In the hour 729 of the 1,306 ZJX plans carry one (1,259 rows, 977 distinct texts). The route
+    store reads only the identity-qualified instruction grammar of `parse_route_steps` (`FIX:`, `DCT:`, `AWY:`,
+    `PROC:` tokens with region and class, no name resolved by preference). Of the 977 texts, **0 parse**: 976 are
+    `UnknownToken` and 1 is over the 256-byte route bound (305 bytes). Mapping them needs a translation from route
+    text names (fixes, airways with their entry and exit fixes, procedures, radial-distance fixes such as `PIE353066`,
+    latitude and longitude, the `/hhmm` suffix) to full identities in the snapshot, which the grammar refuses to
+    guess; that translator is a design decision and is not built. No route reaches the runtime until it is.
+  - **Beacon join (row w2-51, finding, ours).** No join of a plan to a track by assigned beacon code is made for 0.1.0.
+    Of the 719 ZJX plans with no Mode S address, 120 carry an assigned beacon code (`enRoute/beaconCodeAssignment`),
+    and 115 of those match a squawk seen in the hour (read as four octal digits; 81 match exactly one aircraft, and
+    the beacon read as the plain number matches 36). The 115 is a ceiling: the squawk set is the whole hour of the
+    clip with no time or position check, and a code is reused by many flights. OA-REG-002 keeps the full address as
+    the only join.
+  - **A windowed read ends late, an unwindowed one does not (row w2-51, finding).** A paced run of the first 120 s of the hour
+    with `--receive-window 1796914800,1796914920` missed three deadlines, seconds 117 to 119, by about 54 s each, with the
+    step at 40 ms: the time was in the feed. The importer merges its streams in time order and skips a window's suffix
+    as it skips its prefix, so the last seconds of a window most likely wait for the scan of the rest of the SFDPS file (the
+    scan itself was not timed). The same 120 s paced with no window (the clip alone, as the paced day run takes it)
+    missed no deadline, margin at least 723 ms.
   - **One-times pace on a real adaptation (row w2-66).** `--pace` makes each update wait for its own second on the wall
     clock (the first update of the clip is second zero), `--snapshot FILE` builds the runtime from an adaptation snapshot
     of the area (centre code `ZJX1`, the Jacksonville Center view at 330 NM) with the parallel pairs read from that

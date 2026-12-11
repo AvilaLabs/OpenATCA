@@ -461,7 +461,7 @@ pub struct NetCounts {
     pub final_pair_updates: u64,
     pub final_tracks: u64,
     pub final_alerts: u64,
-    /// Route conformance: flights judged against a route, and tracks decided with no flight.
+    /// Route conformance: track-updates of a flight put to the route check (not all are judged: a flight with no route is not), and tracks decided with no flight.
     pub route_judged: u64,
     pub route_unassociated: u64,
     /// Level bust: tracks holding an altitude-conformance memory.
@@ -1308,11 +1308,18 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
             adaptation: "made-up limits (5 km, 3 updates to raise, 3 to end, 256 flights an update)".to_string(),
             evaluations: n.route_judged.saturating_add(n.route_unassociated),
             detail: format!(
-                "judged against a route {}, tracks with no flight {}",
+                "track-updates of a flight put to the route check {} (one whose flight holds no route is not judged), tracks with no flight {}",
                 n.route_judged, n.route_unassociated
             ),
             gated: true,
-            missing: no_plans(run, "no flight plans, so no route to judge a track against"),
+            missing: match &run.plans {
+                // Plans were read and none carried a route into the runtime: the check ran on
+                // nothing, whatever it counted.
+                Some(plans) if plans.plans_read > 0 && plans.route_events == 0 => {
+                    "no flight holds a route: the feed carried none (the recorded SFDPS route text is not in the instruction form the route store reads)".to_string()
+                }
+                _ => no_plans(run, "no flight plans, so no route to judge a track against"),
+            },
         },
         NetRow {
             name: "level bust",
@@ -1924,6 +1931,19 @@ mod tests {
         assert!(text.contains(
             "plans read 3, with a Mode S address 2, joined to a track 1, with no track 2"
         ));
+        // Plans read and no route carried: the route check is said to have run on nothing.
+        let route_row = |run: &WholeNasRun| {
+            net_rows(run)
+                .into_iter()
+                .find(|r| r.name == "route conformance")
+                .map(|r| r.missing)
+                .unwrap_or_default()
+        };
+        assert!(route_row(&run).starts_with("no flight holds a route"));
+        if let Some(plans) = run.plans.as_mut() {
+            plans.route_events = 2;
+        }
+        assert_eq!(route_row(&run), "");
     }
 
     // REQ: OA-REG-097
