@@ -1058,6 +1058,7 @@ mod profile_limit_tests {
     // total's refusal, not a source's.
     // REQ: OA-TRK-451
     #[test]
+    #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     fn a_source_over_its_share_cannot_take_what_the_others_have_not_used() {
         use super::{session_source_events, session_source_refused, source_index};
         let mut cursor = session_cursor_new_with_limit(1_000).unwrap();
@@ -1119,6 +1120,7 @@ mod profile_limit_tests {
     // source under a hundredth of a capped cursor is never refused whatever the others sent.
     // REQ: OA-TRK-451
     #[test]
+    #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     fn a_continuous_cursor_has_no_share_and_a_source_under_its_share_is_never_refused() {
         use super::{
             session_cursor_new_continuous, session_source_refused, CutoffBudget,
