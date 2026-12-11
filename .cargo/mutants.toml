@@ -49,6 +49,15 @@ exclude_re = [
   # (tests/select.rs, tests/select_geometry.rs), and returns `with_demo`'s status. The wasm parity
   # check (tools/oa-web-demo/check_parity.mjs) calls it in the browser build.
   '^tools/oa-web-demo/src/abi\.rs:\d+:\d+: replace ws_hover -> i32 with (-1|0|1)$',
+  # A token bucket asked at exactly the time of its last use has gained nothing: `>` and `>=` on the
+  # elapsed time both leave the tokens and the time it was last used as they were.
+  '^crates/oa-track-core/src/flood\.rs:162:26: replace > with >= in FloodState::take_token$',
+  # `MARK_CORROBORATED` (16) and `MARK_HELD` (32) are different bits, so clearing both with `|` or `^`
+  # in `end_track` gives the same mask.
+  '^crates/oa-track-core/src/tracker\.rs:937:37: replace \| with \^ in end_track$',
+  # `maybe_confirm` sets `MARK_HELD` only when `marks & MARK_HELD == 0`, so the bit is clear and
+  # `marks | MARK_HELD` equals `marks ^ MARK_HELD`.
+  '^crates/oa-track-core/src/tracker\.rs:1257:59: replace \| with \^ in maybe_confirm$',
   # `max_duration_ns > 0` is implied by the rest of `control_window`: `start < end` and a span of at
   # most the limit refuse a limit of 0 or less, so `>` and `>=` refuse the same windows.
   '^crates/oa-safety/src/inhibit\.rs:475:21: replace > with >= in control_window$',
