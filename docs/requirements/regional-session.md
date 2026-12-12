@@ -8,7 +8,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-002** Track/flight joins use positive full aircraft addresses and retain all claimants; ambiguous joins and future snapshots cannot select a flight for prediction.
   - **A flight message that is not a restatement renews the flight's lease (row w2-51).** A flight is held current for
     the join by the receipt of the last flight message that changed the flight table (`Outcome::Applied`) and was itself
-    current (its source time within the tracker's drop time, 120 s, of its receipt). A message that restates what the
+    current (its source time within the tracker's drop time of its receipt: 60 s, or 120 s in the archived-hour timing
+    profile; for a liveness operation, the 90 s below). A message that restates what the
     table holds never renews it, and nothing below changes that (tests
     `stale_same_value_flight_restatement_cannot_refresh_identity_lease` and
     `flight_lease_uses_raw_receipt_at_the_120_second_freshness_boundary` stand as they were). The SFDPS adapter now makes,
@@ -19,7 +20,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     (`Unchanged`) and never moves the stamp back. A flight that has ended takes none (refused as terminal and counted).
     The source for the two numbers working together: in the 10 December 2026 hour the position report `TH` of an active
     ZJX flight came every 11.0 s at the median of 250,852 gaps (95th percentile 34.5 s, 263 gaps over 120 s), so a step
-    of 10 s keeps the operations to about one for each flight each 10 s while the 120 s lease is renewed many times over;
+    of 10 s keeps the operations to about one for each flight each 10 s while the lease is renewed many times over;
     the plan-bearing kinds come every 116 to 283 s at the median and could not hold a 120 s lease. 96.8 per cent of
     consecutive `TH` rows of a flight carry a later time, 3.2 per cent an earlier one (out of order, restated, so never
     renewing) and 10 an equal one. The wire word is additive: an old reader refuses the tag by name
@@ -32,6 +33,27 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `a_liveness_time_is_applied_only_when_ten_seconds_later_and_never_moves_the_stamp_back`,
     `liveness_never_changes_a_plan_field`, `a_flight_whose_plans_ended_takes_no_liveness`, and the adapter's
     `a_message_stating_the_plan_active_or_proposed_makes_one_liveness_operation_of_its_time`.
+  - **The age limit of a liveness operation is 90 s (row w2-51, ours).** An SFDPS message reaches the recorder about
+    65 s after the moment it describes: receipt minus source time was 62.0 to 64.9 s at the median, p95 about 68 s and at
+    most 69.6 s on the 10 December 2026 hour (segments 1, 6 and 7 of the day, 00:00 to 02:00, 14:45 to 16:37 and
+    16:37 to 18:30 UTC, every 6th `TH` row). The `TH` position is current at the time it describes and late at
+    receipt: against the ADS-B track of the same Mode S address, its median distance was about 120 m (115 to 128 m) at its
+    position time, about 1 km at its source time (the source time is a steady 7.2 s after the position time), and 13.1 to
+    14.1 km at its receipt; scanning the lag behind receipt, the median error is least at a lag of 65 to 70 s (460 to
+    560 m). So the source time is not offset: the delivery is late, by about 70 s from the position time. The split of
+    that delay, measured on the frames' JMS time (all 133,717 frames of the hour carry one): JMS time minus source time, the FAA
+    side, was 2.0 s at the median (p95 3.7 s, largest 6.6 s), and receipt minus JMS time, from the broker's stamp to our
+    recorder, 61.8 s (p95 63.7 s, largest 66.1 s); the JMS time is the provider's send stamp, so the 62 s is spent in
+    delivery to the recorder (the broker's queue, the transport, our consumer) and not in the FAA's own processing, and
+    which of those is not known. With the tracker's 60 s drop, only 520 of 95,647 applied
+    liveness operations renewed a lease (one in 184). A liveness operation therefore renews the lease when its source
+    time is at most 90 s older than its receipt (`LIVE_MAX_AGE_NS`, **ours**: the measured largest lag, 69.6 s, and a
+    margin of about 20 s), for this one source. Every other flight message keeps the tracker's drop time (60 s; 120 s in
+    the archived-hour profile, which is not touched). A liveness operation older than 90 s is applied and does not renew;
+    the run report counts each one as too old. Tests:
+    `a_liveness_time_up_to_90_seconds_old_renews_and_a_plan_field_keeps_the_60_second_drop` (89 s and exactly 90 s
+    renew; 91 s does not and is counted; a plan-field operation 61 s old is applied and does not renew, one 59 s old
+    does) and `a_later_flight_source_message_renews_the_lease_and_a_restatement_does_not` (the 10 s step).
 - **OA-REG-003** Surveillance and route events cannot manufacture flight identity bindings. Flight source/availability timestamps require exact millisecond precision rather than silent truncation.
 - **OA-REG-004** All collection capacities and overflow counters remain visible. Each completed frame uses the same emitted observed state epoch for actual conflict alerting and scope, with flight and route evidence frozen at its receipt cutoff.
 - **OA-REG-005** Bounded filed route text retains its exact bytes and provenance. Reconstructing the admitted prefix gives identical subsystem evidence; later amendments cannot change earlier frames.

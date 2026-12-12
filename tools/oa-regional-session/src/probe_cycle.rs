@@ -776,8 +776,11 @@ pub struct LiveTally {
     pub age_ms_all: Vec<i64>,
     /// The same, of the applied ones.
     pub age_ms_applied: Vec<i64>,
-    /// Applied ones whose source was within the drop time of their receipt (they renew the lease).
+    /// Applied ones whose source was within the liveness age limit of their receipt (they renew the
+    /// lease).
     pub renewing: u64,
+    /// Applied ones whose source was older than the limit at their receipt: counted, never renewing.
+    pub too_old: u64,
     /// By GUFI: applied count, last applied receipt, longest gap between applied receipts; renewals
     /// count, last renewal receipt, longest gap between renewal receipts (all ms).
     pub flights: BTreeMap<u128, LiveFlight>,
@@ -826,6 +829,9 @@ impl LiveTally {
                 }
                 f.applied += 1;
                 f.last_applied_ms = receipt_ms;
+                if !renews {
+                    self.too_old += 1;
+                }
                 if renews {
                     self.renewing += 1;
                     if f.renewals > 0 {
