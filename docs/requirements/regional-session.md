@@ -1384,6 +1384,26 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     partner (`refuse_options`); the level bust memory is exactly zero without flight plans (no feed here gives a
     flight an assigned altitude, so a non-zero exact value is not tested); and, in `msaw_bridge.rs`, a stationary
     track is covered up to one circle radius from each of the four edges of the box and not beyond.
+  - **Measured again with the memory fix, 12 December 2026, 15:00 to 16:00 UTC of 10 December (row w2-51).** The same
+    ZJX cut, SFDPS capture and real snapshot as above (`--receive-window 1796914800,1796918400`, one run not paced, the
+    files stay local), the head with the 90 s liveness bound and the route text in its batch's store: 3,600 updates,
+    wall 355 s, peak resident 130,304 KiB (the real snapshot and the hour's plans are in it; the CI limits are on other
+    inputs). The run's `--gate` reports `terrain warning (MSAW) made no evaluations` for this centre, as before: the
+    terrain is a synthetic patch over Illinois.
+    - plans read 1,304, with a Mode S address 586, joined to a track 516; with a route text 723; NAS route texts put to
+      the resolver 1,022, resolved 368, refused 654.
+    - association: one plan claimant 478, **matched 470**, **fresh within the drop time 468**, **corroborated 465**.
+    - conflict probe: 720 cycles, active flights 463, holding a route 173, with a cursor derived from the track 131,
+      **probed 0**, **pairs probed 0**. The answers of the 131: no end of route 74, stale track 130, no active leg
+      5, infeasible altitude window 13, degraded 106.
+    - route conformance: judged against a route 2,505 (no alert 2,505, off route 0), **alerts raised 0** of every kind
+      (off route, ended cleared, ended route changed); not judged for no route 437,175.
+    - liveness: reached the session 100,669, applied 95,647 of which **renewing the lease 95,647 and applied too old to
+      renew 0**, unchanged 5,022, refused 0; receipt minus source time p50 64.7 s, p95 67.7 s, max 69.6 s. Of 470 matched
+      flights none has no applied liveness or no lease renewal; the longest gap between renewing receipts of a flight p50
+      108.8 s, p95 609.9 s, max 3,427 s.
+    So no flight is lost to an old liveness stamp any more (the age limit, 90 s, is over the 69.6 s maximum); the probe
+    still probes none, for the reasons the answers name and not for the lease.
   - **A route text is held in its batch, not in the event (row w2-39, row w2-10).** A filed route's text (up to 1,024
     bytes) or an active cursor's fix is kept once in the `RouteTexts` store of the receipt batch, and the event holds
     a `RouteTextRef` of 8 bytes (`at`, `len`), so `NormalizedEvent` is 448 bytes whatever the text. With the text in the
