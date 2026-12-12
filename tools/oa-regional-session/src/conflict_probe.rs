@@ -322,7 +322,20 @@ pub fn sample_failure(input: &t::TrajectoryIssueInput<'_>) -> Option<String> {
     }
     for (offset, sample) in offsets.iter().zip(samples.iter()) {
         if sample.available != t::Availability::Available {
-            return Some(format!("a sample is unavailable: {:?}", sample.refusal));
+            let mut why = String::new();
+            for (flag, name) in [
+                (t::OUTPUT_OWNER_UNKNOWN, ", owner unknown"),
+                (t::OUTPUT_VECTORS_GAP, ", vectors gap in the route"),
+                (t::OUTPUT_CLEARANCE_UNAVAILABLE, ", clearance unavailable"),
+            ] {
+                if sample.flags & flag != 0 {
+                    why.push_str(name);
+                }
+            }
+            return Some(format!(
+                "a sample is {:?} with refusal {:?}{why}",
+                sample.available, sample.refusal
+            ));
         }
         if sample.horizon_ms != *offset {
             return Some("a sample is at another offset than asked".to_owned());
