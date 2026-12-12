@@ -1616,7 +1616,7 @@ fn commit_flight_key(
     let source_current = flight_source_is_current(
         event.source_ns,
         event.input_receipt_ns,
-        surveillance::tracker_drop_after_ns(&runtime.surveillance),
+        flight_lease_max_age_ns(runtime, event),
     );
     match pending {
         Some((pending_key, insert_at)) if pending_key == key => {
@@ -1677,7 +1677,7 @@ fn record_live_end(
                 renews: flight_source_is_current(
                     event.source_ns,
                     event.input_receipt_ns,
-                    surveillance::tracker_drop_after_ns(&runtime.surveillance),
+                    flight_lease_max_age_ns(runtime, event),
                 ),
             },
             Some(oa_flight::Outcome::Refused(reason)) => LiveEnd::Refused(reason),
@@ -1690,6 +1690,30 @@ fn record_live_end(
         event.input_receipt_ns / 1_000_000,
         end,
     );
+}
+
+/// The oldest a liveness operation's source time may be, against its receipt, and still renew a
+/// flight's lease: 90 s. Ours, for the SFDPS feed alone (OA-REG-002): its position reports reach
+/// the recorder 62 to 65 s after their source time (p95 about 68 s, largest 69.6 s on the 10
+/// December 2026 hour; TH positions match ADS-B at their own position time to about 120 m and at
+/// receipt to 13.5 km, best lag 65 to 70 s), so the tracker's 60 s drop would never renew one. The
+/// margin over the largest lag is 20 s. How much of the lag is the FAA's and how much our
+/// recorder's is not known. Every other flight message keeps the tracker's drop time.
+const LIVE_MAX_AGE_NS: i64 = 90 * surveillance::SECOND_NS;
+
+/// The age limit of `event`'s source time for renewing its flight's lease.
+fn flight_lease_max_age_ns(
+    runtime: &RegionalRuntime,
+    event: &crate::input::NormalizedEvent,
+) -> i64 {
+    if matches!(
+        event.kind,
+        crate::input::EventKind::Flight(crate::input::FlightOperation::Live)
+    ) {
+        LIVE_MAX_AGE_NS
+    } else {
+        surveillance::tracker_drop_after_ns(&runtime.surveillance)
+    }
 }
 
 fn flight_source_is_current(source_ns: i64, receipt_ns: i64, drop_after_ns: i64) -> bool {
@@ -7097,11 +7121,11 @@ mod transaction_tests {
 
     // Derivation: a flight source message for the flight with a time at least 10 s after the last
     // counted (OA-REG-002, ours: `oa_flight::LIVE_STEP_MS`) is an applied operation, so it
-    // renews the lease at its receipt when the source time is within the 120 s drop time of the
-    // receipt. The same time again, a time 9.999 s later and an earlier time restate: no lease
+    // renews the lease at its receipt when the source time is within 90 s (`LIVE_MAX_AGE_NS`, ours)
+    // of the receipt. The same time again, a time 9.999 s later and an earlier time restate: no lease
     // renewal, and the stamp does not move back (a later time of exactly 10 s over the first is
-    // applied). A time at least 10 s later but older than 120 s at its receipt is applied and
-    // leaves the lease where it was (`flight_source_is_current`). The plan fields are checked at
+    // applied). A time at least 10 s later but older than 90 s at its receipt (here 145 s) is applied
+    // and leaves the lease where it was (`flight_source_is_current`). The plan fields are checked at
     // the table (`liveness_never_changes_a_plan_field`).
     // REQ: OA-REG-002
     #[test]
@@ -7166,8 +7190,8 @@ mod transaction_tests {
         assert_eq!(outcome(&frame), oa_flight::Outcome::Applied);
         assert_eq!(lease(&runtime), Some(first + 14 * s));
         // The run report's counts of the same nine operations: 3 applied (the 1st at receipt 30 s, the
-        // 5th at 44 s, the last at 200 s after the base), 2 of them renewing (the last has a source
-        // 145 s older than its receipt), 6 restating. The age of each applied one is its receipt minus
+        // 5th at 44 s, the last at 200 s after the base), 2 of them renewing and 1 too old (the last
+        // has a source 145 s older than its receipt), 6 restating. The age of each applied one is its receipt minus
         // its source: 0, 4 s and 145 s. The gaps between applied receipts are 14 s and 156 s; between
         // renewing receipts 14 s.
         let tally = regional_association_tally(&runtime).unwrap().unwrap();
@@ -7176,6 +7200,7 @@ mod transaction_tests {
             (live.emitted, live.applied, live.renewing, live.unchanged),
             (9, 3, 2, 6)
         );
+        assert_eq!(live.too_old, 1);
         assert_eq!(live.age_ms_applied, [0, 4_000, 145_000]);
         assert_eq!(live.age_ms_all.len(), 9);
         assert!(live.refused.is_empty() && live.quarantined.is_empty());
@@ -7191,6 +7216,80 @@ mod transaction_tests {
             (3, 2, 156_000, 14_000)
         );
         assert_eq!(f.last_renewal_ms, (first + 14 * s) / 1_000_000);
+    }
+
+    // Derivation: a liveness operation renews the lease when its source time is at most 90 s older
+    // than its receipt (`LIVE_MAX_AGE_NS`, ours: the SFDPS feed's source times lag their receipts by
+    // 62 to 65 s). Each frame is 30 s after the last; the source time of each is 10 s or more over the
+    // last applied one, so every operation is applied. Source 89 s old renews the lease at the
+    // receipt; 91 s old is applied and leaves it where it was (and is counted as too old); exactly
+    // 90 s old renews. A plan-field operation keeps the tracker's 60 s drop: a changed callsign whose
+    // source is 61 s old is applied and does not renew (the lease stays at the last renewal), and the
+    // next one with a source 59 s old does.
+    // REQ: OA-REG-002
+    #[test]
+    fn a_liveness_time_up_to_90_seconds_old_renews_and_a_plan_field_keeps_the_60_second_drop() {
+        let base = 1_800_000_000_000_000_000i64;
+        let s = surveillance::SECOND_NS;
+        let (gufi, address) = (
+            0x1000_0000_0000_0000_0000_0000_0000_0001u128,
+            0x00ab_cdefu32,
+        );
+        let mut runtime = runtime_with_centre(*b"ZAU\0");
+        regional_enable_association_tally(&mut runtime).unwrap();
+        seeded_claim_frame(&mut runtime, &[(gufi, address, *b"ZAU\0")], base);
+        let lease = |runtime: &RegionalRuntime| {
+            runtime
+                .known_flights
+                .first()
+                .unwrap()
+                .last_consumed_receipt_ns
+        };
+        let key = (gufi, address);
+        let r1 = base + 30 * s;
+        live_frame(&mut runtime, key, r1, r1 - 89 * s, 10);
+        assert_eq!(lease(&runtime), Some(r1), "89 s old renews");
+        let r2 = r1 + 30 * s;
+        live_frame(&mut runtime, key, r2, r2 - 91 * s, 11);
+        assert_eq!(lease(&runtime), Some(r1), "91 s old does not");
+        let r3 = r2 + 30 * s;
+        live_frame(&mut runtime, key, r3, r3 - 90 * s, 12);
+        assert_eq!(lease(&runtime), Some(r3), "90 s old renews");
+        let live = regional_association_tally(&runtime).unwrap().unwrap().live;
+        assert_eq!(
+            (live.applied, live.renewing, live.too_old),
+            (3, 2, 1),
+            "the 91 s one is counted too old"
+        );
+        // A plan-field operation (a flight identity) 61 s old is applied and does not renew.
+        let r4 = r3 + 55 * s;
+        co_timed_identity_frame(&mut runtime, address, r4, None, None);
+        let r5 = r4 + 55 * s;
+        let old = co_timed_identity_frame(
+            &mut runtime,
+            address,
+            r5,
+            Some("N123AB"),
+            Some(("N123AB", r5 - 61 * s)),
+        );
+        assert!(old
+            .flight_operations
+            .iter()
+            .any(|o| matches!(o.operation, Some(oa_flight::Outcome::Applied))));
+        assert_eq!(lease(&runtime), Some(r3), "61 s old plan field: no renewal");
+        let r6 = r5 + 30 * s;
+        let fresh = co_timed_identity_frame(
+            &mut runtime,
+            address,
+            r6,
+            Some("N123AC"),
+            Some(("N123AC", r6 - 59 * s)),
+        );
+        assert!(fresh
+            .flight_operations
+            .iter()
+            .any(|o| matches!(o.operation, Some(oa_flight::Outcome::Applied))));
+        assert_eq!(lease(&runtime), Some(r6), "59 s old plan field renews");
     }
 
     // Kills the same-value stale restatement mutation that refreshed a flight's lease.
