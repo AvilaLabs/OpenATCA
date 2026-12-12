@@ -126,10 +126,16 @@ fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
             allocator::arm();
         }
         let before = allocator::counts();
+        // One allocation for the second's events, sized to its rows: a collect over a fallible
+        // iterator has no size hint, so it grew the vector from a capacity of 1 once an event
+        // passed 1,024 bytes (the filed-route text made it 1,168), twice as many reallocations and
+        // two and a half times the bytes of one allocation.
         let events = lines
             .iter()
-            .map(|line| parse_event_line(line).map_err(|e| format!("row refused: {e:?}")))
-            .collect::<Result<Vec<_>, _>>();
+            .try_fold(Vec::with_capacity(lines.len()), |mut events, line| {
+                events.push(parse_event_line(line).map_err(|e| format!("row refused: {e:?}"))?);
+                Ok::<_, String>(events)
+            });
         let result = events.and_then(|events| {
             let batch = ReceiptBatch {
                 receipt_ns: i64::from(second) * SECOND_NS,
