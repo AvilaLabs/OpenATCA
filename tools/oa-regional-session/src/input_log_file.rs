@@ -912,6 +912,11 @@ pub fn recording_text(command: u64) -> String {
     format!("COMMAND {command} {RECORDING_MARK}")
 }
 
+/// The row of command `command` when the sync of its audit record failed.
+pub fn recording_failed_text(command: u64) -> String {
+    format!("COMMAND {command} NOT RECORDED, NOT ACCEPTED: LOG FAILED")
+}
+
 /// The row of command `command` when its audit record is still not on disk after ten seconds.
 pub fn recording_late_text(command: u64) -> String {
     format!("COMMAND {command} RECORDING LATE, OVER 10 S, NOT ACCEPTED")

@@ -1289,10 +1289,7 @@ impl SessionRunner {
                 }
                 crate::input_log_file::RecordingStep::Failed => {
                     let done = self.recording.remove(at);
-                    let text = format!(
-                        "COMMAND {} NOT RECORDED, NOT ACCEPTED: LOG FAILED",
-                        done.ordinal
-                    );
+                    let text = crate::input_log_file::recording_failed_text(done.ordinal);
                     self.show_overlay(&text, done.ordinal, done.stamp)?;
                 }
                 crate::input_log_file::RecordingStep::Late => {
