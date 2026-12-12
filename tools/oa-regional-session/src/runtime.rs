@@ -1648,6 +1648,50 @@ fn commit_flight_key(
     Ok(())
 }
 
+/// Counts a liveness operation's end for the run report, when the run counts them: how the table
+/// answered it (`outcome`), or the reason bits it was quarantined for (`outcome` none).
+fn record_live_end(
+    runtime: &RegionalRuntime,
+    event: &crate::input::NormalizedEvent,
+    outcome: Option<flight::FlightApplyOutcome>,
+    reasons: u16,
+) {
+    use probe_cycle::LiveEnd;
+    if !matches!(
+        event.kind,
+        crate::input::EventKind::Flight(crate::input::FlightOperation::Live)
+    ) {
+        return;
+    }
+    let Ok(mut workspace) = runtime.probe_workspace.lock() else {
+        return;
+    };
+    let Some(tally) = workspace.tally_mut() else {
+        return;
+    };
+    let end = match outcome {
+        None => LiveEnd::Quarantined(reasons),
+        Some(o) if o.adapter_refusal.is_some() => LiveEnd::AdapterRefused,
+        Some(o) => match o.operation {
+            Some(oa_flight::Outcome::Applied) => LiveEnd::Applied {
+                renews: flight_source_is_current(
+                    event.source_ns,
+                    event.input_receipt_ns,
+                    surveillance::tracker_drop_after_ns(&runtime.surveillance),
+                ),
+            },
+            Some(oa_flight::Outcome::Refused(reason)) => LiveEnd::Refused(reason),
+            _ => LiveEnd::Unchanged,
+        },
+    };
+    tally.live.record(
+        event.identity.flight_gufi,
+        event.source_ns / 1_000_000,
+        event.input_receipt_ns / 1_000_000,
+        end,
+    );
+}
+
 fn flight_source_is_current(source_ns: i64, receipt_ns: i64, drop_after_ns: i64) -> bool {
     source_ns >= 0
         && receipt_ns >= 0
@@ -4301,6 +4345,7 @@ fn execute(
             )?;
             quarantine_records.push(record);
             refused_lines.push(refused_item_line(event, reasons));
+            record_live_end(runtime, event, None, reasons);
             if let Some(fence) = fence {
                 route::route_commit_refusal(&mut runtime.routes, fence)?;
             }
@@ -4330,6 +4375,7 @@ fn execute(
         let flight_outcome = flight::flight_apply_event(&mut runtime.flights, event)
             .map_err(|error| format!("accepted flight commit invariant: {error:?}"))?;
         commit_flight_key(runtime, pending_flight_key, event, flight_outcome)?;
+        record_live_end(runtime, event, Some(flight_outcome), 0);
         flight_operations.push(flight_outcome);
         route::route_commit_stage(&mut runtime.routes, route_stage);
         // Classification above is needed for cutoff budgeting and audit. Keep the consumer-side
@@ -4452,10 +4498,11 @@ fn execute(
         .map_err(|_| "conflict probe workspace is unavailable")?
         .tally()
         .is_some();
-    let (mut surveillance, current_flight_views, corroborated_views, views) = {
+    let (mut surveillance, current_flight_views, corroborated_views, views, matched_gufis) = {
         let mut views = std::mem::take(&mut buffers.flight_views);
         let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
         let corroborated_views = std::cell::RefCell::new(std::mem::take(&mut buffers.corroborated));
+        let matched_gufis = std::cell::RefCell::new(Vec::<(u32, u128)>::new());
         let runtime_centre = runtime.centre;
         let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
         let flight_driver = &mut runtime.flights;
@@ -4504,6 +4551,11 @@ fn execute(
                 let matched = candidate.is_some_and(|view| {
                     flight_identity_matches(observed, observation, &view, runtime_centre, fresh_now)
                 });
+                if let (true, Some(view)) = (matched, candidate.as_ref()) {
+                    matched_gufis
+                        .borrow_mut()
+                        .push((observed.address, view.gufi));
+                }
                 (u8::from(matched) * GATE_MATCHED) | (u8::from(identity_matched) * GATE_FRESH)
             } else {
                 0
@@ -4601,6 +4653,7 @@ fn execute(
             current_flight_views.into_inner(),
             corroborated_views.into_inner(),
             views,
+            matched_gufis.into_inner(),
         )
     };
     runtime.frame_sequence = next_frame_sequence;
@@ -4770,6 +4823,7 @@ fn execute(
             .lock()
             .map_err(|_| "conflict probe workspace is unavailable")?;
         if let Some(tally) = workspace.tally_mut() {
+            tally.matched_gufi.extend(matched_gufis);
             for (address, bits) in gate_rows {
                 for (bit, set) in [
                     (GATE_CLAIMED, &mut tally.claimed),
@@ -7059,6 +7113,7 @@ mod transaction_tests {
             0x00ab_cdefu32,
         );
         let mut runtime = runtime_with_centre(*b"ZAU\0");
+        regional_enable_association_tally(&mut runtime).unwrap();
         seeded_claim_frame(&mut runtime, &[(gufi, address, *b"ZAU\0")], base);
         let lease = |runtime: &RegionalRuntime| {
             runtime
@@ -7110,6 +7165,32 @@ mod transaction_tests {
         let frame = live_frame(&mut runtime, key, first + 170 * s, first + 25 * s, 20);
         assert_eq!(outcome(&frame), oa_flight::Outcome::Applied);
         assert_eq!(lease(&runtime), Some(first + 14 * s));
+        // The run report's counts of the same nine operations: 3 applied (the 1st at receipt 30 s, the
+        // 5th at 44 s, the last at 200 s after the base), 2 of them renewing (the last has a source
+        // 145 s older than its receipt), 6 restating. The age of each applied one is its receipt minus
+        // its source: 0, 4 s and 145 s. The gaps between applied receipts are 14 s and 156 s; between
+        // renewing receipts 14 s.
+        let tally = regional_association_tally(&runtime).unwrap().unwrap();
+        let live = &tally.live;
+        assert_eq!(
+            (live.emitted, live.applied, live.renewing, live.unchanged),
+            (9, 3, 2, 6)
+        );
+        assert_eq!(live.age_ms_applied, [0, 4_000, 145_000]);
+        assert_eq!(live.age_ms_all.len(), 9);
+        assert!(live.refused.is_empty() && live.quarantined.is_empty());
+        assert_eq!(live.adapter_refused, 0);
+        let f = live.flights.get(&gufi).unwrap();
+        assert_eq!(
+            (
+                f.applied,
+                f.renewals,
+                f.max_applied_gap_ms,
+                f.max_renewal_gap_ms
+            ),
+            (3, 2, 156_000, 14_000)
+        );
+        assert_eq!(f.last_renewal_ms, (first + 14 * s) / 1_000_000);
     }
 
     // Kills the same-value stale restatement mutation that refreshed a flight's lease.
