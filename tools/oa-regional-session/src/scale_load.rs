@@ -330,7 +330,7 @@ impl ScaleLoad {
     /// aircraft reports when `second` is its phase modulo its interval; its source time is
     /// 50..750 ms before the receipt cutoff. Rows are in source-time order.
     pub fn lines(&self, second: u32) -> Vec<String> {
-        let mut rows: Vec<(i64, u32, String)> = Vec::new();
+        let mut rows: Vec<(i64, u32, String)> = Vec::with_capacity(self.plans.len() / 2);
         for plan in &self.plans {
             if second % plan.interval_s != plan.phase_s {
                 continue;
@@ -371,14 +371,16 @@ impl ScaleLoad {
     /// The receipt batch of second `second`, every row read back through the session's parser.
     pub fn batch(&self, second: u32) -> Result<ReceiptBatch, String> {
         let mut route_text = crate::input::RouteTexts::new();
-        let events = self
-            .lines(second)
-            .iter()
-            .map(|line| {
+        let lines = self.lines(second);
+        // Sized exactly: a collect through a `Result` loses the length, and the doubling it then
+        // does each second leaves freed holes in the heap that count against the peak resident.
+        let mut events = Vec::with_capacity(lines.len());
+        for line in &lines {
+            events.push(
                 crate::input::parse_event_line_into(line, &mut route_text)
-                    .map_err(|e| format!("generated row refused: {e:?}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+                    .map_err(|e| format!("generated row refused: {e:?}"))?,
+            );
+        }
         Ok(ReceiptBatch {
             receipt_ns: i64::from(second) * SECOND_NS,
             source_clock_regressions: 0,
