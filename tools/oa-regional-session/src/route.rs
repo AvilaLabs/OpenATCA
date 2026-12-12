@@ -2392,8 +2392,12 @@ mod admit_batch_tests {
     fn an_owner_of_unit_and_sector_is_one_padded_identifier() {
         let of = |unit: &[u8], sector: &[u8]| {
             let mut owner = [0u8; 8];
-            owner[..unit.len()].copy_from_slice(unit);
-            owner[4..4 + sector.len()].copy_from_slice(sector);
+            for (slot, byte) in owner.iter_mut().zip(unit) {
+                *slot = *byte;
+            }
+            for (slot, byte) in owner.iter_mut().skip(4).zip(sector) {
+                *slot = *byte;
+            }
             owner
         };
         assert_eq!(owner_identifier(of(b"ZJX", b"43")), *b"ZJX43\0\0\0");

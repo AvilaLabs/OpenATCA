@@ -744,15 +744,9 @@ fn a_track_is_stale_only_past_the_larger_of_five_seconds_and_twice_its_sources_i
             newest_source_ns: cutoff_ns - age_ms * 1_000_000,
             ..observed()
         };
-        let out = route_issue_for_source(
-            &store,
-            &view(gufi, PLAN),
-            &track,
-            cutoff_ns,
-            1,
-            interval_ms,
-        )
-        .expect("the route is selected");
+        let out =
+            route_issue_for_source(&store, &view(gufi, PLAN), &track, cutoff_ns, 1, interval_ms)
+                .expect("the route is selected");
         out.horizons[0].refusal == Refusal::StaleTrack
     };
     for (interval_ms, limit_ms) in [

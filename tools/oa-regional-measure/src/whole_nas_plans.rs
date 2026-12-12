@@ -286,12 +286,11 @@ fn probe_reason_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> Strin
         buckets(&a.track_age_all),
         buckets(&a.track_age_leg),
     ));
-    let mut owner_cycles = [0u64; OWNER_STATES.len()];
-    let mut owner_flights = [0u32; OWNER_STATES.len()];
+    let mut owner_cycles = [(0u64, 0u32); OWNER_STATES.len()];
     for counts in a.owner_history.values() {
-        for (kind, count) in counts.iter().enumerate() {
-            owner_cycles[kind] += u64::from(*count);
-            owner_flights[kind] += u32::from(*count > 0);
+        for (slot, count) in owner_cycles.iter_mut().zip(counts) {
+            slot.0 += u64::from(*count);
+            slot.1 += u32::from(*count > 0);
         }
     }
     let never_unit = a
@@ -301,8 +300,8 @@ fn probe_reason_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> Strin
         .count();
     let owners: Vec<String> = OWNER_STATES
         .iter()
-        .enumerate()
-        .map(|(kind, name)| format!("{name} {} ({})", owner_cycles[kind], owner_flights[kind]))
+        .zip(owner_cycles)
+        .map(|(name, (cycles, flights))| format!("{name} {cycles} ({flights})"))
         .collect();
     out.push_str(&format!(
         "  conflict probe, owner of each active flight (flight-cycles; flights at it at some cycle): {}; flights whose view never held an owner unit {} of {}\n",
