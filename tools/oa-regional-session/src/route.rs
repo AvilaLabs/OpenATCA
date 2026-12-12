@@ -1633,6 +1633,24 @@ impl core::fmt::Display for RouteRefusal {
     }
 }
 
+/// The owner a flight view holds, unit then sector in four bytes each and each zero padded, as the
+/// one zero-padded identifier the predictor checks: the unit's letters and then the sector's, with
+/// the padding of the unit left out. A unit of fewer than four letters would otherwise leave a zero
+/// before the sector, which the predictor reads as a malformed identifier.
+fn owner_identifier(owner: [u8; 8]) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    let mut next = 0;
+    for half in [owner.get(..4), owner.get(4..)].into_iter().flatten() {
+        for byte in half.iter().take_while(|byte| **byte != 0) {
+            if let Some(slot) = out.get_mut(next) {
+                *slot = *byte;
+            }
+            next += 1;
+        }
+    }
+    out
+}
+
 /// Converts one receipt into the exact issue-time values shared by horizontal and optional
 /// vertical forecasting. Both modes use this selector, cursor, track, clearance and route slice.
 pub(crate) fn prepare_route_issue(
@@ -1846,7 +1864,7 @@ pub(crate) fn prepare_route_issue_with_leg(
         owner_unit: if owner_in_doubt {
             [0; 8]
         } else {
-            view.owner_unit
+            owner_identifier(view.owner_unit)
         },
         owner_state: if owner_in_doubt || view.owner_unit == [0; 8] {
             t::OwnerState::Unknown
@@ -2317,6 +2335,25 @@ mod admit_batch_tests {
             unreachable!()
         };
         event_key(event, plan_id)
+    }
+
+    // Derivation: unit then sector, each zero padded to four bytes, become one zero-padded
+    // identifier of the unit's letters and then the sector's, and a unit of four letters or a
+    // sector of none changes nothing.
+    // REQ: OA-REG-097
+    #[test]
+    fn an_owner_of_unit_and_sector_is_one_padded_identifier() {
+        let of = |unit: &[u8], sector: &[u8]| {
+            let mut owner = [0u8; 8];
+            owner[..unit.len()].copy_from_slice(unit);
+            owner[4..4 + sector.len()].copy_from_slice(sector);
+            owner
+        };
+        assert_eq!(owner_identifier(of(b"ZJX", b"43")), *b"ZJX43\0\0\0");
+        assert_eq!(owner_identifier(of(b"ZJX1", b"")), *b"ZJX1\0\0\0\0");
+        assert_eq!(owner_identifier(of(b"ZAU", b"")), *b"ZAU\0\0\0\0\0");
+        assert_eq!(owner_identifier(of(b"ZAU1", b"1234")), *b"ZAU11234");
+        assert_eq!(owner_identifier([0; 8]), [0; 8]);
     }
 
     // REQ: OA-REG-018
