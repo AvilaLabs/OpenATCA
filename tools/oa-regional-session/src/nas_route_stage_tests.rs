@@ -217,3 +217,29 @@ fn the_staged_route_is_the_one_the_conformance_finds_for_the_flights_own_view() 
         crate::route_conform::RouteAssoc::NoRoute
     );
 }
+
+// REQ: OA-FLT-073
+#[test]
+fn a_route_with_a_coordinate_point_converts_to_trajectory_points_as_a_direct() {
+    // Derivation: `4105N/08600W` is a filed coordinate (source Coordinate, DF path term, joined to
+    // the point before it). The trajectory model takes it as it takes a direct connector: a
+    // direct-to leg after FIXA, and the route keeps its three points FIXA, the coordinate, FIXB.
+    // Before the coordinate source was admitted the conversion refused the route with "unknown
+    // source code", so no flight with a coordinate point in its route was ever probed.
+    let model = crate::cli::synthetic_model().unwrap();
+    let resolved = oa_airspace::shell::nas_route::resolve_nas_route(
+        &model,
+        "KAAA..FIXA..4105N/08600W..FIXB..KBBB",
+        Some(35_000),
+        &[],
+    )
+    .unwrap();
+    let route = resolved.resolved.route;
+    assert_eq!(route.len, 3);
+    let points = crate::route::trajectory_points(&route).unwrap();
+    assert_eq!(points.len(), 3);
+    assert_eq!(
+        points[1].geometry,
+        oa_flight::trajectory::PathGeometry::DirectTo
+    );
+}

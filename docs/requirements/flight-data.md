@@ -492,7 +492,10 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
     is read in its coded direction (a route against it is refused: the model carries no opposite-direction constraint).
   - **A SID or STAR the snapshot holds no procedure for** (an airport outside the area's CIFP) is dropped from the end of the
     text it names, only when the rest of the text resolves without it, and the drop is returned with the route. The route is
-    then the part of the filed route between the procedures. Ours: the rule.
+    then the part of the filed route between the procedures. Both ends may be dropped together when neither alone leaves a
+    route that resolves (each end's name is then a procedure of an airport outside the area). A refusal names the first
+    element that fails once such an end name is set aside, so a missing procedure is not named for another element's
+    failure. Ours: the rule.
   - **The runtime attach.** A filed route event (`EventKind::FiledRoute`, source Route) whose text has no colon is NAS route
     text. It names no aircraft address of its own: the route is keyed by the flight's own full key from the flight table,
     found by the GUFI, and a text for a GUFI the table does not hold is quarantined and counted (`route_for_unknown_flight`).

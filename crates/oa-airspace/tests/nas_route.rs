@@ -198,6 +198,16 @@ fn a_route_with_one_element_that_fails_is_refused_whole_naming_the_first_failure
             .reason,
         NasRouteReason::Element(Item15Reject::UnknownAirway)
     );
+    // A first name that ends in a digit and is no point of the snapshot is a procedure it may
+    // lack: it is not named when a later element is the real cause (it was, as the first prefix
+    // to fail), and it is still named when nothing else fails.
+    let e = resolve_nas_route(&m, "KAAA..PROC1..A..NOPE..KBBB", Some(9000), &[]).unwrap_err();
+    assert_eq!(e.element.as_deref(), Some("NOPE"));
+    let e = resolve_nas_route(&m, "KAAA..PROC1..A..C..KBBB", Some(9000), &[]);
+    assert!(e.is_ok(), "{e:?}");
+    // Both ends procedures the snapshot lacks: each alone leaves the other unknown, so both go.
+    let both = resolve_nas_route(&m, "KAAA..SID1..A..C..STAR2..KBBB", Some(9000), &[]).unwrap();
+    assert_eq!(both.route.dropped_procedures, ["SID1", "STAR2"]);
     let mut radial = world();
     point(&mut radial, "REF", "K1", model::point_kind::FIX, 500, 600);
     assert_eq!(

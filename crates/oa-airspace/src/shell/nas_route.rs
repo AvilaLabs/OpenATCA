@@ -189,6 +189,16 @@ pub fn resolve_nas_route(
                 } else if named(&first) && probe(elements.get(1..).unwrap_or(&[])) {
                     dropped.push(first);
                     elements.remove(0);
+                } else if elements.len() > 2
+                    && named(&first)
+                    && named(&last)
+                    && probe(elements.get(1..elements.len() - 1).unwrap_or(&[]))
+                {
+                    // Both ends are procedures the snapshot lacks: neither drop resolves alone.
+                    dropped.push(first);
+                    dropped.push(last);
+                    elements.pop();
+                    elements.remove(0);
                 } else {
                     break resolve(&elements);
                 }
@@ -204,14 +214,24 @@ pub fn resolve_nas_route(
     match result {
         Ok(resolved) => Ok(ResolvedNasRoute { resolved, route }),
         Err(reject) => {
-            // The first prefix that fails the same way names the element.
-            let element = (1..=route.elements.len()).find_map(|end| {
-                let prefix = route.elements.get(..end)?;
-                match resolve(prefix) {
-                    Err(found) if found == reject => route.elements.get(end - 1).cloned(),
-                    _ => None,
-                }
-            });
+            // The first prefix that fails the same way names the element. A first or last name
+            // ending in a digit is a procedure the snapshot may lack: it fails alone as a prefix
+            // (and as the whole route's last) and would be named whatever the real cause, so the
+            // prefixes are taken over the elements between those two names first.
+            let named = |name: &String| name.bytes().last().is_some_and(|b| b.is_ascii_digit());
+            let all = &route.elements;
+            let start = usize::from(all.len() > 2 && all.first().is_some_and(named));
+            let stop = all.len() - usize::from(all.len() > 2 && all.last().is_some_and(named));
+            let find = |from: usize, to: usize| {
+                (from + 1..=to).find_map(|end| {
+                    let prefix = all.get(from..end)?;
+                    match resolve(prefix) {
+                        Err(found) if found == reject => all.get(end - 1).cloned(),
+                        _ => None,
+                    }
+                })
+            };
+            let element = find(start, stop).or_else(|| find(0, all.len()));
             Err(NasRouteRefusal {
                 reason: NasRouteReason::Element(reject),
                 element,

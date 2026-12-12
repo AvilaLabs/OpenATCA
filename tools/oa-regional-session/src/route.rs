@@ -1304,7 +1304,10 @@ pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, &
             return Err("route turn constraint is unsupported by the trajectory model");
         }
         let source_is_direct_fix = source == RouteSource::DirectFix as u8;
-        let source_is_direct_connector = source == RouteSource::DirectConnector as u8;
+        // A filed coordinate point is joined to the point before it by an explicit direct, as a
+        // direct connector is (it carries the same DF path term).
+        let source_is_direct_connector =
+            source == RouteSource::DirectConnector as u8 || source == RouteSource::Coordinate as u8;
         let source_is_airway = source == RouteSource::Airway as u8;
         let source_is_procedure = source == RouteSource::Procedure as u8;
         if !(source_is_direct_fix

@@ -13,8 +13,8 @@ use oa_adsb::{
 use oa_fixm::{new_events, Decoder, Field, Limits as FixmLimits};
 use oa_flight::{
     Alt, ALT_NIL, ALT_SIMPLE, DOUBT_ALL, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT,
-    OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT,
-    OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE,
+    OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_INITIATE, OP_HO_TAKE, OP_HO_UPDATE,
+    OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE,
 };
 use oa_flight_sfdps::{row_ops_with_doubt, AdapterStats as SfdpsAdapterStats, MAX_OPS_PER_MESSAGE};
 use oa_quarantine::{
@@ -3148,10 +3148,12 @@ fn normalized_flight_operation(
             operation: HandoffOperation::Take,
             unit: unit_b,
         },
-        // These source lifecycle events remain unsupported: a retraction or a failure names no
-        // unit, and the engine refuses one that does not name the offering unit; a request has no
-        // normalized form.
-        OP_HO_RETRACT | OP_HO_FAIL | OP_REQUEST => return None,
+        // Every other kind has no normalized operation: a retraction or a failure names no unit,
+        // and the engine refuses one that does not name the offering unit; a request has no
+        // normalized form (the filed-route item carries the requested altitude). One arm: a
+        // separate arm for those three kinds returned the same value as this one, so deleting it
+        // could not change the outcome (the mutant `delete match arm OP_HO_RETRACT | OP_HO_FAIL |
+        // OP_REQUEST` was equivalent), and the three kinds are held to `None` by the test below.
         _ => return None,
     };
     Some((op, if kind == OP_ADDRESS { address } else { 0 }))
@@ -4275,8 +4277,16 @@ mod tests {
             broken[5] = 0;
             assert_eq!(normalized_flight_operation(input(kind, broken)), None);
         }
-        for kind in [OP_HO_RETRACT, OP_HO_FAIL, OP_REQUEST] {
+        // Derivation: a retraction, a failure and a request have no normalized operation, with a
+        // unit named or not, so each gives `None` and the adapter then counts the kind as
+        // unsupported (a request no longer refuses its row; the other two still do).
+        for kind in [
+            oa_flight::OP_HO_RETRACT,
+            oa_flight::OP_HO_FAIL,
+            oa_flight::OP_REQUEST,
+        ] {
             assert_eq!(normalized_flight_operation(input(kind, with_sector)), None);
+            assert_eq!(normalized_flight_operation(input(kind, [0; 8])), None);
         }
     }
 
