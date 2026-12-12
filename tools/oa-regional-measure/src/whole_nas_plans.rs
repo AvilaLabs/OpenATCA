@@ -144,6 +144,102 @@ pub struct RouteTextReport {
     pub association: Option<oa_regional_session::probe_cycle::ProbeTally>,
 }
 
+/// The report lines of the liveness operations and of what the probe answered a flight with a
+/// derived leg (OA-REG-002, OA-REG-073).
+fn live_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> String {
+    use oa_regional_session::probe_cycle::rank;
+    let l = &a.live;
+    let mut all = l.age_ms_all.clone();
+    all.sort_unstable();
+    let mut applied = l.age_ms_applied.clone();
+    applied.sort_unstable();
+    let by_reason = |m: &std::collections::BTreeMap<u8, u64>| {
+        m.iter()
+            .map(|(r, n)| {
+                format!(
+                    "{}={n}",
+                    oa_flight::R_NAMES
+                        .get(usize::from(*r))
+                        .copied()
+                        .unwrap_or("?")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let quarantined = l
+        .quarantined
+        .iter()
+        .map(|(r, n)| format!("{r:#06x}={n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = format!(
+        "liveness operations (OA-REG-002): reached the session {}, applied {} (renewing the lease {}), unchanged {}, refused by the table {} [{}], refused by the adapter {}, quarantined {} [{}]\n\
+         \x20 receipt minus source time (s), every one reaching the table: p50 {:.1}, p95 {:.1}, max {:.1}; applied: p50 {:.1}, p95 {:.1}, max {:.1}\n",
+        l.emitted,
+        l.applied,
+        l.renewing,
+        l.unchanged,
+        l.refused.values().sum::<u64>(),
+        by_reason(&l.refused),
+        l.adapter_refused,
+        l.quarantined.values().sum::<u64>(),
+        quarantined,
+        rank(&all, 1, 2) as f64 / 1e3,
+        rank(&all, 95, 100) as f64 / 1e3,
+        all.last().copied().unwrap_or(0) as f64 / 1e3,
+        rank(&applied, 1, 2) as f64 / 1e3,
+        rank(&applied, 95, 100) as f64 / 1e3,
+        applied.last().copied().unwrap_or(0) as f64 / 1e3,
+    );
+    let gufis: std::collections::BTreeSet<u128> = a.matched_gufi.values().copied().collect();
+    let none_applied = gufis
+        .iter()
+        .filter(|g| l.flights.get(g).is_none_or(|f| f.applied == 0))
+        .count();
+    let none_renewed = gufis
+        .iter()
+        .filter(|g| l.flights.get(g).is_none_or(|f| f.renewals == 0))
+        .count();
+    let mut gaps: Vec<i64> = gufis
+        .iter()
+        .filter_map(|g| l.flights.get(g))
+        .filter(|f| f.renewals > 1)
+        .map(|f| f.max_renewal_gap_ms)
+        .collect();
+    gaps.sort_unstable();
+    let mut applied_gaps: Vec<i64> = gufis
+        .iter()
+        .filter_map(|g| l.flights.get(g))
+        .filter(|f| f.applied > 1)
+        .map(|f| f.max_applied_gap_ms)
+        .collect();
+    applied_gaps.sort_unstable();
+    out.push_str(&format!(
+        "  matched flights {} (distinct GUFIs {}): with no applied liveness {}, with no lease renewal {}; longest gap between applied receipts per flight (s): p50 {:.1}, p95 {:.1}, max {:.1}; between renewing receipts: p50 {:.1}, p95 {:.1}, max {:.1}\n",
+        a.matched.len(),
+        gufis.len(),
+        none_applied,
+        none_renewed,
+        rank(&applied_gaps, 1, 2) as f64 / 1e3,
+        rank(&applied_gaps, 95, 100) as f64 / 1e3,
+        applied_gaps.last().copied().unwrap_or(0) as f64 / 1e3,
+        rank(&gaps, 1, 2) as f64 / 1e3,
+        rank(&gaps, 95, 100) as f64 / 1e3,
+        gaps.last().copied().unwrap_or(0) as f64 / 1e3,
+    ));
+    let mut by_answer: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
+    for (_, answer) in &a.derived_answers {
+        *by_answer.entry(answer.as_str()).or_default() += 1;
+    }
+    out.push_str(&format!(
+        "  flights with a derived leg {}, answered at the first horizon (flight, answer pairs over all cycles): {:?}\n",
+        a.derived_cursor.len(),
+        by_answer
+    ));
+    out
+}
+
 /// The report lines of the route texts: the outcomes, the level each was resolved at, the texts
 /// with no flight, and the conformance decisions by kind.
 pub fn route_text_lines(r: &RouteTextReport) -> String {
@@ -178,6 +274,9 @@ pub fn route_text_lines(r: &RouteTextReport) -> String {
             a.derived_cursor.len(),
             a.probed.len(),
         ));
+    }
+    if let Some(a) = &r.association {
+        out.push_str(&live_lines(a));
     }
     let t = &r.conform;
     out.push_str(&format!(
