@@ -1570,6 +1570,15 @@ pub enum RouteRefusal {
 }
 
 impl RouteRefusal {
+    /// The refusal's kind without its counts, for a tally of reasons.
+    pub(crate) fn class(&self) -> String {
+        match self {
+            Self::Static(text) => (*text).to_owned(),
+            Self::Evidence { refusal, .. } => format!("route evidence {refusal:?}"),
+            Self::Conversion(report) => format!("route conversion {:?}", report.failure),
+        }
+    }
+
     fn evidence(refusal: t::EvidenceRefusal, counts: t::EvidenceCounts) -> Self {
         let narrow = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
         Self::Evidence {
@@ -2311,6 +2320,22 @@ mod admit_batch_tests {
     }
 
     // REQ: OA-REG-018
+    // Derivation: the class of a refusal is its text or its kind, never the counts, so a tally of
+    // reasons does not split by the counts of one flight.
+    // REQ: OA-REG-097
+    #[test]
+    fn a_route_refusal_class_names_its_kind_without_its_counts() {
+        let named: RouteRefusal = "no route for the flight".into();
+        assert_eq!(named.class(), "no route for the flight");
+        let evidence = RouteRefusal::Evidence {
+            refusal: t::EvidenceRefusal::NoAvailableEvidence,
+            counts: [9; 11],
+        };
+        let class = evidence.class();
+        assert!(class.starts_with("route evidence "), "{class}");
+        assert!(!class.contains('9'), "{class}");
+    }
+
     #[test]
     fn plain_tables_admit_up_to_exactly_their_free_rows() {
         let event = filed(1, 1);

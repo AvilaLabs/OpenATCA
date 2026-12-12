@@ -725,6 +725,11 @@ pub struct ProbeWorkspace {
     sua_listed: Vec<SuaListed>,
 }
 
+/// The upper edges, in milliseconds, of the track-age buckets a tally counts. The probe's own
+/// limit (5,000 ms) is an edge, so the count over it is the last buckets.
+pub const TRACK_AGE_EDGES_MS: [i64; 8] =
+    [1_000, 2_000, 3_000, 4_000, 5_000, 10_000, 30_000, 60_000];
+
 /// The distinct flights, by Mode S address, the probe saw at each gate over a run. A measurement
 /// turns it on ([`ProbeWorkspace::enable_tally`]); it is off, and holds nothing, otherwise.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -750,6 +755,21 @@ pub struct ProbeTally {
     /// What each flight with a cursor derived from its track was answered at the first horizon
     /// (address and refusal name, `none` when it was not refused), at any cycle.
     pub derived_answers: BTreeSet<(u32, String)>,
+    /// What each active flight came to at each probe cycle, once per flight per cycle: probed, or
+    /// the first reason it was not (no route and why, no trajectory and the first refusal).
+    pub outcomes: BTreeMap<u32, BTreeMap<String, u32>>,
+    /// The refusal kinds over each flight's horizons and ETA, each counted once per flight per
+    /// cycle, across every flight that held a route.
+    pub horizon_refusals: BTreeMap<String, u64>,
+    /// The cycles the probe left a flight out, by the cycle's own `NotProbedCounts`, summed over
+    /// the run (flight-cycles): no route resolved, no trajectory, over capacity.
+    pub not_probed: [u64; 3],
+    /// The age of each routed flight's track at each cycle's cutoff (cutoff minus the newest
+    /// source time), in flight-cycles, by `TRACK_AGE_EDGES_MS`; the last bucket is older than all.
+    pub track_age: [u64; TRACK_AGE_EDGES_MS.len() + 1],
+    /// Per routed flight: the cycles its track was older than the probe's limit, and the cycles
+    /// it was seen at.
+    pub stale_cycles: BTreeMap<u32, (u32, u32)>,
     /// The GUFI of each track whose flight matched on callsign and centre, by address.
     pub matched_gufi: BTreeMap<u32, u128>,
     /// The liveness operations the session consumed (OA-REG-002).
@@ -1350,6 +1370,79 @@ pub(crate) fn probe_cycle(
     cycle
 }
 
+/// Adds one cycle's reasons to the tally, once per flight: the flight's outcome (probed, or the
+/// first refusal of the trajectory the probe could not sample), the distinct refusal kinds over
+/// its horizons and ETA, the not-probed sums, and the age of its track at the cutoff.
+fn tally_reasons(
+    tally: &mut ProbeTally,
+    flights: &[CycleFlight<'_>],
+    cycle: &ProbeCycle,
+    (addresses, newest_ns, probeable): (&[u32], &[i64], &[u32]),
+    state_ms: i64,
+) {
+    let counts = cycle.not_probed;
+    for (slot, add) in tally.not_probed.iter_mut().zip([
+        counts.route_not_resolved,
+        counts.no_trajectory,
+        counts.over_capacity,
+    ]) {
+        *slot = slot.saturating_add(u64::from(add));
+    }
+    let probed: BTreeSet<u32> = probeable.iter().copied().collect();
+    for (index, (flight, address)) in flights.iter().zip(addresses).enumerate() {
+        let Some(input) = flight.input.as_ref() else {
+            continue;
+        };
+        let out = t::issue_trajectory(input);
+        let mut kinds: BTreeSet<String> = BTreeSet::new();
+        let mut first: Option<String> = None;
+        let eta = format!("eta {:?}", out.eta.refusal);
+        if out.eta.refusal != t::Refusal::None {
+            kinds.insert(eta.clone());
+            first = Some(eta);
+        }
+        for horizon in &out.horizons {
+            if horizon.refusal != t::Refusal::None {
+                let kind = format!("{:?}", horizon.refusal);
+                kinds.insert(kind.clone());
+                first.get_or_insert(format!("horizon {kind}"));
+            }
+        }
+        for kind in kinds {
+            *tally.horizon_refusals.entry(kind).or_default() += 1;
+        }
+        let outcome = if probed.contains(&u32::try_from(index).unwrap_or(u32::MAX)) {
+            "probed".to_owned()
+        } else {
+            format!(
+                "no trajectory: {}",
+                first.unwrap_or_else(|| "no refusal in the first-horizon answer".to_owned())
+            )
+        };
+        *tally
+            .outcomes
+            .entry(*address)
+            .or_default()
+            .entry(outcome)
+            .or_default() += 1;
+        let age = newest_ns.get(index).map_or(i64::MAX, |newest| {
+            state_ms.saturating_sub(newest / 1_000_000)
+        });
+        let bucket = TRACK_AGE_EDGES_MS
+            .iter()
+            .position(|edge| age <= *edge)
+            .unwrap_or(TRACK_AGE_EDGES_MS.len());
+        if let Some(count) = tally.track_age.get_mut(bucket) {
+            *count = count.saturating_add(1);
+        }
+        let seen = tally.stale_cycles.entry(*address).or_default();
+        seen.1 = seen.1.saturating_add(1);
+        if age > input.max_track_age_ms {
+            seen.0 = seen.0.saturating_add(1);
+        }
+    }
+}
+
 /// Run the cycle for one published frame, or return `None` off-cycle. `sua` is the held volumes
 /// and the count of those not loaded. `flights` and `observed` are the frame's rows, aligned by
 /// index. `leg_limit_m` is the route conformance's lateral limit (`None` when it is off), with
@@ -1371,6 +1464,7 @@ pub(crate) fn run_frame_cycle(
     let state_ms = route::receipt_cutoff_ms(cutoff_ns)?;
     let mut prepared: Vec<(t::FlightKey, Option<route::PreparedRouteIssue>)> = Vec::new();
     let mut addresses: Vec<u32> = Vec::new();
+    let mut newest_ns: Vec<i64> = Vec::new();
     let mut leg_hold: BTreeMap<u32, ([u8; 32], usize)> = BTreeMap::new();
     for (row, track) in flights.iter().zip(observed) {
         let Some(view) = row.view.as_ref() else {
@@ -1387,8 +1481,22 @@ pub(crate) fn run_frame_cycle(
             cutoff_ns,
             frame_sequence,
             derive,
-        )
-        .ok();
+        );
+        if let Some(tally) = workspace.tally.as_deref_mut() {
+            let outcome = match &issue {
+                Ok(_) => None,
+                Err(refusal) => Some(format!("no route: {}", refusal.class())),
+            };
+            if let Some(outcome) = outcome {
+                *tally
+                    .outcomes
+                    .entry(track.address)
+                    .or_default()
+                    .entry(outcome)
+                    .or_default() += 1;
+            }
+        }
+        let issue = issue.ok();
         if let Some(leg) = issue
             .as_ref()
             .and_then(route::PreparedRouteIssue::derived_leg)
@@ -1407,6 +1515,7 @@ pub(crate) fn run_frame_cycle(
             }
         }
         addresses.push(track.address);
+        newest_ns.push(track.newest_source_ns);
         prepared.push((route::flight_key(view), issue));
     }
     workspace.leg_hold = leg_hold;
@@ -1444,6 +1553,13 @@ pub(crate) fn run_frame_cycle(
                 tally.probed.insert(*address);
             }
         }
+        tally_reasons(
+            tally,
+            &cycle_flights,
+            &cycle,
+            (&addresses, &newest_ns, &workspace.probeable),
+            state_ms,
+        );
     }
     Ok(Some(cycle))
 }
@@ -1843,6 +1959,73 @@ mod tests {
 
     fn cycle_of(flights: &[CycleFlight<'_>], capacity: usize, volumes: &[SuaVolume]) -> ProbeCycle {
         cycle_with(flights, capacity, 64, volumes)
+    }
+
+    // Derivation: a flight with an input is counted once for the cycle, under "probed" when the
+    // cycle took it; its track age is bucketed by the cutoff minus the newest source time, and a
+    // flight without an input is left to the caller's own no-route count.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_cycle_tallies_each_routed_flight_once_with_its_outcome_and_track_age() {
+        let points = [point(200_000_000)];
+        let inputs = [
+            flight(1, 0, 1_000_000, &points),
+            flight(2, 2_000_000, 1_000_000, &points),
+        ];
+        let mut flights: Vec<_> = inputs.iter().map(entry).collect();
+        flights.push(CycleFlight {
+            key: inputs[0].key,
+            input: None,
+        });
+        let cycle = cycle_of(&flights, 8, NO_VOLUMES);
+        assert_eq!(cycle.probed_flights, 2);
+        let probeable = [0u32, 1];
+        let newest = [999_000_000_000, 992_000_000_000, 0];
+        let mut tally = ProbeTally::default();
+        tally_reasons(
+            &mut tally,
+            &flights,
+            &cycle,
+            (&[11, 12, 13], &newest, &probeable),
+            1_000_000,
+        );
+        let probed = |address: u32| tally.outcomes.get(&address).and_then(|m| m.get("probed"));
+        assert_eq!((probed(11), probed(12)), (Some(&1), Some(&1)));
+        assert!(!tally.outcomes.contains_key(&13));
+        // 1,000 ms old is in the first bucket, 8,000 ms old in the 10,000 ms one.
+        assert_eq!(tally.track_age[0], 1);
+        assert_eq!(tally.track_age[5], 1);
+        assert_eq!(tally.track_age.iter().sum::<u64>(), 2);
+        assert_eq!(tally.stale_cycles.get(&11), Some(&(0, 1)));
+        assert_eq!(tally.stale_cycles.get(&12), Some(&(1, 1)));
+        assert_eq!(tally.not_probed, [1, 0, 0]);
+    }
+
+    // Derivation: a flight the cycle did not take is counted under the first refusal of its
+    // trajectory, not under probed.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_flight_the_cycle_did_not_take_is_tallied_under_its_first_refusal() {
+        let points = [point(200_000_000)];
+        let mut input = flight(1, 0, 1_000_000, &points);
+        input.track.groundspeed_mmps = 0;
+        let flights = [entry(&input)];
+        let cycle = cycle_of(&flights, 8, NO_VOLUMES);
+        let mut tally = ProbeTally::default();
+        tally_reasons(
+            &mut tally,
+            &flights,
+            &cycle,
+            (&[11], &[999_000_000_000], &[]),
+            1_000_000,
+        );
+        let outcomes = tally.outcomes.get(&11).unwrap();
+        assert_eq!(outcomes.len(), 1);
+        let (name, count) = outcomes.iter().next().unwrap();
+        assert!(name.starts_with("no trajectory: "), "{name}");
+        assert_ne!(name, "probed");
+        assert_eq!(*count, 1);
+        assert!(!tally.horizon_refusals.is_empty());
     }
 
     // REQ: OA-REG-073

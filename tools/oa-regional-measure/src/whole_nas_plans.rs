@@ -241,6 +241,57 @@ fn live_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> String {
     out
 }
 
+/// The report lines of why the conflict probe took each active flight or left it out: the
+/// outcome of every flight at every cycle, the outcome each flight had most often, the refusal
+/// kinds over the horizons, and the age of the track the probe read against its limit.
+fn probe_reason_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> String {
+    use oa_regional_session::probe_cycle::TRACK_AGE_EDGES_MS;
+    use std::collections::BTreeMap;
+    let mut cycles: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut dominant: BTreeMap<&str, u32> = BTreeMap::new();
+    for by_outcome in a.outcomes.values() {
+        for (outcome, count) in by_outcome {
+            *cycles.entry(outcome.as_str()).or_default() += u64::from(*count);
+        }
+        // Most cycles wins; a tie goes to the name that sorts first, so the line is stable.
+        if let Some((outcome, _)) = by_outcome
+            .iter()
+            .max_by(|x, y| x.1.cmp(y.1).then_with(|| y.0.cmp(x.0)))
+        {
+            *dominant.entry(outcome.as_str()).or_default() += 1;
+        }
+    }
+    let mut out = format!(
+        "  conflict probe, flight-cycles left out by the cycle's own counts: no route resolved {}, no trajectory {}, over capacity {}\n\
+         \x20 conflict probe, outcome of each flight at each cycle (flight-cycles): {cycles:?}\n\
+         \x20 conflict probe, outcome each flight had most often (flights): {dominant:?}\n\
+         \x20 conflict probe, refusal kinds over the horizons and ETA of routed flights (flight-cycles, each kind once per flight per cycle): {:?}\n",
+        a.not_probed[0], a.not_probed[1], a.not_probed[2], a.horizon_refusals
+    );
+    let mut ages = String::new();
+    for (index, count) in a.track_age.iter().enumerate() {
+        match TRACK_AGE_EDGES_MS.get(index) {
+            Some(edge) => ages.push_str(&format!("up to {} ms {count}, ", edge)),
+            None => ages.push_str(&format!("older {count}")),
+        }
+    }
+    let (any, half, all) =
+        a.stale_cycles
+            .values()
+            .fold((0u32, 0u32, 0u32), |(any, half, all), (stale, seen)| {
+                (
+                    any + u32::from(*stale > 0),
+                    half + u32::from(*stale * 2 >= *seen && *seen > 0),
+                    all + u32::from(*stale == *seen && *seen > 0),
+                )
+            });
+    out.push_str(&format!(
+        "  conflict probe, age of the track at the cutoff, routed flights (flight-cycles): {ages}; flights over the 5000 ms limit at some cycle {any}, at half their cycles or more {half}, at all {all}, of {}\n",
+        a.stale_cycles.len()
+    ));
+    out
+}
+
 /// The report lines of the route texts: the outcomes, the level each was resolved at, the texts
 /// with no flight, and the conformance decisions by kind.
 pub fn route_text_lines(r: &RouteTextReport) -> String {
@@ -277,6 +328,7 @@ pub fn route_text_lines(r: &RouteTextReport) -> String {
         ));
     }
     if let Some(a) = &r.association {
+        out.push_str(&probe_reason_lines(a));
         out.push_str(&live_lines(a));
     }
     let t = &r.conform;
@@ -331,6 +383,46 @@ mod tests {
             "v1\t20\t10\t6\tSURVEILLANCE\t00000000000000000000000000003344\t{address}\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0"
         ))
         .expect("a position row")
+    }
+
+    // Derivation: a flight's dominant outcome is the one with most cycles, a tie going to the
+    // name that sorts first; the cycle outcomes sum over flights; the stale counts are by flight.
+    // REQ: OA-REG-097
+    #[test]
+    fn the_probe_reason_lines_count_cycles_and_each_flights_dominant_outcome() {
+        let mut tally = oa_regional_session::probe_cycle::ProbeTally::default();
+        let rows = [
+            (1u32, "probed", 3u32),
+            (1, "no trajectory: eta StaleTrack", 2),
+            (2, "no route: none", 4),
+            (3, "probed", 1),
+            (3, "no trajectory: eta StaleTrack", 1),
+        ];
+        for (address, outcome, count) in rows {
+            tally
+                .outcomes
+                .entry(address)
+                .or_default()
+                .insert(outcome.to_owned(), count);
+        }
+        tally.not_probed = [4, 3, 0];
+        tally.track_age[0] = 5;
+        tally.track_age[8] = 2;
+        tally.stale_cycles.insert(1, (2, 5));
+        tally.stale_cycles.insert(2, (0, 4));
+        tally.stale_cycles.insert(3, (2, 2));
+        let text = probe_reason_lines(&tally);
+        assert!(text.contains("no route resolved 4, no trajectory 3, over capacity 0"));
+        assert!(text.contains(
+            "{\"no route: none\": 4, \"no trajectory: eta StaleTrack\": 3, \"probed\": 4}"
+        ));
+        // Flight 1 most often probed, 2 had no route, 3 ties and "no trajectory" sorts first.
+        assert!(text.contains(
+            "{\"no route: none\": 1, \"no trajectory: eta StaleTrack\": 1, \"probed\": 1}"
+        ));
+        assert!(text.contains("up to 1000 ms 5,"));
+        assert!(text.contains("older 2;"));
+        assert!(text.contains("some cycle 2, at half their cycles or more 1, at all 1, of 3"));
     }
 
     fn flight(gufi: u128, address: u32, kind: EventKind) -> NormalizedEvent {
