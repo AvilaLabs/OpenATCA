@@ -9,6 +9,17 @@ use oa_regional_measure::whole_nas_commands::{passes, report_lines, CommandConfi
 use oa_regional_session::input::NormalizedEvent;
 use oa_regional_session::recordings_stream::NormalizedStreamSummary;
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
+use std::sync::{Mutex, MutexGuard};
+
+/// Each test here is a paced whole-NAS run timed against a 250 ms bar, so two of them at once time
+/// each other: the pregate runs the tests of a binary three at a time, and a run that takes 22 s
+/// alone took 119 s and missed the bar beside the others. Every test holds this for its whole run,
+/// one at a time. The bar and the assertions are as they were.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn events_at(second: u32) -> Vec<NormalizedEvent> {
     let spec = LoadSpec {
@@ -47,6 +58,7 @@ fn run_for(commands: Option<CommandConfig>, seconds: u32) -> WholeNasRun {
 // REQ: OA-REG-097
 #[test]
 fn commands_every_second_leave_every_track_and_alert_and_every_net_count_unchanged() {
+    let _alone = alone();
     let dir = std::env::temp_dir().join(format!("oa-commands-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -96,6 +108,7 @@ fn commands_every_second_leave_every_track_and_alert_and_every_net_count_unchang
 // REQ: OA-REG-097
 #[test]
 fn a_command_every_ten_seconds_decides_the_same_tracks_and_alerts() {
+    let _alone = alone();
     let dir = std::env::temp_dir().join(format!("oa-commands-ten-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -127,6 +140,7 @@ fn a_command_every_ten_seconds_decides_the_same_tracks_and_alerts() {
 // REQ: OA-REG-078, OA-REG-097
 #[test]
 fn the_group_commit_and_the_sync_beside_the_step_decide_the_same_tracks_and_alerts() {
+    let _alone = alone();
     let dir = std::env::temp_dir().join(format!("oa-commands-group-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let plain = run_for(None, 20);
@@ -155,6 +169,7 @@ fn the_group_commit_and_the_sync_beside_the_step_decide_the_same_tracks_and_aler
 // REQ: OA-REG-097
 #[test]
 fn a_command_not_seen_or_a_screen_time_over_the_limit_fails_the_response_part() {
+    let _alone = alone();
     let dir = std::env::temp_dir().join(format!("oa-commands-fail-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
