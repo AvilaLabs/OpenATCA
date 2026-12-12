@@ -3442,16 +3442,7 @@ fn append_recorded_event_payload(
             }
             append_position_payload(out, event)?;
         }
-        EventKind::Ground => {
-            if event.source != SourceKind::Surveillance
-                || event.identity.flight_gufi != 0
-                || event.identity.aircraft_address == 0
-                || event.identity.aircraft_address > oa_track::MAX_AIRCRAFT_ADDRESS
-            {
-                return Err(AdapterError::InvalidField);
-            }
-        }
-        EventKind::GroundUnknown => {
+        EventKind::Ground | EventKind::GroundUnknown => {
             if event.source != SourceKind::Surveillance
                 || event.identity.flight_gufi != 0
                 || event.identity.aircraft_address == 0
