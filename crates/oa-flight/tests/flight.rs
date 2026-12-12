@@ -1823,7 +1823,8 @@ fn a_bad_aircraft_type_is_refused_counted_and_changes_nothing() {
         Outcome::Refused(R_TERMINAL)
     );
     assert_eq!(OP_NAMES[usize::from(OP_TYPE)], "aircraft_type");
-    assert_eq!(OP_COUNT, usize::from(OP_TYPE) + 1);
+    assert_eq!(OP_COUNT, usize::from(OP_LIVE) + 1);
+    assert_eq!(OP_NAMES[usize::from(OP_LIVE)], "live");
 }
 
 // REQ: OA-FLT-072
@@ -1854,9 +1855,9 @@ fn the_audit_refuses_a_table_holding_a_bad_type() {
 
 // REQ: OA-FLT-072
 #[test]
-fn the_flight_record_is_800_bytes() {
-    assert_eq!(std::mem::size_of::<Flight>(), 800);
-    assert_eq!(F_COUNT, F_TYPE + 1);
+fn the_flight_record_is_816_bytes() {
+    assert_eq!(std::mem::size_of::<Flight>(), 816);
+    assert_eq!(F_COUNT, F_LIVE + 1);
 }
 
 // REQ: OA-FLT-072
@@ -1950,4 +1951,84 @@ fn flights_whose_keys_differ_in_one_field_share_nothing() {
             assert_eq!(flights_sharing_tfms(&t, &f), 0, "{vary_departure} {i}");
         }
     }
+}
+
+fn live_op(k: FlightKey, ts: i64) -> Op {
+    op(OP_LIVE, k, ZAU, ts)
+}
+
+// Derivation: the flight source still reporting a flight is applied only when its time is at least
+// LIVE_STEP_MS (10,000 ms) after the time of the last one applied. The first for a flight is
+// applied; 10,000 ms later is applied; 9,999 ms later, an equal time and an earlier one restate and
+// change nothing, and the earlier one does not move the stamp back.
+// REQ: OA-REG-002
+#[test]
+fn a_liveness_time_is_applied_only_when_ten_seconds_later_and_never_moves_the_stamp_back() {
+    let mut t = table();
+    let k = gk(1);
+    live(&mut t, k);
+    assert_eq!(LIVE_STEP_MS, 10_000);
+    assert_eq!(apply(&mut t, &live_op(k, 100_000)), Outcome::Applied);
+    let stamp = |t: &FlightTable| flight_get(t, &k).unwrap().stamps[F_LIVE].ts_ms;
+    assert_eq!(stamp(&t), 100_000);
+    // An equal time, a time 9,999 ms later and an earlier (out of order) time restate.
+    for ts in [100_000, 109_999, 99_000, 1_000] {
+        assert_eq!(apply(&mut t, &live_op(k, ts)), Outcome::Unchanged, "{ts}");
+        assert_eq!(stamp(&t), 100_000, "{ts}");
+    }
+    // Exactly 10,000 ms later is applied and moves the stamp; the stamp does not return.
+    assert_eq!(apply(&mut t, &live_op(k, 110_000)), Outcome::Applied);
+    assert_eq!(stamp(&t), 110_000);
+    assert_eq!(apply(&mut t, &live_op(k, 105_000)), Outcome::Unchanged);
+    assert_eq!(stamp(&t), 110_000);
+    // The next one counts from the new stamp.
+    assert_eq!(apply(&mut t, &live_op(k, 119_999)), Outcome::Unchanged);
+    assert_eq!(apply(&mut t, &live_op(k, 120_000)), Outcome::Applied);
+    // No time at all is refused, and an unknown flight is refused.
+    assert_eq!(apply(&mut t, &live_op(k, 0)), Outcome::Refused(R_BAD_VALUE));
+    assert_eq!(
+        apply(&mut t, &live_op(gk(9), 100_000)),
+        Outcome::Refused(R_UNKNOWN_FLIGHT)
+    );
+}
+
+// Derivation: a liveness operation reads and writes only its own stamp: every plan field, every
+// other stamp and the view of the flight are as they were, so a flight whose liveness is
+// refreshed is not thereby any more active, owned, addressed or identified.
+// REQ: OA-REG-002
+#[test]
+fn liveness_never_changes_a_plan_field() {
+    let mut t = table();
+    let k = gk(1);
+    live(&mut t, k);
+    apply(&mut t, &assign(k, 2_000, 33_000));
+    apply(&mut t, &owner(k, 3_000, "ZAU05"));
+    let before = flight_get(&t, &k).unwrap();
+    let views = before.views;
+    assert_eq!(apply(&mut t, &live_op(k, 50_000)), Outcome::Applied);
+    let after = flight_get(&t, &k).unwrap();
+    let mut expected = before;
+    expected.stamps[F_LIVE] = after.stamps[F_LIVE];
+    expected.ops_applied = after.ops_applied;
+    expected.last_avail_ms = after.last_avail_ms;
+    assert_eq!(after, expected);
+    assert_eq!(after.views, views);
+    assert_eq!(after.ops_applied, before.ops_applied + 1);
+}
+
+// Derivation: a flight whose plans ended takes no liveness (it is not flying), and the refusal is
+// counted under the liveness operation and its reason.
+// REQ: OA-REG-002
+#[test]
+fn a_flight_whose_plans_ended_takes_no_liveness() {
+    let mut t = table();
+    let k = gk(1);
+    live(&mut t, k);
+    apply(&mut t, &op(OP_CANCEL, k, ZAU, 20_000));
+    assert_eq!(
+        apply(&mut t, &live_op(k, 50_000)),
+        Outcome::Refused(R_TERMINAL)
+    );
+    let slot = usize::from(OP_LIVE) * R_COUNT + usize::from(R_TERMINAL);
+    assert_eq!(t.stats.refused[slot], 1);
 }

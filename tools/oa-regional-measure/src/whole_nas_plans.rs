@@ -140,6 +140,8 @@ impl PlanTally {
 pub struct RouteTextReport {
     pub counts: oa_regional_session::nas_route_stage::NasRouteCounts,
     pub conform: oa_regional_session::route_conform::ConformTotals,
+    /// The distinct flights counted at each gate of the association and of the probe.
+    pub association: Option<oa_regional_session::probe_cycle::ProbeTally>,
 }
 
 /// The report lines of the route texts: the outcomes, the level each was resolved at, the texts
@@ -161,6 +163,21 @@ pub fn route_text_lines(r: &RouteTextReport) -> String {
     );
     for (name, count) in &c.refused {
         out.push_str(&format!("\x20 refused: {name} {count}\n"));
+    }
+    if let Some(a) = &r.association {
+        out.push_str(&format!(
+            "association of a track to its flight (distinct flights by Mode S address, OA-REG-002): one plan claimant {}, matched on callsign and centre {}, with a flight message fresh within the drop time {}, corroborated (active or departed plan) {}\n\
+             \x20 conflict probe (distinct flights): active {}, holding a route {}, with a cursor from the source {}, with a cursor derived from the track {}, probed {}\n",
+            a.claimed.len(),
+            a.matched.len(),
+            a.fresh.len(),
+            a.corroborated.len(),
+            a.active.len(),
+            a.with_route.len(),
+            a.source_cursor.len(),
+            a.derived_cursor.len(),
+            a.probed.len(),
+        ));
     }
     let t = &r.conform;
     out.push_str(&format!(

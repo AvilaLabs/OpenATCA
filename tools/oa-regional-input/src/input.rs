@@ -110,6 +110,10 @@ pub enum FlightOperation {
     SetAircraftType {
         code: [u8; 4],
     },
+    /// The flight source still reports the flight at the event's source time (`oa_flight::OP_LIVE`,
+    /// OA-REG-002). It carries no plan field: the flight table applies it only when its time is
+    /// 10 s or more after the last one applied.
+    Live,
     /// Marks the fields in the `oa_flight::DOUBT_*` mask as not currently known. Sets bits only;
     /// a later valid value for a field clears its bit.
     SetDoubt {
@@ -614,6 +618,7 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
             },
         },
         "ADDRESS" if parts.len() == 10 => FlightOperation::SetAddress,
+        "LIVE" if parts.len() == 10 => FlightOperation::Live,
         "TYPE" if parts.len() == 11 => FlightOperation::SetAircraftType {
             code: field::<4>(part(parts, 10)?)?,
         },

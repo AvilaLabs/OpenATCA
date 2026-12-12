@@ -36,7 +36,7 @@ use oa_ca::probe::{
 };
 use oa_flight::trajectory as t;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// A probe cycle runs on every frame whose sequence is a multiple of this. Frames come at the
 /// one-second cadence and the track feed reports about every 4.8 s, so five frames is one cycle
@@ -696,6 +696,12 @@ struct Candidate {
 /// is allocated or grown after `new`; the published cycle and the cycle's inputs are the shell's
 /// per-cycle evidence and allocate as before.
 pub struct ProbeWorkspace {
+    /// The leg each flight was given last cycle from its track (`active_leg`): its route digest
+    /// and the next-fix index. Rebuilt every cycle from the active flights, so it never holds
+    /// more than the flights of one cycle.
+    leg_hold: BTreeMap<u32, ([u8; 32], usize)>,
+    /// Distinct flights seen at each gate, kept only when a measurement turns it on.
+    tally: Option<Box<ProbeTally>>,
     capacity: usize,
     pair_capacity: usize,
     /// Segment solves a cycle may charge, at most what the storage was sized for.
@@ -719,7 +725,46 @@ pub struct ProbeWorkspace {
     sua_listed: Vec<SuaListed>,
 }
 
+/// The distinct flights, by Mode S address, the probe saw at each gate over a run. A measurement
+/// turns it on ([`ProbeWorkspace::enable_tally`]); it is off, and holds nothing, otherwise.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProbeTally {
+    /// Tracks whose address has exactly one plan claimant.
+    pub claimed: BTreeSet<u32>,
+    /// Of them, tracks whose flight matched on callsign and centre, freshness aside.
+    pub matched: BTreeSet<u32>,
+    /// Of them, tracks whose flight message was also fresh (within the drop time).
+    pub fresh: BTreeSet<u32>,
+    /// Tracks corroborated with an active or departed plan: the flights the probe is given.
+    pub corroborated: BTreeSet<u32>,
+    /// Active flights (a track with a corroborated flight view) at any cycle.
+    pub active: BTreeSet<u32>,
+    /// Of them, flights that held a route revision usable at the cycle.
+    pub with_route: BTreeSet<u32>,
+    /// Flights given a cursor by their source.
+    pub source_cursor: BTreeSet<u32>,
+    /// Flights given a cursor derived from the track.
+    pub derived_cursor: BTreeSet<u32>,
+    /// Flights probed.
+    pub probed: BTreeSet<u32>,
+}
+
 impl ProbeWorkspace {
+    /// Starts counting the distinct flights at each gate.
+    pub fn enable_tally(&mut self) {
+        self.tally.get_or_insert_with(Box::default);
+    }
+
+    /// The tally for the runtime to add a frame's association gates to, `None` when it is off.
+    pub(crate) fn tally_mut(&mut self) -> Option<&mut ProbeTally> {
+        self.tally.as_deref_mut()
+    }
+
+    /// The distinct flights counted so far, `None` when the tally is off.
+    pub fn tally(&self) -> Option<&ProbeTally> {
+        self.tally.as_deref()
+    }
+
     /// The last cycle's volumes probed as active or skipped as inactive, with their basis.
     pub fn sua_listed(&self) -> &[SuaListed] {
         &self.sua_listed
@@ -732,6 +777,8 @@ impl ProbeWorkspace {
         let pair_capacity =
             solve_budget * (SOLVE_UNITS as usize) / (MIN_PAIR_SAMPLES * (SKIPPED_UNITS as usize));
         Self {
+            leg_hold: BTreeMap::new(),
+            tally: None,
             capacity,
             pair_capacity,
             solve_budget,
@@ -1194,7 +1241,9 @@ pub(crate) fn probe_cycle(
 
 /// Run the cycle for one published frame, or return `None` off-cycle. `sua` is the held volumes
 /// and the count of those not loaded. `flights` and `observed` are the frame's rows, aligned by
-/// index. An active flight is a track with a matched flight view;
+/// index. `leg_limit_m` is the route conformance's lateral limit (`None` when it is off), with
+/// which a flight whose source sends no cursor is given one from its track (`active_leg`). An
+/// active flight is a track with a matched flight view;
 /// the runtime matches one only for an active or departed plan.
 pub(crate) fn run_frame_cycle(
     store: &route::RouteStore,
@@ -1202,7 +1251,7 @@ pub(crate) fn run_frame_cycle(
     observed: &[ObservedTrack],
     cutoff_ns: i64,
     frame_sequence: u64,
-    (volumes, sua_not_loaded): (&[SuaVolume], SuaNotLoaded),
+    (volumes, sua_not_loaded, leg_limit_m): (&[SuaVolume], SuaNotLoaded, Option<f64>),
     workspace: &mut ProbeWorkspace,
 ) -> Result<Option<ProbeCycle>, String> {
     if frame_sequence % PROBE_CYCLE_FRAMES != 0 {
@@ -1210,15 +1259,46 @@ pub(crate) fn run_frame_cycle(
     }
     let state_ms = route::receipt_cutoff_ms(cutoff_ns)?;
     let mut prepared: Vec<(t::FlightKey, Option<route::PreparedRouteIssue>)> = Vec::new();
+    let mut addresses: Vec<u32> = Vec::new();
+    let mut leg_hold: BTreeMap<u32, ([u8; 32], usize)> = BTreeMap::new();
     for (row, track) in flights.iter().zip(observed) {
         let Some(view) = row.view.as_ref() else {
             continue;
         };
-        prepared.push((
-            route::flight_key(view),
-            route::prepare_route_issue(store, view, track, cutoff_ns, frame_sequence).ok(),
-        ));
+        let derive = leg_limit_m.map(|limit_m| route::LegDerive {
+            limit_m,
+            held: workspace.leg_hold.get(&track.address).copied(),
+        });
+        let issue = route::prepare_route_issue_with_leg(
+            store,
+            view,
+            track,
+            cutoff_ns,
+            frame_sequence,
+            derive,
+        )
+        .ok();
+        if let Some(leg) = issue
+            .as_ref()
+            .and_then(route::PreparedRouteIssue::derived_leg)
+        {
+            leg_hold.insert(track.address, leg);
+        }
+        if let Some(tally) = workspace.tally.as_deref_mut() {
+            tally.active.insert(track.address);
+            if let Some(issue) = issue.as_ref() {
+                tally.with_route.insert(track.address);
+                if issue.derived_leg().is_some() {
+                    tally.derived_cursor.insert(track.address);
+                } else if issue.has_cursor() {
+                    tally.source_cursor.insert(track.address);
+                }
+            }
+        }
+        addresses.push(track.address);
+        prepared.push((route::flight_key(view), issue));
     }
+    workspace.leg_hold = leg_hold;
     let cycle_flights: Vec<CycleFlight<'_>> = prepared
         .iter()
         .map(|(key, issue)| CycleFlight {
@@ -1226,7 +1306,7 @@ pub(crate) fn run_frame_cycle(
             input: issue.as_ref().map(route::prepared_input),
         })
         .collect();
-    Ok(Some(probe_cycle(
+    let cycle = probe_cycle(
         frame_sequence,
         state_ms,
         &cycle_flights,
@@ -1234,7 +1314,15 @@ pub(crate) fn run_frame_cycle(
         volumes,
         sua_not_loaded,
         workspace,
-    )))
+    );
+    if let Some(tally) = workspace.tally.as_deref_mut() {
+        for row in &workspace.probeable {
+            if let Some(address) = addresses.get(*row as usize) {
+                tally.probed.insert(*address);
+            }
+        }
+    }
+    Ok(Some(cycle))
 }
 
 /// The special-use volumes of `model`, each with the schedule its time code gives: continuous

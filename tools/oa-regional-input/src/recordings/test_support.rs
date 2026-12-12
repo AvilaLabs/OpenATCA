@@ -267,7 +267,9 @@ pub fn sfdps_short_codes_adaptation() -> (RecordedAdaptation, i64) {
         ..RecordingCounts::default()
     };
     (
-        adapt_recorded_frames(&[frame], counts, 8, *b"ZAU1").unwrap(),
+        // 16 events: the two messages make 8 operations before liveness and one liveness operation
+        // each (OA-REG-002) after, 10 in all; the cap was 8 when each made fewer.
+        adapt_recorded_frames(&[frame], counts, 16, *b"ZAU1").unwrap(),
         receipt_ns,
     )
 }

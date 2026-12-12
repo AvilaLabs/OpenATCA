@@ -1237,7 +1237,12 @@ fn the_export_writes_the_request_and_a_signature_file_is_one_exact_form() {
             "the ECDSA-P384-SHA384 signature line is not in its place",
         ),
         (
-            text.replacen("ab", "AB", 1),
+            // Edited past the request digest, which can hold an "ab" of its own: the signature
+            // text is what must be lower-case hex.
+            {
+                let at = text.find("ECDSA-P384-SHA384").unwrap();
+                format!("{}{}", &text[..at], text[at..].replacen("ab", "AB", 1))
+            },
             "signature is not lower-case hex",
         ),
         (

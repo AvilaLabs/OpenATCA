@@ -428,6 +428,11 @@ pub fn reason_index(reason: Reason) -> usize {
 }
 
 impl RouteConform {
+    /// The lateral limit in metres, the value the library's policy holds.
+    pub fn lateral_limit_m(&self) -> f64 {
+        self.setup.policy().lateral_limit_m
+    }
+
     /// Checks `setup` against `max_tracks` and reserves everything the feature uses.
     pub fn new(setup: RouteConformSetup, max_tracks: usize) -> Result<RouteConform, SetupRefusal> {
         let conformer = setup.check(max_tracks)?;

@@ -273,6 +273,7 @@ fn encode_flight_op(enc: &mut Enc, op: &FlightOperation) {
             enc.raw(&unit);
         }
         FlightOperation::SetAddress => enc.u8(13),
+        FlightOperation::Live => enc.u8(19),
         FlightOperation::SetDoubt { mask } => {
             enc.u8(14);
             enc.u8(mask);
@@ -348,6 +349,7 @@ fn decode_flight_op(dec: &mut Dec<'_>) -> Result<FlightOperation, CodecError> {
             unit: dec.arr()?,
         },
         13 => FlightOperation::SetAddress,
+        19 => FlightOperation::Live,
         14 => FlightOperation::SetDoubt { mask: dec.u8()? },
         15 => FlightOperation::SetIdentity {
             callsign: dec.arr()?,

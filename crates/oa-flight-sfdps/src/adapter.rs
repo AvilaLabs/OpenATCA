@@ -22,13 +22,14 @@ use oa_flight::{
     ALT_VFR_ON_TOP_PLUS, DOUBT_ASSIGNED, DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER,
     DOUBT_REQUESTED, DOUBT_STATUS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT,
     OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT,
-    OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
+    OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
     ST_ACTIVE, ST_PROPOSED,
 };
 
 /// Operations one message can make: a plan, a departure, three altitudes, the owner, a handoff,
-/// the address, the identity and the doubt operation (nine from `row_ops`, ten with the doubt).
-pub const MAX_OPS_PER_MESSAGE: usize = 10;
+/// the address, the identity, the liveness operation and the doubt operation (ten from `row_ops`,
+/// eleven with the doubt).
+pub const MAX_OPS_PER_MESSAGE: usize = 11;
 
 /// What the adapter did, counted over every row. A7.2: cold struct, size guard waived.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -178,10 +179,19 @@ fn row_ops_inner(
         seen_ms,
         msg,
     };
+    let first = out.len();
     let mut doubt = plan_ops(&c, st, out);
     doubt |= altitude_ops(&c, st, out);
     doubt |= owner_handoff_ops(&c, st, out);
     identity_ops(&c, st, out);
+    // A message that states the plan proposed or active is the flight source still holding the
+    // flight: its time is the flight's liveness. It changes no plan field (`OP_LIVE`).
+    if out
+        .get(first..)
+        .is_some_and(|made| made.iter().any(|o| o.kind == OP_SET_PLAN))
+    {
+        push(mk(&c, OP_LIVE), st, out);
+    }
     if with_doubt && doubt != 0 {
         let mut o = mk(&c, OP_DOUBT);
         o.doubt = doubt;
