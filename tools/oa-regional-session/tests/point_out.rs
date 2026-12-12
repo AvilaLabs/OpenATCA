@@ -64,6 +64,7 @@ fn ready(with_owner: bool) -> (RegionalRuntime, RegionalFrame) {
     regional_step(
         &mut engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: SECOND,
             source_clock_regressions: 0,
             events,
@@ -73,6 +74,7 @@ fn ready(with_owner: bool) -> (RegionalRuntime, RegionalFrame) {
     let frame = regional_step(
         &mut engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 2 * SECOND,
             source_clock_regressions: 0,
             events: vec![
@@ -144,6 +146,7 @@ fn step(
     regional_step(
         engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns,
             source_clock_regressions: 0,
             events: vec![position(receipt_ns, position_sequence), event],
@@ -233,6 +236,7 @@ fn tick(engine: &mut RegionalRuntime, from: i64, to: i64) -> RegionalFrame {
             regional_step(
                 engine,
                 &ReceiptBatch {
+                    route_text: Default::default(),
                     receipt_ns,
                     source_clock_regressions: 0,
                     events: vec![position(receipt_ns, sequence)],
@@ -738,6 +742,7 @@ fn an_answer_in_the_cutoff_of_an_owner_change_is_refused_as_no_point_out() {
     let frame = regional_step(
         &mut engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 6 * SECOND,
             source_clock_regressions: 0,
             events: vec![position(6 * SECOND, 8), take, approve],
@@ -772,6 +777,7 @@ fn an_answer_in_the_cutoff_of_a_handoff_offer_is_refused_as_no_point_out() {
     let frame = regional_step(
         &mut engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 4 * SECOND,
             source_clock_regressions: 0,
             events: vec![position(4 * SECOND, 8), offer, approve],

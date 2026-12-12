@@ -48,6 +48,7 @@ fn scan_batch(receipt_ns: i64, with_flights: &[(u128, u8, &str)]) -> ReceiptBatc
         sequence += 3;
     }
     ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns,
         source_clock_regressions: 0,
         events,

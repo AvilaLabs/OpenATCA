@@ -1384,6 +1384,27 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     partner (`refuse_options`); the level bust memory is exactly zero without flight plans (no feed here gives a
     flight an assigned altitude, so a non-zero exact value is not tested); and, in `msaw_bridge.rs`, a stationary
     track is covered up to one circle radius from each of the four edges of the box and not beyond.
+  - **A route text is held in its batch, not in the event (row w2-39, row w2-10).** A filed route's text (up to 1,024
+    bytes) or an active cursor's fix is kept once in the `RouteTexts` store of the receipt batch, and the event holds
+    a `RouteTextRef` of 8 bytes (`at`, `len`), so `NormalizedEvent` is 448 bytes whatever the text. With the text in the
+    event (the 1,024-byte field of the route lane) it was 1,168 bytes, and every batch of every cutoff paid for it:
+    main at 4cb9604 measured 62,524 KiB at 10,000 aircraft against the 56,000 KiB limit (row w2-10) and 116,176 KiB on
+    the whole-NAS hour against the 112,000 KiB limit (row w2-39). The same two commands, run here on the same machine
+    for main and for this head: the 10,000-aircraft synthetic load 64,144 KiB on main and 55,724 KiB on the head, and the
+    whole-NAS run on the local 2050 to 2200Z CONUS clip 118,920 KiB on main and 108,016 KiB on the head (the pinned CI
+    asset is a release asset not read here; the head is 10,904 KiB, 9.2 %, under main on the same clip, and 8,420 KiB
+    under on the synthetic load). Neither limit is changed. The wire is unchanged: the input log writes the length and
+    the zero-padded 1,024-byte field as before (the codec test pins the bytes), and the `ROUTE` row of the normalized
+    TSV is the same. Reading rows or frames with a store keeps the text there (`parse_event_line_into`,
+    `push_event_with_text`); a row parsed without one names no text and is refused by the session as a route whose text
+    is missing. The allocation check (`oa-whole-alloc-check --route-texts K`, K texts of the Route source in each
+    second) counts no call at any site of the store or the batch: its store is reused with its capacity from second to
+    second. The session's own staging of a text allocates, as it did before this change: with one text a second,
+    `route_parse::token` makes 4 calls and `canonical_route_digest` 1 in that second, which are new sites for the list,
+    so the CI run (`--synthetic 500 --warmup 40 --seconds 20`) has no route texts (default 0) and keeps the list as it
+    is. Tests: `an_event_stays_at_its_size_whatever_the_length_of_a_route_text` (448 and 8 bytes),
+    `the_route_text_store_keeps_texts_by_reference_and_keeps_its_capacity_when_cleared`,
+    `a_filed_route_row_is_parsed_into_the_store_or_unattached`, and the input-log codec byte pins.
 - **OA-REG-099** No step reads or decodes a terrain tile. The terrain warning's terrain tiles (one-degree 3DEP
   files named `USGS_1_nLLwWWW.tif`) are read once, at setup, by `Floors::prepare_terrain`, which `load_regional_data`
   calls after the clearance and airport areas are set: every tile file the terrain directory holds, the tiles the adapted

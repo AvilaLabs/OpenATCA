@@ -174,11 +174,12 @@ fn live_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let mut out = format!(
-        "liveness operations (OA-REG-002): reached the session {}, applied {} (renewing the lease {}), unchanged {}, refused by the table {} [{}], refused by the adapter {}, quarantined {} [{}]\n\
+        "liveness operations (OA-REG-002): reached the session {}, applied {} (renewing the lease {}, applied too old to renew {}), unchanged {}, refused by the table {} [{}], refused by the adapter {}, quarantined {} [{}]\n\
          \x20 receipt minus source time (s), every one reaching the table: p50 {:.1}, p95 {:.1}, max {:.1}; applied: p50 {:.1}, p95 {:.1}, max {:.1}\n",
         l.emitted,
         l.applied,
         l.renewing,
+        l.too_old,
         l.unchanged,
         l.refused.values().sum::<u64>(),
         by_reason(&l.refused),

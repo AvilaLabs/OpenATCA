@@ -283,6 +283,7 @@ fn recorded_hour_adsb_adapter_roundtrip_reaches_regional_raster() {
     regional_step(
         &mut blank,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: last.input.receipt_ns,
             source_clock_regressions: 0,
             events: Vec::new(),

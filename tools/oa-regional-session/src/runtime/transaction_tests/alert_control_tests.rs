@@ -143,6 +143,7 @@ fn step(runtime: &mut RegionalRuntime, second: i64) -> RegionalFrame {
     regional_step(
         runtime,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: second * S,
             source_clock_regressions: 0,
             events,
@@ -1139,6 +1140,7 @@ fn step_moved(f: &mut Fixture, second: i64, moved: &[u32]) -> RegionalFrame {
     regional_step(
         &mut f.runtime,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: second * S,
             source_clock_regressions: 0,
             events,
@@ -1282,6 +1284,7 @@ fn a_suppression_whose_track_was_lost_is_audited_as_track_lost() {
         let frame = regional_step(
             &mut f.runtime,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: second * S,
                 source_clock_regressions: 0,
                 events,

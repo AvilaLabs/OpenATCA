@@ -191,6 +191,7 @@ pub struct ClipConfig {
 #[derive(Default)]
 pub struct Ticker {
     pending: Vec<NormalizedEvent>,
+    pending_text: crate::input::RouteTexts,
     pending_ns: i64,
 }
 
@@ -200,7 +201,18 @@ impl Ticker {
     pub fn push(
         &mut self,
         event: NormalizedEvent,
-        step: &mut impl FnMut(i64, Vec<NormalizedEvent>) -> Result<(), String>,
+        step: &mut impl FnMut(i64, Vec<NormalizedEvent>, crate::input::RouteTexts) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.push_with_text(event, &crate::input::RouteTexts::new(), step)
+    }
+
+    /// [`Ticker::push`] for an event that may carry route text, held in `texts`; the cutoff that
+    /// closes hands its texts to `step` with its events.
+    pub fn push_with_text(
+        &mut self,
+        mut event: NormalizedEvent,
+        texts: &crate::input::RouteTexts,
+        step: &mut impl FnMut(i64, Vec<NormalizedEvent>, crate::input::RouteTexts) -> Result<(), String>,
     ) -> Result<(), String> {
         if event.receipt_ns % SECOND_NS != 0 {
             return Err("recorded receipt is not on a one-second cutoff".into());
@@ -215,6 +227,18 @@ impl Ticker {
             }
         }
         self.pending_ns = event.receipt_ns;
+        let place = match &mut event.kind {
+            crate::input::EventKind::FiledRoute { text, .. } => Some(text),
+            crate::input::EventKind::ActiveCursor { fix, .. } => Some(fix),
+            _ => None,
+        };
+        if let Some(place) = place {
+            let bytes = texts.get(*place).ok_or("a route event's text is missing")?;
+            *place = self
+                .pending_text
+                .push(bytes)
+                .map_err(|e| format!("route text store: {e:?}"))?;
+        }
         self.pending.push(event);
         Ok(())
     }
@@ -222,7 +246,7 @@ impl Ticker {
     /// Closes the last cutoff.
     pub fn finish(
         &mut self,
-        step: &mut impl FnMut(i64, Vec<NormalizedEvent>) -> Result<(), String>,
+        step: &mut impl FnMut(i64, Vec<NormalizedEvent>, crate::input::RouteTexts) -> Result<(), String>,
     ) -> Result<(), String> {
         self.close(None, step)
     }
@@ -230,18 +254,19 @@ impl Ticker {
     fn close(
         &mut self,
         next_ns: Option<i64>,
-        step: &mut impl FnMut(i64, Vec<NormalizedEvent>) -> Result<(), String>,
+        step: &mut impl FnMut(i64, Vec<NormalizedEvent>, crate::input::RouteTexts) -> Result<(), String>,
     ) -> Result<(), String> {
         if self.pending.is_empty() {
             return Ok(());
         }
         let events = std::mem::take(&mut self.pending);
+        let texts = std::mem::take(&mut self.pending_text);
         let receipt_ns = self.pending_ns;
-        step(receipt_ns, events)?;
+        step(receipt_ns, events, texts)?;
         if let Some(next) = next_ns {
             let mut tick = receipt_ns + SECOND_NS;
             while tick < next {
-                step(tick, Vec::new())?;
+                step(tick, Vec::new(), crate::input::RouteTexts::new())?;
                 tick += SECOND_NS;
             }
         }
@@ -422,7 +447,12 @@ struct TagAudit {
 impl Stepper<'_> {
     /// One receipt cutoff, measured. `Err(STOP)` from the `--to` second on; seconds before
     /// `--from` are skipped.
-    fn step(&mut self, receipt_ns: i64, events: Vec<NormalizedEvent>) -> Result<(), String> {
+    fn step(
+        &mut self,
+        receipt_ns: i64,
+        events: Vec<NormalizedEvent>,
+        route_text: crate::input::RouteTexts,
+    ) -> Result<(), String> {
         let first = *self.totals.first_receipt_ns.get_or_insert(receipt_ns);
         let second = (receipt_ns - first) / SECOND_NS;
         if self.config.to_s.is_some_and(|to| second >= to) {
@@ -443,6 +473,7 @@ impl Stepper<'_> {
             receipt_ns,
             source_clock_regressions: 0,
             events,
+            route_text,
         };
         let index = u32::try_from(second - self.config.from_s).unwrap_or(u32::MAX);
         if let Some(drill) = &self.config.drill {
@@ -546,6 +577,19 @@ pub fn run_clip_events(
         &mut dyn FnMut(NormalizedEvent) -> Result<(), String>,
     ) -> Result<Option<NormalizedStreamSummary>, String>,
 ) -> Result<ClipRun, String> {
+    run_clip_events_with_text(config, |sink| {
+        feed(&mut |event| sink(event, &crate::input::RouteTexts::new()))
+    })
+}
+
+/// [`run_clip_events`] for a feed whose events may carry route text: the sink takes the text the
+/// event's reference names beside the event.
+pub fn run_clip_events_with_text(
+    config: &ClipConfig,
+    feed: impl FnOnce(
+        &mut dyn FnMut(NormalizedEvent, &crate::input::RouteTexts) -> Result<(), String>,
+    ) -> Result<Option<NormalizedStreamSummary>, String>,
+) -> Result<ClipRun, String> {
     let load_start = load_average();
     let started = Instant::now();
     let mut profile = profile_for(config.render);
@@ -586,14 +630,20 @@ pub fn run_clip_events(
         }),
     };
     let mut ticker = Ticker::default();
-    let fed = feed(&mut |event| ticker.push(event, &mut |ns, events| stepper.step(ns, events)));
+    let fed = feed(&mut |event, texts| {
+        ticker.push_with_text(event, texts, &mut |ns, events, route_text| {
+            stepper.step(ns, events, route_text)
+        })
+    });
     let (summary, complete) = match fed {
         Ok(summary) => (summary, true),
         Err(text) if text.contains(STOP) => (None, false),
         Err(text) => return Err(text),
     };
     if complete {
-        stopped_is_done(ticker.finish(&mut |ns, events| stepper.step(ns, events)))?;
+        stopped_is_done(
+            ticker.finish(&mut |ns, events, route_text| stepper.step(ns, events, route_text)),
+        )?;
     }
     let wall_s = stepper.started.elapsed().as_secs_f64();
     let memory = match stepper.sampler.take() {
@@ -675,8 +725,8 @@ pub fn run_clip_file(
         source: RecordingSource::Sfdps,
         path: path.clone(),
     }));
-    run_clip_events(config, |sink| {
-        stream_normalized_events(&inputs, None, CENTRE, |mut event, _provenance| {
+    run_clip_events_with_text(config, |sink| {
+        stream_normalized_events(&inputs, None, CENTRE, |mut event, _provenance, texts| {
             if event.source == crate::input::SourceKind::Flight {
                 // The recorded SFDPS carries every centre's copy of a flight under that centre's
                 // code; the runtime here is ZAU1, so only ZAU's flights are kept and are given its
@@ -689,7 +739,7 @@ pub fn run_clip_file(
                     return Ok(());
                 }
             }
-            sink(event)
+            sink(event, texts)
         })
         .map(Some)
     })
@@ -993,7 +1043,7 @@ mod tests {
         let mut ticker = Ticker::default();
         let mut steps = Vec::new();
         // A ticker that never reaches the next cutoff would fill this vector without end.
-        let mut step = |ns: i64, events: Vec<NormalizedEvent>| {
+        let mut step = |ns: i64, events: Vec<NormalizedEvent>, _: crate::input::RouteTexts| {
             if steps.len() > 1000 {
                 return Err("runaway ticker".to_string());
             }
@@ -1062,7 +1112,7 @@ mod tests {
     #[test]
     fn ticker_refuses_an_off_grid_or_out_of_order_receipt() {
         let mut ticker = Ticker::default();
-        let mut step = |_: i64, _: Vec<NormalizedEvent>| Ok(());
+        let mut step = |_: i64, _: Vec<NormalizedEvent>, _: crate::input::RouteTexts| Ok(());
         let mut off = events_at(1).remove(0);
         off.receipt_ns += 1;
         assert_eq!(
@@ -1083,7 +1133,8 @@ mod tests {
     #[test]
     fn ticker_passes_a_failed_step_on() {
         let mut ticker = Ticker::default();
-        let mut step = |_: i64, _: Vec<NormalizedEvent>| Err("no".to_string());
+        let mut step =
+            |_: i64, _: Vec<NormalizedEvent>, _: crate::input::RouteTexts| Err("no".to_string());
         for event in events_at(1) {
             ticker.push(event, &mut step).unwrap();
         }

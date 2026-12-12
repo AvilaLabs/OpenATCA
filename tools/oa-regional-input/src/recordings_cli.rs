@@ -141,6 +141,7 @@ impl ScopedWindowWriter<'_> {
         &mut self,
         event: crate::input::NormalizedEvent,
         origin: crate::recordings::EventProvenance,
+        texts: &crate::input::RouteTexts,
     ) -> Result<(), String> {
         if flight_event_is_out_of_scope(&event, self.flight_centre_scope) {
             self.excluded_other_centre_events = self
@@ -155,7 +156,7 @@ impl ScopedWindowWriter<'_> {
             "normalized TSV",
             self.output_byte_limit,
         )?;
-        crate::recordings::append_recorded_event_row(self.normalized_tsv, &event)
+        crate::recordings::append_recorded_event_row(self.normalized_tsv, &event, texts)
             .map_err(|error| format!("normalized event serialization refused: {error:?}"))?;
         reserve_window_output(
             self.provenance_rows,
@@ -218,7 +219,9 @@ pub fn convert_recorded_hour_window_scoped(
             &streams,
             Some(window_ns),
             adsb_centre,
-            &mut |event, origin| writer.visit(event, origin),
+            &mut |event, origin, texts: &crate::input::RouteTexts| {
+                writer.visit(event, origin, texts)
+            },
         )
         .map_err(RecordingCliError::Stream)?;
         let excluded = writer.excluded_other_centre_events;
@@ -388,9 +391,9 @@ mod recorded_hour_window_tests {
                 event_index: 0,
                 output_byte_limit: MAX_RECORDED_HOUR_BYTES,
             };
-            scoped.visit(zau, origin)?;
-            scoped.visit(zxx, origin)?;
-            scoped.visit(adsb, adsb_origin)?;
+            scoped.visit(zau, origin, &crate::input::RouteTexts::new())?;
+            scoped.visit(zxx, origin, &crate::input::RouteTexts::new())?;
+            scoped.visit(adsb, adsb_origin, &crate::input::RouteTexts::new())?;
             (scoped.excluded_other_centre_events, scoped.event_index)
         };
         assert_eq!(excluded, 1);
@@ -448,9 +451,9 @@ mod recorded_hour_window_tests {
                 event_index: 0,
                 output_byte_limit: MAX_RECORDED_HOUR_BYTES,
             };
-            all_centres.visit(zau, origin)?;
-            all_centres.visit(zxx, origin)?;
-            all_centres.visit(adsb, adsb_origin)?;
+            all_centres.visit(zau, origin, &crate::input::RouteTexts::new())?;
+            all_centres.visit(zxx, origin, &crate::input::RouteTexts::new())?;
+            all_centres.visit(adsb, adsb_origin, &crate::input::RouteTexts::new())?;
             (
                 all_centres.excluded_other_centre_events,
                 all_centres.event_index,

@@ -1003,6 +1003,7 @@ fn spatial_low_altitude_batch(receipt_ns: i64, first_address: u32, count: usize)
         events.push(parse_event_line(&line).expect("valid spatial synthetic position"));
     }
     ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns,
         source_clock_regressions: 0,
         events,

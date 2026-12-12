@@ -1066,6 +1066,7 @@ pub fn stream_normalized_events(
     visit: impl FnMut(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
+        &crate::input::RouteTexts,
     ) -> Result<(), String>,
 ) -> Result<NormalizedStreamSummary, String> {
     if !crate::input::is_valid_centre_code(&centre) {
@@ -1228,6 +1229,7 @@ where
     F: FnMut(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
+        &crate::input::RouteTexts,
     ) -> Result<(), String>,
 {
     fn new(
@@ -1351,7 +1353,11 @@ where
                 RecordingSource::Sfdps => 1,
             };
             self.accumulate_adaptation_counts(source_index, &adapted, adapted.counts, true)?;
-            self.queue_adapted_events(&frame, adapted.events.into_iter().zip(adapted.provenance))?;
+            self.queue_adapted_events(
+                &frame,
+                &adapted.route_text,
+                adapted.events.into_iter().zip(adapted.provenance),
+            )?;
         }
         if archive_adsb {
             self.flush_adsb_rows(frame.receipt_ns)?;
@@ -1497,6 +1503,7 @@ where
     fn queue_adapted_events(
         &mut self,
         frame: &RecordedFrame,
+        texts: &crate::input::RouteTexts,
         events: impl Iterator<
             Item = (
                 crate::input::NormalizedEvent,
@@ -1509,13 +1516,14 @@ where
             RecordingSource::Sfdps => 1,
         };
         let archive_adsb_window = frame.source == RecordingSource::Adsb && frame.mono_ns.is_none();
-        self.queue_events(source_index, archive_adsb_window, events)
+        self.queue_events(source_index, archive_adsb_window, texts, events)
     }
 
     fn queue_events(
         &mut self,
         source_index: usize,
         archive_adsb: bool,
+        texts: &crate::input::RouteTexts,
         events: impl Iterator<
             Item = (
                 crate::input::NormalizedEvent,
@@ -1581,6 +1589,24 @@ where
                 .pending_arrival_order
                 .checked_add(1)
                 .ok_or("normalized event order overflow")?;
+            let reference = match &event.kind {
+                crate::input::EventKind::FiledRoute { text, .. } => Some(*text),
+                crate::input::EventKind::ActiveCursor { fix, .. } => Some(*fix),
+                _ => None,
+            };
+            if let Some(reference) = reference {
+                let bytes = texts
+                    .get(reference)
+                    .ok_or("a route event's text is not in its adaptation")?;
+                if self
+                    .sequencer
+                    .texts
+                    .insert(event.sequence, bytes.into())
+                    .is_some()
+                {
+                    return Err("two route events share a sequence".into());
+                }
+            }
             self.pending_heap.push(Reverse(PendingNormalizedEvent {
                 event,
                 provenance,
@@ -1617,6 +1643,7 @@ where
             self.queue_events(
                 0,
                 archive_adsb_window,
+                &adapted.route_text,
                 adapted.events.into_iter().zip(adapted.provenance),
             )?;
         }
@@ -1690,6 +1717,12 @@ fn gate_error(error: GateError<String>) -> String {
 struct StreamSequencer {
     next: [u64; 5],
     current_message: Option<(u64, u64)>,
+    /// The text of each queued route event, by the sequence the adapter gave it, until the event
+    /// is emitted (events wait in the watermark queue and the feed gate, so their text waits with
+    /// them, outside the adapter's per-message store).
+    texts: HashMap<u64, Box<[u8]>>,
+    /// The one text of the event being emitted, which the visitor reads.
+    emitted: crate::input::RouteTexts,
 }
 
 impl StreamSequencer {
@@ -1700,8 +1733,25 @@ impl StreamSequencer {
         visit: &mut impl FnMut(
             crate::input::NormalizedEvent,
             crate::recordings::EventProvenance,
+            &crate::input::RouteTexts,
         ) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.emitted.clear();
+        let reference = match &mut event.kind {
+            crate::input::EventKind::FiledRoute { text, .. } => Some(text),
+            crate::input::EventKind::ActiveCursor { fix, .. } => Some(fix),
+            _ => None,
+        };
+        if let Some(reference) = reference {
+            let bytes = self
+                .texts
+                .remove(&event.sequence)
+                .ok_or("a route event's text was not kept")?;
+            *reference = self
+                .emitted
+                .push(&bytes)
+                .map_err(|_| "a route event's text is too long")?;
+        }
         let sequence_index = match event.source {
             crate::input::SourceKind::Surveillance => 0,
             crate::input::SourceKind::Flight => 1,
@@ -1739,7 +1789,7 @@ impl StreamSequencer {
         } else {
             self.current_message = None;
         }
-        visit(event, provenance)
+        visit(event, provenance, &self.emitted)
     }
 }
 
@@ -1753,6 +1803,7 @@ fn flush_normalized_group(
     visit: &mut impl FnMut(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
+        &crate::input::RouteTexts,
     ) -> Result<(), String>,
 ) -> Result<(), String> {
     pending.sort_by_key(|(event, _)| (event.source, event.sequence));
@@ -1774,6 +1825,7 @@ fn flush_watermarked_groups(
     visit: &mut impl FnMut(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
+        &crate::input::RouteTexts,
     ) -> Result<(), String>,
 ) -> Result<(), String> {
     while heap
@@ -1924,7 +1976,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut events = Vec::new();
-        super::stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
+        super::stream_normalized_events(&inputs, None, *b"ZAU1", |event, _, _| {
             events.push(event);
             Ok(())
         })?;
@@ -1961,7 +2013,7 @@ mod tests {
         let mut state = super::NormalizedStreamState::new(
             Some((window_start, window_start + 1_000_000_000)),
             *b"ZAU1",
-            |_, _| Ok(()),
+            |_, _, _| Ok(()),
         )?;
         state
             .pending_adsb_rows
@@ -2256,7 +2308,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut events = Vec::new();
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance, _| {
             events.push((
                 event.sequence,
                 event.receipt_ns,
@@ -2327,11 +2379,15 @@ mod tests {
             },
         ];
         let mut source_times = Vec::new();
-        let result =
-            stream_normalized_events(&inputs, Some((start_ns, end_ns)), *b"ZAU1", |event, _| {
+        let result = stream_normalized_events(
+            &inputs,
+            Some((start_ns, end_ns)),
+            *b"ZAU1",
+            |event, _, _| {
                 source_times.push(event.source_ns);
                 Ok(())
-            });
+            },
+        );
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(&sfdps_path);
         let summary = result?;
@@ -2385,7 +2441,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut observed = Vec::new();
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance, _| {
             observed.push((
                 event,
                 event.source_message_id,
@@ -2498,7 +2554,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut observed = Vec::new();
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance, _| {
             observed.push((event, provenance));
             Ok(())
         });
@@ -2605,7 +2661,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut events = Vec::new();
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _, _| {
             events.push(event);
             Ok(())
         });
@@ -2614,10 +2670,11 @@ mod tests {
             path: prefix_path.clone(),
         }];
         let mut prefix_events = Vec::new();
-        let prefix_result = stream_normalized_events(&prefix_inputs, None, *b"ZAU1", |event, _| {
-            prefix_events.push(event);
-            Ok(())
-        });
+        let prefix_result =
+            stream_normalized_events(&prefix_inputs, None, *b"ZAU1", |event, _, _| {
+                prefix_events.push(event);
+                Ok(())
+            });
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(&prefix_path);
         let summary = result?;
@@ -3074,7 +3131,7 @@ mod tests {
                 source: RecordingSource::Adsb,
                 path: path.clone(),
             }];
-            super::stream_normalized_events(&inputs, None, *b"ZAU1", |event, origin| {
+            super::stream_normalized_events(&inputs, None, *b"ZAU1", |event, origin, _| {
                 output.push((event, origin.emitted_item_ordinal));
                 Ok(())
             })?;
@@ -3126,11 +3183,15 @@ mod tests {
             },
         ];
         let mut events = Vec::new();
-        let summary =
-            super::stream_normalized_events(&inputs, Some((start, end)), *b"ZAU1", |event, _| {
+        let summary = super::stream_normalized_events(
+            &inputs,
+            Some((start, end)),
+            *b"ZAU1",
+            |event, _, _| {
                 events.push(event);
                 Ok(())
-            })?;
+            },
+        )?;
         let _ = fs::remove_file(path);
         let _ = fs::remove_file(sfdps_path);
         assert_eq!(summary.normalized_events, 1);
@@ -3188,7 +3249,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut events = Vec::new();
-        let summary = super::stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
+        let summary = super::stream_normalized_events(&inputs, None, *b"ZAU1", |event, _, _| {
             events.push(event);
             Ok(())
         })?;
@@ -3279,7 +3340,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut observed = Vec::new();
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance, _| {
             observed.push((event, provenance));
             Ok(())
         });
@@ -3379,7 +3440,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut events = Vec::new();
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, provenance, _| {
             events.push((event, provenance));
             Ok(())
         });
@@ -3427,7 +3488,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut visited = false;
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |_, _| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |_, _, _| {
             visited = true;
             Ok(())
         });
@@ -3516,7 +3577,7 @@ mod tests {
         ];
         let mut cursor = session_cursor_new();
         let mut completed = Vec::new();
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _, _| {
             if let Some(batch) = push_event(&mut cursor, event)
                 .map_err(|error| format!("session rejected mixed-source order: {error:?}"))?
             {
@@ -3571,7 +3632,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut visited = 0u64;
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |_, _| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |_, _, _| {
             visited += 1;
             Ok(())
         });
@@ -3610,7 +3671,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut visited = 0u64;
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |_, _| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |_, _, _| {
             visited += 1;
             Ok(())
         });
@@ -4172,7 +4233,7 @@ mod tests {
             path: path.clone(),
         }];
         let mut rows = Vec::new();
-        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
+        let result = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _, _| {
             let label = match event.kind {
                 crate::input::EventKind::FeedState {
                     available: true, ..

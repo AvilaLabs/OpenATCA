@@ -28,6 +28,7 @@ fn tag_rows_after(quiet_seconds: &[i64], until: i64) -> Vec<String> {
         regional_step(
             &mut runtime,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns,
                 source_clock_regressions: 0,
                 events,
@@ -152,6 +153,7 @@ fn run_pairs(meas_old_ns: Option<i64>) -> Vec<(String, Vec<String>, usize)> {
         let frame = regional_step(
             &mut runtime,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: second * S,
                 source_clock_regressions: 0,
                 events,

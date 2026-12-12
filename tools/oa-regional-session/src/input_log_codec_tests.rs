@@ -7,12 +7,13 @@
 use crate::entry_audit::Stamp;
 use crate::input::{
     EventKind, FlightOperation, HandoffOperation, Identity, NormalizedEvent, OperatorCommand,
-    PositionAccuracy, RouteFixInput, SourceKind, MAX_FILED_ROUTE_BYTES, MAX_LABEL_BYTES,
-    MAX_ROUTE_FIXES,
+    PositionAccuracy, RouteFixInput, RouteTextRef, RouteTexts, SourceKind, MAX_FILED_ROUTE_BYTES,
+    MAX_LABEL_BYTES, MAX_ROUTE_FIXES,
 };
 use crate::input_log_codec::{
-    decode_batch, decode_event, decode_identity, decode_intent, decode_stamp, encode_batch,
-    encode_event, encode_identity, encode_intent, encode_stamp, CodecError, Dec, Enc,
+    decode_batch, decode_event as decode_event_into, decode_identity, decode_intent, decode_stamp,
+    encode_batch, encode_event as encode_event_with, encode_identity, encode_intent, encode_stamp,
+    CodecError, Dec, Enc,
 };
 use crate::ReceiptBatch;
 use oa_display::interaction::{FlightIdentity, Intent};
@@ -51,6 +52,30 @@ impl B {
     pub(crate) fn done(self) -> Vec<u8> {
         self.0
     }
+}
+
+/// The texts the route events of these tests carry, one at the start of its own store: a filed
+/// route's `DCT ABC DEF` and an active cursor's `ABC/E`.
+fn test_texts(event: &NormalizedEvent) -> RouteTexts {
+    let mut texts = RouteTexts::new();
+    match event.kind {
+        EventKind::FiledRoute { .. } => {
+            texts.push(b"DCT ABC DEF").unwrap();
+        }
+        EventKind::ActiveCursor { .. } => {
+            texts.push(b"ABC/E").unwrap();
+        }
+        _ => {}
+    }
+    texts
+}
+
+fn encode_event(enc: &mut Enc, event: &NormalizedEvent) {
+    encode_event_with(enc, event, &test_texts(event)).unwrap();
+}
+
+fn decode_event(dec: &mut Dec<'_>) -> Result<NormalizedEvent, CodecError> {
+    decode_event_into(dec, &mut RouteTexts::new())
 }
 
 /// `N` bytes counting up from `start`, so every field of a record has a distinct pattern.
@@ -578,8 +603,7 @@ fn every_event_kind_has_its_exact_bytes() {
             EventKind::FiledRoute {
                 plan_id: seq(1),
                 meter_fix: seq(40),
-                text_len: 11,
-                text: text_256(b"DCT ABC DEF"),
+                text: RouteTextRef { at: 0, len: 11 },
                 requested_altitude_ft: 35_000,
             },
             B::default()
@@ -595,8 +619,7 @@ fn every_event_kind_has_its_exact_bytes() {
             EventKind::ActiveCursor {
                 plan_id: seq(1),
                 route_payload_sha256: seq(50),
-                fix_len: 5,
-                fix: text_256(b"ABC/E"),
+                fix: RouteTextRef { at: 0, len: 5 },
             },
             B::default()
                 .u8(7)
@@ -678,6 +701,7 @@ fn unknown_tags_and_bad_flags_are_refused_with_their_names() {
 
 fn batch(count: usize) -> ReceiptBatch {
     ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: 5_000,
         source_clock_regressions: 3,
         events: (0..count)

@@ -246,6 +246,7 @@ fn drive(
         let frame = regional_step(
             &mut runtime,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: t,
                 source_clock_regressions: 0,
                 events,

@@ -1039,6 +1039,7 @@ fn a_ghost_off_the_picture_is_said_with_the_real_count_of_ghosts() {
         regional_step(
             &mut runtime,
             &crate::ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: t,
                 source_clock_regressions: 0,
                 events: vec![crate::parse_event_line(&line).unwrap()],

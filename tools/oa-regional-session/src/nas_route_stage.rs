@@ -77,19 +77,19 @@ pub fn stage(
     flights: &mut FlightDriver,
     state: &mut NasRouteState,
     event: &NormalizedEvent,
+    texts: &crate::input::RouteTexts,
 ) -> Result<RouteStage, String> {
     let EventKind::FiledRoute {
-        text_len,
         text,
         requested_altitude_ft,
         ..
     } = event.kind
     else {
-        return route::route_stage_event(store, model, event);
+        return route::route_stage_event(store, model, event, texts);
     };
-    let used = text.get(..usize::from(text_len)).unwrap_or(&text);
+    let used = texts.get(text).unwrap_or(&[]);
     if event.source != crate::input::SourceKind::Route || !is_nas_text(used) {
-        return route::route_stage_event(store, model, event);
+        return route::route_stage_event(store, model, event, texts);
     }
     let cutoff_ms = event.receipt_ns / 1_000_000;
     let Ok(view) =
@@ -121,7 +121,7 @@ pub fn stage(
         variations: &state.variations,
         outcome: std::cell::Cell::new(None),
     };
-    let staged = route::route_stage_event_with(store, model, &keyed, Some(&nas))?;
+    let staged = route::route_stage_event_with(store, model, &keyed, texts, Some(&nas))?;
     let counts = &mut state.counts;
     counts.texts += 1;
     match source {

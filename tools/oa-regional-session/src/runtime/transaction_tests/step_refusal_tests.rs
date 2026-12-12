@@ -7,14 +7,16 @@ const SECOND: i64 = surveillance::SECOND_NS;
 
 fn tick(second: i64) -> ReceiptBatch {
     ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: second * SECOND,
         source_clock_regressions: 0,
         events: Vec::new(),
     }
 }
 
-fn batch(second: i64, events: Vec<NormalizedEvent>) -> ReceiptBatch {
+fn batch(second: i64, mut events: Vec<NormalizedEvent>) -> ReceiptBatch {
     ReceiptBatch {
+        route_text: crate::test_texts::compact(&mut events),
         receipt_ns: second * SECOND,
         source_clock_regressions: 0,
         events,
@@ -23,7 +25,7 @@ fn batch(second: i64, events: Vec<NormalizedEvent>) -> ReceiptBatch {
 
 fn position(second: i64, sequence: u64, address: u32) -> NormalizedEvent {
     let receipt_ns = second * SECOND;
-    parse_event_line(&format!(
+    crate::test_texts::parse(&format!(
         "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tSURVEILLANCE\t{:032x}\t{address:06x}\tZAU1\tPOS\t410000000\t-870000000\t10000\t0\t0\t0",
         0
     ))
@@ -32,7 +34,7 @@ fn position(second: i64, sequence: u64, address: u32) -> NormalizedEvent {
 
 fn ground_unknown(second: i64, sequence: u64, address: u32) -> NormalizedEvent {
     let receipt_ns = second * SECOND;
-    parse_event_line(&format!(
+    crate::test_texts::parse(&format!(
         "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tSURVEILLANCE\t{:032x}\t{address:06x}\tZAU1\tGROUND_UNKNOWN",
         0
     ))
@@ -41,7 +43,7 @@ fn ground_unknown(second: i64, sequence: u64, address: u32) -> NormalizedEvent {
 
 fn filed_route(second: i64, sequence: u64, gufi: u128) -> NormalizedEvent {
     let receipt_ns = second * SECOND;
-    parse_event_line(&format!(
+    crate::test_texts::parse(&format!(
         "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tROUTE\t{gufi:032x}\tABCDEF\tZAU1\tFILED_ROUTE\tPLAN00000001\tFIXB\tNOT A:ROUTE"
     ))
     .unwrap()
@@ -49,7 +51,7 @@ fn filed_route(second: i64, sequence: u64, gufi: u128) -> NormalizedEvent {
 
 fn flight_line(second: i64, sequence: u64, gufi: u128, operation: &str) -> NormalizedEvent {
     let receipt_ns = second * SECOND;
-    parse_event_line(&format!(
+    crate::test_texts::parse(&format!(
         "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tFLIGHT\t{gufi:032x}\tABC10{}\tZAU1\tFLIGHT\t{operation}",
         gufi % 10
     ))
@@ -202,6 +204,7 @@ fn no_class_i_or_ii_condition_poisons_the_session() {
         runtime,
         &first(),
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 2 * SECOND + 500_000_000,
             source_clock_regressions: 0,
             events: vec![{
@@ -435,6 +438,7 @@ fn a_source_only_phase_cutoff_off_the_second_grid_is_not_refused_and_a_frame_is(
     unmatched.input_receipt_ns = off_grid;
     unmatched.source_ns = off_grid;
     let phase_only = ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: off_grid,
         source_clock_regressions: 0,
         events: vec![unmatched],
@@ -447,6 +451,7 @@ fn a_source_only_phase_cutoff_off_the_second_grid_is_not_refused_and_a_frame_is(
 
     // The same instant with no items at all would publish a frame, so it is refused up front.
     let empty = ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: off_grid,
         source_clock_regressions: 0,
         events: Vec::new(),
@@ -466,6 +471,7 @@ fn a_source_only_phase_cutoff_off_the_second_grid_is_not_refused_and_a_frame_is(
         regional_step(
             &mut engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: off_grid,
                 source_clock_regressions: 0,
                 events: vec![moved],
@@ -485,6 +491,7 @@ fn an_applicable_or_a_stale_phase_candidate_decides_whether_the_frame_begins() {
         event.input_receipt_ns = off_grid;
         event.source_ns = off_grid;
         ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: off_grid,
             source_clock_regressions: 0,
             events: vec![event],
@@ -498,6 +505,7 @@ fn an_applicable_or_a_stale_phase_candidate_decides_whether_the_frame_begins() {
     stale.source_ns = 1;
     stale.sequence = 1;
     let stale_batch = ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: off_grid,
         source_clock_regressions: 0,
         events: vec![stale],
@@ -666,7 +674,7 @@ fn forged_position(second: i64, sequence: u64, address: u32, early: bool) -> Nor
     } else {
         receipt_ns
     };
-    parse_event_line(&format!(
+    crate::test_texts::parse(&format!(
         "v1\t{receipt_ns}\t{source_ns}\t{sequence}\tSURVEILLANCE\t{:032x}\t{address:06x}\tZAU1\tPOS\t410000000\t-870000000\t10000\t0\t0\t0",
         0
     ))

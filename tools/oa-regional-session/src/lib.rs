@@ -142,10 +142,13 @@ use oa_regional_input::checkpoint;
 mod nas_route_stage_tests;
 #[cfg(test)]
 mod recordings_runtime_tests;
+#[cfg(test)]
+mod test_texts;
 
 pub use input::{
-    parse_event_line, parse_event_line_counted, EventKind, FlightOperation, HandoffOperation,
-    Identity, InputError, NormalizedEvent, PositionAccuracy, RouteFixInput, SourceKind,
+    parse_event_line, parse_event_line_counted, parse_event_line_counted_into,
+    parse_event_line_into, EventKind, FlightOperation, HandoffOperation, Identity, InputError,
+    NormalizedEvent, PositionAccuracy, RouteFixInput, RouteTextRef, RouteTexts, SourceKind,
     MAX_EVENT_LINE_BYTES,
 };
 pub use runtime::{
@@ -154,9 +157,10 @@ pub use runtime::{
     DEFAULT_REGIONAL_RUN_PROFILE,
 };
 pub use session::{
-    flush_receipt_group, push_event, session_cursor_new, session_cursor_new_continuous,
-    session_cursor_new_with_limit, session_cursor_new_with_profile_limits, session_source_refused,
-    session_total_events, summarize_input_batch, summarize_input_batch_with_limit, CutoffAudit,
-    FrameEvidence, ReceiptBatch, SessionCursor, SessionError, MAX_EVENTS_PER_RECEIPT,
-    MAX_RECORDED_PROFILE_EVENTS, MAX_SESSION_EVENTS, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+    flush_receipt_group, push_event, push_event_with_text, session_cursor_new,
+    session_cursor_new_continuous, session_cursor_new_with_limit,
+    session_cursor_new_with_profile_limits, session_source_refused, session_total_events,
+    summarize_input_batch, summarize_input_batch_with_limit, CutoffAudit, FrameEvidence,
+    ReceiptBatch, SessionCursor, SessionError, MAX_EVENTS_PER_RECEIPT, MAX_RECORDED_PROFILE_EVENTS,
+    MAX_SESSION_EVENTS, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
 };

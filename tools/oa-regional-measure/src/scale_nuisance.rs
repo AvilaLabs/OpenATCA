@@ -151,12 +151,16 @@ pub fn run_clip_probed(
     let mut index = 0u32;
     let mut peak_tracks = 0u32;
     let mut dump = String::new();
-    let mut step = |receipt_ns: i64, events: Vec<NormalizedEvent>| -> Result<(), String> {
+    let mut step = |receipt_ns: i64,
+                    events: Vec<NormalizedEvent>,
+                    route_text: crate::input::RouteTexts|
+     -> Result<(), String> {
         nuisance.record_events(&events);
         let batch = ReceiptBatch {
             receipt_ns,
             source_clock_regressions: 0,
             events,
+            route_text,
         };
         let (sample, frame) = measure_step(&mut runtime, &batch, index, &mut previous_rows)
             .map_err(|text| format!("second {index}: {text}"))?;
@@ -191,7 +195,7 @@ pub fn run_clip_probed(
         path: clip.to_path_buf(),
     }];
     let mut ticker = Ticker::default();
-    stream_normalized_events(&inputs, None, CENTRE, |event, _provenance| {
+    stream_normalized_events(&inputs, None, CENTRE, |event, _provenance, _| {
         ticker.push(event, &mut step)
     })?;
     ticker.finish(&mut step)?;
@@ -357,7 +361,7 @@ pub fn run_clip_rates(clip: &Path) -> Result<String, String> {
         source: RecordingSource::Adsb,
         path: clip.to_path_buf(),
     }];
-    stream_normalized_events(&inputs, None, CENTRE, |event, _provenance| {
+    stream_normalized_events(&inputs, None, CENTRE, |event, _provenance, _| {
         nuisance.record_events(std::slice::from_ref(&event));
         Ok(())
     })?;
@@ -380,7 +384,7 @@ pub fn run_clip_trace(
         path: clip.to_path_buf(),
     }];
     let mut lines: Vec<(i64, String)> = Vec::new();
-    stream_normalized_events(&inputs, None, CENTRE, |event, _provenance| {
+    stream_normalized_events(&inputs, None, CENTRE, |event, _provenance, _| {
         if let EventKind::Position {
             latitude_e7,
             longitude_e7,

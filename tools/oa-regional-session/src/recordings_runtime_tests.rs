@@ -503,7 +503,7 @@ mod stream {
             path: path.clone(),
         }];
         let mut events = Vec::new();
-        let summary = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
+        let summary = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _, _| {
             events.push(event);
             Ok(())
         });
@@ -627,15 +627,14 @@ fn an_sfdps_route_text_is_its_own_item_keyed_by_the_gufi_with_the_requested_alti
     );
     assert_eq!(&event.centre, b"ZXX\0");
     let EventKind::FiledRoute {
-        text_len,
-        text: bytes,
+        text: place,
         requested_altitude_ft,
         ..
     } = event.kind
     else {
         unreachable!();
     };
-    assert_eq!(&bytes[..usize::from(text_len)], text.as_bytes());
+    assert_eq!(adapted.route_text.get(place), Some(text.as_bytes()));
     assert_eq!(requested_altitude_ft, 35_000);
     assert!(
         adapted
@@ -644,15 +643,22 @@ fn an_sfdps_route_text_is_its_own_item_keyed_by_the_gufi_with_the_requested_alti
             .is_some_and(|last| std::ptr::eq(last, event)),
         "after the flight operations"
     );
-    let serialized = serialize_recorded_events(std::slice::from_ref(event)).unwrap();
+    let serialized = crate::recordings::serialize_recorded_events_with_text(
+        std::slice::from_ref(event),
+        &adapted.route_text,
+    )
+    .unwrap();
     assert!(serialized.contains("\tFILED_ROUTE\t-\t-\tKAAA..FIXA..FIXB..KBBB\t35000"));
+    let mut reparsed_text = crate::input::RouteTexts::new();
     let reparsed: Vec<_> = serialized
         .split_terminator('\n')
         .skip(1)
-        .map(|row| crate::input::parse_event_line(row).unwrap())
+        .map(|row| crate::input::parse_event_line_into(row, &mut reparsed_text).unwrap())
         .collect();
     assert_eq!(reparsed.len(), 1);
+    // The row parses back to the same event, its text kept in the new store at the same place.
     assert_eq!(reparsed.last(), Some(event));
+    assert_eq!(reparsed_text, adapted.route_text);
     let (none, _) = sfdps_route_text_adaptation(text, None, Some(24_000));
     assert!(none.events.iter().any(|event| matches!(
         event.kind,
