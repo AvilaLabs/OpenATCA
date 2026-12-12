@@ -68,6 +68,19 @@ exclude_re = [
   # The address swap that puts a pair in canonical order differs between `<` and `<=` only for equal
   # addresses, where both branches give the same pair (and `pair_suppress_create` refuses it next).
   '^crates/oa-safety/src/inhibit\.rs:(492:40: replace < with <= in pair_suppress_create|642:38: replace < with <= in alert_control_suppress|1252:38: replace < with <= in inhibit_suppress_pair)$',
+  # `resolve_item15_with` refuses an empty element list (Capacity), so a probe of no elements is
+  # never `Ok`. With one element every drop probe of `resolve_nas_route` is on no elements and no
+  # drop is made, as it is when the guard keeps the single element out (`> 1` to `>= 1` or to
+  # true); with two, the drop of both ends probes the empty slice between them, so `> 2` and `>= 2`
+  # take the same branches.
+  '^crates/oa-airspace/src/shell/nas_route\.rs:181:(48: replace match guard elements\.len\(\) > 1 with true|63: replace > with >=) in resolve_nas_route$',
+  '^crates/oa-airspace/src/shell/nas_route\.rs:192:42: replace > with >= in resolve_nas_route$',
+  # A refusal names the first prefix that fails the same way, searched first over the elements
+  # between the two ends and then over all of them. `>=` on the length changes the stop only for a
+  # route of two elements with a digit-ended last name, and there the start is 0 and the stop one
+  # instead of two: the search over end 1 is the first step of the search over ends 1 and 2, and a
+  # miss falls back to the search over ends 1 and 2, so the same prefix is named either way.
+  '^crates/oa-airspace/src/shell/nas_route\.rs:224:58: replace > with >= in resolve_nas_route$',
 ]
 # The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
 # that the input crate itself compiles only under `cfg(test)`; their own tests judge them.
