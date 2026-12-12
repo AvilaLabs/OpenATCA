@@ -407,6 +407,11 @@ fn build_arguments_parse_with_the_default_buffer_of_50_nm() {
         report_path(&PathBuf::from("a/b.snap")),
         PathBuf::from("a/b.snap.report.txt")
     );
+    // The navaid variations of a route-reference snapshot sit beside it.
+    assert_eq!(
+        variations_path(&PathBuf::from("a/b.snap")),
+        PathBuf::from("a/b.snap.variations")
+    );
 }
 
 // REQ: OA-ASP-006, OA-CORE-006
