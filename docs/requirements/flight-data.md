@@ -55,7 +55,9 @@
 - **OA-FLT-017** The SFDPS adapter turns one decoded message into the operations it carries and no others: the plan from the
   status, a departure from an actual departure time on an active plan, the assigned, interim and requested altitudes with
   their forms (an interim stated as none is the state "none", not a number; VFR is never a number), the controlling unit,
-  the aircraft address and the identity, and one doubt operation for fields it could not read (OA-FLT-045); each
+  the aircraft address and the identity, one liveness operation for a message that states the plan proposed or active
+  (the flight source still reports the flight; no plan field, applied at most once in 10 s of source time for a flight;
+  OA-REG-002), and one doubt operation for fields it could not read (OA-FLT-045); each
   carries the message's own time and the time it was received.
 - **OA-FLT-018** A controlling unit the FAA gives as unknown makes no owner operation, a handoff `receivingUnit` with no event
   makes no handoff operation, and a handoff event missing a unit it needs makes none; each is counted, and the owner or handoff is marked in

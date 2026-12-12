@@ -101,10 +101,14 @@ const MSAW_PIXELS: &str = "a427442ea6bcaaa8633af89de74b146a3e7f0ef67b8afe4f5687b
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame report the CLI writes prints `open_evicted: 0` in each
 // frame's conflict-alert counters, and the digest takes the report. With that one line cut from the
 // report the old values come back exactly (checked): 21bfe557...90bf (session) and c196f6f5...6e09 (msaw).
+// Re-recorded (12 Dec 2026, OA-REG-002): the frame report prints the flight statistics, whose refusal
+// table gained 13 slots for the liveness operation. With the last 13 values of that one array cut from each
+// frame report, the old values come back exactly (checked): 4d8e4ce5c77441ab42bdb4c9b717d672641eadb1ecc2a8932a290a40ee7a9c78 (session) and
+// 4c40886281a2edab67e86880f39aa9bb33de2c2505cb836265e6af4c4d21de9d (msaw).
 const CLI_SESSION_FRAME_LINES: &str =
-    "4d8e4ce5c77441ab42bdb4c9b717d672641eadb1ecc2a8932a290a40ee7a9c78";
+    "e17f3fae39cfad601e0ec07d4728ffc1dfb837e6ca16580c3809b15cf0514215";
 const CLI_MSAW_FRAME_LINES: &str =
-    "4c40886281a2edab67e86880f39aa9bb33de2c2505cb836265e6af4c4d21de9d";
+    "c9bd8bf50af889611ba40a6187020afa52da6f19c65b8b07dfb4b74b17abe7cb";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -141,6 +145,19 @@ fn frame_text(frame: &impl std::fmt::Debug) -> String {
             .find("ground_transitions_applied: ")
             .expect("the next field follows");
         text.replace_range(i..to, "");
+    }
+    // The liveness operation (OA-REG-002) made the operation count 21, not 20: the refusal table in
+    // the flight statistics gained its last 13 slots, one reason's column of the new row. They are
+    // left out, so the digests recorded below stand (checked: with them out the new text hashes to
+    // the recorded values).
+    let key = "refused_by_operation_reason: [";
+    if let Some(i) = text.find(key) {
+        let open = i + key.len();
+        let close = open + text[open..].find(']').expect("the array closes");
+        let mut items: Vec<&str> = text[open..close].split(", ").collect();
+        items.truncate(items.len() - 13);
+        let kept = items.join(", ");
+        text.replace_range(open..close, &kept);
     }
     text
 }

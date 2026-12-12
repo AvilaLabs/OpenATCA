@@ -401,7 +401,7 @@ mod encoding_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod counter_tests {
     use super::*;
-    use oa_flight::{key_gufi, OP_OWNER, OP_TYPE};
+    use oa_flight::{key_gufi, OP_LIVE, OP_OWNER, OP_TYPE};
 
     fn op(outcome: Outcome, kind: u8) -> Observation {
         Observation::Operation(OperationObservation {
@@ -497,12 +497,17 @@ mod counter_tests {
             inputs: Vec::new(),
             sink: &mut sink,
         };
-        assert_eq!(usize::from(OP_TYPE) + 1, OP_COUNT);
+        assert_eq!(usize::from(OP_LIVE) + 1, OP_COUNT);
         audit_emit(&mut audit, op(Outcome::Applied, OP_TYPE)).unwrap();
         audit_emit(&mut audit, op(Outcome::Refused(2), OP_TYPE)).unwrap();
         assert_eq!(audit.stats.operations_applied[usize::from(OP_TYPE)], 1);
         assert_eq!(audit.stats.operations_refused[usize::from(OP_TYPE)][2], 1);
         assert_eq!(audit.stats.operations_applied[usize::from(OP_TYPE) - 1], 0);
+        // The liveness operation is the last code and has its own counters.
+        audit_emit(&mut audit, op(Outcome::Applied, OP_LIVE)).unwrap();
+        audit_emit(&mut audit, op(Outcome::Unchanged, OP_LIVE)).unwrap();
+        assert_eq!(audit.stats.operations_applied[usize::from(OP_LIVE)], 1);
+        assert_eq!(audit.stats.operations_applied[usize::from(OP_TYPE)], 1);
     }
 
     #[test]

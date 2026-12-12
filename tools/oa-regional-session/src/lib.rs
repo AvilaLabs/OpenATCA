@@ -8,6 +8,7 @@
 //! let _unchecked = oa_regional_session::surveillance::surveillance_enable_msaw;
 //! ```
 
+mod active_leg;
 pub mod alert_control;
 mod block_grid;
 mod block_marks;

@@ -1529,6 +1529,29 @@ pub(crate) struct PreparedRouteIssue {
     clearance: t::Clearance,
     eta_target: t::EtaTarget,
     points: Vec<t::RoutePoint>,
+    /// The index of the next fix when the cursor was derived from the track (no source cursor):
+    /// the route's payload digest and the index, which the probe holds for the next cycle.
+    derived_leg: Option<([u8; 32], usize)>,
+}
+
+impl PreparedRouteIssue {
+    /// The route digest and next-fix index of a derived cursor, `None` for a source cursor or none.
+    pub(crate) fn derived_leg(&self) -> Option<([u8; 32], usize)> {
+        self.derived_leg
+    }
+
+    /// Whether the flight has a cursor, from its source or derived.
+    pub(crate) fn has_cursor(&self) -> bool {
+        self.route_cursor.is_some()
+    }
+}
+
+/// How a flight with no source cursor is given one (`active_leg`, OA-REG-073): the lateral limit
+/// of the route conformance in metres, and the leg held from the last cycle.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LegDerive {
+    pub(crate) limit_m: f64,
+    pub(crate) held: Option<([u8; 32], usize)>,
 }
 
 pub(crate) fn prepared_input(prepared: &PreparedRouteIssue) -> t::TrajectoryIssueInput<'_> {
@@ -1622,6 +1645,20 @@ pub(crate) fn prepare_route_issue(
     observed: &ObservedTrack,
     cutoff_ns: i64,
     frame_sequence: u64,
+) -> Result<PreparedRouteIssue, RouteRefusal> {
+    prepare_route_issue_with_leg(store, view, observed, cutoff_ns, frame_sequence, None)
+}
+
+/// As [`prepare_route_issue`], and a flight whose source sent no cursor is given one derived from
+/// the track against its route when `derive` says how (the conformance's own search and limit);
+/// with none derivable the cursor stays missing and the predictor answers `ActiveLegUnknown`.
+pub(crate) fn prepare_route_issue_with_leg(
+    store: &RouteStore,
+    view: &SharedFlightView,
+    observed: &ObservedTrack,
+    cutoff_ns: i64,
+    frame_sequence: u64,
+    derive: Option<LegDerive>,
 ) -> Result<PreparedRouteIssue, RouteRefusal> {
     let cutoff_ms = ms(cutoff_ns)?;
     if !flight_view_in_cutoff(view, cutoff_ms) {
@@ -1774,6 +1811,36 @@ pub(crate) fn prepare_route_issue(
         vertical_rate_fpm: observed.vertical_rate_fpm,
         groundspeed_mmps: speed as u32,
     };
+    let mut derived_leg = None;
+    let cursor = match cursor {
+        Some(source) => Some(source),
+        None => derive.and_then(|d| {
+            let payload = revision.evidence.payload_sha256;
+            let held = d.held.filter(|(held, _)| *held == payload).map(|(_, i)| i);
+            let position = oa_route_conform::LatLon::new(
+                f64::from(observed.lat_e7) / 1e7,
+                f64::from(observed.lon_e7) / 1e7,
+            )
+            .ok()?;
+            let next = crate::active_leg::next_fix_index(
+                &points,
+                position,
+                f64::from(observed.r95_mm) / 1000.0,
+                d.limit_m,
+                held,
+            )?;
+            derived_leg = Some((payload, next));
+            Some(t::ActiveRouteCursor {
+                source_ms: newest_source_ms,
+                available_ms: cutoff_ms,
+                message_id: frame_sequence,
+                route_payload_sha256: payload,
+                key,
+                next_fix: points.get(next)?.fix,
+                reserved: [0; 5],
+            })
+        }),
+    };
     // An owner marked in doubt is reported as unknown, which the predictor already degrades on.
     let owner_in_doubt = view.in_doubt(oa_flight::DOUBT_OWNER);
     let owner = t::OwnerProvenance {
@@ -1827,6 +1894,7 @@ pub(crate) fn prepare_route_issue(
             fix: target,
         },
         points,
+        derived_leg,
     })
 }
 
@@ -1839,6 +1907,33 @@ pub fn route_issue(
     frame_sequence: u64,
 ) -> Result<t::TrajectoryIssueOutput, RouteRefusal> {
     let prepared = prepare_route_issue(store, view, observed, cutoff_ns, frame_sequence)?;
+    Ok(t::issue_trajectory(&prepared_input(&prepared)))
+}
+
+/// As [`route_issue`], and a flight whose source sent no cursor is given one derived from the track
+/// against its route, as the conflict probe does (`active_leg`): the leg nearest the track, within
+/// the route conformance's `lateral_limit_m` less the track's own radius. With no leg the cursor is
+/// missing and the issue answers `ActiveLegUnknown`.
+pub fn route_issue_deriving_leg(
+    store: &RouteStore,
+    view: &SharedFlightView,
+    observed: &ObservedTrack,
+    cutoff_ns: i64,
+    frame_sequence: u64,
+    lateral_limit_m: f64,
+) -> Result<t::TrajectoryIssueOutput, RouteRefusal> {
+    let derive = LegDerive {
+        limit_m: lateral_limit_m,
+        held: None,
+    };
+    let prepared = prepare_route_issue_with_leg(
+        store,
+        view,
+        observed,
+        cutoff_ns,
+        frame_sequence,
+        Some(derive),
+    )?;
     Ok(t::issue_trajectory(&prepared_input(&prepared)))
 }
 

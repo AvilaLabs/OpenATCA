@@ -155,6 +155,7 @@ fn op_slot(op: &FlightOperation) -> usize {
         FlightOperation::Handoff { .. } => 16,
         FlightOperation::HandoffByKey { .. } => 17,
         FlightOperation::SetAircraftType { .. } => 18,
+        FlightOperation::Live => 19,
     }
 }
 
@@ -225,6 +226,7 @@ fn flight_ops() -> Vec<(FlightOperation, Vec<u8>)> {
             key_b(B::default().u8(12)).raw(&seq::<8>(90)).done(),
         ),
         (FlightOperation::SetAddress, vec![13]),
+        (FlightOperation::Live, vec![19]),
         (
             FlightOperation::SetAircraftType { code: *b"B738" },
             B::default().u8(18).raw(b"B738").done(),
@@ -284,7 +286,7 @@ fn every_flight_operation_and_handoff_operation_has_its_exact_bytes() {
         rows.iter()
             .map(|(op, _)| op_slot(op))
             .collect::<BTreeSet<_>>(),
-        (0..19).collect()
+        (0..20).collect()
     );
     for (op, bytes) in &rows {
         let framed = B::default().u8(3).raw(bytes).done();
@@ -641,9 +643,9 @@ fn unknown_tags_and_bad_flags_are_refused_with_their_names() {
         CodecError::UnknownTag("event kind", 9),
     );
     refuses(
-        &at(&[3, 19]),
+        &at(&[3, 20]),
         decode_event,
-        CodecError::UnknownTag("flight operation", 19),
+        CodecError::UnknownTag("flight operation", 20),
     );
     refuses(
         &at(&[3, 16, 6]),

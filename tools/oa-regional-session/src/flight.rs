@@ -8,8 +8,8 @@ use oa_flight::{
     Outcome, Stamp, ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_HANDOFF, DOUBT_OWNER,
     HO_ACCEPTED, HO_NONE, HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE,
     OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
-    OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_SET_PLAN,
-    OP_TYPE, REM_RETIRED, R_COUNT, ST_ACTIVE, ST_PROPOSED,
+    OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER,
+    OP_SET_PLAN, OP_TYPE, REM_RETIRED, R_COUNT, ST_ACTIVE, ST_PROPOSED,
 };
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
@@ -934,6 +934,7 @@ fn flight_apply_validated_event(
             Some(event.identity.aircraft_address),
             None,
         ),
+        FlightOperation::Live => (OP_LIVE, 0, [0; 12], None, [0; 8], [0; 8], None, None),
         FlightOperation::SetAircraftType { .. } => {
             (OP_TYPE, 0, [0; 12], None, [0; 8], [0; 8], None, None)
         }

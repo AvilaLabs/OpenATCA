@@ -644,3 +644,59 @@ fn a_clearance_or_owner_in_doubt_is_never_issued_as_a_sure_value() {
     assert_ne!(out.model_flags & t::MODEL_OWNER_UNKNOWN, 0);
     assert_eq!(out.model_flags & t::MODEL_CLEARANCE_UNAVAILABLE, 0);
 }
+
+// Derivation: the synthetic route is FIXA (41.0 N, 87.0 W) to FIXB (41.0 N, 85.0 W), 168 km. A
+// track at 86.5 W on the line is inside the one leg, whose end is FIXB; the source sent no cursor, so
+// the issue has none unless the leg is derived from the track. A track 22 km north of the line (41.2 N,
+// 100 m of radius) is outside a 5 km limit: no leg, so no cursor and no guess. A track west of the
+// first point is behind it: not on the route, no leg.
+// REQ: OA-FLT-062
+#[test]
+fn a_flight_with_no_source_cursor_is_given_the_leg_its_track_is_on_or_none() {
+    use oa_flight::trajectory::{Availability, Refusal};
+    let gufi = 0x5151;
+    let store = store_with_route(gufi, PLAN);
+    let track = |lat_e7: i32, lon_e7: i32| ObservedTrack {
+        lat_e7,
+        lon_e7,
+        ..observed()
+    };
+    let issue = |track: &ObservedTrack, limit: Option<f64>| {
+        let flight = view(gufi, PLAN);
+        match limit {
+            Some(limit_m) => oa_regional_session::route::route_issue_deriving_leg(
+                &store,
+                &flight,
+                track,
+                10_000_000_000,
+                1,
+                limit_m,
+            ),
+            None => route_issue(&store, &flight, track, 10_000_000_000, 1),
+        }
+        .expect("the route is selected")
+    };
+    // No cursor from the source and no limit given: the predictor does not know the leg.
+    let on_line = track(410_000_000, -865_000_000);
+    let none = issue(&on_line, None);
+    assert_eq!(none.horizons[0].available, Availability::Unavailable);
+    assert_eq!(none.horizons[0].refusal, Refusal::ActiveLegUnknown);
+    // The same track with the limit: the leg is derived and the predictor goes on.
+    let derived = issue(&on_line, Some(5_000.0));
+    // (The fixture states no clearance, so the issue goes on to the next refusal: the clearance
+    // form. The leg is known, which is what is under test.)
+    assert_ne!(derived.horizons[0].refusal, Refusal::ActiveLegUnknown);
+    assert_eq!(
+        derived.horizons[0].refusal,
+        Refusal::UnsupportedClearanceForm
+    );
+    // Off the route by more than the limit, and behind the first point: no leg.
+    for (lat_e7, lon_e7) in [(412_000_000, -865_000_000), (410_000_000, -880_000_000)] {
+        let out = issue(&track(lat_e7, lon_e7), Some(5_000.0));
+        assert_eq!(
+            out.horizons[0].refusal,
+            Refusal::ActiveLegUnknown,
+            "{lat_e7} {lon_e7}"
+        );
+    }
+}

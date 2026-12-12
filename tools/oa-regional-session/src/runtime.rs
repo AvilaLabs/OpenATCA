@@ -99,7 +99,19 @@ struct CurrentFlightView {
     /// than this row.
     view: Option<u32>,
     identity_corroborated: bool,
+    /// `GATE_*` bits of the association, set only when the run counts them (see
+    /// [`regional_enable_association_tally`]).
+    gates: u8,
 }
+
+/// The track's flight matched on callsign and centre, freshness aside.
+const GATE_MATCHED: u8 = 1;
+/// The track's flight matched, and its last flight message is fresh.
+const GATE_FRESH: u8 = 2;
+/// The track's address has exactly one plan claimant.
+const GATE_CLAIMED: u8 = 4;
+/// The track's flight is corroborated (matched, fresh, active or departed, its key its own).
+const GATE_CORROBORATED: u8 = 8;
 
 /// The buffers one cutoff fills and no result keeps: the flight views of one address query, the
 /// per-track flight views, the controller views being built and the index `current_views` sorts.
@@ -4434,6 +4446,12 @@ fn execute(
         .unwrap_or_else(|| Box::new(RuntimeFrameBuffers::new(&runtime.profile)));
     buffers.clear();
     stage_clock::leave(setup_mark);
+    let tally_on = runtime
+        .probe_workspace
+        .lock()
+        .map_err(|_| "conflict probe workspace is unavailable")?
+        .tally()
+        .is_some();
     let (mut surveillance, current_flight_views, corroborated_views, views) = {
         let mut views = std::mem::take(&mut buffers.flight_views);
         let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
@@ -4476,6 +4494,20 @@ fn execute(
                 && candidate.is_some_and(|view| {
                     flight_identity_matches(observed, observation, &view, runtime_centre, freshness)
                 });
+            // The counting run asks the same question with the lease taken as fresh, to say how
+            // many flights the lease alone holds back.
+            let gates = if tally_on && plan_found_alone(result) {
+                let fresh_now = FlightFreshness {
+                    last_receipt_ns: Some(flight_liveness_now_ns),
+                    ..freshness
+                };
+                let matched = candidate.is_some_and(|view| {
+                    flight_identity_matches(observed, observation, &view, runtime_centre, fresh_now)
+                });
+                (u8::from(matched) * GATE_MATCHED) | (u8::from(identity_matched) * GATE_FRESH)
+            } else {
+                0
+            };
             // Two live plans with one callsign, departure and arrival (`C_TFMS_KEY_TWICE`): which
             // of them the aircraft flies is open, the same doubt as two claimants of its address, so
             // neither plan is drawn and the block says `FP?`.
@@ -4518,6 +4550,7 @@ fn execute(
                 result,
                 view: place,
                 identity_corroborated,
+                gates,
             });
             Ok(oa_display::core::traffic::TrafficBlockPolicy {
                 address: observed.address,
@@ -4592,6 +4625,7 @@ fn execute(
         performance.map_or(0, |rows| rows.len().min(runtime.profile.max_flights)),
     );
     let mut flight_correlation = FlightCorrelationSummary::default();
+    let mut gate_rows: Vec<(u32, u8)> = Vec::new();
     let rows_mark = stage_clock::enter(Stage::FlightRows);
     for (index, observed) in surveillance.tracks.iter().enumerate() {
         let current = current_flight_views
@@ -4599,6 +4633,14 @@ fn execute(
             .filter(|row| row.address == observed.address)
             .ok_or("traffic and flight-view rows are not aligned")?;
         let result = current.result;
+        if tally_on {
+            gate_rows.push((
+                observed.address,
+                current.gates
+                    | (u8::from(plan_found_alone(result)) * GATE_CLAIMED)
+                    | (u8::from(current.identity_corroborated) * GATE_CORROBORATED),
+            ));
+        }
         let mut row = FlightEvidence {
             address: observed.address,
             claimants: result.claimants,
@@ -4722,6 +4764,26 @@ fn execute(
         flights.push(row);
     }
     stage_clock::leave(rows_mark);
+    if tally_on {
+        let mut workspace = runtime
+            .probe_workspace
+            .lock()
+            .map_err(|_| "conflict probe workspace is unavailable")?;
+        if let Some(tally) = workspace.tally_mut() {
+            for (address, bits) in gate_rows {
+                for (bit, set) in [
+                    (GATE_CLAIMED, &mut tally.claimed),
+                    (GATE_MATCHED, &mut tally.matched),
+                    (GATE_FRESH, &mut tally.fresh),
+                    (GATE_CORROBORATED, &mut tally.corroborated),
+                ] {
+                    if bits & bit != 0 {
+                        set.insert(address);
+                    }
+                }
+            }
+        }
+    }
     // The controller views are built in the spare buffer and swapped in only when they are whole:
     // a refusal leaves the views of the last frame, as it did, and the spare is dropped with the
     // buffers.
@@ -4845,7 +4907,11 @@ fn execute(
             &surveillance.tracks,
             batch.receipt_ns,
             runtime.frame_sequence,
-            (&runtime.sua_volumes, runtime.sua_not_loaded),
+            (
+                &runtime.sua_volumes,
+                runtime.sua_not_loaded,
+                surveillance::route_conform_limit_m(&runtime.surveillance),
+            ),
             &mut workspace,
         )
     };
@@ -5632,6 +5698,30 @@ pub fn regional_enable_synthetic_msaw(runtime: &mut RegionalRuntime) -> Result<(
         runtime.profile.surveillance.max_frames,
     )?;
     regional_attach_msaw(runtime, service)
+}
+
+/// Starts counting, over the run, the distinct flights (by Mode S address) at each gate of the
+/// association of a track to its flight and of the conflict probe. Off by default: nothing is
+/// held, and no frame byte moves, without it.
+pub fn regional_enable_association_tally(runtime: &mut RegionalRuntime) -> Result<(), String> {
+    runtime
+        .probe_workspace
+        .lock()
+        .map_err(|_| "conflict probe workspace is unavailable")?
+        .enable_tally();
+    Ok(())
+}
+
+/// The distinct flights counted at each gate so far, `None` when the tally is off.
+pub fn regional_association_tally(
+    runtime: &RegionalRuntime,
+) -> Result<Option<probe_cycle::ProbeTally>, String> {
+    Ok(runtime
+        .probe_workspace
+        .lock()
+        .map_err(|_| "conflict probe workspace is unavailable")?
+        .tally()
+        .cloned())
 }
 
 /// What the route conformance did on the newest cutoff, `None` when it is off (OA-REG-097).
@@ -6918,6 +7008,108 @@ mod transaction_tests {
             .surveillance
             .traffic_stats
             .is_some_and(|stats| stats.full_blocks == 0));
+    }
+
+    fn live_frame(
+        engine: &mut RegionalRuntime,
+        (gufi, address): (u128, u32),
+        receipt_ns: i64,
+        source_ns: i64,
+        sequence: u64,
+    ) -> RegionalFrame {
+        regional_step(
+            engine,
+            &ReceiptBatch {
+                receipt_ns,
+                source_clock_regressions: 0,
+                events: vec![NormalizedEvent {
+                    receipt_ns,
+                    input_receipt_ns: receipt_ns,
+                    source_ns,
+                    sequence,
+                    source_message_id: None,
+                    source: SourceKind::Flight,
+                    identity: Identity {
+                        flight_gufi: gufi,
+                        aircraft_address: address,
+                    },
+                    centre: *b"ZAU\0",
+                    kind: EventKind::Flight(FlightOperation::Live),
+                }],
+            },
+        )
+        .unwrap()
+    }
+
+    // Derivation: a flight source message for the flight with a time at least 10 s after the last
+    // counted (OA-REG-002, ours: `oa_flight::LIVE_STEP_MS`) is an applied operation, so it
+    // renews the lease at its receipt when the source time is within the 120 s drop time of the
+    // receipt. The same time again, a time 9.999 s later and an earlier time restate: no lease
+    // renewal, and the stamp does not move back (a later time of exactly 10 s over the first is
+    // applied). A time at least 10 s later but older than 120 s at its receipt is applied and
+    // leaves the lease where it was (`flight_source_is_current`). The plan fields are checked at
+    // the table (`liveness_never_changes_a_plan_field`).
+    // REQ: OA-REG-002
+    #[test]
+    fn a_later_flight_source_message_renews_the_lease_and_a_restatement_does_not() {
+        let base = 1_800_000_000_000_000_000i64;
+        let s = surveillance::SECOND_NS;
+        let (gufi, address) = (
+            0x1000_0000_0000_0000_0000_0000_0000_0001u128,
+            0x00ab_cdefu32,
+        );
+        let mut runtime = runtime_with_centre(*b"ZAU\0");
+        seeded_claim_frame(&mut runtime, &[(gufi, address, *b"ZAU\0")], base);
+        let lease = |runtime: &RegionalRuntime| {
+            runtime
+                .known_flights
+                .first()
+                .unwrap()
+                .last_consumed_receipt_ns
+        };
+        let outcome = |frame: &RegionalFrame| {
+            frame
+                .flight_operations
+                .iter()
+                .find_map(|o| o.operation)
+                .unwrap()
+        };
+        assert_eq!(lease(&runtime), Some(base));
+        let first = base + 30 * s;
+        let key = (gufi, address);
+        // A later time renews the lease at the receipt.
+        let frame = live_frame(&mut runtime, key, first, first, 10);
+        assert_eq!(outcome(&frame), oa_flight::Outcome::Applied);
+        assert_eq!(lease(&runtime), Some(first));
+        // The same time again, a time 9.999 s later and an earlier time do not.
+        for (receipt, source, sequence) in [
+            (first + s, first, 11),
+            (first + 12 * s, first + 9_999 * (s / 1_000), 12),
+            (first + 13 * s, first - 5 * s, 13),
+        ] {
+            let frame = live_frame(&mut runtime, key, receipt, source, sequence);
+            assert_eq!(outcome(&frame), oa_flight::Outcome::Unchanged, "{source}");
+            assert_eq!(lease(&runtime), Some(first), "{source}");
+        }
+        // Exactly 10 s over the stamp (which the earlier times did not move back) renews it.
+        let frame = live_frame(&mut runtime, key, first + 14 * s, first + 10 * s, 14);
+        assert_eq!(outcome(&frame), oa_flight::Outcome::Applied);
+        assert_eq!(lease(&runtime), Some(first + 14 * s));
+        // Applied, but its source is older than the drop time at its receipt: no renewal.
+        // (Frames are at most 60 s apart: the clock is brought up with restatements of the stamp.)
+        for (i, step) in [60, 110, 160].into_iter().enumerate() {
+            let frame = live_frame(
+                &mut runtime,
+                key,
+                first + step * s,
+                first + 10 * s,
+                15 + i as u64,
+            );
+            assert_eq!(outcome(&frame), oa_flight::Outcome::Unchanged);
+        }
+        let frame = live_frame(&mut runtime, key, first + 170 * s, first + 25 * s, 20);
+        assert_eq!(outcome(&frame), oa_flight::Outcome::Applied);
+        assert_eq!(lease(&runtime), Some(first + 14 * s));
     }
 
     // Kills the same-value stale restatement mutation that refreshed a flight's lease.
@@ -9031,10 +9223,11 @@ mod memory_guard_tests {
         }
         assert_eq!(report.prefaulted_bytes, reserved - used);
         // 512 bytes more than before the aircraft type (OA-FLT-072): 16 flight slots, each 32 bytes
-        // larger (768 to 800).
+        // larger (768 to 800). Another 256 for the liveness stamp (OA-REG-002): the same 16 slots,
+        // each 16 bytes larger (800 to 816).
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_616_352, 64, 8_616_288)
+            (8_616_608, 64, 8_616_544)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -9091,7 +9284,8 @@ mod memory_guard_tests {
         let reserved = reserved_bytes(&mut on) + reserved_bytes(&mut *probe);
         let prefaulted =
             prefault_all(&mut on).prefaulted_bytes + prefault_all(&mut *probe).prefaulted_bytes;
-        assert_eq!((reserved, prefaulted), (9_066_784, 9_066_720));
+        // 256 bytes more for the liveness stamp: 16 flight slots of 16 bytes (OA-REG-002).
+        assert_eq!((reserved, prefaulted), (9_067_040, 9_066_976));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="
@@ -9491,6 +9685,7 @@ mod quick_look_detail_tests {
             result,
             view,
             identity_corroborated: view.is_some(),
+            gates: 0,
         };
         let views = std::cell::RefCell::new(vec![
             row(1, None),
