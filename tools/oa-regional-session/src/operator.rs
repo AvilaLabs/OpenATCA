@@ -1430,7 +1430,22 @@ impl SessionRunner {
         })
     }
 
+    /// Waits for every command still shown as recording to be on disk and shows its result, so
+    /// the session does not end with a row that reads as not accepted for a record that is.
+    fn drain_recordings(&mut self) {
+        let until = Instant::now() + std::time::Duration::from_secs(30);
+        while !self.recording.is_empty() && Instant::now() < until {
+            if self.poll_recordings().is_err() {
+                break;
+            }
+            if !self.recording.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+
     fn finish_log(&mut self) -> Result<(), String> {
+        self.drain_recordings();
         if let Some(line) = self.fill.closing_line() {
             eprintln!("{line}");
         }
@@ -4013,6 +4028,11 @@ pub fn run_script_session_with_files(
         },
     )?;
     runner.set_aside = set_aside;
+    // A script has no operator to see a recording mark: its audit sync runs in the step, so a
+    // command's row is its result and the journal does not depend on the speed of the disk.
+    if let Some(log) = runner.log.as_mut() {
+        log.sync_beside_step();
+    }
     let result = (|| {
         for action in actions {
             let quit = runner.action(action, clock_stamp(runner.wall_start)?)?;
