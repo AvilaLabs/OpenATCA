@@ -439,6 +439,10 @@ pub struct WholeNasConfig {
     /// Write `memory-series.tsv` to `record`: the process and every itemised structure once a
     /// minute of updates.
     pub memory_series: bool,
+    /// How often the surveillance source reports, in milliseconds, as the run declares it: the
+    /// conflict probe predicts from a track no older than the larger of 5 s and twice this
+    /// (OA-REG-073). The default is live ADS-B at 1 s.
+    pub source_interval_ms: i64,
 }
 
 impl Default for WholeNasConfig {
@@ -459,6 +463,7 @@ impl Default for WholeNasConfig {
             safety_digest: false,
             grade_files: false,
             memory_series: false,
+            source_interval_ms: oa_regional_session::route::LIVE_ADSB_INTERVAL_MS,
         }
     }
 }
@@ -807,6 +812,10 @@ impl Stepper<'_> {
             msaw,
             self.config.keep_background_cache,
             self.config.real.as_ref(),
+        )?;
+        oa_regional_session::runtime::regional_set_source_interval_ms(
+            &mut runtime,
+            self.config.source_interval_ms,
         )?;
         if self.config.memory {
             let mut sampler = MemorySampler::new();
@@ -2391,6 +2400,7 @@ mod tests {
             safety_digest: false,
             grade_files: false,
             memory_series: false,
+            ..WholeNasConfig::default()
         };
         let run = run_whole_nas_events(&config, feed_seconds(&[1, 2, 3, 4, 5, 6])).unwrap();
         let seconds: Vec<u32> = run.updates.iter().map(|u| u.second).collect();

@@ -1504,6 +1504,32 @@ fn clearance_value(view: &SharedFlightView) -> t::Clearance {
     }
 }
 
+/// The least a track may age, in milliseconds, before the probe will not predict from it: the
+/// bound of a source that reports every second (OA-REG-073, Connor 12 Dec 2026).
+pub const MIN_TRACK_AGE_MS: i64 = 5_000;
+/// A track is stale once its age is over this many of its source's expected update intervals.
+pub const STALE_INTERVALS: i64 = 2;
+/// Live ADS-B and MLAT report about once a second (**ours**, a feed's own rate; no radar scan).
+pub const LIVE_ADSB_INTERVAL_MS: i64 = 1_000;
+/// An en-route radar turns about once in 12 s (**Estimate**: the 12 s is the usual long-range
+/// antenna period, recalled and not yet checked against a published FAA figure; next step: cite
+/// the ARSR performance specification or the FAA en-route surveillance order for the period).
+pub const EN_ROUTE_RADAR_INTERVAL_MS: i64 = 12_000;
+/// The thinned adsb.lol archive keeps a report at most every 20 s on a straight, level flight
+/// (measured per aircraft over the ZJX hour of 10 Dec 2026, OA-REG-097).
+pub const ADSBLOL_ARCHIVE_INTERVAL_MS: i64 = 20_000;
+
+/// The oldest a track may be at the cutoff and still be predicted from: the larger of
+/// [`MIN_TRACK_AGE_MS`] and [`STALE_INTERVALS`] of the source's declared update interval.
+pub const fn max_track_age_ms(source_interval_ms: i64) -> i64 {
+    let scaled = source_interval_ms.saturating_mul(STALE_INTERVALS);
+    if scaled > MIN_TRACK_AGE_MS {
+        scaled
+    } else {
+        MIN_TRACK_AGE_MS
+    }
+}
+
 // A7.2: cold one-receipt adapter value, used only to call both pure issue-time modes on identical inputs.
 pub(crate) struct PreparedRouteIssue {
     key: t::FlightKey,
@@ -1525,6 +1551,12 @@ impl PreparedRouteIssue {
     /// The route digest and next-fix index of a derived cursor, `None` for a source cursor or none.
     pub(crate) fn derived_leg(&self) -> Option<([u8; 32], usize)> {
         self.derived_leg
+    }
+
+    /// The same issue with the oldest track it will predict from (`max_track_age_ms`).
+    pub(crate) fn with_max_track_age_ms(mut self, limit_ms: i64) -> Self {
+        self.max_track_age_ms = limit_ms;
+        self
     }
 
     /// Whether the flight has a cursor, from its source or derived.
@@ -1898,7 +1930,7 @@ pub(crate) fn prepare_route_issue_with_leg(
         key,
         route,
         cutoff_ms,
-        max_track_age_ms: 5000,
+        max_track_age_ms: max_track_age_ms(LIVE_ADSB_INTERVAL_MS),
         owner,
         route_cursor: cursor,
         track,
@@ -1921,6 +1953,21 @@ pub fn route_issue(
     frame_sequence: u64,
 ) -> Result<t::TrajectoryIssueOutput, RouteRefusal> {
     let prepared = prepare_route_issue(store, view, observed, cutoff_ns, frame_sequence)?;
+    Ok(t::issue_trajectory(&prepared_input(&prepared)))
+}
+
+/// As [`route_issue`], with the oldest track the issue predicts from set by the run's declared
+/// update interval for its surveillance source ([`max_track_age_ms`]), as the conflict probe does.
+pub fn route_issue_for_source(
+    store: &RouteStore,
+    view: &SharedFlightView,
+    observed: &ObservedTrack,
+    cutoff_ns: i64,
+    frame_sequence: u64,
+    source_interval_ms: i64,
+) -> Result<t::TrajectoryIssueOutput, RouteRefusal> {
+    let prepared = prepare_route_issue(store, view, observed, cutoff_ns, frame_sequence)?
+        .with_max_track_age_ms(max_track_age_ms(source_interval_ms));
     Ok(t::issue_trajectory(&prepared_input(&prepared)))
 }
 

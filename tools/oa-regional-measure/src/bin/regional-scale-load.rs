@@ -25,7 +25,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--then FILE ...] [--receive-window START,END] [--memory-series] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -94,6 +94,8 @@ struct Args {
     /// `--receive-window START,END` (UTC epoch seconds): the half-open interval the whole-NAS run reads of the clip and of the SFDPS.
     receive_window: Option<(i64, i64)>,
     memory_series: bool,
+    /// `--source-interval-ms N`: how often the surveillance source reports (default live ADS-B, 1,000).
+    source_interval_ms: i64,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -181,6 +183,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         memory_series: false,
         grade_files: false,
         receive_window: None,
+        source_interval_ms: oa_regional_session::route::LIVE_ADSB_INTERVAL_MS,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -246,6 +249,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--grade-files" => out.grade_files = true,
             "--receive-window" => out.receive_window = Some(receive_window(args.next())?),
             "--memory-series" => out.memory_series = true,
+            "--source-interval-ms" => out.source_interval_ms = number(args.next())?,
             "--record" => {
                 out.record = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
             }
@@ -490,6 +494,7 @@ fn whole_nas(args: &Args) -> ExitCode {
         safety_digest: args.safety_digest,
         grade_files: args.grade_files,
         memory_series: args.memory_series,
+        source_interval_ms: args.source_interval_ms,
         from_s: args.clip.from_s,
         to_s: args.clip.to_s,
         size: args.clip.size.unwrap_or(FRAME_SIZE),

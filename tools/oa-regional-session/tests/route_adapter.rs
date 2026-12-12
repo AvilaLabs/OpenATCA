@@ -721,3 +721,51 @@ fn a_flight_with_no_source_cursor_is_given_the_leg_its_track_is_on_or_none() {
         );
     }
 }
+
+// A track is stale once its age at the cutoff is over the larger of 5 s and twice its source's
+// declared update interval (OA-REG-073, Connor 12 Dec 2026). The age is the cutoff less the
+// newest source time.
+// Kills mutation: `>=` for `>` at the limit, a limit that ignores the interval, or one that
+// shrinks below 5 s.
+// REQ: OA-REG-073
+#[test]
+fn a_track_is_stale_only_past_the_larger_of_five_seconds_and_twice_its_sources_interval() {
+    use oa_flight::trajectory::Refusal;
+    use oa_regional_session::route::{
+        route_issue_for_source, ADSBLOL_ARCHIVE_INTERVAL_MS, EN_ROUTE_RADAR_INTERVAL_MS,
+        LIVE_ADSB_INTERVAL_MS,
+    };
+    let gufi = 0x5252;
+    let store = store_with_route(gufi, PLAN);
+    let cutoff_ns = 100_000_000_000;
+    let stale = |interval_ms: i64, age_ms: i64| {
+        let track = ObservedTrack {
+            state_ns: cutoff_ns,
+            newest_source_ns: cutoff_ns - age_ms * 1_000_000,
+            ..observed()
+        };
+        let out = route_issue_for_source(
+            &store,
+            &view(gufi, PLAN),
+            &track,
+            cutoff_ns,
+            1,
+            interval_ms,
+        )
+        .expect("the route is selected");
+        out.horizons[0].refusal == Refusal::StaleTrack
+    };
+    for (interval_ms, limit_ms) in [
+        (LIVE_ADSB_INTERVAL_MS, 5_000),
+        (EN_ROUTE_RADAR_INTERVAL_MS, 24_000),
+        (ADSBLOL_ARCHIVE_INTERVAL_MS, 40_000),
+    ] {
+        assert!(!stale(interval_ms, limit_ms), "{interval_ms} at {limit_ms}");
+        assert!(
+            stale(interval_ms, limit_ms + 1),
+            "{interval_ms} at {limit_ms}.001"
+        );
+    }
+    // A source faster than 2.5 s never tightens the 5 s floor.
+    assert!(!stale(100, 5_000) && stale(100, 5_001));
+}

@@ -5821,6 +5821,23 @@ pub fn regional_enable_association_tally(runtime: &mut RegionalRuntime) -> Resul
     Ok(())
 }
 
+/// Declares the expected update interval of the run's surveillance source, in milliseconds. The
+/// conflict probe predicts from a track no older than the larger of 5 s and twice this.
+pub fn regional_set_source_interval_ms(
+    runtime: &mut RegionalRuntime,
+    interval_ms: i64,
+) -> Result<(), String> {
+    if interval_ms <= 0 {
+        return Err("source update interval must be positive".into());
+    }
+    runtime
+        .probe_workspace
+        .lock()
+        .map_err(|_| "conflict probe workspace is unavailable")?
+        .set_source_interval_ms(interval_ms);
+    Ok(())
+}
+
 /// The distinct flights counted at each gate so far, `None` when the tally is off.
 pub fn regional_association_tally(
     runtime: &RegionalRuntime,

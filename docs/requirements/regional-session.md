@@ -314,6 +314,19 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   cycle is never reported clear. While any pair is left out, the safety banner shows
   `PROBE DEGRADED: <n> PAIRS NOT EVALUATED`. While special-use volumes are not loaded, it shows
   `PROBE: SUA NOT LOADED (<k>)`.
+  - **The oldest track the probe predicts from (Connor, 12 Dec 2026, replacing the fixed 5 s).** A track is stale, and the
+    flight is not probed (`StaleTrack`), once its age at the cutoff (the cutoff less the newest source time) is over the
+    larger of `MIN_TRACK_AGE_MS` (5 s) and `STALE_INTERVALS` (2) times the expected update interval of its source
+    (`max_track_age_ms`). The interval is declared by the run for its surveillance source (`--source-interval-ms`,
+    `regional_set_source_interval_ms`), never read off the data, and defaults to `LIVE_ADSB_INTERVAL_MS`, 1 s, so live
+    ADS-B and MLAT keep 5 s. `EN_ROUTE_RADAR_INTERVAL_MS`, 12 s, gives 24 s: **Estimate**, the usual long-range antenna
+    period recalled, not yet checked against a published FAA figure; next step: cite the ARSR performance specification
+    or the FAA en-route surveillance order. `ADSBLOL_ARCHIVE_INTERVAL_MS`, 20 s, gives 40 s: the longest gap the thinned
+    archive leaves on a straight, level flight, measured per aircraft over the ZJX hour of 10 Dec 2026 (OA-REG-097).
+    The predictor starts from the tracker's state at the cutoff and models no forward uncertainty (the loss test is the
+    fixed 9,260 m and 1,000 ft), so an older track is not given a wider buffer: that is open, see OA-REG-097. Test
+    (`a_track_is_stale_only_past_the_larger_of_five_seconds_and_twice_its_sources_interval`): 5 s against 5.001 s at 1 s,
+    24 s against 24.001 s at 12 s, 40 s against 40.001 s at 20 s, and a 0.1 s source never below 5 s.
   - **The active leg (row w2-51, ours).** The trajectory predictor needs the next fix of the route a flight is flying to
     (an `ActiveRouteCursor`). SFDPS names none, and no recorded or demo path sets one: only a Route-source
     `ActiveCursor` event does, and only tests make it. When the source sent no cursor for a flight, the probe derives

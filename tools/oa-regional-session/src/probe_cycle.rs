@@ -702,6 +702,9 @@ pub struct ProbeWorkspace {
     leg_hold: BTreeMap<u32, ([u8; 32], usize)>,
     /// Distinct flights seen at each gate, kept only when a measurement turns it on.
     tally: Option<Box<ProbeTally>>,
+    /// The expected update interval of the surveillance source, declared by the run
+    /// (`route::max_track_age_ms` turns it into the oldest track the probe predicts from).
+    source_interval_ms: i64,
     capacity: usize,
     pair_capacity: usize,
     /// Segment solves a cycle may charge, at most what the storage was sized for.
@@ -936,6 +939,11 @@ pub fn rank(sorted: &[i64], num: usize, den: usize) -> i64 {
 }
 
 impl ProbeWorkspace {
+    /// Declares how often the surveillance source reports (OA-REG-073); never read off the data.
+    pub fn set_source_interval_ms(&mut self, interval_ms: i64) {
+        self.source_interval_ms = interval_ms;
+    }
+
     /// Starts counting the distinct flights at each gate.
     pub fn enable_tally(&mut self) {
         self.tally.get_or_insert_with(Box::default);
@@ -965,6 +973,7 @@ impl ProbeWorkspace {
         Self {
             leg_hold: BTreeMap::new(),
             tally: None,
+            source_interval_ms: route::LIVE_ADSB_INTERVAL_MS,
             capacity,
             pair_capacity,
             solve_budget,
@@ -1537,6 +1546,7 @@ pub(crate) fn run_frame_cycle(
     let mut addresses: Vec<u32> = Vec::new();
     let mut newest_ns: Vec<i64> = Vec::new();
     let mut leg_hold: BTreeMap<u32, ([u8; 32], usize)> = BTreeMap::new();
+    let max_age_ms = route::max_track_age_ms(workspace.source_interval_ms);
     for (row, track) in flights.iter().zip(observed) {
         if let Some(tally) = workspace.tally.as_deref_mut() {
             let bucket = age_bucket(state_ms, track.newest_source_ns);
@@ -1577,7 +1587,8 @@ pub(crate) fn run_frame_cycle(
             cutoff_ns,
             frame_sequence,
             derive,
-        );
+        )
+        .map(|issue| issue.with_max_track_age_ms(max_age_ms));
         if let Some(tally) = workspace.tally.as_deref_mut() {
             let outcome = match &issue {
                 Ok(_) => None,
