@@ -1482,7 +1482,9 @@ pub(crate) fn run_frame_cycle(
     for (row, track) in flights.iter().zip(observed) {
         if let Some(tally) = workspace.tally.as_deref_mut() {
             let bucket = age_bucket(state_ms, track.newest_source_ns);
-            tally.track_age_all[bucket] = tally.track_age_all[bucket].saturating_add(1);
+            if let Some(count) = tally.track_age_all.get_mut(bucket) {
+                *count = count.saturating_add(1);
+            }
             let (east, north) = (i64::from(track.east_mmps), i64::from(track.north_mmps));
             tally.tracks_slow = tally
                 .tracks_slow
@@ -1531,7 +1533,9 @@ pub(crate) fn run_frame_cycle(
                 if issue.derived_leg().is_some() {
                     tally.derived_cursor.insert(track.address);
                     let bucket = age_bucket(state_ms, track.newest_source_ns);
-                    tally.track_age_leg[bucket] = tally.track_age_leg[bucket].saturating_add(1);
+                    if let Some(count) = tally.track_age_leg.get_mut(bucket) {
+                        *count = count.saturating_add(1);
+                    }
                 } else if issue.has_cursor() {
                     tally.source_cursor.insert(track.address);
                 }
