@@ -1431,10 +1431,12 @@ fn tally_reasons(
         let outcome = if probed.contains(&u32::try_from(index).unwrap_or(u32::MAX)) {
             "probed".to_owned()
         } else {
-            format!(
-                "no trajectory: {}",
-                first.unwrap_or_else(|| "no refusal in the first-horizon answer".to_owned())
-            )
+            // The step of the sampling that refuses it; the first-horizon answer when the mirror
+            // passes, which would be a difference between the two.
+            let reason = crate::conflict_probe::sample_failure(input)
+                .or(first)
+                .unwrap_or_else(|| "the sampling steps all pass".to_owned());
+            format!("no trajectory: {reason}")
         };
         *tally
             .outcomes
@@ -2026,6 +2028,27 @@ mod tests {
         assert_eq!(tally.stale_cycles.get(&11), Some(&(0, 1)));
         assert_eq!(tally.stale_cycles.get(&12), Some(&(1, 1)));
         assert_eq!(tally.not_probed, [1, 0, 0]);
+    }
+
+    // Derivation: the mirror of the sampling agrees with it: a flight the cycle takes passes every
+    // step, and one it refuses names the step that refuses it.
+    // REQ: OA-REG-073
+    #[test]
+    fn the_sampling_mirror_passes_a_probed_flight_and_names_the_step_for_a_refused_one() {
+        let points = [point(200_000_000)];
+        let good = flight(1, 0, 1_000_000, &points);
+        assert_eq!(crate::conflict_probe::sample_failure(&good), None);
+        let cycle = cycle_of(&[entry(&good)], 8, NO_VOLUMES);
+        assert_eq!(cycle.probed_flights, 1);
+        let mut still = flight(2, 0, 1_000_000, &points);
+        still.track.groundspeed_mmps = 0;
+        let reason = crate::conflict_probe::sample_failure(&still).unwrap();
+        assert!(reason.starts_with("profile eta "), "{reason}");
+        assert_eq!(cycle_of(&[entry(&still)], 8, NO_VOLUMES).probed_flights, 0);
+        let mut old = flight(3, 0, 1_000_000, &points);
+        old.max_track_age_ms = 500;
+        let reason = crate::conflict_probe::sample_failure(&old).unwrap();
+        assert!(reason.contains("StaleTrack"), "{reason}");
     }
 
     // Derivation: a track's age is the cutoff minus its newest source time, and a bucket holds the

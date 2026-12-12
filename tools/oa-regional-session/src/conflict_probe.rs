@@ -283,6 +283,60 @@ fn sample_into(
     evaluated.eta.refusal == t::Refusal::None && fill_trajectory(input, offsets, samples, out)
 }
 
+/// Which step of [`sample_into`] refuses `input`, in words, or `None` when every step passes. It
+/// runs the same steps on heap buffers, for a measurement that wants the reason a flight was not
+/// sampled; the probe itself only needs the yes or no.
+pub fn sample_failure(input: &t::TrajectoryIssueInput<'_>) -> Option<String> {
+    const EMPTY_HORIZON: t::HorizonOutput = t::HorizonOutput {
+        horizon_ms: 0,
+        predicted_time_ms: 0,
+        lat_e7: 0,
+        lon_e7: 0,
+        altitude_ft: t::NO_ALTITUDE_FT,
+        groundspeed_mmps: 0,
+        flags: 0,
+        available: t::Availability::Unavailable,
+        refusal: t::Refusal::None,
+        reserved: [0; 2],
+    };
+    let mut legs = EMPTY_ROUTE_LEGS;
+    legs.count = t::route_leg_lengths(input, &mut legs.lengths).unwrap_or(0);
+    let mut offsets = vec![0i64; t::MAX_PROFILE_SAMPLES];
+    let (profile, count) = t::trajectory_profile_offsets(input, &mut offsets);
+    if profile.eta.refusal != t::Refusal::None {
+        return Some(format!("profile eta {:?}", profile.eta.refusal));
+    }
+    let mut samples = vec![EMPTY_HORIZON; t::MAX_PAIR_PROFILE_SAMPLES];
+    let (Some(offsets), Some(samples)) = (offsets.get(..count), samples.get_mut(..count)) else {
+        return Some("profile sample count over the buffers".to_owned());
+    };
+    let evaluated = t::issue_trajectory_samples_with_legs(input, legs.as_slice(), offsets, samples);
+    if evaluated.eta.refusal != t::Refusal::None {
+        return Some(format!("samples eta {:?}", evaluated.eta.refusal));
+    }
+    if offsets.len() != samples.len() || offsets.len() < 2 {
+        return Some(format!("{} samples, fewer than two", offsets.len()));
+    }
+    if offsets.len() > oa_ca::probe::PROBE_MAX_SAMPLES {
+        return Some(format!("{} samples, over the probe's table", offsets.len()));
+    }
+    for (offset, sample) in offsets.iter().zip(samples.iter()) {
+        if sample.available != t::Availability::Available {
+            return Some(format!("a sample is unavailable: {:?}", sample.refusal));
+        }
+        if sample.horizon_ms != *offset {
+            return Some("a sample is at another offset than asked".to_owned());
+        }
+        if input.track.state_ms.checked_add(*offset) != Some(sample.predicted_time_ms) {
+            return Some("a sample's time is not the state time plus its offset".to_owned());
+        }
+        if sample.reserved != [0; 2] {
+            return Some("a sample has reserved bytes set".to_owned());
+        }
+    }
+    None
+}
+
 /// Sample one active flight into a caller-owned trajectory slot (a fixed table entry), so a cycle
 /// samples each flight once. False on any refusal.
 pub fn sample_active_trajectory_into(
