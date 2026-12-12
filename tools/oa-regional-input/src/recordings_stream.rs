@@ -1143,6 +1143,7 @@ fn stream_normalized_events_limited(
     visit: impl FnMut(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
+        &crate::input::RouteTexts,
     ) -> Result<(), String>,
 ) -> Result<NormalizedStreamSummary, String> {
     if !crate::input::is_valid_centre_code(&centre) {
@@ -2577,7 +2578,7 @@ mod tests {
                     ..H2_LIMITS
                 },
                 event_cap,
-                |_, _| Ok(()),
+                |_, _, _| Ok(()),
             )
         };
         let at = run(len, 2);
