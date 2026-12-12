@@ -268,13 +268,24 @@ fn probe_reason_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> Strin
          \x20 conflict probe, refusal kinds over the horizons and ETA of routed flights (flight-cycles, each kind once per flight per cycle): {:?}\n",
         a.not_probed[0], a.not_probed[1], a.not_probed[2], a.horizon_refusals
     );
-    let mut ages = String::new();
-    for (index, count) in a.track_age.iter().enumerate() {
-        match TRACK_AGE_EDGES_MS.get(index) {
-            Some(edge) => ages.push_str(&format!("up to {} ms {count}, ", edge)),
-            None => ages.push_str(&format!("older {count}")),
+    let buckets = |counts: &[u64]| {
+        let mut text = String::new();
+        for (index, count) in counts.iter().enumerate() {
+            match TRACK_AGE_EDGES_MS.get(index) {
+                Some(edge) => text.push_str(&format!("up to {edge} ms {count}, ")),
+                None => text.push_str(&format!("older {count}")),
+            }
         }
-    }
+        text
+    };
+    let ages = buckets(&a.track_age);
+    out.push_str(&format!(
+        "  conflict probe, age of the track at the cutoff, every track at every cycle (track-cycles, {} of them slower than 20 m/s): {}\n\
+         \x20 conflict probe, age of the track at the cutoff, flights with a cursor derived from the track (flight-cycles): {}\n",
+        a.tracks_slow,
+        buckets(&a.track_age_all),
+        buckets(&a.track_age_leg),
+    ));
     let (any, half, all) =
         a.stale_cycles
             .values()
@@ -420,6 +431,14 @@ mod tests {
         assert!(text.contains(
             "{\"no route: none\": 1, \"no trajectory: eta StaleTrack\": 1, \"probed\": 1}"
         ));
+        tally.track_age_all[1] = 7;
+        tally.track_age_leg[4] = 3;
+        tally.tracks_slow = 2;
+        let text = probe_reason_lines(&tally);
+        assert!(text.contains(
+            "(track-cycles, 2 of them slower than 20 m/s): up to 1000 ms 0, up to 2000 ms 7,"
+        ));
+        assert!(text.contains("derived from the track (flight-cycles): up to 1000 ms 0, up to 2000 ms 0, up to 3000 ms 0, up to 4000 ms 0, up to 5000 ms 3,"));
         assert!(text.contains("up to 1000 ms 5,"));
         assert!(text.contains("older 2;"));
         assert!(text.contains("some cycle 2, at half their cycles or more 1, at all 1, of 3"));

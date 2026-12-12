@@ -767,6 +767,13 @@ pub struct ProbeTally {
     /// The age of each routed flight's track at each cycle's cutoff (cutoff minus the newest
     /// source time), in flight-cycles, by `TRACK_AGE_EDGES_MS`; the last bucket is older than all.
     pub track_age: [u64; TRACK_AGE_EDGES_MS.len() + 1],
+    /// The same ages for every track the frame held at each cycle, matched to a flight or not, and
+    /// for the flights given a cursor derived from the track.
+    pub track_age_all: [u64; TRACK_AGE_EDGES_MS.len() + 1],
+    pub track_age_leg: [u64; TRACK_AGE_EDGES_MS.len() + 1],
+    /// Of the tracks counted in `track_age_all`, those slower than 20 m/s (on the ground or
+    /// nearly so, which the probe does not take).
+    pub tracks_slow: u64,
     /// Per routed flight: the cycles its track was older than the probe's limit, and the cycles
     /// it was seen at.
     pub stale_cycles: BTreeMap<u32, (u32, u32)>,
@@ -1370,6 +1377,16 @@ pub(crate) fn probe_cycle(
     cycle
 }
 
+/// The `TRACK_AGE_EDGES_MS` bucket of a track whose newest source time is `newest_ns`, at the
+/// cutoff `state_ms`.
+fn age_bucket(state_ms: i64, newest_ns: i64) -> usize {
+    let age = state_ms.saturating_sub(newest_ns / 1_000_000);
+    TRACK_AGE_EDGES_MS
+        .iter()
+        .position(|edge| age <= *edge)
+        .unwrap_or(TRACK_AGE_EDGES_MS.len())
+}
+
 /// Adds one cycle's reasons to the tally, once per flight: the flight's outcome (probed, or the
 /// first refusal of the trajectory the probe could not sample), the distinct refusal kinds over
 /// its horizons and ETA, the not-probed sums, and the age of its track at the cutoff.
@@ -1425,13 +1442,9 @@ fn tally_reasons(
             .or_default()
             .entry(outcome)
             .or_default() += 1;
-        let age = newest_ns.get(index).map_or(i64::MAX, |newest| {
-            state_ms.saturating_sub(newest / 1_000_000)
-        });
-        let bucket = TRACK_AGE_EDGES_MS
-            .iter()
-            .position(|edge| age <= *edge)
-            .unwrap_or(TRACK_AGE_EDGES_MS.len());
+        let newest = newest_ns.get(index).copied().unwrap_or(i64::MIN);
+        let age = state_ms.saturating_sub(newest / 1_000_000);
+        let bucket = age_bucket(state_ms, newest);
         if let Some(count) = tally.track_age.get_mut(bucket) {
             *count = count.saturating_add(1);
         }
@@ -1467,6 +1480,14 @@ pub(crate) fn run_frame_cycle(
     let mut newest_ns: Vec<i64> = Vec::new();
     let mut leg_hold: BTreeMap<u32, ([u8; 32], usize)> = BTreeMap::new();
     for (row, track) in flights.iter().zip(observed) {
+        if let Some(tally) = workspace.tally.as_deref_mut() {
+            let bucket = age_bucket(state_ms, track.newest_source_ns);
+            tally.track_age_all[bucket] = tally.track_age_all[bucket].saturating_add(1);
+            let (east, north) = (i64::from(track.east_mmps), i64::from(track.north_mmps));
+            tally.tracks_slow = tally
+                .tracks_slow
+                .saturating_add(u64::from(east * east + north * north < 20_000 * 20_000));
+        }
         let Some(view) = row.view.as_ref() else {
             continue;
         };
@@ -1509,6 +1530,8 @@ pub(crate) fn run_frame_cycle(
                 tally.with_route.insert(track.address);
                 if issue.derived_leg().is_some() {
                     tally.derived_cursor.insert(track.address);
+                    let bucket = age_bucket(state_ms, track.newest_source_ns);
+                    tally.track_age_leg[bucket] = tally.track_age_leg[bucket].saturating_add(1);
                 } else if issue.has_cursor() {
                     tally.source_cursor.insert(track.address);
                 }
@@ -1999,6 +2022,17 @@ mod tests {
         assert_eq!(tally.stale_cycles.get(&11), Some(&(0, 1)));
         assert_eq!(tally.stale_cycles.get(&12), Some(&(1, 1)));
         assert_eq!(tally.not_probed, [1, 0, 0]);
+    }
+
+    // Derivation: a track's age is the cutoff minus its newest source time, and a bucket holds the
+    // ages up to and including its edge, so the 5,000 ms limit's own age is in the 5,000 bucket.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_track_age_falls_in_the_bucket_up_to_and_including_its_edge() {
+        let at = |age_ms: i64| age_bucket(1_000_000, (1_000_000 - age_ms) * 1_000_000);
+        assert_eq!((at(0), at(1_000), at(1_001)), (0, 0, 1));
+        assert_eq!((at(5_000), at(5_001)), (4, 5));
+        assert_eq!((at(60_000), at(60_001)), (7, 8));
     }
 
     // Derivation: a flight the cycle did not take is counted under the first refusal of its
