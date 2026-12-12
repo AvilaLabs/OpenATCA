@@ -411,39 +411,80 @@ fn pair_command(second: i64) -> LogInput {
 }
 
 // Derivation: an audited command is not a cutoff, so its record on the entry audit chain is the
-// one thing it waits for. With the writer held on an earlier sync, the command's record is written
-// (the file exists) but its sync queues behind the held one, so the call does not return; when the
-// gate opens it does. The step that makes the command never syncs.
+// one thing it has to wait for, and it does not: with the writer held on an earlier sync the call
+// returns at once (the hold lasts 30 s, so a call that waited would take that long), the record is
+// written (the file exists) and the input leaves a ticket. The ticket says the record is not yet on
+// disk while the gate is closed and that it is once the gate opens and the sync has run; a second
+// reading of the ticket's state with no ticket is an error of the caller, so only the first is made.
 // REQ: OA-REG-078
 #[test]
-fn an_audit_record_is_acknowledged_only_once_its_sync_has_run_on_the_writer() {
+fn an_audited_command_returns_at_once_and_its_ticket_is_durable_only_once_its_sync_has_run() {
     let dir = std::env::temp_dir().join(format!("oa-group-audit-sync-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (mut runtime, _, path) = audited(&dir);
     let mut gate = gated(&runtime);
     let release = gate.session.hold_writer_for_test();
-    let released = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let call = scope.spawn(|| {
-            gate.session.apply_live(&mut runtime, &pair_command(1));
-            released.store(true, Ordering::SeqCst);
-        });
-        wait_until("the audit record to be written", || path.exists());
-        let until = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < until {
-            assert!(
-                !released.load(Ordering::SeqCst),
-                "acknowledged before its sync"
-            );
-            std::thread::yield_now();
-        }
-        release.send(()).unwrap();
-        call.join().unwrap();
+    let started = Instant::now();
+    gate.session.apply_live(&mut runtime, &pair_command(1));
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the command waited"
+    );
+    assert!(path.exists(), "the audit record was written");
+    let ticket = gate
+        .session
+        .take_audit_ticket()
+        .expect("a sync was left to the writer");
+    assert!(
+        gate.session.take_audit_ticket().is_none(),
+        "a ticket is taken once"
+    );
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        assert_eq!(
+            gate.session.audit_ticket_state(ticket),
+            None,
+            "durable too early"
+        );
+        std::thread::yield_now();
+    }
+    release.send(()).unwrap();
+    wait_until("the audit sync to run", || {
+        gate.session.audit_ticket_state(ticket) == Some(Ok(()))
     });
-    assert!(released.load(Ordering::SeqCst));
     assert!(gate.session.stop().is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the console's next step for a command shown as recording. A sync that has run is
+// accepted whatever the age; one that failed is a failure whatever the age; one still waiting is
+// waited for until ten seconds (9.999 s is still waiting, 10 s is late), says late once, and then
+// waits again.
+// REQ: OA-REG-078
+#[test]
+fn a_recording_still_not_on_disk_is_late_at_ten_seconds_and_says_so_once() {
+    use crate::input_log_file::{recording_step, RecordingStep};
+    let s = Duration::from_secs;
+    assert_eq!(
+        recording_step(Some(&Ok(())), s(30), true),
+        RecordingStep::Accepted
+    );
+    assert_eq!(
+        recording_step(Some(&Ok(())), s(0), false),
+        RecordingStep::Accepted
+    );
+    assert_eq!(
+        recording_step(Some(&Err("x".into())), s(0), false),
+        RecordingStep::Failed
+    );
+    assert_eq!(recording_step(None, s(0), false), RecordingStep::Wait);
+    assert_eq!(
+        recording_step(None, Duration::from_millis(9_999), false),
+        RecordingStep::Wait
+    );
+    assert_eq!(recording_step(None, s(10), false), RecordingStep::Late);
+    assert_eq!(recording_step(None, s(60), true), RecordingStep::Wait);
 }
 
 // Derivation: leaving the audit chain's sync to the writer changes when the disk is told, not what

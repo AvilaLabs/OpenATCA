@@ -311,8 +311,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   A step that can write the entry audit file (an operator entry in the batch, with the audit configured) waits
   until its own record is on disk before it writes the audit record, so no audit record is durable before its
   input and an audited command is acknowledged only after its record is durable. The step does not sync the entry audit chain: it writes the record, with the same bytes and hash links as before, and
-  hands the file's sync to the writer, behind the input's own sync; the input is acknowledged once that sync has
-  run, and only that input waits. A sync of the audit chain that fails closes the log where it stands. A clean stop drains the
+  hands the file's sync to the writer, behind the input's own sync. A cutoff that carries an audited request waits
+  for that sync before its result is acknowledged. Any other audited input does not wait: the console shows it
+  at once as recording, not yet accepted, and as its result only once the sync has run (OA-REG-097 gives the
+  wording and the limits), so nothing reads as accepted before its record is on disk. A sync of the audit chain that fails closes the log where it stands. A clean stop drains the
   writer and syncs before the run reports done; a sync that failed is read at the next input and closes the log
   where it stands, as any failed write does. `input_log_recover` recovers a log after a crash without applying
   it: the records up to the last whole, hash-linked one, the bytes cut after them and the chain digest it ends
@@ -1071,7 +1073,17 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     entry names two addresses that are in no feed and is refused and recorded on the entry audit chain, and the
     display-only entry draws a line that is cleared before the next. An accepted audited command that changes an
     output is not run, so its response is not measured, and the report says so. The run's response part fails when any
-    command was not seen or any kind's screen time at the 95th percentile is 250 ms or over. The log is written as
+    command was not seen or any kind's first display, for an audited command the recording mark below, has a screen
+    time at the 95th percentile of 250 ms or over, or an audited command's acceptance has one of 2,000 ms or over. The
+    2,000 ms is a limit of ours, not the standard's: the fsync of the audit file measured on the development laptop
+    under load had a 95th percentile of 187 to 690 ms, and it leaves that more than two times over. An audited command
+    whose audit record is not yet on disk is shown at once as recording (`COMMAND n RECORDING, NOT YET ACCEPTED`),
+    and as its result (accepted or refused) only once the record is on disk; nothing reads as accepted before it
+    is. A command still recording after 10 seconds, a figure of ours, is shown as `RECORDING LATE, OVER 10 S, NOT
+    ACCEPTED`, so an operator is never left with a silent pending command; a record whose sync failed is shown as not
+    recorded. Acceptance is the time from delivery to the row that says the record is on disk, with the copy and the
+    flip bound of the first display; the report gives both figures, and the hazard HZ-EVIDENCE-001 (loss of the
+    recorded input) is the one the durability of the record belongs to (OA-REG-078). The log is written as
     ten-minute gzip chunks compressed with `oa-deflate` and only the newest 13 chunks (two hours and the one being
     written) stay on disk, and the closed chunks together stay inside 40 GB of compressed bytes, the oldest
     deleted first, never the chunk being written, with the evidence of a deleted chunk going with it. No count of the

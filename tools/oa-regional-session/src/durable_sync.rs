@@ -240,6 +240,21 @@ impl SyncWriter {
         self.wait_on(&self.shared.durable_cutoffs, cutoff)
     }
 
+    /// Where audit sync number `audit` stands, without waiting: `None` while it is queued or
+    /// running, `Some(Ok)` when it has run, `Some(Err)` with the failure that came first.
+    pub fn audit_state(&self, audit: u64) -> Option<Result<(), String>> {
+        if self.shared.audit_done.load(Ordering::Acquire) >= audit {
+            return Some(Ok(()));
+        }
+        if let Some(reason) = self.shared.failure() {
+            return Some(Err(reason));
+        }
+        if self.handle.as_ref().is_some_and(|h| h.is_finished()) {
+            return Some(Err("the sync writer stopped".into()));
+        }
+        None
+    }
+
     /// Waits until audit sync number `audit` has run. `Err` is the failure that came first.
     pub fn wait_for_audit(&self, audit: u64) -> Result<(), String> {
         self.wait_on(&self.shared.audit_done, audit)

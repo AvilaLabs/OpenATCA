@@ -1656,6 +1656,9 @@ pub struct SessionLog<W: Write> {
     writer: Option<SyncWriter>,
     /// What the writer left on disk, once it has been drained.
     drained: Option<Drained>,
+    /// The audit sync an input left to the writer without waiting for it (see
+    /// [`SessionLog::take_audit_ticket`]).
+    audit_ticket: Option<u64>,
     /// The lag the "log behind" line shows now, as the log last recorded it.
     behind_shown: Option<u32>,
     /// The evidence of the "log behind" record the last input was preceded by, for the caller that
@@ -1694,6 +1697,7 @@ impl<W: Write> SessionLog<W> {
             writer: None,
             drained: None,
             behind_shown: None,
+            audit_ticket: None,
             notice_applied: None,
             stop: None,
             unlogged: 0,
@@ -1839,14 +1843,18 @@ impl<W: Write> SessionLog<W> {
         oa_audit_log::shell::defer_syncs(true);
         let applied = self.apply_live_grouped_inner(runtime, input);
         oa_audit_log::shell::defer_syncs(false);
-        self.hand_over_audit_sync();
+        self.hand_over_audit_sync(closes_cutoff(input));
         applied
     }
 
     /// Hands the writer the sync of the audit chain's records the last input wrote, if it wrote
-    /// any, and waits for it: the input is acknowledged only once its audit record is on disk.
-    /// A sync that fails closes the log where it stands, as any failed sync does.
-    fn hand_over_audit_sync(&mut self) {
+    /// any. A cutoff waits for it: its result is acknowledged only once its audit record is on
+    /// disk. Any other input does not wait: the caller takes a ticket for the sync
+    /// ([`SessionLog::take_audit_ticket`]) and shows the input as recording until the ticket says
+    /// it is durable ([`SessionLog::audit_ticket_state`]). A sync that fails closes the log where
+    /// it stands, as any failed sync does.
+    fn hand_over_audit_sync(&mut self, wait: bool) {
+        self.audit_ticket = None;
         let Some(job) = oa_audit_log::shell::take_deferred_syncs() else {
             return;
         };
@@ -1854,6 +1862,13 @@ impl<W: Write> SessionLog<W> {
             let _ = job();
             return;
         };
+        if !wait {
+            match writer.submit_audit(job) {
+                Ok(number) => self.audit_ticket = Some(number),
+                Err(reason) => self.fail_audit_sync(reason),
+            }
+            return;
+        }
         let outcome = writer.submit_audit(job).and_then(|number| {
             let waited = std::time::Instant::now();
             let done = writer.wait_for_audit(number);
@@ -1866,14 +1881,46 @@ impl<W: Write> SessionLog<W> {
             done
         });
         if let Err(reason) = outcome {
-            if self.stop.is_none() {
-                let error = self.log.fail_sync(reason);
-                self.stop = Some(LogStop {
-                    records: self.log.records(),
-                    reason: error.text(),
-                });
-            }
+            self.fail_audit_sync(reason);
         }
+    }
+
+    /// An audit sync that failed or could not be handed over closes the log where it stands.
+    fn fail_audit_sync(&mut self, reason: String) {
+        if self.stop.is_none() {
+            let error = self.log.fail_sync(reason);
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason: error.text(),
+            });
+        }
+    }
+
+    /// The ticket of the audit sync the last input left to the writer without waiting, if it did:
+    /// the input's audit record is written but not yet known to be on disk.
+    pub fn take_audit_ticket(&mut self) -> Option<u64> {
+        self.audit_ticket.take()
+    }
+
+    /// Where the audit sync of `ticket` stands, without waiting: `None` while it has not run,
+    /// `Some(Ok)` when its record is on disk, `Some(Err)` when it failed. A ticket of a session with
+    /// no writer is on disk already.
+    pub fn audit_ticket_state(&mut self, ticket: u64) -> Option<Result<(), String>> {
+        let state = match self.writer.as_ref() {
+            Some(writer) => writer.audit_state(ticket),
+            None => Some(Ok(())),
+        };
+        match &state {
+            Some(Ok(())) => {
+                if let Some(writer) = self.writer.as_ref() {
+                    let (queue_ns, sync_ns) = writer.last_timing();
+                    crate::wait_split::note_audit_wait(0, queue_ns, sync_ns);
+                }
+            }
+            Some(Err(reason)) => self.fail_audit_sync(reason.clone()),
+            None => {}
+        }
+        state
     }
 
     fn apply_live_grouped_inner(

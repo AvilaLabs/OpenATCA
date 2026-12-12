@@ -35,8 +35,9 @@ use crate::runtime::{
 };
 use crate::scale_memory::Rows;
 use crate::scale_response::{
-    expected_text, prepare, time_command, time_present, Console, Draw, Fault, Kind, KindStats,
-    Observed, Sample, KINDS, LIMIT_P95_NS, NATIVE_HEIGHT, NATIVE_WIDTH,
+    expected_recording_text, expected_text, prepare, time_command, time_present, Console, Draw,
+    Fault, Kind, KindStats, Observed, Sample, FLIP_BOUND_NS, KINDS, LIMIT_P95_NS, NATIVE_HEIGHT,
+    NATIVE_WIDTH,
 };
 use crate::session::ReceiptBatch;
 use crate::update_summary::Hist;
@@ -61,6 +62,11 @@ const HOLDS: oa_hold::Config = oa_hold::Config {
 };
 /// Samples a run without a record directory keeps.
 pub const KEEP_SAMPLES: usize = 3_600;
+/// The limit on the 95th percentile of an audited command's acceptance screen time: delivery to the
+/// row that says its audit record is on disk, with the copy and the flip bound. Ours, not the
+/// standard's: the fsync of the audit file measured on the development laptop under load had a
+/// 95th percentile of 187 to 690 ms, and two seconds leaves that more than twice over (OA-REG-098).
+pub const LIMIT_ACCEPT_P95_NS: u64 = 2_000_000_000;
 /// The header of `commands.csv`.
 pub const COMMANDS_HEADER: &str =
     "command,kind,delivered_offset_ns,wait_ns,compute_ns,present_ns,seen,why\n";
@@ -222,6 +228,8 @@ pub struct CommandsRun {
     pub log_line: String,
     /// Where the audited commands' waits went, one line per part (empty with none).
     pub audited_split: String,
+    /// The acceptance screen time of each audited command shown as recording, nanoseconds.
+    pub accepts: Vec<u64>,
 }
 
 pub struct Commands {
@@ -249,6 +257,9 @@ pub struct Commands {
     rows_written: usize,
     /// Each audited command's waits on the log and the audit chain, and its response time.
     splits: Vec<AuditedWait>,
+    /// Each audited command's acceptance screen time: delivery to the row that says its record is
+    /// on disk, with the flip bound.
+    accepts: Vec<u64>,
 }
 
 impl Commands {
@@ -301,6 +312,7 @@ impl Commands {
             gone: 0,
             rows_written: 0,
             splits: Vec::new(),
+            accepts: Vec::new(),
         })
     }
 
@@ -413,6 +425,7 @@ impl Commands {
             target: self.target,
             fault: Fault::None,
             trace: Vec::new(),
+            accepting: None,
         };
         prepare(&mut console, kind, k)?;
         let pixels = regional_pixels(console.runtime)?;
@@ -422,7 +435,12 @@ impl Commands {
             Kind::DisplayOnly => (kind.line(target, OTHER), target),
             _ => (kind.line(FIRST, OTHER), FIRST),
         };
-        let expected = expected_text(kind, FIRST, OTHER);
+        // With the sync left to the writer an audited command is first shown as recording.
+        let expected = if self.config.group_commit && kind == Kind::Audited {
+            expected_recording_text(FIRST, OTHER)
+        } else {
+            expected_text(kind, FIRST, OTHER)
+        };
         console.tool_drawn = None;
         console.trace.clear();
         console.log.defer_digests(console.runtime, true)?;
@@ -437,11 +455,6 @@ impl Commands {
                 tool_drawn: console.tool_drawn,
             })
         })?;
-        let split = oa_regional_session::wait_split::take();
-        if kind == Kind::Audited {
-            self.splits
-                .push((split, sample.wait_ns.saturating_add(sample.compute_ns)));
-        }
         sample.inputs = std::mem::take(&mut console.trace);
         if sample.seen {
             sample.present_ns = time_present(
@@ -451,6 +464,22 @@ impl Commands {
                 (NATIVE_WIDTH, NATIVE_HEIGHT),
                 &mut self.back,
             )?;
+        }
+        // The command shown as recording is shown as accepted when its record is on disk: the time
+        // from delivery to that row, and the same copy and flip bound as the first display.
+        if sample.seen && console.accept()? {
+            let screen = u64::try_from(delivered.elapsed().as_nanos())
+                .unwrap_or(u64::MAX)
+                .saturating_add(sample.present_ns)
+                .saturating_add(FLIP_BOUND_NS);
+            self.accepts.push(screen);
+        } else {
+            console.accepting = None;
+        }
+        let split = oa_regional_session::wait_split::take();
+        if kind == Kind::Audited {
+            self.splits
+                .push((split, sample.wait_ns.saturating_add(sample.compute_ns)));
         }
         // The frame is shown: the digests of the command's redraws are taken now.
         console.log.settle(console.runtime);
@@ -546,6 +575,7 @@ impl Commands {
             every_s: self.config.every_s,
             log_line: summary.line(),
             audited_split: split_lines(&self.splits),
+            accepts: self.accepts,
         }
     }
 }
@@ -614,6 +644,25 @@ pub fn passes(run: &CommandsRun) -> bool {
         && KINDS
             .iter()
             .all(|k| run.stats.kind(*k).screen_p95_ns < LIMIT_P95_NS)
+        && accept_p95(&run.accepts) < LIMIT_ACCEPT_P95_NS
+}
+
+/// The acceptance figures at the 50th and 95th percentile and the largest, nanoseconds; zero for
+/// no audited command shown as recording.
+fn accept_figures(accepts: &[u64]) -> (u64, u64, u64) {
+    let mut sorted = accepts.to_vec();
+    sorted.sort_unstable();
+    let at = |p: usize| {
+        sorted
+            .get((sorted.len().saturating_mul(p) / 100).min(sorted.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(0)
+    };
+    (at(50), at(95), sorted.last().copied().unwrap_or(0))
+}
+
+fn accept_p95(accepts: &[u64]) -> u64 {
+    accept_figures(accepts).1
 }
 
 /// The lines of the report for the commands, milliseconds.
@@ -644,10 +693,22 @@ pub fn report_lines(run: &CommandsRun) -> String {
         ));
     }
     out.push_str(&format!(
-        "response\t{}: every command seen and every kind's screen p95 under {} ms (response is delivery to the changed pixels; screen adds the copy toward the display and the flip bound of one refresh, which is not measured)\n",
+        "response\t{}: every command seen and every kind's first display, for an audited command the recording mark, with screen p95 under {} ms; an audited command's acceptance (the row that says its audit record is on disk) with screen p95 under {} ms, a limit of ours (response is delivery to the changed pixels; screen adds the copy toward the display and the flip bound of one refresh, which is not measured)\n",
         if passes(run) { "PASS" } else { "FAIL" },
-        LIMIT_P95_NS / 1_000_000
+        LIMIT_P95_NS / 1_000_000,
+        LIMIT_ACCEPT_P95_NS / 1_000_000
     ));
+    if !run.accepts.is_empty() {
+        let (p50, p95, max) = accept_figures(&run.accepts);
+        out.push_str(&format!(
+            "audited acceptance\t{}\tcommands\tscreen_p50_ms\t{}\tscreen_p95_ms\t{}\tscreen_max_ms\t{}\tlimit_p95_ms\t{} (ours: the fsync p95 under load on the development laptop was 187 to 690 ms)\n",
+            run.accepts.len(),
+            m(p50),
+            m(p95),
+            m(max),
+            LIMIT_ACCEPT_P95_NS / 1_000_000
+        ));
+    }
     out.push_str(&run.audited_split);
     out.push_str("not measured\taccepted audited commands that change a track or an alert (a suppression or inhibit of a real alert); the audited entry here is refused by the session and recorded on the audit chain\n");
     out.push_str(&format!(

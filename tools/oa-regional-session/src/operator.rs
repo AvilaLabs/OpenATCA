@@ -1176,6 +1176,25 @@ struct SessionRunner {
     /// The journal digests that wait for the frame to be shown, oldest first, as the byte offset
     /// of each in the journal (`None` where its row was not kept).
     later: Vec<Option<usize>>,
+    /// The audit sync the last input left to the writer, taken by the console row that shows the
+    /// command (see [`Self::update_overlay`]).
+    row_ticket: Option<u64>,
+    /// The commands shown as recording, oldest first: each is shown as accepted (or refused) when
+    /// its audit record is on disk.
+    recording: Vec<Recording>,
+    /// Set while a recording is being shown, so showing it does not poll again.
+    polling: bool,
+}
+
+/// An audited command shown as recording until its audit record is durable (OA-REG-098).
+struct Recording {
+    ticket: u64,
+    since: Instant,
+    ordinal: u64,
+    stamp: ClockStamp,
+    /// The row to show once the record is on disk.
+    final_text: String,
+    late: bool,
 }
 
 /// The digest of a control redraw: taken, or left until the frame is shown.
@@ -1226,12 +1245,69 @@ impl SessionRunner {
     /// Logs `input` when there is a log, then applies it; the replay applies the same record
     /// with the same function, so the two cannot differ. A failing log never stops the session.
     fn input(&mut self, input: &LogInput) -> Result<Applied, String> {
+        self.poll_recordings()?;
         let applied = match self.log.as_mut() {
             Some(log) => log.apply_at_once(&mut self.runtime, input),
             None => apply_with(&mut self.runtime, &mut self.side, input),
         };
+        self.row_ticket = self.log.as_mut().and_then(FileLog::take_audit_ticket);
         self.patch_settled()?;
         Ok(applied)
+    }
+
+    /// Shows each recording whose audit record is now on disk as the row it was waiting to be, and
+    /// a recording over [`RECORDING_LATE_AFTER`] old as late, once. A record whose sync failed is
+    /// shown as not recorded: nothing reads as accepted before its record is on disk.
+    fn poll_recordings(&mut self) -> Result<(), String> {
+        if self.recording.is_empty() || self.polling {
+            return Ok(());
+        }
+        self.polling = true;
+        let result = self.poll_recordings_inner();
+        self.polling = false;
+        result
+    }
+
+    fn poll_recordings_inner(&mut self) -> Result<(), String> {
+        let mut at = 0;
+        while at < self.recording.len() {
+            let Some(ticket) = self.recording.get(at).map(|r| r.ticket) else {
+                break;
+            };
+            let state = match self.log.as_mut() {
+                Some(log) => log.audit_ticket_state(ticket),
+                None => Some(Ok(())),
+            };
+            let (age, late) = match self.recording.get(at) {
+                Some(r) => (r.since.elapsed(), r.late),
+                None => break,
+            };
+            match crate::input_log_file::recording_step(state.as_ref(), age, late) {
+                crate::input_log_file::RecordingStep::Accepted => {
+                    let done = self.recording.remove(at);
+                    self.show_overlay(&done.final_text, done.ordinal, done.stamp)?;
+                }
+                crate::input_log_file::RecordingStep::Failed => {
+                    let done = self.recording.remove(at);
+                    let text = format!(
+                        "COMMAND {} NOT RECORDED, NOT ACCEPTED: LOG FAILED",
+                        done.ordinal
+                    );
+                    self.show_overlay(&text, done.ordinal, done.stamp)?;
+                }
+                crate::input_log_file::RecordingStep::Late => {
+                    if let Some(r) = self.recording.get_mut(at) {
+                        r.late = true;
+                        let (ordinal, stamp) = (r.ordinal, r.stamp);
+                        let text = crate::input_log_file::recording_late_text(ordinal);
+                        self.show_overlay(&text, ordinal, stamp)?;
+                    }
+                    at += 1;
+                }
+                crate::input_log_file::RecordingStep::Wait => at += 1,
+            }
+        }
+        Ok(())
     }
 
     /// From now on the digest of a control redraw that the console can leave (see
@@ -3117,12 +3193,31 @@ impl SessionRunner {
         }
     }
 
+    /// Shows `text` as the console row of command `ordinal`. A command whose audit record is not
+    /// yet known to be on disk is shown as recording, and as `text` when it is (see
+    /// [`Self::poll_recordings`]).
     fn update_overlay(
         &mut self,
         text: &str,
         ordinal: u64,
         stamp: ClockStamp,
     ) -> Result<(), String> {
+        let Some(ticket) = self.row_ticket.take() else {
+            return self.show_overlay(text, ordinal, stamp);
+        };
+        self.recording.push(Recording {
+            ticket,
+            since: Instant::now(),
+            ordinal,
+            stamp,
+            final_text: text.to_owned(),
+            late: false,
+        });
+        let mark = crate::input_log_file::recording_text(ordinal);
+        self.show_overlay(&mark, ordinal, stamp)
+    }
+
+    fn show_overlay(&mut self, text: &str, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
         self.reserve_presentation_update()?;
         // The notice of flights holding no code ends every row while there are any, shown once;
         // a long text is cut before it. Without a bank there is none.
@@ -3557,6 +3652,9 @@ fn init_runner_with_holds(
         input_loss_unresolved: false,
         refusal_audit: None,
         log,
+        row_ticket: None,
+        recording: Vec::new(),
+        polling: false,
         side,
         fill: crate::fill_monitor::FillMonitor::default(),
         markers_omitted: 0,

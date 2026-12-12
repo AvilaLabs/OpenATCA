@@ -755,6 +755,17 @@ impl FileLog {
         (failed, last)
     }
 
+    /// The ticket of the audit sync the last input left to the writer, if it did (see
+    /// [`SessionLog::take_audit_ticket`]).
+    pub fn take_audit_ticket(&mut self) -> Option<u64> {
+        self.session.take_audit_ticket()
+    }
+
+    /// Where the audit sync of `ticket` stands (see [`SessionLog::audit_ticket_state`]).
+    pub fn audit_ticket_state(&mut self, ticket: u64) -> Option<Result<(), String>> {
+        self.session.audit_ticket_state(ticket)
+    }
+
     /// Tests: the writer is held on a sync that ends when the returned sender is used.
     #[cfg(test)]
     pub(crate) fn hold_writer_for_test(&mut self) -> std::sync::mpsc::Sender<()> {
@@ -856,6 +867,54 @@ impl FileLog {
             unlogged,
         }
     }
+}
+
+/// What the console row says of a command whose audit record is written but not yet on disk, in
+/// plain words: it is not accepted. Shown at once, and replaced by the command's result when the
+/// record is durable (OA-REG-098).
+pub const RECORDING_MARK: &str = "RECORDING, NOT YET ACCEPTED";
+
+/// How long a command may show as recording before the console says the recording is late. Ours:
+/// the fsync p95 under load on the development laptop was 187 to 690 ms, so ten seconds is more
+/// than ten times its worst, and an operator is never left to wait on a silent mark.
+pub const RECORDING_LATE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What the console does next for a command shown as recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingStep {
+    /// The record is on disk: show the command's result.
+    Accepted,
+    /// The record's sync failed: show it as not recorded.
+    Failed,
+    /// Still not on disk after [`RECORDING_LATE_AFTER`], and the late row not yet shown.
+    Late,
+    /// Nothing to change yet.
+    Wait,
+}
+
+/// The next step for a command shown as recording for `age`, given where its audit sync stands
+/// (see [`SessionLog::audit_ticket_state`]) and whether the late row has been shown.
+pub fn recording_step(
+    state: Option<&Result<(), String>>,
+    age: std::time::Duration,
+    late_shown: bool,
+) -> RecordingStep {
+    match state {
+        Some(Ok(())) => RecordingStep::Accepted,
+        Some(Err(_)) => RecordingStep::Failed,
+        None if !late_shown && age >= RECORDING_LATE_AFTER => RecordingStep::Late,
+        None => RecordingStep::Wait,
+    }
+}
+
+/// The row of command `command` while its audit record is not yet on disk.
+pub fn recording_text(command: u64) -> String {
+    format!("COMMAND {command} {RECORDING_MARK}")
+}
+
+/// The row of command `command` when its audit record is still not on disk after ten seconds.
+pub fn recording_late_text(command: u64) -> String {
+    format!("COMMAND {command} RECORDING LATE, OVER 10 S, NOT ACCEPTED")
 }
 
 /// The evidence file's line where logging stopped: records held, then the first failure's reason.

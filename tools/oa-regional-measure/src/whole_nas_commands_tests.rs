@@ -230,3 +230,97 @@ fn the_command_figures_are_the_same_size_after_many_commands_and_match_the_recor
         }
     }
 }
+
+// Derivation: a paced run of 12 s with a command every 2 s delivers commands at about 2, 4, 6, 8
+// and 10 s, numbered from 1 and taking the kinds in the order refused, display-only, audited,
+// query, so the audited one is the third (and the seventh, which the run is too short to reach).
+// With the sync left to the writer its first display is the recording mark, which says it is not
+// accepted and carries no result, and it is shown as accepted once its record is on disk: one
+// acceptance time for each audited command, more than nothing.
+// REQ: OA-REG-097
+#[test]
+fn an_audited_command_is_first_shown_as_recording_and_then_as_accepted() {
+    use crate::scale_response::Kind;
+    let dir = std::env::temp_dir().join(format!("oa-commands-recording-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = run(Some(CommandConfig {
+        dir: dir.clone(),
+        seed: 3,
+        every_s: 2,
+        group_commit: true,
+    }));
+    let commands = run.commands.unwrap();
+    let audited: Vec<_> = commands
+        .samples
+        .iter()
+        .filter(|s| s.kind == Kind::Audited)
+        .collect();
+    assert!(!audited.is_empty(), "{} commands", commands.samples.len());
+    for sample in &audited {
+        let shown = &sample.shown;
+        assert!(
+            shown.ends_with(crate::input_log_file::RECORDING_MARK),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("ACCEPTED AUDIT") && !shown.contains("REFUSED"),
+            "{shown}"
+        );
+    }
+    assert_eq!(commands.accepts.len(), audited.len());
+    assert!(commands.accepts.iter().all(|a| *a > 0));
+    assert!(commands.audited_split.contains("step waiting for the sync"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the response part has two limits. Ten audited commands with a first display of 5 ms
+// and an acceptance of 1,999 ms pass; the same with one acceptance of 2,000 ms (every one at that,
+// so the 95th percentile is) fail, and so do those with a first display at 250 ms (the p95 of ten
+// equal ones is that time with the flip bound, which is added: 249 ms plus the 16.7 ms bound is over).
+// A run with no acceptance (the sync beside the step) is judged on the first display alone. The
+// report names both limits and the acceptance figures.
+// REQ: OA-REG-097
+#[test]
+fn the_response_part_has_a_limit_on_the_first_display_and_one_on_acceptance() {
+    use crate::scale_response::{Kind, Sample, KINDS};
+    use crate::whole_nas_commands::{passes, report_lines, CommandStats, CommandsRun};
+    let sample = |kind: Kind, compute_ms: u64| Sample {
+        kind,
+        wait_ns: 0,
+        compute_ns: compute_ms * 1_000_000,
+        present_ns: 0,
+        seen: true,
+        shown: String::new(),
+        expected: String::new(),
+        why: String::new(),
+        inputs: Vec::new(),
+    };
+    let made = |first_ms: u64, accept_ms: u64| {
+        let samples: Vec<Sample> = (0..40).map(|n| sample(KINDS[n % 4], first_ms)).collect();
+        CommandsRun {
+            stats: CommandStats::from_samples(&samples),
+            samples,
+            delivered_ns: Vec::new(),
+            log_bytes: 0,
+            audit_bytes: 0,
+            every_s: 10,
+            log_line: String::new(),
+            audited_split: String::new(),
+            accepts: vec![accept_ms * 1_000_000; 10],
+        }
+    };
+    assert!(passes(&made(5, 1_900)));
+    assert!(!passes(&made(5, 2_000)), "an acceptance at the limit fails");
+    assert!(
+        !passes(&made(249, 1_900)),
+        "a first display over the limit fails"
+    );
+    let mut none = made(5, 0);
+    none.accepts.clear();
+    assert!(passes(&none));
+    let text = report_lines(&made(5, 1_900));
+    assert!(text.contains("audited acceptance\t10\tcommands"), "{text}");
+    assert!(text.contains("under 2000 ms, a limit of ours"), "{text}");
+    assert!(text.contains("under 250 ms"), "{text}");
+}

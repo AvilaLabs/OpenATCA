@@ -39,6 +39,17 @@ pub(super) fn logged_runner_with(
     log: &Path,
     accepting: bool,
 ) -> (SessionRunner, PathBuf) {
+    logged_runner_sync(name, log, accepting, true)
+}
+
+/// As [`logged_runner_with`]; with `beside` false the audit sync is left to the writer thread, as
+/// a session's is.
+pub(super) fn logged_runner_sync(
+    name: &str,
+    log: &Path,
+    accepting: bool,
+    beside: bool,
+) -> (SessionRunner, PathBuf) {
     let source = String::from_utf8(
         oa_sealed::read(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
@@ -69,6 +80,11 @@ pub(super) fn logged_runner_with(
         Some(log),
     )
     .unwrap();
+    // The audit sync is run in the step, so a command's row is its result at once and the records
+    // and digests the tests count do not depend on the speed of the disk (OA-REG-097).
+    if beside {
+        runner.log.as_mut().unwrap().sync_beside_step();
+    }
     if accepting {
         runner.runtime = accepting_runtime();
         // The registry goes through the log, as the console's own does, so a replay takes it
@@ -280,4 +296,48 @@ fn a_line_over_its_own_bound_is_refused_before_it_takes_effect() {
 #[test]
 fn the_log_console_bound_is_the_bound_of_the_text_the_console_shows() {
     assert_eq!(crate::input_log::MAX_CONSOLE_BYTES, MAX_ACTION_BYTES);
+}
+
+// Derivation: an accepted audited command typed while the writer is held on an earlier sync is
+// shown on the console at once as recording and not yet accepted, and its record is not on disk:
+// no console row says ACCEPTED. Once the writer is let go the next input finds the sync done and
+// shows the command's result in the row of the same command. The last console row of the journal
+// is the one that is on the console, so it is the one read each time.
+// REQ: OA-REG-097
+#[test]
+fn an_audited_command_is_shown_as_recording_until_its_record_is_on_disk_and_then_as_accepted() {
+    let log = std::env::temp_dir().join(format!("oa-recording-{}.oalog", std::process::id()));
+    let (mut runner, _) = logged_runner_sync("recording", &log, true, false);
+    let release = runner.log.as_mut().unwrap().hold_writer_for_test();
+    let line = padded("CA_GROUP", "1 operate 60 ABC101,ABC102 EXERCISE", 64);
+    run_line(&mut runner, &line);
+    let last = |runner: &SessionRunner| journal_rows(runner, "CONSOLE").pop().unwrap_or_default();
+    let shown = last(&runner);
+    assert!(
+        shown.contains(crate::input_log_file::RECORDING_MARK),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("ACCEPTED") || shown.contains("NOT YET ACCEPTED"),
+        "{shown}"
+    );
+    assert_eq!(runner.recording.len(), 1);
+    release.send(()).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !runner.recording.is_empty() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the record never became durable"
+        );
+        run_line(&mut runner, "NEXT");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let rows = journal_rows(&runner, "CONSOLE");
+    let shown = rows.iter().rev().find(|row| row.contains("ACCEPTED"));
+    assert!(shown.is_some(), "no row says accepted: {rows:?}");
+    let shown = shown.unwrap();
+    assert!(!shown.contains("NOT YET"), "{shown}");
+    let _ = runner.log.take().unwrap().finish();
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
 }

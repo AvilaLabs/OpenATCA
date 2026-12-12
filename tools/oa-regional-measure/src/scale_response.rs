@@ -440,6 +440,17 @@ pub struct Observed {
 /// The row text the console should show for `kind` on this load: the empty list of holds, the
 /// parser's refusal, the tool's label, and the pair suppression with the outcome the session gives
 /// for two aircraft with no open conflict alert, which is a refusal every time.
+/// The row of the audited command while its audit record is not yet on disk.
+pub fn recording_row(text: &str) -> String {
+    format!("{text} {}", crate::input_log_file::RECORDING_MARK)
+}
+
+/// The row an audited command is first shown as when its record is synced by the writer: the
+/// recording mark, not the result.
+pub fn expected_recording_text(first: u32, other: u32) -> String {
+    recording_row(&format!("CA_SUPPRESS {first:08X} {other:08X}"))
+}
+
 pub fn expected_text(kind: Kind, first: u32, other: u32) -> String {
     match kind {
         Kind::Query => "HOLDS 0".to_owned(),
@@ -543,6 +554,9 @@ pub(crate) struct Console<'a> {
     pub(crate) fault: Fault,
     /// What each input cost since the list was last cleared.
     pub(crate) trace: Vec<InputCost>,
+    /// An audited command shown as recording: the ticket of its audit sync and the row it is shown
+    /// as when that record is on disk.
+    pub(crate) accepting: Option<(u64, String)>,
 }
 
 /// A deliberate fault in the measuring path, so a test can drive a command whose effect is missing
@@ -611,6 +625,25 @@ impl Console<'_> {
         }
     }
 
+    /// Waits for the audit record of the command shown as recording to be on disk and shows its
+    /// result, as the session's console does; `Ok(true)` when there was such a command.
+    pub(crate) fn accept(&mut self) -> Result<bool, String> {
+        let Some((ticket, line)) = self.accepting.take() else {
+            return Ok(false);
+        };
+        loop {
+            match self.log.audit_ticket_state(ticket) {
+                Some(Ok(())) => break,
+                Some(Err(reason)) => {
+                    return Err(format!("the audit record was not recorded: {reason}"))
+                }
+                None => std::thread::sleep(Duration::from_micros(200)),
+            }
+        }
+        self.row(&line)?;
+        Ok(true)
+    }
+
     /// The command line as the console takes it, and the text it puts on the row.
     pub(crate) fn take(&mut self, line: &str, first: u32) -> Result<String, String> {
         let action = match parse_action(line) {
@@ -655,6 +688,12 @@ impl Console<'_> {
                     ),
                     Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
                 };
+                // A record the writer has still to sync is shown as recording, at once; the
+                // result is shown when it is on disk (see `Console::accept`).
+                if let Some(ticket) = self.log.take_audit_ticket() {
+                    self.accepting = Some((ticket, line));
+                    return self.row(&recording_row(&text));
+                }
                 self.row(&line)
             }
             _ => Err(format!("{line:?} is not in the measured list")),
@@ -727,6 +766,7 @@ pub fn measure_with(
         target: None,
         fault,
         trace: Vec::new(),
+        accepting: None,
     };
     let step =
         |console: &mut Console<'_>, second: u32| -> Result<(u64, [u64; STAGE_COUNT]), String> {
