@@ -1076,6 +1076,46 @@ This is a bounded normalized-input composition, not facility, deadline or operat
       resolved routes was found, and none of the alerts was checked against the track. The share is a property of the
       stand-in limits, of routes held back to their last named fix and of the join, not a measurement of how well flights
       follow their routes.
+  - **The chain from a plan to a judged track-update (row w2-51, finding, measured at 12c378c, the same hour).** Each
+    step is the one count the step before it leaves, as the report and a local probe give them. Plans read 1,304; with a
+    Mode S address 586; joined to a track 516; plans carrying a route text 723 (516 of them joined); route texts put to the
+    resolver 1,022 (of flights with an address), **368 resolved** (the first measurement here resolved 338: a text whose first
+    and last names are both procedures the snapshot lacks is now resolved between them, OA-FLT-073); flights that hold a
+    resolved route and have a track of the hour, by the address join of the local probe, 466. In the runtime, by distinct
+    track address: exactly one claimant of the address 478; its callsign on the newest report equal to the plan's, in the
+    runtime's centre 470 ("matched"); of those, with a flight message newer than the tracker's drop time (120 s) **84**
+    ("fresh"; 386 are matched and stale); with the plan active or departed and not sharing its key **83**
+    ("corroborated"). The conflict probe's 308 "active flights" is a sum over its 720 cycles, so it is 308 flight-cycles
+    and not flights; with the coordinate point converted (below) they stop at: no route revision for the full key 215
+    (55 flights), no active leg 57 (24 flights; `ActiveLegUnknown`, no cursor), track older than 5 s 36 (20 flights;
+    `StaleTrack`), so **0 probed**; route conformance put 260 track-updates to the check and **judged 17**.
+    - **The gate is the freshness lease, and it is deliberate.** A flight's last consumed message refreshes only when it
+      changes the flight table (`Outcome::Applied`); a restatement of what the table holds does not (OA-REG-002, tests
+      `stale_same_value_flight_restatement_cannot_refresh_identity_lease` and
+      `flight_lease_uses_raw_receipt_at_the_120_second_freshness_boundary`). SFDPS restates a plan on most of its
+      messages without changing it, so a flight that does not change its plan for two minutes is stale to the runtime
+      although the feed still reports it every 11 s (the interval study below). Nothing here is changed.
+    - **What SFDPS sends to keep a flight alive (measured, not built; row w2-51).** In the same hour the capture holds 24
+      message kinds (`flight@source`); the per-flight position report `TH` is 1,227,075 of the hour's rows. For the 1,193
+      ZJX flights that are active in the hour, a `TH` row comes every 11.0 s at the median of all gaps (95th percentile
+      34.5 s, 250,852 gaps, 263 of them over 120 s, longest 2,619 s); per flight the median gap is 11.4 s at its median
+      and 24.0 s at its 95th percentile. The plan-bearing kinds the plan changes on come every 100 to 1,700 s (`HZ` 116 s,
+      `HP` 283 s, `AH` 186 s, `OH` 207 s, `HX` 232 s at the median). The adapter drops no `TH` row: each makes the plan,
+      departure, altitude, owner and identity operations, all restatements of what the table holds (1,204,361 plan
+      operations in the hour), which is why none refreshes the lease; the position of a `TH` row is not mapped to an event
+      (`sfdps_positions_unmapped`). Of consecutive `TH` rows of a flight 96.8 per cent carry a later message time, 3.2
+      per cent an earlier one (out of order) and 10 an equal one. Sampled every 60 s, 83.6 per cent of the flights seen
+      so far (44,317 of 52,989) had a `TH` row in the 120 s before, against 85.0 per cent with any row.
+    - **A defect found and fixed with this measurement.** `trajectory_points` refused a route that holds a
+      coordinate point (`RouteSource::Coordinate`: a latitude and longitude, or a radial and distance, OA-FLT-073) with
+      "converted route has an unknown source code": 46 flight-cycles (14 flights) of the 308 stopped there. A
+      coordinate point now converts as an explicit direct (the DF path term a direct connector carries); test
+      `a_route_with_a_coordinate_point_converts_to_trajectory_points_as_a_direct`.
+    - **The 221 route texts quarantined for "flight with no aircraft address"** are 2,472 route events of 1,239 flights
+      whose table row never held an address in the hour (none gained one before its end, so a later row does not
+      recover them). The route is keyed by the GUFI's flight, as designed; the rule is a different one, the flight
+      table's full key (`FlightKey`: GUFI, address, centre, plan id) cannot be built without an address in 1 to
+      0x00ffffff, and the route store keys revisions by the full key. The text itself carries no address.
   - **Beacon join (row w2-51, finding, ours).** No join of a plan to a track by assigned beacon code is made for 0.1.0.
     Of the 719 ZJX plans with no Mode S address, 120 carry an assigned beacon code (`enRoute/beaconCodeAssignment`),
     and 115 of those match a squawk seen in the hour (read as four octal digits; 81 match exactly one aircraft, and

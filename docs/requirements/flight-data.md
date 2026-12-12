@@ -490,6 +490,22 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
     effective 29 October 2026 (CIFP 2610 of the same date); it is 8.7 MB. The resolved route keeps every point of the text;
     route conformance and the conflict probe use the part of it they need. Ours: the scope name, and the rule that an airway
     is read in its coded direction (a route against it is refused: the model carries no opposite-direction constraint).
+  - **Open: an airway flown against its coded direction (finding, ours, kept refused).** The route reference holds the
+    airway minimum enroute altitudes in the coded direction only, and a route against it is refused. Counts: of the 977
+    distinct texts of the 10 December 2026 hour, 180 are refused for this (the largest class after unknown point); of the
+    1,022 texts the runtime put to the resolver, 222. The NASR source does not settle what a blank opposite-direction
+    value means. `AWY DATA LAYOUT.pdf` of the 29 October 2026 cycle names `MIN_ENROUTE_ALT_OPPOSITE` "Point To Point
+    Minimum Enroute Altitude (MEA-Opposite Direction)", `MIN_ENROUTE_ALT_OPPOSITE_DIR` "Point To Point Minimum Enroute
+    Direction (MEA-Opposite Direction)", and `GPS_MIN_ENROUTE_ALT_OPPOSITE` and `GPS_MEA_OPPOSITE_DIR` likewise for the
+    GNSS MEA; `AWY_CSV_DATA_STRUCTURE.csv` gives each as nullable (`Yes`). Neither says that a blank means one-way or
+    both ways. The data does not say either. Of the 19,540 rows of `AWY_SEG_ALT.csv`, `MIN_ENROUTE_ALT_OPPOSITE` is
+    filled on 856, every one of them on a V airway (856 of 9,264 V rows); on the 1,979 J, 1,882 Q and 4,024 T rows it is
+    blank, and `GPS_MIN_ENROUTE_ALT_OPPOSITE` is filled on 1 row of the file (a T airway). A blank on a V row may mean
+    that the opposite MEA is the one given, and on J, Q and T rows that the airway is not flown against its direction or
+    that the opposite MEA is not published: the file cannot tell these apart, and the layout gives no meaning to a blank,
+    so reading a blank either way is unsupported and the refusal stays. What would settle it: an FAA source for the meaning of a
+    blank opposite MEA (the NASR data layout's own definition, the AIM or JO 7400 text for MEA direction, or the
+    airway's direction in the Enroute chart legend); until then a route against its direction is refused and counted.
   - **A SID or STAR the snapshot holds no procedure for** (an airport outside the area's CIFP) is dropped from the end of the
     text it names, only when the rest of the text resolves without it, and the drop is returned with the route. The route is
     then the part of the filed route between the procedures. Both ends may be dropped together when neither alone leaves a
