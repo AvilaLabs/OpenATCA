@@ -76,6 +76,7 @@ pub fn check_consecutive(clips: &[PathBuf]) -> Result<(), String> {
     for clip in clips {
         let name = clip_name(clip);
         let path = source_path(clip);
+        // seal-allow: reads the clip's own `.source` file, a text note beside the cut that names its window
         let text = std::fs::read_to_string(&path).map_err(|error| {
             format!(
                 "{name}: its source file {} is not read: {error}",
@@ -89,6 +90,7 @@ pub fn check_consecutive(clips: &[PathBuf]) -> Result<(), String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -128,7 +130,7 @@ mod tests {
             check_windows(&[d8.clone(), d9.clone(), d10.clone()]),
             Ok(())
         );
-        assert_eq!(check_windows(&[d8.clone()]), Ok(()));
+        assert_eq!(check_windows(std::slice::from_ref(&d8)), Ok(()));
         let gap = check_windows(&[d8.clone(), d10.clone()]).unwrap_err();
         assert!(
             gap.contains("zjx-2026.12.08.oaf") && gap.contains("zjx-2026.12.10.oaf"),
@@ -163,7 +165,7 @@ mod tests {
         let a = make("a.oaf", DAY_8, DAY_8 + DAY);
         let b = make("b.oaf", DAY_8 + DAY, DAY_8 + 2 * DAY);
         let c = make("c.oaf", DAY_8 + 2 * DAY, DAY_8 + 3 * DAY);
-        assert_eq!(check_consecutive(&[a.clone()]), Ok(()));
+        assert_eq!(check_consecutive(std::slice::from_ref(&a)), Ok(()));
         assert_eq!(
             check_consecutive(&[a.clone(), b.clone(), c.clone()]),
             Ok(())
