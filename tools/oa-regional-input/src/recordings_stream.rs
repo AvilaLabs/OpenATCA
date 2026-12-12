@@ -1637,12 +1637,7 @@ where
                 .pending_arrival_order
                 .checked_add(1)
                 .ok_or("normalized event order overflow")?;
-            let reference = match &event.kind {
-                crate::input::EventKind::FiledRoute { text, .. } => Some(*text),
-                crate::input::EventKind::ActiveCursor { fix, .. } => Some(*fix),
-                _ => None,
-            };
-            if let Some(reference) = reference {
+            if let Some(reference) = event.kind.route_text() {
                 let bytes = texts
                     .get(reference)
                     .ok_or("a route event's text is not in its adaptation")?;
@@ -1785,12 +1780,7 @@ impl StreamSequencer {
         ) -> Result<(), String>,
     ) -> Result<(), String> {
         self.emitted.clear();
-        let reference = match &mut event.kind {
-            crate::input::EventKind::FiledRoute { text, .. } => Some(text),
-            crate::input::EventKind::ActiveCursor { fix, .. } => Some(fix),
-            _ => None,
-        };
-        if let Some(reference) = reference {
+        if let Some(reference) = event.kind.route_text_mut() {
             let bytes = self
                 .texts
                 .remove(&event.sequence)

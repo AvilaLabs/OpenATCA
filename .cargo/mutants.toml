@@ -81,6 +81,14 @@ exclude_re = [
   # instead of two: the search over end 1 is the first step of the search over ends 1 and 2, and a
   # miss falls back to the search over ends 1 and 2, so the same prefix is named either way.
   '^crates/oa-airspace/src/shell/nas_route\.rs:224:58: replace > with >= in resolve_nas_route$',
+  # A candidate that is nearer by exactly the tie distance (1,852 m) than the nearest is the case
+  # that `<` and `<=` tell apart; the distances are geodesic results in f64 and their difference
+  # is not exactly 1,852 for any pair of positions the tests or a snapshot can give.
+  '^crates/oa-airspace/src/shell/route_parse\.rs:\d+:\d+: replace < with <= in nearest_previous$',
+  # In `resolve_item15_with` a coordinate element advances the element index (`i += 1`); with `*=`
+  # the index stays 0 for a route whose first element is a coordinate and the loop never ends, so
+  # the mutant can only be reported as a timeout, never as a failing test.
+  '^crates/oa-airspace/src/shell/route_parse\.rs:\d+:\d+: replace \+= with \*= in resolve_item15_with$',
 ]
 # The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
 # that the input crate itself compiles only under `cfg(test)`; their own tests judge them.

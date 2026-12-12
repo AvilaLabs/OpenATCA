@@ -8,7 +8,7 @@
 )]
 
 use crate::input::{
-    parse_event_line, parse_event_line_into, EventKind, InputError, RouteTexts,
+    parse_event_line, parse_event_line_into, EventKind, InputError, RouteTextRef, RouteTexts,
     MAX_FILED_ROUTE_BYTES, MAX_ROUTE_TEXT_BYTES,
 };
 use crate::session::{flush_receipt_group, push_event_with_text, session_cursor_new, SessionError};
@@ -143,4 +143,33 @@ fn the_test_helpers_give_a_batch_its_texts_and_the_thread_all_of_them() {
     };
     assert_eq!(own.get(text), Some(&b"KAAA..FIXA..KBBB"[..]));
     assert_eq!(own.get(fix), Some(&b"FIX:FIXA"[..]));
+}
+
+// Derivation: a filed route and an active cursor each name a text, and no other kind of event
+// does; the place can be read and set for both.
+// REQ: OA-REG-005
+#[test]
+fn only_a_filed_route_and_an_active_cursor_name_a_text_and_each_can_be_moved() {
+    let mut texts = RouteTexts::new();
+    let mut filed = parse_event_line_into(FILED, &mut texts).unwrap();
+    let mut cursor = parse_event_line_into(CURSOR, &mut texts).unwrap();
+    let mut position = parse_event_line(
+        "v1\t2000000000\t1000000000\t1\tSURVEILLANCE\t0\tabcdef\tZAU1\tPOS\t410000000\t-870000000\t100000\t123\t-456\t500",
+    )
+    .unwrap();
+    assert_eq!(
+        texts.get(filed.kind.route_text().unwrap()),
+        Some(&b"KAAA..FIXA..KBBB"[..])
+    );
+    assert_eq!(
+        texts.get(cursor.kind.route_text().unwrap()),
+        Some(&b"FIX:FIXA"[..])
+    );
+    assert_eq!(position.kind.route_text(), None);
+    assert_eq!(position.kind.route_text_mut(), None);
+    let moved = RouteTextRef { at: 7, len: 3 };
+    *filed.kind.route_text_mut().unwrap() = moved;
+    *cursor.kind.route_text_mut().unwrap() = moved;
+    assert_eq!(filed.kind.route_text(), Some(moved));
+    assert_eq!(cursor.kind.route_text(), Some(moved));
 }
