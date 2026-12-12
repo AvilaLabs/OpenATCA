@@ -1104,6 +1104,17 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     at 15:00 does not hold its route (not measured). A run begun 25 minutes earlier (14:35, 85 minutes; the importer's day
     cap leaves no more) put 627 track-updates to the check and judged none (477 of 1,487 texts resolved; made before the
     requested-altitude change).
+    - **The same hour with flight liveness and the derived active leg (12 December 2026, row w2-51).** The counters are in
+      the run report, kept (distinct flights by Mode S address over the hour): one plan claimant 478, matched on callsign and
+      centre 470, **with a flight message fresh within the drop time 122**, corroborated (active or departed plan) 121; of
+      the 116 active flights, 40 hold a route; none has a cursor from the source and **16 have one derived from the track**,
+      and **0 were probed** (0 pairs). Route conformance put 365 track-updates of a flight to the check and judged 36
+      against a route (36 no alert, 0 off route, 0 alerts raised, none ended; not judged: before first point 41, past last
+      point 8, one point 37, gap too long 11, doubtful 1). Resolved route texts 368 of 1,022. So the 120 s lease, not the
+      match, is still the gate (470 matched to 122 fresh); liveness operations did not lift it as the TH cadence predicted
+      (cause not found: next step, count the liveness operations the table applies in the hour and the age of each source
+      time against its receipt). The probe's zero follows the other gates: 40 of 116 active flights hold a route, 16 of
+      them a leg, and none is probed (not diagnosed past the cursor: next step, the refusal each of the 16 gets).
     - **The check on real routes, by the join on the Mode S address (a local probe, not the runtime's association).** All
       15,302 route texts of flights with an address were resolved with the same resolver (6,586 resolved). Every track update
       of the hour was fed to the route conformance library with the made-up limits (5 km, 3 updates to raise, 3 to end, 60 s,
