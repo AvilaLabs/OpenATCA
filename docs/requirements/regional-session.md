@@ -1402,7 +1402,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     second. The session's own staging of a text allocates, as it did before this change: with one text a second,
     `route_parse::token` makes 4 calls and `canonical_route_digest` 1 in that second, which are new sites for the list,
     so the CI run (`--synthetic 500 --warmup 40 --seconds 20`) has no route texts (default 0) and keeps the list as it
-    is. Tests: `an_event_stays_at_its_size_whatever_the_length_of_a_route_text` (448 and 8 bytes),
+    is. That staging is a cost per route text, not per second: each filed route text costs 5 allocator calls in the
+    second it arrives (4 at `route_parse::token`, 1 at `canonical_route_digest`), and a second with no route text
+    costs none of them. Tests: `an_event_stays_at_its_size_whatever_the_length_of_a_route_text` (448 and 8 bytes),
     `the_route_text_store_keeps_texts_by_reference_and_keeps_its_capacity_when_cleared`,
     `a_filed_route_row_is_parsed_into_the_store_or_unattached`, and the input-log codec byte pins.
 - **OA-REG-099** No step reads or decodes a terrain tile. The terrain warning's terrain tiles (one-degree 3DEP
