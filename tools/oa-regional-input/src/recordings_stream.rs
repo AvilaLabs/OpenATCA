@@ -1120,6 +1120,7 @@ pub fn stream_normalized_events_days(
     visit: impl FnMut(
         crate::input::NormalizedEvent,
         crate::recordings::EventProvenance,
+        &crate::input::RouteTexts,
     ) -> Result<(), String>,
 ) -> Result<NormalizedStreamSummary, String> {
     stream_normalized_events_limited(
