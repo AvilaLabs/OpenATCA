@@ -2363,6 +2363,68 @@ mod tests {
         Ok(())
     }
 
+    // Derivation: a flight message of the SFDPS feed with a filed route text is streamed with its
+    // route item; the item's text is the one the message gave, and is read back from the store
+    // that goes with the event when it is visited, whatever happened to other events between its
+    // queueing and its emission. The window is by receive time and the message was sent 1.25 s
+    // before it was received, so an SFDPS event whose source time is before the window start is
+    // still inside (only an archive ADS-B window cuts by source time).
+    // REQ: OA-FLT-073
+    #[test]
+    fn a_route_text_of_a_flight_message_is_streamed_with_its_event_inside_a_receive_window(
+    ) -> Result<(), Box<dyn Error>> {
+        use super::stream_normalized_events;
+        use crate::input::{EventKind, SourceKind};
+
+        let xml = r#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX" source="TH" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi><flightPlan identifier="FP7"/><flightStatus fdpsFlightStatus="ACTIVE"/><flightIdentification aircraftIdentification="ABC123"/><aircraftDescription aircraftAddress="ABCDEF"/><agreed><route nasRouteText="KAAA..FIXA..KBBB"/></agreed><controllingUnit unitIdentifier="ZXX" sectorIdentifier="03"/></flight></message></ns5:MessageCollection>"#;
+        let receipt_ns = oa_fixm::parse_iso_ms(b"2030-01-02T03:04:07.250Z")
+            .ok_or("synthetic receipt time")?
+            * 1_000_000;
+        let path = temporary_path("route_text")?;
+        write_payload_frame(&path, oa_feed::Kind::Message, 1, receipt_ns, xml.as_bytes())?;
+        let adsb_path = temporary_path("route_text_adsb")?;
+        let mut adsb = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&adsb_path)?;
+        write_adsb_message(&mut adsb, 1, receipt_ns, receipt_ns)?;
+        adsb.sync_all()?;
+        drop(adsb);
+        let inputs = [
+            StreamInput {
+                source: RecordingSource::Adsb,
+                path: adsb_path.clone(),
+            },
+            StreamInput {
+                source: RecordingSource::Sfdps,
+                path: path.clone(),
+            },
+        ];
+        let window = Some((receipt_ns - 500_000_000, receipt_ns + 1_000_000_000));
+        let mut seen = Vec::new();
+        let result = stream_normalized_events(&inputs, window, *b"ZAU1", |event, _, texts| {
+            if let EventKind::FiledRoute { text, .. } = event.kind {
+                seen.push((
+                    event.source,
+                    event.source_ns,
+                    texts.get(text).map(<[u8]>::to_vec),
+                ));
+            }
+            Ok(())
+        });
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&adsb_path);
+        let summary = result?;
+        assert_eq!(summary.source_counts[1].outside_window_events, 0);
+        let [(source, source_ns, text)] = seen.as_slice() else {
+            return Err("one route item expected".into());
+        };
+        assert_eq!(*source, SourceKind::Route);
+        assert!(*source_ns < receipt_ns - 500_000_000);
+        assert_eq!(text.as_deref(), Some(&b"KAAA..FIXA..KBBB"[..]));
+        Ok(())
+    }
+
     // REQ: OA-MIG-415
     #[test]
     fn normalized_stream_carries_sequences_and_exact_receive_provenance(

@@ -3805,6 +3805,181 @@ mod tests {
     use super::*;
     use oa_adsb::{encode_payload, F_STALE};
 
+    /// One SFDPS message of a flight (centre ZXX, address ABCDEF), its filed route text `route` and
+    /// `extra` elements after the aircraft description, adapted as a recorded frame.
+    fn adapt_sfdps_message(route: &str, extra: &str) -> RecordedAdaptation {
+        let xml = format!(
+            r#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX" source="TH" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi><flightPlan identifier="FP7"/><flightStatus fdpsFlightStatus="ACTIVE"/><flightIdentification aircraftIdentification="ABC123"/><aircraftDescription aircraftAddress="ABCDEF"/><agreed><route nasRouteText="{route}"/></agreed>{extra}<controllingUnit unitIdentifier="ZXX" sectorIdentifier="03"/></flight></message></ns5:MessageCollection>"#
+        );
+        let receipt_ms = oa_fixm::parse_iso_ms(b"2030-01-02T03:04:07.250Z").unwrap();
+        let receipt_ns = receipt_ms * 1_000_000 + 1;
+        let frame = RecordedFrame {
+            source: RecordingSource::Sfdps,
+            stream_index: 0,
+            receipt_ns,
+            sequence: 1,
+            jms_timestamp_ms: receipt_ms,
+            mono_ns: None,
+            oaf_flags: 0,
+            byte_offset: 0,
+            skipped_before: 0,
+            kind: oa_feed::Kind::Message,
+            payload: xml.into_bytes(),
+        };
+        let payload_len = u64::try_from(frame.payload.len()).unwrap();
+        let counts = RecordingCounts {
+            total_frames: 1,
+            total_bytes: payload_len,
+            total_decoded_bytes: payload_len,
+            ..RecordingCounts::default()
+        };
+        adapt_recorded_frames(&[frame], counts, 16, *b"ZAU1").unwrap()
+    }
+
+    fn filed_routes(adapted: &RecordedAdaptation) -> Vec<(Vec<u8>, i32)> {
+        adapted
+            .events
+            .iter()
+            .filter_map(|event| match event.kind {
+                EventKind::FiledRoute {
+                    text,
+                    requested_altitude_ft,
+                    ..
+                } => Some((
+                    adapted.route_text.get(text).unwrap().to_vec(),
+                    requested_altitude_ft,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Derivation: a text goes on as its own route item when it is ASCII and at most 512 bytes (what leaves a filed-route row inside the 768-byte line); any other text
+    // is counted as unusable and the row's flight operations go on without it.
+    // REQ: OA-FLT-073
+    #[test]
+    fn a_filed_route_text_is_carried_only_when_ascii_and_within_512_bytes() {
+        let at_limit = "A".repeat(MAX_FILED_ROUTE_ROW_TEXT_BYTES);
+        let usable = adapt_sfdps_message(&at_limit, "");
+        assert_eq!(usable.counts.sfdps_route_text_unusable, 0);
+        assert_eq!(filed_routes(&usable).len(), 1);
+        assert_eq!(filed_routes(&usable)[0].0, at_limit.as_bytes());
+        for (label, text) in [
+            (
+                "over the limit",
+                "A".repeat(MAX_FILED_ROUTE_ROW_TEXT_BYTES + 1),
+            ),
+            ("not ASCII", "KAAA..\u{e9}..KBBB".to_owned()),
+        ] {
+            let refused = adapt_sfdps_message(&text, "");
+            assert_eq!(refused.counts.sfdps_route_text_unusable, 1, "{label}");
+            assert!(filed_routes(&refused).is_empty(), "{label}");
+            assert!(!refused.events.is_empty(), "{label}");
+        }
+    }
+
+    // Derivation: the route item carries the requested altitude only when the message gives a
+    // simple one; a message with an assigned altitude alone carries none. A message with a requested
+    // altitude is not refused for it, and the route item has no address, so it is not counted
+    // among the flight updates with no address, which are the flight operations that name none.
+    // REQ: OA-FLT-073
+    #[test]
+    fn the_route_item_carries_a_simple_requested_altitude_and_no_flight_update_is_unbound_for_it() {
+        let requested =
+            r#"<requestedAltitude><simple uom="FEET">35000.0</simple></requestedAltitude>"#;
+        let assigned =
+            r#"<assignedAltitude><simple uom="FEET">24000.0</simple></assignedAltitude>"#;
+        let with = adapt_sfdps_message("KAAA..FIXA..KBBB", requested);
+        assert_eq!(with.counts.sfdps_rows_refused, 0);
+        assert_eq!(filed_routes(&with)[0].1, 35_000);
+        let without = adapt_sfdps_message("KAAA..FIXA..KBBB", assigned);
+        assert_eq!(without.counts.sfdps_rows_refused, 0);
+        assert_eq!(
+            filed_routes(&without)[0].1,
+            crate::input::NO_REQUESTED_ALTITUDE
+        );
+        let unbound = with
+            .events
+            .iter()
+            .filter(|event| {
+                event.source == SourceKind::Flight && event.identity.aircraft_address == 0
+            })
+            .count();
+        assert!(unbound > 0);
+        assert!(
+            with.events
+                .iter()
+                .any(|event| event.source == SourceKind::Route
+                    && event.identity.aircraft_address == 0)
+        );
+        assert_eq!(with.counts.unbound_flight_updates, unbound as u64);
+    }
+
+    // Derivation: a handoff retraction has no normalized operation, so its row is refused whole
+    // for a route or altitude it cannot qualify, once, and put in quarantine under that reason.
+    // REQ: OA-FLT-073
+    #[test]
+    fn a_row_with_an_operation_that_has_no_normalized_form_is_quarantined_for_its_route_or_altitude(
+    ) {
+        let retraction = r#"<enRoute><boundaryCrossings><handoff event="RETRACTION"/></boundaryCrossings></enRoute>"#;
+        let refused = adapt_sfdps_message("KAAA..FIXA..KBBB", retraction);
+        assert_eq!(refused.counts.sfdps_rows_refused, 1);
+        assert_eq!(refused.quarantine.len(), 1);
+        assert_eq!(
+            refused.quarantine[0].event.reasons.0,
+            REASON_ALTITUDE_ROUTE_INVALID
+        );
+        assert!(filed_routes(&refused).is_empty());
+    }
+
+    // Derivation: the OA-RS row of a GUFI-only filed route is its plan (or `-`), its meter fix (or
+    // `-`), its text and its requested altitude (or `-`), and only a route item with no address
+    // from the route source is written; a text that is empty, not ASCII or with a tab is refused.
+    // REQ: OA-FLT-073
+    #[test]
+    fn a_filed_route_is_written_as_its_plan_meter_fix_text_and_altitude() {
+        let route = adapt_sfdps_message("KAAA..FIXA..KBBB", "");
+        let rows = serialize_recorded_events_with_text(&route.events, &route.route_text).unwrap();
+        let filed: Vec<&str> = rows
+            .lines()
+            .filter(|l| l.contains("\tFILED_ROUTE"))
+            .collect();
+        assert_eq!(filed.len(), 1);
+        assert!(filed[0].starts_with("v1\t"));
+        assert!(filed[0].contains("\tROUTE\t"));
+        assert!(
+            filed[0].contains("\tFILED_ROUTE\t-\t-\tKAAA..FIXA..KBBB\t-\tRAWRECEIPT\t"),
+            "{}",
+            filed[0]
+        );
+        let mut out = String::new();
+        let mut plan = [0u8; 12];
+        plan[..4].copy_from_slice(b"PLAN");
+        let mut meter = [0u8; crate::input::MAX_LABEL_BYTES];
+        meter[..3].copy_from_slice(b"MTR");
+        append_gufi_filed_route(&mut out, plan, meter, b"A..B", 35_000).unwrap();
+        assert_eq!(out, "\tPLAN\tMTR\tA..B\t35000");
+        for bad in [&b""[..], &b"A\tB"[..], "\u{e9}".as_bytes()] {
+            let mut out = String::new();
+            assert!(append_gufi_filed_route(&mut out, [0; 12], meter, bad, 0).is_err());
+        }
+        // The route item is written only from the route source with no address.
+        let event = route
+            .events
+            .iter()
+            .find(|e| matches!(e.kind, EventKind::FiledRoute { .. }))
+            .copied()
+            .unwrap();
+        let mut elsewhere = event;
+        elsewhere.identity.aircraft_address = 1;
+        assert!(serialize_recorded_events_with_text(&[elsewhere], &route.route_text).is_err());
+        let mut other_source = event;
+        other_source.source = SourceKind::Flight;
+        assert!(serialize_recorded_events_with_text(&[other_source], &route.route_text).is_err());
+        // And it is refused when the text it names is not in the store.
+        assert!(serialize_recorded_events(&[event]).is_err());
+    }
+
     // REQ: OA-MIG-415
     #[test]
     fn ordered_adsb_decoder_preserves_oaf1_rows_older_than_receipt_header() {
