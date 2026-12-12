@@ -704,6 +704,16 @@ fn unique_step(out: &mut Vec<RouteStep>, value: RouteStep) -> Result<(), Item15R
 /// a route of the 32 elements the plan holds. Ours: set from that size.
 pub const MAX_RESOLVE_WORK: usize = 8 * route::MAX_ROUTE_WORK as usize;
 
+/// Adds one candidate's scan work to the total and refuses the resolution when the total passes
+/// `limit` (a total of exactly `limit` is allowed).
+fn charge_work(work: &mut usize, cost: usize, limit: usize) -> Result<(), Item15Reject> {
+    *work = work.checked_add(cost).ok_or(Item15Reject::Capacity)?;
+    if *work > limit {
+        return Err(Item15Reject::Capacity);
+    }
+    Ok(())
+}
+
 fn bounded_candidate_work(parts: &[usize]) -> Result<usize, Item15Reject> {
     parts
         .iter()
@@ -772,10 +782,7 @@ fn airway_candidate(
         let location = *m.airways.location.get(row).ok_or(Item15Reject::Model)?;
         for entry in entries {
             for exit in exits {
-                work = work.checked_add(scan_cost).ok_or(Item15Reject::Capacity)?;
-                if work > MAX_RESOLVE_WORK {
-                    return Err(Item15Reject::Capacity);
-                }
+                charge_work(&mut work, scan_cost, MAX_RESOLVE_WORK)?;
                 let step = RouteStep::Airway {
                     designator,
                     location,
@@ -916,12 +923,7 @@ fn procedure_candidate(
                     m.legs.fix.len(),
                     route::MAX_ROUTE_POINTS,
                 ])?;
-                work = work
-                    .checked_add(per_candidate)
-                    .ok_or(Item15Reject::Capacity)?;
-                if work > MAX_RESOLVE_WORK {
-                    return Err(Item15Reject::Capacity);
-                }
+                charge_work(&mut work, per_candidate, MAX_RESOLVE_WORK)?;
                 match route_once(m, step) {
                     Ok(_) => unique_step(&mut accepted, step)?,
                     Err(route::RouteFailure::MalformedModel) => return Err(Item15Reject::Model),
@@ -1039,12 +1041,7 @@ fn procedure_for_edge_point(
                     m.legs.fix.len(),
                     route::MAX_ROUTE_POINTS,
                 ])?;
-                work = work
-                    .checked_add(per_candidate)
-                    .ok_or(Item15Reject::Capacity)?;
-                if work > MAX_RESOLVE_WORK {
-                    return Err(Item15Reject::Capacity);
-                }
+                charge_work(&mut work, per_candidate, MAX_RESOLVE_WORK)?;
                 let step = RouteStep::Procedure {
                     airport_ident,
                     airport_region,
@@ -1615,4 +1612,51 @@ fn item15_bearing_distance_e7(
     let lat = crate::core::geom::deg_to_e7(result.position.lat()).ok_or(())?;
     let lon = crate::core::geom::deg_to_e7(result.position.lon()).ok_or(())?;
     Ok((lat, lon))
+}
+
+#[cfg(test)]
+mod work_tests {
+    use super::*;
+
+    // Derivation: the work of a resolution is the sum of what each candidate scans, and the limit
+    // is inclusive: 8 times the conversion's own limit of 1,048,576 rows.
+    #[test]
+    fn the_work_limit_is_8_times_the_conversion_limit() {
+        assert_eq!(MAX_RESOLVE_WORK, 8_388_608);
+    }
+
+    #[test]
+    fn a_candidate_total_is_the_sum_of_its_parts_and_at_most_the_limit() {
+        assert_eq!(bounded_candidate_work(&[]), Ok(0));
+        assert_eq!(bounded_candidate_work(&[2, 3, 5]), Ok(10));
+        assert_eq!(
+            bounded_candidate_work(&[MAX_RESOLVE_WORK]),
+            Ok(MAX_RESOLVE_WORK)
+        );
+        assert_eq!(
+            bounded_candidate_work(&[MAX_RESOLVE_WORK, 1]),
+            Err(Item15Reject::Capacity)
+        );
+        assert_eq!(
+            bounded_candidate_work(&[usize::MAX, 1]),
+            Err(Item15Reject::Capacity)
+        );
+    }
+
+    #[test]
+    fn charged_work_may_reach_the_limit_and_not_pass_it() {
+        let mut work = 0;
+        assert_eq!(charge_work(&mut work, 4, 10), Ok(()));
+        assert_eq!(charge_work(&mut work, 6, 10), Ok(()));
+        assert_eq!(work, 10);
+        assert_eq!(charge_work(&mut work, 1, 10), Err(Item15Reject::Capacity));
+        let mut work = usize::MAX;
+        assert_eq!(
+            charge_work(&mut work, 1, usize::MAX),
+            Err(Item15Reject::Capacity)
+        );
+        let mut work = 0;
+        assert_eq!(charge_work(&mut work, 0, 0), Ok(()));
+        assert_eq!(charge_work(&mut work, 1, 0), Err(Item15Reject::Capacity));
+    }
 }

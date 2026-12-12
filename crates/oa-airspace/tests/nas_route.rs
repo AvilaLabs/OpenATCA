@@ -494,3 +494,286 @@ fn the_variations_file_round_trips_and_is_refused_for_another_snapshot() {
     assert!(oa_airspace::shell::nas_route::variations_from_text(&digest, &damaged).is_err());
     assert!(oa_airspace::shell::nas_route::variations_from_text(&digest, "").is_err());
 }
+
+// REQ: OA-FLT-073
+#[test]
+fn every_refusal_reason_has_its_own_stable_name() {
+    use NasRouteReason::{Element, NoAirports, NoPoints, Text};
+    let names = [
+        (Text, "text"),
+        (NoAirports, "no departure or destination"),
+        (NoPoints, "no points between the airports"),
+        (Element(Item15Reject::MalformedGroup), "malformed element"),
+        (Element(Item15Reject::UnknownPoint), "unknown point"),
+        (Element(Item15Reject::AmbiguousPoint), "ambiguous point"),
+        (Element(Item15Reject::UnknownAirway), "unknown airway"),
+        (
+            Element(Item15Reject::AirwayDoesNotContainPoint),
+            "airway does not contain point",
+        ),
+        (
+            Element(Item15Reject::UnsupportedAirwayConstraint),
+            "airway against its direction",
+        ),
+        (
+            Element(Item15Reject::Discontinuity),
+            "discontinuity (gap or dogleg)",
+        ),
+        (
+            Element(Item15Reject::UnsupportedProcedure),
+            "unsupported procedure",
+        ),
+        (
+            Element(Item15Reject::MissingVariation),
+            "radial-distance fix: no magnetic variation",
+        ),
+        (
+            Element(Item15Reject::InvalidVariation),
+            "invalid magnetic variation",
+        ),
+        (Element(Item15Reject::MissingRouteLevel), "no route level"),
+        (
+            Element(Item15Reject::AltitudeBelowMea),
+            "altitude below minimum enroute altitude",
+        ),
+        (Element(Item15Reject::Capacity), "capacity"),
+        (Element(Item15Reject::Model), "model"),
+    ];
+    for (reason, name) in names {
+        assert_eq!(reason.name(), name);
+    }
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn the_text_limit_is_inclusive_and_only_four_digits_after_the_last_slash_are_a_time() {
+    use oa_airspace::shell::nas_route::MAX_NAS_ROUTE_TEXT_BYTES;
+    // Derivation: a text of exactly the limit is taken (empty parts between dots are dropped, so
+    // dots pad it), one byte more is refused as text.
+    let base = "KAAA.A.KBBB";
+    let at_limit = format!(
+        "{base}{}",
+        ".".repeat(MAX_NAS_ROUTE_TEXT_BYTES - base.len())
+    );
+    assert_eq!(at_limit.len(), MAX_NAS_ROUTE_TEXT_BYTES);
+    assert_eq!(split_nas_route(&at_limit).unwrap().elements, ["A"]);
+    let over = format!("{at_limit}.");
+    assert_eq!(
+        split_nas_route(&over).unwrap_err().reason,
+        NasRouteReason::Text
+    );
+    // A tail after the last slash is a time only with exactly four digits: two digits are part of
+    // the destination, and four characters that are not digits are too.
+    let r = split_nas_route("KAAA.A.KBBB/16").unwrap();
+    assert_eq!((r.destination.as_str(), r.time_hhmm), ("KBBB/16", None));
+    let r = split_nas_route("KAAA.A.KBBB/ABCD").unwrap();
+    assert_eq!((r.destination.as_str(), r.time_hhmm), ("KBBB/ABCD", None));
+    let r = split_nas_route("KAAA.A.KBBB/16075").unwrap();
+    assert_eq!((r.destination.as_str(), r.time_hhmm), ("KBBB/16075", None));
+    let r = split_nas_route("KAAA.A.KBBB/1607").unwrap();
+    assert_eq!((r.destination.as_str(), r.time_hhmm), ("KBBB", Some(1607)));
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn a_token_loses_its_slash_only_when_it_has_the_whole_shape_of_a_coordinate() {
+    // Derivation: `DDMMN/DDDMMW` is 12 bytes with N or S at the fifth, a slash at the sixth and E
+    // or W at the last. A token that has one of those parts but not the others keeps its slash.
+    let elements = |token: &str| {
+        split_nas_route(&format!("KAAA./.{token}..KBBB"))
+            .unwrap()
+            .elements
+    };
+    assert_eq!(elements("3224N/08345W"), ["3224N08345W"]);
+    assert_eq!(elements("3224S/08345E"), ["3224S08345E"]);
+    // Thirteen bytes, but N, the slash and W where they belong.
+    assert_eq!(elements("3224N/08345WX"), ["3224N/08345WX"]);
+    // Twelve bytes with N at the fifth and W at the last, and the slash elsewhere.
+    assert_eq!(elements("3224N08/345W"), ["3224N08/345W"]);
+    // Twelve bytes with a slash and W at the last, and no N or S at the fifth.
+    assert_eq!(elements("AB/DEFGHIJKW"), ["AB/DEFGHIJKW"]);
+    // Twelve bytes with N and the slash and no E or W at the last.
+    assert_eq!(elements("3224N/08345X"), ["3224N/08345X"]);
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn a_name_is_dropped_from_an_end_only_when_it_ends_in_a_digit_and_the_rest_resolves() {
+    // Derivation: world() has the fixes A, B and C, and W1 is added. A procedure name the
+    // snapshot lacks ends in a digit; a point it lacks and that has no digit is a plain mistake.
+    let mut m = world();
+    point(&mut m, "W1", "K1", model::point_kind::FIX, 400, 500);
+    let refused = |text: &str| resolve_nas_route(&m, text, Some(9000), &[]).unwrap_err();
+    // One element, unknown, ending in a digit: dropping it would leave an empty route, so it is
+    // refused and named.
+    let e = refused("KAAA..UNK1..KBBB");
+    assert_eq!(
+        e.reason,
+        NasRouteReason::Element(Item15Reject::UnknownPoint)
+    );
+    assert_eq!(e.element.as_deref(), Some("UNK1"));
+    // The last name alone, and what is left of the route is kept without it.
+    let ok = resolve_nas_route(&m, "KAAA..A..UNK1..KBBB", Some(9000), &[]).unwrap();
+    assert_eq!(ok.route.elements, ["A"]);
+    assert_eq!(ok.route.dropped_procedures, ["UNK1"]);
+    // The first name alone, when the last is a known fix that ends in a digit.
+    let ok = resolve_nas_route(&m, "KAAA..P1..W1..KBBB", Some(9000), &[]).unwrap();
+    assert_eq!(ok.route.elements, ["W1"]);
+    assert_eq!(ok.route.dropped_procedures, ["P1"]);
+    // A first name without a digit is no procedure, even when the rest resolves.
+    let e = refused("KAAA..NOPE..A..KBBB");
+    assert_eq!(e.element.as_deref(), Some("NOPE"));
+    // Two names, both unknown and both ending in a digit: neither drop resolves alone and a
+    // route of two is not one with a middle, so it is refused naming the first.
+    let e = refused("KAAA..P1..Q2..KBBB");
+    assert_eq!(e.element.as_deref(), Some("P1"));
+    let e = refused("KAAA..X1..NOPE..KBBB");
+    assert_eq!(e.element.as_deref(), Some("X1"));
+    let e = refused("KAAA..NOPE..BAD..C..KBBB");
+    assert_eq!(e.element.as_deref(), Some("NOPE"));
+    // The route after both drops is the middle.
+    let both = resolve_nas_route(&m, "KAAA..P1..A..C..Q2..KBBB", Some(9000), &[]).unwrap();
+    assert_eq!(both.route.elements, ["A", "C"]);
+    assert_eq!(both.route.dropped_procedures, ["P1", "Q2"]);
+    // An airway that the snapshot lacks is named by the element after it.
+    let e = refused("KAAA..A.J99.C..KBBB");
+    assert_eq!(
+        e.reason,
+        NasRouteReason::Element(Item15Reject::UnknownAirway)
+    );
+    assert_eq!(e.element.as_deref(), Some("C"));
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn a_variations_line_reads_with_labels_of_the_size_the_fix_identity_holds_and_no_more() {
+    // Derivation: the identifier is 1 to 12 printable bytes, the region 0 to 4 and the scope 0 to
+    // 12; a space is not printable here. A line outside those is an error, never a clipped label.
+    use oa_airspace::core::route::{IDENT_BYTES, REGION_BYTES, SCOPE_BYTES};
+    let digest = [7u8; 32];
+    let file = |ident: &str, region: &str, scope: &str| {
+        let mut text = String::from("openatca-nasr-navaid-variations-v1\n");
+        for byte in digest {
+            text.push_str(&format!("{byte:02x}"));
+        }
+        text.push_str(&format!(
+            "\n{ident}\t{region}\t{scope}\t1\t-1250\t2020\tdoc\tloc\n"
+        ));
+        text
+    };
+    let read = |ident: &str, region: &str, scope: &str| {
+        oa_airspace::shell::nas_route::variations_from_text(&digest, &file(ident, region, scope))
+    };
+    let (i, r, c) = (
+        "I".repeat(IDENT_BYTES),
+        "R".repeat(REGION_BYTES),
+        "S".repeat(SCOPE_BYTES),
+    );
+    let full = read(&i, &r, &c).unwrap();
+    assert_eq!(full.len(), 1);
+    assert_eq!(full[0].reference.ident, label::<IDENT_BYTES>(&i));
+    assert_eq!(full[0].reference.region, label::<REGION_BYTES>(&r));
+    assert_eq!(full[0].reference.scope, label::<SCOPE_BYTES>(&c));
+    // Region and scope may be empty; the identifier may not.
+    assert!(read("REF", "", "").is_ok());
+    assert!(read("", "K1", "").is_err());
+    // One byte over the size, a space inside, in each of the three.
+    assert!(read(&format!("{i}I"), "K1", "").is_err());
+    assert!(read("REF", &format!("{r}R"), "").is_err());
+    assert!(read("REF", "K1", &format!("{c}S")).is_err());
+    assert!(read("R F", "K1", "").is_err());
+    assert!(read("REF", "K 1", "").is_err());
+    assert!(read("REF", "K1", "S C").is_err());
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn a_navaid_with_two_rows_of_one_identity_gives_one_variation() {
+    // Derivation: a VOR and its DME may be two rows of one identity within 1 NM of the NASR record;
+    // the variation of that identity is listed once.
+    let mut m = world();
+    for _ in 0..2 {
+        point(
+            &mut m,
+            "REF",
+            "K1",
+            model::point_kind::VOR,
+            1_000_000,
+            2_000_000,
+        );
+    }
+    let variations = oa_airspace::shell::nas_route::nasr_variations(
+        &m,
+        &[navaid("REF", 0.1, 0.2, Some(12.5), Some("W"))],
+    );
+    assert_eq!(variations.len(), 1);
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn an_airway_refusal_names_the_constraint_the_airway_fails_and_no_other() {
+    // Derivation: J12 runs A, B, C eastbound. Flown from C to A it is against its direction; from
+    // A to A it holds no leg between the two; and a designator the snapshot lacks is unknown.
+    let m = world();
+    let reason = |text: &str| {
+        resolve_nas_route(&m, text, Some(9000), &[])
+            .unwrap_err()
+            .reason
+    };
+    assert_eq!(
+        reason("KAAA..C.J12.A..KBBB"),
+        NasRouteReason::Element(Item15Reject::UnsupportedAirwayConstraint)
+    );
+    assert_eq!(
+        reason("KAAA..A.J12.A..KBBB"),
+        NasRouteReason::Element(Item15Reject::AirwayDoesNotContainPoint)
+    );
+    assert_eq!(
+        reason("KAAA..A.J99.C..KBBB"),
+        NasRouteReason::Element(Item15Reject::UnknownAirway)
+    );
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn a_candidate_is_nearest_by_its_longitude_as_well_as_its_latitude() {
+    // Derivation: DUP is 0.1 degree east of the departure airport (K1) and 1 degree east (K2),
+    // both on the equator, so the near one is K1 whatever the latitudes.
+    let mut m = world();
+    point(&mut m, "DUP", "K1", model::point_kind::FIX, 0, 1_000_000);
+    point(&mut m, "DUP", "K2", model::point_kind::FIX, 0, 10_000_000);
+    let ok = resolve_nas_route(&m, "KAAA..DUP..KBBB", Some(9000), &[]).unwrap();
+    assert_eq!(ok.resolved.route.region.first(), Some(&label("K1")));
+    let choice = ok.resolved.distance_choices.first().unwrap();
+    assert!((1_000..=1_200_000).contains(&choice.distance_m));
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn the_element_named_is_found_among_the_prefixes_taken_over_what_lies_between_the_two_ends() {
+    // Derivation: W1 is a fix of the snapshot that ends in a digit, and P1 is no point of it. In
+    // W1, P1, P1, W1 the first P1 is the first name that fails, and both ends end in a digit. The
+    // prefixes are taken over the elements between the two ends first, so the answer is P1, not
+    // the last name W1 that a prefix as long as the whole route would give.
+    let mut m = world();
+    point(&mut m, "W1", "K1", model::point_kind::FIX, 400, 500);
+    let e = resolve_nas_route(&m, "KAAA..W1..P1..P1..W1..KBBB", Some(9000), &[]).unwrap_err();
+    assert_eq!(
+        e.reason,
+        NasRouteReason::Element(Item15Reject::UnknownAirway)
+    );
+    assert_eq!(e.element.as_deref(), Some("P1"));
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn a_route_of_more_elements_than_a_plan_holds_is_refused_naming_the_one_past_the_limit() {
+    // Derivation: a plan holds 32 steps. Thirty-three elements fail only as the 33rd is added, so
+    // the failing prefix is the whole route and the element named is the last; the empty prefix,
+    // which refuses for the same reason (nothing to resolve), is never the one named.
+    let m = world();
+    let text = format!("KAAA..{}..KBBB", ["A"; 33].join(".."));
+    let e = resolve_nas_route(&m, &text, Some(9000), &[]).unwrap_err();
+    assert_eq!(e.reason, NasRouteReason::Element(Item15Reject::Capacity));
+    assert_eq!(e.element.as_deref(), Some("A"));
+}
