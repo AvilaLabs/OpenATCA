@@ -1266,6 +1266,28 @@ mod tests {
         assert_eq!(texts.get(fix), Some(&b"FIX:FIXA"[..]));
     }
 
+    // A ROUTE row has 12 fields and a FILED_ROUTE row 12 or 13 (the last the requested altitude);
+    // a row with a field more or less is refused whatever the kind says, not read as far as it goes.
+    // Mutations killed: the field-count guards of both kinds.
+    // REQ: OA-REG-005
+    #[test]
+    fn a_route_row_and_a_filed_route_row_are_read_only_at_their_field_counts() {
+        let head =
+            "v1\t1000000000\t900000000\t1\tROUTE\t00000000000000000000000000000385\t000000\tZAU1\t";
+        let route = format!(
+            "{}ROUTE\tPLAN90100001\tDEST01\tFIXA,KZAU,410000000,-870000000",
+            head.replace("000000\tZAU1", "ABC123\tZAU1")
+        );
+        let filed = format!("{head}FILED_ROUTE\tPLAN90100001\tDEST01\tKAAA..FIXA..KBBB");
+        assert!(parse_event_line(&route).is_ok());
+        assert!(parse_event_line(&format!("{route}\textra")).is_err());
+        assert!(parse_event_line(&route[..route.rfind('\t').unwrap()]).is_err());
+        assert!(parse_event_line(&filed).is_ok());
+        assert!(parse_event_line(&format!("{filed}\t35000")).is_ok());
+        assert!(parse_event_line(&format!("{filed}\t35000\textra")).is_err());
+        assert!(parse_event_line(&filed[..filed.rfind('\t').unwrap()]).is_err());
+    }
+
     fn position_line(altitude: &str) -> String {
         format!(
             "v1\t2000000000\t1000000000\t1\tSURVEILLANCE\t0\tabcdef\tZAU1\tPOS\t410000000\t-870000000\t{altitude}\t123\t-456\t500"
