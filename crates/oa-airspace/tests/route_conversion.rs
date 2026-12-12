@@ -383,3 +383,41 @@ fn unsorted_duplicate_keys_are_never_hidden_by_lookup_order() {
     assert_eq!(result.report.failure, RouteFailure::Ambiguous);
     assert_eq!(result.route.len, 0);
 }
+
+fn coordinate(ident: Label<IDENT_BYTES>, lat_e7: i32, lon_e7: i32) -> RouteStep {
+    RouteStep::Coordinate {
+        ident,
+        lat_e7,
+        lon_e7,
+    }
+}
+
+// REQ: OA-RTE-001
+#[test]
+fn a_coordinate_point_joins_the_previous_point_and_each_invalid_input_alone_refuses_it() {
+    let m = model();
+    let mut steps = [coordinate(label("C1"), 100, 200); MAX_ROUTE_STEPS];
+    steps[1] = coordinate(label("C2"), -900_000_000, 1_800_000_000);
+    let ok = convert(&m, &RoutePlan { steps, len: 2 });
+    assert_eq!(ok.report.failure, RouteFailure::None);
+    assert_eq!(ok.route.len, 2);
+    assert_eq!(ok.route.connected[0], 0);
+    assert_eq!(ok.route.connected[1], 1);
+    assert_eq!(ok.route.lat_e7[1], -900_000_000);
+    assert_eq!(ok.route.lon_e7[1], 1_800_000_000);
+
+    let mut empty = label::<IDENT_BYTES>("X");
+    empty.len = 0;
+    empty.bytes = [0; IDENT_BYTES];
+    for bad in [
+        coordinate(empty, 100, 200),
+        coordinate(label("C1"), 900_000_001, 200),
+        coordinate(label("C1"), -900_000_001, 200),
+        coordinate(label("C1"), 100, 1_800_000_001),
+        coordinate(label("C1"), 100, -1_800_000_001),
+    ] {
+        let refused = convert(&m, &plan(bad));
+        assert_eq!(refused.report.failure, RouteFailure::InvalidInput);
+        assert_eq!(refused.route.len, 0);
+    }
+}
