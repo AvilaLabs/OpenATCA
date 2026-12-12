@@ -372,6 +372,27 @@ pub enum EventKind {
         reason: u8,
     },
 }
+
+impl EventKind {
+    /// Where the text of a filed route, or the fix of an active cursor, sits; none for any other
+    /// kind of event.
+    pub fn route_text(&self) -> Option<RouteTextRef> {
+        match self {
+            Self::FiledRoute { text, .. } => Some(*text),
+            Self::ActiveCursor { fix, .. } => Some(*fix),
+            _ => None,
+        }
+    }
+
+    /// [`Self::route_text`], to be set.
+    pub fn route_text_mut(&mut self) -> Option<&mut RouteTextRef> {
+        match self {
+            Self::FiledRoute { text, .. } => Some(text),
+            Self::ActiveCursor { fix, .. } => Some(fix),
+            _ => None,
+        }
+    }
+}
 // A7.2: cold enum, size guard waived; one normalized event body.
 
 /// One validated input event. Source time is distinct from receipt time; only receipt time drives
