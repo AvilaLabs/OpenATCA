@@ -1112,9 +1112,23 @@ This is a bounded normalized-input composition, not facility, deadline or operat
       against a route (36 no alert, 0 off route, 0 alerts raised, none ended; not judged: before first point 41, past last
       point 8, one point 37, gap too long 11, doubtful 1). Resolved route texts 368 of 1,022. So the 120 s lease, not the
       match, is still the gate (470 matched to 122 fresh); liveness operations did not lift it as the TH cadence predicted
-      (cause not found: next step, count the liveness operations the table applies in the hour and the age of each source
-      time against its receipt). The probe's zero follows the other gates: 40 of 116 active flights hold a route, 16 of
-      them a leg, and none is probed (not diagnosed past the cursor: next step, the refusal each of the 16 gets).
+      (cause found below).
+      - **Diagnosis, same hour, counters in the run report.** 100,669 liveness operations reached the session: 95,647
+        applied, 5,022 restated, 0 refused by the table, the adapter or the quarantine. Receipt minus source time of
+        every one: p50 64.7 s, p95 67.7 s, max 69.6 s (the SFDPS source times of this recording lag their receipts by about
+        65 s, steadily). The lease reads the same ledger the liveness operation refreshes
+        (`known_flights.last_consumed_receipt_ns`, set on an applied operation whose source is within the tracker's drop
+        time of its receipt), so there is no wrong-clock defect. But the whole-NAS run's tracker drops a silent track after
+        60 s (`oa-track-core` `DROP_AFTER_NS`; the 120 s is the archived-hour timing profile, `RECORDED_HOUR_DROP_AFTER_NS`,
+        which this run does not use), and 65 s is over 60 s: only 520 of the 95,647 applied operations renewed the lease.
+        Of the 470 matched flights every one has applied liveness, 312 have no lease renewal at all, and the longest gap
+        between renewing receipts of a flight is p50 457 s, p95 1,179 s. A drop time of 120 s would let every applied
+        operation of the hour renew (the oldest is 69.6 s). The drop time is not changed here: it needs a decision.
+      - **The probe's answer to the 16 flights with a derived leg.** First horizon, pairs of flight and answer over all
+        cycles: unavailable for a stale track (older than 5 s at the cycle) 15; available but degraded 12 (degraded by an
+        owner not known or a clearance not valid or not supported, not by the leg); route has no end 1; infeasible
+        altitude window 1; ambiguous active leg 1. The probe takes a sample only when it is available, not degraded
+        (`horizon_sample_ok`), so the 12 are left out of the probe too: 0 probed. Not changed here.
     - **The check on real routes, by the join on the Mode S address (a local probe, not the runtime's association).** All
       15,302 route texts of flights with an address were resolved with the same resolver (6,586 resolved). Every track update
       of the hour was fed to the route conformance library with the made-up limits (5 km, 3 updates to raise, 3 to end, 60 s,
