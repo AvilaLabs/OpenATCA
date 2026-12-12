@@ -136,7 +136,8 @@
     "OA-NAM-039",
     "OA-NAM-040",
     "OA-NAM-041",
-    "OA-FLT-048"
+    "OA-FLT-048",
+    "OA-FLT-073"
   ],
   "source_refs": [
     {
@@ -166,6 +167,10 @@
     {
       "document": "docs/requirements/inputs.md",
       "locator": "OA-NAM-041"
+    },
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-073"
     }
   ],
   "verification_refs": [
@@ -958,6 +963,16 @@
       "requirement_id": "OA-FLT-048",
       "file": "crates/oa-flight/tests/beacon.rs",
       "test_name": "no_two_flights_hold_one_code_and_special_and_block_codes_are_never_issued"
+    },
+    {
+      "requirement_id": "OA-FLT-073",
+      "file": "crates/oa-airspace/tests/nas_route.rs",
+      "test_name": "a_route_with_one_element_that_fails_is_refused_whole_naming_the_first_failure"
+    },
+    {
+      "requirement_id": "OA-FLT-073",
+      "file": "crates/oa-airspace/tests/nas_route.rs",
+      "test_name": "a_radial_distance_fix_is_the_point_at_the_true_bearing_and_distance_from_its_navaid"
     }
   ],
   "proof_refs": []

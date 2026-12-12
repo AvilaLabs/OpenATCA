@@ -1561,7 +1561,7 @@ fn nearest_previous(
             .distance_m;
         measured.push((distance, *key));
     }
-    measured.sort_by(|a, b| a.0.total_cmp(&b.0));
+    measured.sort_by(|a, b| oa_math::cmp_canon_f64(a.0, b.0));
     let [(best, key), (next, other), ..] = measured.as_slice() else {
         return Err(Item15Reject::UnknownPoint);
     };

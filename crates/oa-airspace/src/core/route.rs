@@ -366,6 +366,12 @@ fn append_point(
     Ok(())
 }
 
+/// Writes `value` into row `i` of a point column, or the point limit.
+fn put<T>(column: &mut [T], i: usize, value: T) -> Result<(), RouteFailure> {
+    *column.get_mut(i).ok_or(RouteFailure::PointLimit)? = value;
+    Ok(())
+}
+
 /// Appends a coordinate point: no model row, class [`COORDINATE_POINT_CLASS`], joined to the
 /// previous point by a direct.
 fn convert_coordinate(
@@ -384,27 +390,22 @@ fn convert_coordinate(
     {
         return Err(RouteFailure::InvalidInput);
     }
-    macro_rules! put {
-        ($col:ident, $v:expr) => {
-            *out.$col.get_mut(i).ok_or(RouteFailure::PointLimit)? = $v
-        };
-    }
-    put!(lat_e7, lat_e7);
-    put!(lon_e7, lon_e7);
-    put!(ident, ident);
-    put!(class, COORDINATE_POINT_CLASS);
-    put!(source, RouteSource::Coordinate as u8);
-    put!(path_term, PATH_DF);
-    put!(alt_desc, model::alt_desc::NONE);
-    put!(alt1_ft, model::ALT_NONE);
-    put!(alt2_ft, model::ALT_NONE);
-    put!(speed_kt, model::NONE_U16);
-    put!(turn, model::turn::NONE);
-    put!(mea_ft, model::ALT_NONE);
-    put!(gps_mea_ft, model::ALT_NONE);
-    put!(mea_dir, model::compass::NONE);
-    put!(gps_mea_dir, model::compass::NONE);
-    put!(connected, u8::from(out.len > 0));
+    put(&mut out.lat_e7, i, lat_e7)?;
+    put(&mut out.lon_e7, i, lon_e7)?;
+    put(&mut out.ident, i, ident)?;
+    put(&mut out.class, i, COORDINATE_POINT_CLASS)?;
+    put(&mut out.source, i, RouteSource::Coordinate as u8)?;
+    put(&mut out.path_term, i, PATH_DF)?;
+    put(&mut out.alt_desc, i, model::alt_desc::NONE)?;
+    put(&mut out.alt1_ft, i, model::ALT_NONE)?;
+    put(&mut out.alt2_ft, i, model::ALT_NONE)?;
+    put(&mut out.speed_kt, i, model::NONE_U16)?;
+    put(&mut out.turn, i, model::turn::NONE)?;
+    put(&mut out.mea_ft, i, model::ALT_NONE)?;
+    put(&mut out.gps_mea_ft, i, model::ALT_NONE)?;
+    put(&mut out.mea_dir, i, model::compass::NONE)?;
+    put(&mut out.gps_mea_dir, i, model::compass::NONE)?;
+    put(&mut out.connected, i, u8::from(out.len > 0))?;
     out.len = out.len.checked_add(1).ok_or(RouteFailure::PointLimit)?;
     Ok(())
 }

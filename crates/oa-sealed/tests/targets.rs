@@ -347,7 +347,7 @@ const ALLOW: &str = "seal-allow:";
 // report two /proc reads (page table, status) +2 (mem-measure-3); net +3.
 // Input log: one reviewed create-new, write-only output after the sealed-path refusal; it
 // reads no input.
-const ALLOW_COUNT: usize = 151;
+const ALLOW_COUNT: usize = 153;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

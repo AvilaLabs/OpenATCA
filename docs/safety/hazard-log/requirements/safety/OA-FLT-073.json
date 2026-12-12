@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-073",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "Engineering safety candidate: a route text resolved to the wrong points (a name taken from the wrong place, a radial-distance fix with the wrong magnetic variation, an airway flown against its coded direction or across a gap) would give the route conformance check a wrong route to judge a track against. The resolver takes only exact identities of the route reference, the choice of an ambiguous name is recorded and a tie is refused, the route is all or nothing, and every refusal is counted by reason; the route is for judging conformance, not an authoritative or approved route, and the national reference is not facility navigation data."
+}

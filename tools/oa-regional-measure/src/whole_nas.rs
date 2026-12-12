@@ -304,6 +304,7 @@ pub fn whole_nas_runtime_with_pairs(
         beside.push(".variations");
         let beside = PathBuf::from(beside);
         if beside.is_file() {
+            // seal-allow: the route reference's own sidecar, bound to the snapshot by its SHA-256
             let text = std::fs::read_to_string(&beside)
                 .map_err(|e| format!("{}: {e}", beside.display()))?;
             runtime.set_nas_route_variations(
