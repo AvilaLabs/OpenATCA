@@ -265,7 +265,10 @@ impl Ticker {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let events = std::mem::take(&mut self.pending);
+        // The next second starts with room for as many events as this one had, so it does not
+        // grow from empty by doubling and leave freed holes in the heap.
+        let room = self.pending.len();
+        let events = std::mem::replace(&mut self.pending, Vec::with_capacity(room));
         let texts = std::mem::take(&mut self.pending_text);
         let receipt_ns = self.pending_ns;
         step(receipt_ns, events, texts)?;
@@ -1063,6 +1066,26 @@ mod tests {
         }
         ticker.finish(&mut step)?;
         Ok(steps)
+    }
+
+    // Derivation: the second after a cutoff of n events starts with room for n, so a steady feed
+    // does not regrow its event vector from empty every second.
+    // REQ: OA-REG-070
+    #[test]
+    fn the_next_second_starts_with_room_for_the_last_ones_events() {
+        let (first, next) = (1..60)
+            .map(|second| (second, events_at(second), events_at(second + 1)))
+            .find(|(_, a, b)| !a.is_empty() && !b.is_empty())
+            .map(|(_, a, b)| (a, b))
+            .unwrap();
+        let count = first.len();
+        let mut ticker = Ticker::default();
+        let mut step = |_: i64, _: Vec<NormalizedEvent>, _: crate::input::RouteTexts| Ok(());
+        for event in first {
+            ticker.push(event, &mut step).unwrap();
+        }
+        ticker.push(next[0], &mut step).unwrap();
+        assert!(ticker.pending.capacity() >= count);
     }
 
     // REQ: OA-REG-070
