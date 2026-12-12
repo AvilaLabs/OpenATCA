@@ -429,6 +429,51 @@ fn a_failure_after_the_first_item_fails_the_session_and_serves_nothing() {
     );
 }
 
+// Derivation: a second whose only event is a ground report of an aircraft with no track does not
+// apply to anything, so the cutoff publishes no frame of its own. A console still shows every
+// second, so `regional_step_second` takes the clock tick of the same receipt time, and the result
+// must be what a second with no events at all gives: the clock at that second and the tracks as
+// they coast. The control runs the same seconds with an empty cutoff at the third.
+// REQ: OA-REG-018
+#[test]
+fn a_cutoff_of_only_non_applicable_candidates_is_stepped_as_its_clock_tick() {
+    let mut candidates = runtime();
+    let mut control = runtime();
+    for engine in [&mut candidates, &mut control] {
+        regional_step(engine, &batch(1, vec![position(1, 1, 0xabc)])).unwrap();
+        regional_step(engine, &batch(2, vec![position(2, 2, 0xabc)])).unwrap();
+    }
+    let only_ground = batch(3, vec![ground_unknown(3, 3, 0xdef)]);
+    assert!(
+        regional_step_optional(&mut candidates.checkpoint_clone().unwrap(), &only_ground)
+            .unwrap()
+            .is_none()
+    );
+    let frame = regional_step_second(&mut candidates, &only_ground).unwrap();
+    let expected = regional_step(&mut control, &tick(3)).unwrap();
+    assert_eq!(frame.surveillance.time_ns, 3 * SECOND);
+    assert_eq!(frame.surveillance.time_ns, expected.surveillance.time_ns);
+    assert_eq!(
+        format!("{:?}", frame.surveillance.tracks),
+        format!("{:?}", expected.surveillance.tracks)
+    );
+    assert!(!frame.surveillance.tracks.is_empty());
+    assert_eq!(
+        frame.surveillance.frame_sha256,
+        expected.surveillance.frame_sha256
+    );
+    // The next second runs on from it, as it does from the control.
+    let next =
+        regional_step_second(&mut candidates, &batch(4, vec![position(4, 4, 0xabc)])).unwrap();
+    let next_control = regional_step(&mut control, &batch(4, vec![position(4, 4, 0xabc)])).unwrap();
+    assert_eq!(
+        next.surveillance.frame_sha256,
+        next_control.surveillance.frame_sha256
+    );
+    // A cutoff with an applicable event is the plain step.
+    assert!(!candidates.failed);
+}
+
 // REQ: OA-REG-018
 #[test]
 fn a_source_only_phase_cutoff_off_the_second_grid_is_not_refused_and_a_frame_is() {

@@ -472,7 +472,13 @@ pub fn measure_step(
     second: u32,
     previous_rows: &mut u64,
 ) -> Result<(FrameSample, RegionalFrame), String> {
-    measure_step_with(runtime, batch, second, previous_rows, regional_step)
+    measure_step_with(
+        runtime,
+        batch,
+        second,
+        previous_rows,
+        crate::runtime::regional_step_second,
+    )
 }
 
 /// [`measure_step`] with the cutoff taken by `take`, which a run with an input log uses to put

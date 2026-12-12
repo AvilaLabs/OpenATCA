@@ -5100,6 +5100,30 @@ pub fn regional_step(
     require_published_frame(runtime, prior_totals, prior_audit, result)
 }
 
+/// The clock tick of `batch`: the same receipt time with no events, which publishes a frame.
+pub fn regional_clock_tick(batch: &ReceiptBatch) -> ReceiptBatch {
+    ReceiptBatch {
+        receipt_ns: batch.receipt_ns,
+        source_clock_regressions: batch.source_clock_regressions,
+        events: Vec::new(),
+        route_text: batch.route_text.clone(),
+    }
+}
+
+/// One second of a console that shows a frame every second. A cutoff of only phase candidates that
+/// do not apply (an aircraft with no track, or a report older than the one held) publishes no
+/// frame of its own, so it is followed by the clock tick of the same receipt time: the tracks
+/// coast, the timers and holds advance and the clock moves, as in a second with no events.
+pub fn regional_step_second(
+    runtime: &mut RegionalRuntime,
+    batch: &ReceiptBatch,
+) -> Result<RegionalFrame, String> {
+    match regional_step_optional(runtime, batch)? {
+        Some(frame) => Ok(frame),
+        None => regional_step(runtime, &regional_clock_tick(batch)),
+    }
+}
+
 /// Runs one input cutoff, returning `None` when all phase candidates are unmatched or stale.
 /// Empty batches remain declared clock ticks and produce a frame.
 pub fn regional_step_optional(

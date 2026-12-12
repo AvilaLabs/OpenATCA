@@ -30,8 +30,8 @@ use crate::entry_audit::Stamp;
 use crate::input_log::LogInput;
 use crate::input_log_file::{FileLog, RollingConfig};
 use crate::runtime::{
-    regional_adaptation_sha256, regional_enable_holds, regional_pixels, RegionalFrame,
-    RegionalRuntime,
+    regional_adaptation_sha256, regional_clock_tick, regional_enable_holds, regional_pixels,
+    RegionalFrame, RegionalRuntime,
 };
 use crate::scale_memory::Rows;
 use crate::scale_response::{
@@ -371,14 +371,28 @@ impl Commands {
             wall_ms: batch.receipt_ns / 1_000_000,
             monotonic_ns: u64::from(index) * 1_000_000_000,
         };
-        let applied = self.log.apply_strict(
+        let mut applied = self.log.apply_strict(
             runtime,
             &LogInput::Step {
                 batch: batch.clone(),
                 stamp,
             },
         )?;
-        let frame = applied.frame.ok_or("the logged step gave no frame")?;
+        // A cutoff of only phase candidates that do not apply publishes no frame: the second is
+        // then taken as its clock tick, through the log as well, so replay does the same.
+        if applied.frame.is_none() {
+            applied = self.log.apply_strict(
+                runtime,
+                &LogInput::Step {
+                    batch: regional_clock_tick(batch),
+                    stamp,
+                },
+            )?;
+        }
+        let evidence = applied.evidence.line();
+        let frame = applied.frame.ok_or_else(|| {
+            format!("the logged step of second {index} and its clock tick gave no frame (evidence {evidence})")
+        })?;
         self.time_ns = frame.surveillance.time_ns;
         self.target = frame.surveillance.tracks.first().map(|t| t.address);
         Ok(*frame)
