@@ -76,8 +76,8 @@ pub fn check_consecutive(clips: &[PathBuf]) -> Result<(), String> {
     for clip in clips {
         let name = clip_name(clip);
         let path = source_path(clip);
-        // seal-allow: reads the clip's own `.source` file, a text note beside the cut that names its window
-        let text = std::fs::read_to_string(&path).map_err(|error| {
+        // The note is read through the guard like the clip, so a sealed clip is refused before it.
+        let text = oa_sealed::read_to_string(&path).map_err(|error| {
             format!(
                 "{name}: its source file {} is not read: {error}",
                 path.display()
@@ -183,5 +183,18 @@ mod tests {
             "{missing}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Derivation: a sealed clip's note is refused by the same guard as the clip, before it is
+    // read, so the refusal comes from the guard and not from a note that is missing.
+    // REQ: OA-REG-097
+    #[test]
+    fn a_sealed_clips_note_is_refused_by_the_guard_before_it_is_read() {
+        let sealed = std::path::Path::new("/nonexistent-root/scds/rec-20261119/day2/a.oaf");
+        let open = std::path::Path::new("/nonexistent-root/open/b.oaf");
+        let both = check_consecutive(&[sealed.to_path_buf(), open.to_path_buf()]).unwrap_err();
+        assert!(both.starts_with("a.oaf: "), "{both}");
+        assert!(both.contains("refused by OA-SEAL-001"), "{both}");
+        assert!(!both.contains("No such file"), "{both}");
     }
 }
