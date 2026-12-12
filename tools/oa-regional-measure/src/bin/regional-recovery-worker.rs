@@ -4,7 +4,9 @@
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::runtime::{regional_new, regional_pixels, regional_step_optional};
 use oa_regional_session::surveillance::SurveillanceConfig;
-use oa_regional_session::{flush_receipt_group, parse_event_line, push_event, session_cursor_new};
+use oa_regional_session::{
+    flush_receipt_group, parse_event_line_into, push_event_with_text, session_cursor_new,
+};
 use std::io::{self, BufRead, BufReader, Write};
 
 const FIXTURE: &str = include_str!("../../../oa-regional-session/examples/synthetic-session.tsv");
@@ -39,9 +41,11 @@ fn setup() -> Result<WorkerSetup, String> {
         return Err("bad embedded fixture header".into());
     }
     for row in rows.filter(|row| !row.is_empty()) {
-        let event = parse_event_line(row).map_err(|e| format!("fixture parse: {e:?}"))?;
-        if let Some(batch) =
-            push_event(&mut cursor, event).map_err(|e| format!("fixture admission: {e:?}"))?
+        let mut texts = oa_regional_session::RouteTexts::new();
+        let event =
+            parse_event_line_into(row, &mut texts).map_err(|e| format!("fixture parse: {e:?}"))?;
+        if let Some(batch) = push_event_with_text(&mut cursor, event, &texts)
+            .map_err(|e| format!("fixture admission: {e:?}"))?
         {
             batches.push(batch);
         }

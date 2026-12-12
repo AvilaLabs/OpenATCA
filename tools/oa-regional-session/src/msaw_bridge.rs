@@ -1481,6 +1481,7 @@ mod tests {
             .expect("following pair sequence remains representable");
         let first_receipt_ns = first_second * 1_000_000_000;
         let first_pair = crate::ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: first_receipt_ns,
             source_clock_regressions: 0,
             events: vec![
@@ -1510,6 +1511,7 @@ mod tests {
         let next_sequence = first_sequence + 2;
         let next_receipt_ns = next_second * 1_000_000_000;
         let second_pair = crate::ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: next_receipt_ns,
             source_clock_regressions: 0,
             events: vec![
@@ -1706,6 +1708,7 @@ mod tests {
 
     fn receipt(second: i64, altitude: Option<i32>) -> crate::ReceiptBatch {
         crate::ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: second * 1_000_000_000,
             source_clock_regressions: 0,
             events: vec![crate::NormalizedEvent {
@@ -2184,6 +2187,7 @@ mod tests {
             })
             .collect();
         crate::ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns,
             source_clock_regressions: 0,
             events,
@@ -2420,6 +2424,7 @@ mod tests {
         let outage = crate::runtime::regional_step(
             &mut runtime,
             &crate::ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: 3_000_000_000,
                 source_clock_regressions: 0,
                 events: vec![crate::NormalizedEvent {
@@ -2517,6 +2522,7 @@ mod tests {
         let newer_position = crate::runtime::regional_step(
             &mut runtime,
             &crate::ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: 4_000_000_000,
                 source_clock_regressions: 0,
                 events: vec![unknown],
@@ -2757,6 +2763,7 @@ mod tests {
             let frame = crate::runtime::regional_step(
                 &mut runtime,
                 &crate::ReceiptBatch {
+                    route_text: Default::default(),
                     receipt_ns,
                     source_clock_regressions: 0,
                     events,

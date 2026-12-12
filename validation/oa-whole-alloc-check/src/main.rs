@@ -2,9 +2,11 @@
 //! OA-REG-081). Shell.
 //!
 //! `oa-whole-alloc-check (--synthetic N | --clip FILE) [--warmup S] [--seconds S] [--no-render]
-//! [--no-msaw]` builds the runtime, runs `--warmup` seconds uncounted, then counts every global
+//! [--no-msaw] [--route-texts K]` builds the runtime, runs `--warmup` seconds uncounted, then counts every global
 //! allocator call and free of the rest of the run, by call site. The synthetic load counts the
-//! session's row parser and `regional_step` of each second; the clip counts the importer's
+//! session's row parser and `regional_step` of each second, with `K` filed-route texts in each
+//! second (default 0; the CI run adds none; 1 is the route-text fraction, kept in the batch's own store, which the harness
+//! reuses from second to second); the clip counts the importer's
 //! normalizer, the second batcher and `regional_step`. The load's own line generation and the
 //! drop of the frame's text are outside the clip's window only where they are the harness's;
 //! everything else the process does after the start line is in it. The output is one JSON line
@@ -22,7 +24,7 @@ use oa_regional_session::runtime::regional_step;
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
 use oa_regional_session::session::ReceiptBatch;
-use oa_regional_session::{parse_event_line, NormalizedEvent};
+use oa_regional_session::{parse_event_line_into, NormalizedEvent, RouteTexts};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -37,6 +39,8 @@ struct Args {
     seconds: u32,
     render: bool,
     msaw: bool,
+    /// Filed-route text rows added to each second of the synthetic load.
+    route_texts: u32,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -47,6 +51,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         seconds: 60,
         render: true,
         msaw: true,
+        route_texts: 0,
     };
     while let Some(flag) = args.next() {
         let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
@@ -59,6 +64,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--seconds" => out.seconds = value("--seconds")?.parse().map_err(|_| "--seconds S")?,
             "--no-render" => out.render = false,
             "--no-msaw" => out.msaw = false,
+            "--route-texts" => {
+                out.route_texts = value("--route-texts")?
+                    .parse()
+                    .map_err(|_| "--route-texts K")?
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -103,6 +113,21 @@ fn fold(digest: &mut [u8; 32], frame_sha256: &[u8; 32]) {
     *digest = oa_sha256::sha256(&both);
 }
 
+/// The `k`th filed-route row of second `second`: a Route-source row for one of four flights in
+/// turn, whose text names two fixes, on the second (source half a second before receipt).
+fn route_text_row(second: u32, k: u32) -> String {
+    let flight = (u64::from(second) + u64::from(k)) % 4 + 1;
+    let receipt = i64::from(second) * SECOND_NS;
+    format!(
+        "v1\t{receipt}\t{}\t{}\tROUTE\t{:032X}\t{:06X}\tZAU1\tFILED_ROUTE\tPLAN{:08}\t-\tFIX:FIXA:K1:1:- FIX:FIXB:K1:1:-\t-",
+        receipt - SECOND_NS / 2,
+        u64::from(second) * 1_000 + u64::from(k) + 1,
+        flight,
+        0xAB_0000 + flight,
+        flight,
+    )
+}
+
 fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
     let load = ScaleLoad::new(LoadSpec {
         seed: SEED,
@@ -119,8 +144,17 @@ fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
         digest: [0; 32],
     };
     allocator::reset();
+    // The batch's route texts, one store for the whole run: cleared each second, so it keeps the
+    // capacity its largest second needed.
+    let mut texts = RouteTexts::new();
     for second in 1..=args.warmup + args.seconds {
-        let lines = load.lines(second);
+        let mut lines = load.lines(second);
+        // The route-text fraction: filed-route rows of the Route source, each a text of the
+        // synthetic model's fixes, for a few flights in turn (so the route store stays within its
+        // bound); the receipt and source times are on the second.
+        for k in 0..args.route_texts {
+            lines.push(route_text_row(second, k));
+        }
         let measured = second > args.warmup;
         if measured {
             allocator::arm();
@@ -130,10 +164,14 @@ fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
         // iterator has no size hint, so it grew the vector from a capacity of 1 once an event
         // passed 1,024 bytes (the filed-route text made it 1,168), twice as many reallocations and
         // two and a half times the bytes of one allocation.
+        texts.clear();
         let events = lines
             .iter()
             .try_fold(Vec::with_capacity(lines.len()), |mut events, line| {
-                events.push(parse_event_line(line).map_err(|e| format!("row refused: {e:?}"))?);
+                events.push(
+                    parse_event_line_into(line, &mut texts)
+                        .map_err(|e| format!("row refused: {e:?}"))?,
+                );
                 Ok::<_, String>(events)
             });
         let result = events.and_then(|events| {
@@ -141,8 +179,12 @@ fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
                 receipt_ns: i64::from(second) * SECOND_NS,
                 source_clock_regressions: 0,
                 events,
+                route_text: std::mem::take(&mut texts),
             };
-            let frame = regional_step(&mut runtime, &batch)?;
+            let stepped = regional_step(&mut runtime, &batch);
+            // The store goes back to the harness with its capacity, whatever the step did.
+            texts = batch.route_text;
+            let frame = stepped?;
             fold(&mut run.digest, &frame.surveillance.frame_sha256);
             Ok(())
         });
@@ -178,7 +220,10 @@ fn run_clip(args: &Args, clip: &PathBuf) -> Result<Run, String> {
     let mut last = allocator::counts();
     let mut digest = [0u8; 32];
     let end = args.warmup + args.seconds;
-    let mut step = |receipt_ns: i64, events: Vec<NormalizedEvent>| -> Result<(), String> {
+    let mut step = |receipt_ns: i64,
+                    events: Vec<NormalizedEvent>,
+                    route_text: RouteTexts|
+     -> Result<(), String> {
         let second = {
             let origin = *first.get_or_insert(receipt_ns);
             u32::try_from((receipt_ns - origin) / SECOND_NS).unwrap_or(u32::MAX)
@@ -188,6 +233,7 @@ fn run_clip(args: &Args, clip: &PathBuf) -> Result<Run, String> {
         }
         index = second;
         let batch = ReceiptBatch {
+            route_text,
             receipt_ns,
             source_clock_regressions: 0,
             events,
@@ -206,8 +252,8 @@ fn run_clip(args: &Args, clip: &PathBuf) -> Result<Run, String> {
         }
         Ok(())
     };
-    let fed = stream_normalized_events(&inputs, None, CENTRE, |event, _| {
-        ticker.push(event, &mut step)
+    let fed = stream_normalized_events(&inputs, None, CENTRE, |event, _, texts| {
+        ticker.push_with_text(event, texts, &mut step)
     });
     let result = match fed {
         Ok(_) => ticker.finish(&mut step),

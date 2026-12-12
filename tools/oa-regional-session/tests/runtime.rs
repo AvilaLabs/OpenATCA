@@ -1,6 +1,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
 
 use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
+use oa_regional_input::test_texts::parse as parse_event_line;
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::flight::FieldAsOf;
 use oa_regional_session::runtime::{
@@ -9,7 +10,7 @@ use oa_regional_session::runtime::{
     MAX_PERFORMANCE_ENVELOPES,
 };
 use oa_regional_session::surveillance::SurveillanceConfig;
-use oa_regional_session::{parse_event_line, ReceiptBatch, MAX_EVENTS_PER_RECEIPT};
+use oa_regional_session::{ReceiptBatch, MAX_EVENTS_PER_RECEIPT};
 
 const SECOND: i64 = 1_000_000_000;
 const ROUTE: &str = "FIX:FIXA:K1:1:- DCT:FIXB:K1:1:-";
@@ -35,6 +36,7 @@ fn raw_surveillance_needs_no_invented_flight_identity() {
                         0xabc101,
                         "POS\t410000000\t-870000000\t10000\t0\t0\t0",
                     )],
+                    route_text: oa_regional_input::test_texts::all(),
                 },
             )
             .unwrap(),
@@ -77,6 +79,7 @@ fn outage_mode_preserves_flight_data_and_recovers_on_a_fresh_surveillance_measur
                 ),
                 row(SECOND, 2, "FLIGHT", 1, 0xabc101, "FLIGHT\tOWNER\tSECTOR1"),
             ],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -100,6 +103,7 @@ fn outage_mode_preserves_flight_data_and_recovers_on_a_fresh_surveillance_measur
                 0xabc101,
                 "POS\t410000000\t-870000000\t10000\t0\t0\t0",
             )],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -125,6 +129,7 @@ fn outage_mode_preserves_flight_data_and_recovers_on_a_fresh_surveillance_measur
                     "FLIGHT\tHO_OFFER\tSECTOR2",
                 ),
             ],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -167,6 +172,7 @@ fn outage_mode_preserves_flight_data_and_recovers_on_a_fresh_surveillance_measur
                 0xabc101,
                 "POS\t410000000\t-870000000\t10000\t0\t0\t0",
             )],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -198,6 +204,7 @@ fn ca_alert_history_is_retained_with_an_explicit_unavailable_product_status() {
             receipt_ns: 3 * SECOND,
             source_clock_regressions: 0,
             events: vec![row(3 * SECOND, 5, "SURVEILLANCE", 0, 0, "FEED\tDOWN\t0")],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -238,6 +245,7 @@ fn ca_alert_history_is_retained_with_an_explicit_unavailable_product_status() {
                     "POS\t410000000\t-869936000\t10000\t-100000\t0\t0",
                 ),
             ],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -260,6 +268,7 @@ fn unsupported_fusion_selection_is_refused_and_reported_off() {
             receipt_ns: SECOND,
             source_clock_regressions: 0,
             events: Vec::new(),
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -286,6 +295,7 @@ fn non_surveillance_feed_state_does_not_claim_aggregate_track_health() {
                 0xabc101,
                 "POS\t410000000\t-870000000\t10000\t0\t0\t0",
             )],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -300,6 +310,7 @@ fn non_surveillance_feed_state_does_not_claim_aggregate_track_health() {
             receipt_ns: 2 * SECOND,
             source_clock_regressions: 0,
             events: vec![row(2 * SECOND, 2, "FLIGHT", 0, 0, "FEED\tDOWN\t0")],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -326,6 +337,7 @@ fn explicit_flight_data_only_selection_remains_selected_without_sensor_health() 
                 0xabc101,
                 "POS\t410000000\t-870000000\t10000\t0\t0\t0",
             )],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -354,6 +366,7 @@ fn explicit_flight_data_only_selection_remains_selected_without_sensor_health() 
                 0xabc101,
                 "POS\t410000000\t-870000000\t10000\t0\t0\t0",
             )],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -367,6 +380,7 @@ fn explicit_flight_data_only_selection_remains_selected_without_sensor_health() 
             receipt_ns: 8 * SECOND,
             source_clock_regressions: 0,
             events: Vec::new(),
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -465,6 +479,7 @@ fn start() -> ReceiptBatch {
         receipt_ns: SECOND,
         source_clock_regressions: 0,
         events,
+        route_text: oa_regional_input::test_texts::all(),
     }
 }
 fn initial_flight_source_rows() -> u64 {
@@ -695,6 +710,7 @@ fn confirmation_batch() -> ReceiptBatch {
                 "POS\t410000000\t-869912000\t10000\t-100000\t0\t0\tCALLSIGN\tABC102",
             ),
         ],
+        route_text: oa_regional_input::test_texts::all(),
     }
 }
 
@@ -743,6 +759,7 @@ fn selection_and_console_replace_only_controls_and_keep_the_observation_epoch() 
             receipt_ns: 3 * SECOND,
             source_clock_regressions: 0,
             events: Vec::new(),
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -767,6 +784,7 @@ fn selection_and_console_replace_only_controls_and_keep_the_observation_epoch() 
             receipt_ns: 4 * SECOND,
             source_clock_regressions: 0,
             events: Vec::new(),
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .unwrap();
@@ -845,6 +863,7 @@ fn la2014_extreme_altitude_survives_malformed_route_quarantine() {
                     "POS\t410000000\t-869988000\t100000\t100000\t0\t0",
                 ),
             ],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .expect("a known malformed route item must not discard its healthy neighbor");
@@ -880,6 +899,7 @@ fn la2014_extreme_altitude_survives_malformed_route_quarantine() {
                 0xabc101,
                 &format!("FILED_ROUTE\tPLAN00000001\tFIXB\t{ROUTE}"),
             )],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .expect("later valid route revision should restore availability for its cutoff");
@@ -919,6 +939,7 @@ fn nats2023_repeated_local_name_resolves_with_full_region_identity_at_runtime() 
                     "FILED_ROUTE\tPLAN00000001\tFIXB\tFIX:FIXA:K2:1:- FIX:FIXB:K1:1:-",
                 ),
             ],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .expect("full route identity and high but supported altitude remain admissible");
@@ -962,6 +983,7 @@ fn ambiguous_route_is_quarantined_and_following_healthy_item_commits() {
                     "POS\t410000000\t-869988000\t10000\t100000\t0\t0",
                 ),
             ],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .expect("ambiguous route is isolated and the next normalized item is handled");
@@ -989,6 +1011,7 @@ fn ambiguous_route_is_quarantined_and_following_healthy_item_commits() {
                 0xabc101,
                 &format!("FILED_ROUTE\tPLAN00000001\tFIXB\t{ROUTE}"),
             )],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .expect("a later valid amendment remains acceptable after the fenced refusal");
@@ -1028,6 +1051,7 @@ fn staged_flight_adapter_refusal_does_not_advance_or_block_following_operation()
                     "FLIGHT\tASSIGNED\t13000",
                 ),
             ],
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
     .expect("a staged adapter refusal must permit a following valid operation");
@@ -1071,6 +1095,7 @@ fn replayed_prefix_is_identical_and_future_amendments_do_not_change_it() {
             0xabc101,
             "FLIGHT\tUNASSIGNED",
         )],
+        route_text: oa_regional_input::test_texts::all(),
     };
     let later = regional_step(&mut first, &amendment).unwrap();
     assert_eq!(
@@ -1105,6 +1130,7 @@ fn route_plan_mismatch_refuses_old_route_and_failed_frame_rolls_back_for_continu
             0xabc101,
             "FLIGHT\tPLAN\tPLAN00000003\t2",
         )],
+        route_text: oa_regional_input::test_texts::all(),
     };
     let frame = regional_step(&mut engine, &changed).unwrap();
     assert!(frame.flights[0].trajectory.is_none());
@@ -1122,6 +1148,7 @@ fn route_plan_mismatch_refuses_old_route_and_failed_frame_rolls_back_for_continu
         receipt_ns: 3 * SECOND,
         source_clock_regressions: 0,
         events: Vec::new(),
+        route_text: oa_regional_input::test_texts::all(),
     };
     assert!(regional_step(&mut engine, &invalid).is_err());
     let next = ReceiptBatch {
@@ -1135,6 +1162,7 @@ fn route_plan_mismatch_refuses_old_route_and_failed_frame_rolls_back_for_continu
             0xabc101,
             "FEED\tDOWN\t1",
         )],
+        route_text: oa_regional_input::test_texts::all(),
     };
     let recovered = regional_step(&mut engine, &next).expect("valid continuation after refusal");
     let expected = regional_step(&mut independent, &next).expect("independent valid continuation");
@@ -1166,6 +1194,7 @@ fn default_runtime_trims_an_overfull_critical_cutoff_and_keeps_the_valid_continu
                 )
             })
             .collect(),
+        route_text: oa_regional_input::test_texts::all(),
     };
     // One feed row past the limit is that source's own excess (OA-TRK-451): the cutoff is taken with
     // the first 256 rows, the same in both runtimes.
@@ -1188,6 +1217,7 @@ fn default_runtime_trims_an_overfull_critical_cutoff_and_keeps_the_valid_continu
             0xabc101,
             "FEED\tDOWN\t1",
         )],
+        route_text: oa_regional_input::test_texts::all(),
     };
     let after_refusal = regional_step(&mut engine, &continuation)
         .expect("runtime continues after the trimmed cutoff");
@@ -1213,6 +1243,7 @@ fn feed_loss_is_visible_without_erasing_or_reidentifying_traffic() {
             0xabc101,
             "FEED\tDOWN\t1",
         )],
+        route_text: oa_regional_input::test_texts::all(),
     };
     let frame = regional_step(&mut engine, &loss).unwrap();
     assert!(frame.surveillance.surveillance_withheld);
@@ -1416,6 +1447,7 @@ fn step_at(
             receipt_ns: t,
             source_clock_regressions: 0,
             events,
+            route_text: oa_regional_input::test_texts::all(),
         },
     )
 }
@@ -1684,6 +1716,7 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
             0xabc101,
             "FLIGHT\tPLAN\tPLAN00000003\t2",
         )],
+        route_text: oa_regional_input::test_texts::all(),
     };
     frames.push((
         "plan_changed",
@@ -1704,6 +1737,7 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
                     0xabc101,
                     "POS\t410000000\t-870000000\t10000\t0\t0\t0",
                 )],
+                route_text: oa_regional_input::test_texts::all(),
             },
         )
         .unwrap();
@@ -1992,6 +2026,7 @@ fn traffic_step(second: i64, extra: Vec<oa_regional_session::NormalizedEvent>) -
         receipt_ns: t,
         source_clock_regressions: 0,
         events,
+        route_text: oa_regional_input::test_texts::all(),
     }
 }
 

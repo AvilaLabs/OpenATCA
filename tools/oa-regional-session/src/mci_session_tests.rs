@@ -1014,6 +1014,7 @@ fn the_withheld_rows_reuse_one_buffer_across_frames() {
         regional_step(
             &mut runtime,
             &crate::ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: t,
                 source_clock_regressions: 0,
                 events,
@@ -1064,6 +1065,7 @@ fn an_unbuilt_frame_is_unavailable_to_the_alert_in_every_mode() {
             regional_step(
                 &mut runtime,
                 &crate::ReceiptBatch {
+                    route_text: Default::default(),
                     receipt_ns: t,
                     source_clock_regressions: 0,
                     events,

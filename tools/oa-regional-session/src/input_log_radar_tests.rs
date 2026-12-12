@@ -90,6 +90,7 @@ fn report(second: i64) -> NormalizedEvent {
 fn step(second: i64) -> LogInput {
     LogInput::Step {
         batch: ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: second * S,
             source_clock_regressions: 0,
             events: vec![report(second)],
@@ -348,6 +349,7 @@ fn key_change_inputs(sites: &RadarSites, adsb_from: i64, code: u16) -> Vec<LogIn
         };
         inputs.push(LogInput::Step {
             batch: ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: t,
                 source_clock_regressions: 0,
                 events,

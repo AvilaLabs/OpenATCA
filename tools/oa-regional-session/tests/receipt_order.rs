@@ -88,6 +88,7 @@ fn public_cursor_rejects_negative_and_future_source_times() {
 fn public_batch_summary_accounts_raw_rows_before_runtime_classification() {
     let event = parse_event_line(&row(1_000, "ADAPTATION", 1, 900)).expect("valid row");
     let batch = ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: 1_000,
         source_clock_regressions: 0,
         events: vec![event; MAX_EVENTS_PER_RECEIPT + 1],
@@ -106,6 +107,7 @@ fn public_batch_summary_refuses_counts_outside_its_evidence_width() {
     let event = parse_event_line(&row(1_000, "ADAPTATION", 1, 900)).expect("valid row");
     let events = vec![event; usize::from(u16::MAX) + 1];
     let batch = ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: 1_000,
         source_clock_regressions: 0,
         events,

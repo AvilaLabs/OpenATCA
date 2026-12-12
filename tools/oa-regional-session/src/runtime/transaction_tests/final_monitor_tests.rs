@@ -253,6 +253,7 @@ fn fly_with_traffic(
         let frame = regional_step(
             runtime,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: second * SECOND,
                 source_clock_regressions: 0,
                 events,
@@ -498,6 +499,7 @@ fn an_adaptation_with_no_pair_runs_no_monitor_and_says_so() {
     let frame = regional_step(
         &mut plain,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: SECOND,
             source_clock_regressions: 0,
             events: Vec::new(),
@@ -660,6 +662,7 @@ fn real_excerpt_run() -> (
             regional_step(
                 &mut runtime,
                 &ReceiptBatch {
+                    route_text: Default::default(),
                     receipt_ns: cutoff,
                     source_clock_regressions: 0,
                     events,

@@ -4279,7 +4279,12 @@ fn execute(
                         .map_err(|error| format!("flight adapter: {error:?}"))?,
                 );
             }
-            route::route_event(&mut runtime.routes, &runtime.model, event)?;
+            route::route_event(
+                &mut runtime.routes,
+                &runtime.model,
+                event,
+                &batch.route_text,
+            )?;
             let backed = flight::address_has_flying_flight(
                 &runtime.flights,
                 event.identity.aircraft_address,
@@ -4295,6 +4300,7 @@ fn execute(
             &mut runtime.flights,
             &mut runtime.nas_routes,
             event,
+            &batch.route_text,
         )?;
         let stage_mark = stage_clock::enter(Stage::SurveillanceEvents);
         let surveillance_stage = phase_stage.unwrap_or_else(|| {
@@ -5245,6 +5251,7 @@ fn trim_to_source_shares(
             receipt_ns: batch.receipt_ns,
             source_clock_regressions: batch.source_clock_regressions,
             events,
+            route_text: batch.route_text.clone(),
         },
         refused,
     ))
@@ -5996,9 +6003,9 @@ mod transaction_tests {
 
     use super::*;
     use crate::cli::synthetic_model;
-    use crate::input::{
-        parse_event_line, EventKind, FlightOperation, Identity, NormalizedEvent, SourceKind,
-    };
+    use crate::input::{EventKind, FlightOperation, Identity, NormalizedEvent, SourceKind};
+    // Rows are parsed keeping their route texts in the thread's test store.
+    use crate::test_texts::parse as parse_event_line;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn test_config(range_nm: f64) -> SurveillanceConfig {
@@ -6340,6 +6347,7 @@ mod transaction_tests {
         let frame = regional_step(
             engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: event.receipt_ns,
                 source_clock_regressions: 0,
                 events: vec![event],
@@ -6386,6 +6394,7 @@ mod transaction_tests {
         regional_step(
             engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns,
                 source_clock_regressions: 0,
                 events,
@@ -6431,6 +6440,7 @@ mod transaction_tests {
         regional_step(
             engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns,
                 source_clock_regressions: 0,
                 events,
@@ -6520,6 +6530,7 @@ mod transaction_tests {
         regional_step(
             engine,
             &ReceiptBatch {
+                route_text: crate::test_texts::compact(&mut events),
                 receipt_ns,
                 source_clock_regressions: 0,
                 events,
@@ -6538,6 +6549,7 @@ mod transaction_tests {
         regional_step(
             &mut engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: 1_000_000_000,
                 source_clock_regressions: 0,
                 events: vec![first],
@@ -6551,6 +6563,7 @@ mod transaction_tests {
         let frame = regional_step(
             &mut engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: 2_000_000_000,
                 source_clock_regressions: 0,
                 events: vec![second],
@@ -6672,6 +6685,7 @@ mod transaction_tests {
         regional_step(
             &mut engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: first.receipt_ns,
                 source_clock_regressions: 0,
                 events: vec![first],
@@ -6685,6 +6699,7 @@ mod transaction_tests {
         regional_step(
             &mut engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: cancel.receipt_ns,
                 source_clock_regressions: 0,
                 events: vec![cancel],
@@ -6698,6 +6713,7 @@ mod transaction_tests {
         regional_step(
             &mut engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: second.receipt_ns,
                 source_clock_regressions: 0,
                 events: vec![second],
@@ -6727,12 +6743,14 @@ mod transaction_tests {
             "v1\t1000000000\t1000000000\t1\tROUTE\t00000000000000000000000000000001\tABC101\tZAU1\tFILED_ROUTE\tPLAN00000001\tFIXB\tFIX:FIXA:K2:1:- FIX:FIXB:K1:1:-",
         )
         .unwrap();
+        let mut events = vec![event];
         let frame = regional_step(
             &mut engine,
             &ReceiptBatch {
+                route_text: crate::test_texts::compact(&mut events),
                 receipt_ns: 1_000_000_000,
                 source_clock_regressions: 0,
-                events: vec![event],
+                events,
             },
         )
         .unwrap();
@@ -6776,7 +6794,8 @@ mod transaction_tests {
 
         assert!(flight::flight_stage_order(&engine.flights, &order, &event).is_ok());
         assert!(matches!(
-            route::route_stage_event(&engine.routes, &engine.model, &event).unwrap(),
+            route::route_stage_event(&engine.routes, &engine.model, &event, &Default::default())
+                .unwrap(),
             route::RouteStage::Noop
         ));
         assert!(surveillance::surveillance_stage_event(&engine.surveillance, &event).is_ok());
@@ -6830,10 +6849,12 @@ mod transaction_tests {
             "v1\t2000000000\t2000000000\t1\tROUTE\t00000000000000000000000000000001\tABCDEF\tZAU1\tFILED_ROUTE\tPLAN00000001\tFIXB\tNOT A ROUTE",
         )
         .unwrap();
+        let mut events = vec![event];
         let batch = ReceiptBatch {
+            route_text: crate::test_texts::compact(&mut events),
             receipt_ns: 2_000_000_000,
             source_clock_regressions: 0,
-            events: vec![event],
+            events,
         };
 
         let sequence_before = engine.frame_sequence;
@@ -6845,6 +6866,7 @@ mod transaction_tests {
         assert_eq!(engine.frame_sequence, sequence_before);
         assert_eq!(engine.routes.route_refusals.len(), route_refusals_before);
         let continuation = ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 3_000_000_000,
             source_clock_regressions: 0,
             events: Vec::new(),
@@ -7012,6 +7034,7 @@ mod transaction_tests {
         let coast = regional_step(
             &mut positive,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: coast_receipt,
                 source_clock_regressions: 0,
                 events: Vec::new(),
@@ -7098,6 +7121,7 @@ mod transaction_tests {
         regional_step(
             engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns,
                 source_clock_regressions: 0,
                 events: vec![NormalizedEvent {
@@ -7437,6 +7461,7 @@ mod transaction_tests {
             let accepted = regional_step(
                 &mut runtime,
                 &ReceiptBatch {
+                    route_text: Default::default(),
                     receipt_ns: issue_receipt_ns,
                     source_clock_regressions: 0,
                     events: vec![parse_event_line(&identity).unwrap()],
@@ -7461,6 +7486,7 @@ mod transaction_tests {
                 regional_step(
                     &mut runtime,
                     &ReceiptBatch {
+                        route_text: Default::default(),
                         receipt_ns,
                         source_clock_regressions: 0,
                         events: vec![parse_event_line(&line).unwrap()],
@@ -7491,6 +7517,7 @@ mod transaction_tests {
             let frame = regional_step(
                 &mut runtime,
                 &ReceiptBatch {
+                    route_text: crate::test_texts::compact(&mut events),
                     receipt_ns: now_ns,
                     source_clock_regressions: 0,
                     events,
@@ -7535,6 +7562,7 @@ mod transaction_tests {
         let result = regional_step(
             &mut runtime,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns,
                 source_clock_regressions: 0,
                 events: vec![event],
@@ -7570,6 +7598,7 @@ mod transaction_tests {
         let sealed_result = regional_step(
             &mut sealed_runtime,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns,
                 source_clock_regressions: 0,
                 events: vec![sealed_raw_event],
@@ -7591,6 +7620,7 @@ mod transaction_tests {
         let unsealed_result = regional_step(
             &mut unsealed_runtime,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns,
                 source_clock_regressions: 0,
                 events: vec![unsealed_event],
@@ -7771,6 +7801,7 @@ mod transaction_tests {
         regional_step(
             &mut engine,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: first.receipt_ns,
                 source_clock_regressions: 0,
                 events: vec![first],
@@ -7786,12 +7817,14 @@ mod transaction_tests {
             "v1\t{second_time}\t{second_time}\t1\tROUTE\t{gufi:032x}\t{address:06x}\tZAU\tFILED_ROUTE\tPLAN00000001\tFIXB\tFIX:FIXA:K1:1:- FIX:FIXB:K1:1:-"
         ))
         .unwrap();
+        let mut events = vec![second, identity, route];
         let output = regional_step(
             &mut engine,
             &ReceiptBatch {
+                route_text: crate::test_texts::compact(&mut events),
                 receipt_ns: second.receipt_ns,
                 source_clock_regressions: 0,
-                events: vec![second, identity, route],
+                events,
             },
         )
         .unwrap();
@@ -7965,6 +7998,7 @@ mod transaction_tests {
         };
         let receipt_ns = 1_800_000_000_000_000_000;
         let batch = ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns,
             source_clock_regressions: 0,
             events: (1..=MAX_EVENTS_PER_RECEIPT + 1)
@@ -8017,6 +8051,7 @@ mod transaction_tests {
             regional_step(
                 &mut legacy,
                 &ReceiptBatch {
+                    route_text: Default::default(),
                     receipt_ns: receipt_ns + surveillance::SECOND_NS,
                     source_clock_regressions: 0,
                     events: Vec::new(),
@@ -8072,6 +8107,7 @@ mod transaction_tests {
             })
             .collect();
         let batch = ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns,
             source_clock_regressions: 0,
             events,
@@ -8122,6 +8158,7 @@ mod transaction_tests {
         let mut engine = runtime();
         let base_ns = 1_800_000_000_000_000_000_i64;
         let first = ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: base_ns + 9 * surveillance::SECOND_NS,
             source_clock_regressions: 0,
             events: Vec::new(),
@@ -8129,6 +8166,7 @@ mod transaction_tests {
         let first_frame = regional_step(&mut engine, &first).unwrap();
         let off_grid_ns = base_ns + 9 * surveillance::SECOND_NS + 500_000_000;
         let unmatched = ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: off_grid_ns,
             source_clock_regressions: 0,
             events: vec![NormalizedEvent {
@@ -8152,6 +8190,7 @@ mod transaction_tests {
         assert_eq!(engine.frame_sequence, first_frame.sequence);
 
         let continuation = ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: base_ns + 10 * surveillance::SECOND_NS,
             source_clock_regressions: 0,
             events: Vec::new(),
@@ -8205,6 +8244,7 @@ mod transaction_tests {
             let frame = regional_step(
                 &mut engine,
                 &ReceiptBatch {
+                    route_text: Default::default(),
                     receipt_ns: time_ns,
                     source_clock_regressions: 0,
                     events,
@@ -8804,6 +8844,7 @@ mod transaction_tests {
             events.push(parse_event_line(&line).expect("valid bounded synthetic position"));
         }
         ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns,
             source_clock_regressions: 0,
             events,
@@ -8856,6 +8897,7 @@ mod transaction_tests {
             )).unwrap());
         }
         ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns,
             source_clock_regressions: 0,
             events,

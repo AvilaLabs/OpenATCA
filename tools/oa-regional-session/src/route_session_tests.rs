@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use crate::entry_audit::Stamp;
-use crate::input::{parse_event_line, NormalizedEvent};
+use crate::input::NormalizedEvent;
 use crate::input_log::{apply_with, InputSide, LogInput, LogReader, LoggedSession};
 use crate::route_conform::RouteConformSetup;
 use crate::runtime::{
@@ -110,7 +110,7 @@ impl Rows {
         body: &str,
     ) -> NormalizedEvent {
         self.0 += 1;
-        parse_event_line(&format!(
+        crate::test_texts::parse(&format!(
             "v1\t{t}\t{t}\t{}\t{source}\t{flight:032X}\t{address:06X}\tZAU1\t{body}",
             self.0
         ))
@@ -170,8 +170,9 @@ const TWO: (u128, u32) = (2, 0xabc102);
 const ONE_AT: (i32, i32) = (415_000_000, -860_000_000);
 const TWO_AT: (i32, i32) = (410_000_000, -860_000_000);
 
-fn batch(second: i64, events: Vec<NormalizedEvent>) -> ReceiptBatch {
+fn batch(second: i64, mut events: Vec<NormalizedEvent>) -> ReceiptBatch {
     ReceiptBatch {
+        route_text: crate::test_texts::compact(&mut events),
         receipt_ns: second * SECOND,
         source_clock_regressions: 0,
         events,

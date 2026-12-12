@@ -1289,6 +1289,7 @@ fn scene_in(
         regional_step(
             &mut runtime,
             &crate::ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: t,
                 source_clock_regressions: 0,
                 events,
@@ -1687,6 +1688,7 @@ fn empty_scene_pixels() -> Vec<u8> {
         crate::runtime::regional_step(
             &mut runtime,
             &crate::ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: second * 1_000_000_000,
                 source_clock_regressions: 0,
                 events: Vec::new(),

@@ -63,6 +63,7 @@ fn ready(with_owner: bool) -> (RegionalRuntime, RegionalFrame) {
     regional_step(
         &mut engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: SECOND,
             source_clock_regressions: 0,
             events,
@@ -72,6 +73,7 @@ fn ready(with_owner: bool) -> (RegionalRuntime, RegionalFrame) {
     let frame = regional_step(
         &mut engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 2 * SECOND,
             source_clock_regressions: 0,
             events: vec![
@@ -143,6 +145,7 @@ fn step(
     regional_step(
         engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns,
             source_clock_regressions: 0,
             events: vec![position(receipt_ns, position_sequence), event],
@@ -213,6 +216,7 @@ fn flight_command_flight_interleaving_validates_against_prior_state() {
     let next = regional_step(
         &mut engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 3 * SECOND,
             source_clock_regressions: 0,
             events: vec![earlier_flight_update, command, final_flight_update],
@@ -264,6 +268,7 @@ fn wrong_actor_old_view_old_command_and_reused_address_are_refused_visibly() {
 
     let old_frame = command(&frame, 4 * SECOND, 11, 1, "ASSIGNED", Some("15000"));
     let old_view_batch = ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: 4 * SECOND,
         source_clock_regressions: 0,
         events: vec![old_frame],
@@ -278,6 +283,7 @@ fn wrong_actor_old_view_old_command_and_reused_address_are_refused_visibly() {
     regional_step(
         &mut engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 9 * SECOND,
             source_clock_regressions: 0,
             events: vec![position(9 * SECOND, 11)],
@@ -296,6 +302,7 @@ fn wrong_actor_old_view_old_command_and_reused_address_are_refused_visibly() {
     let stale = regional_step(
         &mut engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 10 * SECOND,
             source_clock_regressions: 0,
             events: vec![old_command],
@@ -334,6 +341,7 @@ fn wrong_actor_old_view_old_command_and_reused_address_are_refused_visibly() {
     let reused = regional_step(
         &mut reused_engine,
         &ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 3 * SECOND,
             source_clock_regressions: 0,
             events: vec![changed, aimed_at_old],
@@ -444,6 +452,7 @@ fn tick(engine: &mut RegionalRuntime, from: i64, to: i64) -> RegionalFrame {
             regional_step(
                 engine,
                 &ReceiptBatch {
+                    route_text: Default::default(),
                     receipt_ns,
                     source_clock_regressions: 0,
                     events: vec![position(receipt_ns, sequence)],

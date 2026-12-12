@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRequest};
-use crate::input::parse_event_line;
+
 use crate::input::{
     EventKind, Identity, InputError, NormalizedEvent, PositionAccuracy, SourceKind,
 };
@@ -79,6 +79,7 @@ fn report(time_ns: i64, k: u32) -> NormalizedEvent {
 
 fn step(second: i64) -> ReceiptBatch {
     ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: second * S,
         source_clock_regressions: 0,
         events: (0..4).map(|k| report(second * S, k)).collect(),
@@ -235,7 +236,7 @@ fn inputs() -> Vec<LogInput> {
 }
 
 fn row(t: i64, seq: u64, source: &str, flight: u128, address: u32, body: &str) -> NormalizedEvent {
-    parse_event_line(&format!(
+    crate::test_texts::parse(&format!(
         "v1\t{t}\t{t}\t{seq}\t{source}\t{flight:032X}\t{address:06X}\tZAU1\t{body}"
     ))
     .expect("valid synthetic row")
@@ -376,6 +377,7 @@ fn quarantined_route(second: i64) -> LogInput {
     events.push(report(t, 1));
     LogInput::Step {
         batch: ReceiptBatch {
+            route_text: crate::test_texts::compact(&mut events),
             receipt_ns: t,
             source_clock_regressions: 0,
             events,

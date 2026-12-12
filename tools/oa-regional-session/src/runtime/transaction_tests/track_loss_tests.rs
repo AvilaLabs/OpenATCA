@@ -82,6 +82,7 @@ fn step(runtime: &mut RegionalRuntime, time_ns: i64, ks: &[u32], together: bool)
         })
         .collect();
     let batch = ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: time_ns,
         source_clock_regressions: 0,
         events,

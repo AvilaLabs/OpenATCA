@@ -78,6 +78,7 @@ fn batch(at_s: i64, listed: &[Craft], complete: &[Craft]) -> ReceiptBatch {
         events.push(parse_event_line(&line).expect("completion"));
     }
     ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns,
         source_clock_regressions: 0,
         events,

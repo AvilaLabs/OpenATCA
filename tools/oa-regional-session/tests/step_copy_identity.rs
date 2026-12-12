@@ -11,8 +11,7 @@ use common::RunCopiedBinary;
 
 use oa_regional_session::runtime::{regional_new, regional_pixels, regional_step_optional};
 use oa_regional_session::{
-    flush_receipt_group, parse_event_line, push_event, regional_new_with_profile,
-    session_cursor_new, RegionalRunProfile,
+    flush_receipt_group, regional_new_with_profile, session_cursor_new, RegionalRunProfile,
 };
 use std::fs;
 use std::process::Command;
@@ -177,8 +176,12 @@ fn run_fixture(
     let mut frames = String::new();
     let mut count = 0usize;
     for line in text.lines().skip(1) {
-        let event = parse_event_line(line).expect("fixture row parses");
-        if let Some(batch) = push_event(&mut cursor, event).expect("fixture order holds") {
+        let mut texts = oa_regional_session::RouteTexts::new();
+        let event = oa_regional_session::parse_event_line_into(line, &mut texts)
+            .expect("fixture row parses");
+        if let Some(batch) = oa_regional_session::push_event_with_text(&mut cursor, event, &texts)
+            .expect("fixture order holds")
+        {
             let frame = regional_step_optional(&mut runtime, &batch).expect("fixture cutoff runs");
             frames.push_str(&frame_text(&frame));
             count += 1;

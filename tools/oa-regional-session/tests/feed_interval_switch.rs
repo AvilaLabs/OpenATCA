@@ -46,6 +46,7 @@ fn feed(runtime: &mut RegionalRuntime) {
         regional_step(
             runtime,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: t,
                 source_clock_regressions: 0,
                 events,

@@ -3,7 +3,7 @@
 //! This adapter never guesses an active leg, identity, airspeed or altitude crossing solution.
 
 use crate::flight::SharedFlightView;
-use crate::input::{EventKind, NormalizedEvent, SourceKind, MAX_FILED_ROUTE_BYTES};
+use crate::input::{EventKind, NormalizedEvent, RouteTexts, SourceKind, MAX_FILED_ROUTE_BYTES};
 use crate::surveillance::ObservedTrack;
 use oa_airspace::core::model::{self, Model};
 use oa_airspace::core::route::{
@@ -550,18 +550,14 @@ fn refusal_fence(
     plan_id: [u8; 12],
     available_ms: i64,
     source_ms: Option<i64>,
-    text: &[u8; MAX_FILED_ROUTE_BYTES],
-    text_len: u16,
+    text: &[u8],
     reason: u16,
 ) -> Result<RouteRefusalFence, String> {
     let key = event_key(event, plan_id);
     if !valid_refusal_key(key) {
         return Err("cannot fence failed route amendment without a valid full flight key".into());
     }
-    let hashed_len = usize::from(text_len).min(text.len());
-    let bytes = text
-        .get(..hashed_len)
-        .ok_or("route refusal digest range invariant")?;
+    let bytes = text;
     Ok(RouteRefusalFence {
         key,
         source_ms,
@@ -576,8 +572,7 @@ fn refuse_filed_route(
     store: &RouteStore,
     event: &NormalizedEvent,
     plan_id: [u8; 12],
-    text: &[u8; MAX_FILED_ROUTE_BYTES],
-    text_len: u16,
+    text: &[u8],
     reason: u16,
 ) -> Result<RouteStage, String> {
     if !refusal_capacity_ok(store) {
@@ -596,15 +591,7 @@ fn refuse_filed_route(
     } else {
         None
     };
-    let fence = refusal_fence(
-        event,
-        plan_id,
-        available_ms,
-        source_ms,
-        text,
-        text_len,
-        reason,
-    )?;
+    let fence = refusal_fence(event, plan_id, available_ms, source_ms, text, reason)?;
     Ok(RouteStage::Refusal {
         reason,
         fence: Some(fence),
@@ -706,8 +693,9 @@ pub fn route_stage_event(
     store: &RouteStore,
     model: &Model,
     event: &NormalizedEvent,
+    texts: &RouteTexts,
 ) -> Result<RouteStage, String> {
-    route_stage_event_with(store, model, event, None)
+    route_stage_event_with(store, model, event, texts, None)
 }
 
 /// What the NAS route text of a filed route came to (OA-FLT-073).
@@ -762,17 +750,14 @@ pub fn route_stage_event_with(
     store: &RouteStore,
     model: &Model,
     event: &NormalizedEvent,
+    texts: &RouteTexts,
     nas: Option<&NasStage<'_>>,
 ) -> Result<RouteStage, String> {
     match event.kind {
-        EventKind::FiledRoute {
-            plan_id,
-            text_len,
-            text,
-            ..
-        } => {
-            let refuse =
-                |reason| refuse_filed_route(store, event, plan_id, &text, text_len, reason);
+        EventKind::FiledRoute { plan_id, text, .. } => {
+            // A text the batch does not hold is hashed as empty and refused below.
+            let text_bytes = texts.get(text).unwrap_or(&[]);
+            let refuse = |reason| refuse_filed_route(store, event, plan_id, text_bytes, reason);
             if !valid_refusal_key(event_key(event, plan_id)) {
                 // No key, so no stored route to shadow and nothing to fence: quarantine the item
                 // alone (a bad plan is set aside, never a reason to stop the step).
@@ -791,7 +776,7 @@ pub fn route_stage_event_with(
             {
                 return refuse(oa_quarantine::REASON_INPUT_INVALID);
             }
-            if source_ms > available_ms || usize::from(text_len) > MAX_FILED_ROUTE_BYTES {
+            if source_ms > available_ms || text_bytes.len() > MAX_FILED_ROUTE_BYTES {
                 return refuse(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID);
             }
             if !revision_admission_ok(store, event_key(event, plan_id)) {
@@ -801,7 +786,7 @@ pub fn route_stage_event_with(
             if maximum_encoding_size > MAX_ROUTE_HASH_BYTES {
                 return Err("route digest bound invariant".into());
             }
-            let text_view = match bounded_text(&text, text_len) {
+            let text_view = match bounded_text(text_bytes, text.len) {
                 Ok(value) => value,
                 Err(_) => return refuse(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID),
             };
@@ -851,7 +836,6 @@ pub fn route_stage_event_with(
         EventKind::ActiveCursor {
             plan_id,
             route_payload_sha256,
-            fix_len,
             fix: text,
         } => {
             if event.source != SourceKind::Route || event.source_ns > event.receipt_ns {
@@ -870,8 +854,8 @@ pub fn route_stage_event_with(
             if store.cursors.len() >= MAX_ROUTE_REVISIONS {
                 return Ok(cursor_refusal(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID));
             }
-            let text_view = match bounded_text(&text, fix_len) {
-                Ok(value) if usize::from(fix_len) <= MAX_FILED_ROUTE_BYTES => value,
+            let text_view = match texts.get(text).map(|bytes| bounded_text(bytes, text.len)) {
+                Some(Ok(value)) if usize::from(text.len) <= MAX_FILED_ROUTE_BYTES => value,
                 _ => return Ok(cursor_refusal(oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID)),
             };
             let plan = match parse_route_steps(text_view) {
@@ -1157,17 +1141,13 @@ pub fn route_event(
     store: &mut RouteStore,
     model: &Model,
     event: &NormalizedEvent,
+    texts: &RouteTexts,
 ) -> Result<(), String> {
     if event.source_ns > event.receipt_ns {
         return Err("route source after availability".into());
     }
     match event.kind {
-        EventKind::FiledRoute {
-            plan_id,
-            text_len,
-            text,
-            ..
-        } => {
+        EventKind::FiledRoute { plan_id, text, .. } => {
             if event.source != SourceKind::Route {
                 return Err("filed route has wrong source kind".into());
             }
@@ -1176,11 +1156,16 @@ pub fn route_event(
             }
             let source_ms = ms(event.source_ns)?;
             let available_ms = ms(event.receipt_ns)?;
-            if usize::from(text_len) > MAX_FILED_ROUTE_BYTES {
+            if usize::from(text.len) > MAX_FILED_ROUTE_BYTES {
                 return Err("filed route text exceeds input limit".into());
             }
             let _maximum_encoding_size = hash_size(t::MAX_ROUTE_POINTS)?;
-            let text = bounded_text(&text, text_len)?;
+            let text = bounded_text(
+                texts
+                    .get(text)
+                    .ok_or("filed route text is not in its batch")?,
+                text.len,
+            )?;
             let plan =
                 parse_route_steps(text).map_err(|e| format!("normalized route parse: {e:?}"))?;
             let mut converted = empty_converted_route();
@@ -1209,7 +1194,6 @@ pub fn route_event(
         EventKind::ActiveCursor {
             plan_id,
             route_payload_sha256,
-            fix_len,
             fix: text,
         } => {
             if event.source != SourceKind::Route {
@@ -1220,10 +1204,13 @@ pub fn route_event(
             }
             let source_ms = ms(event.source_ns)?;
             let available_ms = ms(event.receipt_ns)?;
-            if usize::from(fix_len) > MAX_FILED_ROUTE_BYTES {
+            if usize::from(text.len) > MAX_FILED_ROUTE_BYTES {
                 return Err("cursor identity text exceeds input limit".into());
             }
-            let plan = parse_route_steps(bounded_text(&text, fix_len)?)
+            let bytes = texts
+                .get(text)
+                .ok_or("cursor identity text is not in its batch")?;
+            let plan = parse_route_steps(bounded_text(bytes, text.len)?)
                 .map_err(|e| format!("cursor identity parse: {e:?}"))?;
             if plan.len != 1 {
                 return Err("cursor requires one full FIX identity".into());
@@ -2427,7 +2414,12 @@ mod admit_batch_tests {
         event.identity.aircraft_address = 0;
         assert!(route_admit_batch(&store, &[event]).is_ok());
         assert!(matches!(
-            route_stage_event(&store, &crate::cli::synthetic_model().unwrap(), &event),
+            route_stage_event(
+                &store,
+                &crate::cli::synthetic_model().unwrap(),
+                &event,
+                &Default::default()
+            ),
             Ok(RouteStage::Refusal { fence: None, .. })
         ));
         assert!(route_admit_batch(&store, &[]).is_ok());

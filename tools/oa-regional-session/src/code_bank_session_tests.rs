@@ -137,6 +137,7 @@ fn step(second: i64, go: &[u128], end: &[u128]) -> LogInput {
     }
     LogInput::Step {
         batch: ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: t,
             source_clock_regressions: 0,
             events,

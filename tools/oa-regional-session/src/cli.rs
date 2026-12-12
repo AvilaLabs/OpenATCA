@@ -17,8 +17,8 @@ use crate::surveillance::SurveillanceConfig;
 #[cfg(test)]
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH};
 use crate::{
-    flush_receipt_group, parse_event_line, push_event, session_total_events, ReceiptBatch,
-    SessionCursor, SessionError,
+    flush_receipt_group, parse_event_line_into, push_event_with_text, session_total_events,
+    ReceiptBatch, SessionCursor, SessionError,
 };
 #[cfg(test)]
 use crate::{MAX_EVENTS_PER_RECEIPT, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT};
@@ -456,6 +456,7 @@ fn fill_recorded_hour_ticks(
                 ticks.push(pending.next().ok_or("recorded-hour batch disappeared")?);
             }
             _ => ticks.push(ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns,
                 source_clock_regressions: 0,
                 events: Vec::new(),
@@ -507,11 +508,13 @@ fn validate_recorded_hour_input(
         .map_err(|error| format!("session profile event capacity: {error:?}"))?;
     let mut counts = RecordedHourInputCounts::default();
     let mut last_receipt_ns = None;
+    let mut row_text = crate::input::RouteTexts::new();
     for (index, row) in text.lines().enumerate().skip(1) {
         if row.is_empty() {
             continue;
         }
-        let event = match parse_event_line(row) {
+        row_text.clear();
+        let event = match parse_event_line_into(row, &mut row_text) {
             Ok(event) => event,
             Err(error) => {
                 let kind = row_set_aside(error)?;
@@ -538,7 +541,7 @@ fn validate_recorded_hour_input(
         let warmup = window.is_warmup_tick(event.receipt_ns);
         // An event over its source's share of the total is dropped and counted with the rows
         // refused but not listed (OA-TRK-451); it is not an admitted event.
-        match push_event(&mut cursor, event) {
+        match push_event_with_text(&mut cursor, event, &row_text) {
             Ok(_completed_group) => {}
             Err(SessionError::SourceShareFull) => {
                 aside.unlisted = aside.unlisted.saturating_add(1);
@@ -624,7 +627,8 @@ impl<'a> RecordedHourTickStream<'a> {
                 Some(row) => {
                     // The preflight set aside every row that does not parse; the same rows are
                     // passed over here, and only the log's own guards stop the stream.
-                    let event = match parse_event_line(row) {
+                    let mut row_text = crate::input::RouteTexts::new();
+                    let event = match parse_event_line_into(row, &mut row_text) {
                         Ok(event) => event,
                         Err(error) => {
                             row_set_aside(error)?;
@@ -642,7 +646,7 @@ impl<'a> RecordedHourTickStream<'a> {
                         );
                     }
                     // Dropped here as the preflight dropped it (OA-TRK-451).
-                    self.pending = match push_event(&mut self.cursor, event) {
+                    self.pending = match push_event_with_text(&mut self.cursor, event, &row_text) {
                         Ok(pending) => pending,
                         Err(SessionError::SourceShareFull) => continue,
                         Err(error) => return Err(format!("input order: {error:?}")),
@@ -663,6 +667,7 @@ fn empty_receipt_batch(receipt_ns: i64) -> ReceiptBatch {
         receipt_ns,
         source_clock_regressions: 0,
         events: Vec::new(),
+        route_text: crate::input::RouteTexts::new(),
     }
 }
 
@@ -1820,6 +1825,7 @@ fn admit_session_input<'a>(
             let mut cursor = session_cursor_new_with_budget(profile.max_total_events, budget)
                 .map_err(|error| format!("session profile event capacity: {error:?}"))?;
             let mut batches = Vec::new();
+            let mut row_text = crate::input::RouteTexts::new();
             for (index, row) in text.lines().enumerate().skip(1) {
                 if row.is_empty() {
                     continue;
@@ -1827,7 +1833,8 @@ fn admit_session_input<'a>(
                 // A row whose content is invalid is set aside, line and kind only. The header,
                 // the encoding, and the order and sequence of the rows that do parse are the
                 // log's own structure: a break in those below still stops the run.
-                let event = match parse_event_line(row) {
+                row_text.clear();
+                let event = match parse_event_line_into(row, &mut row_text) {
                     Ok(event) => event,
                     // A sealed-window time or a source time after receipt breaks the log's own
                     // time guards, like an ordering break: the run stops.
@@ -1846,7 +1853,7 @@ fn admit_session_input<'a>(
                         continue;
                     }
                 };
-                match push_event(&mut cursor, event) {
+                match push_event_with_text(&mut cursor, event, &row_text) {
                     Ok(Some(batch)) => batches.push(batch),
                     Ok(None) => {}
                     // Over its source's share of the total: dropped and counted with the rows
@@ -3313,16 +3320,19 @@ mod recorded_hour_tests {
             RecordedHourWindow::new(start, start + RECORDED_HOUR_NS).expect("valid hour window");
         let batches = vec![
             ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: start + crate::surveillance::SECOND_NS,
                 source_clock_regressions: 0,
                 events: vec![event(start + crate::surveillance::SECOND_NS, 1)],
             },
             ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: start + 3 * crate::surveillance::SECOND_NS,
                 source_clock_regressions: 0,
                 events: vec![event(start + 3 * crate::surveillance::SECOND_NS, 2)],
             },
             ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: start + RECORDED_HOUR_NS,
                 source_clock_regressions: 0,
                 events: vec![event(start + RECORDED_HOUR_NS, 3)],
@@ -3462,6 +3472,7 @@ mod recorded_hour_tests {
         let mut runtime = synthetic_hour_runtime();
         let receipt_ns = 1_800_000_000_000_000_000i64;
         let batch = ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns,
             source_clock_regressions: 0,
             events: vec![event(receipt_ns, 1)],
@@ -3559,6 +3570,7 @@ mod recorded_hour_tests {
         crate::runtime::regional_attach_msaw(&mut runtime, service)
             .expect("synthetic MSAW service fits the recorded-hour profile");
         let batch = ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 1_800_000_000_000_000_000,
             source_clock_regressions: 0,
             events: Vec::new(),
@@ -3660,6 +3672,7 @@ mod recorded_hour_tests {
         let mut runtime = synthetic_hour_runtime();
         let receipt_ns = 1_800_000_000_000_000_000i64;
         let batch = ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns,
             source_clock_regressions: 2,
             events: vec![event(receipt_ns, 1)],
@@ -3767,6 +3780,7 @@ mod recorded_hour_tests {
         let baseline = regional_step(&mut runtime, &empty_receipt_batch(start))
             .map_err(|error| format!("baseline tick: {error}"))?;
         let batch = ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: tick_ns,
             source_clock_regressions: 0,
             events: vec![NormalizedEvent {
@@ -3922,6 +3936,7 @@ mod recorded_hour_tests {
             .iter()
             .cloned()
             .map(|event| ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns: event.receipt_ns,
                 source_clock_regressions: 0,
                 events: vec![event],
@@ -4594,7 +4609,10 @@ mod recorded_hour_tests {
             ),
         ];
         for (fault, expected) in &faults {
-            assert_eq!(&parse_event_line(fault).expect_err("a fault"), expected);
+            assert_eq!(
+                &crate::input::parse_event_line(fault).expect_err("a fault"),
+                expected
+            );
             // First line (before row 0), middle (before row 2), last line (after row 4).
             for at in [0, 2, rows.len()] {
                 let (aside, frames) = bad_line_run(&bad_line_input(&rows, Some((fault, at))))
