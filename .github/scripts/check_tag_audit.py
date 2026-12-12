@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Fail when the tag audit of a regional-scale-load report finds a swap, a detached block, a stale
 callsign, a block too far from its symbol or the leader line of a hidden block (row w2-54, OA-REG-085), or
-when leader lines through another block's box rise above the level measured with block placement
-(OA-DSP-149).
+when the rate of leader lines through another block's box per drawn leader line rises above the
+rate measured with block placement (OA-DSP-149, Connor's decision of 12 Dec 2026).
 
 usage: check_tag_audit.py REPORT
 
 Reads the class rows of REPORT (stdout of `regional-scale-load --clip FILE --render --tag-audit`).
 The five classes above must each be zero. The misassociation classes and the blocks that show an
-address while the reports carry a callsign are printed as figures and never fail the job. The count of leader
-lines through another block's box must not exceed LEADER_THROUGH_BLOCK_CEILING, and the count of
-pairs of leader lines crossing is printed as a figure. A report
+address while the reports carry a callsign are printed as figures and never fail the job. The leader lines
+through another block's box, for each leader line drawn, must not exceed LEADER_RATE_PER_10000 in 10,000, and
+the count of pairs of leader lines crossing is printed as a figure. A report
 with a missing class row fails, so a changed report cannot pass by saying nothing.
 """
 import re
@@ -32,9 +32,12 @@ FIGURES = [
     "misassociation / address has no report",
     "drift / address shown, the reports carry a callsign",
 ]
-# Leader lines through another block's box on the recorded 17 November 2026 hour, as measured with
-# the block placement of OA-DSP-149 (it was 244,730 before). A rise fails the job.
-LEADER_THROUGH_BLOCK_CEILING = 186_844
+# Leader lines through another block's box for each leader line drawn, on the recorded 17 November
+# 2026 hour with the block placement of OA-DSP-149: 0.8719, the rate when the total of 186,844 lines
+# was set (it was 244,730 lines before the placement). The total grew only because alerted aircraft
+# now draw full blocks; the rate fell from 0.872 to 0.869. A rise above the rate fails the job. It is
+# compared as integers, crossings * 10,000 against drawn lines * 8,719, so no rounding decides it.
+LEADER_RATE_PER_10000 = 8719
 LEADER_ROW = re.compile(
     r"^leader crossings: (\d+) leader lines drawn, (\d+) through another block's box, "
     r"(\d+) pairs of leader lines crossing\s*$",
@@ -46,6 +49,19 @@ def leader_crossings(text):
     """(lines drawn, through another block's box, pairs crossing), or None without the row."""
     m = LEADER_ROW.search(text)
     return tuple(int(g) for g in m.groups()) if m else None
+
+
+def over_the_rate(through, drawn):
+    """Whether `through` lines of `drawn` are above LEADER_RATE_PER_10000 in 10,000, by integers."""
+    return through * 10_000 > drawn * LEADER_RATE_PER_10000
+
+
+def rate_text(through, drawn):
+    """The rate to six places, cut and not rounded, from integers; 'none drawn' without lines."""
+    if drawn == 0:
+        return "none drawn"
+    millionths = through * 1_000_000 // drawn
+    return f"{millionths // 1_000_000}.{millionths % 1_000_000:06d}"
 
 
 def block_frames(text, label):
@@ -77,11 +93,14 @@ def main(argv):
     else:
         drawn, through, pairs = crossings
         print(
-            f"leader crossings: {drawn} leader lines drawn, {through} through another block's box "
-            f"(at most {LEADER_THROUGH_BLOCK_CEILING}), {pairs} pairs of leader lines crossing (figure only)"
+            f"leader crossings: {through} through another block's box of {drawn} leader lines drawn, "
+            f"a rate of {rate_text(through, drawn)} (at most 0.8719), {pairs} pairs of leader lines crossing (figure only)"
         )
-        if through > LEADER_THROUGH_BLOCK_CEILING:
-            print(f"::error::{through} leader lines through another block's box, above {LEADER_THROUGH_BLOCK_CEILING} (OA-DSP-149)")
+        if over_the_rate(through, drawn):
+            print(
+                f"::error::{through} leader lines through another block's box of {drawn} drawn, a rate of "
+                f"{rate_text(through, drawn)} above 0.8719 (OA-DSP-149)"
+            )
             failed = True
     return 1 if failed else 0
 

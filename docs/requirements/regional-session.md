@@ -846,9 +846,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     none it is marked on its symbol with the dashed outline, as a block with a doubt tag is.
   - **Crossings.** The audit also counts the leader lines drawn, those that run through another block's box, and
     the pairs of leader lines that cross, and prints them as `leader crossings` (the line of a block meets its own
-    symbol and its own box, so neither counts). On the recorded hour the lines through another block's box number
-    186,844 with the placement of OA-DSP-149 (244,730 before it), and the job fails when that count rises
-    (`.github/scripts/check_tag_audit.py`); the pairs of crossing lines are a figure. The scope of that hour is the
+    symbol and its own box, so neither counts), with the number of lines drawn and the rate of the first to the
+    second. On the recorded hour the lines through another block's box numbered 186,844 with the placement of
+    OA-DSP-149 (244,730 before it), a rate of 0.8719 for each leader line drawn. Connor decided on 12 December 2026
+    that the job's limit is that rate and no longer the total: the total grew only because alerted aircraft now
+    draw full blocks, while the lines through another block's box for each line drawn fell from 0.872 to 0.869.
+    The job fails when the rate rises above 0.8719, compared as integers (lines through another block's box
+    times 10,000 against lines drawn times 8,719) so no rounding decides it (`.github/scripts/check_tag_audit.py`);
+    the pairs of crossing lines are a figure. The scope of that hour is the
     whole of the United States at a range of 1,600 NM, where thousands of symbols lie under each block.
   - **Hidden block.** A block the declutter hides draws no leader line: its line is taken off the frame, the
     line a later pass of the frame drew for it included.
