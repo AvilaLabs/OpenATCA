@@ -50,6 +50,7 @@ fn step(second: i64) -> LogInput {
     let drift = i32::try_from(second).unwrap() * 12_000;
     LogInput::Step {
         batch: ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: t,
             source_clock_regressions: 0,
             events: vec![

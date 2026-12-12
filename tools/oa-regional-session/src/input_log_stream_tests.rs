@@ -245,6 +245,7 @@ fn big_cutoff() -> LogInput {
         .collect();
     LogInput::Step {
         batch: ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 1_000_000_000,
             source_clock_regressions: 0,
             events,

@@ -830,7 +830,12 @@ impl Stepper<'_> {
         Ok(())
     }
 
-    fn step(&mut self, receipt_ns: i64, events: Vec<NormalizedEvent>) -> Result<(), String> {
+    fn step(
+        &mut self,
+        receipt_ns: i64,
+        events: Vec<NormalizedEvent>,
+        route_text: crate::input::RouteTexts,
+    ) -> Result<(), String> {
         let first = *self.first_receipt_ns.get_or_insert(receipt_ns);
         if self.runtime.is_none() {
             self.build(first)?;
@@ -849,6 +854,7 @@ impl Stepper<'_> {
             receipt_ns,
             source_clock_regressions: 0,
             events,
+            route_text,
         };
         let index = u32::try_from(second - self.config.from_s).unwrap_or(u32::MAX);
         let feed_ns = u64::try_from(self.mark.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -1014,6 +1020,19 @@ pub fn run_whole_nas_events(
         &mut dyn FnMut(NormalizedEvent) -> Result<(), String>,
     ) -> Result<Option<NormalizedStreamSummary>, String>,
 ) -> Result<WholeNasRun, String> {
+    run_whole_nas_events_with_text(config, |sink| {
+        feed(&mut |event| sink(event, &crate::input::RouteTexts::new()))
+    })
+}
+
+/// [`run_whole_nas_events`] for a feed whose events may carry route text: the sink takes the text
+/// the event's reference names beside the event.
+pub fn run_whole_nas_events_with_text(
+    config: &WholeNasConfig,
+    feed: impl FnOnce(
+        &mut dyn FnMut(NormalizedEvent, &crate::input::RouteTexts) -> Result<(), String>,
+    ) -> Result<Option<NormalizedStreamSummary>, String>,
+) -> Result<WholeNasRun, String> {
     let started = Instant::now();
     let was_on = stage_clock::is_enabled();
     stage_clock::set_enabled(true);
@@ -1043,7 +1062,11 @@ pub fn run_whole_nas_events(
         started,
     };
     let mut ticker = Ticker::default();
-    let fed = feed(&mut |event| ticker.push(event, &mut |ns, events| stepper.step(ns, events)));
+    let fed = feed(&mut |event, texts| {
+        ticker.push_with_text(event, texts, &mut |ns, events, route_text| {
+            stepper.step(ns, events, route_text)
+        })
+    });
     let fed = match fed {
         Ok(summary) => Ok((summary, true)),
         Err(text) if text.contains(crate::scale_clip::STOP) => Ok((None, false)),
@@ -1051,7 +1074,7 @@ pub fn run_whole_nas_events(
     };
     let finished = match fed {
         Ok((summary, true)) => ticker
-            .finish(&mut |ns, events| stepper.step(ns, events))
+            .finish(&mut |ns, events, route_text| stepper.step(ns, events, route_text))
             .or_else(|text| {
                 if text.contains(crate::scale_clip::STOP) {
                     Ok(())
@@ -1195,21 +1218,21 @@ pub fn run_whole_nas_days_with_plans(
         (CENTRE, FLIGHT_CENTRE_ZAU)
     };
     let tally = std::cell::RefCell::new(crate::whole_nas_plans::PlanTally::default());
-    let mut run = run_whole_nas_events(config, |sink| {
+    let mut run = run_whole_nas_events_with_text(config, |sink| {
         let days = u64::try_from(clips.len()).unwrap_or(u64::MAX);
         stream_normalized_events_days(
             &inputs,
             window_ns,
             centre,
             days,
-            |mut event, _provenance| {
+            |mut event, _provenance, texts| {
                 if !keep_own_flight(&mut event, flight_centre, centre) {
                     return Ok(());
                 }
                 if !sfdps.is_empty() {
                     tally.borrow_mut().note(&event);
                 }
-                sink(event)
+                sink(event, texts)
             },
         )
         .map(Some)
@@ -2419,6 +2442,7 @@ mod tests {
             .iter()
             .map(|second| {
                 let batch = ReceiptBatch {
+                    route_text: Default::default(),
                     receipt_ns: i64::from(*second) * SECOND_NS,
                     source_clock_regressions: 0,
                     events: events_at(*second),

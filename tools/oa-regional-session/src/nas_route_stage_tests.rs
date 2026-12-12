@@ -22,7 +22,7 @@ fn flight_with_route(
     route: &str,
     requested_ft: Option<i32>,
     assigned_ft: Option<i32>,
-) -> (FlightDriver, NormalizedEvent) {
+) -> (FlightDriver, NormalizedEvent, crate::input::RouteTexts) {
     let (adapted, _) = sfdps_route_text_adaptation(route, requested_ft, assigned_ft);
     let mut driver = flight_driver_new(FlightDriverConfig {
         flight_capacity: 8,
@@ -38,16 +38,29 @@ fn flight_with_route(
             filed = Some(*event);
         }
     }
-    (driver, filed.expect("the message carries a route text"))
+    (
+        driver,
+        filed.expect("the message carries a route text"),
+        adapted.route_text,
+    )
 }
 
 fn run(
     driver: &mut FlightDriver,
     event: &NormalizedEvent,
+    texts: &crate::input::RouteTexts,
     state: &mut NasRouteState,
 ) -> RouteStage {
     let model = crate::cli::synthetic_model().unwrap();
-    stage(&route_store_new([0; 32]), &model, driver, state, event).unwrap()
+    stage(
+        &route_store_new([0; 32]),
+        &model,
+        driver,
+        state,
+        event,
+        texts,
+    )
+    .unwrap()
 }
 
 // REQ: OA-FLT-073
@@ -57,7 +70,7 @@ fn a_route_text_is_keyed_by_the_flights_own_key_and_resolved_at_the_requested_al
     // requests 35,000 ft. Its text KAAA..FIXA..FIXB..KBBB names two fixes of the synthetic model
     // and resolves to two points. The staged revision carries the key from the flight table (the
     // event itself has address 0), the level came from the request, and the count says so.
-    let (mut driver, event) =
+    let (mut driver, event, texts) =
         flight_with_route("KAAA..FIXA..FIXB..KBBB", Some(35_000), Some(24_000));
     let EventKind::FiledRoute {
         requested_altitude_ft,
@@ -69,7 +82,7 @@ fn a_route_text_is_keyed_by_the_flights_own_key_and_resolved_at_the_requested_al
     assert_eq!(requested_altitude_ft, 35_000);
     assert_eq!(event.identity.aircraft_address, 0);
     let mut state = NasRouteState::default();
-    let RouteStage::Revision(revision) = run(&mut driver, &event, &mut state) else {
+    let RouteStage::Revision(revision) = run(&mut driver, &event, &texts, &mut state) else {
         panic!("the text resolves");
     };
     assert_eq!(revision.converted.len, 2);
@@ -104,7 +117,8 @@ fn the_level_is_the_request_then_the_assigned_altitude_then_none_and_is_counted(
         (None, Some(24_000), Some(24_000), LevelSource::Assigned),
         (None, None, None, LevelSource::Neither),
     ] {
-        let (mut driver, event) = flight_with_route("KAAA..FIXA..FIXB..KBBB", requested, assigned);
+        let (mut driver, event, texts) =
+            flight_with_route("KAAA..FIXA..FIXB..KBBB", requested, assigned);
         let view = flight_view_for_gufi(&mut driver, gufi, *b"ZXX\0", event.receipt_ns / 1_000_000)
             .unwrap();
         let EventKind::FiledRoute {
@@ -116,7 +130,7 @@ fn the_level_is_the_request_then_the_assigned_altitude_then_none_and_is_counted(
         };
         assert_eq!(level_for(requested_altitude_ft, &view), (want, source));
         let mut state = NasRouteState::default();
-        run(&mut driver, &event, &mut state);
+        run(&mut driver, &event, &texts, &mut state);
         let c = &state.counts;
         assert_eq!(
             (c.level_requested, c.level_assigned, c.level_neither),
@@ -136,7 +150,7 @@ fn a_text_for_a_flight_the_table_does_not_hold_is_quarantined_and_counted() {
     // Derivation: the same event staged against a driver that never saw the flight has no flight
     // to take a key from: a refusal with no fence (nothing is shadowed), counted as
     // route_for_unknown_flight, and not counted as put to the resolver.
-    let (_, event) = flight_with_route("KAAA..FIXA..FIXB..KBBB", Some(35_000), None);
+    let (_, event, texts) = flight_with_route("KAAA..FIXA..FIXB..KBBB", Some(35_000), None);
     let mut empty = flight_driver_new(FlightDriverConfig {
         flight_capacity: 8,
         refusal_log_capacity: 16,
@@ -144,7 +158,7 @@ fn a_text_for_a_flight_the_table_does_not_hold_is_quarantined_and_counted() {
     })
     .unwrap();
     let mut state = NasRouteState::default();
-    let RouteStage::Refusal { reason, fence } = run(&mut empty, &event, &mut state) else {
+    let RouteStage::Refusal { reason, fence } = run(&mut empty, &event, &texts, &mut state) else {
         panic!("no flight, no route");
     };
     assert_ne!(reason, 0);
@@ -161,17 +175,18 @@ fn a_text_the_resolver_refuses_is_counted_by_reason_and_leaves_the_flight_no_rou
     // Derivation: NOPE is no point of the model, so the whole text is refused as an unknown point,
     // with a fence (a later route of the flight cannot be shadowed by this one failing) and no
     // revision. An airway needs a level: FIXA.J12.FIXB with neither altitude is refused for that.
-    let (mut driver, event) = flight_with_route("KAAA..FIXA..NOPE..KBBB", Some(35_000), None);
+    let (mut driver, event, texts) =
+        flight_with_route("KAAA..FIXA..NOPE..KBBB", Some(35_000), None);
     let mut state = NasRouteState::default();
-    let RouteStage::Refusal { fence, .. } = run(&mut driver, &event, &mut state) else {
+    let RouteStage::Refusal { fence, .. } = run(&mut driver, &event, &texts, &mut state) else {
         panic!("the text is refused");
     };
     assert!(fence.is_some());
     assert_eq!(state.counts.refused.get("unknown point"), Some(&1));
     assert_eq!((state.counts.texts, state.counts.resolved), (1, 0));
-    let (mut driver, event) = flight_with_route("KAAA..FIXA.J12.FIXB..KBBB", None, None);
+    let (mut driver, event, texts) = flight_with_route("KAAA..FIXA.J12.FIXB..KBBB", None, None);
     let mut state = NasRouteState::default();
-    run(&mut driver, &event, &mut state);
+    run(&mut driver, &event, &texts, &mut state);
     assert_eq!(state.counts.level_neither, 1);
     assert_eq!(state.counts.refused.values().sum::<u64>(), 1);
 }
@@ -192,9 +207,10 @@ fn the_staged_route_is_the_one_the_conformance_finds_for_the_flights_own_view() 
     // given the flight's view from the table, finds it by the same key and gives its two points:
     // FIXA at 41.0 N 87.0 W and FIXB at 41.0 N 85.0 W of the synthetic model. A second flight
     // (another GUFI) has none.
-    let (mut driver, event) = flight_with_route("KAAA..FIXA..FIXB..KBBB", Some(35_000), None);
+    let (mut driver, event, texts) =
+        flight_with_route("KAAA..FIXA..FIXB..KBBB", Some(35_000), None);
     let mut state = NasRouteState::default();
-    let staged = run(&mut driver, &event, &mut state);
+    let staged = run(&mut driver, &event, &texts, &mut state);
     let mut store = route_store_new([0; 32]);
     crate::route::route_commit_stage(&mut store, staged);
     let gufi = oa_fixm::parse_uuid(GUFI.as_bytes()).unwrap();

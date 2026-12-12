@@ -2115,6 +2115,7 @@ mod tests {
         let frame = crate::runtime::regional_step(
             &mut runtime,
             &ReceiptBatch {
+                route_text: Default::default(),
                 receipt_ns,
                 source_clock_regressions: 0,
                 events: Vec::new(),

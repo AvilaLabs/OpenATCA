@@ -415,6 +415,8 @@ impl RecordedAdapterCounts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedAdaptation {
     pub events: Vec<NormalizedEvent>,
+    /// The route texts of `events` (a filed route's text), which they refer to by reference.
+    pub route_text: crate::input::RouteTexts,
     /// One-to-one audit trail for every normalized event, preserving the actual OAF source stream,
     /// frame sequence, frame byte offset, and within-frame emitted-item ordinal.
     pub provenance: Vec<EventProvenance>,
@@ -1174,6 +1176,7 @@ impl<'a> RecordedFrameAdapter<'a> {
     ) -> Result<Self, AdapterError> {
         let mut out = RecordedAdaptation {
             events: Vec::new(),
+            route_text: crate::input::RouteTexts::new(),
             provenance: Vec::new(),
             counts: zero_recorded_adapter_counts(),
             recording: recording_counts,
@@ -1583,6 +1586,7 @@ pub(crate) fn account_ordered_adsb_drops(
         u64::try_from(decoded.frame.payload_len).map_err(|_| AdapterError::WorkBudget)?;
     let mut out = RecordedAdaptation {
         events: Vec::new(),
+        route_text: crate::input::RouteTexts::new(),
         provenance: Vec::new(),
         counts: zero_recorded_adapter_counts(),
         recording: RecordingCounts {
@@ -1667,6 +1671,7 @@ pub(crate) fn adapt_ordered_adsb_row(
     }
     let mut out = RecordedAdaptation {
         events: Vec::new(),
+        route_text: crate::input::RouteTexts::new(),
         provenance: Vec::new(),
         counts: zero_recorded_adapter_counts(),
         recording,
@@ -2944,10 +2949,10 @@ fn adapt_sfdps_frame(
                     .is_some_and(|(last, _)| last.identity.flight_gufi != 0);
             match pending.last().filter(|_| usable) {
                 Some((last, operation_index)) => {
-                    let mut text = [0u8; crate::input::MAX_FILED_ROUTE_BYTES];
-                    if let Some(window) = text.get_mut(..route_text.len()) {
-                        window.copy_from_slice(route_text.as_bytes());
-                    }
+                    let text = out
+                        .route_text
+                        .push(route_text.as_bytes())
+                        .map_err(|_| AdapterError::CountOverflow)?;
                     let requested_altitude_ft = if events.requested_form.get(row).copied()
                         == Some(oa_fixm::ALT_FORM_SIMPLE)
                     {
@@ -2975,8 +2980,6 @@ fn adapt_sfdps_frame(
                             // Empty: the runtime keys the route by the flight's own plan.
                             plan_id: [0; 12],
                             meter_fix: [0; crate::input::MAX_LABEL_BYTES],
-                            text_len: u16::try_from(route_text.len())
-                                .map_err(|_| AdapterError::CountOverflow)?,
                             text,
                             requested_altitude_ft,
                         },
@@ -3332,14 +3335,26 @@ fn append_position_payload(out: &mut String, event: &NormalizedEvent) -> Result<
 /// Serializes the complete subset emitted by the recording adapter as the established OA-RS v1
 /// protocol. A row that cannot be represented within 768 bytes refuses the serialization whole.
 pub fn serialize_recorded_events(events: &[NormalizedEvent]) -> Result<String, AdapterError> {
+    serialize_recorded_events_with_text(events, &crate::input::RouteTexts::new())
+}
+
+/// [`serialize_recorded_events`] for events that may carry route text, held in `texts`. A filed
+/// route whose text `texts` does not hold refuses the serialization.
+pub fn serialize_recorded_events_with_text(
+    events: &[NormalizedEvent],
+    texts: &crate::input::RouteTexts,
+) -> Result<String, AdapterError> {
     let mut out = String::from("OA-RS\t1\n");
     for event in events {
-        append_recorded_event_row(&mut out, event)?;
+        append_recorded_event_row(&mut out, event, texts)?;
     }
     Ok(out)
 }
 
-fn serialize_recorded_event_row(event: &NormalizedEvent) -> Result<String, AdapterError> {
+fn serialize_recorded_event_row(
+    event: &NormalizedEvent,
+    texts: &crate::input::RouteTexts,
+) -> Result<String, AdapterError> {
     use crate::input::MAX_EVENT_LINE_BYTES;
     use core::fmt::Write;
     let (source_name, kind) = match (event.source, event.kind) {
@@ -3377,7 +3392,7 @@ fn serialize_recorded_event_row(event: &NormalizedEvent) -> Result<String, Adapt
         kind
     )
     .map_err(|_| AdapterError::CountOverflow)?;
-    append_recorded_event_payload(&mut row, event)?;
+    append_recorded_event_payload(&mut row, event, texts)?;
     if event.input_receipt_ns != event.receipt_ns {
         write!(row, "\tRAWRECEIPT\t{}", event.input_receipt_ns)
             .map_err(|_| AdapterError::CountOverflow)?;
@@ -3400,13 +3415,11 @@ fn append_gufi_filed_route(
     out: &mut String,
     plan_id: [u8; 12],
     meter_fix: [u8; crate::input::MAX_LABEL_BYTES],
-    text_len: u16,
     text: &[u8],
     requested_altitude_ft: i32,
 ) -> Result<(), AdapterError> {
     use core::fmt::Write;
-    let used = text
-        .get(..usize::from(text_len))
+    let used = Some(text)
         .filter(|used| !used.is_empty() && used.is_ascii() && !used.contains(&b'\t'))
         .ok_or(AdapterError::InvalidField)?;
     let named = |bytes: &[u8]| -> Result<String, AdapterError> {
@@ -3435,6 +3448,7 @@ fn append_gufi_filed_route(
 fn append_recorded_event_payload(
     out: &mut String,
     event: &NormalizedEvent,
+    texts: &crate::input::RouteTexts,
 ) -> Result<(), AdapterError> {
     use crate::input::{FlightOperation, HandoffOperation};
     use core::fmt::Write;
@@ -3465,18 +3479,11 @@ fn append_recorded_event_payload(
         EventKind::FiledRoute {
             plan_id,
             meter_fix,
-            text_len,
             text,
             requested_altitude_ft,
         } if event.source == SourceKind::Route && event.identity.aircraft_address == 0 => {
-            append_gufi_filed_route(
-                out,
-                plan_id,
-                meter_fix,
-                text_len,
-                &text,
-                requested_altitude_ft,
-            )?;
+            let text = texts.get(text).ok_or(AdapterError::InvalidField)?;
+            append_gufi_filed_route(out, plan_id, meter_fix, text, requested_altitude_ft)?;
         }
         EventKind::Flight(op) if event.source == SourceKind::Flight => {
             match op {
@@ -3591,8 +3598,9 @@ fn append_recorded_event_payload(
 pub(crate) fn append_recorded_event_row(
     out: &mut String,
     event: &NormalizedEvent,
+    texts: &crate::input::RouteTexts,
 ) -> Result<(), AdapterError> {
-    let row = serialize_recorded_event_row(event)?;
+    let row = serialize_recorded_event_row(event, texts)?;
     out.try_reserve(row.len())
         .map_err(|_| AdapterError::AllocationRefused)?;
     out.push_str(&row);
@@ -5606,6 +5614,7 @@ mod tests {
     #[test]
     fn coalesced_cutoff_sorts_category_then_original_receipt_with_provenance_attached() {
         let mut output = RecordedAdaptation {
+            route_text: Default::default(),
             events: vec![
                 event(SourceKind::Flight, 2),
                 event(SourceKind::Flight, 1),
@@ -5651,6 +5660,7 @@ mod tests {
     fn importer_transports_oversized_cutoff_for_single_runtime_classification() {
         let mut output = RecordedAdaptation {
             events: Vec::new(),
+            route_text: crate::input::RouteTexts::new(),
             provenance: Vec::new(),
             counts: zero_recorded_adapter_counts(),
             recording: RecordingCounts::default(),
@@ -5681,6 +5691,7 @@ mod tests {
         let mut later = event(SourceKind::Surveillance, 2);
         later.receipt_ns = 62_000_000_000;
         let mut output = RecordedAdaptation {
+            route_text: Default::default(),
             events: vec![later, first],
             provenance: vec![
                 provenance(RecordingSource::Adsb, 62_000_000_000, 2),
@@ -5771,6 +5782,7 @@ mod tests {
             .map(|(index, event)| provenance(origin, event.receipt_ns, index as u32))
             .collect();
         RecordedAdaptation {
+            route_text: Default::default(),
             events,
             provenance,
             counts: zero_recorded_adapter_counts(),

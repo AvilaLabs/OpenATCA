@@ -69,6 +69,7 @@ fn batch(receipt_s: i64, source_times_s: &[i64], altitudes_ft: &[Option<i32>]) -
         .filter(|pair| pair[1] < pair[0])
         .count() as u64;
     ReceiptBatch {
+        route_text: Default::default(),
         receipt_ns: receipt_s * SECOND,
         source_clock_regressions,
         events,

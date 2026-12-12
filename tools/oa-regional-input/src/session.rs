@@ -4,7 +4,7 @@
 //! later event is not applied until the previous group is returned, so every consumer sees only
 //! the admitted prefix. Older source timestamps are retained for downstream stale-data rules.
 
-use crate::input::{EventKind, NormalizedEvent, SourceKind};
+use crate::input::{EventKind, NormalizedEvent, RouteTexts, SourceKind};
 
 /// Shared critical-event limit for a receipt cutoff. Ground rows are classified by the runtime
 /// against live state before they enter the critical-event budget.
@@ -102,6 +102,8 @@ pub struct PreparedCutoff {
     source_clock_regressions: u64,
     budget: CutoffBudget,
     retained: Vec<NormalizedEvent>,
+    /// The route texts the retained events refer to; set by the caller from its batch.
+    route_text: RouteTexts,
     audit: CutoffAudit,
 }
 
@@ -131,8 +133,15 @@ impl PreparedCutoff {
             source_clock_regressions,
             budget,
             retained: buffer,
+            route_text: RouteTexts::new(),
             audit: CutoffAudit::default(),
         }
+    }
+
+    /// The cutoff keeps `texts`, which its events refer to, for the batch it makes.
+    pub fn with_route_text(mut self, texts: RouteTexts) -> Self {
+        self.route_text = texts;
+        self
     }
 
     pub fn push(&mut self, event: NormalizedEvent, class: CutoffClass) -> Result<(), SessionError> {
@@ -206,6 +215,7 @@ impl PreparedCutoff {
             receipt_ns: self.receipt_ns,
             source_clock_regressions: self.source_clock_regressions,
             events: self.retained,
+            route_text: self.route_text,
         }
     }
 }
@@ -237,6 +247,9 @@ pub struct ReceiptBatch {
     /// Older source stamps are handed downstream; this count does not refuse those events.
     pub source_clock_regressions: u64,
     pub events: Vec<NormalizedEvent>,
+    /// The route texts of the events (a filed route's text, an active cursor's fix), which they
+    /// refer to by [`RouteTextRef`]. Empty for a batch with none.
+    pub route_text: RouteTexts,
 }
 
 /// Input accounting only. A7.2: cold shell struct; does not claim subsystem output.
@@ -264,11 +277,16 @@ pub enum SessionError {
     /// the cursor is unchanged and the others go on.
     SourceShareFull,
     NoPendingGroup,
+    /// A filed-route or active-cursor event whose text is not in the store it was pushed with: it
+    /// was parsed with no store, or names a place past the end of the one given.
+    RouteTextMissing,
 }
 
 /// Bounded cursor over one strictly receipt-ordered normalized timeline. A7.2: cold shell struct.
 pub struct SessionCursor {
     pending: Vec<NormalizedEvent>,
+    /// The route texts of `pending`, handed to the batch that closes the group.
+    pending_texts: RouteTexts,
     receipt_ns: Option<i64>,
     prior_receipt_ns: Option<i64>,
     prior_source_ns: [Option<i64>; 5],
@@ -292,6 +310,7 @@ pub fn session_cursor_new() -> SessionCursor {
     };
     SessionCursor {
         pending: Vec::with_capacity(budget.limit()),
+        pending_texts: RouteTexts::new(),
         receipt_ns: None,
         prior_receipt_ns: None,
         prior_source_ns: [None; 5],
@@ -331,6 +350,7 @@ pub fn session_cursor_new_with_budget(
     }
     Ok(SessionCursor {
         pending: Vec::with_capacity(budget.limit()),
+        pending_texts: RouteTexts::new(),
         receipt_ns: None,
         prior_receipt_ns: None,
         prior_source_ns: [None; 5],
@@ -352,6 +372,7 @@ pub fn session_cursor_new_with_budget(
 pub fn session_cursor_new_continuous(budget: CutoffBudget) -> SessionCursor {
     SessionCursor {
         pending: Vec::with_capacity(budget.limit()),
+        pending_texts: RouteTexts::new(),
         receipt_ns: None,
         prior_receipt_ns: None,
         prior_source_ns: [None; 5],
@@ -428,6 +449,28 @@ pub fn push_event(
     cursor: &mut SessionCursor,
     event: NormalizedEvent,
 ) -> Result<Option<ReceiptBatch>, SessionError> {
+    push_event_with_text(cursor, event, &RouteTexts::new())
+}
+
+/// [`push_event`] for an event that may carry route text: the text its reference names in `texts`
+/// is copied into the group's own store, and the event's reference is set to the copy. An event of
+/// a filed route or an active cursor whose text `texts` does not hold is refused with
+/// [`SessionError::RouteTextMissing`], the cursor unchanged.
+pub fn push_event_with_text(
+    cursor: &mut SessionCursor,
+    event: NormalizedEvent,
+    texts: &RouteTexts,
+) -> Result<Option<ReceiptBatch>, SessionError> {
+    let mut event = event;
+    let text = match &event.kind {
+        EventKind::FiledRoute { text, .. } => Some(*text),
+        EventKind::ActiveCursor { fix, .. } => Some(*fix),
+        _ => None,
+    };
+    let text = match text {
+        Some(reference) => Some(texts.get(reference).ok_or(SessionError::RouteTextMissing)?),
+        None => None,
+    };
     if cursor.closed {
         return Err(SessionError::CursorClosed);
     }
@@ -520,12 +563,24 @@ pub fn push_event(
                 receipt_ns: current,
                 source_clock_regressions,
                 events,
+                route_text: core::mem::take(&mut cursor.pending_texts),
             })
         }
         Some(current) if event.receipt_ns < current => return Err(SessionError::ReceiptRegression),
         _ => None,
     };
 
+    if let Some(bytes) = text {
+        let kept = cursor
+            .pending_texts
+            .push(bytes)
+            .map_err(|_| SessionError::EventCountOverflow)?;
+        match &mut event.kind {
+            EventKind::FiledRoute { text, .. } => *text = kept,
+            EventKind::ActiveCursor { fix, .. } => *fix = kept,
+            _ => {}
+        }
+    }
     cursor.pending.push(event);
     cursor.receipt_ns = Some(event.receipt_ns);
     cursor.prior_receipt_ns = Some(event.receipt_ns);
@@ -563,6 +618,7 @@ pub fn flush_receipt_group(
         receipt_ns,
         source_clock_regressions,
         events,
+        route_text: core::mem::take(&mut cursor.pending_texts),
     }))
 }
 
@@ -791,6 +847,7 @@ mod profile_limit_tests {
         ));
 
         let dense_batch = super::ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns: 1_800_000_000_000_000_000,
             source_clock_regressions: 0,
             events: (1..=MAX_EVENTS_PER_RECEIPT + 1)
@@ -946,6 +1003,7 @@ mod profile_limit_tests {
             })
             .collect();
         let batch = super::ReceiptBatch {
+            route_text: Default::default(),
             receipt_ns,
             source_clock_regressions: 0,
             events,

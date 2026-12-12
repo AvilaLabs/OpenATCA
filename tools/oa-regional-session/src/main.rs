@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use oa_regional_session::{
-    flush_receipt_group, parse_event_line_counted, push_event,
+    flush_receipt_group, parse_event_line_counted_into, push_event_with_text,
     session_cursor_new_with_profile_limits, session_source_refused, session_total_events,
     summarize_input_batch_with_limit, FrameEvidence, InputError, MAX_EVENTS_PER_RECEIPT,
     MAX_EVENT_LINE_BYTES, MAX_RECORDED_PROFILE_EVENTS, MAX_SESSION_EVENTS,
@@ -977,6 +977,7 @@ fn parse_input_counted(
     let mut cursor = session_cursor_new_with_profile_limits(max_events, max_events_per_receipt)
         .map_err(|_| CliError::TooManyEvents)?;
     let mut evidence = Vec::new();
+    let mut row_text = oa_regional_session::RouteTexts::new();
     let mut line_number = 1usize;
     while let Some(raw) = lines.next() {
         line_number = line_number.checked_add(1).ok_or(CliError::TooManyEvents)?;
@@ -998,7 +999,8 @@ fn parse_input_counted(
                 accounting,
             });
         }
-        let event = match parse_event_line_counted(line) {
+        row_text.clear();
+        let event = match parse_event_line_counted_into(line, Some(&mut row_text)) {
             Ok((event, out_of_range)) => {
                 *altitude_out_of_range =
                     altitude_out_of_range.saturating_add(u64::from(out_of_range));
@@ -1017,7 +1019,7 @@ fn parse_input_counted(
                 continue;
             }
         };
-        let completed = match push_event(&mut cursor, event) {
+        let completed = match push_event_with_text(&mut cursor, event, &row_text) {
             Ok(completed) => completed,
             // A source over its share of the total loses this event alone (OA-TRK-451): it is
             // counted in the report by source and the rows after it are read as before.
@@ -1054,6 +1056,9 @@ fn parse_input_counted(
                     }
                     oa_regional_session::SessionError::NoPendingGroup => {
                         "receipt group state invalid"
+                    }
+                    oa_regional_session::SessionError::RouteTextMissing => {
+                        "route text is not held with its event"
                     }
                 };
                 let accounting = row_failure_accounting(&cursor, lines)?;

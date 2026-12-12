@@ -11,7 +11,6 @@
 //!
 //! The synthetic aircraft are not recorded traffic and carry no facility claim.
 
-use crate::input::parse_event_line;
 use crate::session::ReceiptBatch;
 
 const SECOND_NS: i64 = 1_000_000_000;
@@ -371,15 +370,20 @@ impl ScaleLoad {
 
     /// The receipt batch of second `second`, every row read back through the session's parser.
     pub fn batch(&self, second: u32) -> Result<ReceiptBatch, String> {
+        let mut route_text = crate::input::RouteTexts::new();
         let events = self
             .lines(second)
             .iter()
-            .map(|line| parse_event_line(line).map_err(|e| format!("generated row refused: {e:?}")))
+            .map(|line| {
+                crate::input::parse_event_line_into(line, &mut route_text)
+                    .map_err(|e| format!("generated row refused: {e:?}"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(ReceiptBatch {
             receipt_ns: i64::from(second) * SECOND_NS,
             source_clock_regressions: 0,
             events,
+            route_text,
         })
     }
 }
@@ -405,7 +409,7 @@ mod tests {
     }
 
     fn position(line: &str) -> (i32, i32, i32) {
-        let event = parse_event_line(line).unwrap();
+        let event = crate::input::parse_event_line(line).unwrap();
         match event.kind {
             EventKind::Position {
                 latitude_e7,
@@ -555,7 +559,7 @@ mod tests {
         let (mut lat_min, mut lat_max) = (i32::MAX, i32::MIN);
         for second in 1..=5u32 {
             for line in load.lines(second) {
-                let event = parse_event_line(&line).unwrap();
+                let event = crate::input::parse_event_line(&line).unwrap();
                 if !seen.insert(event.identity.aircraft_address) {
                     continue;
                 }

@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use oa_display::interaction::FlightIdentity;
+use oa_regional_input::test_texts::parse as parse_event_line;
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::entry_audit::Stamp;
 use oa_regional_session::input_log::{
@@ -14,7 +15,7 @@ use oa_regional_session::runtime::{
     regional_adaptation_sha256, regional_new_with_profile, RegionalRuntime,
 };
 use oa_regional_session::surveillance::SurveillanceConfig;
-use oa_regional_session::{parse_event_line, NormalizedEvent, ReceiptBatch, RegionalRunProfile};
+use oa_regional_session::{NormalizedEvent, ReceiptBatch, RegionalRunProfile};
 
 #[allow(dead_code)]
 mod common;
@@ -65,9 +66,10 @@ fn pos(t: i64, seq: u64, address: u32, lon: i32) -> NormalizedEvent {
     )
 }
 
-fn batch(receipt_ns: i64, events: Vec<NormalizedEvent>) -> LogInput {
+fn batch(receipt_ns: i64, mut events: Vec<NormalizedEvent>) -> LogInput {
     LogInput::Step {
         batch: ReceiptBatch {
+            route_text: oa_regional_input::test_texts::compact(&mut events),
             receipt_ns,
             source_clock_regressions: 0,
             events,
@@ -540,15 +542,13 @@ fn other_kinds() -> Vec<oa_regional_session::EventKind> {
         EventKind::FiledRoute {
             plan_id: [1; 12],
             meter_fix: [2; 8],
-            text_len: 7,
-            text: [b'x'; 1024],
+            text: oa_regional_session::RouteTextRef { at: 0, len: 7 },
             requested_altitude_ft: 35_000,
         },
         EventKind::ActiveCursor {
             plan_id: [1; 12],
             route_payload_sha256: [9; 32],
-            fix_len: 3,
-            fix: [b'y'; 1024],
+            fix: oa_regional_session::RouteTextRef { at: 7, len: 3 },
         },
         EventKind::FeedState {
             available: false,
@@ -585,8 +585,13 @@ fn every_event_form_round_trips_through_the_log() {
             kind,
         })
         .collect();
+    // The filed route's text, then the cursor's fix, in the batch's one store.
+    let mut route_text = oa_regional_session::RouteTexts::new();
+    route_text.push(b"xxxxxxx").unwrap();
+    route_text.push(b"yyy").unwrap();
     let input = LogInput::Step {
         batch: ReceiptBatch {
+            route_text,
             receipt_ns: 2 * SECOND,
             source_clock_regressions: 3,
             events,

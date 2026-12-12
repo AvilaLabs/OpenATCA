@@ -20,6 +20,93 @@ pub const MAX_LABEL_BYTES: usize = 8;
 pub const MAX_FILED_ROUTE_BYTES: usize = 1024;
 /// `FiledRoute::requested_altitude_ft` when the plan carried no simple requested altitude.
 pub const NO_REQUESTED_ALTITUDE: i32 = i32::MIN;
+/// The most route-text bytes one [`RouteTexts`] holds: the largest receipt group an offline input
+/// may have (8,192 events) of texts of the longest length. A text longer than
+/// [`MAX_FILED_ROUTE_BYTES`], or one that would pass this total, is refused.
+pub const MAX_ROUTE_TEXT_BYTES: usize = 8_192 * MAX_FILED_ROUTE_BYTES;
+
+/// Where the text of a filed route, or the fix of an active cursor, sits: `len` bytes at offset
+/// `at` of the [`RouteTexts`] that travels with the event (a receipt batch's, or the adaptation's
+/// that made the event). The event holds this reference, not the text, so every event is the size
+/// of its largest other variant (about 450 bytes) whatever the text's length: a route text is
+/// rare among events and up to 1,024 bytes long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouteTextRef {
+    pub at: u32,
+    pub len: u16,
+}
+
+impl RouteTextRef {
+    /// `at` of a reference whose text was not kept: an event parsed with no [`RouteTexts`] to put
+    /// it in. It names no text, so [`RouteTexts::get`] gives none, and the session refuses the
+    /// event.
+    pub const UNATTACHED: u32 = u32::MAX;
+
+    /// A reference to no kept text, of the length the row gave.
+    pub const fn unattached(len: u16) -> Self {
+        Self {
+            at: Self::UNATTACHED,
+            len,
+        }
+    }
+}
+
+/// The route texts of a group of events, in one buffer: a text is appended once and read by its
+/// [`RouteTextRef`]. A reused value keeps its capacity (`clear` does not free), so a steady stream
+/// of route texts allocates nothing after the buffer has grown to its largest group. An empty
+/// value holds no allocation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RouteTexts {
+    bytes: Vec<u8>,
+}
+
+impl RouteTexts {
+    /// An empty store; nothing is allocated until a text is pushed.
+    pub const fn new() -> Self {
+        Self { bytes: Vec::new() }
+    }
+
+    /// Appends `text` and returns where it sits. Refused when it is longer than
+    /// [`MAX_FILED_ROUTE_BYTES`] or would take the store past [`MAX_ROUTE_TEXT_BYTES`].
+    pub fn push(&mut self, text: &[u8]) -> Result<RouteTextRef, InputError> {
+        let len = u16::try_from(text.len()).map_err(|_| InputError::InvalidLabel)?;
+        if text.len() > MAX_FILED_ROUTE_BYTES
+            || self.bytes.len().saturating_add(text.len()) > MAX_ROUTE_TEXT_BYTES
+        {
+            return Err(InputError::InvalidLabel);
+        }
+        let at = u32::try_from(self.bytes.len()).map_err(|_| InputError::InvalidLabel)?;
+        self.bytes.extend_from_slice(text);
+        Ok(RouteTextRef { at, len })
+    }
+
+    /// The text `reference` names, or none when it names no text of this store.
+    pub fn get(&self, reference: RouteTextRef) -> Option<&[u8]> {
+        let start = usize::try_from(reference.at).ok()?;
+        let end = start.checked_add(usize::from(reference.len))?;
+        self.bytes.get(start..end)
+    }
+
+    /// Empties the store, keeping its capacity.
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+    }
+
+    /// Bytes held.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// True when no text is held.
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Bytes the store can hold before it grows.
+    pub fn capacity(&self) -> usize {
+        self.bytes.capacity()
+    }
+}
 
 /// Input source category. The stable order is used only for equal-receipt event ordering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -266,8 +353,8 @@ pub enum EventKind {
     FiledRoute {
         plan_id: [u8; 12],
         meter_fix: [u8; MAX_LABEL_BYTES],
-        text_len: u16,
-        text: [u8; MAX_FILED_ROUTE_BYTES],
+        /// The route text, in the [`RouteTexts`] of the event's batch.
+        text: RouteTextRef,
         /// The plan's simple requested altitude in feet, or [`NO_REQUESTED_ALTITUDE`]; the level
         /// a route text's airways are checked at.
         requested_altitude_ft: i32,
@@ -277,8 +364,8 @@ pub enum EventKind {
     ActiveCursor {
         plan_id: [u8; 12],
         route_payload_sha256: [u8; 32],
-        fix_len: u16,
-        fix: [u8; MAX_FILED_ROUTE_BYTES],
+        /// The qualified fix, in the [`RouteTexts`] of the event's batch.
+        fix: RouteTextRef,
     },
     FeedState {
         available: bool,
@@ -722,7 +809,10 @@ fn parse_route(parts: &[&str]) -> Result<EventKind, InputError> {
 
 /// A filed route row: the plan id and the meter fix (`-` for none), the text, and optionally the
 /// requested altitude in feet (`-` or absent for none).
-fn parse_filed_route(parts: &[&str]) -> Result<EventKind, InputError> {
+fn parse_filed_route(
+    parts: &[&str],
+    texts: Option<&mut RouteTexts>,
+) -> Result<EventKind, InputError> {
     let plan_id = match part(parts, 9)? {
         "-" => [0; 12],
         text => fixed_field::<12>(text)?,
@@ -736,24 +826,31 @@ fn parse_filed_route(parts: &[&str]) -> Result<EventKind, InputError> {
     if route.is_empty() || !route.is_ascii() || route.len() > MAX_FILED_ROUTE_BYTES {
         return Err(InputError::InvalidLabel);
     }
-    let mut text = [0; MAX_FILED_ROUTE_BYTES];
-    text.get_mut(..route.len())
-        .ok_or(InputError::InvalidLabel)?
-        .copy_from_slice(route.as_bytes());
-    let text_len = u16::try_from(route.len()).map_err(|_| InputError::InvalidLabel)?;
+    let text = keep_text(route, texts)?;
     Ok(EventKind::FiledRoute {
         plan_id,
         meter_fix,
-        text_len,
         text,
         requested_altitude_ft,
     })
+}
+
+/// Puts a row's text in `texts` and returns its place; with no store the text is not kept and the
+/// reference names none ([`RouteTextRef::UNATTACHED`]).
+fn keep_text(text: &str, texts: Option<&mut RouteTexts>) -> Result<RouteTextRef, InputError> {
+    match texts {
+        Some(store) => store.push(text.as_bytes()),
+        None => Ok(RouteTextRef::unattached(
+            u16::try_from(text.len()).map_err(|_| InputError::InvalidLabel)?,
+        )),
+    }
 }
 
 fn parse_event_kind(
     kind_name: &str,
     parts: &[&str],
     altitude_out_of_range: &mut bool,
+    texts: Option<&mut RouteTexts>,
 ) -> Result<EventKind, InputError> {
     let kind = match kind_name {
         "POS" if matches!(parts.len(), 15 | 17 | 19 | 20 | 22 | 24) => {
@@ -828,7 +925,7 @@ fn parse_event_kind(
             })
         }
         "ROUTE" if parts.len() == 12 => parse_route(parts)?,
-        "FILED_ROUTE" if parts.len() == 12 || parts.len() == 13 => parse_filed_route(parts)?,
+        "FILED_ROUTE" if parts.len() == 12 || parts.len() == 13 => parse_filed_route(parts, texts)?,
         "CURSOR" if parts.len() == 12 => {
             let hex = part(parts, 10)?;
             if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -843,12 +940,12 @@ fn parse_event_kind(
                 *slot = u8::from_str_radix(value, 16).map_err(|_| InputError::InvalidHex)?;
             }
             let value = part(parts, 11)?;
-            let fix = field::<MAX_FILED_ROUTE_BYTES>(value)?;
+            // The fix is validated as a bounded label before it is kept.
+            field::<MAX_FILED_ROUTE_BYTES>(value)?;
             EventKind::ActiveCursor {
                 plan_id: fixed_field::<12>(part(parts, 9)?)?,
                 route_payload_sha256,
-                fix_len: u16::try_from(value.len()).map_err(|_| InputError::InvalidLabel)?,
-                fix,
+                fix: keep_text(value, texts)?,
             }
         }
         "FEED" if parts.len() == 11 => {
@@ -879,6 +976,16 @@ fn parse_event_kind(
 /// `RAWRECEIPT<TAB>ns` to preserve an exact source receipt distinct from the issue cutoff.
 pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
     parse_event_line_counted(line).map(|(event, _)| event)
+}
+
+/// [`parse_event_line`], keeping the text of a filed-route or active-cursor row in `texts`: the
+/// event's reference names it there. [`parse_event_line`] keeps none, so the event it makes of such
+/// a row is refused by the session until its text is attached.
+pub fn parse_event_line_into(
+    line: &str,
+    texts: &mut RouteTexts,
+) -> Result<NormalizedEvent, InputError> {
+    parse_event_line_counted_into(line, Some(texts)).map(|(event, _)| event)
 }
 
 /// The line [`set_aside_non_utf8`] puts where a line that is not UTF-8 stood. It is one NUL byte,
@@ -936,6 +1043,14 @@ fn fields_on_stack<'a>(line: &'a str, stack: &mut [&'a str; MAX_STACK_FIELDS]) -
 /// As [`parse_event_line`], and whether the row was a position whose altitude was outside the
 /// bounds and was dropped (the position is kept): the caller counts it as `altitude_out_of_range`.
 pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), InputError> {
+    parse_event_line_counted_into(line, None)
+}
+
+/// [`parse_event_line_counted`] with the store the row's text goes in, if any.
+pub fn parse_event_line_counted_into(
+    line: &str,
+    texts: Option<&mut RouteTexts>,
+) -> Result<(NormalizedEvent, bool), InputError> {
     if line == NON_UTF8_ROW {
         return Err(InputError::NotUtf8);
     }
@@ -1039,7 +1154,7 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
         return Err(InputError::InvalidOperation);
     }
     let mut altitude_out_of_range = false;
-    let kind = parse_event_kind(kind_name, parts, &mut altitude_out_of_range)?;
+    let kind = parse_event_kind(kind_name, parts, &mut altitude_out_of_range, texts)?;
     let event = NormalizedEvent {
         input_receipt_ns,
         receipt_ns,
@@ -1066,6 +1181,90 @@ mod tests {
         ALTITUDE_MIN_FT, NON_UTF8_ROW, VERTICAL_RATE_MAX_FPM,
     };
     use crate::recordings::serialize_recorded_events;
+
+    // The event is the size of its largest other variant, not of a route text: the 16-fix `Route`
+    // is the largest, at 448 bytes with its header, and a text of up to 1,024 bytes sits in the
+    // batch's store. A test that fails here means a variant grew the event, which every batch of
+    // every cutoff pays for (it was 1,168 bytes when the text sat in the event).
+    // REQ: OA-REG-005
+    #[test]
+    fn an_event_stays_at_its_size_whatever_the_length_of_a_route_text() {
+        assert_eq!(std::mem::size_of::<super::NormalizedEvent>(), 448);
+        assert_eq!(std::mem::size_of::<super::RouteTextRef>(), 8);
+    }
+
+    // The store keeps each text once, at the place its reference names, refuses a text over the
+    // row bound, and keeps its capacity when it is cleared (the allocation check's steady state).
+    // REQ: OA-REG-005
+    #[test]
+    fn the_route_text_store_keeps_texts_by_reference_and_keeps_its_capacity_when_cleared() {
+        use super::{RouteTextRef, RouteTexts, MAX_FILED_ROUTE_BYTES, MAX_ROUTE_TEXT_BYTES};
+        let mut texts = RouteTexts::new();
+        assert_eq!(texts.capacity(), 0);
+        let first = texts.push(b"DCT ABC").unwrap();
+        let second = texts.push(b"DEF").unwrap();
+        assert_eq!((first.at, first.len, second.at, second.len), (0, 7, 7, 3));
+        assert_eq!(texts.get(first), Some(&b"DCT ABC"[..]));
+        assert_eq!(texts.get(second), Some(&b"DEF"[..]));
+        // A reference past the end, or one that names no kept text, gives none.
+        assert_eq!(texts.get(RouteTextRef { at: 9, len: 2 }), None);
+        assert_eq!(texts.get(RouteTextRef::unattached(3)), None);
+        // The bound is inclusive: a text of exactly the row bound is kept, one byte more is not.
+        let mut bound = RouteTexts::new();
+        assert!(bound.push(&[b'X'; MAX_FILED_ROUTE_BYTES]).is_ok());
+        assert_eq!(
+            bound.push(&[b'X'; MAX_FILED_ROUTE_BYTES + 1]),
+            Err(InputError::InvalidLabel)
+        );
+        // The whole store is bounded too: the largest receipt group of the longest texts fits,
+        // one text more does not.
+        let mut full = RouteTexts::new();
+        for _ in 0..MAX_ROUTE_TEXT_BYTES / MAX_FILED_ROUTE_BYTES {
+            full.push(&[b'X'; MAX_FILED_ROUTE_BYTES]).unwrap();
+        }
+        assert_eq!(full.len(), MAX_ROUTE_TEXT_BYTES);
+        assert_eq!(full.push(b"X"), Err(InputError::InvalidLabel));
+        let held = texts.capacity();
+        assert!(held >= 10);
+        texts.clear();
+        assert!(texts.is_empty());
+        assert_eq!(texts.capacity(), held);
+        assert_eq!(texts.get(first), None);
+    }
+
+    // A filed-route row parsed with a store keeps its text there and the event refers to it;
+    // parsed without one the event names no text. Both read the same fields.
+    // REQ: OA-REG-005
+    #[test]
+    fn a_filed_route_row_is_parsed_into_the_store_or_unattached() {
+        use super::{parse_event_line_into, RouteTextRef, RouteTexts};
+        let row = "v1\t1000000000\t900000000\t1\tROUTE\t00000000000000000000000000000385\t000000\tZAU1\tFILED_ROUTE\tPLAN90100001\tDEST01\tKAAA..FIXA..KBBB\t35000";
+        let mut texts = RouteTexts::new();
+        let kept = parse_event_line_into(row, &mut texts).unwrap();
+        let super::EventKind::FiledRoute {
+            text,
+            requested_altitude_ft,
+            ..
+        } = kept.kind
+        else {
+            panic!("a filed route");
+        };
+        assert_eq!(texts.get(text), Some(&b"KAAA..FIXA..KBBB"[..]));
+        assert_eq!(requested_altitude_ft, 35_000);
+        let plain = parse_event_line(row).unwrap();
+        let super::EventKind::FiledRoute { text: bare, .. } = plain.kind else {
+            panic!("a filed route");
+        };
+        assert_eq!(bare, RouteTextRef::unattached(16));
+        assert_eq!(texts.get(bare), None);
+        // A cursor row keeps its fix the same way.
+        let cursor = "v1\t1000000000\t900000000\t2\tROUTE\t00000000000000000000000000000385\tABC123\tZAU1\tCURSOR\tPLAN90100001\t0000000000000000000000000000000000000000000000000000000000000000\tFIX:FIXA";
+        let event = parse_event_line_into(cursor, &mut texts).unwrap();
+        let super::EventKind::ActiveCursor { fix, .. } = event.kind else {
+            panic!("a cursor");
+        };
+        assert_eq!(texts.get(fix), Some(&b"FIX:FIXA"[..]));
+    }
 
     fn position_line(altitude: &str) -> String {
         format!(

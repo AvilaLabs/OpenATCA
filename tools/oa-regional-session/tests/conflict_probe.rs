@@ -4,6 +4,7 @@
 
 use oa_airspace::core::geom::build_area_e7;
 use oa_flight::trajectory::{great_circle_m, Place};
+use oa_regional_input::test_texts::parse as parse_event_line;
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::probe_cycle::{
     AlertStatus, NotProbed, ProbeAircraft, ProbeCycle, ProbeState, ProbeTarget, SuaBasis,
@@ -15,7 +16,7 @@ use oa_regional_session::runtime::{
     RegionalFrame, RegionalRuntime,
 };
 use oa_regional_session::surveillance::{ObservedTrack, SurveillanceConfig};
-use oa_regional_session::{parse_event_line, NormalizedEvent, ReceiptBatch};
+use oa_regional_session::{NormalizedEvent, ReceiptBatch};
 
 const SECOND: i64 = 1_000_000_000;
 const EAST_ROUTE: &str = "FIX:FIXA:K1:1:- DCT:FIXB:K1:1:-";
@@ -170,6 +171,7 @@ impl Feed {
             receipt_ns: t,
             source_clock_regressions: 0,
             events: tracks,
+            route_text: oa_regional_input::test_texts::all(),
         }
     }
 }

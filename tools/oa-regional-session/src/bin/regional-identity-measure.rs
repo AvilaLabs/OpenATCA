@@ -19,7 +19,7 @@ fn main() {
         path: PathBuf::from(clip),
     }];
     let mut measure = Measure::new();
-    let run = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
+    let run = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _, _| {
         measure.push(&event);
         Ok(())
     });

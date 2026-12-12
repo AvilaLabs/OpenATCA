@@ -31,7 +31,7 @@ fn native_zau_route_key_reaches_consumer_and_malformed_centres_refuse() {
     let mut store = route_store_new([0xA5; 32]);
     let mut native = file_route(gufi, PLAN, 1, 1_000, 1_000, ROUTE_TEXT);
     native.centre = *b"ZAU\0";
-    let stage = route_stage_event(&store, &model, &native)
+    let stage = route_stage_event(&store, &model, &native, &texts())
         .expect("padded three-letter native centre is a valid full key");
     route_commit_stage(&mut store, stage);
     let admitted_revisions = store.revisions.len();
@@ -46,7 +46,7 @@ fn native_zau_route_key_reaches_consumer_and_malformed_centres_refuse() {
         invalid.centre = centre;
         // No usable key: set aside alone with no fence, never an error that stops the step.
         assert!(matches!(
-            route_stage_event(&store, &model, &invalid),
+            route_stage_event(&store, &model, &invalid, &texts()),
             Ok(oa_regional_session::route::RouteStage::Refusal { fence: None, .. })
         ));
         assert_eq!(store.revisions.len(), admitted_revisions);
@@ -77,6 +77,25 @@ fn event(
     }
 }
 
+thread_local! {
+    /// The texts of every route event this test thread made, which their references name.
+    static TEXTS: std::cell::RefCell<oa_regional_session::RouteTexts> =
+        const { std::cell::RefCell::new(oa_regional_session::RouteTexts::new()) };
+}
+
+fn kept_text(text: &str) -> oa_regional_session::RouteTextRef {
+    TEXTS.with(|texts| {
+        texts
+            .borrow_mut()
+            .push(text.as_bytes())
+            .expect("test text fits")
+    })
+}
+
+fn texts() -> oa_regional_session::RouteTexts {
+    TEXTS.with(|texts| texts.borrow().clone())
+}
+
 fn file_route(
     gufi: u128,
     plan_id: [u8; 12],
@@ -85,11 +104,7 @@ fn file_route(
     receipt_ms: i64,
     text: &str,
 ) -> NormalizedEvent {
-    let mut bytes = [0; oa_regional_session::input::MAX_FILED_ROUTE_BYTES];
-    bytes
-        .get_mut(..text.len())
-        .expect("test route fits input buffer")
-        .copy_from_slice(text.as_bytes());
+    let place = kept_text(text);
     event(
         gufi,
         plan_id,
@@ -99,8 +114,7 @@ fn file_route(
         EventKind::FiledRoute {
             plan_id,
             meter_fix: [0; 8],
-            text_len: u16::try_from(text.len()).expect("test route length fits u16"),
-            text: bytes,
+            text: place,
             requested_altitude_ft: oa_regional_session::input::NO_REQUESTED_ALTITUDE,
         },
     )
@@ -115,11 +129,7 @@ fn cursor(
     digest: [u8; 32],
     fix_text: &str,
 ) -> NormalizedEvent {
-    let mut bytes = [0; oa_regional_session::input::MAX_FILED_ROUTE_BYTES];
-    bytes
-        .get_mut(..fix_text.len())
-        .expect("test fix fits input buffer")
-        .copy_from_slice(fix_text.as_bytes());
+    let place = kept_text(fix_text);
     event(
         gufi,
         plan_id,
@@ -129,8 +139,7 @@ fn cursor(
         EventKind::ActiveCursor {
             plan_id,
             route_payload_sha256: digest,
-            fix_len: u16::try_from(fix_text.len()).expect("test fix length fits u16"),
-            fix: bytes,
+            fix: place,
         },
     )
 }
@@ -208,6 +217,7 @@ fn store_with_route(gufi: u128, plan_id: [u8; 12]) -> RouteStore {
         &mut store,
         &model,
         &file_route(gufi, plan_id, 1, 1_000, 1_000, ROUTE_TEXT),
+        &texts(),
     )
     .expect("synthetic route converts");
     store
@@ -223,12 +233,14 @@ fn canonical_digest_binds_snapshot_text_and_complete_converted_provenance() {
         &mut first,
         &model,
         &file_route(gufi, PLAN, 1, 1_000, 1_000, ROUTE_TEXT),
+        &texts(),
     )
     .unwrap();
     route_event(
         &mut second,
         &model,
         &file_route(gufi, PLAN, 1, 1_000, 1_000, ROUTE_TEXT),
+        &texts(),
     )
     .unwrap();
     let first_revision = first.revisions.first().unwrap();
@@ -272,6 +284,7 @@ fn canonical_digest_binds_snapshot_text_and_complete_converted_provenance() {
         &mut changed_model_store,
         &changed_model,
         &file_route(gufi, PLAN, 1, 1_000, 1_000, ROUTE_TEXT),
+        &texts(),
     )
     .unwrap();
     assert_ne!(
@@ -290,6 +303,7 @@ fn canonical_digest_binds_snapshot_text_and_complete_converted_provenance() {
         &mut third,
         &model,
         &file_route(gufi, PLAN, 1, 1_000, 1_000, changed_text),
+        &texts(),
     )
     .unwrap();
     assert_ne!(
@@ -408,12 +422,14 @@ fn newer_cursor_replaces_old_unknown_fix_and_new_plan_blocks_old_cursor() {
             route_hash,
             "FIX:MISSING:K1:1:-",
         ),
+        &texts(),
     )
     .unwrap();
     route_event(
         &mut store,
         &oa_regional_session::cli::synthetic_model().unwrap(),
         &cursor(gufi, PLAN, 3, 3_000, 3_000, route_hash, "FIX:FIXA:K1:1:-"),
+        &texts(),
     )
     .unwrap();
     let output = route_issue(&store, &view(gufi, PLAN), &observed(), 10_000_000_000, 1)
@@ -426,6 +442,7 @@ fn newer_cursor_replaces_old_unknown_fix_and_new_plan_blocks_old_cursor() {
         &mut changed,
         &oa_regional_session::cli::synthetic_model().unwrap(),
         &cursor(gufi, PLAN, 4, 4_000, 4_000, route_hash, "FIX:FIXA:K1:1:-"),
+        &texts(),
     )
     .unwrap();
     assert!(route_issue(
@@ -448,18 +465,21 @@ fn older_same_source_conflict_is_not_hidden_by_newer_cursor() {
         &mut store,
         &model,
         &cursor(gufi, PLAN, 2, 2_000, 2_000, route_hash, "FIX:FIXA:K1:1:-"),
+        &texts(),
     )
     .unwrap();
     route_event(
         &mut store,
         &model,
         &cursor(gufi, PLAN, 3, 3_000, 3_000, route_hash, "FIX:FIXA:K1:1:-"),
+        &texts(),
     )
     .unwrap();
     route_event(
         &mut store,
         &model,
         &cursor(gufi, PLAN, 4, 2_000, 2_000, route_hash, "FIX:FIXB:K1:1:-"),
+        &texts(),
     )
     .unwrap();
     assert!(route_issue(&store, &view(gufi, PLAN), &observed(), 10_000_000_000, 3).is_err());
@@ -471,7 +491,7 @@ fn cursor_timestamp_and_store_budgets_are_checked_before_storage_or_scan() {
     let model = oa_regional_session::cli::synthetic_model().unwrap();
     let mut store = route_store_new([0; 32]);
     let bad = cursor(gufi, PLAN, 1, 2_000, 1_000, [0; 32], "FIX:FIXA:K1:1:-");
-    assert!(route_event(&mut store, &model, &bad).is_err());
+    assert!(route_event(&mut store, &model, &bad, &texts()).is_err());
     assert!(store.cursors.is_empty() && store.cursor_text_hashes.is_empty());
 
     let fractional = event(
@@ -483,13 +503,12 @@ fn cursor_timestamp_and_store_budgets_are_checked_before_storage_or_scan() {
         EventKind::ActiveCursor {
             plan_id: PLAN,
             route_payload_sha256: [0; 32],
-            fix_len: 0,
-            fix: [0; oa_regional_session::input::MAX_FILED_ROUTE_BYTES],
+            fix: kept_text(""),
         },
     );
     let mut fractional = fractional;
     fractional.source_ns += 1;
-    assert!(route_event(&mut store, &model, &fractional).is_err());
+    assert!(route_event(&mut store, &model, &fractional, &texts()).is_err());
     assert!(store.cursors.is_empty());
 
     let mut over = route_store_new([0; 32]);
@@ -537,6 +556,7 @@ fn explicit_interim_clear_stamp_remains_the_effective_state_provenance() {
         &mut store,
         &model,
         &cursor(gufi, PLAN, 2, 2_000, 2_000, route_hash, "FIX:FIXA:K1:1:-"),
+        &texts(),
     )
     .unwrap();
     let mut flight = view(gufi, PLAN);
@@ -596,6 +616,7 @@ fn a_clearance_or_owner_in_doubt_is_never_issued_as_a_sure_value() {
         &mut store,
         &model,
         &cursor(gufi, PLAN, 2, 2_000, 2_000, route_hash, "FIX:FIXA:K1:1:-"),
+        &texts(),
     )
     .unwrap();
     let mut flight = view(gufi, PLAN);

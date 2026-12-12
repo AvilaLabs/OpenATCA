@@ -7,7 +7,10 @@
 )]
 
 use oa_regional_session::cli::synthetic_model;
-use oa_regional_session::{flush_receipt_group, parse_event_line, push_event, session_cursor_new};
+use oa_regional_session::{
+    flush_receipt_group, parse_event_line_into, push_event_with_text, session_cursor_new,
+    RouteTexts,
+};
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -289,8 +292,12 @@ fn batches() -> Vec<oa_regional_session::ReceiptBatch> {
     let mut lines = FIXTURE.lines();
     assert_eq!(lines.next(), Some("OA-RS\t1"));
     for line in lines.filter(|line| !line.is_empty()) {
-        let event = parse_event_line(line).expect("synthetic fixture event parses");
-        if let Some(batch) = push_event(&mut cursor, event).expect("fixture admission") {
+        let mut texts = RouteTexts::new();
+        let event =
+            parse_event_line_into(line, &mut texts).expect("synthetic fixture event parses");
+        if let Some(batch) =
+            push_event_with_text(&mut cursor, event, &texts).expect("fixture admission")
+        {
             result.push(batch);
         }
     }

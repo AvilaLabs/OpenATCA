@@ -5,8 +5,8 @@
 use crate::entry_audit::Stamp;
 use crate::input::{
     EventKind, FlightOperation, HandoffOperation, Identity, NormalizedEvent, OperatorCommand,
-    PositionAccuracy, RouteFixInput, SourceKind, MAX_FILED_ROUTE_BYTES, MAX_LABEL_BYTES,
-    MAX_ROUTE_FIXES,
+    PositionAccuracy, RouteFixInput, RouteTextRef, RouteTexts, SourceKind, MAX_FILED_ROUTE_BYTES,
+    MAX_LABEL_BYTES, MAX_ROUTE_FIXES,
 };
 use crate::ReceiptBatch;
 use oa_display::interaction::{FlightIdentity, Intent};
@@ -510,7 +510,7 @@ fn decode_position(dec: &mut Dec<'_>) -> Result<EventKind, CodecError> {
     })
 }
 
-fn encode_route(enc: &mut Enc, kind: &EventKind) {
+fn encode_route(enc: &mut Enc, kind: &EventKind, texts: &RouteTexts) -> Result<(), CodecError> {
     match *kind {
         EventKind::Route {
             plan_id,
@@ -532,31 +532,30 @@ fn encode_route(enc: &mut Enc, kind: &EventKind) {
         EventKind::FiledRoute {
             plan_id,
             meter_fix,
-            text_len,
             text,
             requested_altitude_ft,
         } => {
             enc.u8(6);
             enc.raw(&plan_id);
             enc.raw(&meter_fix);
-            enc.u16(text_len);
-            enc.raw(&text);
+            enc.u16(text.len);
+            encode_text(enc, texts, text)?;
             enc.i32(requested_altitude_ft);
         }
         EventKind::ActiveCursor {
             plan_id,
             route_payload_sha256,
-            fix_len,
             fix,
         } => {
             enc.u8(7);
             enc.raw(&plan_id);
             enc.raw(&route_payload_sha256);
-            enc.u16(fix_len);
-            enc.raw(&fix);
+            enc.u16(fix.len);
+            encode_text(enc, texts, fix)?;
         }
         _ => {}
     }
+    Ok(())
 }
 
 fn decode_route(dec: &mut Dec<'_>) -> Result<EventKind, CodecError> {
@@ -585,33 +584,69 @@ fn decode_route(dec: &mut Dec<'_>) -> Result<EventKind, CodecError> {
     })
 }
 
-fn decode_text_kinds(dec: &mut Dec<'_>, tag: u8) -> Result<EventKind, CodecError> {
+/// The wire carries a route text as its length and then a zero-padded field of
+/// `MAX_FILED_ROUTE_BYTES` (the format of the fixed-size event), so the bytes are written as they
+/// were; the in-memory event holds the text once, in the batch's store.
+fn encode_text(
+    enc: &mut Enc,
+    texts: &RouteTexts,
+    reference: RouteTextRef,
+) -> Result<(), CodecError> {
+    let bytes = texts
+        .get(reference)
+        .ok_or(CodecError::BadValue("route text not in the batch"))?;
+    enc.raw(bytes);
+    for _ in bytes.len()..MAX_FILED_ROUTE_BYTES {
+        enc.u8(0);
+    }
+    Ok(())
+}
+
+/// Reads the length and the padded field, keeps the text in `texts` and returns its place. A
+/// length over the field is refused.
+fn decode_text(
+    dec: &mut Dec<'_>,
+    texts: &mut RouteTexts,
+    len: u16,
+) -> Result<RouteTextRef, CodecError> {
+    let field: [u8; MAX_FILED_ROUTE_BYTES] = dec.arr()?;
+    let used = field
+        .get(..usize::from(len))
+        .ok_or(CodecError::BadValue("route text length"))?;
+    texts
+        .push(used)
+        .map_err(|_| CodecError::BadValue("route text store full"))
+}
+
+fn decode_text_kinds(
+    dec: &mut Dec<'_>,
+    tag: u8,
+    texts: &mut RouteTexts,
+) -> Result<EventKind, CodecError> {
     let plan_id = dec.arr()?;
     if tag == 6 {
         let meter_fix: [u8; MAX_LABEL_BYTES] = dec.arr()?;
         let text_len = dec.u16()?;
-        let text: [u8; MAX_FILED_ROUTE_BYTES] = dec.arr()?;
+        let text = decode_text(dec, texts, text_len)?;
         let requested_altitude_ft = dec.i32()?;
         return Ok(EventKind::FiledRoute {
             plan_id,
             meter_fix,
-            text_len,
             text,
             requested_altitude_ft,
         });
     }
     let route_payload_sha256 = dec.arr()?;
     let fix_len = dec.u16()?;
-    let fix: [u8; MAX_FILED_ROUTE_BYTES] = dec.arr()?;
+    let fix = decode_text(dec, texts, fix_len)?;
     Ok(EventKind::ActiveCursor {
         plan_id,
         route_payload_sha256,
-        fix_len,
         fix,
     })
 }
 
-fn encode_kind(enc: &mut Enc, kind: &EventKind) {
+fn encode_kind(enc: &mut Enc, kind: &EventKind, texts: &RouteTexts) -> Result<(), CodecError> {
     match kind {
         EventKind::Position { .. } => {
             enc.u8(0);
@@ -632,7 +667,7 @@ fn encode_kind(enc: &mut Enc, kind: &EventKind) {
             encode_intent(enc, &command.intent);
         }
         EventKind::Route { .. } | EventKind::FiledRoute { .. } | EventKind::ActiveCursor { .. } => {
-            encode_route(enc, kind);
+            encode_route(enc, kind, texts)?;
         }
         EventKind::FeedState { available, reason } => {
             enc.u8(8);
@@ -640,9 +675,10 @@ fn encode_kind(enc: &mut Enc, kind: &EventKind) {
             enc.u8(*reason);
         }
     }
+    Ok(())
 }
 
-fn decode_kind(dec: &mut Dec<'_>) -> Result<EventKind, CodecError> {
+fn decode_kind(dec: &mut Dec<'_>, texts: &mut RouteTexts) -> Result<EventKind, CodecError> {
     let tag = dec.u8()?;
     Ok(match tag {
         0 => decode_position(dec)?,
@@ -657,7 +693,7 @@ fn decode_kind(dec: &mut Dec<'_>) -> Result<EventKind, CodecError> {
             intent: decode_intent(dec)?,
         }),
         5 => decode_route(dec)?,
-        6 | 7 => decode_text_kinds(dec, tag)?,
+        6 | 7 => decode_text_kinds(dec, tag, texts)?,
         8 => EventKind::FeedState {
             available: dec.bool()?,
             reason: dec.u8()?,
@@ -687,7 +723,12 @@ fn source_from(tag: u8) -> Result<SourceKind, CodecError> {
     })
 }
 
-pub fn encode_event(enc: &mut Enc, event: &NormalizedEvent) {
+/// `texts` holds the text of a filed route or an active cursor, which the event refers to.
+pub fn encode_event(
+    enc: &mut Enc,
+    event: &NormalizedEvent,
+    texts: &RouteTexts,
+) -> Result<(), CodecError> {
     enc.i64(event.input_receipt_ns);
     enc.i64(event.receipt_ns);
     enc.i64(event.source_ns);
@@ -698,10 +739,15 @@ pub fn encode_event(enc: &mut Enc, event: &NormalizedEvent) {
     enc.u128(event.identity.flight_gufi);
     enc.u32(event.identity.aircraft_address);
     enc.raw(&event.centre);
-    encode_kind(enc, &event.kind);
+    encode_kind(enc, &event.kind, texts)
 }
 
-pub fn decode_event(dec: &mut Dec<'_>) -> Result<NormalizedEvent, CodecError> {
+/// The text of a filed route or an active cursor is kept in `texts`, where the event's reference
+/// names it.
+pub fn decode_event(
+    dec: &mut Dec<'_>,
+    texts: &mut RouteTexts,
+) -> Result<NormalizedEvent, CodecError> {
     let input_receipt_ns = dec.i64()?;
     let receipt_ns = dec.i64()?;
     let source_ns = dec.i64()?;
@@ -723,7 +769,7 @@ pub fn decode_event(dec: &mut Dec<'_>) -> Result<NormalizedEvent, CodecError> {
         source,
         identity,
         centre,
-        kind: decode_kind(dec)?,
+        kind: decode_kind(dec, texts)?,
     })
 }
 
@@ -733,7 +779,7 @@ pub fn encode_batch(enc: &mut Enc, batch: &ReceiptBatch) -> Result<(), CodecErro
     let count = u32::try_from(batch.events.len()).map_err(|_| CodecError::BadValue("count"))?;
     enc.u32(count);
     for event in &batch.events {
-        encode_event(enc, event);
+        encode_event(enc, event, &batch.route_text)?;
     }
     Ok(())
 }
@@ -747,12 +793,14 @@ pub fn decode_batch(dec: &mut Dec<'_>, max_events: usize) -> Result<ReceiptBatch
         return Err(CodecError::BadValue("event count over bound"));
     }
     let mut events = Vec::new();
+    let mut route_text = RouteTexts::new();
     for _ in 0..count {
-        events.push(decode_event(dec)?);
+        events.push(decode_event(dec, &mut route_text)?);
     }
     Ok(ReceiptBatch {
         receipt_ns,
         source_clock_regressions,
         events,
+        route_text,
     })
 }

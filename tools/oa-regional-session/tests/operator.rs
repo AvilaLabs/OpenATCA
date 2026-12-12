@@ -120,6 +120,7 @@ fn local_events_are_inserted_before_route_and_sequences_are_audited() {
         aircraft_address: 0x00ab_c101,
     };
     let recorded = RecordedBatch {
+        route_text: Default::default(),
         receipt_ns: 1_000_000_000,
         source_clock_regressions: 0,
         events: vec![

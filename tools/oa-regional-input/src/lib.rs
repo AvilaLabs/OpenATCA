@@ -12,3 +12,5 @@ pub mod recordings_cli;
 pub mod recordings_reader;
 pub mod recordings_stream;
 pub mod session;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_texts;

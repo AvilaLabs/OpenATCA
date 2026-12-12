@@ -11,7 +11,7 @@ use crate::runtime::{
     regional_adaptation_sha256, regional_frame_spec, regional_new_from_issued_package,
     regional_new_with_profile, regional_pixels, RegionalFrame, RegionalRuntime,
 };
-use crate::session::{flush_receipt_group, push_event, session_cursor_new, ReceiptBatch};
+use crate::session::{flush_receipt_group, session_cursor_new, ReceiptBatch};
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH, MAX_FRAMES};
 use oa_airspace::core::model::Model;
 use oa_display::console::ConsoleAction;
@@ -127,6 +127,8 @@ pub struct RecordedBatch {
     pub receipt_ns: i64,
     pub source_clock_regressions: u64,
     pub events: Vec<RecordedEvent>,
+    /// The route texts of `events`, which they refer to by reference.
+    pub route_text: crate::input::RouteTexts,
 }
 
 /// A7.2: one explicitly selected full identity captured from the current runner view.
@@ -699,6 +701,9 @@ fn parse_recording_with(
     }
     let mut cursor = session_cursor_new();
     let mut pending: Vec<RecordedEvent> = Vec::with_capacity(crate::MAX_EVENTS_PER_RECEIPT);
+    // The texts of the open group, and the one row's text before its group is known.
+    let mut group_texts = crate::input::RouteTexts::new();
+    let mut row_text = crate::input::RouteTexts::new();
     let mut batches = Vec::with_capacity(MAX_FRAMES);
     let mut ordinal = 0u64;
     for (index, line) in text.lines().enumerate().skip(1) {
@@ -718,7 +723,8 @@ fn parse_recording_with(
                 "recording exceeds 100,000 normalized events; use a shorter recording".into(),
             );
         }
-        let event = match crate::parse_event_line(line) {
+        row_text.clear();
+        let event = match crate::input::parse_event_line_into(line, &mut row_text) {
             Ok(event) => event,
             Err(
                 kind @ (crate::input::InputError::SealedTimestamp
@@ -740,12 +746,12 @@ fn parse_recording_with(
                 None => return Err(format!("input: {kind:?}; REPORT TO TECHNICIAN")),
             },
         };
-        let recorded = RecordedEvent {
+        let mut recorded = RecordedEvent {
             original_sequence: event.sequence,
             event,
             ordinal,
         };
-        let complete = match push_event(&mut cursor, event) {
+        let complete = match crate::session::push_event_with_text(&mut cursor, event, &row_text) {
             // Over its source's share of the total: with a set-aside the event is dropped and
             // counted with the rows refused but not listed (OA-TRK-451); without one, as before.
             Err(crate::session::SessionError::SourceShareFull) if aside.is_some() => {
@@ -762,7 +768,22 @@ fn parse_recording_with(
                 receipt_ns: batch.receipt_ns,
                 source_clock_regressions: batch.source_clock_regressions,
                 events: core::mem::take(&mut pending),
+                route_text: core::mem::take(&mut group_texts),
             });
+        }
+        // The row's text moves into the open group's store, and its reference with it.
+        match &mut recorded.event.kind {
+            crate::input::EventKind::FiledRoute { text: place, .. }
+            | crate::input::EventKind::ActiveCursor { fix: place, .. } => {
+                let bytes = row_text.get(*place).ok_or_else(|| {
+                    let kind = crate::session::SessionError::RouteTextMissing;
+                    format!("input: {kind:?}; REPORT TO TECHNICIAN")
+                })?;
+                *place = group_texts
+                    .push(bytes)
+                    .map_err(|e| format!("input: {e:?}; REPORT TO TECHNICIAN"))?;
+            }
+            _ => {}
         }
         pending.push(recorded);
     }
@@ -773,6 +794,7 @@ fn parse_recording_with(
             receipt_ns: batch.receipt_ns,
             source_clock_regressions: batch.source_clock_regressions,
             events: pending,
+            route_text: group_texts,
         });
     }
     if batches.is_empty() {
@@ -899,6 +921,7 @@ pub fn prepare_batch(
         receipt_ns: recorded.receipt_ns,
         source_clock_regressions: recorded.source_clock_regressions,
         events,
+        route_text: recorded.route_text.clone(),
     })
 }
 

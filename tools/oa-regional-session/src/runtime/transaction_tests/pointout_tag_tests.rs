@@ -12,7 +12,7 @@ const THREE: [u8; 8] = *b"SECTOR3\0";
 
 fn scan(second: i64) -> ReceiptBatch {
     let receipt_ns = second * surveillance::SECOND_NS;
-    ReceiptBatch {
+    ReceiptBatch { route_text: Default::default(),
         receipt_ns,
         source_clock_regressions: 0,
         events: vec![parse_event_line(&format!(

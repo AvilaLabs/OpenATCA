@@ -84,15 +84,16 @@ fn rejects_oversized_line_before_tokenizing() {
 
 #[test]
 fn accepts_the_synthetic_protocol_sample() {
-    use oa_regional_session::{
-        flush_receipt_group, push_event, session_cursor_new, session_total_events,
-    };
+    use oa_regional_session::{flush_receipt_group, session_cursor_new, session_total_events};
 
     let mut cursor = session_cursor_new();
     let sample = include_str!("../examples/synthetic-normalized.tsv");
     for line in sample.lines().skip(1) {
-        let event = parse_event_line(line).expect("sample row is valid");
-        let _ = push_event(&mut cursor, event).expect("sample ordering is valid");
+        let mut texts = oa_regional_session::RouteTexts::new();
+        let event = oa_regional_session::parse_event_line_into(line, &mut texts)
+            .expect("sample row is valid");
+        let _ = oa_regional_session::push_event_with_text(&mut cursor, event, &texts)
+            .expect("sample ordering is valid");
     }
     let _ = flush_receipt_group(&mut cursor).expect("sample flush succeeds");
     assert_eq!(session_total_events(&cursor), 21);
@@ -102,14 +103,19 @@ fn accepts_the_synthetic_protocol_sample() {
 #[test]
 fn filed_route_preserves_bounded_source_text_without_guessing_geometry() {
     let row = "v1\t1000000000\t900000000\t1\tROUTE\t00000000000000000000000000000385\tABC123\tZAU1\tFILED_ROUTE\tPLAN90100001\tDEST01\tFIX:FIXA:ZAU1:ENROUTE:FIX AIRWAY:V12:FIXA:FIXB PROC:KORD:ZAU1:STAR:STAR1:TRANS";
-    let event = parse_event_line(row).expect("filed route row is valid");
+    let mut texts = oa_regional_session::RouteTexts::new();
+    let event = oa_regional_session::parse_event_line_into(row, &mut texts)
+        .expect("filed route row is valid");
     match event.kind {
-        EventKind::FiledRoute { text_len, text, .. } => {
+        EventKind::FiledRoute { text, .. } => {
             assert_eq!(
-                &text[..usize::from(text_len)],
-                b"FIX:FIXA:ZAU1:ENROUTE:FIX AIRWAY:V12:FIXA:FIXB PROC:KORD:ZAU1:STAR:STAR1:TRANS"
+                texts.get(text),
+                Some(
+                    &b"FIX:FIXA:ZAU1:ENROUTE:FIX AIRWAY:V12:FIXA:FIXB PROC:KORD:ZAU1:STAR:STAR1:TRANS"[..]
+                )
             );
-            assert!(text[usize::from(text_len)..].iter().all(|byte| *byte == 0));
+            // The row's text is the only text kept: nothing is held beyond it.
+            assert_eq!(texts.len(), usize::from(text.len));
         }
         _ => panic!("filed route remains raw text"),
     }

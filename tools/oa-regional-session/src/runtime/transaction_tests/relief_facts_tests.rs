@@ -6,7 +6,7 @@ use super::*;
 /// `reports` position reports of distinct aircraft at `second`.
 fn scans(second: i64, reports: i64) -> ReceiptBatch {
     let receipt_ns = second * surveillance::SECOND_NS;
-    ReceiptBatch {
+    ReceiptBatch { route_text: Default::default(),
         receipt_ns,
         source_clock_regressions: 0,
         events: (0..reports)
