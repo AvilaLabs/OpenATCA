@@ -13,8 +13,12 @@ fn the_route_reference_scope_keeps_everything_the_area_scope_keeps_and_every_nas
     // fixture's fixes. Both builds read the same cycle.
     let src = common::fixture_sources();
     let params = common::params("ZAU", 92_600);
-    let area = build_model_scoped(&src, &params, Scope::Area).unwrap().model;
-    let reference = build_model_scoped(&src, &params, Scope::RouteReference).unwrap().model;
+    let area = build_model_scoped(&src, &params, Scope::Area)
+        .unwrap()
+        .model;
+    let reference = build_model_scoped(&src, &params, Scope::RouteReference)
+        .unwrap()
+        .model;
     assert!(reference.points.kind.len() >= area.points.kind.len());
     assert!(reference.airways.designator.len() >= area.airways.designator.len());
     assert!(reference.airway_legs.from.len() >= area.airway_legs.from.len());

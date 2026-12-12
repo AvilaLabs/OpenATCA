@@ -621,14 +621,29 @@ fn an_sfdps_route_text_is_its_own_item_keyed_by_the_gufi_with_the_requested_alti
     let event = filed[0];
     assert_eq!(event.source, crate::input::SourceKind::Route);
     assert_eq!(event.identity.aircraft_address, 0);
-    assert_eq!(event.identity.flight_gufi, oa_fixm::parse_uuid(b"11111111-2222-3333-4444-555555555555").unwrap());
+    assert_eq!(
+        event.identity.flight_gufi,
+        oa_fixm::parse_uuid(b"11111111-2222-3333-4444-555555555555").unwrap()
+    );
     assert_eq!(&event.centre, b"ZXX\0");
-    let EventKind::FiledRoute { text_len, text: bytes, requested_altitude_ft, .. } = event.kind else {
+    let EventKind::FiledRoute {
+        text_len,
+        text: bytes,
+        requested_altitude_ft,
+        ..
+    } = event.kind
+    else {
         unreachable!();
     };
     assert_eq!(&bytes[..usize::from(text_len)], text.as_bytes());
     assert_eq!(requested_altitude_ft, 35_000);
-    assert!(adapted.events.last().is_some_and(|last| std::ptr::eq(last, event)), "after the flight operations");
+    assert!(
+        adapted
+            .events
+            .last()
+            .is_some_and(|last| std::ptr::eq(last, event)),
+        "after the flight operations"
+    );
     let serialized = serialize_recorded_events(std::slice::from_ref(event)).unwrap();
     assert!(serialized.contains("\tFILED_ROUTE\t-\t-\tKAAA..FIXA..FIXB..KBBB\t35000"));
     let reparsed: Vec<_> = serialized
@@ -645,11 +660,17 @@ fn an_sfdps_route_text_is_its_own_item_keyed_by_the_gufi_with_the_requested_alti
             if requested_altitude_ft == crate::input::NO_REQUESTED_ALTITUDE
     )));
     let (short, _) = sfdps_short_codes_adaptation();
-    assert!(!short.events.iter().any(|event| matches!(event.kind, EventKind::FiledRoute { .. })));
+    assert!(!short
+        .events
+        .iter()
+        .any(|event| matches!(event.kind, EventKind::FiledRoute { .. })));
     assert_eq!(short.counts.sfdps_route_text_unusable, 0);
     let long = format!("KAAA..{}..KBBB", "FIXA.".repeat(110));
     assert!(long.len() > 512);
     let (over, _) = sfdps_route_text_adaptation(&long, None, None);
-    assert!(!over.events.iter().any(|event| matches!(event.kind, EventKind::FiledRoute { .. })));
+    assert!(!over
+        .events
+        .iter()
+        .any(|event| matches!(event.kind, EventKind::FiledRoute { .. })));
     assert_eq!(over.counts.sfdps_route_text_unusable, 1);
 }

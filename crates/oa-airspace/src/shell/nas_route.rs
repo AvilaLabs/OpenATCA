@@ -230,13 +230,19 @@ pub fn nasr_variations(
     navaids: &[oa_nasr::nav::Navaid],
 ) -> Vec<MagneticVariationSource> {
     use crate::core::model::{self, str_at};
-    let mut by_ident: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    let mut by_ident: std::collections::HashMap<&str, Vec<usize>> =
+        std::collections::HashMap::new();
     for row in 0..m.points.kind.len() {
         let kind = m.points.kind.get(row).copied().unwrap_or(0);
         if !(model::point_kind::VOR..=model::point_kind::NDB).contains(&kind) {
             continue;
         }
-        if let Some(ident) = m.points.ident.get(row).and_then(|ix| str_at(&m.strings, *ix)) {
+        if let Some(ident) = m
+            .points
+            .ident
+            .get(row)
+            .and_then(|ix| str_at(&m.strings, *ix))
+        {
             by_ident.entry(ident).or_default().push(row);
         }
     }
@@ -273,7 +279,11 @@ pub fn nasr_variations(
             let Ok(reference) = crate::shell::route_parse::point_identity(m, *row) else {
                 continue;
             };
-            if near && !out.iter().any(|v: &MagneticVariationSource| v.reference == reference) {
+            if near
+                && !out
+                    .iter()
+                    .any(|v: &MagneticVariationSource| v.reference == reference)
+            {
                 out.push(MagneticVariationSource {
                     reference,
                     variation_cdeg: cdeg as i16,
@@ -294,13 +304,18 @@ const VARIATIONS_MAGIC: &str = "openatca-nasr-navaid-variations-v1";
 /// per navaid with tab-separated identifier, region, scope, point class, variation in hundredths
 /// of a degree (east positive), epoch year (empty when none), source document and locator. A
 /// file beside the snapshot, so the snapshot format does not change; ours, with its reason.
-pub fn variations_to_text(snapshot_sha256: &[u8; 32], variations: &[MagneticVariationSource]) -> String {
+pub fn variations_to_text(
+    snapshot_sha256: &[u8; 32],
+    variations: &[MagneticVariationSource],
+) -> String {
     let mut out = format!("{VARIATIONS_MAGIC}\n");
     for byte in snapshot_sha256 {
         out.push_str(&format!("{byte:02x}"));
     }
     out.push('\n');
-    let text = |bytes: &[u8], len: u8| String::from_utf8_lossy(bytes.get(..usize::from(len)).unwrap_or(&[])).into_owned();
+    let text = |bytes: &[u8], len: u8| {
+        String::from_utf8_lossy(bytes.get(..usize::from(len)).unwrap_or(&[])).into_owned()
+    };
     for v in variations {
         let r = &v.reference;
         out.push_str(&format!(
@@ -342,9 +357,11 @@ pub fn variations_from_text(
         let [ident, region, scope, class, cdeg, epoch, document, locator] = parts.as_slice() else {
             return Err(bad());
         };
-        let (Some(ident), Some(region), Some(scope)) =
-            (to_label(ident, false), to_label(region, true), to_label(scope, true))
-        else {
+        let (Some(ident), Some(region), Some(scope)) = (
+            to_label(ident, false),
+            to_label(region, true),
+            to_label(scope, true),
+        ) else {
             return Err(bad());
         };
         out.push(MagneticVariationSource {
@@ -369,5 +386,8 @@ fn to_label<const N: usize>(s: &str, empty_ok: bool) -> Option<crate::core::rout
     }
     let mut bytes = [0; N];
     bytes.get_mut(..s.len())?.copy_from_slice(s.as_bytes());
-    Some(crate::core::route::Label { bytes, len: u8::try_from(s.len()).ok()? })
+    Some(crate::core::route::Label {
+        bytes,
+        len: u8::try_from(s.len()).ok()?,
+    })
 }

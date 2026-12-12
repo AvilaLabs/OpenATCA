@@ -566,8 +566,7 @@ impl RouteConform {
                 self.totals.ended_cleared = self.totals.ended_cleared.saturating_add(1);
             }
             Some(AlertEnd::RouteChanged) => {
-                self.totals.ended_route_changed =
-                    self.totals.ended_route_changed.saturating_add(1);
+                self.totals.ended_route_changed = self.totals.ended_route_changed.saturating_add(1);
             }
             None => {}
         }

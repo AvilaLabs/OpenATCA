@@ -332,7 +332,12 @@ pub fn run_build(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         let text = oa_airspace::shell::nas_route::variations_to_text(&digest, &variations);
         std::fs::write(&path, text.as_bytes())
             .map_err(|e| failed(&format!("write {}", path.display()), e))?;
-        let _ = writeln!(out, "variations {} ({} navaids)", path.display(), variations.len());
+        let _ = writeln!(
+            out,
+            "variations {} ({} navaids)",
+            path.display(),
+            variations.len()
+        );
     }
     let _ = writeln!(out, "snapshot {} ({} bytes)", a.out.display(), bytes.len());
     let _ = writeln!(out, "sha256   {}", to_hex(&digest));

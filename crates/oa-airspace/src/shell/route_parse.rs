@@ -297,7 +297,10 @@ fn route_label<const N: usize>(s: &str, empty_ok: bool) -> Result<route::Label<N
     })
 }
 
-pub(crate) fn point_identity(m: &model::Model, row: usize) -> Result<route::FixIdentity, Item15Reject> {
+pub(crate) fn point_identity(
+    m: &model::Model,
+    row: usize,
+) -> Result<route::FixIdentity, Item15Reject> {
     let kind = *m.points.kind.get(row).ok_or(Item15Reject::Model)?;
     if kind == 0 || kind > model::point_kind::MAX {
         return Err(Item15Reject::Model);
@@ -539,7 +542,11 @@ impl Resolved {
     }
 }
 
-fn coordinate_point(token: &str, lat_e7: i32, lon_e7: i32) -> Result<CoordinatePoint, Item15Reject> {
+fn coordinate_point(
+    token: &str,
+    lat_e7: i32,
+    lon_e7: i32,
+) -> Result<CoordinatePoint, Item15Reject> {
     Ok(CoordinatePoint {
         ident: route_label(token, false)?,
         lat_e7,
@@ -613,8 +620,7 @@ fn resolve_point(
         let destination =
             item15_bearing_distance_e7(lat, lon, bearing, distance, variation.variation_cdeg)
                 .map_err(|_| Item15Reject::InvalidVariation)?;
-        let (ids, coordinate) = match exact_coordinate_candidates(m, destination.0, destination.1)
-        {
+        let (ids, coordinate) = match exact_coordinate_candidates(m, destination.0, destination.1) {
             Ok(ids) => (ids, None),
             Err(Item15Reject::UnknownPoint) => (
                 Vec::new(),
@@ -1374,9 +1380,10 @@ pub fn resolve_item15_with(
                 ) = (atoms.get(i + 1), atoms.get(i + 2))
                 {
                     if named_airway(m, airway_name)? {
-                        let entries = resolve_point(m, name, variations, &mut evidence)?.model_points()?;
-                        let exits =
-                            resolve_point(m, exit_name, variations, &mut evidence)?.model_points()?;
+                        let entries =
+                            resolve_point(m, name, variations, &mut evidence)?.model_points()?;
+                        let exits = resolve_point(m, exit_name, variations, &mut evidence)?
+                            .model_points()?;
                         let mut contextual_entries = entries;
                         if let Some(last) = previous {
                             if contextual_entries.iter().any(|key| identity_eq(*key, last)) {
@@ -1452,8 +1459,14 @@ pub fn resolve_item15_with(
                 } else if candidates.len() == 1 {
                     *candidates.first().ok_or(Item15Reject::UnknownPoint)?
                 } else if policy == AmbiguityPolicy::NearestPrevious {
-                    let choice =
-                        nearest_previous(m, name, &candidates, previous, coordinate_pos, departure)?;
+                    let choice = nearest_previous(
+                        m,
+                        name,
+                        &candidates,
+                        previous,
+                        coordinate_pos,
+                        departure,
+                    )?;
                     let key = choice.chosen;
                     distance_choices.push(choice);
                     key

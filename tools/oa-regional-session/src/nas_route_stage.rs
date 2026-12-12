@@ -92,7 +92,8 @@ pub fn stage(
         return route::route_stage_event(store, model, event);
     }
     let cutoff_ms = event.receipt_ns / 1_000_000;
-    let Ok(view) = flight_view_for_gufi(flights, event.identity.flight_gufi, event.centre, cutoff_ms)
+    let Ok(view) =
+        flight_view_for_gufi(flights, event.identity.flight_gufi, event.centre, cutoff_ms)
     else {
         state.counts.route_for_unknown_flight += 1;
         return Ok(RouteStage::Refusal {

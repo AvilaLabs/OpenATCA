@@ -3392,6 +3392,43 @@ fn serialize_recorded_event_row(event: &NormalizedEvent) -> Result<String, Adapt
     Ok(row)
 }
 
+/// A GUFI-only filed route's payload: the plan id and the meter fix are `-` when empty.
+fn append_gufi_filed_route(
+    out: &mut String,
+    plan_id: [u8; 12],
+    meter_fix: [u8; crate::input::MAX_LABEL_BYTES],
+    text_len: u16,
+    text: &[u8],
+    requested_altitude_ft: i32,
+) -> Result<(), AdapterError> {
+    use core::fmt::Write;
+    let used = text
+        .get(..usize::from(text_len))
+        .filter(|used| !used.is_empty() && used.is_ascii() && !used.contains(&b'\t'))
+        .ok_or(AdapterError::InvalidField)?;
+    let named = |bytes: &[u8]| -> Result<String, AdapterError> {
+        if bytes.iter().all(|byte| *byte == 0) {
+            Ok("-".to_owned())
+        } else {
+            ascii_trimmed(bytes)
+        }
+    };
+    write!(
+        out,
+        "\t{}\t{}\t{}\t{}",
+        named(&plan_id)?,
+        named(&meter_fix)?,
+        core::str::from_utf8(used).map_err(|_| AdapterError::InvalidField)?,
+        if requested_altitude_ft == crate::input::NO_REQUESTED_ALTITUDE {
+            "-".to_owned()
+        } else {
+            requested_altitude_ft.to_string()
+        }
+    )
+    .map_err(|_| AdapterError::CountOverflow)?;
+    Ok(())
+}
+
 fn append_recorded_event_payload(
     out: &mut String,
     event: &NormalizedEvent,
@@ -3438,31 +3475,14 @@ fn append_recorded_event_payload(
             text,
             requested_altitude_ft,
         } if event.source == SourceKind::Route && event.identity.aircraft_address == 0 => {
-            // A GUFI-only filed route: the plan id and the meter fix are `-` when empty.
-            let used = text
-                .get(..usize::from(text_len))
-                .filter(|used| !used.is_empty() && used.is_ascii() && !used.contains(&b'\t'))
-                .ok_or(AdapterError::InvalidField)?;
-            let named = |bytes: &[u8]| -> Result<String, AdapterError> {
-                if bytes.iter().all(|byte| *byte == 0) {
-                    Ok("-".to_owned())
-                } else {
-                    ascii_trimmed(bytes)
-                }
-            };
-            write!(
+            append_gufi_filed_route(
                 out,
-                "\t{}\t{}\t{}\t{}",
-                named(&plan_id)?,
-                named(&meter_fix)?,
-                core::str::from_utf8(used).map_err(|_| AdapterError::InvalidField)?,
-                if requested_altitude_ft == crate::input::NO_REQUESTED_ALTITUDE {
-                    "-".to_owned()
-                } else {
-                    requested_altitude_ft.to_string()
-                }
-            )
-            .map_err(|_| AdapterError::CountOverflow)?;
+                plan_id,
+                meter_fix,
+                text_len,
+                &text,
+                requested_altitude_ft,
+            )?;
         }
         EventKind::Flight(op) if event.source == SourceKind::Flight => {
             match op {

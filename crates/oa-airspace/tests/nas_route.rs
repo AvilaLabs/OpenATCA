@@ -245,7 +245,14 @@ fn an_ambiguous_name_takes_the_candidate_nearest_the_previous_point_and_a_tie_re
     // apart are one place (a VOR and the DME at its site) and either gives the same route.
     let mut tie = world();
     point(&mut tie, "TWIN", "K1", model::point_kind::FIX, 1_000_000, 0);
-    point(&mut tie, "TWIN", "K2", model::point_kind::FIX, -1_000_000, 0);
+    point(
+        &mut tie,
+        "TWIN",
+        "K2",
+        model::point_kind::FIX,
+        -1_000_000,
+        0,
+    );
     assert_eq!(
         resolve_nas_route(&tie, "KAAA..TWIN..KBBB", Some(9000), &[])
             .unwrap_err()
@@ -253,8 +260,22 @@ fn an_ambiguous_name_takes_the_candidate_nearest_the_previous_point_and_a_tie_re
         NasRouteReason::Element(Item15Reject::AmbiguousPoint)
     );
     let mut site = world();
-    point(&mut site, "SITE", "K1", model::point_kind::FIX, 1_000_000, 0);
-    point(&mut site, "SITE", "K2", model::point_kind::FIX, 1_005_000, 0);
+    point(
+        &mut site,
+        "SITE",
+        "K1",
+        model::point_kind::FIX,
+        1_000_000,
+        0,
+    );
+    point(
+        &mut site,
+        "SITE",
+        "K2",
+        model::point_kind::FIX,
+        1_005_000,
+        0,
+    );
     let ok = resolve_nas_route(&site, "KAAA..SITE..KBBB", Some(9000), &[]).unwrap();
     assert_eq!(ok.resolved.route.len, 1);
 }
@@ -292,7 +313,13 @@ fn a_sid_is_expanded_from_its_last_point_and_a_dep_and_destination_need_no_airpo
     assert_eq!(ok.route.destination, "KBBB");
 }
 
-fn navaid(ident: &str, lat: f64, lon: f64, degrees: Option<f64>, hemisphere: Option<&str>) -> oa_nasr::nav::Navaid {
+fn navaid(
+    ident: &str,
+    lat: f64,
+    lon: f64,
+    degrees: Option<f64>,
+    hemisphere: Option<&str>,
+) -> oa_nasr::nav::Navaid {
     let position = oa_nasr::position::Position {
         lat,
         lon,
@@ -343,10 +370,24 @@ fn a_latitude_and_longitude_is_one_coordinate_point_for_a_nas_text_and_for_item_
     assert_eq!(route.len, 1);
     assert!((route.lat_e7[0] - 400_666_667).abs() <= 1);
     assert_eq!(route.lon_e7[0], -871_000_000);
-    assert_eq!(route.source[0], oa_airspace::core::route::RouteSource::Coordinate as u8);
-    assert_eq!(route.class[0], oa_airspace::core::route::COORDINATE_POINT_CLASS);
+    assert_eq!(
+        route.source[0],
+        oa_airspace::core::route::RouteSource::Coordinate as u8
+    );
+    assert_eq!(
+        route.class[0],
+        oa_airspace::core::route::COORDINATE_POINT_CLASS
+    );
     assert_eq!(route.ident[0], label("4004N08706W"));
-    let item15 = resolve_icao_item15(&m, &["4004N08706W".to_owned()], Some(9000), "KAAA", "KBBB", &[]).unwrap();
+    let item15 = resolve_icao_item15(
+        &m,
+        &["4004N08706W".to_owned()],
+        Some(9000),
+        "KAAA",
+        "KBBB",
+        &[],
+    )
+    .unwrap();
     assert_eq!(item15.route.lat_e7[0], route.lat_e7[0]);
     assert_eq!(item15.route.lon_e7[0], route.lon_e7[0]);
     assert_eq!(item15.route.source[0], route.source[0]);
@@ -362,7 +403,14 @@ fn a_radial_distance_fix_is_the_point_at_the_true_bearing_and_distance_from_its_
     // degrees. A navaid whose record gives no variation, or one under another name, gives none
     // and the radial is refused.
     let mut m = world();
-    point(&mut m, "REF", "K1", model::point_kind::VOR, 1_000_000, 2_000_000);
+    point(
+        &mut m,
+        "REF",
+        "K1",
+        model::point_kind::VOR,
+        1_000_000,
+        2_000_000,
+    );
     let navaids = [navaid("REF", 0.1, 0.2, Some(5.0), Some("E"))];
     let variations = oa_airspace::shell::nas_route::nasr_variations(&m, &navaids);
     assert_eq!(variations.len(), 1);
@@ -370,12 +418,24 @@ fn a_radial_distance_fix_is_the_point_at_the_true_bearing_and_distance_from_its_
     assert_eq!(variations[0].epoch.as_deref(), Some("2020"));
     let geo = oa_geo::wgs84();
     let from = oa_geo::LatLon::new(0.1, 0.2).unwrap();
-    for (variation, bearing) in [(&variations, 95.0), (&oa_airspace::shell::nas_route::nasr_variations(&m, &[navaid("REF", 0.1, 0.2, Some(5.0), Some("W"))]), 85.0)] {
+    for (variation, bearing) in [
+        (&variations, 95.0),
+        (
+            &oa_airspace::shell::nas_route::nasr_variations(
+                &m,
+                &[navaid("REF", 0.1, 0.2, Some(5.0), Some("W"))],
+            ),
+            85.0,
+        ),
+    ] {
         let ok = resolve_nas_route(&m, "KAAA./.REF090010..KBBB", Some(9000), variation).unwrap();
         let want = geo.direct(from, bearing, 18_520.0).unwrap().position;
         assert!((f64::from(ok.resolved.route.lat_e7[0]) / 1e7 - want.lat()).abs() < 2e-7);
         assert!((f64::from(ok.resolved.route.lon_e7[0]) / 1e7 - want.lon()).abs() < 2e-7);
-        assert_eq!(ok.resolved.route.source[0], oa_airspace::core::route::RouteSource::Coordinate as u8);
+        assert_eq!(
+            ok.resolved.route.source[0],
+            oa_airspace::core::route::RouteSource::Coordinate as u8
+        );
     }
     for navaids in [
         [navaid("REF", 0.1, 0.2, None, None)],
@@ -386,7 +446,9 @@ fn a_radial_distance_fix_is_the_point_at_the_true_bearing_and_distance_from_its_
         let none = oa_airspace::shell::nas_route::nasr_variations(&m, &navaids);
         assert!(none.is_empty());
         assert_eq!(
-            resolve_nas_route(&m, "KAAA./.REF090010..KBBB", Some(9000), &none).unwrap_err().reason,
+            resolve_nas_route(&m, "KAAA./.REF090010..KBBB", Some(9000), &none)
+                .unwrap_err()
+                .reason,
             NasRouteReason::Element(Item15Reject::MissingVariation)
         );
     }
@@ -398,11 +460,24 @@ fn the_variations_file_round_trips_and_is_refused_for_another_snapshot() {
     // Derivation: a file of one variation, written for a snapshot digest, reads back to the same
     // variation; for another digest, or with a damaged line, it is an error and never a guess.
     let mut m = world();
-    point(&mut m, "REF", "K1", model::point_kind::VOR, 1_000_000, 2_000_000);
-    let variations = oa_airspace::shell::nas_route::nasr_variations(&m, &[navaid("REF", 0.1, 0.2, Some(12.5), Some("W"))]);
+    point(
+        &mut m,
+        "REF",
+        "K1",
+        model::point_kind::VOR,
+        1_000_000,
+        2_000_000,
+    );
+    let variations = oa_airspace::shell::nas_route::nasr_variations(
+        &m,
+        &[navaid("REF", 0.1, 0.2, Some(12.5), Some("W"))],
+    );
     let digest = [7u8; 32];
     let text = oa_airspace::shell::nas_route::variations_to_text(&digest, &variations);
-    assert_eq!(oa_airspace::shell::nas_route::variations_from_text(&digest, &text).unwrap(), variations);
+    assert_eq!(
+        oa_airspace::shell::nas_route::variations_from_text(&digest, &text).unwrap(),
+        variations
+    );
     assert_eq!(variations[0].variation_cdeg, -1250);
     assert!(oa_airspace::shell::nas_route::variations_from_text(&[8u8; 32], &text).is_err());
     let damaged = format!("{text}REF\tK1\n");

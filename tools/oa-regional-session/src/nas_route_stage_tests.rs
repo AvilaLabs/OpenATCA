@@ -7,7 +7,9 @@
     clippy::panic
 )]
 
-use crate::flight::{flight_apply_event, flight_driver_new, flight_view_for_gufi, FlightDriver, FlightDriverConfig};
+use crate::flight::{
+    flight_apply_event, flight_driver_new, flight_view_for_gufi, FlightDriver, FlightDriverConfig,
+};
 use crate::input::{EventKind, NormalizedEvent, SourceKind, NO_REQUESTED_ALTITUDE};
 use crate::nas_route_stage::{is_nas_text, level_for, stage, LevelSource, NasRouteState};
 use crate::route::{route_store_new, RouteStage};
@@ -55,8 +57,13 @@ fn a_route_text_is_keyed_by_the_flights_own_key_and_resolved_at_the_requested_al
     // requests 35,000 ft. Its text KAAA..FIXA..FIXB..KBBB names two fixes of the synthetic model
     // and resolves to two points. The staged revision carries the key from the flight table (the
     // event itself has address 0), the level came from the request, and the count says so.
-    let (mut driver, event) = flight_with_route("KAAA..FIXA..FIXB..KBBB", Some(35_000), Some(24_000));
-    let EventKind::FiledRoute { requested_altitude_ft, .. } = event.kind else {
+    let (mut driver, event) =
+        flight_with_route("KAAA..FIXA..FIXB..KBBB", Some(35_000), Some(24_000));
+    let EventKind::FiledRoute {
+        requested_altitude_ft,
+        ..
+    } = event.kind
+    else {
         panic!("a filed route");
     };
     assert_eq!(requested_altitude_ft, 35_000);
@@ -68,9 +75,15 @@ fn a_route_text_is_keyed_by_the_flights_own_key_and_resolved_at_the_requested_al
     assert_eq!(revision.converted.len, 2);
     assert_eq!(revision.evidence.key.aircraft_address, 0xABCDEF);
     assert_eq!(revision.evidence.key.centre, *b"ZXX\0");
-    assert_eq!(revision.evidence.key.gufi, oa_fixm::parse_uuid(GUFI.as_bytes()).unwrap().to_be_bytes());
+    assert_eq!(
+        revision.evidence.key.gufi,
+        oa_fixm::parse_uuid(GUFI.as_bytes()).unwrap().to_be_bytes()
+    );
     let counts = &state.counts;
-    assert_eq!((counts.texts, counts.resolved, counts.level_requested), (1, 1, 1));
+    assert_eq!(
+        (counts.texts, counts.resolved, counts.level_requested),
+        (1, 1, 1)
+    );
     assert_eq!((counts.level_assigned, counts.level_neither), (0, 0));
     assert!(counts.refused.is_empty());
 }
@@ -82,13 +95,23 @@ fn the_level_is_the_request_then_the_assigned_altitude_then_none_and_is_counted(
     // (24,000 ft); with neither there is no level. Each is counted under its own name.
     let gufi = oa_fixm::parse_uuid(GUFI.as_bytes()).unwrap();
     for (requested, assigned, want, source) in [
-        (Some(35_000), Some(24_000), Some(35_000), LevelSource::Requested),
+        (
+            Some(35_000),
+            Some(24_000),
+            Some(35_000),
+            LevelSource::Requested,
+        ),
         (None, Some(24_000), Some(24_000), LevelSource::Assigned),
         (None, None, None, LevelSource::Neither),
     ] {
         let (mut driver, event) = flight_with_route("KAAA..FIXA..FIXB..KBBB", requested, assigned);
-        let view = flight_view_for_gufi(&mut driver, gufi, *b"ZXX\0", event.receipt_ns / 1_000_000).unwrap();
-        let EventKind::FiledRoute { requested_altitude_ft, .. } = event.kind else {
+        let view = flight_view_for_gufi(&mut driver, gufi, *b"ZXX\0", event.receipt_ns / 1_000_000)
+            .unwrap();
+        let EventKind::FiledRoute {
+            requested_altitude_ft,
+            ..
+        } = event.kind
+        else {
             panic!("a filed route");
         };
         assert_eq!(level_for(requested_altitude_ft, &view), (want, source));
@@ -97,7 +120,11 @@ fn the_level_is_the_request_then_the_assigned_altitude_then_none_and_is_counted(
         let c = &state.counts;
         assert_eq!(
             (c.level_requested, c.level_assigned, c.level_neither),
-            (u64::from(source == LevelSource::Requested), u64::from(source == LevelSource::Assigned), u64::from(source == LevelSource::Neither))
+            (
+                u64::from(source == LevelSource::Requested),
+                u64::from(source == LevelSource::Assigned),
+                u64::from(source == LevelSource::Neither)
+            )
         );
     }
     assert_eq!(NO_REQUESTED_ALTITUDE, i32::MIN);
@@ -122,7 +149,10 @@ fn a_text_for_a_flight_the_table_does_not_hold_is_quarantined_and_counted() {
     };
     assert_ne!(reason, 0);
     assert!(fence.is_none());
-    assert_eq!((state.counts.route_for_unknown_flight, state.counts.texts), (1, 0));
+    assert_eq!(
+        (state.counts.route_for_unknown_flight, state.counts.texts),
+        (1, 0)
+    );
 }
 
 // REQ: OA-FLT-073
@@ -172,7 +202,10 @@ fn the_staged_route_is_the_one_the_conformance_finds_for_the_flights_own_view() 
     let view = flight_view_for_gufi(&mut driver, gufi, *b"ZXX\0", cutoff_ms).unwrap();
     let mut scratch = Vec::new();
     let assoc = crate::route_conform::lookup_route(&store, &view, cutoff_ms, &mut scratch);
-    assert!(matches!(assoc, crate::route_conform::RouteAssoc::Route { .. }), "{assoc:?}");
+    assert!(
+        matches!(assoc, crate::route_conform::RouteAssoc::Route { .. }),
+        "{assoc:?}"
+    );
     assert_eq!(scratch.len(), 2);
     assert!((scratch[0].lat() - 41.0).abs() < 1e-6 && (scratch[0].lon() + 87.0).abs() < 1e-6);
     assert!((scratch[1].lon() + 85.0).abs() < 1e-6);

@@ -84,6 +84,7 @@ mod msaw_provider;
 pub mod nam_flight;
 pub mod nam_handoff;
 pub mod nam_pointout;
+pub mod nas_route_stage;
 pub mod operator;
 mod operator_frames;
 mod operator_journal;
@@ -99,7 +100,6 @@ pub mod rate_stats;
 pub mod raw_fallback;
 mod redraw_window;
 pub mod relief_brief;
-pub mod nas_route_stage;
 pub mod route;
 pub mod route_conform;
 #[cfg(test)]
