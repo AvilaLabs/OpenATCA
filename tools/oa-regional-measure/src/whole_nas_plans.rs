@@ -286,6 +286,23 @@ fn probe_reason_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> Strin
         buckets(&a.track_age_all),
         buckets(&a.track_age_leg),
     ));
+    let mut owner_cycles = [0u64; 3];
+    let mut owner_flights = [0u32; 3];
+    for counts in a.owner_history.values() {
+        for (kind, count) in counts.iter().enumerate() {
+            owner_cycles[kind] += u64::from(*count);
+            owner_flights[kind] += u32::from(*count > 0);
+        }
+    }
+    let never_unit = a
+        .owner_history
+        .keys()
+        .filter(|address| !a.owner_ever_unit.contains(address))
+        .count();
+    out.push_str(&format!(
+        "  conflict probe, owner of each active flight (flight-cycles; flights at it at some cycle): known unit {} ({}), unit zero {} ({}), marked in doubt {} ({}); flights whose view never held an owner unit {} of {}\n",
+        owner_cycles[0], owner_flights[0], owner_cycles[1], owner_flights[1], owner_cycles[2], owner_flights[2], never_unit, a.owner_history.len()
+    ));
     let (any, half, all) =
         a.stale_cycles
             .values()
@@ -439,6 +456,15 @@ mod tests {
             "(track-cycles, 2 of them slower than 20 m/s): up to 1000 ms 0, up to 2000 ms 7,"
         ));
         assert!(text.contains("derived from the track (flight-cycles): up to 1000 ms 0, up to 2000 ms 0, up to 3000 ms 0, up to 4000 ms 0, up to 5000 ms 3,"));
+        tally.owner_history.insert(1, [4, 0, 0]);
+        tally.owner_history.insert(2, [0, 3, 1]);
+        tally.owner_history.insert(3, [0, 2, 0]);
+        tally.owner_ever_unit.insert(1);
+        tally.owner_ever_unit.insert(2);
+        let text = probe_reason_lines(&tally);
+        assert!(text.contains(
+            "known unit 4 (1), unit zero 5 (2), marked in doubt 1 (1); flights whose view never held an owner unit 1 of 3"
+        ));
         assert!(text.contains("up to 1000 ms 5,"));
         assert!(text.contains("older 2;"));
         assert!(text.contains("some cycle 2, at half their cycles or more 1, at all 1, of 3"));

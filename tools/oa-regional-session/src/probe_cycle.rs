@@ -774,6 +774,13 @@ pub struct ProbeTally {
     /// Of the tracks counted in `track_age_all`, those slower than 20 m/s (on the ground or
     /// nearly so, which the probe does not take).
     pub tracks_slow: u64,
+    /// The owner of each active flight as the last cycle saw it: 0 a known unit, 1 no unit (the
+    /// unit is zero), 2 marked in doubt.
+    pub owner_cycle: BTreeMap<u32, u8>,
+    /// Per active flight, the cycles it was seen at with each of those owner states.
+    pub owner_history: BTreeMap<u32, [u32; 3]>,
+    /// Active flights whose view held an owner unit at any cycle, in doubt or not.
+    pub owner_ever_unit: BTreeSet<u32>,
     /// Per routed flight: the cycles its track was older than the probe's limit, and the cycles
     /// it was seen at.
     pub stale_cycles: BTreeMap<u32, (u32, u32)>,
@@ -1433,9 +1440,16 @@ fn tally_reasons(
         } else {
             // The step of the sampling that refuses it; the first-horizon answer when the mirror
             // passes, which would be a difference between the two.
-            let reason = crate::conflict_probe::sample_failure(input)
+            let mut reason = crate::conflict_probe::sample_failure(input)
                 .or(first)
                 .unwrap_or_else(|| "the sampling steps all pass".to_owned());
+            if reason.contains("owner unknown") {
+                reason.push_str(match tally.owner_cycle.get(address) {
+                    Some(1) => " (owner unit zero)",
+                    Some(2) => " (owner marked in doubt)",
+                    _ => " (owner state not seen)",
+                });
+            }
             format!("no trajectory: {reason}")
         };
         *tally
@@ -1495,6 +1509,25 @@ pub(crate) fn run_frame_cycle(
         let Some(view) = row.view.as_ref() else {
             continue;
         };
+        if let Some(tally) = workspace.tally.as_deref_mut() {
+            let kind = if view.in_doubt(oa_flight::DOUBT_OWNER) {
+                2
+            } else {
+                u8::from(view.owner_unit == [0; 8])
+            };
+            tally.owner_cycle.insert(track.address, kind);
+            if let Some(count) = tally
+                .owner_history
+                .entry(track.address)
+                .or_default()
+                .get_mut(usize::from(kind))
+            {
+                *count = count.saturating_add(1);
+            }
+            if view.owner_unit != [0; 8] {
+                tally.owner_ever_unit.insert(track.address);
+            }
+        }
         let derive = leg_limit_m.map(|limit_m| route::LegDerive {
             limit_m,
             held: workspace.leg_hold.get(&track.address).copied(),
@@ -2049,6 +2082,34 @@ mod tests {
         old.max_track_age_ms = 500;
         let reason = crate::conflict_probe::sample_failure(&old).unwrap();
         assert!(reason.contains("StaleTrack"), "{reason}");
+    }
+
+    // Derivation: a flight left out for an unknown owner is told apart by the owner state the
+    // cycle recorded for it: zero unit, or marked in doubt.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_flight_with_an_unknown_owner_is_tallied_by_why_the_owner_is_unknown() {
+        let points = [point(200_000_000)];
+        let mut input = flight(1, 0, 1_000_000, &points);
+        input.owner.owner_state = OwnerState::Unknown;
+        let flights = [entry(&input)];
+        let cycle = cycle_of(&flights, 8, NO_VOLUMES);
+        assert_eq!(cycle.probed_flights, 0);
+        for (kind, text) in [(1u8, "(owner unit zero)"), (2, "(owner marked in doubt)")] {
+            let mut tally = ProbeTally::default();
+            tally.owner_cycle.insert(11, kind);
+            tally_reasons(
+                &mut tally,
+                &flights,
+                &cycle,
+                (&[11], &[999_000_000_000], &[]),
+                1_000_000,
+            );
+            let outcomes = tally.outcomes.get(&11).unwrap();
+            let name = outcomes.keys().next().unwrap();
+            assert!(name.ends_with(text), "{name}");
+            assert!(name.contains("owner unknown"), "{name}");
+        }
     }
 
     // Derivation: a track's age is the cutoff minus its newest source time, and a bucket holds the
