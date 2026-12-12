@@ -747,6 +747,111 @@ pub struct ProbeTally {
     pub derived_cursor: BTreeSet<u32>,
     /// Flights probed.
     pub probed: BTreeSet<u32>,
+    /// What each flight with a cursor derived from its track was answered at the first horizon
+    /// (address and refusal name, `none` when it was not refused), at any cycle.
+    pub derived_answers: BTreeSet<(u32, String)>,
+    /// The GUFI of each track whose flight matched on callsign and centre, by address.
+    pub matched_gufi: BTreeMap<u32, u128>,
+    /// The liveness operations the session consumed (OA-REG-002).
+    pub live: LiveTally,
+}
+
+/// What became of each liveness operation the session consumed, and when the applied ones
+/// came, over a run. A measurement turns it on with the rest of the tally.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveTally {
+    /// Operations that reached the session.
+    pub emitted: u64,
+    /// Applied by the table.
+    pub applied: u64,
+    /// Restated what the table held (less than 10 s later, equal, or older).
+    pub unchanged: u64,
+    /// Refused by the table, by its reason code `R_*`.
+    pub refused: BTreeMap<u8, u64>,
+    /// Refused by the adapter of the session.
+    pub adapter_refused: u64,
+    /// Refused before the table (quarantined for a reason bit set, by bit value).
+    pub quarantined: BTreeMap<u16, u64>,
+    /// Receipt minus source time of every operation that reached the table, in ms.
+    pub age_ms_all: Vec<i64>,
+    /// The same, of the applied ones.
+    pub age_ms_applied: Vec<i64>,
+    /// Applied ones whose source was within the drop time of their receipt (they renew the lease).
+    pub renewing: u64,
+    /// By GUFI: applied count, last applied receipt, longest gap between applied receipts; renewals
+    /// count, last renewal receipt, longest gap between renewal receipts (all ms).
+    pub flights: BTreeMap<u128, LiveFlight>,
+}
+
+/// One flight's applied liveness operations (see [`LiveTally::flights`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveFlight {
+    pub applied: u32,
+    pub last_applied_ms: i64,
+    pub max_applied_gap_ms: i64,
+    pub renewals: u32,
+    pub last_renewal_ms: i64,
+    pub max_renewal_gap_ms: i64,
+}
+
+/// How a consumed liveness operation ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveEnd {
+    Applied { renews: bool },
+    Unchanged,
+    Refused(u8),
+    AdapterRefused,
+    Quarantined(u16),
+}
+
+impl LiveTally {
+    /// Counts one liveness operation of `gufi` that ended as `end`; `source_ms` and `receipt_ms` are
+    /// its source time and the receipt of its frame.
+    pub fn record(&mut self, gufi: u128, source_ms: i64, receipt_ms: i64, end: LiveEnd) {
+        self.emitted += 1;
+        let reached_table = !matches!(end, LiveEnd::Quarantined(_) | LiveEnd::AdapterRefused);
+        if reached_table {
+            self.age_ms_all.push(receipt_ms.saturating_sub(source_ms));
+        }
+        match end {
+            LiveEnd::Applied { renews } => {
+                self.applied += 1;
+                self.age_ms_applied
+                    .push(receipt_ms.saturating_sub(source_ms));
+                let f = self.flights.entry(gufi).or_default();
+                if f.applied > 0 {
+                    f.max_applied_gap_ms = f
+                        .max_applied_gap_ms
+                        .max(receipt_ms.saturating_sub(f.last_applied_ms));
+                }
+                f.applied += 1;
+                f.last_applied_ms = receipt_ms;
+                if renews {
+                    self.renewing += 1;
+                    if f.renewals > 0 {
+                        f.max_renewal_gap_ms = f
+                            .max_renewal_gap_ms
+                            .max(receipt_ms.saturating_sub(f.last_renewal_ms));
+                    }
+                    f.renewals += 1;
+                    f.last_renewal_ms = receipt_ms;
+                }
+            }
+            LiveEnd::Unchanged => self.unchanged += 1,
+            LiveEnd::Refused(reason) => *self.refused.entry(reason).or_default() += 1,
+            LiveEnd::AdapterRefused => self.adapter_refused += 1,
+            LiveEnd::Quarantined(reasons) => *self.quarantined.entry(reasons).or_default() += 1,
+        }
+    }
+}
+
+/// The value at fraction `num/den` of `sorted` (nearest rank), 0 when empty.
+pub fn rank(sorted: &[i64], num: usize, den: usize) -> i64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let at = (sorted.len() * num).div_ceil(den).max(1) - 1;
+    sorted.get(at).copied().unwrap_or(0)
 }
 
 impl ProbeWorkspace {
@@ -1299,6 +1404,18 @@ pub(crate) fn run_frame_cycle(
         prepared.push((route::flight_key(view), issue));
     }
     workspace.leg_hold = leg_hold;
+    if let Some(tally) = workspace.tally.as_deref_mut() {
+        for ((_, issue), address) in prepared.iter().zip(&addresses) {
+            if let Some(issue) = issue.as_ref().filter(|i| i.derived_leg().is_some()) {
+                let out = t::issue_trajectory(&route::prepared_input(issue));
+                let answer = out.horizons.first().map_or_else(
+                    || "no horizon".to_owned(),
+                    |h| format!("{:?}/{:?}", h.available, h.refusal),
+                ) + &format!(" eta {:?}", out.eta.refusal);
+                tally.derived_answers.insert((*address, answer));
+            }
+        }
+    }
     let cycle_flights: Vec<CycleFlight<'_>> = prepared
         .iter()
         .map(|(key, issue)| CycleFlight {
@@ -1473,6 +1590,70 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
     use super::test_support::{in_own_process, tables_resident, HUGE_PAGE_SLACK};
+    use super::{rank, LiveEnd, LiveTally};
+
+    // Derivation: five operations of one flight, in ms. The table applies the 1st (receipt 100,000,
+    // source 99,500), the 3rd (receipt 130,000, source 109,000) and the 5th (receipt 400,000, source
+    // 250,000) and restates the 2nd and 4th. The 5th is 150 s older than its receipt, over the drop
+    // time, so it does not renew. Applied receipts are 100,000, 130,000 and 400,000: gaps 30,000 and
+    // 270,000; renewing receipts 100,000 and 130,000: gap 30,000. The age of each is its receipt
+    // minus its source. Two refusals by the table, one by the adapter and one quarantine are counted
+    // under their own keys; the last two never reach the table, so have no age.
+    // REQ: OA-REG-002
+    #[test]
+    fn the_liveness_tally_counts_each_end_and_the_gaps_between_applied_receipts() {
+        let mut t = LiveTally::default();
+        let g = 7u128;
+        t.record(g, 99_500, 100_000, LiveEnd::Applied { renews: true });
+        t.record(g, 99_500, 110_000, LiveEnd::Unchanged);
+        t.record(g, 109_000, 130_000, LiveEnd::Applied { renews: true });
+        t.record(g, 109_000, 140_000, LiveEnd::Unchanged);
+        t.record(g, 250_000, 400_000, LiveEnd::Applied { renews: false });
+        t.record(g, 1, 2, LiveEnd::Refused(8));
+        t.record(g, 1, 2, LiveEnd::Refused(8));
+        t.record(g, 1, 2, LiveEnd::AdapterRefused);
+        t.record(g, 1, 2, LiveEnd::Quarantined(0x10));
+        assert_eq!(
+            (
+                t.emitted,
+                t.applied,
+                t.renewing,
+                t.unchanged,
+                t.adapter_refused
+            ),
+            (9, 3, 2, 2, 1)
+        );
+        assert_eq!(t.refused.get(&8), Some(&2));
+        assert_eq!(t.quarantined.get(&0x10), Some(&1));
+        assert_eq!(t.age_ms_all, [500, 10_500, 21_000, 31_000, 150_000, 1, 1]);
+        assert_eq!(t.age_ms_applied, [500, 21_000, 150_000]);
+        let f = t.flights.get(&g).copied().unwrap();
+        assert_eq!(
+            (
+                f.applied,
+                f.renewals,
+                f.max_applied_gap_ms,
+                f.max_renewal_gap_ms
+            ),
+            (3, 2, 270_000, 30_000)
+        );
+        assert_eq!(f.last_applied_ms, 400_000);
+        assert_eq!(f.last_renewal_ms, 130_000);
+    }
+
+    // Derivation: nearest rank of n values at num/den is the value at ceil(n*num/den) (1-based): of
+    // ten values the median is the 5th, the 95th percentile the 10th; none gives 0.
+    // REQ: OA-REG-002
+    #[test]
+    fn the_nearest_rank_of_a_sorted_list() {
+        let v: Vec<i64> = (1..=10).collect();
+        assert_eq!(
+            (rank(&v, 1, 2), rank(&v, 95, 100), rank(&v, 1, 1)),
+            (5, 10, 10)
+        );
+        assert_eq!(rank(&[], 1, 2), 0);
+        assert_eq!(rank(&[7], 95, 100), 7);
+    }
     use super::*;
     use crate::conflict_probe::{probe_active_pair, probe_sampled_pair, sample_active_trajectory};
     use crate::scale_resident::PAGE_BYTES;

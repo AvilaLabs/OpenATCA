@@ -239,4 +239,27 @@ mod tests {
             Some(1)
         );
     }
+
+    // Derivation: the cycle's held leg is the last cycle's answer, fed back. The route turns north at
+    // point 1 (0, 1 deg). Cycle 1 has the track on the second leg (north of the turn): next fix 2.
+    // Cycle 2 has it 700 m short of the turn, on leg 0 and 700 m from leg 1: the held leg is
+    // within the margin (1,000 m) of the nearest, so it stays 2; cycle 3 has it half way along
+    // leg 0, far from the held leg, so it goes back to 1. Without the feedback cycle 2 would be 1
+    // (the test above).
+    // REQ: OA-FLT-062
+    #[test]
+    fn the_held_leg_is_carried_from_cycle_to_cycle_and_given_up_when_the_track_leaves_it() {
+        let mut r = route();
+        r[2].lat_e7 = 10_000_000;
+        r[2].lon_e7 = 10_000_000;
+        r[3].lat_e7 = 10_000_000;
+        r[3].lon_e7 = 20_000_000;
+        let mut held = None;
+        let mut answers = Vec::new();
+        for track in [at(0.5, 1.0), at(0.0, 0.99370), at(0.0, 0.5)] {
+            held = next_fix_index(&r, track, 100.0, LIMIT, held);
+            answers.push(held);
+        }
+        assert_eq!(answers, [Some(2), Some(2), Some(1)]);
+    }
 }
