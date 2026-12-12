@@ -972,9 +972,18 @@ pub fn stream_oaf_segments_days(
     inputs: &[StreamInput],
     receive_window_ns: Option<(i64, i64)>,
     days: u64,
+    visit: impl FnMut(RecordedFrame) -> Result<(), String>,
+) -> Result<StreamSummary, String> {
+    stream_oaf_segments_limited(inputs, receive_window_ns, H2_LIMITS.for_days(days), visit)
+}
+
+/// [`stream_oaf_segments_days`] under the given caps, so a test can put a cap at a boundary.
+fn stream_oaf_segments_limited(
+    inputs: &[StreamInput],
+    receive_window_ns: Option<(i64, i64)>,
+    limits: Limits,
     mut visit: impl FnMut(RecordedFrame) -> Result<(), String>,
 ) -> Result<StreamSummary, String> {
-    let limits = H2_LIMITS.for_days(days);
     if inputs.is_empty() || inputs.len() > MAX_H2_INPUT_STREAMS {
         return Err("H2 input stream count outside fixed bounds".into());
     }
@@ -1112,12 +1121,34 @@ pub fn stream_normalized_events_days(
         crate::recordings::EventProvenance,
     ) -> Result<(), String>,
 ) -> Result<NormalizedStreamSummary, String> {
+    stream_normalized_events_limited(
+        inputs,
+        receive_window_ns,
+        centre,
+        H2_LIMITS.for_days(days),
+        NORMALIZED_EVENTS_PER_DAY.saturating_mul(days.max(1)),
+        visit,
+    )
+}
+
+/// [`stream_normalized_events_days`] under the given caps, so a test can put a cap at a boundary.
+fn stream_normalized_events_limited(
+    inputs: &[StreamInput],
+    receive_window_ns: Option<(i64, i64)>,
+    centre: [u8; 4],
+    limits: Limits,
+    event_cap: u64,
+    visit: impl FnMut(
+        crate::input::NormalizedEvent,
+        crate::recordings::EventProvenance,
+    ) -> Result<(), String>,
+) -> Result<NormalizedStreamSummary, String> {
     if !crate::input::is_valid_centre_code(&centre) {
         return Err("normalization centre must be a valid padded ASCII alphanumeric code".into());
     }
     let mut normalizer = NormalizedStreamState::new(receive_window_ns, centre, visit)?;
-    normalizer.event_cap = NORMALIZED_EVENTS_PER_DAY.saturating_mul(days.max(1));
-    let recording = stream_oaf_segments_days(inputs, receive_window_ns, days, |frame| {
+    normalizer.event_cap = event_cap;
+    let recording = stream_oaf_segments_limited(inputs, receive_window_ns, limits, |frame| {
         normalizer.process_frame(frame)
     })?;
     normalizer.finish(recording)
@@ -2389,6 +2420,74 @@ mod tests {
         assert_eq!(summary.source_counts[0].adsb_warmup_events, 1);
         assert_eq!(summary.source_counts[0].outside_window_events, 1);
         assert_eq!(summary.quarantine_rows, 0);
+        Ok(())
+    }
+
+    /// A stream of two ADS-B messages, a second apart: its size on disk and its two events.
+    fn two_message_stream(name: &str) -> Result<(PathBuf, u64), Box<dyn Error>> {
+        let path = temporary_path(name)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let source_ns = 1_893_456_780_000_000_000i64;
+        write_adsb_message(&mut file, 1, source_ns, source_ns)?;
+        write_adsb_message(
+            &mut file,
+            2,
+            source_ns + 1_000_000_000,
+            source_ns + 1_000_000_000,
+        )?;
+        file.sync_all()?;
+        let len = fs::metadata(&path)?.len();
+        Ok((path, len))
+    }
+
+    // Derivation: the stream above is `len` bytes and gives 2 normalized events. A physical cap
+    // of exactly `len` holds it, because the cap is on a total over the cap, and a cap of one
+    // byte less refuses it before reading: `>` becomes `==` (a stream over the cap passes) or
+    // `>=` (a stream at the cap is refused) and each fails one of the two runs below. The same
+    // cap on the events is 2 to hold the 2 and 1 to refuse them.
+    // REQ: OA-REG-097
+    #[test]
+    fn the_physical_and_event_caps_hold_exactly_what_they_name_and_refuse_one_more(
+    ) -> Result<(), Box<dyn Error>> {
+        use super::{stream_normalized_events_limited, Limits, H2_LIMITS};
+        let (path, len) = two_message_stream("caps-at-the-edge")?;
+        let inputs = [StreamInput {
+            source: RecordingSource::Adsb,
+            path: path.clone(),
+        }];
+        let run = |physical_bytes: u64, event_cap: u64| {
+            stream_normalized_events_limited(
+                &inputs,
+                None,
+                *b"ZAU1",
+                Limits {
+                    physical_bytes,
+                    ..H2_LIMITS
+                },
+                event_cap,
+                |_, _| Ok(()),
+            )
+        };
+        let at = run(len, 2);
+        let under = run(len - 1, 2);
+        let over_events = run(len, 1);
+        let _ = fs::remove_file(&path);
+        assert_eq!(at?.normalized_events, 2);
+        let under = under
+            .err()
+            .ok_or("a stream over the physical cap was read")?;
+        assert!(
+            under.contains("physical input cap exceeded before reading"),
+            "{under}"
+        );
+        let over_events = over_events.err().ok_or("events over the cap were taken")?;
+        assert!(
+            over_events.contains("normalized event full-day cap exceeded"),
+            "{over_events}"
+        );
         Ok(())
     }
 
