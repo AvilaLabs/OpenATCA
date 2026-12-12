@@ -245,7 +245,7 @@ fn live_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> String {
 /// outcome of every flight at every cycle, the outcome each flight had most often, the refusal
 /// kinds over the horizons, and the age of the track the probe read against its limit.
 fn probe_reason_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> String {
-    use oa_regional_session::probe_cycle::TRACK_AGE_EDGES_MS;
+    use oa_regional_session::probe_cycle::{OWNER_STATES, TRACK_AGE_EDGES_MS};
     use std::collections::BTreeMap;
     let mut cycles: BTreeMap<&str, u64> = BTreeMap::new();
     let mut dominant: BTreeMap<&str, u32> = BTreeMap::new();
@@ -286,8 +286,8 @@ fn probe_reason_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> Strin
         buckets(&a.track_age_all),
         buckets(&a.track_age_leg),
     ));
-    let mut owner_cycles = [0u64; 3];
-    let mut owner_flights = [0u32; 3];
+    let mut owner_cycles = [0u64; OWNER_STATES.len()];
+    let mut owner_flights = [0u32; OWNER_STATES.len()];
     for counts in a.owner_history.values() {
         for (kind, count) in counts.iter().enumerate() {
             owner_cycles[kind] += u64::from(*count);
@@ -299,9 +299,16 @@ fn probe_reason_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> Strin
         .keys()
         .filter(|address| !a.owner_ever_unit.contains(address))
         .count();
+    let owners: Vec<String> = OWNER_STATES
+        .iter()
+        .enumerate()
+        .map(|(kind, name)| format!("{name} {} ({})", owner_cycles[kind], owner_flights[kind]))
+        .collect();
     out.push_str(&format!(
-        "  conflict probe, owner of each active flight (flight-cycles; flights at it at some cycle): known unit {} ({}), unit zero {} ({}), marked in doubt {} ({}); flights whose view never held an owner unit {} of {}\n",
-        owner_cycles[0], owner_flights[0], owner_cycles[1], owner_flights[1], owner_cycles[2], owner_flights[2], never_unit, a.owner_history.len()
+        "  conflict probe, owner of each active flight (flight-cycles; flights at it at some cycle): {}; flights whose view never held an owner unit {} of {}\n",
+        owners.join(", "),
+        never_unit,
+        a.owner_history.len()
     ));
     let (any, half, all) =
         a.stale_cycles
@@ -456,14 +463,14 @@ mod tests {
             "(track-cycles, 2 of them slower than 20 m/s): up to 1000 ms 0, up to 2000 ms 7,"
         ));
         assert!(text.contains("derived from the track (flight-cycles): up to 1000 ms 0, up to 2000 ms 0, up to 3000 ms 0, up to 4000 ms 0, up to 5000 ms 3,"));
-        tally.owner_history.insert(1, [4, 0, 0]);
-        tally.owner_history.insert(2, [0, 3, 1]);
-        tally.owner_history.insert(3, [0, 2, 0]);
+        tally.owner_history.insert(1, [4, 0, 0, 0, 0]);
+        tally.owner_history.insert(2, [0, 3, 1, 0, 0]);
+        tally.owner_history.insert(3, [0, 2, 0, 0, 1]);
         tally.owner_ever_unit.insert(1);
         tally.owner_ever_unit.insert(2);
         let text = probe_reason_lines(&tally);
         assert!(text.contains(
-            "known unit 4 (1), unit zero 5 (2), marked in doubt 1 (1); flights whose view never held an owner unit 1 of 3"
+            "known unit 4 (1), unit zero 5 (2), marked in doubt 1 (1), unit not a padded identifier 0 (0), unit source time after its availability 1 (1); flights whose view never held an owner unit 1 of 3"
         ));
         assert!(text.contains("up to 1000 ms 5,"));
         assert!(text.contains("older 2;"));

@@ -725,6 +725,46 @@ pub struct ProbeWorkspace {
     sua_listed: Vec<SuaListed>,
 }
 
+/// The owner states a tally counts, in the order of its `owner_cycle` codes.
+pub const OWNER_STATES: [&str; 5] = [
+    "known unit",
+    "unit zero",
+    "marked in doubt",
+    "unit not a padded identifier",
+    "unit source time after its availability",
+];
+
+/// The code in `owner_cycle` of a flight view's owner.
+fn owner_state_code(view: &crate::flight::SharedFlightView) -> u8 {
+    let unit = view.owner_unit;
+    let padded_identifier = {
+        let mut padding = false;
+        let mut present = false;
+        let mut ok = true;
+        for byte in unit {
+            if byte == 0 {
+                padding = true;
+            } else if padding || !byte.is_ascii_graphic() {
+                ok = false;
+            } else {
+                present = true;
+            }
+        }
+        ok && present
+    };
+    if view.in_doubt(oa_flight::DOUBT_OWNER) {
+        2
+    } else if unit == [0; 8] {
+        1
+    } else if !padded_identifier {
+        3
+    } else if view.owner_stamp.ts_ms > view.owner_stamp.avail_ms {
+        4
+    } else {
+        0
+    }
+}
+
 /// The upper edges, in milliseconds, of the track-age buckets a tally counts. The probe's own
 /// limit (5,000 ms) is an edge, so the count over it is the last buckets.
 pub const TRACK_AGE_EDGES_MS: [i64; 8] =
@@ -774,11 +814,12 @@ pub struct ProbeTally {
     /// Of the tracks counted in `track_age_all`, those slower than 20 m/s (on the ground or
     /// nearly so, which the probe does not take).
     pub tracks_slow: u64,
-    /// The owner of each active flight as the last cycle saw it: 0 a known unit, 1 no unit (the
-    /// unit is zero), 2 marked in doubt.
+    /// The owner of each active flight as the last cycle saw it, by `OWNER_STATES`: 0 a known unit
+    /// with sound evidence, 1 no unit (the unit is zero), 2 marked in doubt, 3 a unit that is not
+    /// a padded identifier, 4 a unit whose source time is after its availability.
     pub owner_cycle: BTreeMap<u32, u8>,
     /// Per active flight, the cycles it was seen at with each of those owner states.
-    pub owner_history: BTreeMap<u32, [u32; 3]>,
+    pub owner_history: BTreeMap<u32, [u32; OWNER_STATES.len()]>,
     /// Active flights whose view held an owner unit at any cycle, in doubt or not.
     pub owner_ever_unit: BTreeSet<u32>,
     /// Per routed flight: the cycles its track was older than the probe's limit, and the cycles
@@ -1444,11 +1485,12 @@ fn tally_reasons(
                 .or(first)
                 .unwrap_or_else(|| "the sampling steps all pass".to_owned());
             if reason.contains("owner unknown") {
-                reason.push_str(match tally.owner_cycle.get(address) {
-                    Some(1) => " (owner unit zero)",
-                    Some(2) => " (owner marked in doubt)",
-                    _ => " (owner state not seen)",
-                });
+                let state = tally
+                    .owner_cycle
+                    .get(address)
+                    .and_then(|code| OWNER_STATES.get(usize::from(*code)))
+                    .copied();
+                reason.push_str(&format!(" ({})", state.unwrap_or("owner state not seen")));
             }
             format!("no trajectory: {reason}")
         };
@@ -1510,11 +1552,7 @@ pub(crate) fn run_frame_cycle(
             continue;
         };
         if let Some(tally) = workspace.tally.as_deref_mut() {
-            let kind = if view.in_doubt(oa_flight::DOUBT_OWNER) {
-                2
-            } else {
-                u8::from(view.owner_unit == [0; 8])
-            };
+            let kind = owner_state_code(view);
             tally.owner_cycle.insert(track.address, kind);
             if let Some(count) = tally
                 .owner_history
@@ -2095,7 +2133,11 @@ mod tests {
         let flights = [entry(&input)];
         let cycle = cycle_of(&flights, 8, NO_VOLUMES);
         assert_eq!(cycle.probed_flights, 0);
-        for (kind, text) in [(1u8, "(owner unit zero)"), (2, "(owner marked in doubt)")] {
+        for (kind, text) in [
+            (1u8, "(unit zero)"),
+            (2, "(marked in doubt)"),
+            (3, "(unit not a padded identifier)"),
+        ] {
             let mut tally = ProbeTally::default();
             tally.owner_cycle.insert(11, kind);
             tally_reasons(
