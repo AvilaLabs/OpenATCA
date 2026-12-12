@@ -2491,6 +2491,40 @@ mod tests {
         Ok(())
     }
 
+    // Derivation: the number of input streams is held to 1 through 32. None is refused by count,
+    // because a read of nothing has no stream to order; 33 and 34 are refused by count, over the
+    // bound; 1 and 32 are not refused by count, so the bound is `>` and not `>=`. `||` to `&&`
+    // lets none through (none and over 32 are never both true), and `>` to `==` lets 34 through,
+    // which the runs of 0 and 34 show. The 1 and the 32 are missing files, so they fail on the
+    // open and not on the count.
+    // REQ: OA-REG-097
+    #[test]
+    fn the_number_of_input_streams_is_held_to_one_through_thirty_two() {
+        use super::{stream_oaf_segments_limited, H2_LIMITS, MAX_H2_INPUT_STREAMS};
+        let inputs = |n: usize| {
+            (0..n)
+                .map(|i| StreamInput {
+                    source: RecordingSource::Adsb,
+                    path: PathBuf::from(format!("/nonexistent-root/open/stream-{i}.oaf")),
+                })
+                .collect::<Vec<_>>()
+        };
+        let run = |n: usize| stream_oaf_segments_limited(&inputs(n), None, H2_LIMITS, |_| Ok(()));
+        let counted = "input stream count outside fixed bounds";
+        for n in [0, MAX_H2_INPUT_STREAMS + 1, MAX_H2_INPUT_STREAMS + 2] {
+            let error = run(n).err().unwrap_or_default();
+            assert!(error.contains(counted), "{n} streams: {error}");
+        }
+        for n in [1, MAX_H2_INPUT_STREAMS] {
+            let error = run(n).err().unwrap_or_default();
+            assert!(!error.contains(counted), "{n} streams: {error}");
+            assert!(
+                error.contains("guarded input refused"),
+                "{n} streams: {error}"
+            );
+        }
+    }
+
     // Derivation: a session of three consecutive days has three times the room of one day in every
     // cap, and none or one day is one day's room, so a long session is not ended by the cap of a
     // single day. One day is the 16 GiB, 64 GiB, 20 million frames and 128 Gi work units of the
