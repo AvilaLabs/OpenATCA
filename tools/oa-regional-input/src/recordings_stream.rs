@@ -391,6 +391,23 @@ struct Limits {
     work_units: u64,
 }
 
+impl Limits {
+    /// The limits of a session that reads `days` consecutive days as one: each day keeps the room
+    /// one day has, so a session of several days is not ended by a cap meant for a single day.
+    fn for_days(self, days: u64) -> Self {
+        let days = days.max(1);
+        Self {
+            physical_bytes: self.physical_bytes.saturating_mul(days),
+            expanded_bytes: self.expanded_bytes.saturating_mul(days),
+            frames: self.frames.saturating_mul(days),
+            work_units: self.work_units.saturating_mul(days),
+        }
+    }
+}
+
+/// The normalized events one day may hold; a session of several days has this many for each.
+const NORMALIZED_EVENTS_PER_DAY: u64 = 10_000_000;
+
 const H2_LIMITS: Limits = Limits {
     physical_bytes: MAX_H2_PHYSICAL_INPUT_BYTES,
     expanded_bytes: MAX_H2_EXPANDED_INPUT_BYTES,
@@ -944,8 +961,20 @@ fn sort_key(frame: &RecordedFrame) -> (i64, u8, u64, u8, u64) {
 pub fn stream_oaf_segments_in_window(
     inputs: &[StreamInput],
     receive_window_ns: Option<(i64, i64)>,
+    visit: impl FnMut(RecordedFrame) -> Result<(), String>,
+) -> Result<StreamSummary, String> {
+    stream_oaf_segments_days(inputs, receive_window_ns, 1, visit)
+}
+
+/// [`stream_oaf_segments_in_window`] for a session of `days` consecutive days of one source,
+/// whose caps are those of one day for each day.
+pub fn stream_oaf_segments_days(
+    inputs: &[StreamInput],
+    receive_window_ns: Option<(i64, i64)>,
+    days: u64,
     mut visit: impl FnMut(RecordedFrame) -> Result<(), String>,
 ) -> Result<StreamSummary, String> {
+    let limits = H2_LIMITS.for_days(days);
     if inputs.is_empty() || inputs.len() > MAX_H2_INPUT_STREAMS {
         return Err("H2 input stream count outside fixed bounds".into());
     }
@@ -973,7 +1002,7 @@ pub fn stream_oaf_segments_in_window(
         physical_preflight = physical_preflight
             .checked_add(len)
             .ok_or("physical input preflight overflow")?;
-        if physical_preflight > MAX_H2_PHYSICAL_INPUT_BYTES {
+        if physical_preflight > limits.physical_bytes {
             return Err("H2 aggregate physical input cap exceeded before reading".into());
         }
         opened.push((file, len));
@@ -1008,7 +1037,7 @@ pub fn stream_oaf_segments_in_window(
     }
     let mut budget = GlobalBudget {
         counts: StreamCounts::default(),
-        limits: H2_LIMITS,
+        limits,
     };
     let mut heads = Vec::new();
     heads
@@ -1068,11 +1097,27 @@ pub fn stream_normalized_events(
         crate::recordings::EventProvenance,
     ) -> Result<(), String>,
 ) -> Result<NormalizedStreamSummary, String> {
+    stream_normalized_events_days(inputs, receive_window_ns, centre, 1, visit)
+}
+
+/// [`stream_normalized_events`] for a session that reads `days` consecutive days of ADS-B as
+/// one stream, with the caps of one day for each day.
+pub fn stream_normalized_events_days(
+    inputs: &[StreamInput],
+    receive_window_ns: Option<(i64, i64)>,
+    centre: [u8; 4],
+    days: u64,
+    visit: impl FnMut(
+        crate::input::NormalizedEvent,
+        crate::recordings::EventProvenance,
+    ) -> Result<(), String>,
+) -> Result<NormalizedStreamSummary, String> {
     if !crate::input::is_valid_centre_code(&centre) {
         return Err("normalization centre must be a valid padded ASCII alphanumeric code".into());
     }
     let mut normalizer = NormalizedStreamState::new(receive_window_ns, centre, visit)?;
-    let recording = stream_oaf_segments_in_window(inputs, receive_window_ns, |frame| {
+    normalizer.event_cap = NORMALIZED_EVENTS_PER_DAY.saturating_mul(days.max(1));
+    let recording = stream_oaf_segments_days(inputs, receive_window_ns, days, |frame| {
         normalizer.process_frame(frame)
     })?;
     normalizer.finish(recording)
@@ -1204,6 +1249,8 @@ struct NormalizedAdapterCounts {
 }
 
 struct NormalizedStreamState<F> {
+    /// The most normalized events the stream may produce: one day's for each day read.
+    event_cap: u64,
     receive_window_ns: Option<(i64, i64)>,
     centre: [u8; 4],
     sequence_starts: [u64; 2],
@@ -1244,6 +1291,7 @@ where
             .try_reserve(crate::session::MAX_EVENTS_PER_RECEIPT)
             .map_err(|_| "normalized watermark queue allocation refused")?;
         Ok(Self {
+            event_cap: NORMALIZED_EVENTS_PER_DAY,
             receive_window_ns,
             centre,
             sequence_starts: [0; 2],
@@ -1567,7 +1615,7 @@ where
                 .normalized_events
                 .checked_add(1)
                 .ok_or("normalized event count overflow")?;
-            if self.counts.normalized_events > 10_000_000 {
+            if self.counts.normalized_events > self.event_cap {
                 return Err("normalized event full-day cap exceeded".into());
             }
             if self.pending_heap.len() >= MAX_PENDING_NORMALIZED_EVENTS {
@@ -2342,6 +2390,25 @@ mod tests {
         assert_eq!(summary.source_counts[0].outside_window_events, 1);
         assert_eq!(summary.quarantine_rows, 0);
         Ok(())
+    }
+
+    // Derivation: a session of three consecutive days has three times the room of one day in every
+    // cap, and none or one day is one day's room, so a long session is not ended by the cap of a
+    // single day. One day is the 16 GiB, 64 GiB, 20 million frames and 128 Gi work units of the
+    // constants, and 10 million normalized events.
+    // REQ: OA-REG-097
+    #[test]
+    fn a_session_of_several_days_has_the_caps_of_one_day_for_each() {
+        use super::{Limits, H2_LIMITS, NORMALIZED_EVENTS_PER_DAY};
+        let three = H2_LIMITS.for_days(3);
+        assert_eq!(three.physical_bytes, 3 * 16 * 1024 * 1024 * 1024);
+        assert_eq!(three.expanded_bytes, 3 * 64 * 1024 * 1024 * 1024);
+        assert_eq!(three.frames, 60_000_000);
+        assert_eq!(three.work_units, 3 * 128 * 1024 * 1024 * 1024);
+        let one: Limits = H2_LIMITS;
+        assert_eq!(H2_LIMITS.for_days(1), one);
+        assert_eq!(H2_LIMITS.for_days(0), one);
+        assert_eq!(NORMALIZED_EVENTS_PER_DAY, 10_000_000);
     }
 
     // Kills assigning normalized sequence numbers before overlapping OAF1 rows cross the global

@@ -28,7 +28,9 @@
 use crate::input::NormalizedEvent;
 use crate::memory_series::Series;
 use crate::recordings_reader::RecordingSource;
-use crate::recordings_stream::{stream_normalized_events, NormalizedStreamSummary, StreamInput};
+use crate::recordings_stream::{
+    stream_normalized_events_days, NormalizedStreamSummary, StreamInput,
+};
 use crate::runtime::{
     regional_enable_mci, regional_enable_route_conform, regional_enable_synthetic_msaw,
     regional_level_bust_tracks, regional_mci_totals, regional_msaw_floor_stats,
@@ -1104,7 +1106,10 @@ pub fn run_whole_nas_events(
         paced: config.pace,
         snapshot: config.real.as_ref().map(|real| real.snapshot.clone()),
         real_pairs: stepper.real_pairs,
-        commands: stepper.commands.take().map(Commands::finish),
+        commands: stepper
+            .commands
+            .take()
+            .map(|commands| commands.finish(runtime)),
         safety_sha256: stepper.safety,
         track_bytes: stepper.recorder.take().map_or(Ok(0), DayRecorder::finish)?,
         plans: None,
@@ -1153,14 +1158,31 @@ pub fn run_whole_nas_file_with_plans(
     sfdps: &[PathBuf],
     receive_window_s: Option<(i64, i64)>,
 ) -> Result<WholeNasRun, String> {
+    run_whole_nas_days_with_plans(config, &[clip.to_path_buf()], sfdps, receive_window_s)
+}
+
+/// [`run_whole_nas_file_with_plans`] over the clips of consecutive days read as one session: one
+/// runtime, one clock, one input log and audit chain from the first day to the last. Days that
+/// are not consecutive are refused by name before anything is read (see
+/// [`crate::whole_nas_days::check_consecutive`]).
+pub fn run_whole_nas_days_with_plans(
+    config: &WholeNasConfig,
+    clips: &[PathBuf],
+    sfdps: &[PathBuf],
+    receive_window_s: Option<(i64, i64)>,
+) -> Result<WholeNasRun, String> {
+    crate::whole_nas_days::check_consecutive(clips)?;
     // The importer's whole-day cap (10 million normalized events) is for a day; an hour of SFDPS
     // is read as a window, which needs the clip too and skips every frame outside it.
     let window_ns =
         receive_window_s.map(|(a, b)| (a.saturating_mul(SECOND_NS), b.saturating_mul(SECOND_NS)));
-    let mut inputs = vec![StreamInput {
-        source: RecordingSource::Adsb,
-        path: clip.to_path_buf(),
-    }];
+    let mut inputs: Vec<StreamInput> = clips
+        .iter()
+        .map(|clip| StreamInput {
+            source: RecordingSource::Adsb,
+            path: clip.clone(),
+        })
+        .collect();
     inputs.extend(sfdps.iter().map(|path| StreamInput {
         source: RecordingSource::Sfdps,
         path: path.clone(),
@@ -1172,15 +1194,22 @@ pub fn run_whole_nas_file_with_plans(
     };
     let tally = std::cell::RefCell::new(crate::whole_nas_plans::PlanTally::default());
     let mut run = run_whole_nas_events(config, |sink| {
-        stream_normalized_events(&inputs, window_ns, centre, |mut event, _provenance| {
-            if !keep_own_flight(&mut event, flight_centre, centre) {
-                return Ok(());
-            }
-            if !sfdps.is_empty() {
-                tally.borrow_mut().note(&event);
-            }
-            sink(event)
-        })
+        let days = u64::try_from(clips.len()).unwrap_or(u64::MAX);
+        stream_normalized_events_days(
+            &inputs,
+            window_ns,
+            centre,
+            days,
+            |mut event, _provenance| {
+                if !keep_own_flight(&mut event, flight_centre, centre) {
+                    return Ok(());
+                }
+                if !sfdps.is_empty() {
+                    tally.borrow_mut().note(&event);
+                }
+                sink(event)
+            },
+        )
         .map(Some)
     })?;
     if !sfdps.is_empty() {

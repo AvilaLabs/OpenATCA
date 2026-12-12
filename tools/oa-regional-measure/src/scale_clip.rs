@@ -45,6 +45,9 @@ const WARNING_KEY_CHARS: usize = 160;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClipArgs {
     pub clip: Option<PathBuf>,
+    /// `--then FILE` (repeatable, with `--whole-nas`): the clips of the days after `--clip`, read
+    /// with it as one session.
+    pub then: Vec<PathBuf>,
     pub out: Option<PathBuf>,
     pub from_s: i64,
     pub to_s: Option<i64>,
@@ -93,6 +96,9 @@ impl ClipArgs {
     ) -> Result<bool, String> {
         match flag {
             "--clip" => self.clip = Some(PathBuf::from(rest.next().ok_or("--clip needs a path")?)),
+            "--then" => self
+                .then
+                .push(PathBuf::from(rest.next().ok_or("--then needs a path")?)),
             "--out" => self.out = Some(PathBuf::from(rest.next().ok_or("--out needs a path")?)),
             "--from" => self.from_s = clip_number(rest.next(), "--from")?,
             "--to" => self.to_s = Some(clip_number(rest.next(), "--to")?),

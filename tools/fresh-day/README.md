@@ -9,6 +9,11 @@ go to GitHub; these scripts and their tests are code only.
   not published yet.
 * `replay-day.sh` plays a cut day at one-times pace through `regional-scale-load --whole-nas --pace
   --snapshot` (see OA-REG-097) and writes its record to `derived/fresh-day/<day>/`.
+* `replay-day.sh --day D1 --then-day D2 --then-day D3` plays consecutive days as one session: one process, one
+  clock that runs on across each midnight, one input log, one command schedule and one entry audit chain from the first
+  day to the last. The cuts' own windows (their `.source` files) must follow one another; a gap or an overlap is
+  refused by name before the run starts. The record goes to `derived/fresh-day/<D1>-to-<last>/`. `--from N` and
+  `--seconds N` start and end the run N seconds into the first day, to run a seam alone.
 * `fresh-day-replay.service.example` runs a day's replay as a user unit under `guard.sh`.
 
 ## Commands through the day

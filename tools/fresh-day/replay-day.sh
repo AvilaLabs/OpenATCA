@@ -3,8 +3,14 @@
 # adaptation snapshot (row w2-66). A whole day takes a day: run it as a user unit, see
 # fresh-day-replay.service.example.
 #
-# usage: replay-day.sh --day YYYY.MM.DD [--seconds N] [--root DIR] [--snapshot FILE] [--bin FILE] [--no-commands]
-#                      [--memory-series] [--sampler]
+# usage: replay-day.sh --day YYYY.MM.DD [--then-day YYYY.MM.DD ...] [--from N] [--seconds N] [--root DIR]
+#                      [--snapshot FILE] [--bin FILE] [--no-commands] [--memory-series] [--sampler]
+#
+# With --then-day (repeatable, in order) the days are one session: one process, one clock, one input
+# log and audit chain from the first day to the last, with the clock running on across midnight.
+# The days must be consecutive; a gap or an overlap between two cuts is refused, naming both,
+# before the run starts. The folder is <day>-to-<last day>. --from N starts N seconds into the
+# first day and --seconds N ends the run N seconds into it, so a seam can be run alone.
 #
 # Reads <root>/raw/adsblol/<day>/zjx-<day>.oaf (made by fetch-adsblol-day.sh) and writes a new
 # folder <root>/derived/fresh-day/<day>[-<n>s] holding the binary's SHA-256, the snapshot's,
@@ -19,6 +25,8 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 bin=$repo/target/release/regional-scale-load
 snapshot=""
 day=""
+then_days=()
+from=""
 commands=1
 memory_series=0
 sampler=0
@@ -26,6 +34,8 @@ seconds=""
 while [ $# -gt 0 ]; do
     case $1 in
         --day) day=${2:?--day needs a value}; shift 2 ;;
+        --then-day) then_days+=("${2:?--then-day needs a value}"); shift 2 ;;
+        --from) from=${2:?--from needs a value}; shift 2 ;;
         --seconds) seconds=${2:?--seconds needs a value}; shift 2 ;;
         --root) root=${2:?--root needs a value}; shift 2 ;;
         --snapshot) snapshot=${2:?--snapshot needs a value}; shift 2 ;;
@@ -38,8 +48,11 @@ while [ $# -gt 0 ]; do
 done
 case $day in [0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]) ;; *) echo "replay-day: --day YYYY.MM.DD" >&2; exit 2 ;; esac
 [ -z "$snapshot" ] && snapshot=$root/derived/airspace/zjx-2026-10-29.v3.snap
+for d in "${then_days[@]}"; do
+    case $d in [0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]) ;; *) echo "replay-day: --then-day YYYY.MM.DD" >&2; exit 2 ;; esac
+done
 clip=$root/raw/adsblol/$day/zjx-$day.oaf
-name=$day${seconds:+-${seconds}s}
+name=$day${then_days[0]:+-to-${then_days[${#then_days[@]}-1]}}${from:+-from${from}}${seconds:+-${seconds}s}
 out=$root/derived/fresh-day/$name
 mkdir -p "$root/derived/fresh-day"
 mkdir "$out"   # a folder that exists is refused
@@ -48,6 +61,11 @@ mkdir "$out"   # a folder that exists is refused
 # grading counts it as a missing day.
 skip() { echo "$*" > "$out/SKIPPED"; echo "replay-day: skipped: $*" >&2; exit 1; }
 [ -f "$root/raw/adsblol/$day/CUT_COMPLETE" ] && [ -f "$clip" ] || skip "no finished cut for $day"
+then_args=()
+for d in "${then_days[@]}"; do
+    [ -f "$root/raw/adsblol/$d/CUT_COMPLETE" ] && [ -f "$root/raw/adsblol/$d/zjx-$d.oaf" ] || skip "no finished cut for $d"
+    then_args+=(--then "$root/raw/adsblol/$d/zjx-$d.oaf")
+done
 [ -f "$snapshot" ] || skip "no snapshot $snapshot"
 [ -x "$bin" ] || skip "no binary $bin"
 
@@ -65,7 +83,7 @@ mem_args=()
 if [ "$memory_series" = 1 ]; then mem_args=(--memory-series); fi
 if [ "$commands" = 1 ]; then mkdir "$out/input-log"; cmd_args=(--commands "$out/input-log"); fi
 "$out/regional-scale-load" --whole-nas --daily --pace --progress \
-    --clip "$clip" --snapshot "$snapshot" ${seconds:+--to "$seconds"} \
+    --clip "$clip" ${then_args[@]+"${then_args[@]}"} --snapshot "$snapshot" ${from:+--from "$from"} ${seconds:+--to "$seconds"} \
     --record "$out" --grade-files "${mem_args[@]}" "${cmd_args[@]}" > "$out/report.txt" 2> "$out/run.log" &
 child=$!
 # The load that is not the run's own, a line a second, until the run ends (pressure-sample.sh).

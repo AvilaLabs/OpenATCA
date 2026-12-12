@@ -1163,6 +1163,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     recorded. Acceptance is the time from delivery to the row that says the record is on disk, with the copy and the
     flip bound of the first display; the report gives both figures, and the hazard HZ-EVIDENCE-001 (loss of the
     recorded input) is the one the durability of the record belongs to (OA-REG-078). The log is written as
+    Several consecutive days are one session: `--then FILE` (repeatable) names the clips of the later days, which are read
+    with the first as one stream, so there is one runtime, one clock that runs on across each midnight, one input log, one
+    command schedule and one entry audit chain from the first day to the last, with no reset at a seam. The caps that
+    bound the read of one day (bytes, frames, work and normalized events) are those of one day for each day given. The
+    days must follow one another: the window each cut states in its `.source` file must start where the one before ends,
+    and a gap or an overlap is refused, naming both clips, before anything is read. A run with commands reads the entry
+    audit chain from its first record to the last the runtime wrote at the end, and the response part fails when it cannot
+    be read, so a break or a second start anywhere in the chain is found.
     ten-minute gzip chunks compressed with `oa-deflate` and only the newest 13 chunks (two hours and the one being
     written) stay on disk, and the closed chunks together stay inside 40 GB of compressed bytes, the oldest
     deleted first, never the chunk being written, with the evidence of a deleted chunk going with it. No count of the

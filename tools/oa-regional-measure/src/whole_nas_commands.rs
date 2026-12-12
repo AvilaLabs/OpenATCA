@@ -230,6 +230,11 @@ pub struct CommandsRun {
     pub audited_split: String,
     /// The acceptance screen time of each audited command shown as recording, nanoseconds.
     pub accepts: Vec<u64>,
+    /// Records on the entry audit chain, read from its first record to the runtime's last (the
+    /// whole chain, so a break or a second start anywhere in it is found).
+    pub audit_records: u64,
+    /// Why the chain could not be read to the runtime's last record; empty when it was.
+    pub audit_error: String,
 }
 
 pub struct Commands {
@@ -562,9 +567,10 @@ impl Commands {
     }
 
     /// Closes the log and gives what the commands did.
-    pub fn finish(self) -> CommandsRun {
+    pub fn finish(self, runtime: &RegionalRuntime) -> CommandsRun {
         let log_bytes = self.written.load(Ordering::Relaxed);
         let audit_bytes = self.audit_bytes();
+        let (audit_records, audit_error) = self.read_audit_chain(runtime);
         let summary = self.log.finish();
         CommandsRun {
             samples: self.samples,
@@ -576,6 +582,22 @@ impl Commands {
             log_line: summary.line(),
             audited_split: split_lines(&self.splits),
             accepts: self.accepts,
+            audit_records,
+            audit_error,
+        }
+    }
+
+    /// Reads the entry audit chain from its first record to the last the runtime wrote: its records
+    /// counted, or why it could not be read.
+    fn read_audit_chain(&self, runtime: &RegionalRuntime) -> (u64, String) {
+        let Some(checkpoint) = crate::runtime::regional_entry_checkpoint(runtime) else {
+            return (0, String::new());
+        };
+        let mut records = 0u64;
+        let path = self.config.dir.join(crate::scale_response::AUDIT_FILE);
+        match oa_audit_log::shell::read_records(&path, checkpoint, &mut |_| records += 1) {
+            Ok(_) => (records, String::new()),
+            Err(error) => (records, format!("{error:?}")),
         }
     }
 }
@@ -645,6 +667,7 @@ pub fn passes(run: &CommandsRun) -> bool {
             .iter()
             .all(|k| run.stats.kind(*k).screen_p95_ns < LIMIT_P95_NS)
         && accept_p95(&run.accepts) < LIMIT_ACCEPT_P95_NS
+        && run.audit_error.is_empty()
 }
 
 /// The acceptance figures at the 50th and 95th percentile and the largest, nanoseconds; zero for
@@ -697,6 +720,15 @@ pub fn report_lines(run: &CommandsRun) -> String {
         if passes(run) { "PASS" } else { "FAIL" },
         LIMIT_P95_NS / 1_000_000,
         LIMIT_ACCEPT_P95_NS / 1_000_000
+    ));
+    out.push_str(&format!(
+        "entry audit chain\t{} records read from its first to the last the run wrote{}\n",
+        run.audit_records,
+        if run.audit_error.is_empty() {
+            String::new()
+        } else {
+            format!("; FAILED: {}", run.audit_error)
+        }
     ));
     if !run.accepts.is_empty() {
         let (p50, p95, max) = accept_figures(&run.accepts);

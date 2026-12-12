@@ -25,7 +25,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--receive-window START,END] [--memory-series] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--then FILE ...] [--receive-window START,END] [--memory-series] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -455,7 +455,7 @@ fn run_drill(args: &Args, drill: &oa_regional_session::scale_drill::Drill) -> Ex
 /// with the scope drawn on every update (OA-REG-097). With `--gate`, exit 1 when it fails.
 fn whole_nas(args: &Args) -> ExitCode {
     use oa_regional_measure::whole_nas::{
-        failures, report, run_whole_nas_file_with_plans, write_memory_tsv, write_updates_csv,
+        failures, report, run_whole_nas_days_with_plans, write_memory_tsv, write_updates_csv,
         Limits, WholeNasConfig, FRAME_SIZE,
     };
     let Some(clip) = &args.clip.clip else {
@@ -512,8 +512,11 @@ fn whole_nas(args: &Args) -> ExitCode {
             None => None,
         },
     };
+    let mut clips = vec![clip.clone()];
+    clips.extend(args.clip.then.iter().cloned());
     let run =
-        match run_whole_nas_file_with_plans(&config, clip, &args.clip.sfdps, args.receive_window) {
+        match run_whole_nas_days_with_plans(&config, &clips, &args.clip.sfdps, args.receive_window)
+        {
             Ok(run) => run,
             Err(message) => {
                 eprintln!("run failed: {message}");
@@ -596,6 +599,10 @@ fn main() -> ExitCode {
         return whole_nas(&args);
     }
     stage_clock::set_enabled(args.stages);
+    if !args.clip.then.is_empty() {
+        eprintln!("regional-scale-load: --then needs --whole-nas");
+        return ExitCode::from(2);
+    }
     if let Some(clip) = &args.clip.clip {
         let mci = match &args.clip.mci_config {
             Some(path) => match oa_regional_session::cli::read_guarded(
@@ -772,6 +779,22 @@ mod tests {
         assert!(args.render);
         assert_eq!(args.seconds, 7);
         assert!(parse(&[]).unwrap().clip.clip.is_none());
+    }
+
+    // Derivation: `--then` adds the clips of the days after `--clip`, in the order given, and
+    // there are none without it.
+    // REQ: OA-REG-097
+    #[test]
+    fn then_adds_the_later_days_in_order_and_there_are_none_without_it() {
+        let args = parse(&["--whole-nas", "--clip", "a", "--then", "b", "--then", "c"]).unwrap();
+        let then: Vec<&std::path::Path> = args.clip.then.iter().map(|p| p.as_path()).collect();
+        assert_eq!(then, [std::path::Path::new("b"), std::path::Path::new("c")]);
+        assert!(parse(&["--whole-nas", "--clip", "a"])
+            .unwrap()
+            .clip
+            .then
+            .is_empty());
+        assert!(parse(&["--then"]).is_err());
     }
 
     // REQ: OA-REG-097

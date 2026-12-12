@@ -308,6 +308,8 @@ fn the_response_part_has_a_limit_on_the_first_display_and_one_on_acceptance() {
             log_line: String::new(),
             audited_split: String::new(),
             accepts: vec![accept_ms * 1_000_000; 10],
+            audit_records: 0,
+            audit_error: String::new(),
         }
     };
     assert!(passes(&made(5, 1_900)));
