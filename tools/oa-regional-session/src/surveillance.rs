@@ -5218,6 +5218,14 @@ pub(crate) fn route_conform_enabled(s: &Surveillance) -> bool {
     s.route_conform.is_some()
 }
 
+/// The route conformance's lateral limit in metres, `None` when it is off. The conflict probe
+/// derives a flight's active leg with it, so the two nets read one limit.
+pub(crate) fn route_conform_limit_m(s: &Surveillance) -> Option<f64> {
+    s.route_conform
+        .as_ref()
+        .map(|route| route.lateral_limit_m())
+}
+
 /// What the route conformance did on the newest cutoff, `None` when it is off.
 pub(crate) fn route_conform_last(s: &Surveillance) -> Option<crate::route_conform::CutoffWork> {
     s.route_conform.as_ref().map(|route| route.last())

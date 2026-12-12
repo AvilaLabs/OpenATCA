@@ -14,7 +14,7 @@ use oa_fixm::{clear_events, new_events, parse_iso_ms, Decoder, Events, Limits};
 use oa_flight::{
     flight_get, flights_claiming_address, key_gufi, view_of, FlightConfig, Op, ALT_NIL, ALT_SIMPLE,
     ALT_VFR, OP_ADDRESS, OP_ASSIGN, OP_DEPART, OP_DOUBT, OP_HO_ACCEPT, OP_HO_INITIATE,
-    OP_HO_RETRACT, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
+    OP_HO_RETRACT, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
 };
 use oa_flight_sfdps::{
     lag_quantile_s, recordings_in, replay_sfdps, replay_sfdps_timed_counted, row_ops,
@@ -100,6 +100,46 @@ fn a_full_message_makes_the_plan_altitude_owner_address_and_identity_operations(
     );
     assert_eq!(st.rows, 1);
     assert_eq!(st.ops.iter().sum::<u64>(), ops.len() as u64);
+}
+
+// Derivation: a message that states the plan active or proposed is the flight source still
+// holding the flight, so it makes one liveness operation with the message's own time and none of
+// the plan fields; one that states it completed, or states no status, makes none.
+// REQ: OA-REG-002
+#[test]
+fn a_message_stating_the_plan_active_or_proposed_makes_one_liveness_operation_of_its_time() {
+    let at = parse_iso_ms(b"2030-01-02T03:04:05.678Z").unwrap();
+    for status in ["ACTIVE", "PROPOSED"] {
+        let mut st = AdapterStats::default();
+        let body = format!(r#"<flightStatus fdpsFlightStatus="{status}"/>"#);
+        let ops = ops_of(
+            &doc(&msg("TH", "2030-01-02T03:04:05.678Z", &body)),
+            1_000,
+            &mut st,
+        );
+        let live: Vec<&Op> = ops.iter().filter(|o| o.kind == OP_LIVE).collect();
+        assert_eq!(live.len(), 1, "{status}: {ops:?}");
+        assert_eq!(live[0].ts_ms, at);
+        assert_eq!(live[0].seen_ms, 1_000);
+        assert_eq!(st.ops[usize::from(OP_LIVE)], 1);
+        // It follows the plan operation, so the flight exists when it is applied.
+        let set = ops.iter().position(|o| o.kind == OP_SET_PLAN).unwrap();
+        let at_live = ops.iter().position(|o| o.kind == OP_LIVE).unwrap();
+        assert!(set < at_live);
+    }
+    for body in [
+        r#"<flightStatus fdpsFlightStatus="COMPLETED"/>"#,
+        r#"<flightStatus fdpsFlightStatus="CANCELLED"/>"#,
+        r#"<flightIdentification aircraftIdentification="ABC123" computerId="123"/>"#,
+    ] {
+        let mut st = AdapterStats::default();
+        let ops = ops_of(
+            &doc(&msg("TH", "2030-01-02T03:04:05.678Z", body)),
+            1_000,
+            &mut st,
+        );
+        assert!(ops.iter().all(|o| o.kind != OP_LIVE), "{body}: {ops:?}");
+    }
 }
 
 // REQ: OA-FLT-018

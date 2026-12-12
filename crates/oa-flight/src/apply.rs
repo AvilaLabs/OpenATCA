@@ -10,14 +10,14 @@ use crate::types::{
     ALT_BLOCK, ALT_MAX_FT, ALT_MIN_FT, ALT_NIL, ALT_NONE, ALT_SIMPLE, ALT_VFR, ALT_VFR_ON_TOP_PLUS,
     C_ADDRESS_TWICE, C_PLAN_CHANGED, C_PLAN_REFILED, C_TFMS_KEY_TWICE, DOUBT_ALL, DOUBT_ASSIGNED,
     DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER, DOUBT_REQUESTED, DOUBT_STATUS, F_ADDRESS,
-    F_ASSIGNED, F_HANDOFF, F_IDENTITY, F_INTERIM, F_OWNER, F_REQUESTED, F_TYPE, HO_ACCEPTED,
-    HO_NONE, HO_OFFERED, KEY_GUFI, KEY_TFMS, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL,
-    OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
-    OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST,
-    OP_SET_PLAN, OP_TYPE, R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT,
-    R_HANDOFF_PENDING, R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL,
-    R_TERMINAL, R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DEPARTED,
-    ST_DROPPED, ST_NONE, ST_PROPOSED,
+    F_ASSIGNED, F_HANDOFF, F_IDENTITY, F_INTERIM, F_LIVE, F_OWNER, F_REQUESTED, F_TYPE,
+    HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_GUFI, KEY_TFMS, LIVE_STEP_MS, MAX_VIEWS, OP_ADDRESS,
+    OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT,
+    OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM,
+    OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE, R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION,
+    R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT,
+    R_STALE, R_TABLE_FULL, R_TERMINAL, R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED,
+    ST_COMPLETED, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
 };
 
 /// An operation of this kind on this flight at these times, every other part blank.
@@ -302,6 +302,7 @@ fn apply_at(t: &mut FlightTable, op: &Op, avail: i64) -> Outcome {
         OP_ADDRESS => address_op(t, slot, op, avail),
         OP_IDENTITY => identity_op(t, slot, op, avail),
         OP_TYPE => type_op(t, slot, op, avail),
+        OP_LIVE => live_op(t, slot, op, avail),
         OP_DOUBT => doubt_op(t, slot, op),
         _ => Err(R_BAD_KEY),
     };
@@ -784,6 +785,29 @@ fn type_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<bool, 
         if let Some(s) = g.stamps.get_mut(F_TYPE) {
             *s = stamp_of(op, avail);
         }
+    }
+    Ok(true)
+}
+
+/// The flight source still reports the flight at `op.ts_ms`. The stamp moves, and the operation is
+/// applied, only for a time at least [`LIVE_STEP_MS`] after the stamp (the first one for a flight
+/// always); a nearer, equal or earlier time is a restatement: it changes nothing and does not
+/// move the stamp back. No plan field is read or written.
+fn live_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<bool, u8> {
+    if op.ts_ms <= 0 {
+        return Err(R_BAD_VALUE);
+    }
+    let f = *t.flights.get(slot as usize).ok_or(R_UNKNOWN_FLIGHT)?;
+    let held = f.stamps.get(F_LIVE).ok_or(R_BAD_VALUE)?;
+    if held.avail_ms != 0 && op.ts_ms.saturating_sub(held.ts_ms) < LIVE_STEP_MS {
+        return Ok(false);
+    }
+    if let Some(s) = t
+        .flights
+        .get_mut(slot as usize)
+        .and_then(|g| g.stamps.get_mut(F_LIVE))
+    {
+        *s = stamp_of(op, avail);
     }
     Ok(true)
 }

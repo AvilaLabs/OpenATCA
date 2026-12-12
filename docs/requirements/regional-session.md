@@ -6,6 +6,32 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 
 - **OA-REG-001** Authoritative normalized flight updates execute actual flight operations; offer and acceptance preserve current ownership, and only a valid take transfers it. Clearances and stale refusals retain source evidence.
 - **OA-REG-002** Track/flight joins use positive full aircraft addresses and retain all claimants; ambiguous joins and future snapshots cannot select a flight for prediction.
+  - **A flight message that is not a restatement renews the flight's lease (row w2-51).** A flight is held current for
+    the join by the receipt of the last flight message that changed the flight table (`Outcome::Applied`) and was itself
+    current (its source time within the tracker's drop time, 120 s, of its receipt). A message that restates what the
+    table holds never renews it, and nothing below changes that (tests
+    `stale_same_value_flight_restatement_cannot_refresh_identity_lease` and
+    `flight_lease_uses_raw_receipt_at_the_120_second_freshness_boundary` stand as they were). The SFDPS adapter now makes,
+    for each message that states the plan proposed or active, one liveness operation (`OP_LIVE`, input-log flight
+    operation tag 19, wire word `LIVE`) with the message's own time and no plan field: the flight source still reports
+    the flight. The flight table applies it only when its time is at least 10 s (`LIVE_STEP_MS`, **ours**) after the
+    time of the last one applied for the flight; a time that is equal, less than 10 s later or earlier restates
+    (`Unchanged`) and never moves the stamp back. A flight that has ended takes none (refused as terminal and counted).
+    The source for the two numbers working together: in the 10 December 2026 hour the position report `TH` of an active
+    ZJX flight came every 11.0 s at the median of 250,852 gaps (95th percentile 34.5 s, 263 gaps over 120 s), so a step
+    of 10 s keeps the operations to about one for each flight each 10 s while the 120 s lease is renewed many times over;
+    the plan-bearing kinds come every 116 to 283 s at the median and could not hold a 120 s lease. 96.8 per cent of
+    consecutive `TH` rows of a flight carry a later time, 3.2 per cent an earlier one (out of order, restated, so never
+    renewing) and 10 an equal one. The wire word is additive: an old reader refuses the tag by name
+    (`UnknownTag("flight operation", 19)`) and a log with none reads as it did. The input log's header magic and the
+    frame-state version are not changed, as for the aircraft-type operation (tag 18). The flight record grew from 800 to
+    816 bytes and the operation count from 20 to 21; the digests and reserved-byte pins that move are listed with the
+    change. Tests: `a_later_flight_source_message_renews_the_lease_and_a_restatement_does_not` (a later time renews; an
+    equal time, one 9.999 s later and an earlier one do not and the stamp does not move back; exactly 10 s later does; a
+    time 10 s later but older than the drop time at its receipt is applied and leaves the lease),
+    `a_liveness_time_is_applied_only_when_ten_seconds_later_and_never_moves_the_stamp_back`,
+    `liveness_never_changes_a_plan_field`, `a_flight_whose_plans_ended_takes_no_liveness`, and the adapter's
+    `a_message_stating_the_plan_active_or_proposed_makes_one_liveness_operation_of_its_time`.
 - **OA-REG-003** Surveillance and route events cannot manufacture flight identity bindings. Flight source/availability timestamps require exact millisecond precision rather than silent truncation.
 - **OA-REG-004** All collection capacities and overflow counters remain visible. Each completed frame uses the same emitted observed state epoch for actual conflict alerting and scope, with flight and route evidence frozen at its receipt cutoff.
 - **OA-REG-005** Bounded filed route text retains its exact bytes and provenance. Reconstructing the admitted prefix gives identical subsystem evidence; later amendments cannot change earlier frames.
@@ -266,6 +292,24 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   cycle is never reported clear. While any pair is left out, the safety banner shows
   `PROBE DEGRADED: <n> PAIRS NOT EVALUATED`. While special-use volumes are not loaded, it shows
   `PROBE: SUA NOT LOADED (<k>)`.
+  - **The active leg (row w2-51, ours).** The trajectory predictor needs the next fix of the route a flight is flying to
+    (an `ActiveRouteCursor`). SFDPS names none, and no recorded or demo path sets one: only a Route-source
+    `ActiveCursor` event does, and only tests make it. When the source sent no cursor for a flight, the probe derives
+    one from the track against the route the flight holds (`active_leg`, one pure function): the leg holding the point
+    of the route nearest the track, by the route conformance's own search (`oa_route_conform::nearest_on_route`) and
+    its own lateral limit (read from the session's conformance setup, not a second value), so the probe and conformance
+    cannot disagree about the leg. A track conformance would not judge (behind the first point, beyond the last) or
+    would call off route (its distance less its own 95 percent radius over the limit) has no leg; the cursor stays
+    missing and the probe answers `ActiveLegUnknown`, never a guess. A track nearest a point of the route is on the leg
+    that begins there. With the conformance off there is no limit and no derived cursor. A source cursor, when one is
+    held, is used as it was. A flight keeps the leg it was given the last cycle, for the same route text, while its
+    track is still inside that leg, not past its end, not off route and not nearer another leg by more than 1,000 m
+    (`LEG_HOLD_MARGIN_M`, **ours**: a track's position noise is hundreds of metres and the limit kilometres). The held
+    legs are rebuilt each cycle from the active flights, so they never exceed one cycle's flights. The cursor carries
+    the track's newest source time as its source time and the cycle's cutoff as its availability. Tests (`active_leg`
+    and `a_flight_with_no_source_cursor_is_given_the_leg_its_track_is_on_or_none`): a track inside a leg, at a point, off
+    route, behind the first point and beyond the last, the margin, past the end of a held leg, and the predictor going on
+    only with a derived leg.
 - **OA-REG-074** A pair that the probe's prefilters leave out (the cell index, the whole-horizon box test
   and the per-segment box test) is one the full probe would report clear. Skipping a segment inside the
   probe never changes any value the probe reports. Each prefilter's reach is derived from the probe's

@@ -17,7 +17,8 @@ use oa_fixm::{
 use oa_flight::{
     Op, Outcome, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT,
     OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE,
-    OP_IDENTITY, OP_INTERIM, OP_NAMES, OP_OWNER, OP_REQUEST, OP_SET_PLAN, R_COUNT, R_NAMES,
+    OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_NAMES, OP_OWNER, OP_REQUEST, OP_SET_PLAN, R_COUNT,
+    R_NAMES,
 };
 
 pub const COMPATIBILITY_HEADER: &str = "H2-COMPATIBILITY-1\tscope=SFDPS-decoder-adapter-replay-compatibility\tindependent_predictions=not-measured\tindependent_agreement_denominator=not-observable";
@@ -251,6 +252,9 @@ fn expected_contributors(events: &Events, row: usize) -> [u64; OP_COUNT] {
                     0
                 };
             add(OP_SET_PLAN, fields);
+            // The message that states the plan proposed or active is the flight source still
+            // holding the flight (its time is the flight's liveness).
+            add(OP_LIVE, mask(&[Field::Status]));
             if valid(Field::DepartureActual) && status == STATUS_ACTIVE {
                 add(OP_DEPART, mask(&[Field::Status, Field::DepartureActual]));
             }
@@ -1319,6 +1323,7 @@ mod tests {
         compat.observe_row(&events, 0, &ops).unwrap();
         for kind in [
             OP_SET_PLAN,
+            OP_LIVE,
             OP_DEPART,
             OP_ASSIGN,
             OP_INTERIM,

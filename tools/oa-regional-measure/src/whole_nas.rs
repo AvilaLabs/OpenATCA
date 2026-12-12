@@ -295,6 +295,7 @@ pub fn whole_nas_runtime_with_pairs(
     };
     regional_enable_mci(&mut runtime, &crate::mci_session::parse_config(MCI_CONFIG)?)?;
     regional_enable_route_conform(&mut runtime, ROUTE_SETUP)?;
+    oa_regional_session::runtime::regional_enable_association_tally(&mut runtime)?;
     // The scope's cached background is a second frame of pixels held to draw a little faster; the
     // run gives it up and draws every frame whole, to the same pixels.
     if !keep_background_cache {
@@ -1116,6 +1117,7 @@ pub fn run_whole_nas_events(
         route_text: crate::whole_nas_plans::RouteTextReport {
             counts: runtime.nas_route_counts().clone(),
             conform: regional_route_conform_totals(runtime).unwrap_or_default(),
+            association: oa_regional_session::runtime::regional_association_tally(runtime)?,
         },
     })
 }

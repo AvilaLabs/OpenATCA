@@ -14,7 +14,7 @@ use oa_fixm::{new_events, Decoder, Field, Limits as FixmLimits};
 use oa_flight::{
     Alt, ALT_NIL, ALT_SIMPLE, DOUBT_ALL, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT,
     OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_INITIATE, OP_HO_TAKE, OP_HO_UPDATE,
-    OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE,
+    OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE,
 };
 use oa_flight_sfdps::{row_ops_with_doubt, AdapterStats as SfdpsAdapterStats, MAX_OPS_PER_MESSAGE};
 use oa_quarantine::{
@@ -3110,6 +3110,7 @@ fn normalized_flight_operation(
             }
         }
         OP_ADDRESS => FlightOperation::SetAddress,
+        OP_LIVE => FlightOperation::Live,
         OP_TYPE if oa_flight::type_designator_valid(&aircraft_type) => {
             FlightOperation::SetAircraftType {
                 code: aircraft_type,
@@ -3528,6 +3529,7 @@ fn append_recorded_event_payload(
                     )
                 }
                 FlightOperation::SetAddress => write!(out, "\tADDRESS"),
+                FlightOperation::Live => write!(out, "\tLIVE"),
                 FlightOperation::SetAircraftType { code } => {
                     if !oa_flight::type_designator_valid(&code) {
                         return Err(AdapterError::InvalidField);

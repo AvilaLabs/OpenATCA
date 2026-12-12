@@ -1647,6 +1647,10 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
 // Re-pinned (9 Dec 2026, row w2-62) for the new frame fields `ca_rate_unknown_causes` and `ca_rate_outcomes`: dumping the
 // frame text on the base and on this change, the only difference is those two arrays; the text hashes move with them and
 // the rendered-frame hashes are unchanged.
+// Re-pinned (12 Dec 2026, OA-REG-002) for the flight liveness operation: the flight statistics in the frame
+// text gained 13 slots in `refused_by_operation_reason` (the operation count 20 to 21). Checked by hashing
+// the new frame text of each of the six frames with the last 13 values of that one array removed: every
+// hash equals the one recorded before this change; the rendered-frame hashes are unchanged.
 // REQ: OA-REG-014
 #[test]
 fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
@@ -1723,12 +1727,12 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
     // box. The first five values move (both columns); unknown_flight draws none and is unchanged. Cut proof: with the `!`
     // glyph removed from `font.rs` the values before this change come back exactly (checked).
     let expected: [&str; 6] = [
-        "baseline 97b3f28bdf4fc1fc08b99d2ac402a3afd45657cbdabca716ca3aaf96d4f21ecb 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "opt_in 1b00ec0c1ba9d0836fe7d0e2cce51822b88427d41fb64b504b3cf86579c22f11 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "mismatched_key 465794c9446f19d5fce83d66e853103f2389d3cde651bef42b91087ae898b088 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "duplicate 8b3cb8fc8850fa0f5a56c28d606779fe13e81e595696823c7985cb273ab40876 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "plan_changed 96a3f6fa4d6771b66dbd48260d9d213e2f2d1aead9aa7f3196e5a884d3912854 3042088ae882673d1dd55a36493f70366665c810fbffd061bb20e0ffc3011d6e",
-        "unknown_flight 65f743ab4dafe616b67e020c9c46aa1884195194a35ac7b0afe57864927704ae a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
+        "baseline 278c040bde9a7b06004d0b9f7d2bf97cf80cc8153ca6cf8c852470354a6ca9ae 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "opt_in 9e8fd122101a89534c87202558d03b5c6c02c75568e6acb9f019d0f17b90a20b 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "mismatched_key db3ec7738fa97ea7cc50d6e8291761b44e45e888e25c6c3d19638645b0a93e8d 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "duplicate d474bf288a63997568de2b02c8e30849d1b789761f70ccabf246fbb9fcfb23d2 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "plan_changed dbca301d2439d08a3a300fdbbd29670fa6e9ab51bad875224424184b7831dc7a 3042088ae882673d1dd55a36493f70366665c810fbffd061bb20e0ffc3011d6e",
+        "unknown_flight 4b763694f20c32ef546722285ecf127d6f341fa033ec9329c3df96924e0b69c5 a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
 }

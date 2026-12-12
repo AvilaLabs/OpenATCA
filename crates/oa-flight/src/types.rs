@@ -154,8 +154,11 @@ pub const F_HANDOFF: usize = 4;
 pub const F_ADDRESS: usize = 5;
 pub const F_IDENTITY: usize = 6;
 pub const F_TYPE: usize = 7;
+/// The newest source message time counted as the flight source still holding the flight
+/// ([`OP_LIVE`]); it is no plan field.
+pub const F_LIVE: usize = 8;
 /// Number of stamped fields.
-pub const F_COUNT: usize = 8;
+pub const F_COUNT: usize = 9;
 
 /// One flight's record.
 // A3 exception, recorded: one array of structs, because every operation reads and writes several
@@ -205,7 +208,7 @@ pub struct Flight {
     pub last_avail_ms: i64,
 }
 // Budget: held once per flight (tens of thousands live); read and written by every operation.
-const _: () = assert!(core::mem::size_of::<Flight>() == 800);
+const _: () = assert!(core::mem::size_of::<Flight>() == 816);
 
 /// The slot of a flight not in use.
 pub const FLIGHT_FREE: Flight = Flight {
@@ -300,8 +303,17 @@ pub const OP_DOUBT: u8 = 18;
 /// The aircraft type designator (`Op::aircraft_type`): 2 to 4 characters, A to Z and 0 to 9, the
 /// first a letter. A restated value changes nothing; a later one replaces it.
 pub const OP_TYPE: u8 = 19;
+/// The flight source still reports the flight: a message of it with this time. It changes no plan
+/// field. It is applied (the record changes) only when its time is at least [`LIVE_STEP_MS`]
+/// later than the time of the last one applied; an earlier, equal or nearer time restates and
+/// changes nothing, and never moves the stamp back.
+pub const OP_LIVE: u8 = 20;
+/// The least gap, in milliseconds, between two applied [`OP_LIVE`] times of a flight. Ours: it
+/// keeps the operations near one per flight per 10 s while a flight lease is 120 s, and a flight
+/// source message comes every 11.0 s at the median and 34.5 s at the 95th percentile.
+pub const LIVE_STEP_MS: i64 = 10_000;
 /// Number of operation codes.
-pub const OP_COUNT: usize = 20;
+pub const OP_COUNT: usize = 21;
 
 /// Display names, indexed by operation code.
 pub const OP_NAMES: [&str; OP_COUNT] = [
@@ -325,6 +337,7 @@ pub const OP_NAMES: [&str; OP_COUNT] = [
     "identity",
     "doubt",
     "aircraft_type",
+    "live",
 ];
 
 /// One operation on a flight, as plain data. A7.2: cold struct, size guard waived (built and
