@@ -199,8 +199,8 @@ pub struct RecordedAdapterCounts {
     pub sfdps_frames_over_capacity: u64,
     pub sfdps_rows_refused: u64,
     pub sfdps_rows_no_operations: u64,
-    /// Rows whose filed route text was not carried: not ASCII, over the event's 1,024 bytes, or
-    /// the row had no flight operation to name its GUFI.
+    /// Rows whose filed route text was not carried: not ASCII or holding a tab, over the 512
+    /// bytes an OA-RS row holds, or the row had no flight operation to name its GUFI.
     pub sfdps_route_text_unusable: u64,
     pub sfdps_no_status: u64,
     pub sfdps_operations_unusable: u64,
@@ -2895,8 +2895,12 @@ fn adapt_sfdps_frame(
                     {
                         *count = count.saturating_add(1);
                     }
-                    unsupported = true;
-                    refusal_reasons |= REASON_ALTITUDE_ROUTE_INVALID;
+                    // A requested altitude has no flight operation: the row's filed-route item
+                    // carries it (OA-FLT-073), so it no longer refuses the row. Still counted.
+                    if op.kind != OP_REQUEST {
+                        unsupported = true;
+                        refusal_reasons |= REASON_ALTITUDE_ROUTE_INVALID;
+                    }
                 }
             }
         }
@@ -2933,7 +2937,8 @@ fn adapt_sfdps_frame(
         let route_text = oa_fixm::route_text(&events, row);
         if !route_text.is_empty() {
             let usable = route_text.is_ascii()
-                && route_text.len() <= crate::input::MAX_FILED_ROUTE_BYTES
+                && !route_text.contains('\t')
+                && route_text.len() <= MAX_FILED_ROUTE_ROW_TEXT_BYTES
                 && pending
                     .last()
                     .is_some_and(|(last, _)| last.identity.flight_gufi != 0);
@@ -2943,10 +2948,6 @@ fn adapt_sfdps_frame(
                     if let Some(window) = text.get_mut(..route_text.len()) {
                         window.copy_from_slice(route_text.as_bytes());
                     }
-                    let plan_id = ops
-                        .iter()
-                        .find(|op| op.kind == OP_SET_PLAN)
-                        .map_or([0; 12], |op| op.plan_id);
                     let requested_altitude_ft = if events.requested_form.get(row).copied()
                         == Some(oa_fixm::ALT_FORM_SIMPLE)
                     {
@@ -2971,7 +2972,8 @@ fn adapt_sfdps_frame(
                         },
                         centre: last.centre,
                         kind: EventKind::FiledRoute {
-                            plan_id,
+                            // Empty: the runtime keys the route by the flight's own plan.
+                            plan_id: [0; 12],
                             meter_fix: [0; crate::input::MAX_LABEL_BYTES],
                             text_len: u16::try_from(route_text.len())
                                 .map_err(|_| AdapterError::CountOverflow)?,
@@ -3004,14 +3006,18 @@ fn adapt_sfdps_frame(
         // provenance retains the original stream/frame/row tuple independently.
         let source_message_id = *next_sequence;
         for (offset, (mut event, operation_index)) in pending.into_iter().enumerate() {
-            if event.identity.aircraft_address == 0 {
+            if event.identity.aircraft_address == 0 && event.source == SourceKind::Flight {
                 out.counts.unbound_flight_updates =
                     out.counts.unbound_flight_updates.saturating_add(1);
             }
             event.sequence = next_sequence
                 .checked_add(u64::try_from(offset).map_err(|_| AdapterError::CountOverflow)?)
                 .ok_or(AdapterError::CountOverflow)?;
-            event.source_message_id = Some(source_message_id);
+            // Only a flight operation carries the row's message id (the OA-RS row allows it
+            // on no other source); the route item is its own.
+            if event.source == SourceKind::Flight {
+                event.source_message_id = Some(source_message_id);
+            }
             out.events.push(event);
             out.provenance.push(EventProvenance {
                 source: frame.source,
@@ -3036,6 +3042,11 @@ fn adapt_sfdps_frame(
     }
     Ok(())
 }
+
+/// The longest route text the adapter carries: what leaves a filed-route row inside the 768-byte
+/// OA-RS line (the row's other fields take under 200 bytes), so that the serialized form of an
+/// import never refuses whole for one text. Under the event's own 1,024-byte cap. Ours.
+pub const MAX_FILED_ROUTE_ROW_TEXT_BYTES: usize = 512;
 
 // A7.2: cold normalized operation arguments, mirroring one decoded source operation.
 #[derive(Clone, Copy)]
@@ -3333,6 +3344,7 @@ fn serialize_recorded_event_row(event: &NormalizedEvent) -> Result<String, Adapt
         (SourceKind::Surveillance, EventKind::Ground) => ("SURVEILLANCE", "GROUND"),
         (SourceKind::Surveillance, EventKind::GroundUnknown) => ("SURVEILLANCE", "GROUND_UNKNOWN"),
         (SourceKind::Flight, EventKind::Flight(_)) => ("FLIGHT", "FLIGHT"),
+        (SourceKind::Route, EventKind::FiledRoute { .. }) => ("ROUTE", "FILED_ROUTE"),
         (SourceKind::Surveillance, EventKind::FeedState { .. }) => ("SURVEILLANCE", "FEED"),
         (SourceKind::Flight, EventKind::FeedState { .. }) => ("FLIGHT", "FEED"),
         _ => return Err(AdapterError::UnsupportedEvent),
@@ -3418,6 +3430,39 @@ fn append_recorded_event_payload(
         {
             write!(out, "\t{}\t{reason}", if available { "UP" } else { "DOWN" })
                 .map_err(|_| AdapterError::CountOverflow)?;
+        }
+        EventKind::FiledRoute {
+            plan_id,
+            meter_fix,
+            text_len,
+            text,
+            requested_altitude_ft,
+        } if event.source == SourceKind::Route && event.identity.aircraft_address == 0 => {
+            // A GUFI-only filed route: the plan id and the meter fix are `-` when empty.
+            let used = text
+                .get(..usize::from(text_len))
+                .filter(|used| !used.is_empty() && used.is_ascii() && !used.contains(&b'\t'))
+                .ok_or(AdapterError::InvalidField)?;
+            let named = |bytes: &[u8]| -> Result<String, AdapterError> {
+                if bytes.iter().all(|byte| *byte == 0) {
+                    Ok("-".to_owned())
+                } else {
+                    ascii_trimmed(bytes)
+                }
+            };
+            write!(
+                out,
+                "\t{}\t{}\t{}\t{}",
+                named(&plan_id)?,
+                named(&meter_fix)?,
+                core::str::from_utf8(used).map_err(|_| AdapterError::InvalidField)?,
+                if requested_altitude_ft == crate::input::NO_REQUESTED_ALTITUDE {
+                    "-".to_owned()
+                } else {
+                    requested_altitude_ft.to_string()
+                }
+            )
+            .map_err(|_| AdapterError::CountOverflow)?;
         }
         EventKind::Flight(op) if event.source == SourceKind::Flight => {
             match op {

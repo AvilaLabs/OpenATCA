@@ -272,6 +272,56 @@ pub fn sfdps_short_codes_adaptation() -> (RecordedAdaptation, i64) {
     )
 }
 
+/// One SFDPS message of the flight `11111111-2222-3333-4444-555555555555` (centre ZXX, address
+/// ABCDEF, plan FP7) carrying a filed route text and, when given, a requested altitude and an
+/// assigned altitude in feet.
+pub fn sfdps_route_text_adaptation(
+    route: &str,
+    requested_ft: Option<i32>,
+    assigned_ft: Option<i32>,
+) -> (RecordedAdaptation, i64) {
+    let altitude = |name: &str, ft: Option<i32>| {
+        ft.map_or_else(String::new, |ft| {
+            format!(r#"<{name}><simple uom="FEET">{ft}.0</simple></{name}>"#)
+        })
+    };
+    let xml = format!(
+        r#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX" source="TH" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi><flightPlan identifier="FP7"/><flightStatus fdpsFlightStatus="ACTIVE"/><flightIdentification aircraftIdentification="ABC123"/><aircraftDescription aircraftAddress="ABCDEF"/><agreed><route nasRouteText="{route}"/></agreed>{}{}<controllingUnit unitIdentifier="ZXX" sectorIdentifier="03"/></flight></message></ns5:MessageCollection>"#,
+        altitude("requestedAltitude", requested_ft),
+        altitude("assignedAltitude", assigned_ft),
+    );
+    let receipt_ms = oa_fixm::parse_iso_ms(b"2030-01-02T03:04:07.250Z").unwrap();
+    let receipt_ns = receipt_ms
+        .checked_mul(1_000_000)
+        .unwrap()
+        .checked_add(1)
+        .unwrap();
+    let frame = RecordedFrame {
+        source: RecordingSource::Sfdps,
+        stream_index: 0,
+        receipt_ns,
+        sequence: 1,
+        jms_timestamp_ms: receipt_ms,
+        mono_ns: None,
+        oaf_flags: 0,
+        byte_offset: 0,
+        skipped_before: 0,
+        kind: oa_feed::Kind::Message,
+        payload: xml.into_bytes(),
+    };
+    let payload_len = u64::try_from(frame.payload.len()).unwrap();
+    let counts = RecordingCounts {
+        total_frames: 1,
+        total_bytes: payload_len,
+        total_decoded_bytes: payload_len,
+        ..RecordingCounts::default()
+    };
+    (
+        adapt_recorded_frames(&[frame], counts, 8, *b"ZAU1").unwrap(),
+        receipt_ns,
+    )
+}
+
 pub fn adapt_no_baro_rows(rows: &[oa_adsb::Row], receipts: &[i64]) -> RecordedAdaptation {
     let frames: Vec<_> = rows
         .iter()

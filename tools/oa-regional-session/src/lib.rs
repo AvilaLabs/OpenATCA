@@ -138,6 +138,8 @@ pub use oa_regional_input::{
 // The shared clone and hash helpers stay crate-private here.
 use oa_regional_input::checkpoint;
 #[cfg(test)]
+mod nas_route_stage_tests;
+#[cfg(test)]
 mod recordings_runtime_tests;
 
 pub use input::{

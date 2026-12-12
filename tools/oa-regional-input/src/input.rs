@@ -715,9 +715,18 @@ fn parse_route(parts: &[&str]) -> Result<EventKind, InputError> {
     })
 }
 
+/// A filed route row: the plan id and the meter fix (`-` for none), the text, and optionally the
+/// requested altitude in feet (`-` or absent for none).
 fn parse_filed_route(parts: &[&str]) -> Result<EventKind, InputError> {
-    let plan_id = fixed_field::<12>(part(parts, 9)?)?;
-    let meter_fix = field::<MAX_LABEL_BYTES>(part(parts, 10)?)?;
+    let plan_id = match part(parts, 9)? {
+        "-" => [0; 12],
+        text => fixed_field::<12>(text)?,
+    };
+    let meter_fix = optional_field::<MAX_LABEL_BYTES>(part(parts, 10)?)?;
+    let requested_altitude_ft = match parts.get(12) {
+        None | Some(&"-") => NO_REQUESTED_ALTITUDE,
+        Some(text) => parse_i32(text)?,
+    };
     let route = part(parts, 11)?;
     if route.is_empty() || !route.is_ascii() || route.len() > MAX_FILED_ROUTE_BYTES {
         return Err(InputError::InvalidLabel);
@@ -732,7 +741,7 @@ fn parse_filed_route(parts: &[&str]) -> Result<EventKind, InputError> {
         meter_fix,
         text_len,
         text,
-        requested_altitude_ft: NO_REQUESTED_ALTITUDE,
+        requested_altitude_ft,
     })
 }
 
@@ -814,7 +823,7 @@ fn parse_event_kind(
             })
         }
         "ROUTE" if parts.len() == 12 => parse_route(parts)?,
-        "FILED_ROUTE" if parts.len() == 12 => parse_filed_route(parts)?,
+        "FILED_ROUTE" if parts.len() == 12 || parts.len() == 13 => parse_filed_route(parts)?,
         "CURSOR" if parts.len() == 12 => {
             let hex = part(parts, 10)?;
             if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -995,7 +1004,7 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
     }
     let address_required = matches!(
         kind_name,
-        "POS" | "GROUND" | "GROUND_UNKNOWN" | "COMMAND" | "ROUTE" | "FILED_ROUTE" | "CURSOR"
+        "POS" | "GROUND" | "GROUND_UNKNOWN" | "COMMAND" | "ROUTE" | "CURSOR"
     ) || (kind_name == "FLIGHT" && part(parts, 9)? == "ADDRESS");
     if aircraft_address == 0 && address_required {
         return Err(InputError::EmptyIdentity);

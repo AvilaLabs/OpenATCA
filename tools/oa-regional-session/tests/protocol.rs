@@ -118,7 +118,9 @@ fn filed_route_preserves_bounded_source_text_without_guessing_geometry() {
 // REQ: OA-REG-005
 #[test]
 fn rejects_filed_route_text_over_its_bound() {
-    let route = "X".repeat(257);
+    // The event holds 1,024 bytes of text, more than an OA-RS row can carry (768 bytes a line), so
+    // the line limit refuses first: a row of text over the bound never reaches the field check.
+    let route = "X".repeat(1025);
     let row = format!("v1\t1000000000\t900000000\t1\tROUTE\t00000000000000000000000000000385\tABC123\tZAU1\tFILED_ROUTE\tPLAN90100001\tDEST01\t{route}");
-    assert_eq!(parse_event_line(&row), Err(InputError::InvalidLabel));
+    assert_eq!(parse_event_line(&row), Err(InputError::RowTooLong));
 }

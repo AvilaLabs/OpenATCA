@@ -383,6 +383,8 @@ pub struct RouteConform {
     changed_now: Vec<u32>,
     /// Updates not judged, by the library's reason (see [`reason_index`]), since the start.
     not_judged: [u64; REASONS],
+    /// The session's decisions by kind.
+    totals: ConformTotals,
     /// Tracks with no association, since the start (also counted under `NoRoute`).
     no_association: u64,
     /// Updates the library refused for a route over its limit.
@@ -391,6 +393,21 @@ pub struct RouteConform {
     put_off_total: u64,
     /// Tracks the slot table had no room for.
     table_full: u64,
+}
+
+/// What the route conformance decided over the whole session, by kind of decision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConformTotals {
+    /// Updates judged against a route: no alert (`NoAlert`) or the alert raised or standing
+    /// (`OffRoute`). An update not judged is counted by its reason in `not_judged`.
+    pub judged_no_alert: u64,
+    pub judged_off_route: u64,
+    /// Alerts raised, and the ways they ended.
+    pub raised: u64,
+    pub ended_cleared: u64,
+    pub ended_route_changed: u64,
+    /// Updates not judged, by reason (see [`reason_index`]).
+    pub not_judged: [u64; REASONS],
 }
 
 /// The place of `reason` in the counts.
@@ -426,6 +443,7 @@ impl RouteConform {
             status: RouteStatus::default(),
             changed_now: Vec::with_capacity(max_tracks),
             not_judged: [0; REASONS],
+            totals: ConformTotals::default(),
             no_association: 0,
             refused_too_long: 0,
             put_off_total: 0,
@@ -452,6 +470,11 @@ impl RouteConform {
 
     pub fn no_association(&self) -> u64 {
         self.no_association
+    }
+
+    /// The session's decisions by kind.
+    pub fn totals(&self) -> ConformTotals {
+        self.totals
     }
 
     pub fn refused_too_long(&self) -> u64 {
@@ -536,6 +559,26 @@ impl RouteConform {
         let update = result?;
         if update.raised && !slot.alert {
             slot.raised_turn = self.cutoff;
+            self.totals.raised = self.totals.raised.saturating_add(1);
+        }
+        match update.ended {
+            Some(AlertEnd::Cleared) => {
+                self.totals.ended_cleared = self.totals.ended_cleared.saturating_add(1);
+            }
+            Some(AlertEnd::RouteChanged) => {
+                self.totals.ended_route_changed =
+                    self.totals.ended_route_changed.saturating_add(1);
+            }
+            None => {}
+        }
+        match update.verdict {
+            Verdict::NoAlert => {
+                self.totals.judged_no_alert = self.totals.judged_no_alert.saturating_add(1);
+            }
+            Verdict::OffRoute => {
+                self.totals.judged_off_route = self.totals.judged_off_route.saturating_add(1);
+            }
+            Verdict::NotJudged(_) => {}
         }
         slot.alert = update.raised;
         if update.ended == Some(AlertEnd::RouteChanged) && self.changed_now.len() < self.max_tracks
@@ -544,6 +587,9 @@ impl RouteConform {
         }
         if let Verdict::NotJudged(reason) = update.verdict {
             self.count(reason);
+            if let Some(count) = self.totals.not_judged.get_mut(reason_index(reason)) {
+                *count = count.saturating_add(1);
+            }
         }
         Ok(())
     }

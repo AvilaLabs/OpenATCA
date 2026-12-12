@@ -5223,6 +5223,13 @@ pub(crate) fn route_conform_last(s: &Surveillance) -> Option<crate::route_confor
     s.route_conform.as_ref().map(|route| route.last())
 }
 
+/// What the route conformance decided over the session, by kind, `None` when it is off.
+pub(crate) fn route_conform_totals(
+    s: &Surveillance,
+) -> Option<crate::route_conform::ConformTotals> {
+    s.route_conform.as_ref().map(|route| route.totals())
+}
+
 /// The tracks that hold an altitude-conformance memory, which is the set the level bust alert
 /// judges: a track has one only when its flight has an assigned or interim altitude.
 pub(crate) fn alt_conform_tracks(s: &Surveillance) -> usize {

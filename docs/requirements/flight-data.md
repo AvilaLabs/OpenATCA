@@ -468,8 +468,45 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
   - **A name with several candidates and no route context** takes the candidate nearest the previous resolved point (the
     departure airport for the first) by geodesic distance (WGS84, `oa-geo`), and the choice, its token, candidate count and
     distance are returned as evidence; two candidates whose distances differ by under 1 NM (1,852 m) refuse the route as
-    ambiguous. This is ours: an ICAO Item 15 route keeps refusing such a name (`AmbiguityPolicy::Refuse`).
-  - **A fix-radial-distance** (`PIE353066`) needs the navaid's magnetic variation and a point of the snapshot at the
-    computed position (OA-NAM-038). The snapshot holds neither, so such a route is refused for the missing variation.
+    ambiguous, unless the two lie within 1 NM of each other (one place, such as a VOR and the DME at its site: either gives
+    the same route). This is ours: an ICAO Item 15 route keeps refusing such a name (`AmbiguityPolicy::Refuse`).
+  - **A fix-radial-distance** (`PIE353066`: the fix, a three-digit magnetic bearing, a three-digit distance in nautical
+    miles) is the point at the true bearing and distance from the navaid (WGS84, `oa-geo`, the same geodesy as the rest of
+    the route). The true bearing is the magnetic bearing plus the navaid's magnetic variation, east positive. The variation
+    is the navaid's own, taken from the NASR `NAV_BASE` record of that navaid: `MAG_VARN` (degrees), `MAG_VARN_HEMIS` (`E` or
+    `W`) and `MAG_VARN_YEAR` (the epoch, kept with the value). It is never taken from a model of the field and never from
+    another row; a navaid whose record gives none has none, and the radial is refused for the missing variation. The
+    variations of a route-reference snapshot are written beside it (`<snapshot>.variations`, named for the snapshot's SHA-256,
+    one line per navaid with its source line), since the snapshot has no column for them; a file for another snapshot is an
+    error. The navaid of a record is the snapshot's navaid of the same identifier and a navaid kind within 1 NM of the
+    record's position (ours: the pairing rule).
+  - **A coordinate point** is one kind of `RouteStep` and of `ConvertedRoute` point (`RouteSource::Coordinate`, class
+    `COORDINATE_POINT_CLASS`), shared by a latitude and longitude and by a radial-distance fix; it carries its token as its
+    identifier and its position in 1e-7 degrees. `resolve_icao_item15` makes the same point for a latitude and longitude with
+    no snapshot point at it, where it refused it before: a position that names no row is a position, not a lookup failure.
+  - **The national route reference** is the snapshot built with `oa-adapt build --route-reference`: every NASR
+    fix, navaid and airport with its position, every airway as its ordered fix list with its minimum enroute altitudes, and the
+    procedures of the cycle's CIFP for the area's airports. It is for resolving route text only, and is the NASR cycle
+    effective 29 October 2026 (CIFP 2610 of the same date); it is 8.7 MB. The resolved route keeps every point of the text;
+    route conformance and the conflict probe use the part of it they need. Ours: the scope name, and the rule that an airway
+    is read in its coded direction (a route against it is refused: the model carries no opposite-direction constraint).
+  - **A SID or STAR the snapshot holds no procedure for** (an airport outside the area's CIFP) is dropped from the end of the
+    text it names, only when the rest of the text resolves without it, and the drop is returned with the route. The route is
+    then the part of the filed route between the procedures. Ours: the rule.
+  - **The runtime attach.** A filed route event (`EventKind::FiledRoute`, source Route) whose text has no colon is NAS route
+    text. It names no aircraft address of its own: the route is keyed by the flight's own full key from the flight table,
+    found by the GUFI, and a text for a GUFI the table does not hold is quarantined and counted (`route_for_unknown_flight`).
+    The level of its airways is the plan's requested altitude (`requested_altitude_ft` of the event, the simple form of
+    `requestedAltitude`), else the flight's assigned altitude when it is one simple value, else none (then airways are
+    refused); which was used is counted (`level_requested`, `level_assigned`, `level_neither`). A text the resolver refuses
+    is counted by the refusal's name and leaves the flight with no route from it (a fence of the refusal keeps an older route
+    from standing as current). The event's text cap is 1,024 bytes (`MAX_FILED_ROUTE_BYTES`; the measured longest of the hour
+    is 305), and the adapter carries a text only up to 512 bytes (`MAX_FILED_ROUTE_ROW_TEXT_BYTES`) so its OA-RS row stays
+    inside the 768-byte line; a text it does not carry is counted (`sfdps_route_text_unusable`).
   - **Limits.** A text over `MAX_NAS_ROUTE_TEXT_BYTES` (1,024: three times the 305-byte longest text of that hour; ours) or
     with a byte outside printable ASCII is refused. Names the reason of each refusal (`NasRouteReason::name`).
+  - **Sources.** NASR 29 October 2026 subscription files `FIX_BASE`, `NAV_BASE`, `APT_BASE`, `AWY_BASE`, `AWY_SEG_ALT` (FAA
+    National Airspace System Resources, CSV distribution; `MAG_VARN`, `MAG_VARN_HEMIS`, `MAG_VARN_YEAR` of `NAV_BASE`); the
+    NAS route text from the SFDPS `agreed/route@nasRouteText` (FIXM 3.0 NAS extension); the radial-distance form and the
+    airway and procedure forms from the FAA flight-plan route grammar as OA-NAM-038 cites it. Everything marked ours above is
+    ours, with its reason beside it.

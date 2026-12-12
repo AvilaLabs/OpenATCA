@@ -5641,6 +5641,13 @@ pub fn regional_route_conform_last(
     surveillance::route_conform_last(&runtime.surveillance)
 }
 
+/// What the route conformance decided over the session, by kind, `None` when it is off.
+pub fn regional_route_conform_totals(
+    runtime: &RegionalRuntime,
+) -> Option<crate::route_conform::ConformTotals> {
+    surveillance::route_conform_totals(&runtime.surveillance)
+}
+
 /// The tracks the level bust alert has a memory of on the newest cutoff: those whose flight has
 /// an assigned or interim altitude (OA-REG-097).
 pub fn regional_level_bust_tracks(runtime: &RegionalRuntime) -> usize {

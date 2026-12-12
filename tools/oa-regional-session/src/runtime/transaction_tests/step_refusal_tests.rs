@@ -42,7 +42,7 @@ fn ground_unknown(second: i64, sequence: u64, address: u32) -> NormalizedEvent {
 fn filed_route(second: i64, sequence: u64, gufi: u128) -> NormalizedEvent {
     let receipt_ns = second * SECOND;
     parse_event_line(&format!(
-        "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tROUTE\t{gufi:032x}\tABCDEF\tZAU1\tFILED_ROUTE\tPLAN00000001\tFIXB\tNOT A ROUTE"
+        "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tROUTE\t{gufi:032x}\tABCDEF\tZAU1\tFILED_ROUTE\tPLAN00000001\tFIXB\tNOT A:ROUTE"
     ))
     .unwrap()
 }

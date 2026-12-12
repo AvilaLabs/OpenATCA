@@ -1026,17 +1026,56 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     with it; an offer and an update were unsupported. An offer (event INITIATION), an update, an acceptance and a take-control
     now map to the handoff operation of the flight table with the receiving or accepting unit, checked as the controlling
     unit is (a unit code and a sector code). A retraction and a failure name no unit and the engine refuses one that does not
-    name the offering unit; a requested altitude has no normalized form: they stay unsupported, and a row that holds one is
-    refused whole as before (counted per kind in `sfdps_unsupported_operations`).
-  - **The SFDPS route is not usable as it stands (row w2-51, finding).** The route of flight is the element
+    name the offering unit; a requested altitude has no normalized form: it stays unsupported and counted per kind in
+    `sfdps_unsupported_operations`, but no longer refuses its row (ours, OA-FLT-073: the row's filed-route item carries the
+    simple requested altitude, and a row refused whole lost its route text).
+  - **The SFDPS route reaches the runtime (row w2-51, OA-FLT-073).** The route of flight is the element
     `agreed/route@nasRouteText` (for example `KMSP./.STL.J151.GETME..VLKNN..MGMRY..ACORI..BULZI.Q81.NICKI..PLYER.TYNEE4.KRSW/1626`),
-    decoded by `oa-fixm`. In the hour 729 of the 1,306 ZJX plans carry one (1,259 rows, 977 distinct texts). The route
-    store reads only the identity-qualified instruction grammar of `parse_route_steps` (`FIX:`, `DCT:`, `AWY:`,
-    `PROC:` tokens with region and class, no name resolved by preference). Of the 977 texts, **0 parse**: 976 are
-    `UnknownToken` and 1 is over the 256-byte route bound (305 bytes). Mapping them needs a translation from route
-    text names (fixes, airways with their entry and exit fixes, procedures, radial-distance fixes such as `PIE353066`,
-    latitude and longitude, the `/hhmm` suffix) to full identities in the snapshot, which the grammar refuses to
-    guess; that translator is a design decision and is not built. No route reaches the runtime until it is.
+    decoded by `oa-fixm`. In the hour 729 of the 1,306 ZJX plans carry one (1,259 rows, 977 distinct texts; the longest is
+    305 bytes). The SFDPS adapter now makes each of them a filed-route item of the Route source after the row's flight
+    operations, keyed by the GUFI alone and carrying the plan's simple requested altitude; the runtime finds the flight's
+    own full key in its table, resolves the text by `oa_airspace::shell::nas_route` against the national route reference
+    (OA-FLT-073) and commits a route revision or counts the refusal. The 977 distinct texts, at 35,000 ft, against the
+    route reference of the NASR cycle of 29 October 2026 (8.7 MB): **361 convert**; refused, by the first element's reason:
+    180 airway flown against its coded direction, 150 unknown point, 89 discontinuity (a gap or dogleg in the airway), 57
+    ambiguous point (two candidates equally near and 1 NM or more apart), 53 unsupported procedure, 29 model, 22 no points
+    between the airports, 13 radial-distance fix with no magnetic variation, 12 capacity, 9 unknown airway, 2 malformed
+    element. The 29 "model" are radial-distance fixes whose navaid's scope text does not fit the 12-byte route label
+    (`FL/GAINESVILLE`: 14 bytes with a space): a limit of the converted-route record, not a label rule to loosen, since
+    the record carries the scope.
+  - **Measured with the route attached, 10 December 2026, 15:00 to 16:00 UTC (row w2-51).** The same run as above with the
+    route reference snapshot and its variations file. A row holding a requested altitude no longer refuses the whole row
+    (it did, and lost its route text with it): plans read 1,304, with a Mode S address 586, joined to a track 516; plans
+    with a route text 723, 516 of them joined. 1,022 route texts of flights with an aircraft address were put to the
+    resolver (a further 221 are for flights with no Mode S address yet and 1 for a GUFI the table does not hold: quarantined
+    and counted), **338 resolved**, 684 refused (airway against its direction 222, unknown point 178, discontinuity 93,
+    ambiguous point 76, unsupported procedure 67, model 18, radial-distance fix with no variation 11, unknown airway 11,
+    capacity 7, no points between the airports 1). The level was the plan's requested altitude for 86 texts and the
+    flight's assigned altitude for 936. Route conformance put 260 track-updates of a flight to the check and **judged 17
+    against a route** (17 no alert, 0 off route, 0 alerts); the others of the 260 were not judged: one point 31, before the
+    first point 35, past the last point 3, gap too long 11, and the rest reached no route. The conflict probe probed 0
+    flights and 0 pairs of 308 active flights. The runtime's own association of a track to a flight takes a plan that is
+    active or departed, with a callsign the track corroborates and a flight message newer than the tracker's drop time; few
+    track-updates pass it, and a flight that is active was most likely filed before the hour began, so a store that is empty
+    at 15:00 does not hold its route (not measured). A run begun 25 minutes earlier (14:35, 85 minutes; the importer's day
+    cap leaves no more) put 627 track-updates to the check and judged none (477 of 1,487 texts resolved; made before the
+    requested-altitude change).
+    - **The check on real routes, by the join on the Mode S address (a local probe, not the runtime's association).** All
+      15,302 route texts of flights with an address were resolved with the same resolver (6,586 resolved). Every track update
+      of the hour was fed to the route conformance library with the made-up limits (5 km, 3 updates to raise, 3 to end, 60 s,
+      position radius taken as 100 m) against the route of the flight with that address whose last flight message is the
+      latest: 418 flights held a route and had a track; 61,916 updates against a held route, of which 21,146 judged (15,246
+      no alert, 5,900 off route) and 40,770 not judged (past the last point 23,509, fewer than two points 10,609, before the
+      first point 6,621, gap too long 27, duplicate time 4); **116 of the 278 flights with a judged update raised the alert**
+      (67 ended cleared, 36 on a route change). The distance of the judged updates from the route: 1,013 m at the median,
+      19.5 km at the 90th percentile, 199 km at the 99th, 472 km at most. Joining every plan the address ever had, not the
+      latest, gave 121 of 282 flights and a 99th percentile of 223 km: the stale plans of an address are a cause of the
+      far ones, and the join here is still crude. The farthest fourteen were listed with their text and the track
+      position: the largest are two-point routes or old plans (a text stamped hours before) of aircraft far from them,
+      and the arrivals at KMCO are 80 to 140 km off their route at the point the probe last saw them; no fault of the
+      resolved routes was found, and none of the alerts was checked against the track. The share is a property of the
+      stand-in limits, of routes held back to their last named fix and of the join, not a measurement of how well flights
+      follow their routes.
   - **Beacon join (row w2-51, finding, ours).** No join of a plan to a track by assigned beacon code is made for 0.1.0.
     Of the 719 ZJX plans with no Mode S address, 120 carry an assigned beacon code (`enRoute/beaconCodeAssignment`),
     and 115 of those match a squawk seen in the hour (read as four octal digits; 81 match exactly one aircraft, and

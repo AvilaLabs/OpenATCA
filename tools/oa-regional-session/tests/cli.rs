@@ -927,7 +927,7 @@ fn unparseable_rows_are_set_aside_and_the_run_continues() {
     let header = lines.next().expect("header");
     let long_route = format!(
         "v1\t1000000000\t900000000\t1\tROUTE\t00000000000000000000000000000385\tABC123\tZAU1\tFILED_ROUTE\tPLAN90100001\tDEST01\t{}",
-        "X".repeat(300)
+        "X".repeat(1100)
     );
     let mut dirty = format!("{header}\n{long_route}\nbad\nv1\tnonsense\n");
     for line in lines {

@@ -27,6 +27,8 @@ pub struct PlanTally {
     events_without_gufi: u64,
     handoff_events: u64,
     route_events: u64,
+    /// The plans a filed route text was read for.
+    route_gufis: BTreeSet<u128>,
 }
 
 /// The counts of a run's plans. A7.2: cold struct.
@@ -48,6 +50,9 @@ pub struct PlanCounts {
     pub events_without_gufi: u64,
     pub handoff_events: u64,
     pub route_events: u64,
+    /// Plans a filed route text was read for, and of them those joined to a track.
+    pub route_plans: u64,
+    pub route_plans_joined: u64,
 }
 
 impl PlanTally {
@@ -58,6 +63,11 @@ impl PlanTally {
                 if event.identity.aircraft_address > 0 {
                     self.tracks.insert(event.identity.aircraft_address);
                 }
+            }
+            // A filed route text is its own item, of the Route source, keyed by the GUFI.
+            (SourceKind::Route, EventKind::FiledRoute { .. }) => {
+                self.route_events = self.route_events.saturating_add(1);
+                self.route_gufis.insert(event.identity.flight_gufi);
             }
             (SourceKind::Flight, EventKind::FeedState { .. }) => {}
             (SourceKind::Flight, kind) => {
@@ -109,17 +119,75 @@ impl PlanTally {
             events_without_gufi: self.events_without_gufi,
             handoff_events: self.handoff_events,
             route_events: self.route_events,
+            route_plans: n(self.route_gufis.len()),
+            route_plans_joined: n(self
+                .route_gufis
+                .iter()
+                .filter(|gufi| {
+                    self.plans
+                        .get(gufi)
+                        .is_some_and(|a| a.iter().any(|x| self.tracks.contains(x)))
+                })
+                .count()),
         }
     }
 }
 
 /// The report's lines for the plans of a run.
+/// What became of the NAS route texts of a run and what the route conformance decided on the
+/// routes they made (OA-FLT-073, OA-REG-097).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RouteTextReport {
+    pub counts: oa_regional_session::nas_route_stage::NasRouteCounts,
+    pub conform: oa_regional_session::route_conform::ConformTotals,
+}
+
+/// The report lines of the route texts: the outcomes, the level each was resolved at, the texts
+/// with no flight, and the conformance decisions by kind.
+pub fn route_text_lines(r: &RouteTextReport) -> String {
+    let c = &r.counts;
+    let mut out = format!(
+        "NAS route texts (agreed/route@nasRouteText, OA-FLT-073): put to the resolver {}, resolved {}, refused {}\n\
+         \x20 level: requested altitude {}, assigned altitude {}, neither {}\n\
+         \x20 quarantined: no flight for the GUFI {}, flight with no aircraft address {}\n",
+        c.texts,
+        c.resolved,
+        c.refused.values().sum::<u64>(),
+        c.level_requested,
+        c.level_assigned,
+        c.level_neither,
+        c.route_for_unknown_flight,
+        c.route_for_flight_without_key,
+    );
+    for (name, count) in &c.refused {
+        out.push_str(&format!("\x20 refused: {name} {count}\n"));
+    }
+    let t = &r.conform;
+    out.push_str(&format!(
+        "route conformance by kind: judged against a route {} (no alert {}, off route {}), alerts raised {}, ended cleared {}, ended route changed {}\n",
+        t.judged_no_alert.saturating_add(t.judged_off_route),
+        t.judged_no_alert,
+        t.judged_off_route,
+        t.raised,
+        t.ended_cleared,
+        t.ended_route_changed,
+    ));
+    out.push_str(&format!(
+        "route conformance not judged, by reason: no route {}, one point {}, doubtful {}, position unknown {}, r95 unknown {}, before first point {}, past last point {}, time backwards {}, duplicate time {}, gap too long {}, geometry {}\n",
+        t.not_judged[0], t.not_judged[1], t.not_judged[2], t.not_judged[3], t.not_judged[4],
+        t.not_judged[5], t.not_judged[6], t.not_judged[7], t.not_judged[8], t.not_judged[9],
+        t.not_judged[10],
+    ));
+    out
+}
+
 pub fn plan_lines(p: &PlanCounts) -> String {
     format!(
         "flight plans (SFDPS, the run's own centre; joined to a track on the full Mode S address, OA-REG-002):\n\
          \x20 plans read {}, with a Mode S address {}, joined to a track {}, with no track {}\n\
          \x20 tracks (aircraft with a position report) {}, with no plan {}\n\
-         \x20 flight events {} (route {}, handoff {}, with no GUFI {})\n",
+         \x20 flight events {} (route {}, handoff {}, with no GUFI {})\n\
+         \x20 plans with a route text {}, of them joined to a track {}\n",
         p.plans_read,
         p.plans_with_address,
         p.plans_joined,
@@ -129,7 +197,9 @@ pub fn plan_lines(p: &PlanCounts) -> String {
         p.flight_events,
         p.route_events,
         p.handoff_events,
-        p.events_without_gufi
+        p.events_without_gufi,
+        p.route_plans,
+        p.route_plans_joined
     )
 }
 

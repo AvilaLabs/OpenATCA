@@ -33,7 +33,7 @@ use crate::runtime::{
     regional_enable_mci, regional_enable_route_conform, regional_enable_synthetic_msaw,
     regional_level_bust_tracks, regional_mci_totals, regional_msaw_floor_stats,
     regional_msaw_refused_tiles, regional_new_with_final_monitor_for_facility,
-    regional_release_scope_background, regional_route_conform_last, RegionalFrame, RegionalRuntime,
+    regional_release_scope_background, regional_route_conform_last, regional_route_conform_totals, RegionalFrame, RegionalRuntime,
 };
 use crate::scale_clip::Ticker;
 use crate::scale_load::LoadVariant;
@@ -203,6 +203,10 @@ pub fn whole_nas_runtime_with_pairs(
     real: Option<&RealAdaptation>,
 ) -> Result<(RegionalRuntime, Option<LocalMsaw>, usize), String> {
     let mut profile = profile_for(true);
+    // Flight plans reach the route store (OA-FLT-073): its pool is the one sized for a day of
+    // current plans, the routes of a flight replaced by key.
+    profile.max_route_revisions = oa_regional_session::route::MAX_CURRENT_ROUTE_PLANS;
+    profile.reclaim_current_route_by_key = true;
     profile.surveillance.frame_width = size.0;
     profile.surveillance.frame_height = size.1;
     let (facility, centre_code) = if real.is_some() {
@@ -292,6 +296,20 @@ pub fn whole_nas_runtime_with_pairs(
     // run gives it up and draws every frame whole, to the same pixels.
     if !keep_background_cache {
         regional_release_scope_background(&mut runtime)?;
+    }
+    if let Some(real) = real {
+        // The navaid variations of a route-reference snapshot sit beside it (OA-FLT-073).
+        let mut beside = real.snapshot.as_os_str().to_owned();
+        beside.push(".variations");
+        let beside = PathBuf::from(beside);
+        if beside.is_file() {
+            let text = std::fs::read_to_string(&beside)
+                .map_err(|e| format!("{}: {e}", beside.display()))?;
+            runtime.set_nas_route_variations(
+                oa_airspace::shell::nas_route::variations_from_text(&snapshot_sha256, &text)
+                    .map_err(|e| format!("{}: {e}", beside.display()))?,
+            );
+        }
     }
     Ok((runtime, local, pairs_used))
 }
@@ -617,6 +635,8 @@ pub struct WholeNasRun {
     pub track_bytes: u64,
     /// What the SFDPS plans of the run carried and joined; `None` when no SFDPS was given.
     pub plans: Option<crate::whole_nas_plans::PlanCounts>,
+    /// What became of the NAS route texts and what the route conformance decided on them.
+    pub route_text: crate::whole_nas_plans::RouteTextReport,
 }
 
 /// The holder of the rows of what a whole-NAS run keeps beside the runtime, in the memory series.
@@ -1086,6 +1106,10 @@ pub fn run_whole_nas_events(
         safety_sha256: stepper.safety,
         track_bytes: stepper.recorder.take().map_or(Ok(0), DayRecorder::finish)?,
         plans: None,
+        route_text: crate::whole_nas_plans::RouteTextReport {
+            counts: runtime.nas_route_counts().clone(),
+            conform: regional_route_conform_totals(runtime).unwrap_or_default(),
+        },
     })
 }
 
@@ -1104,9 +1128,10 @@ const FLIGHT_CENTRE_ZAU: [u8; 4] = *b"ZAU\0";
 /// carries every centre's copy of a flight); a feed-state row, which is about the whole feed, and
 /// every other event pass unchanged.
 fn keep_own_flight(event: &mut NormalizedEvent, flight_centre: [u8; 4], centre: [u8; 4]) -> bool {
-    if event.source != crate::input::SourceKind::Flight
-        || matches!(event.kind, crate::input::EventKind::FeedState { .. })
-    {
+    // A filed route text is the flight's own, of the Route source: kept and recoded with it.
+    let flight_item = event.source == crate::input::SourceKind::Flight
+        || matches!(event.kind, crate::input::EventKind::FiledRoute { .. });
+    if !flight_item || matches!(event.kind, crate::input::EventKind::FeedState { .. }) {
         return true;
     }
     if event.centre == flight_centre {
@@ -1316,7 +1341,7 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
                 // Plans were read and none carried a route into the runtime: the check ran on
                 // nothing, whatever it counted.
                 Some(plans) if plans.plans_read > 0 && plans.route_events == 0 => {
-                    "no flight holds a route: the feed carried none (the recorded SFDPS route text is not in the instruction form the route store reads)".to_string()
+                    "no flight holds a route: the feed carried no filed route text".to_string()
                 }
                 _ => no_plans(run, "no flight plans, so no route to judge a track against"),
             },
@@ -1577,6 +1602,7 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
     }
     if let Some(plans) = &run.plans {
         out.push_str(&crate::whole_nas_plans::plan_lines(plans));
+        out.push_str(&crate::whole_nas_plans::route_text_lines(&run.route_text));
     }
     for (text, updates) in &run.warnings {
         out.push_str(&format!("warning on {updates} updates: {text}\n"));
@@ -1864,6 +1890,7 @@ mod tests {
             safety_sha256: [0; 32],
             track_bytes: 0,
             plans: None,
+            route_text: crate::whole_nas_plans::RouteTextReport::default(),
         }
     }
 

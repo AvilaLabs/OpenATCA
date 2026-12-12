@@ -11,7 +11,7 @@ use oa_adsb::NONE_I32;
 use oa_flight::OP_DOUBT;
 use oa_regional_input::input::{EventKind, NormalizedEvent};
 use oa_regional_input::recordings::test_support::{
-    self, adapt_no_baro_rows, sfdps_short_codes_adaptation,
+    self, adapt_no_baro_rows, sfdps_route_text_adaptation, sfdps_short_codes_adaptation,
 };
 use oa_regional_input::recordings::*;
 use oa_regional_input::recordings_reader::{RecordedFrame, RecordingCounts};
@@ -598,4 +598,58 @@ mod stream {
             .any(|view| view.gufi == first_event.identity.flight_gufi));
         Ok(())
     }
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn an_sfdps_route_text_is_its_own_item_keyed_by_the_gufi_with_the_requested_altitude() {
+    // Derivation: one message of one flight carries the text `KAAA..FIXA..FIXB..KBBB` and a
+    // simple requested altitude of 35,000 ft. The row's flight operations come first, then one
+    // filed route of the Route source: the row's GUFI, address 0 (the table holds the address),
+    // the centre of the row, the text byte for byte and the altitude. It serializes to one
+    // FILED_ROUTE row that parses back to the same event. With no requested altitude the event
+    // says so. A message without a route text emits none, and a text over the 512 bytes an OA-RS
+    // row holds is not carried and is counted.
+    let text = "KAAA..FIXA..FIXB..KBBB";
+    let (adapted, _) = sfdps_route_text_adaptation(text, Some(35_000), None);
+    let filed: Vec<_> = adapted
+        .events
+        .iter()
+        .filter(|event| matches!(event.kind, EventKind::FiledRoute { .. }))
+        .collect();
+    assert_eq!(filed.len(), 1);
+    let event = filed[0];
+    assert_eq!(event.source, crate::input::SourceKind::Route);
+    assert_eq!(event.identity.aircraft_address, 0);
+    assert_eq!(event.identity.flight_gufi, oa_fixm::parse_uuid(b"11111111-2222-3333-4444-555555555555").unwrap());
+    assert_eq!(&event.centre, b"ZXX\0");
+    let EventKind::FiledRoute { text_len, text: bytes, requested_altitude_ft, .. } = event.kind else {
+        unreachable!();
+    };
+    assert_eq!(&bytes[..usize::from(text_len)], text.as_bytes());
+    assert_eq!(requested_altitude_ft, 35_000);
+    assert!(adapted.events.last().is_some_and(|last| std::ptr::eq(last, event)), "after the flight operations");
+    let serialized = serialize_recorded_events(std::slice::from_ref(event)).unwrap();
+    assert!(serialized.contains("\tFILED_ROUTE\t-\t-\tKAAA..FIXA..FIXB..KBBB\t35000"));
+    let reparsed: Vec<_> = serialized
+        .split_terminator('\n')
+        .skip(1)
+        .map(|row| crate::input::parse_event_line(row).unwrap())
+        .collect();
+    assert_eq!(reparsed.len(), 1);
+    assert_eq!(reparsed.last(), Some(event));
+    let (none, _) = sfdps_route_text_adaptation(text, None, Some(24_000));
+    assert!(none.events.iter().any(|event| matches!(
+        event.kind,
+        EventKind::FiledRoute { requested_altitude_ft, .. }
+            if requested_altitude_ft == crate::input::NO_REQUESTED_ALTITUDE
+    )));
+    let (short, _) = sfdps_short_codes_adaptation();
+    assert!(!short.events.iter().any(|event| matches!(event.kind, EventKind::FiledRoute { .. })));
+    assert_eq!(short.counts.sfdps_route_text_unusable, 0);
+    let long = format!("KAAA..{}..KBBB", "FIXA.".repeat(110));
+    assert!(long.len() > 512);
+    let (over, _) = sfdps_route_text_adaptation(&long, None, None);
+    assert!(!over.events.iter().any(|event| matches!(event.kind, EventKind::FiledRoute { .. })));
+    assert_eq!(over.counts.sfdps_route_text_unusable, 1);
 }
