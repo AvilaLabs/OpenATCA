@@ -103,7 +103,7 @@ fn two_consecutive_days_are_one_session_with_one_clock_across_midnight() {
     let series: Vec<u32> = both.updates.iter().map(|u| u.tracks).collect();
     assert_eq!(
         both.updates[11].tracks,
-        u32::try_from(AIRCRAFT).unwrap(),
+        AIRCRAFT,
         "{series:?} {:?}",
         both.summary.as_ref().map(|s| (
             s.normalized_events,
@@ -113,8 +113,8 @@ fn two_consecutive_days_are_one_session_with_one_clock_across_midnight() {
             s.source_counts
         ))
     );
-    assert_eq!(both.updates[12].tracks, u32::try_from(AIRCRAFT).unwrap());
-    let first_day = run(&[a.clone()], None, None, false);
+    assert_eq!(both.updates[12].tracks, AIRCRAFT);
+    let first_day = run(std::slice::from_ref(&a), None, None, false);
     let second_day = run(&[b], None, None, false);
     assert_eq!(first_day.updates.len(), 12);
     let to_seam = run(&[a, dir.join("zjx-2026.12.09.oaf")], Some(12), None, false);
