@@ -227,7 +227,7 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
         aircraft_address: 0x10001,
         centre: *b"ORD1",
         plan_id: *b"PLAN00000001",
-        reserved_key_align: [0; 4],
+        r95_mm: 0,
         state_ms: 0,
         sample_count: 41,
         reserved_sample_count: [0; 6],
