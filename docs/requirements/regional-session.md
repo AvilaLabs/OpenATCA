@@ -1386,6 +1386,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     rows are admitted up to it (a file received a millisecond later is refused), and the report names what loaded
     (terrain, obstacle files with their records and the lines refused, the chart, the CIFP, METAR files) and, from
     that, what the net lacked, and gives the rows checked against terrain as a percentage of the rows given.
+    The terrain warning judges a point only where terrain and an obstacle file both cover it (`floor_of`), so a
+    manifest with terrain and no `DOF` row gives no row checked; a point over a one-degree cell no tile is held for
+    has no floor (never sea level) and is counted as outside the terrain's coverage. The regional session also
+    holds the configuration inside its envelope: at most 4096 alert and skip log entries and 128 open alerts
+    (the shared alert rows of the scope), whatever a development configuration file sets.
     `--memory` reads every structure after each update and writes `memory.tsv` (and the largest mappings) into
     `--out DIR`; the peak resident memory is read before the probe that clones the runtime. `--memory` without `--out`
     in a whole-NAS run is refused (`regional-scale-load: --whole-nas --memory needs --out DIR, which receives

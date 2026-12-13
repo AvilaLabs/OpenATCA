@@ -2957,6 +2957,43 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         assert_eq!(tile_name(40, 180), None);
     }
 
+    // Derivation: one tile holds the cell 40..41 N, 89..88 W (101 by 101 points of 0.01 degree at
+    // 100 m). A point in the cell reads a floor; a point in the cell beside it (41..42 N), of which no
+    // tile is held, has no floor (`FLOOR_NONE`) and is counted as missing; it is never 0 ft, which
+    // would read as sea level. A circle that reaches over the edge into the empty cell has no floor
+    // either: one missing cell decides the answer.
+    //
+    // Kills mutation: a missing cell read as 0 ft or as the neighbouring cell's terrain, the missing
+    // count not kept, a box that reaches a missing cell answered from the cells that are held.
+    // REQ: OA-MSAW-093
+    #[test]
+    fn a_cell_with_no_tile_beside_a_held_one_is_no_floor_and_never_sea_level() {
+        let tiles = TileSet {
+            tiles: vec![Grid {
+                width: 101,
+                height: 101,
+                lon0: -89.0,
+                lat0: 41.0,
+                dlon: 0.01,
+                dlat: 0.01,
+                elev: vec![100.0; 101 * 101],
+                nodata_count: 0,
+                point_registered: false,
+                crs: 4269,
+                vertical_cs: None,
+            }],
+        };
+        let mut f = Floors::with_tiles(tiles, None, None);
+        let held = f.terrain_ft(40.5, -88.5, 50.0).unwrap();
+        assert!(held > 300 && held < 400, "{held}");
+        assert_eq!(f.stats.terrain_missing, 0);
+        assert_eq!(f.terrain_ft(41.5, -88.5, 50.0).unwrap(), FLOOR_NONE);
+        assert_eq!(f.stats.terrain_missing, 1);
+        // On the edge of the held cell, a circle of 5 km reaches the cell beside it.
+        assert_eq!(f.terrain_ft(40.999, -88.5, 5_000.0).unwrap(), FLOOR_NONE);
+        assert_eq!(f.stats.terrain_missing, 2);
+    }
+
     // REQ: OA-MSAW-091
     #[test]
     fn each_malformed_area_is_refused_and_counted_and_each_good_one_is_kept() {
