@@ -257,6 +257,18 @@ pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, S
     })
 }
 
+/// The lowest and highest terrain, feet, under a box of degrees (south, north, west, east): `None`
+/// for the synthetic terrain and where the terrain read at setup does not cover the box.
+pub(crate) fn regional_msaw_terrain_span(
+    service: &RegionalMsaw,
+    (south, north, west, east): (f64, f64, f64, f64),
+) -> Option<(i32, i32)> {
+    service
+        .floors
+        .as_ref()
+        .and_then(|floors| floors.terrain_span(south, north, west, east))
+}
+
 /// What the floor lookups of the terrain warning did, `None` for the synthetic terrain.
 pub(crate) fn regional_msaw_floor_stats(service: &RegionalMsaw) -> Option<floors::FloorStats> {
     service.floors.as_ref().map(|floors| floors.stats)
@@ -2251,6 +2263,111 @@ mod tests {
         assert!(
             stats.no_coverage > 0,
             "empty terrain fixture stays uncovered"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // Derivation: an MSAW service whose terrain covers the box of a volume with a limit above the
+    // ground gives the volume the span of that terrain (100 m is 328 to 329 ft, over a flat grid
+    // that covers 40.5 to 41.5 N, 87.5 to 86.5 W); a volume whose box (with the margin) reaches past
+    // the grid has none and says so; one in MSL has no note; a synthetic service has no terrain, so
+    // the volume stays without any.
+    //
+    // Kills mutation: the terrain not given to the volumes after the service is attached, given to
+    // the wrong volume, or given for a box the terrain does not cover.
+    // REQ: OA-REG-011, OA-REG-073
+    #[test]
+    fn the_terrain_of_an_attached_service_is_set_under_the_volumes_with_a_limit_above_the_ground() {
+        use oa_airspace::core::geom::build_area_e7;
+        let (mut data, root) = development_provider_data();
+        data.settings.msaw.max_tracks = 32;
+        data.settings.msaw.max_open = 32;
+        data.settings.msaw.track_budget = 32;
+        data.floors = Floors::with_tiles(
+            oa_tiff::TileSet {
+                tiles: vec![oa_tiff::Grid {
+                    width: 105,
+                    height: 105,
+                    lon0: -87.5,
+                    lat0: 41.5,
+                    dlon: 0.01,
+                    dlat: 0.01,
+                    elev: vec![100.0; 105 * 105],
+                    nodata_count: 0,
+                    point_registered: false,
+                    crs: 4269,
+                    vertical_cs: None,
+                }],
+            },
+            Some(floors::ObstacleIndex::from_points(std::iter::empty::<(
+                i32,
+                i32,
+                i32,
+            )>())),
+            None,
+        );
+        let model = crate::cli::synthetic_model().unwrap();
+        let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
+        let mut runtime = crate::runtime::regional_new_with_profile(
+            model,
+            oa_sha256::sha256(&snapshot),
+            *b"ZAU1",
+            crate::surveillance::SurveillanceConfig {
+                centre_lat_e7: 410_000_000,
+                centre_lon_e7: -870_000_000,
+                range_nm: 180.0,
+            },
+            crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE,
+        )
+        .unwrap();
+        let volume = |name: &str, lat_e7: i32, agl: bool| {
+            let ring: &[(i32, i32)] = &[
+                (lat_e7, -870_000_000),
+                (lat_e7, -869_000_000),
+                (lat_e7 + 1_000_000, -869_000_000),
+                (lat_e7 + 1_000_000, -870_000_000),
+            ];
+            crate::probe_cycle::SuaVolume {
+                designation: name.into(),
+                area: build_area_e7(&[ring], 0.0).unwrap(),
+                floor_msl_ft: if agl {
+                    oa_airspace::core::model::ALT_UNKNOWN
+                } else {
+                    1_000
+                },
+                ceiling_msl_ft: 5_000,
+                agl: crate::probe_cycle::AglLimits {
+                    floor_ft: agl.then_some(500),
+                    ceiling_ft: None,
+                    terrain_ft: None,
+                },
+                schedule: crate::probe_cycle::SuaSchedule::Continuous,
+                sua_id: None,
+                controller: None,
+            }
+        };
+        crate::runtime::regional_set_sua_volumes(
+            &mut runtime,
+            vec![
+                volume("INSIDE", 410_000_000, true),
+                volume("MSL", 410_000_000, false),
+                volume("EDGE", 414_800_000, true),
+            ],
+        )
+        .unwrap();
+        crate::runtime::regional_enable_msaw(&mut runtime, data).unwrap();
+        assert_eq!(
+            crate::runtime::regional_sua_altitude_notes(&runtime),
+            vec![
+                (
+                    "INSIDE".to_string(),
+                    "AGL limit, terrain under the volume spans 328 to 329 ft".to_string()
+                ),
+                (
+                    "EDGE".to_string(),
+                    "AGL limit, no terrain loaded under the volume".to_string()
+                ),
+            ]
         );
         std::fs::remove_dir_all(root).unwrap();
     }

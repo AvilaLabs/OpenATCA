@@ -743,6 +743,23 @@ pub fn probe_sua(
     floor_msl_ft: i32,
     ceiling_msl_ft: i32,
 ) -> SuaProbeResult {
+    probe_sua_bands(
+        trajectory,
+        area,
+        (schedule_known, active_start_ms, active_end_ms),
+        (floor_msl_ft, floor_msl_ft),
+        (ceiling_msl_ft, ceiling_msl_ft),
+    )
+}
+
+/// [`probe_sua`] with each limit an interval of MSL feet (low end, high end).
+pub fn probe_sua_bands(
+    trajectory: &ProbeTrajectory,
+    area: &Area,
+    schedule: (bool, i64, i64),
+    floor_msl_ft: (i32, i32),
+    ceiling_msl_ft: (i32, i32),
+) -> SuaProbeResult {
     let knots = SuaTrajectoryKnots {
         state_ms: trajectory.state_ms,
         sample_count: trajectory.sample_count,
@@ -752,15 +769,7 @@ pub fn probe_sua(
         lon_e7: trajectory.lon_e7,
         altitude_msl_ft: trajectory.altitude_ft,
     };
-    conflict_probe::probe_sua(
-        &knots,
-        area,
-        schedule_known,
-        active_start_ms,
-        active_end_ms,
-        floor_msl_ft,
-        ceiling_msl_ft,
-    )
+    conflict_probe::probe_sua_bands(&knots, area, schedule, floor_msl_ft, ceiling_msl_ft)
 }
 
 #[cfg(test)]

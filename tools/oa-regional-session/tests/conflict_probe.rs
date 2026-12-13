@@ -7,9 +7,9 @@ use oa_flight::trajectory::{great_circle_m, Place};
 use oa_regional_input::test_texts::parse as parse_event_line;
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::probe_cycle::{
-    AlertStatus, NotProbed, ProbeAircraft, ProbeCycle, ProbeState, ProbeTarget, SuaBasis,
-    SuaListState, SuaNotLoaded, SuaSchedule, SuaVolume, MAX_PROBE_SUA_VOLUMES, PROBE_CYCLE_FRAMES,
-    PROBE_DEVELOPMENT_HORIZONTAL_M, PROBE_DEVELOPMENT_VERTICAL_FT,
+    AglLimits, AlertStatus, NotProbed, ProbeAircraft, ProbeCycle, ProbeState, ProbeTarget,
+    SuaBasis, SuaListState, SuaNotLoaded, SuaSchedule, SuaVolume, MAX_PROBE_SUA_VOLUMES,
+    PROBE_CYCLE_FRAMES, PROBE_DEVELOPMENT_HORIZONTAL_M, PROBE_DEVELOPMENT_VERTICAL_FT,
 };
 use oa_regional_session::runtime::{
     regional_new, regional_set_probe_solve_budget, regional_set_sua_volumes, regional_step,
@@ -245,6 +245,7 @@ fn volume(schedule: SuaSchedule) -> SuaVolume {
         area: build_area_e7(&rings, 0.0).expect("test polygon"),
         floor_msl_ft: 9_000,
         ceiling_msl_ft: 11_000,
+        agl: AglLimits::default(),
         schedule,
         sua_id: None,
         controller: None,

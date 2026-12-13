@@ -18,7 +18,7 @@
 //! facility minima or an operational claim.
 
 use crate::conflict_probe::{
-    probe_sampled_pair_counting_skips, probe_sua, sample_active_trajectory_into,
+    probe_sampled_pair_counting_skips, probe_sua_bands, sample_active_trajectory_into,
     ConflictProbeScratch, RouteLegs, SampledFlight, SuaRefusal, SuaStatus, EMPTY_PROBE_TRAJECTORY,
     EMPTY_ROUTE_LEGS,
 };
@@ -140,6 +140,9 @@ pub struct SuaVolume {
     pub area: Area,
     pub floor_msl_ft: i32,
     pub ceiling_msl_ft: i32,
+    /// The limits the source gives above the ground; `floor_msl_ft` or `ceiling_msl_ft` is then
+    /// unknown, and the interval of MSL feet is taken from the terrain under the volume.
+    pub agl: AglLimits,
     /// The schedule the source gives (the time code, or the caller's data); the controller's
     /// status, when there is one, is applied over it at each cycle (`schedule_at`) and never
     /// replaces it.
@@ -151,7 +154,60 @@ pub struct SuaVolume {
     pub controller: Option<crate::sua::SuaStatus>,
 }
 
+/// The limits of a volume the source gives in feet above the ground, and the terrain they are set
+/// on. A7.2: cold value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AglLimits {
+    pub floor_ft: Option<i32>,
+    pub ceiling_ft: Option<i32>,
+    /// The lowest and highest terrain, feet MSL, under the volume's box widened by the margin;
+    /// `None` while no terrain is loaded and where a cell of the box has none.
+    pub terrain_ft: Option<(i32, i32)>,
+}
+
+impl AglLimits {
+    /// The interval of MSL feet of a limit of `feet` above the ground, or the unknown altitude
+    /// where the terrain under the volume is not known.
+    fn interval(&self, feet: i32) -> (i32, i32) {
+        match self.terrain_ft {
+            Some((low, high)) => (feet.saturating_add(low), feet.saturating_add(high)),
+            None => (model::ALT_UNKNOWN, model::ALT_UNKNOWN),
+        }
+    }
+}
+
 impl SuaVolume {
+    /// The floor and the ceiling as intervals of MSL feet (low end, high end): a limit in MSL is an
+    /// interval of no width, and one above the ground is the terrain under the volume added to it,
+    /// from its lowest to its highest. Unknown where the source gives none, or the terrain is not
+    /// known.
+    pub fn bands(&self) -> ((i32, i32), (i32, i32)) {
+        let floor = match self.agl.floor_ft {
+            Some(feet) => self.agl.interval(feet),
+            None => (self.floor_msl_ft, self.floor_msl_ft),
+        };
+        let ceiling = match self.agl.ceiling_ft {
+            Some(feet) => self.agl.interval(feet),
+            None => (self.ceiling_msl_ft, self.ceiling_msl_ft),
+        };
+        (floor, ceiling)
+    }
+
+    /// Why an altitude of the volume is not one number, for a report: a limit above the ground
+    /// with the terrain under the volume (its span in feet) or without any loaded. `None` for a
+    /// volume whose limits are in MSL.
+    pub fn altitude_note(&self) -> Option<String> {
+        if self.agl.floor_ft.is_none() && self.agl.ceiling_ft.is_none() {
+            return None;
+        }
+        Some(match self.agl.terrain_ft {
+            Some((low, high)) => {
+                format!("AGL limit, terrain under the volume spans {low} to {high} ft")
+            }
+            None => "AGL limit, no terrain loaded under the volume".to_string(),
+        })
+    }
+
     /// Sets or clears the controller's status for the volume.
     pub fn set_controller(&mut self, status: Option<crate::sua::SuaStatus>) {
         self.controller = status;
@@ -315,6 +371,7 @@ pub struct SuaRefusalCounts {
     pub geometry_too_large: u32,
     pub invalid_position: u32,
     pub unsampled_possible_entry: u32,
+    pub agl_band_ambiguous: u32,
 }
 
 /// Whether the cycle did all its work. Degraded carries every shortfall: the pairs not evaluated
@@ -615,6 +672,7 @@ fn note_refusal(counts: &mut SuaRefusalCounts, refusal: SuaRefusal) {
         SuaRefusal::GeometryTooLarge => bump(&mut counts.geometry_too_large),
         SuaRefusal::InvalidPosition => bump(&mut counts.invalid_position),
         SuaRefusal::UnsampledPossibleEntry => bump(&mut counts.unsampled_possible_entry),
+        SuaRefusal::AglBandAmbiguous => bump(&mut counts.agl_band_ambiguous),
     }
 }
 
@@ -645,14 +703,13 @@ fn probe_volumes(
             bump(&mut cycle.sua_prefiltered);
             continue;
         }
-        let result = probe_sua(
+        let (floor, ceiling) = volume.bands();
+        let result = probe_sua_bands(
             trajectory,
             &volume.area,
-            true,
-            start_ms,
-            end_ms,
-            volume.floor_msl_ft,
-            volume.ceiling_msl_ft,
+            (true, start_ms, end_ms),
+            floor,
+            ceiling,
         );
         let target = || ProbeTarget::Airspace {
             index: u16::try_from(volume_index).unwrap_or(u16::MAX),
@@ -1734,8 +1791,10 @@ pub(crate) fn run_frame_cycle(
 
 /// The special-use volumes of `model`, each with the schedule its time code gives: continuous
 /// where the source says continuous, otherwise unknown (part-time boundaries carry no schedule).
-/// A floor given as the ground and an unlimited ceiling take the bounds named above; any other
-/// altitude the source does not give in MSL feet stays unknown and the query will say so.
+/// A floor given as the ground and an unlimited ceiling take the bounds named above; a limit in
+/// feet above the ground is kept in `agl` for [`set_terrain_under_volumes`] (until terrain is
+/// loaded it is unknown and the query says so); any other altitude the source does not give in MSL
+/// feet stays unknown.
 pub fn sua_volumes_from_model(model: &Model) -> SuaLoad {
     let b = &model.boundaries;
     let mut load = SuaLoad {
@@ -1773,6 +1832,28 @@ pub fn sua_volumes_from_model(model: &Model) -> SuaLoad {
             model::bit_get(&b.ceiling_agl, row),
             (model::ALT_UNKNOWN, SUA_UNLIMITED_CEILING_MSL_FT),
         );
+        // A limit in feet above the ground: its feet, kept for the terrain to come.
+        let above_ground = |ft: Option<i32>, agl: bool| match ft {
+            Some(value)
+                if agl
+                    && ![model::ALT_NONE, model::ALT_GROUND, model::ALT_UNLIMITED]
+                        .contains(&value) =>
+            {
+                Some(value)
+            }
+            _ => None,
+        };
+        let agl = AglLimits {
+            floor_ft: above_ground(
+                b.floor_ft.get(row).copied(),
+                model::bit_get(&b.floor_agl, row),
+            ),
+            ceiling_ft: above_ground(
+                b.ceiling_ft.get(row).copied(),
+                model::bit_get(&b.ceiling_agl, row),
+            ),
+            terrain_ft: None,
+        };
         let facility = b
             .facility
             .get(row)
@@ -1792,12 +1873,41 @@ pub fn sua_volumes_from_model(model: &Model) -> SuaLoad {
             area,
             floor_msl_ft: floor,
             ceiling_msl_ft: ceiling,
+            agl,
             schedule,
             sua_id: crate::sua::model_id(model, row),
             controller: None,
         });
     }
     load
+}
+
+/// Sets the terrain under each volume that has a limit above the ground: the lowest and highest
+/// of `span` over the volume's box widened by the margin (south, north, west, east, degrees).
+/// A volume with no box (very wide) or no terrain under its box has none, and its limit stays
+/// unknown. Returns the volumes given terrain.
+pub fn set_terrain_under_volumes(
+    volumes: &mut [SuaVolume],
+    span: impl Fn(f64, f64, f64, f64) -> Option<(i32, i32)>,
+) -> usize {
+    let mut set = 0;
+    for volume in volumes {
+        if volume.agl.floor_ft.is_none() && volume.agl.ceiling_ft.is_none() {
+            continue;
+        }
+        volume.agl.terrain_ft = volume.area.bbox.and_then(|bbox| {
+            span(
+                bbox.min_lat - SUA_BOX_MARGIN_DEG,
+                bbox.max_lat + SUA_BOX_MARGIN_DEG,
+                bbox.min_lon - SUA_BOX_MARGIN_DEG,
+                bbox.max_lon + SUA_BOX_MARGIN_DEG,
+            )
+        });
+        if volume.agl.terrain_ft.is_some() {
+            set += 1;
+        }
+    }
+    set
 }
 
 /// Helpers of the resident-memory tests here and in `runtime`.
@@ -2279,6 +2389,7 @@ mod tests {
             SuaRefusal::GeometryTooLarge,
             SuaRefusal::InvalidPosition,
             SuaRefusal::UnsampledPossibleEntry,
+            SuaRefusal::AglBandAmbiguous,
         ] {
             note_refusal(&mut counts, refusal);
         }
@@ -2291,6 +2402,7 @@ mod tests {
                 geometry_too_large: 1,
                 invalid_position: 1,
                 unsampled_possible_entry: 1,
+                agl_band_ambiguous: 1,
             }
         );
     }
@@ -3384,6 +3496,7 @@ mod tests {
             area,
             floor_msl_ft: 9_000,
             ceiling_msl_ft: 11_000,
+            agl: AglLimits::default(),
             schedule,
             sua_id: None,
             controller: None,
@@ -3443,6 +3556,157 @@ mod tests {
     fn only_alert(cycle: &ProbeCycle) -> &ProbeAlert {
         assert_eq!(cycle.aircraft[0].alerts.len(), 1);
         &cycle.aircraft[0].alerts[0]
+    }
+
+    /// A volume over `crossing_area` whose floor and ceiling are `floor_ft` and `ceiling_ft` above
+    /// the ground (`None`: 9,000 or 11,000 ft MSL), on terrain spanning `terrain_ft`.
+    fn agl_volume(
+        floor_ft: Option<i32>,
+        ceiling_ft: Option<i32>,
+        terrain_ft: Option<(i32, i32)>,
+    ) -> SuaVolume {
+        let mut volume = volume_of(crossing_area(), SuaSchedule::Continuous);
+        if floor_ft.is_some() {
+            volume.floor_msl_ft = model::ALT_UNKNOWN;
+        }
+        if ceiling_ft.is_some() {
+            volume.ceiling_msl_ft = model::ALT_UNKNOWN;
+        }
+        volume.agl = AglLimits {
+            floor_ft,
+            ceiling_ft,
+            terrain_ft,
+        };
+        volume
+    }
+
+    // Derivation: the flight crosses at 10,000 ft. On flat terrain of 2,000 ft a volume from 7,000
+    // to 9,000 ft above the ground is the volume from 9,000 to 11,000 ft MSL and gives the same
+    // entry (same time), and the volume from 8,000 above the ground is one from 10,000 MSL: the
+    // flight is at its floor and enters, and from 8,001 it is below it and is clear (as the MSL
+    // volumes are). On terrain of 1,000 to 3,000 ft a floor of 8,000 above the ground is from 9,000
+    // to 11,000 MSL and the flight's 10,000 ft is between the two ends: ambiguous, and so for a
+    // ceiling of 8,000 above the ground (9,000 to 11,000) over a floor in MSL; a floor of 10,000
+    // above the ground (11,000 to 13,000) has the flight below it, a ceiling of 6,500 (7,500 to
+    // 9,500) has it above, both clear; a floor of 5,000 (6,000 to 8,000) with a ceiling of 9,000
+    // (10,000 to 12,000) has it surely inside, an entry. With no terrain the limit is unknown.
+    //
+    // Kills mutation: the terrain added to the wrong end or the ends of the interval swapped, the
+    // floor read against the ceiling's terrain, an ambiguous altitude taken for an entry or for
+    // clear, the equal case at either end of the interval, a missing terrain taken for sea level
+    // (0 ft would put the floor of 7,000 at 7,000 MSL and the flight inside).
+    // REQ: OA-REG-073
+    #[test]
+    fn a_limit_above_the_ground_is_read_against_the_terrain_under_the_volume() {
+        let flat = Some((2_000, 2_000));
+        let same = |floor, ceiling, msl_floor: i32, msl_ceiling: i32| {
+            let agl = crossing_cycle(agl_volume(floor, ceiling, flat));
+            let mut volume = volume_of(crossing_area(), SuaSchedule::Continuous);
+            volume.floor_msl_ft = msl_floor;
+            volume.ceiling_msl_ft = msl_ceiling;
+            let msl = crossing_cycle(volume);
+            assert_eq!(agl.aircraft[0].alerts, msl.aircraft[0].alerts);
+            assert_eq!(agl.sua_refused, msl.sua_refused);
+            agl
+        };
+        let both = same(Some(7_000), Some(9_000), 9_000, 11_000);
+        assert_eq!(only_alert(&both).status, AlertStatus::Predicted);
+        let at_floor = same(Some(8_000), None, 10_000, 11_000);
+        assert_eq!(only_alert(&at_floor).status, AlertStatus::Predicted);
+        let below = same(Some(8_001), None, 10_001, 11_000);
+        assert!(below.aircraft[0].alerts.is_empty());
+        let at_ceiling = same(None, Some(8_000), 9_000, 10_000);
+        assert_eq!(only_alert(&at_ceiling).status, AlertStatus::Predicted);
+        let above = same(None, Some(7_999), 9_000, 9_999);
+        assert!(above.aircraft[0].alerts.is_empty());
+
+        let sloped = Some((1_000, 3_000));
+        let ambiguous = AlertStatus::Unresolved(SuaRefusal::AglBandAmbiguous);
+        let cycle = crossing_cycle(agl_volume(Some(8_000), None, sloped));
+        assert_eq!(only_alert(&cycle).status, ambiguous);
+        assert_eq!(only_alert(&cycle).time_to_loss_ms, None);
+        assert_eq!(cycle.sua_refused.agl_band_ambiguous, 1);
+        assert_eq!(cycle.sua_refused.unknown_altitude, 0);
+        let cycle = crossing_cycle(agl_volume(None, Some(8_000), sloped));
+        assert_eq!(only_alert(&cycle).status, ambiguous);
+        let cycle = crossing_cycle(agl_volume(Some(10_000), None, sloped));
+        assert!(cycle.aircraft[0].alerts.is_empty());
+        assert_eq!(cycle.sua_refused, SuaRefusalCounts::default());
+        let cycle = crossing_cycle(agl_volume(None, Some(6_500), sloped));
+        assert!(cycle.aircraft[0].alerts.is_empty());
+        let cycle = crossing_cycle(agl_volume(Some(5_000), Some(9_000), sloped));
+        assert_eq!(only_alert(&cycle).status, AlertStatus::Predicted);
+
+        // No terrain under the volume: the limit is unknown, as before.
+        let cycle = crossing_cycle(agl_volume(Some(7_000), None, None));
+        assert_eq!(
+            only_alert(&cycle).status,
+            AlertStatus::Unresolved(SuaRefusal::UnknownAltitude)
+        );
+        assert_eq!(cycle.sua_refused.unknown_altitude, 1);
+        assert_eq!(cycle.sua_refused.agl_band_ambiguous, 0);
+    }
+
+    // Derivation: the note of a volume with a limit above the ground names the terrain span or says
+    // no terrain is loaded; a volume in MSL has none. `bands` is an interval of no width for MSL
+    // limits and the terrain added to the feet for a limit above the ground.
+    //
+    // Kills mutation: the terrain's ends swapped in the interval or in the note, a note for an MSL
+    // volume.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_volume_says_why_its_altitude_is_an_interval_or_unknown() {
+        let sloped = agl_volume(Some(8_000), None, Some((1_000, 3_000)));
+        assert_eq!(sloped.bands(), ((9_000, 11_000), (11_000, 11_000)));
+        assert_eq!(
+            sloped.altitude_note().as_deref(),
+            Some("AGL limit, terrain under the volume spans 1000 to 3000 ft")
+        );
+        let bare = agl_volume(None, Some(8_000), None);
+        assert_eq!(
+            bare.bands(),
+            ((9_000, 9_000), (model::ALT_UNKNOWN, model::ALT_UNKNOWN))
+        );
+        assert_eq!(
+            bare.altitude_note().as_deref(),
+            Some("AGL limit, no terrain loaded under the volume")
+        );
+        let msl = volume_of(crossing_area(), SuaSchedule::Continuous);
+        assert_eq!(msl.bands(), ((9_000, 9_000), (11_000, 11_000)));
+        assert_eq!(msl.altitude_note(), None);
+    }
+
+    // Derivation: the terrain is asked for the volume's box widened by the margin on each side
+    // (0.05 degree), only for a volume with a limit above the ground; a box with no terrain leaves
+    // the limit unknown; the count is the volumes given terrain.
+    //
+    // Kills mutation: the margin left off or taken away from one side, an MSL volume given terrain.
+    // REQ: OA-REG-073
+    #[test]
+    fn the_terrain_is_read_over_the_volumes_box_widened_by_the_margin() {
+        let mut volumes = vec![
+            agl_volume(Some(1_000), None, None),
+            volume_of(crossing_area(), SuaSchedule::Continuous),
+            agl_volume(None, Some(1_000), None),
+        ];
+        let bbox = volumes[0].area.bbox.unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let set = set_terrain_under_volumes(&mut volumes, |south, north, west, east| {
+            asked.borrow_mut().push((south, north, west, east));
+            (asked.borrow().len() == 1).then_some((10, 20))
+        });
+        assert_eq!(set, 1);
+        let margin = SUA_BOX_MARGIN_DEG;
+        let want = (
+            bbox.min_lat - margin,
+            bbox.max_lat + margin,
+            bbox.min_lon - margin,
+            bbox.max_lon + margin,
+        );
+        assert_eq!(*asked.borrow(), vec![want, want]);
+        assert_eq!(volumes[0].agl.terrain_ft, Some((10, 20)));
+        assert_eq!(volumes[1].agl.terrain_ft, None);
+        assert_eq!(volumes[2].agl.terrain_ft, None);
     }
 
     // Each other airspace refusal on the flight's path is listed on its row with its reason.
@@ -3783,6 +4047,15 @@ mod tests {
             (v[4].floor_msl_ft, v[4].ceiling_msl_ft),
             (1_000, model::ALT_UNKNOWN)
         );
+        // A limit above the ground is kept in feet for the terrain; ground, unlimited, an absent
+        // limit and one in MSL are not.
+        let agl = |volume: &SuaVolume| (volume.agl.floor_ft, volume.agl.ceiling_ft);
+        assert_eq!(agl(&v[0]), (None, None));
+        assert_eq!(agl(&v[1]), (None, None));
+        assert_eq!(agl(&v[2]), (Some(500), None));
+        assert_eq!(agl(&v[3]), (None, None));
+        assert_eq!(agl(&v[4]), (None, Some(2_000)));
+        assert!(v.iter().all(|volume| volume.agl.terrain_ft.is_none()));
         // Boundaries of other strata are not special-use volumes.
         let mut other = base_model();
         push_sua(

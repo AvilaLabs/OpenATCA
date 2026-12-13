@@ -346,6 +346,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     OA-ASP-002) leaves them able to be the nearest; the distance is the same one. A path wholly below a volume's floor
     or above its ceiling is not tested against its geometry (`probe_sua`): every step is certified clear by altitude
     alone, and the result is the same.
+  - **A limit above the ground (row w2-51, ours).** A volume's floor on the ground and its unlimited ceiling are known
+    bounds, below and above every track. A limit given in feet above the ground is read against the terrain the session
+    already holds for the terrain warning, and no other source: when the warning's service is attached, the lowest and
+    highest terrain over the volume's box widened by `SUA_BOX_MARGIN_DEG` are taken from the coarse terrain
+    (`CoarseTerrain::span`, which holds the lowest sample of each cell beside the highest, taken in the same pass), and the
+    limit is the interval of MSL feet from its feet plus the lowest to its feet plus the highest; a limit in MSL is an
+    interval of no width. The path is clear where every sample is below the floor's low end or above the ceiling's high
+    end; an entry needs a sample inside the volume at or above the floor's high end and at or below the ceiling's low end;
+    a sample inside the volume between the ends is the refusal `AglBandAmbiguous` ("AGL limit, terrain under the volume
+    spans X to Y ft"). Where a cell of the box has no terrain (no tile, or nodata) there is no span, the limit is unknown
+    and the refusal is `UnknownAltitude` ("AGL limit, no terrain loaded under the volume"); a cell with no terrain is
+    never sea level. The coarse terrain holds a second value per cell, so a held tile takes twice the bytes (1 MiB for one
+    degree). The lateral reject of a path far from the volume (`path_misses_area`) comes after the schedule and window
+    refusals and before the altitude ones: an unknown limit or a track with no altitude only decides between entry and
+    clear for a sample near the volume.
   - **The active leg (row w2-51, ours).** The trajectory predictor needs the next fix of the route a flight is flying to
     (an `ActiveRouteCursor`). SFDPS names none, and no recorded or demo path sets one: only a Route-source
     `ActiveCursor` event does, and only tests make it. When the source sent no cursor for a flight, the probe derives

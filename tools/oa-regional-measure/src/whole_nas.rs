@@ -862,6 +862,10 @@ impl Stepper<'_> {
         if let Some(config) = &self.config.commands {
             self.commands = Some(Commands::start(config, &mut runtime, self.config.size)?);
         }
+        self.airspace
+            .note_limits(&oa_regional_session::runtime::regional_sua_altitude_notes(
+                &runtime,
+            ));
         self.runtime = Some(runtime);
         self.local = local;
         self.real_pairs = pairs;

@@ -1396,6 +1396,16 @@ impl Floors {
         Ok(prep)
     }
 
+    /// The lowest and highest terrain, feet, under a box of degrees (south, north, west, east),
+    /// from the terrain read at setup. `None` while no terrain is read, and where a cell of the
+    /// box has no terrain (see [`CoarseTerrain::span`]).
+    pub fn terrain_span(&self, south: f64, north: f64, west: f64, east: f64) -> Option<(i32, i32)> {
+        if !self.preloaded && !self.terrain_ready {
+            return None;
+        }
+        self.coarse.span(south, north, west, east)
+    }
+
     /// Names of the tiles the adapted areas reach that the terrain directory did not hold when it
     /// was read.
     pub fn needed_tiles_missing(&self) -> &[String] {

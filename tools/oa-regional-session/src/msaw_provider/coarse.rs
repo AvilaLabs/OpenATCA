@@ -9,6 +9,10 @@
 //! highest value over the cells the circle's bounding box touches, widened by one cell, so it is
 //! never below the fine query over the same circle (`oa-tiff`'s conservative maximum, the oracle
 //! of the tests); it is also never given where the fine query is not.
+//!
+//! Beside the highest value every cell holds the lowest sample touching it (rounded down), taken
+//! in the same pass over the grid, so the span of the terrain under a box is read from the cells
+//! (`span`): the heights a limit above the ground can mean.
 
 use crate::checkpoint::CellMap;
 
@@ -31,6 +35,8 @@ const FT_HIGH: i32 = 32_000;
 const M_PER_DEG_LAT_MIN: f64 = 110_500.0;
 /// The most cells one lookup reads; a larger circle is refused.
 const MAX_LOOKUP_CELLS: i64 = 250_000;
+/// The most cells one span reads (a box of 4 degrees by 4 degrees); a larger box is refused.
+const MAX_SPAN_CELLS: i64 = 4_000_000;
 /// Slack on a sample step and on a position, degrees (the lattice is not exact to the last bit).
 const STEP_SLACK: f64 = 1.0e-6;
 const POS_SLACK_DEG: f64 = 1.0e-9;
@@ -52,6 +58,8 @@ pub enum Coarse {
 // A7.2: cold struct, size guard waived
 #[derive(Debug, Default)]
 pub struct CoarseTerrain {
+    /// Each block holds the highest value of every cell and then the lowest, a block's cells
+    /// twice over.
     blocks: CellMap<(i32, i32), Vec<i16>>,
     /// The cells (south, north, west, east, inclusive) of the box around every block held, `None`
     /// while there is none. A lookup whose cells are not all inside it reaches a cell no block
@@ -80,6 +88,18 @@ fn to_cell_ft(metres_max: f32, any_nodata: bool) -> i16 {
     ceil_ft(f64::from(metres_max)).clamp(FT_LOW, FT_HIGH) as i16
 }
 
+/// The lowest sample of a cell in feet, rounded down (never above the sample).
+fn to_cell_low_ft(metres_min: f32, any_nodata: bool) -> i16 {
+    if any_nodata {
+        return NODATA;
+    }
+    floor_ft(f64::from(metres_min)).clamp(FT_LOW, FT_HIGH) as i16
+}
+
+fn floor_ft(m: f64) -> i32 {
+    -ceil_ft(-m)
+}
+
 impl CoarseTerrain {
     pub fn blocks(&self) -> usize {
         self.blocks.len()
@@ -93,7 +113,7 @@ impl CoarseTerrain {
 
     /// Bytes held by the cell grids.
     pub fn bytes(&self) -> usize {
-        self.blocks.len() * (BLOCK_CELLS as usize).pow(2) * 2
+        self.blocks.len() * (BLOCK_CELLS as usize).pow(2) * 2 * 2
     }
 
     /// The size of the coarse terrain's buffers, for the scale tool's memory report.
@@ -141,13 +161,19 @@ impl CoarseTerrain {
                 let c0 = (((wl - g.lon0) / g.dlon).ceil().max(0.0)) as usize;
                 let c1 = (((wh - g.lon0) / g.dlon).floor().min(w as f64 - 1.0)) as usize;
                 let mut best = f32::NEG_INFINITY;
+                let mut least = f32::INFINITY;
                 let mut nodata = false;
                 for r in r0..=r1 {
                     for &v in g.elev.get(r * w + c0..=r * w + c1).unwrap_or(&[]) {
                         if v.is_nan() {
                             nodata = true;
-                        } else if v > best {
-                            best = v;
+                        } else {
+                            if v > best {
+                                best = v;
+                            }
+                            if v < least {
+                                least = v;
+                            }
                         }
                     }
                 }
@@ -155,6 +181,7 @@ impl CoarseTerrain {
                     continue;
                 }
                 let v = to_cell_ft(best, nodata);
+                let low = to_cell_low_ft(least, nodata);
                 let key = (gi.div_euclid(BLOCK_CELLS), gj.div_euclid(BLOCK_CELLS));
                 self.extent = Some(match self.extent {
                     None => block_extent(key),
@@ -166,12 +193,18 @@ impl CoarseTerrain {
                 let block = self
                     .blocks
                     .entry(key)
-                    .or_insert_with(|| vec![MISSING; (BLOCK_CELLS * BLOCK_CELLS) as usize]);
+                    .or_insert_with(|| vec![MISSING; 2 * (BLOCK_CELLS * BLOCK_CELLS) as usize]);
                 let at = (gi.rem_euclid(BLOCK_CELLS) * BLOCK_CELLS + gj.rem_euclid(BLOCK_CELLS))
                     as usize;
                 if let Some(cell) = block.get_mut(at) {
                     if *cell == MISSING || v > *cell {
                         *cell = v;
+                    }
+                }
+                if let Some(cell) = block.get_mut(at + (BLOCK_CELLS * BLOCK_CELLS) as usize) {
+                    // A cell that touches a nodata sample stays nodata, as in the highest value.
+                    if *cell == MISSING || (*cell != NODATA && (low == NODATA || low < *cell)) {
+                        *cell = low;
                     }
                 }
             }
@@ -191,6 +224,52 @@ impl CoarseTerrain {
             cell_of(lon - dlon) - 1,
             cell_of(lon + dlon) + 1,
         )
+    }
+
+    /// The lowest and the highest terrain, feet, over the cells a box of degrees touches (south,
+    /// north, west, east), widened by one cell as a lookup's is. `None` when a cell of it is held
+    /// by no grid or touches a nodata sample (there the terrain is not known, and a span that
+    /// left the cell out could be too narrow), and when the box is not finite or has more than
+    /// [`MAX_SPAN_CELLS`] cells.
+    pub fn span(&self, south: f64, north: f64, west: f64, east: f64) -> Option<(i32, i32)> {
+        if !(south.is_finite() && north.is_finite() && west.is_finite() && east.is_finite())
+            || south > north
+            || west > east
+        {
+            return None;
+        }
+        let (i0, i1) = (cell_of(south) - 1, cell_of(north) + 1);
+        let (j0, j1) = (cell_of(west) - 1, cell_of(east) + 1);
+        if i64::from(i1 - i0 + 1) * i64::from(j1 - j0 + 1) > MAX_SPAN_CELLS {
+            return None;
+        }
+        if !self.extent_holds((i0, i1, j0, j1)) {
+            return None;
+        }
+        let plane = (BLOCK_CELLS * BLOCK_CELLS) as usize;
+        let (mut high, mut low) = (i16::MIN + 1, i16::MAX - 1);
+        for i in i0..=i1 {
+            let (bi, ri) = (i.div_euclid(BLOCK_CELLS), i.rem_euclid(BLOCK_CELLS));
+            let mut j = j0;
+            while j <= j1 {
+                let bj = j.div_euclid(BLOCK_CELLS);
+                let end = j1.min((bj + 1) * BLOCK_CELLS - 1);
+                let block = self.blocks.get(&(bi, bj))?;
+                let at = (ri * BLOCK_CELLS + j.rem_euclid(BLOCK_CELLS)) as usize;
+                let len = (end - j + 1) as usize;
+                let highs = block.get(at..at + len)?;
+                let lows = block.get(plane + at..plane + at + len)?;
+                for (&h, &l) in highs.iter().zip(lows) {
+                    if h == MISSING || h == NODATA || l == MISSING || l == NODATA {
+                        return None;
+                    }
+                    high = high.max(h);
+                    low = low.min(l);
+                }
+                j = end + 1;
+            }
+        }
+        Some((i32::from(low), i32::from(high)))
     }
 
     /// The highest terrain over the cells the circle touches (see [`Self::cell_box`]).
@@ -378,6 +457,65 @@ mod tests {
             assert_eq!(t.lookup(lat, lon, 1.0), Coarse::Missing, "{lat} {lon}");
             assert_eq!(t.lookup(lat, lon, 1.0), lookup_scan(&t, lat, lon, 1.0));
         }
+    }
+
+    /// The grid with a height that falls 0.1 m with each sample to the south: 100 m at the north
+    /// edge, 201 m at the south edge. No nodata.
+    fn sloped_grid() -> Grid {
+        let mut g = grid();
+        for row in 0..1011 {
+            for col in 0..1011 {
+                g.elev[row * 1011 + col] = 100.0 + 0.1 * row as f32;
+            }
+        }
+        g.nodata_count = 0;
+        g
+    }
+
+    // Derivation: over the 100 m plain of the grid every cell holds 100 m: its highest is rounded
+    // up to 329 ft (328.08) and its lowest down to 328, so the span is (328, 329). Over the sloped
+    // grid the span of a box a tenth of a degree high is the heights of its cells widened by one
+    // cell and by the cells' reach (a sample step) at each edge: 100 m + 0.1 m a row, the north edge
+    // of the box (30.4 N) being row 605 and its south edge (30.3 N) row 705, so the highest is
+    // under 30.296 N (row 709, 170.9 m, 560.7 ft) and the lowest under 30.404 N (row 601, 160.1 m,
+    // 525.3 ft); the span is within a foot of those. A box that reaches the nodata sample, a cell
+    // no grid holds, a box outside the extent, one past the cell limit, an inverted one and a
+    // non-finite one have no span.
+    //
+    // Kills mutation: the lowest taken for the highest or the reverse, a lowest that rounds up or a
+    // highest that rounds down, a span that skips the last cell of a row or the first of a column,
+    // a nodata or missing cell left out of the span, the one-cell widening dropped.
+    // REQ: OA-REG-099
+    #[test]
+    fn the_span_of_a_box_is_the_lowest_and_highest_of_its_cells() {
+        let mut t = CoarseTerrain::default();
+        t.add_grid(&grid());
+        assert_eq!(t.span(30.2, 30.3, -88.8, -88.7), Some((328, 329)));
+        assert_eq!(t.span(30.49, 30.51, -88.51, -88.49), None);
+        assert_eq!(t.span(29.0, 29.1, -88.8, -88.7), None);
+        assert_eq!(t.span(29.99, 30.1, -88.8, -88.7), None);
+        assert_eq!(t.span(30.2, 30.3, -88.8, -87.0), None);
+        assert_eq!(t.span(30.3, 30.2, -88.8, -88.7), None);
+        assert_eq!(t.span(30.2, 30.3, -88.7, -88.8), None);
+        assert_eq!(t.span(f64::NAN, 30.3, -88.8, -88.7), None);
+        assert_eq!(t.span(30.2, f64::INFINITY, -88.8, -88.7), None);
+        assert_eq!(t.span(-30.2, 30.3, -88.8, -88.7), None);
+        let mut sloped = CoarseTerrain::default();
+        sloped.add_grid(&sloped_grid());
+        let (low, high) = sloped.span(30.3, 30.4, -88.8, -88.7).unwrap();
+        assert!((524..=526).contains(&low), "{low}");
+        assert!((560..=562).contains(&high), "{high}");
+        // A box of one cell is the cell and its neighbour's reach.
+        let (low, high) = sloped.span(30.3, 30.3, -88.8, -88.8).unwrap();
+        assert!(low < high && high - low < 12, "{low} {high}");
+        // The span is never narrower than the highest value a lookup reads over the same circle.
+        let peak = match sloped.lookup(30.35, -88.75, 5_000.0) {
+            Coarse::Peak(peak) => peak,
+            _ => i32::MAX,
+        };
+        let (_, high) = sloped.span(30.3, 30.4, -88.8, -88.7).unwrap();
+        assert!(high >= peak - 3, "{high} {peak}");
+        assert_eq!(sloped.bytes(), sloped.blocks() * 500 * 500 * 2 * 2);
     }
 
     // REQ: OA-REG-099

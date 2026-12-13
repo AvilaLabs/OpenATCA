@@ -3271,6 +3271,16 @@ pub fn regional_sua_probe_list(runtime: &RegionalRuntime) -> Vec<(String, probe_
         .collect()
 }
 
+/// Each volume with a limit above the ground, by designation, with why its altitude is an
+/// interval (the span of the terrain under it) or unknown (no terrain loaded there).
+pub fn regional_sua_altitude_notes(runtime: &RegionalRuntime) -> Vec<(String, String)> {
+    runtime
+        .sua_volumes
+        .iter()
+        .filter_map(|volume| Some((volume.designation.clone(), volume.altitude_note()?)))
+        .collect()
+}
+
 /// Replaces the session's tracker by the radar fusion over `sites` (OA-REG-098). Called once,
 /// before the first frame; without it the session is the ADS-B session it was. `sites_sha256` is
 /// the digest of the site table the log records.
@@ -5781,7 +5791,20 @@ pub fn regional_enable_msaw(
         runtime.profile.surveillance.max_tracks,
         runtime.profile.surveillance.max_frames,
     )?;
-    regional_attach_msaw(runtime, service)
+    // A limit above the ground is read against the terrain this service holds; the volumes keep
+    // their unknown limits when the service is refused.
+    let spans: Vec<Option<(i32, i32)>> = {
+        let mut probed = runtime.sua_volumes.clone();
+        probe_cycle::set_terrain_under_volumes(&mut probed, |south, north, west, east| {
+            crate::msaw_bridge::regional_msaw_terrain_span(&service, (south, north, west, east))
+        });
+        probed.iter().map(|volume| volume.agl.terrain_ft).collect()
+    };
+    regional_attach_msaw(runtime, service)?;
+    for (volume, span) in runtime.sua_volumes.iter_mut().zip(spans) {
+        volume.agl.terrain_ft = span;
+    }
+    Ok(())
 }
 
 /// Sets the position profile before the first cutoff: the text sizes of every row, the data block

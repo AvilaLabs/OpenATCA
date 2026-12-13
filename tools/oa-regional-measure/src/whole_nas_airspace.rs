@@ -43,9 +43,23 @@ pub struct AirspaceAlerts {
     refusals: BTreeMap<String, u64>,
     /// Pairs not remembered because the table was full.
     pub pairs_over_cap: u64,
+    /// The volumes with a limit above the ground, and how many of them have terrain under them
+    /// (the rest are probed with an unknown altitude).
+    pub above_ground: u64,
+    pub with_terrain: u64,
 }
 
 impl AirspaceAlerts {
+    /// Counts the volumes with a limit above the ground from the session's notes on them
+    /// (`regional_sua_altitude_notes`): the ones that name a terrain span have terrain.
+    pub fn note_limits(&mut self, notes: &[(String, String)]) {
+        self.above_ground = notes.len() as u64;
+        self.with_terrain = notes
+            .iter()
+            .filter(|(_, note)| note.contains("terrain under the volume spans"))
+            .count() as u64;
+    }
+
     /// Counts the airspace alerts of one probe cycle.
     pub fn note(&mut self, cycle: &ProbeCycle) {
         self.cycles += 1;
@@ -123,6 +137,12 @@ impl AirspaceAlerts {
             "  volumes of the snapshot {}: most listed active at a cycle {}, inactive {}, schedule unknown {} (a volume of unknown schedule is probed as active and its alerts are marked schedule unknown)\n",
             self.volumes, self.active, self.inactive, self.unknown
         ));
+        if self.above_ground > 0 {
+            out.push_str(&format!(
+                "  volumes with a limit above the ground {}, terrain under {} of them (the others are probed with an unknown altitude)\n",
+                self.above_ground, self.with_terrain
+            ));
+        }
         if !self.refusals.is_empty() {
             let mut reasons: Vec<(&String, &u64)> = self.refusals.iter().collect();
             reasons.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
@@ -288,6 +308,41 @@ mod tests {
             "{lines}"
         );
         assert!(lines.contains("volumes of the snapshot 10: most listed active at a cycle 3, inactive 2, schedule unknown 5"), "{lines}");
+    }
+
+    // Derivation: of three volumes with a limit above the ground two have terrain under them
+    // (their note names its span) and one has none; the report says 3 and 2, and says nothing for
+    // a run with none.
+    //
+    // Kills mutation: the volumes with no terrain counted as having it, the count swapped.
+    // REQ: OA-REG-073
+    #[test]
+    fn the_report_counts_the_volumes_with_a_limit_above_the_ground_and_the_terrain_under_them() {
+        let mut tally = AirspaceAlerts::default();
+        tally.note(&cycle(Vec::new()));
+        assert!(!tally.lines().contains("limit above the ground"));
+        tally.note_limits(&[
+            (
+                "R-1".to_string(),
+                "AGL limit, terrain under the volume spans 1 to 2 ft".to_string(),
+            ),
+            (
+                "R-2".to_string(),
+                "AGL limit, no terrain loaded under the volume".to_string(),
+            ),
+            (
+                "R-3".to_string(),
+                "AGL limit, terrain under the volume spans 5 to 9 ft".to_string(),
+            ),
+        ]);
+        assert_eq!((tally.above_ground, tally.with_terrain), (3, 2));
+        assert!(
+            tally
+                .lines()
+                .contains("volumes with a limit above the ground 3, terrain under 2 of them"),
+            "{}",
+            tally.lines()
+        );
     }
 
     // Derivation: one pair with an alert at cycles 1, 2, 4 and 5 has two episodes (1 to 2, 4 to 5)
