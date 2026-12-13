@@ -62,8 +62,8 @@ use crate::core::esassp::{
     esassp_of, Detection, Esassp, GridPt, Inputs, TruthIdent, VICINITY_3NM_M,
 };
 use oa_geo::aeqd::{frame_new, project, unproject, Frame};
-use oa_track::params::NS_PER_S;
-use oa_track::types::{TrackOutput, O_HAS_ALT};
+use oa_track::core::params::NS_PER_S;
+use oa_track::core::types::{TrackOutput, O_HAS_ALT};
 use std::collections::BTreeMap;
 
 /// Metres per degree of latitude, rounded down: a latitude band of `gate / this` degrees holds
