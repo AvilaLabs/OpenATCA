@@ -262,11 +262,11 @@ fn probe_reason_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> Strin
         }
     }
     let mut out = format!(
-        "  conflict probe, flight-cycles left out by the cycle's own counts: no route resolved {}, no trajectory {}, over capacity {}\n\
+        "  conflict probe, flight-cycles left out by the cycle's own counts: no route resolved {}, no trajectory {}, over capacity {}, no position radius {}\n\
          \x20 conflict probe, outcome of each flight at each cycle (flight-cycles): {cycles:?}\n\
          \x20 conflict probe, outcome each flight had most often (flights): {dominant:?}\n\
          \x20 conflict probe, refusal kinds over the horizons and ETA of routed flights (flight-cycles, each kind once per flight per cycle): {:?}\n",
-        a.not_probed[0], a.not_probed[1], a.not_probed[2], a.horizon_refusals
+        a.not_probed[0], a.not_probed[1], a.not_probed[2], a.not_probed[3], a.horizon_refusals
     );
     let buckets = |counts: &[u64]| {
         let mut text = String::new();
@@ -320,7 +320,8 @@ fn probe_reason_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> Strin
                 )
             });
     out.push_str(&format!(
-        "  conflict probe, age of the track at the cutoff, routed flights (flight-cycles): {ages}; flights over the 5000 ms limit at some cycle {any}, at half their cycles or more {half}, at all {all}, of {}\n",
+        "  conflict probe, age of the track at the cutoff, routed flights (flight-cycles): {ages}; flights over the run's {} ms limit at some cycle {any}, at half their cycles or more {half}, at all {all}, of {}\n",
+        a.max_track_age_ms,
         a.stale_cycles.len()
     ));
     out
@@ -439,14 +440,16 @@ mod tests {
                 .or_default()
                 .insert(outcome.to_owned(), count);
         }
-        tally.not_probed = [4, 3, 0];
+        tally.not_probed = [4, 3, 0, 2];
         tally.track_age[0] = 5;
         tally.track_age[8] = 2;
         tally.stale_cycles.insert(1, (2, 5));
         tally.stale_cycles.insert(2, (0, 4));
         tally.stale_cycles.insert(3, (2, 2));
         let text = probe_reason_lines(&tally);
-        assert!(text.contains("no route resolved 4, no trajectory 3, over capacity 0"));
+        assert!(text.contains(
+            "no route resolved 4, no trajectory 3, over capacity 0, no position radius 2"
+        ));
         assert!(text.contains(
             "{\"no route: none\": 4, \"no trajectory: eta StaleTrack\": 3, \"probed\": 4}"
         ));
@@ -454,6 +457,7 @@ mod tests {
         assert!(text.contains(
             "{\"no route: none\": 1, \"no trajectory: eta StaleTrack\": 1, \"probed\": 1}"
         ));
+        tally.max_track_age_ms = 40_000;
         tally.track_age_all[1] = 7;
         tally.track_age_leg[4] = 3;
         tally.tracks_slow = 2;
@@ -462,6 +466,8 @@ mod tests {
             "(track-cycles, 2 of them slower than 20 m/s): up to 1000 ms 0, up to 2000 ms 7,"
         ));
         assert!(text.contains("derived from the track (flight-cycles): up to 1000 ms 0, up to 2000 ms 0, up to 3000 ms 0, up to 4000 ms 0, up to 5000 ms 3,"));
+        assert!(probe_reason_lines(&tally)
+            .contains("flights over the run's 40000 ms limit at some cycle"));
         tally.owner_history.insert(1, [4, 0, 0, 0, 0]);
         tally.owner_history.insert(2, [0, 3, 1, 0, 0]);
         tally.owner_history.insert(3, [0, 2, 0, 0, 1]);

@@ -84,6 +84,24 @@ pub fn probe_sua(
     floor_msl_ft: i32,
     ceiling_msl_ft: i32,
 ) -> SuaProbeResult {
+    probe_sua_with(
+        true,
+        trajectory,
+        area,
+        (schedule_known, active_start_ms, active_end_ms),
+        (floor_msl_ft, ceiling_msl_ft),
+    )
+}
+
+/// [`probe_sua`], and with `skip` false the path that tests every sample against the geometry,
+/// kept so a test can prove that skipping a flight wholly above or below the band changes nothing.
+fn probe_sua_with(
+    skip: bool,
+    trajectory: &SuaTrajectoryKnots,
+    area: &Area,
+    (schedule_known, active_start_ms, active_end_ms): (bool, i64, i64),
+    (floor_msl_ft, ceiling_msl_ft): (i32, i32),
+) -> SuaProbeResult {
     if !schedule_known {
         return unavailable(SuaRefusal::UnknownSchedule);
     }
@@ -153,6 +171,25 @@ pub fn probe_sua(
             reserved: [0; 6],
             entry_ms: NO_SUA_ENTRY_MS,
         };
+    }
+    // A path wholly below the floor or wholly above the ceiling never enters the volume, and every
+    // step of it is certified clear by its altitude alone (a position between two knots is at an
+    // altitude between theirs), so the geometry is not tested. The refusals above are the
+    // volume's and the window's, and are given first as before.
+    if skip {
+        let band = trajectory.altitude_msl_ft.get(..count).map(|values| {
+            values.iter().fold((i32::MAX, i32::MIN), |(low, high), &v| {
+                (low.min(v), high.max(v))
+            })
+        });
+        if band.is_some_and(|(low, high)| high < floor_msl_ft || low > ceiling_msl_ft) {
+            return SuaProbeResult {
+                status: SuaStatus::Clear,
+                refusal: SuaRefusal::None,
+                reserved: [0; 6],
+                entry_ms: NO_SUA_ENTRY_MS,
+            };
+        }
     }
     let mut all_active_segments_certified = true;
     let mut previous: Option<(i64, i32, i32, i32, bool, f64)> = None;
@@ -267,5 +304,103 @@ pub fn probe_sua(
         }
     } else {
         unavailable(SuaRefusal::UnsampledPossibleEntry)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use crate::core::geom::build_area_e7;
+
+    /// Forty-one knots 30 s apart from `state_ms` 0, on a line through (lat 410_000_000, lon from
+    /// `lon0` by `step`), at the altitudes of `alt`.
+    fn knots(lon0: i32, step: i32, alt: impl Fn(usize) -> i32) -> SuaTrajectoryKnots {
+        let mut out = SuaTrajectoryKnots {
+            state_ms: 0,
+            sample_count: 41,
+            reserved_sample_count: [0; 6],
+            time_ms: [0; SUA_KNOTS],
+            lat_e7: [0; SUA_KNOTS],
+            lon_e7: [0; SUA_KNOTS],
+            altitude_msl_ft: [0; SUA_KNOTS],
+        };
+        for i in 0..41 {
+            out.time_ms[i] = i as i64 * SUA_SUBSTEP_MS;
+            out.lat_e7[i] = 410_000_000;
+            out.lon_e7[i] = lon0 + step * i as i32;
+            out.altitude_msl_ft[i] = alt(i);
+        }
+        out
+    }
+
+    // Kills mutation: skip a path that is not wholly outside the band (`<` for `<=`, `||` for
+    // `&&`, the floor for the ceiling), or give a result that differs from testing every sample.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_path_wholly_above_or_below_the_band_gives_the_result_of_testing_every_sample() {
+        // A box of about 0.2 degrees around (41.0, -87.0); one path crosses it, one stays west.
+        let ring: &[(i32, i32)] = &[
+            (409_000_000, -871_000_000),
+            (409_000_000, -869_000_000),
+            (411_000_000, -869_000_000),
+            (411_000_000, -871_000_000),
+        ];
+        let area = build_area_e7(&[ring], 0.0).unwrap();
+        let (floor, ceiling) = (5_000, 10_000);
+        let cases: [(&str, SuaTrajectoryKnots, bool); 8] = [
+            (
+                "below, crossing",
+                knots(-872_000_000, 100_000, |_| 4_999),
+                true,
+            ),
+            (
+                "above, crossing",
+                knots(-872_000_000, 100_000, |_| 10_001),
+                true,
+            ),
+            (
+                "in band, crossing",
+                knots(-872_000_000, 100_000, |_| 7_000),
+                false,
+            ),
+            (
+                "at the floor",
+                knots(-872_000_000, 100_000, |_| 5_000),
+                false,
+            ),
+            (
+                "at the ceiling",
+                knots(-872_000_000, 100_000, |_| 10_000),
+                false,
+            ),
+            (
+                "climbs through, crossing",
+                knots(-872_000_000, 100_000, |i| 4_000 + 200 * i as i32),
+                false,
+            ),
+            ("below, clear", knots(-890_000_000, 0, |_| 100), true),
+            ("in band, clear", knots(-890_000_000, 0, |_| 7_000), false),
+        ];
+        for (name, path, skipped) in cases {
+            let with = |skip| {
+                probe_sua_with(
+                    skip,
+                    &path,
+                    &area,
+                    (true, 0, SUA_HORIZON_MS),
+                    (floor, ceiling),
+                )
+            };
+            assert_eq!(with(true), with(false), "{name}");
+            if skipped {
+                assert_eq!(with(true).status, SuaStatus::Clear, "{name}");
+            }
+        }
+        // The crossing path in the band does enter, so the skip is not hiding every entry.
+        let entry = knots(-872_000_000, 100_000, |_| 7_000);
+        let result = probe_sua(&entry, &area, true, 0, SUA_HORIZON_MS, floor, ceiling);
+        assert_eq!(result.status, SuaStatus::Entry);
     }
 }

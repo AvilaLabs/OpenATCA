@@ -16,6 +16,13 @@ pub const PROBE_MAX_SAMPLES: usize = 553;
 pub const PROBE_HORIZON_MS: i64 = 1_200_000;
 pub const PROBE_MAX_GAP_MS: i64 = 30_000;
 pub const PROBE_HORIZONTAL_M: f64 = 9_260.0;
+
+/// The horizontal separation under which a pair is in loss, metres: the fixed value widened by the
+/// position radius of each flight, so a track that has coasted, and is less certain, is given a
+/// wider berth (OA-REG-073). The vertical value is unchanged.
+pub fn horizontal_limit_m(a: &ProbeTrajectory, b: &ProbeTrajectory) -> f64 {
+    PROBE_HORIZONTAL_M + f64::from(a.r95_mm) / 1_000.0 + f64::from(b.r95_mm) / 1_000.0
+}
 pub const PROBE_VERTICAL_FT: f64 = 1_000.0;
 pub const NO_PROBE_TIME_MS: i64 = i64::MIN;
 pub const NO_PROBE_DISTANCE_M: f64 = -1.0;
@@ -51,7 +58,10 @@ pub struct ProbeTrajectory {
     pub aircraft_address: u32,
     pub centre: [u8; 4],
     pub plan_id: [u8; 12],
-    pub reserved_key_align: [u8; 4],
+    /// The tracker's 95 percent position radius of the flight at the cutoff, millimetres. Two
+    /// flights are in horizontal loss within [`PROBE_HORIZONTAL_M`] plus both radii
+    /// ([`horizontal_limit_m`]); the caller refuses a flight that has none.
+    pub r95_mm: u32,
     pub state_ms: i64,
     pub sample_count: u16,
     pub reserved_sample_count: [u8; 6],
@@ -110,7 +120,6 @@ fn identity_ok(t: &ProbeTrajectory) -> bool {
         && t.aircraft_address <= 0x01ff_ffff
         && padded_ascii(&t.centre)
         && padded_ascii(&t.plan_id)
-        && t.reserved_key_align.iter().all(|b| *b == 0)
 }
 
 fn padded_ascii(bytes: &[u8]) -> bool {
@@ -414,6 +423,7 @@ fn fold_segment(
     out: &mut ProbeResult,
     best_cpa_m: &mut f64,
     segment: &Segment,
+    limit_m: f64,
 ) -> Result<f64, ProbeRefusal> {
     let Segment {
         time0,
@@ -426,7 +436,7 @@ fn fold_segment(
         dz,
         dvz,
     } = *segment;
-    if let Some(horizontal) = horizontal_span(rx, ry, vx, vy, PROBE_HORIZONTAL_M, duration_s) {
+    if let Some(horizontal) = horizontal_span(rx, ry, vx, vy, limit_m, duration_s) {
         if let Some(vertical) = vertical_span(dz, dvz, PROBE_VERTICAL_FT, duration_s) {
             if let Some(loss) = meet(&horizontal, &vertical) {
                 if let Some(offset_ms) = loss_offset_ms(&loss, duration_ms)? {
@@ -501,6 +511,7 @@ fn lowest_floor(floors: &[Option<SegmentFloor>]) -> Option<usize> {
 fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (ProbeResult, usize) {
     let unavailable = |refusal| (result(a, b, ProbeStatus::Unavailable, refusal), 0);
     let segments = count - 1;
+    let limit_m = horizontal_limit_m(a, b);
     let mut floors = [None::<SegmentFloor>; PROBE_MAX_SAMPLES];
     for (index, slot) in floors.iter_mut().enumerate().take(segments) {
         *slot = segment_floor(a, b, index);
@@ -535,7 +546,7 @@ fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (Pr
         let seeded = seed.filter(|(seeded, _)| *seeded == index).map(|(_, s)| s);
         if seeded.is_none() {
             if let Some(floor) = floor {
-                if floor.cannot_lose() && known.beats(floor.horizontal_m, index) {
+                if floor.cannot_lose(limit_m) && known.beats(floor.horizontal_m, index) {
                     out.examined_segments = out.examined_segments.saturating_add(1);
                     skipped += 1;
                     continue;
@@ -549,7 +560,7 @@ fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (Pr
                 Err(refusal) => return unavailable(refusal),
             },
         };
-        match fold_segment(&mut out, &mut best_cpa_m, &segment) {
+        match fold_segment(&mut out, &mut best_cpa_m, &segment, limit_m) {
             Ok(miss) => known.note(miss, index),
             Err(refusal) => return unavailable(refusal),
         }
@@ -666,7 +677,9 @@ pub fn probe_pair_unskipped(a: &ProbeTrajectory, b: &ProbeTrajectory) -> ProbeRe
                 ProbeRefusal::ProjectionOutOfBounds,
             );
         }
-        if let Some(horizontal) = horizontal_span(rx, ry, vx, vy, PROBE_HORIZONTAL_M, duration_s) {
+        if let Some(horizontal) =
+            horizontal_span(rx, ry, vx, vy, horizontal_limit_m(a, b), duration_s)
+        {
             if let Some(vertical) = vertical_span(dz, dvz, PROBE_VERTICAL_FT, duration_s) {
                 if let Some(loss) = meet(&horizontal, &vertical) {
                     let loss_offset_ms = if loss.now {
@@ -779,7 +792,7 @@ mod tests {
             aircraft_address: address,
             centre: *b"KZNY",
             plan_id: *b"PLAN1\0\0\0\0\0\0\0",
-            reserved_key_align: [0; 4],
+            r95_mm: 0,
             state_ms: 1_000_000,
             sample_count: 41,
             reserved_sample_count: [0; 6],

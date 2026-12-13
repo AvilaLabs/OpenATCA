@@ -242,6 +242,8 @@ pub enum NotProbed {
     NoTrajectory,
     /// More than the capacity passed to the cycle.
     OverCapacity,
+    /// The track has no position radius (r95), so no horizontal separation can be set for it.
+    NoUncertainty,
 }
 
 /// What an alert is against.
@@ -300,6 +302,7 @@ pub struct NotProbedCounts {
     pub route_not_resolved: u32,
     pub no_trajectory: u32,
     pub over_capacity: u32,
+    pub no_uncertainty: u32,
 }
 
 /// Flight-to-volume queries the airspace query refused, by its refusal. A volume of unknown
@@ -370,6 +373,9 @@ pub struct ProbeCycle {
 pub(crate) struct CycleFlight<'a> {
     pub key: t::FlightKey,
     pub input: Option<t::TrajectoryIssueInput<'a>>,
+    /// The tracker's 95 percent position radius of the track at the cutoff, millimetres; zero when
+    /// the track has none, and the flight is then not probed (`NotProbed::NoUncertainty`).
+    pub r95_mm: u32,
 }
 
 /// The extent of one flight's sampled path over the horizon: fixed-point degrees and feet.
@@ -413,6 +419,23 @@ impl FlightBox {
                 out.alt_min = out.alt_min.min(i64::from(alt));
                 out.alt_max = out.alt_max.max(i64::from(alt));
             }
+        }
+        // The pair's loss test is the fixed reach plus both flights' radii, so each box is widened
+        // by its own radius and the fixed reach decides between boxes.
+        let radius_m = r95_whole_m(trajectory.r95_mm);
+        if radius_m > 0 && count > 0 {
+            let lat_span = span_lat_e7(radius_m);
+            let lon_span = span_lon_e7(
+                radius_m,
+                out.lat_min
+                    .abs()
+                    .max(out.lat_max.abs())
+                    .saturating_add(lat_span),
+            );
+            out.lat_min = out.lat_min.saturating_sub(lat_span);
+            out.lat_max = out.lat_max.saturating_add(lat_span);
+            out.lon_min = out.lon_min.saturating_sub(lon_span);
+            out.lon_max = out.lon_max.saturating_add(lon_span);
         }
         out
     }
@@ -482,15 +505,30 @@ fn cos_floor_hundredths(lat_e7: i64) -> i64 {
         .map_or(17, |&(_, cosine)| cosine)
 }
 
+/// `metres` in fixed-point degrees of latitude, rounded up.
+pub(crate) fn span_lat_e7(metres: i64) -> i64 {
+    (metres * 1_000 + 10) / 11
+}
+
+/// `metres` in fixed-point degrees of longitude at latitudes up to `lat_e7`, rounded up.
+pub(crate) fn span_lon_e7(metres: i64, lat_e7: i64) -> i64 {
+    let denominator = 11 * cos_floor_hundredths(lat_e7);
+    (metres * 100_000 + denominator - 1) / denominator
+}
+
+/// The whole metres of a position radius in millimetres, rounded up.
+pub(crate) fn r95_whole_m(r95_mm: u32) -> i64 {
+    (i64::from(r95_mm) + 999) / 1_000
+}
+
 /// Reach of the prefilter in fixed-point degrees of latitude, rounded up.
 pub(crate) fn reach_lat_e7() -> i64 {
-    (PREFILTER_REACH_M * 1_000 + 10) / 11
+    span_lat_e7(PREFILTER_REACH_M)
 }
 
 /// Reach in fixed-point degrees of longitude at latitudes up to `lat_e7`, rounded up.
 pub(crate) fn reach_lon_e7(lat_e7: i64) -> i64 {
-    let denominator = 11 * cos_floor_hundredths(lat_e7);
-    (PREFILTER_REACH_M * 100_000 + denominator - 1) / denominator
+    span_lon_e7(PREFILTER_REACH_M, lat_e7)
 }
 
 /// Conservative test: false only when no point of `a`'s path and point of `b`'s path can be
@@ -740,11 +778,14 @@ pub const OWNER_STATES: [&str; 5] = [
 /// The code in `owner_cycle` of a flight view's owner.
 fn owner_state_code(view: &crate::flight::SharedFlightView) -> u8 {
     let unit = view.owner_unit;
+    // The identifier the predictor is given: the unit's letters and then the sector's, zero padded
+    // once (`route::owner_identifier`), not the two zero-padded halves as stored.
+    let identifier = route::owner_identifier(unit);
     let padded_identifier = {
         let mut padding = false;
         let mut present = false;
         let mut ok = true;
-        for byte in unit {
+        for byte in identifier {
             if byte == 0 {
                 padding = true;
             } else if padding || !byte.is_ascii_graphic() {
@@ -806,7 +847,7 @@ pub struct ProbeTally {
     pub horizon_refusals: BTreeMap<String, u64>,
     /// The cycles the probe left a flight out, by the cycle's own `NotProbedCounts`, summed over
     /// the run (flight-cycles): no route resolved, no trajectory, over capacity.
-    pub not_probed: [u64; 3],
+    pub not_probed: [u64; 4],
     /// The age of each routed flight's track at each cycle's cutoff (cutoff minus the newest
     /// source time), in flight-cycles, by `TRACK_AGE_EDGES_MS`; the last bucket is older than all.
     pub track_age: [u64; TRACK_AGE_EDGES_MS.len() + 1],
@@ -828,6 +869,9 @@ pub struct ProbeTally {
     /// Per routed flight: the cycles its track was older than the probe's limit, and the cycles
     /// it was seen at.
     pub stale_cycles: BTreeMap<u32, (u32, u32)>,
+    /// The oldest track the run's probe predicts from, milliseconds, as the last routed flight
+    /// carried it (the run declares one for its source).
+    pub max_track_age_ms: i64,
     /// The GUFI of each track whose flight matched on callsign and centre, by address.
     pub matched_gufi: BTreeMap<u32, u128>,
     /// The liveness operations the session consumed (OA-REG-002).
@@ -1136,11 +1180,16 @@ fn sample_flights(
         if index >= *capacity {
             row.not_probed = Some(NotProbed::OverCapacity);
             bump(&mut cycle.not_probed.over_capacity);
+        } else if flight.input.is_some() && flight.r95_mm == 0 {
+            row.not_probed = Some(NotProbed::NoUncertainty);
+            bump(&mut cycle.not_probed.no_uncertainty);
         } else if let Some(input) = flight.input.as_ref() {
             fill_to(trajectories, segments, legs, slot, *capacity);
             let sampled = match (trajectories.get_mut(slot), legs.get_mut(slot)) {
                 (Some(out), Some(leg_lengths)) => {
-                    sample_active_trajectory_into(input, scratch, out, leg_lengths)
+                    let sampled = sample_active_trajectory_into(input, scratch, out, leg_lengths);
+                    out.r95_mm = flight.r95_mm;
+                    sampled
                 }
                 _ => false,
             };
@@ -1459,6 +1508,7 @@ fn tally_reasons(
         counts.route_not_resolved,
         counts.no_trajectory,
         counts.over_capacity,
+        counts.no_uncertainty,
     ]) {
         *slot = slot.saturating_add(u64::from(add));
     }
@@ -1490,7 +1540,9 @@ fn tally_reasons(
         } else {
             // The step of the sampling that refuses it; the first-horizon answer when the mirror
             // passes, which would be a difference between the two.
-            let mut reason = crate::conflict_probe::sample_failure(input)
+            let mut reason = (flight.r95_mm == 0)
+                .then(|| "the track has no position radius (r95)".to_owned())
+                .or_else(|| crate::conflict_probe::sample_failure(input))
                 .or(first)
                 .unwrap_or_else(|| "the sampling steps all pass".to_owned());
             if reason.contains("owner unknown") {
@@ -1520,6 +1572,7 @@ fn tally_reasons(
         if age > input.max_track_age_ms {
             seen.0 = seen.0.saturating_add(1);
         }
+        tally.max_track_age_ms = input.max_track_age_ms;
     }
 }
 
@@ -1545,6 +1598,7 @@ pub(crate) fn run_frame_cycle(
     let mut prepared: Vec<(t::FlightKey, Option<route::PreparedRouteIssue>)> = Vec::new();
     let mut addresses: Vec<u32> = Vec::new();
     let mut newest_ns: Vec<i64> = Vec::new();
+    let mut r95_mm: Vec<u32> = Vec::new();
     let mut leg_hold: BTreeMap<u32, ([u8; 32], usize)> = BTreeMap::new();
     let max_age_ms = route::max_track_age_ms(workspace.source_interval_ms);
     for (row, track) in flights.iter().zip(observed) {
@@ -1627,6 +1681,7 @@ pub(crate) fn run_frame_cycle(
         }
         addresses.push(track.address);
         newest_ns.push(track.newest_source_ns);
+        r95_mm.push(track.r95_mm);
         prepared.push((route::flight_key(view), issue));
     }
     workspace.leg_hold = leg_hold;
@@ -1644,9 +1699,11 @@ pub(crate) fn run_frame_cycle(
     }
     let cycle_flights: Vec<CycleFlight<'_>> = prepared
         .iter()
-        .map(|(key, issue)| CycleFlight {
+        .zip(&r95_mm)
+        .map(|((key, issue), r95_mm)| CycleFlight {
             key: *key,
             input: issue.as_ref().map(route::prepared_input),
+            r95_mm: *r95_mm,
         })
         .collect();
     let cycle = probe_cycle(
@@ -2038,6 +2095,10 @@ mod tests {
         flight_of(&spec(number, lon_e7, state_ms), points)
     }
 
+    /// The radius test flights carry: a millimetre, so a pair's separation is the fixed value to
+    /// within two millimetres and no existing boundary case moves.
+    const TEST_R95_MM: u32 = 1;
+
     fn entry<'a>(input: &TrajectoryIssueInput<'a>) -> CycleFlight<'a> {
         CycleFlight {
             key: input.key,
@@ -2045,6 +2106,7 @@ mod tests {
                 points: input.points,
                 ..*input
             }),
+            r95_mm: TEST_R95_MM,
         }
     }
 
@@ -2087,6 +2149,7 @@ mod tests {
         flights.push(CycleFlight {
             key: inputs[0].key,
             input: None,
+            r95_mm: TEST_R95_MM,
         });
         let cycle = cycle_of(&flights, 8, NO_VOLUMES);
         assert_eq!(cycle.probed_flights, 2);
@@ -2109,7 +2172,7 @@ mod tests {
         assert_eq!(tally.track_age.iter().sum::<u64>(), 2);
         assert_eq!(tally.stale_cycles.get(&11), Some(&(0, 1)));
         assert_eq!(tally.stale_cycles.get(&12), Some(&(1, 1)));
-        assert_eq!(tally.not_probed, [1, 0, 0]);
+        assert_eq!(tally.not_probed, [1, 0, 0, 0]);
     }
 
     // Derivation: the mirror of the sampling agrees with it: a flight the cycle takes passes every
@@ -2286,6 +2349,162 @@ mod tests {
         };
         assert!(named(0).contains(&2) && !named(0).contains(&3));
         assert!(named(1).contains(&1));
+    }
+
+    /// The position radius, millimetres, of a track 25 m (1 sigma) at its last report that has
+    /// coasted `age_s` seconds on the tracker's own model: a velocity of 2 m/s (1 sigma) and its
+    /// white acceleration density `H_Q_CV` grow the position variance of each axis by
+    /// `age^2 * 4 + q * age^3 / 3`.
+    fn coasted_r95_mm(age_s: f64) -> u32 {
+        let variance = 25.0 * 25.0
+            + age_s * age_s * 4.0
+            + oa_track_core::params::H_Q_CV * age_s * age_s * age_s / 3.0;
+        let c = [variance as f32, 0.0, variance as f32];
+        (oa_track_core::r95_m_of(&c) * 1_000.0).round() as u32
+    }
+
+    fn entry_with_radius<'a>(input: &TrajectoryIssueInput<'a>, r95_mm: u32) -> CycleFlight<'a> {
+        CycleFlight {
+            r95_mm,
+            ..entry(input)
+        }
+    }
+
+    // Derivation: two flights 9,500 m apart on parallel tracks are 240 m outside the fixed 9,260 m.
+    // Fresh tracks (a radius of 61 m each at their last report) widen the test to 9,382 m: clear.
+    // One track last reported 30 s ago has coasted to a radius of 281 m on the tracker's model,
+    // which widens it to 9,602 m: loss. The pair is probed both times (the prefilter reach is
+    // wider), and the vertical value is not widened (the same pair 1,100 ft apart is clear).
+    // Kills mutation: the radius left out of the limit, one flight's radius counted for both, or
+    // the vertical value widened with it.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_pair_9500_m_apart_is_clear_with_fresh_tracks_and_in_loss_when_one_has_coasted_30_s() {
+        let points = [point(200_000_000)];
+        let degrees_e7_per_m = 1e7 / 111_195.0;
+        let mut high = spec(2, 0, 1_000_000);
+        high.lat_e7 = (9_500.0 * degrees_e7_per_m) as i32;
+        let b_points = [point_at(high.lat_e7, 200_000_000)];
+        let a = flight(1, 0, 1_000_000, &points);
+        let b = flight_of(&high, &b_points);
+        let (fresh, old) = (coasted_r95_mm(0.0), coasted_r95_mm(30.0));
+        assert!((60_000..62_000).contains(&fresh) && (280_000..282_000).contains(&old));
+        let predicted = |cycle: &ProbeCycle| {
+            cycle.aircraft.iter().any(|row| {
+                row.alerts.iter().any(|alert| {
+                    matches!(alert.target, ProbeTarget::Aircraft(_))
+                        && alert.status == AlertStatus::Predicted
+                })
+            })
+        };
+        let both_fresh = cycle_of(
+            &[entry_with_radius(&a, fresh), entry_with_radius(&b, fresh)],
+            10,
+            NO_VOLUMES,
+        );
+        assert_eq!(
+            (both_fresh.pairs_probed, predicted(&both_fresh)),
+            (1, false)
+        );
+        let one_old = cycle_of(
+            &[entry_with_radius(&a, fresh), entry_with_radius(&b, old)],
+            10,
+            NO_VOLUMES,
+        );
+        assert_eq!((one_old.pairs_probed, predicted(&one_old)), (1, true));
+        // Vertical separation of 1,100 ft keeps the pair clear whatever the radii are.
+        let mut level = high;
+        level.altitude_ft += 1_100;
+        let level = flight_of(&level, &b_points);
+        let apart = cycle_of(
+            &[entry_with_radius(&a, old), entry_with_radius(&level, old)],
+            10,
+            NO_VOLUMES,
+        );
+        assert!(!predicted(&apart));
+    }
+
+    // Derivation: a flight with no position radius is not probed, and is counted under its own
+    // name, whatever its route; one with a radius beside it is.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_flight_with_no_position_radius_is_refused_by_name_and_not_probed_as_if_exact() {
+        let points = [point(200_000_000)];
+        let a = flight(1, 0, 1_000_000, &points);
+        let b = flight(2, 2_000_000, 1_000_000, &points);
+        let cycle = cycle_of(
+            &[entry_with_radius(&a, 0), entry_with_radius(&b, 50_000)],
+            10,
+            NO_VOLUMES,
+        );
+        assert_eq!(cycle.not_probed.no_uncertainty, 1);
+        assert_eq!(cycle.probed_flights, 1);
+        assert_eq!(cycle.aircraft[0].not_probed, Some(NotProbed::NoUncertainty));
+        assert_eq!(cycle.aircraft[1].not_probed, None);
+    }
+
+    // Derivation: widening a pair's loss test by both radii never lets the prefilter or the
+    // segment boxes leave out a pair the full probe finds in loss: every pair, at spacings from
+    // inside the fixed value to well beyond it and radii up to 15 km, gives the same loss with
+    // the boxes as the unskipped pair test of the sampled flights.
+    // Kills mutation: a box not widened by its radius, or widened by too little.
+    // REQ: OA-REG-073
+    #[test]
+    fn the_prefilters_never_leave_out_a_pair_the_widened_probe_finds_in_loss() {
+        let points = [point(200_000_000)];
+        let degrees_e7_per_m = 1e7 / 111_195.0;
+        let mut scratch = ConflictProbeScratch::new();
+        for offset_m in [8_000.0, 9_500.0, 12_000.0, 20_000.0, 31_000.0, 45_000.0] {
+            for (ra_mm, rb_mm) in [
+                (1, 1),
+                (60_000, 281_000),
+                (5_000_000, 9_000_000),
+                (15_000_000, 15_000_000),
+            ] {
+                let mut high = spec(2, 0, 1_000_000);
+                high.lat_e7 = (offset_m * degrees_e7_per_m) as i32;
+                let b_points = [point_at(high.lat_e7, 200_000_000)];
+                let a = flight(1, 0, 1_000_000, &points);
+                let b = flight_of(&high, &b_points);
+                let mut want = ProbeStatus::Clear;
+                {
+                    let mut sampled = |input: &TrajectoryIssueInput<'_>, r95_mm: u32| {
+                        let mut out = EMPTY_PROBE_TRAJECTORY;
+                        let mut legs = EMPTY_ROUTE_LEGS;
+                        assert!(crate::conflict_probe::sample_active_trajectory_into(
+                            input,
+                            &mut scratch,
+                            &mut out,
+                            &mut legs
+                        ));
+                        out.r95_mm = r95_mm;
+                        out
+                    };
+                    let (ta, tb) = (sampled(&a, ra_mm), sampled(&b, rb_mm));
+                    // The same pair on the common axis, solved in every segment.
+                    let merged = oa_ca::probe::probe_pair_unskipped(&ta, &tb);
+                    if merged.status == ProbeStatus::Loss {
+                        want = ProbeStatus::Loss;
+                    }
+                }
+                let cycle = cycle_of(
+                    &[entry_with_radius(&a, ra_mm), entry_with_radius(&b, rb_mm)],
+                    10,
+                    NO_VOLUMES,
+                );
+                let found = cycle.aircraft.iter().any(|row| {
+                    row.alerts.iter().any(|alert| {
+                        matches!(alert.target, ProbeTarget::Aircraft(_))
+                            && alert.status == AlertStatus::Predicted
+                    })
+                });
+                assert_eq!(
+                    found,
+                    want == ProbeStatus::Loss,
+                    "{offset_m} m {ra_mm} {rb_mm}"
+                );
+            }
+        }
     }
 
     // REQ: OA-REG-073
@@ -3789,6 +4008,7 @@ mod tests {
                     CycleFlight {
                         key: input.key,
                         input: Some(input),
+                        r95_mm: TEST_R95_MM,
                     }
                 })
                 .collect();

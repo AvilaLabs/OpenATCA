@@ -68,7 +68,7 @@ pub const EMPTY_PROBE_TRAJECTORY: ProbeTrajectory = ProbeTrajectory {
     aircraft_address: 0,
     centre: [0; 4],
     plan_id: [0; 12],
-    reserved_key_align: [0; 4],
+    r95_mm: 0,
     state_ms: 0,
     sample_count: 0,
     reserved_sample_count: [0; 6],
@@ -120,7 +120,6 @@ fn seed_trajectory(input: &t::TrajectoryIssueInput<'_>, output: &mut ProbeTrajec
     output.aircraft_address = input.key.aircraft_address;
     output.centre = input.key.centre;
     output.plan_id = input.key.plan_id;
-    output.reserved_key_align = [0; 4];
     output.state_ms = input.track.state_ms;
     output.sample_count = 0;
     output.reserved_sample_count = [0; 6];
@@ -512,6 +511,9 @@ fn probe_sampled(
     );
     seed_trajectory(a_input, buffers.trajectory_a);
     seed_trajectory(b_input, buffers.trajectory_b);
+    // The merged pair keeps each flight's position radius, as the sampled flight holds it.
+    buffers.trajectory_a.r95_mm = a.r95_mm;
+    buffers.trajectory_b.r95_mm = b.r95_mm;
     // One synchronized state epoch, as `build_pair` requires.
     if a_input.track.state_ms != b_input.track.state_ms {
         return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);

@@ -580,6 +580,31 @@ pub fn area_edge_distance_e7(area: &Area, lat_e7: i32, lon_e7: i32) -> Result<f6
 
 /// Geodesic distance from `p` to the nearest edge of any polygon, metres (exact).
 pub fn area_edge_distance_m(area: &Area, p: LatLon) -> Result<f64, GeoError> {
+    // The exact distance of one edge is a scan and a search of tens of geodesic solutions, so it
+    // is found only for the edges whose cheap estimate leaves them able to be the nearest. The
+    // estimate is within `SCALE_ERR` of the exact distance and the edge's bow bound, so an edge
+    // whose least possible distance is over the greatest the nearest one can be is not the
+    // nearest. The distance returned is the same one the full scan returns.
+    let p3 = unit(p);
+    let mut nearest_at_most = f64::INFINITY;
+    for e in &area.edges {
+        let estimate = approx_edge_m(e, p3);
+        nearest_at_most =
+            oa_math::min_f64(nearest_at_most, (estimate + e.bow_m) / (1.0 - SCALE_ERR));
+    }
+    let mut best = f64::INFINITY;
+    for e in &area.edges {
+        let at_least = (approx_edge_m(e, p3) - e.bow_m) / (1.0 + SCALE_ERR);
+        if at_least <= nearest_at_most {
+            best = oa_math::min_f64(best, exact_edge_m(&area.ell, e.a, e.b, p)?);
+        }
+    }
+    Ok(best)
+}
+
+/// [`area_edge_distance_m`] with the exact distance found for every edge, for a test to compare.
+#[cfg(test)]
+fn area_edge_distance_unpruned_m(area: &Area, p: LatLon) -> Result<f64, GeoError> {
     let mut best = f64::INFINITY;
     for e in &area.edges {
         best = oa_math::min_f64(best, exact_edge_m(&area.ell, e.a, e.b, p)?);
@@ -1354,5 +1379,41 @@ mod tests {
             worst_ratio > 0.5 && worst_bow > 0.5,
             "{worst_ratio} {worst_bow}"
         );
+    }
+
+    // Kills mutation: a pruning bound that drops the nearest edge (the bow or scale term left
+    // out, `<=` for `>=`), or a distance that differs from the exact scan of every edge.
+    // REQ: OA-ASP-002
+    #[test]
+    fn the_pruned_edge_distance_is_the_exact_scan_of_every_edge() {
+        // A 40-sided ring of about 40 km radius around (35, -90), and a long thin one.
+        let round: Vec<(i32, i32)> = (0..40)
+            .map(|i| {
+                let a = f64::from(i) * core::f64::consts::TAU / 40.0;
+                (
+                    350_000_000 + (a.sin() * 3_600_000.0) as i32,
+                    -900_000_000 + (a.cos() * 4_400_000.0) as i32,
+                )
+            })
+            .collect();
+        let thin: [(i32, i32); 4] = [
+            (350_000_000, -950_000_000),
+            (350_000_000, -850_000_000),
+            (350_300_000, -850_000_000),
+            (350_300_000, -950_000_000),
+        ];
+        for ring in [round.as_slice(), thin.as_slice()] {
+            let area = build_area_e7(&[ring], 0.0).unwrap();
+            for dlat in [-2.0, -0.5, -0.01, 0.0, 0.01, 0.3, 2.0] {
+                for dlon in [-6.0, -1.0, -0.02, 0.0, 0.02, 0.7, 6.0] {
+                    let p = LatLon::new(35.0 + dlat, -90.0 + dlon).unwrap();
+                    assert_eq!(
+                        area_edge_distance_m(&area, p).unwrap(),
+                        area_edge_distance_unpruned_m(&area, p).unwrap(),
+                        "{dlat} {dlon}"
+                    );
+                }
+            }
+        }
     }
 }

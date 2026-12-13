@@ -1669,7 +1669,7 @@ impl core::fmt::Display for RouteRefusal {
 /// one zero-padded identifier the predictor checks: the unit's letters and then the sector's, with
 /// the padding of the unit left out. A unit of fewer than four letters would otherwise leave a zero
 /// before the sector, which the predictor reads as a malformed identifier.
-fn owner_identifier(owner: [u8; 8]) -> [u8; 8] {
+pub(crate) fn owner_identifier(owner: [u8; 8]) -> [u8; 8] {
     let mut out = [0u8; 8];
     let mut next = 0;
     for half in [owner.get(..4), owner.get(4..)].into_iter().flatten() {

@@ -323,10 +323,29 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     period recalled, not yet checked against a published FAA figure; next step: cite the ARSR performance specification
     or the FAA en-route surveillance order. `ADSBLOL_ARCHIVE_INTERVAL_MS`, 20 s, gives 40 s: the longest gap the thinned
     archive leaves on a straight, level flight, measured per aircraft over the ZJX hour of 10 Dec 2026 (OA-REG-097).
-    The predictor starts from the tracker's state at the cutoff and models no forward uncertainty (the loss test is the
-    fixed 9,260 m and 1,000 ft), so an older track is not given a wider buffer: that is open, see OA-REG-097. Test
+    Test
     (`a_track_is_stale_only_past_the_larger_of_five_seconds_and_twice_its_sources_interval`): 5 s against 5.001 s at 1 s,
     24 s against 24.001 s at 12 s, 40 s against 40.001 s at 20 s, and a 0.1 s source never below 5 s.
+  - **Position uncertainty widens the horizontal loss test (Connor, 12 Dec 2026).** A pair is in horizontal loss within
+    9,260 m plus the tracker's 95 percent position radius (r95) of each of the two tracks at the cutoff, taken from the
+    tracker's own covariance (`ObservedTrack::r95_mm`, which grows while a track coasts), so an older track has a wider
+    berth and a fresh one the fixed value nearly alone. No margin constant is added. A track with no radius (zero) is
+    not probed and is counted under its own name (`NotProbed::NoUncertainty`, "no position radius" in the report), never
+    treated as exact. The vertical value stays 1,000 ft, unwidened. The radius rides in the sampled trajectory
+    (`ProbeTrajectory::r95_mm`); the prefilters are widened by it, each flight's box and each segment's box by that
+    flight's radius (`FlightBox::of`, `segments_of`), so they leave out no pair the widened test finds in loss. Tests
+    (`a_pair_9500_m_apart_is_clear_with_fresh_tracks_and_in_loss_when_one_has_coasted_30_s`: radii of 61 m fresh and
+    281 m after 30 s on the tracker's `H_Q_CV`; `a_flight_with_no_position_radius_is_refused_by_name_and_not_probed_as_if_exact`;
+    `the_prefilters_never_leave_out_a_pair_the_widened_probe_finds_in_loss`). The pair functions of `conflict_probe`
+    that are given no radius (`probe_active_pair`, `probe_trial_plan`, used by tests) keep the fixed value.
+  - **The cost of the airspace query.** A flight's path is tested against each special-use volume its box meets, at every
+    sample, and the distance to the nearest edge of the volume was found exactly for every edge at every sample (a scan
+    and search of tens of geodesic solutions each): one volume of 128 edges cost 0.67 s for one flight, and a cycle with
+    a few flights and the 290 volumes of the ZJX snapshot took up to 49 s. `area_edge_distance_m` now finds the exact
+    distance of only the edges whose spherical estimate (within the scale error and the bow bound of the exact value,
+    OA-ASP-002) leaves them able to be the nearest; the distance is the same one. A path wholly below a volume's floor
+    or above its ceiling is not tested against its geometry (`probe_sua`): every step is certified clear by altitude
+    alone, and the result is the same.
   - **The active leg (row w2-51, ours).** The trajectory predictor needs the next fix of the route a flight is flying to
     (an `ActiveRouteCursor`). SFDPS names none, and no recorded or demo path sets one: only a Route-source
     `ActiveCursor` event does, and only tests make it. When the source sent no cursor for a flight, the probe derives

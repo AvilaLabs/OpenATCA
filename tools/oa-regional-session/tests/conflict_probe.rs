@@ -298,7 +298,14 @@ fn converging_flights_each_get_one_alert_at_the_expected_time() {
     let (ta, tb) = (track(last, a.address), track(last, b.address));
     let gap_m = great_circle_m(place(&ta), place(&tb));
     let closing_mps = (f64::from(ta.east_mmps) - f64::from(tb.east_mmps)) / 1000.0;
-    let expected_ms = (gap_m - PROBE_DEVELOPMENT_HORIZONTAL_M) / closing_mps * 1000.0;
+    // The limit is the fixed value widened by the two tracks' radii at this cycle, as the probe
+    // read them (OA-REG-073); the fixed limit alone gives the latest the alert can be.
+    let limit_m = PROBE_DEVELOPMENT_HORIZONTAL_M
+        + f64::from(ta.r95_mm) / 1000.0
+        + f64::from(tb.r95_mm) / 1000.0;
+    assert!(ta.r95_mm > 0 && tb.r95_mm > 0);
+    let expected_ms = (gap_m - limit_m) / closing_mps * 1000.0;
+    let fixed_limit_ms = (gap_m - PROBE_DEVELOPMENT_HORIZONTAL_M) / closing_mps * 1000.0;
     for (this, other) in [(a, b), (b, a)] {
         let alerts = &row(cycle, this.address).alerts;
         assert_eq!(alerts.len(), 1, "one alert for the pair");
@@ -309,6 +316,7 @@ fn converging_flights_each_get_one_alert_at_the_expected_time() {
         }
         .expect("an aircraft alert");
         assert_eq!(key.aircraft_address, other.address);
+        assert!(alert.time_to_loss_ms.unwrap() as f64 <= fixed_limit_ms);
         assert!(
             (alert.time_to_loss_ms.unwrap() as f64 - expected_ms).abs() < 2_000.0,
             "{:?} ms against {expected_ms} ms",
@@ -511,17 +519,29 @@ fn the_cycle_is_deterministic_and_repeats_on_the_next_cycle() {
             ..east_flight(3, 41.3, -87.0)
         },
     ];
-    let first = run(&mut runtime(), &specs, 10);
-    let second = run(&mut runtime(), &specs, 10);
+    // The tracker is warmed up to frames 55 and 60 so the radius change between the two cycles is
+    // small, about 2 m, which is about 0.02 s of drift at the pair's closing speed. The radius
+    // is converging, never growing, between them. The test is of determinism and repetition.
+    const WARM_FRAMES: i64 = 60;
+    let first = run(&mut runtime(), &specs, WARM_FRAMES);
+    let second = run(&mut runtime(), &specs, WARM_FRAMES);
     let cycles = |frames: &[RegionalFrame]| -> Vec<Option<ProbeCycle>> {
         frames.iter().map(|f| f.conflict_probe.clone()).collect()
     };
     assert_eq!(cycles(&first), cycles(&second));
+    let (last, earlier) = (WARM_FRAMES as usize - 1, WARM_FRAMES as usize - 6);
     let (c5, c10) = (
-        first[4].conflict_probe.as_ref().unwrap(),
-        first[9].conflict_probe.as_ref().unwrap(),
+        first[earlier].conflict_probe.as_ref().unwrap(),
+        first[last].conflict_probe.as_ref().unwrap(),
     );
     assert_eq!(c5.aircraft.len(), c10.aircraft.len());
+    for address in [0xabc101, 0xabc102] {
+        let (then, now) = (
+            track(&first[earlier], address).r95_mm,
+            track(&first[last], address).r95_mm,
+        );
+        assert!(now <= then, "{then} mm then, {now} mm now");
+    }
     // Five seconds later the same pair is five seconds closer.
     let time = |cycle: &ProbeCycle| row(cycle, 0xabc101).alerts[0].time_to_loss_ms.unwrap();
     let drift = time(c5) - time(c10);

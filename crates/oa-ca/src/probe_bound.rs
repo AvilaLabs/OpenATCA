@@ -28,7 +28,7 @@
 //! The property test in `oa-regional-session` compares every probe result with the unskipped
 //! result on 100,000 generated pairs.
 
-use crate::probe::{ProbeTrajectory, PROBE_HORIZONTAL_M, PROBE_VERTICAL_FT};
+use crate::probe::{ProbeTrajectory, PROBE_VERTICAL_FT};
 use crate::solve::vertical_miss;
 
 /// Upper bounds on micrometres per 1e-7 degree: latitude at the poles, longitude at the equator.
@@ -66,9 +66,8 @@ pub(crate) struct SegmentFloor {
 
 impl SegmentFloor {
     /// True when no loss is possible in the segment.
-    pub(crate) fn cannot_lose(&self) -> bool {
-        self.horizontal_m > PROBE_HORIZONTAL_M
-            || self.vertical_ft > PROBE_VERTICAL_FT + VERTICAL_EDGE_FT
+    pub(crate) fn cannot_lose(&self, limit_m: f64) -> bool {
+        self.horizontal_m > limit_m || self.vertical_ft > PROBE_VERTICAL_FT + VERTICAL_EDGE_FT
     }
 }
 
@@ -189,7 +188,7 @@ mod tests {
     #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
     use super::*;
-    use crate::probe::{PROBE_HORIZON_MS, PROBE_MAX_GAP_MS, PROBE_MAX_SAMPLES};
+    use crate::probe::{PROBE_HORIZONTAL_M, PROBE_HORIZON_MS, PROBE_MAX_GAP_MS, PROBE_MAX_SAMPLES};
 
     /// A 41-sample trajectory on the 30-second grid from `(lat, lon, alt)` per grid step.
     fn trajectory(at: impl Fn(usize) -> (i32, i32, i32)) -> ProbeTrajectory {
@@ -198,7 +197,7 @@ mod tests {
             aircraft_address: 1,
             centre: *b"KZNY",
             plan_id: *b"PLAN1\0\0\0\0\0\0\0",
-            reserved_key_align: [0; 4],
+            r95_mm: 0,
             state_ms: 1_000_000,
             sample_count: 41,
             reserved_sample_count: [0; 6],
@@ -501,13 +500,14 @@ mod tests {
             horizontal_m,
             vertical_ft,
         };
-        assert!(!floor(PROBE_HORIZONTAL_M, 0.0).cannot_lose());
-        assert!(floor(PROBE_HORIZONTAL_M + 0.001, 0.0).cannot_lose());
-        assert!(!floor(PROBE_HORIZONTAL_M - 0.001, 0.0).cannot_lose());
-        assert!(!floor(0.0, PROBE_VERTICAL_FT + 1.0).cannot_lose());
-        assert!(floor(0.0, PROBE_VERTICAL_FT + 1.001).cannot_lose());
-        assert!(!floor(0.0, PROBE_VERTICAL_FT).cannot_lose());
-        assert!(floor(PROBE_HORIZONTAL_M + 1.0, PROBE_VERTICAL_FT + 2.0).cannot_lose());
+        assert!(!floor(PROBE_HORIZONTAL_M, 0.0).cannot_lose(PROBE_HORIZONTAL_M));
+        assert!(floor(PROBE_HORIZONTAL_M + 0.001, 0.0).cannot_lose(PROBE_HORIZONTAL_M));
+        assert!(!floor(PROBE_HORIZONTAL_M - 0.001, 0.0).cannot_lose(PROBE_HORIZONTAL_M));
+        assert!(!floor(0.0, PROBE_VERTICAL_FT + 1.0).cannot_lose(PROBE_HORIZONTAL_M));
+        assert!(floor(0.0, PROBE_VERTICAL_FT + 1.001).cannot_lose(PROBE_HORIZONTAL_M));
+        assert!(!floor(0.0, PROBE_VERTICAL_FT).cannot_lose(PROBE_HORIZONTAL_M));
+        assert!(floor(PROBE_HORIZONTAL_M + 1.0, PROBE_VERTICAL_FT + 2.0)
+            .cannot_lose(PROBE_HORIZONTAL_M));
     }
 
     // An index past the trajectory is never bounded.

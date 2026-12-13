@@ -21,7 +21,10 @@
 //! those), when either has no complete segment boxes, or when either is at a position the
 //! whole-horizon test always admits (near a pole or the antimeridian).
 
-use crate::probe_cycle::{reach_lat_e7, reach_lon_e7, spans_meet, FlightBox, PREFILTER_REACH_FT};
+use crate::probe_cycle::{
+    r95_whole_m, reach_lat_e7, reach_lon_e7, span_lat_e7, span_lon_e7, spans_meet, FlightBox,
+    PREFILTER_REACH_FT,
+};
 use oa_ca::probe::{ProbeTrajectory, PROBE_HORIZON_MS, PROBE_MAX_GAP_MS};
 use oa_flight::trajectory as t;
 
@@ -106,6 +109,27 @@ pub(crate) fn segments_of(trajectory: &ProbeTrajectory, out: &mut FlightSegments
             if let (Some(slot), Some(seen)) = (out.get_mut(segment), counts.get_mut(segment)) {
                 slot.add(lat, lon, alt);
                 *seen += 1;
+            }
+        }
+    }
+    // Widen each segment's box by the flight's radius (see `FlightBox::of`).
+    let radius_m = r95_whole_m(trajectory.r95_mm);
+    if radius_m > 0 {
+        let lat_span = span_lat_e7(radius_m);
+        for slot in out.iter_mut() {
+            if slot.lat_min <= slot.lat_max {
+                let lon_span = span_lon_e7(
+                    radius_m,
+                    i64::from(slot.lat_min.abs().max(slot.lat_max.abs())).saturating_add(lat_span),
+                );
+                let (lat_span, lon_span) = (
+                    i32::try_from(lat_span).unwrap_or(i32::MAX),
+                    i32::try_from(lon_span).unwrap_or(i32::MAX),
+                );
+                slot.lat_min = slot.lat_min.saturating_sub(lat_span);
+                slot.lat_max = slot.lat_max.saturating_add(lat_span);
+                slot.lon_min = slot.lon_min.saturating_sub(lon_span);
+                slot.lon_max = slot.lon_max.saturating_add(lon_span);
             }
         }
     }

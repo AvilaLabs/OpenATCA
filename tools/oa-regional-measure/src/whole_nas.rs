@@ -55,6 +55,7 @@ use crate::whole_nas_pace::{
     sample_margin_ns, Pacer, RealAdaptation, HOUR_HEADER, HOUR_UPDATES, MARGINS_HEADER,
 };
 use crate::whole_nas_record::DayRecorder;
+use oa_regional_session::probe_cycle::{AlertStatus, ProbeTarget};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -484,6 +485,13 @@ pub struct NetCounts {
     pub probe_flights: u64,
     pub probe_probed: u64,
     pub probe_pairs: u64,
+    /// Conflict probe alerts: pairs predicted in loss (each pair once, though it is on both
+    /// flights' rows), every alert row on the aircraft list (a pair is two), those against an
+    /// airspace volume, and those of pairs left not evaluated.
+    pub probe_conflicts: u64,
+    pub probe_alerts: u64,
+    pub probe_airspace_alerts: u64,
+    pub probe_not_evaluated: u64,
     /// Final monitor: pair evaluations (a pair on an update), the tracks handed to the pairs, and
     /// the alerts they raised.
     pub final_pair_updates: u64,
@@ -522,6 +530,19 @@ impl NetCounts {
             counts.probe_flights = u64::from(probe.active_flights);
             counts.probe_probed = u64::from(probe.probed_flights);
             counts.probe_pairs = u64::from(probe.pairs_probed);
+            for alert in probe.aircraft.iter().flat_map(|row| &row.alerts) {
+                counts.probe_alerts += 1;
+                match (&alert.target, alert.status) {
+                    (ProbeTarget::Aircraft(_), AlertStatus::Predicted) => {
+                        counts.probe_conflicts += 1
+                    }
+                    (ProbeTarget::Airspace { .. }, _) => counts.probe_airspace_alerts += 1,
+                    (_, AlertStatus::NotEvaluated) => counts.probe_not_evaluated += 1,
+                    _ => {}
+                }
+            }
+            // A pair in loss is on both flights' rows.
+            counts.probe_conflicts /= 2;
         }
         counts.final_pair_updates = frame.final_monitor.pairs.len() as u64;
         counts.final_tracks = frame
@@ -548,6 +569,10 @@ impl NetCounts {
             (&mut self.probe_flights, other.probe_flights),
             (&mut self.probe_probed, other.probe_probed),
             (&mut self.probe_pairs, other.probe_pairs),
+            (&mut self.probe_conflicts, other.probe_conflicts),
+            (&mut self.probe_alerts, other.probe_alerts),
+            (&mut self.probe_airspace_alerts, other.probe_airspace_alerts),
+            (&mut self.probe_not_evaluated, other.probe_not_evaluated),
             (&mut self.final_pair_updates, other.final_pair_updates),
             (&mut self.final_tracks, other.final_tracks),
             (&mut self.final_alerts, other.final_alerts),
@@ -1351,8 +1376,9 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
             adaptation: "built-in development separation (5 NM, 1,000 ft), no special-use volumes".to_string(),
             evaluations: n.probe_cycles,
             detail: format!(
-                "cycles run {}, active flights {}, flights probed {}, pairs probed {}",
-                n.probe_cycles, n.probe_flights, n.probe_probed, n.probe_pairs
+                "cycles run {}, active flights {}, flights probed {}, pairs probed {}, conflicts (pairs predicted in loss) {}, alerts {} (airspace {}, pairs not evaluated {})",
+                n.probe_cycles, n.probe_flights, n.probe_probed, n.probe_pairs,
+                n.probe_conflicts, n.probe_alerts, n.probe_airspace_alerts, n.probe_not_evaluated
             ),
             gated: true,
             missing: no_plans(run, "no flight plans, so no flight is probed and no pair is evaluated"),
