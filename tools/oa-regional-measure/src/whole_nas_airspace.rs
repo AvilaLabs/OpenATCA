@@ -62,6 +62,11 @@ impl AirspaceAlerts {
 
     /// Counts the airspace alerts of one probe cycle.
     pub fn note(&mut self, cycle: &ProbeCycle) {
+        self.note_with_pair_limit(cycle, MAX_PAIRS);
+    }
+
+    /// [`Self::note`] remembering at most `pair_limit` distinct pairs.
+    fn note_with_pair_limit(&mut self, cycle: &ProbeCycle, pair_limit: usize) {
         self.cycles += 1;
         self.volumes = self.volumes.max(cycle.sua_volumes);
         self.active = self.active.max(cycle.sua_active);
@@ -89,7 +94,7 @@ impl AirspaceAlerts {
                 entry.1 += 1;
                 *self.by_flight.entry(row.key.aircraft_address).or_insert(0) += 1;
                 let pair = (row.key.aircraft_address, *index);
-                if self.pairs.len() < MAX_PAIRS || self.pairs.contains_key(&pair) {
+                if self.pairs.len() < pair_limit || self.pairs.contains_key(&pair) {
                     let last = self.pairs.insert(pair, self.cycles);
                     if last.is_none_or(|last| last + 1 < self.cycles) {
                         self.episodes += 1;
@@ -361,6 +366,53 @@ mod tests {
         }
         assert_eq!((tally.cycles, tally.total(), tally.episodes), (5, 4, 2));
         assert_eq!(tally.pairs.len(), 1);
+    }
+
+    // Derivation: with room for two pairs, the third distinct pair is not remembered and is
+    // counted once, a repeat of a remembered pair is still an alert of that pair and starts no
+    // episode, and the alerts and the volume and flight counts include the pair not remembered.
+    // Flights 1, 2 and 3 each have an alert against R-1: 3 alerts, 2 pairs, 1 over the cap, 2
+    // episodes; at the next cycle flight 1 again (an alert of a remembered pair) and flight 3
+    // again (still not remembered): 5 alerts, 2 pairs, 2 over the cap, 2 episodes.
+    //
+    // Kills mutation: a table that holds one pair more than its limit (`<` made `<=`), the count
+    // of pairs over the limit changed to a difference or a product.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_pair_past_the_limit_is_counted_and_not_remembered() {
+        let mut tally = AirspaceAlerts::default();
+        let first = cycle(vec![
+            (1, vec![alert(0, "R-1", AlertStatus::Predicted)]),
+            (2, vec![alert(0, "R-1", AlertStatus::Predicted)]),
+            (3, vec![alert(0, "R-1", AlertStatus::Predicted)]),
+        ]);
+        tally.note_with_pair_limit(&first, 2);
+        assert_eq!(
+            (
+                tally.total(),
+                tally.pairs.len(),
+                tally.pairs_over_cap,
+                tally.episodes
+            ),
+            (3, 2, 1, 2)
+        );
+        let second = cycle(vec![
+            (1, vec![alert(0, "R-1", AlertStatus::Predicted)]),
+            (3, vec![alert(0, "R-1", AlertStatus::Predicted)]),
+        ]);
+        tally.note_with_pair_limit(&second, 2);
+        assert_eq!(
+            (
+                tally.total(),
+                tally.pairs.len(),
+                tally.pairs_over_cap,
+                tally.episodes
+            ),
+            (5, 2, 2, 2)
+        );
+        assert!(tally
+            .lines()
+            .contains("(the table was full: 2 more not remembered)"));
     }
 
     // REQ: OA-REG-073
