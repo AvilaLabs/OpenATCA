@@ -52,6 +52,17 @@ exclude_re = [
   # A token bucket asked at exactly the time of its last use has gained nothing: `>` and `>=` on the
   # elapsed time both leave the tokens and the time it was last used as they were.
   '^crates/oa-track-core/src/flood\.rs:162:26: replace > with >= in FloodState::take_token$',
+  # `confirm_moves` is read in `filter_apply` only where a report that passed the gate is returned
+  # as a large move; every refusal is returned before that, so the rule on and off refuse the same
+  # reports and `note_refusal_on_moved` counts the same refusals either way (tracker.rs, the test
+  # `the_large_move_rule_changes_no_refusal_so_a_refusal_counts_as_with_the_rule_off`).
+  '^crates/oa-track-core/src/tracker\.rs:2351:9: delete field confirm_moves from struct TrackerConfig expression in note_refusal_on_moved$',
+  # The merge's sort key holds the stream index, which no two open streams share, so two heads never
+  # have equal keys and `<` and `<=` pick the same one.
+  '^tools/oa-regional-input/src/recordings_stream\.rs:1067:53: replace < with <= in stream_oaf_segments_limited$',
+  # A report outside the receive window with `source_ns == start` needs `start >= end`, which the
+  # entry of `stream_oaf_segments_limited` refuses, so `<` and `<=` count the same warm-up reports.
+  '^tools/oa-regional-input/src/recordings_stream\.rs:1645:40: replace < with <= in NormalizedStreamState<F>::queue_events$',
   # `MARK_CORROBORATED` (16) and `MARK_HELD` (32) are different bits, so clearing both with `|` or `^`
   # in `end_track` gives the same mask.
   '^crates/oa-track-core/src/tracker\.rs:937:37: replace \| with \^ in end_track$',
