@@ -925,6 +925,7 @@ fn observe_track_fields_directly(t: &Tracker, slot: usize) -> TrackTxn {
         hits: t.hits[slot],
         ring_len: t.ring_len[slot],
         ring_head: t.ring_head[slot],
+        pool_src: t.mv_first_sens[slot],
     }
 }
 
