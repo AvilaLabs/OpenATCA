@@ -1315,7 +1315,7 @@ pub fn run_whole_nas_days_with_plans(
                 }
                 sink(event, texts)
             },
-            || input_end(),
+            input_end,
         )
         .map(Some)
     })?;
