@@ -803,6 +803,33 @@ mod tests {
         }
     }
 
+    // The limit is 9,260 m plus the radius of each flight in millimetres over 1,000, so each value
+    // below is one that only the right operators give: 0 and 0 is 9,260 and 1,000 mm is 9,261 (a
+    // product or a difference gives another); 61,000 and 281,000 mm are 61 m and 281 m, in either
+    // order (each radius is added, and in metres: a product by 1,000 or a remainder of it is
+    // another figure); 7 mm and 3 mm are 0.007 m and 0.003 m (a remainder would give 7 and 3).
+    //
+    // Kills mutations: `+` made `*` or `-`, and `/` made `*` or `%`, in `horizontal_limit_m`.
+    // REQ: OA-REG-073
+    #[test]
+    fn the_horizontal_limit_is_the_fixed_value_plus_each_flights_radius_in_metres() {
+        let with_radius = |r95_mm: u32| ProbeTrajectory {
+            r95_mm,
+            ..trajectory(1, 1, [0; 4], [10_000; 4])
+        };
+        let limit = |a: u32, b: u32| horizontal_limit_m(&with_radius(a), &with_radius(b));
+        assert_eq!(limit(0, 0), 9_260.0);
+        assert_eq!(limit(1_000, 0), 9_261.0);
+        assert_eq!(limit(0, 1_000), 9_261.0);
+        assert_eq!(limit(61_000, 281_000), 9_602.0);
+        assert_eq!(limit(281_000, 61_000), 9_602.0);
+        assert_eq!(limit(500, 1_500), 9_262.0);
+        assert!((limit(7, 3) - 9_260.01).abs() < 1e-9, "{}", limit(7, 3));
+        assert!((limit(7, 0) - 9_260.007).abs() < 1e-9);
+        assert!((limit(0, 3) - 9_260.003).abs() < 1e-9);
+        assert!((limit(u32::MAX, 0) - (9_260.0 + 4_294_967.295)).abs() < 1e-6);
+    }
+
     #[test]
     fn converging_pair_reports_first_loss_and_cpa() {
         let a = trajectory(1, 1, [0; 4], [10_000; 4]);

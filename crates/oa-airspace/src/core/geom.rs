@@ -596,10 +596,19 @@ pub fn area_edge_distance_m(area: &Area, p: LatLon) -> Result<f64, GeoError> {
     for e in &area.edges {
         let at_least = (approx_edge_m(e, p3) - e.bow_m) / (1.0 + SCALE_ERR);
         if at_least <= nearest_at_most {
+            #[cfg(test)]
+            EXACT_EDGE_SOLUTIONS.with(|n| n.set(n.get() + 1));
             best = oa_math::min_f64(best, exact_edge_m(&area.ell, e.a, e.b, p)?);
         }
     }
     Ok(best)
+}
+
+/// The edges [`area_edge_distance_m`] found the exact distance of on this thread: a test reads it
+/// to see how much the pruning left out, which the distance alone cannot say.
+#[cfg(test)]
+thread_local! {
+    static EXACT_EDGE_SOLUTIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// [`area_edge_distance_m`] with the exact distance found for every edge, for a test to compare.
@@ -1415,5 +1424,89 @@ mod tests {
                 }
             }
         }
+    }
+    // Derivation: an edge is solved only if its least possible distance, (estimate - bow) over
+    // (1 + SCALE_ERR), is within the greatest the nearest can be, the least over the edges of
+    // (estimate + bow) over (1 - SCALE_ERR). The estimate is within SCALE_ERR of the exact
+    // distance and the bow, so with `x` the exact distance of the nearest edge and `x_i` of edge i
+    // an edge is solved only if
+    //   x_i (1 - E) - 2 bow_i <= (1 + E) ((1 + E) x + 2 bow) / (1 - E),  E = SCALE_ERR.
+    // The test counts the edges of a 40-gon that meet it, from their exact distances, for a point
+    // 500 km from its centre (the ring has a radius of about 25 km, so about 13 of the 40 edges
+    // face the point within 2% of the nearest), and the solutions found must not exceed the count.
+    //
+    // Kills mutation: `/` made `%` in `at_least` (the bound is a remainder, nearly 0, so every
+    // edge is solved: 40).
+    // REQ: OA-ASP-002
+    #[test]
+    fn a_far_point_has_the_exact_distance_of_only_the_edges_that_can_be_nearest() {
+        let ring: Vec<(i32, i32)> = (0..40)
+            .map(|i| {
+                let a = f64::from(i) * core::f64::consts::TAU / 40.0;
+                (
+                    350_000_000 + (a.sin() * 2_300_000.0) as i32,
+                    -900_000_000 + (a.cos() * 2_800_000.0) as i32,
+                )
+            })
+            .collect();
+        let area = build_area_e7(&[ring.as_slice()], 0.0).unwrap();
+        let p = LatLon::new(35.0, -84.0).unwrap();
+        let p3 = unit(p);
+        let exact: Vec<f64> = area
+            .edges
+            .iter()
+            .map(|e| exact_edge_m(&area.ell, e.a, e.b, p).unwrap())
+            .collect();
+        let x = exact.iter().copied().fold(f64::INFINITY, f64::min);
+        let bow = area.edges.iter().map(|e| e.bow_m).fold(0.0, f64::max);
+        let e = SCALE_ERR;
+        let allowed = ((1.0 + e) * ((1.0 + e) * x + 2.0 * bow) / (1.0 - e) + 2.0 * bow) / (1.0 - e);
+        let can_be_nearest = exact.iter().filter(|&&d| d <= allowed).count();
+        assert!(approx_edge_m(&area.edges[0], p3) > 400_000.0);
+        assert!(
+            (8..=16).contains(&can_be_nearest),
+            "{can_be_nearest} of 40 edges can be nearest"
+        );
+        EXACT_EDGE_SOLUTIONS.with(|n| n.set(0));
+        let d = area_edge_distance_m(&area, p).unwrap();
+        let solved = EXACT_EDGE_SOLUTIONS.with(core::cell::Cell::get);
+        assert_eq!(d, x);
+        assert!(
+            (1..=can_be_nearest).contains(&solved),
+            "{solved} edges solved, at most {can_be_nearest} can be nearest"
+        );
+    }
+
+    // Derivation: the bow bound of an edge 1,100 km long is about 100 m, as wide as the distance
+    // of a point from it. A point 19 m west of a meridian edge that long has the estimate of that
+    // edge plus its bow, about 119 m, and a short edge of another ring 39 m away has an estimate
+    // of 39 m and no bow. The nearest, the long edge, is kept because its least possible distance
+    // takes the bow away, (19 - 100) / 1.005, under 39 / 0.995; with the bow added instead,
+    // (19 + 100) / 1.005 = 118 m is over 39 / 0.995 = 39.2 m and the long edge is left out, and
+    // the distance returned is the short edge's, 39 m.
+    //
+    // Kills mutation: `-` made `+` in `at_least` (the bow added to the estimate, not taken from it).
+    // REQ: OA-ASP-002
+    #[test]
+    fn a_long_edge_with_a_wide_bow_is_not_pruned_by_a_short_edge_farther_away() {
+        let long: [(i32, i32); 4] = [
+            (250_000_000, -900_000_000),
+            (350_000_000, -900_000_000),
+            (350_000_000, -899_700_000),
+            (250_000_000, -899_700_000),
+        ];
+        let short: [(i32, i32); 4] = [
+            (299_999_000, -900_007_000),
+            (300_001_000, -900_007_000),
+            (300_001_000, -900_006_000),
+            (299_999_000, -900_006_000),
+        ];
+        let area = build_area_e7(&[long.as_slice(), short.as_slice()], 0.0).unwrap();
+        let widest = area.edges.iter().map(|e| e.bow_m).fold(0.0, f64::max);
+        assert!((90.0..=110.0).contains(&widest), "{widest} m");
+        let p = LatLon::new(30.0, -90.0002).unwrap();
+        let pruned = area_edge_distance_m(&area, p).unwrap();
+        assert_eq!(pruned, area_edge_distance_unpruned_m(&area, p).unwrap());
+        assert!((18.0..=20.0).contains(&pruned), "{pruned} m");
     }
 }

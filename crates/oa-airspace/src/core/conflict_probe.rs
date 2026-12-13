@@ -244,6 +244,8 @@ fn probe_sua_with(
             if previous.is_some_and(|(prior_time, ..)| prior_time == time) {
                 continue;
             }
+            #[cfg(test)]
+            GEOMETRY_SAMPLES.with(|n| n.set(n.get() + 1));
             let inside = match area_inside_e7(area, lat, lon) {
                 Ok(value) => value,
                 Err(_) => return unavailable(SuaRefusal::InvalidPosition),
@@ -307,6 +309,13 @@ fn probe_sua_with(
     }
 }
 
+/// The samples whose geometry `probe_sua_with` tested on this thread: a test reads it to see
+/// whether the altitude skip took place, which the result alone cannot say.
+#[cfg(test)]
+thread_local! {
+    static GEOMETRY_SAMPLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -337,6 +346,8 @@ mod tests {
 
     // Kills mutation: skip a path that is not wholly outside the band (`<` for `<=`, `||` for
     // `&&`, the floor for the ceiling), or give a result that differs from testing every sample.
+    // The result of `||` made `&&` is the same, a path that is skipped is clear and a path that is
+    // tested but never enters is clear, so the samples tested are counted (`GEOMETRY_SAMPLES`).
     // REQ: OA-REG-073
     #[test]
     fn a_path_wholly_above_or_below_the_band_gives_the_result_of_testing_every_sample() {
@@ -397,6 +408,12 @@ mod tests {
             if skipped {
                 assert_eq!(with(true).status, SuaStatus::Clear, "{name}");
             }
+            // The skip is seen by the samples whose geometry was tested: none for a skipped path,
+            // some for the others (the unskipped run tests every one).
+            GEOMETRY_SAMPLES.with(|n| n.set(0));
+            with(true);
+            let tested = GEOMETRY_SAMPLES.with(std::cell::Cell::get);
+            assert_eq!(tested == 0, skipped, "{name}: {tested} samples tested");
         }
         // The crossing path in the band does enter, so the skip is not hiding every entry.
         let entry = knots(-872_000_000, 100_000, |_| 7_000);
