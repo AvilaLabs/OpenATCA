@@ -11,3 +11,5 @@ workspace = true
 
 [package.metadata.openatca]
 class = "core"
+# role: a facility's staff can run it on their sector volumes; nothing links it into a program (support or measurement).
+role = "support"

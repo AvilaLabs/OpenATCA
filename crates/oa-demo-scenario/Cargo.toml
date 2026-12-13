@@ -20,3 +20,4 @@ oa-sha256 = { path = "../oa-sha256" }
 
 [package.metadata.openatca]
 class = "split"
+role = "demo"

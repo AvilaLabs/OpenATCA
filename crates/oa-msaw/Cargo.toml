@@ -17,3 +17,4 @@ oa-safety = { path = "../oa-safety" }
 
 [package.metadata.openatca]
 class = "core"
+role = "product"

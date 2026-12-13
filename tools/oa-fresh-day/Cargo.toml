@@ -22,3 +22,5 @@ oa-math = { path = "../../crates/oa-math" }
 
 [package.metadata.openatca]
 class = "shell"
+# role: the fresh-day measurement tools (row w2-66).
+role = "measurement"

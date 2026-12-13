@@ -15,3 +15,4 @@ oa-sha256 = { path = "../../crates/oa-sha256" }
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"

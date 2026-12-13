@@ -21,3 +21,4 @@ oa-track = { path = "../oa-track" }
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"

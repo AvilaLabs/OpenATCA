@@ -14,6 +14,8 @@ workspace = true
 
 [package.metadata.openatca]
 class = "shell"
+# role: linked into oa-regional-session through oa-track.
+role = "product"
 candidate_package_name = "openatca-asterix"
 release_profile = "0.1-candidate"
 api_tier = "preview"

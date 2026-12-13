@@ -20,3 +20,5 @@ oa-safety = { path = "../../crates/oa-safety" }
 
 [package.metadata.openatca]
 class = "shell"
+# role: a measurement kept as a test under validation/.
+role = "test"

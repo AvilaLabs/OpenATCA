@@ -29,6 +29,8 @@ oa-sealed = { path = "../../crates/oa-sealed" }
 
 [package.metadata.openatca]
 class = "shell"
+# role: scores the tracker against public NTSB playback files.
+role = "measurement"
 
 [[bin]]
 name = "ppb-run"

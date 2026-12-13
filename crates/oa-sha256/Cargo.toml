@@ -16,6 +16,7 @@ workspace = true
 
 [package.metadata.openatca]
 class = "split"
+role = "product"
 candidate_package_name = "openatca-sha256"
 release_profile = "0.1-candidate"
 api_tier = "preview"

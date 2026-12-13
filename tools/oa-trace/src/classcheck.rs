@@ -339,6 +339,40 @@ fn parse_class(s: &str) -> Option<Class> {
     }
 }
 
+/// What a package is for. A product program is one a facility runs, or that is linked into one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    Product,
+    Support,
+    Measurement,
+    Test,
+    Demo,
+}
+
+/// The values `role` may take in `[package.metadata.openatca]`.
+pub const ROLE_NAMES: &str = "product, support, measurement, test or demo";
+
+fn parse_role(s: &str) -> Option<Role> {
+    match s {
+        "product" => Some(Role::Product),
+        "support" => Some(Role::Support),
+        "measurement" => Some(Role::Measurement),
+        "test" => Some(Role::Test),
+        "demo" => Some(Role::Demo),
+        _ => None,
+    }
+}
+
+fn role_name(r: Role) -> &'static str {
+    match r {
+        Role::Product => "product",
+        Role::Support => "support",
+        Role::Measurement => "measurement",
+        Role::Test => "test",
+        Role::Demo => "demo",
+    }
+}
+
 fn class_name(c: Class) -> &'static str {
     match c {
         Class::Core => "core",
@@ -363,6 +397,8 @@ pub struct Dep {
     pub path: Option<String>,
     /// `workspace = true`: the entry is the root `[workspace.dependencies]` one of that key.
     pub workspace: bool,
+    /// The key is in a `dependencies` or `build-dependencies` table (not only `dev-dependencies`).
+    pub normal: bool,
 }
 
 /// What the check needs from one Cargo.toml.
@@ -372,6 +408,8 @@ pub struct Manifest {
     pub name: Option<String>,
     /// `Some(raw value)` if `[package.metadata.openatca]` has a `class` key.
     pub class: Option<String>,
+    /// `Some(raw value)` if `[package.metadata.openatca]` has a `role` key.
+    pub role: Option<String>,
     /// Entries of every dependency table (`dependencies`, `dev-dependencies`,
     /// `build-dependencies`, under `[target.*]` too), merged by key.
     pub deps: Vec<Dep>,
@@ -556,8 +594,8 @@ pub fn parse_manifest(text: &str) -> Manifest {
         Lints,
         LintsRust,
         LintsClippy,
-        DepTable(bool),
-        DepNamed(String, bool),
+        DepTable(bool, bool),
+        DepNamed(String, bool, bool),
     }
     let mut m = Manifest::default();
     let mut sec = Sec::Other;
@@ -582,18 +620,21 @@ pub fn parse_manifest(text: &str) -> Manifest {
                     m.bin_paths.push(String::new());
                     Sec::Bin
                 }
-                ["workspace", "dependencies"] => Sec::DepTable(true),
+                ["workspace", "dependencies"] => Sec::DepTable(true, false),
                 ["workspace", "dependencies", name] => {
                     with_dep(&mut m.ws_deps, name, |_| {});
-                    Sec::DepNamed((*name).to_string(), true)
+                    Sec::DepNamed((*name).to_string(), true, false)
                 }
                 ["workspace", ..] => Sec::Other,
                 _ => match segs.iter().position(|s| is_dep_table(s)) {
-                    Some(i) if i + 1 == segs.len() => Sec::DepTable(false),
+                    Some(i) if i + 1 == segs.len() => {
+                        Sec::DepTable(false, segs.get(i) == Some(&"dev-dependencies"))
+                    }
                     Some(i) if i + 2 == segs.len() => {
                         let name = segs.get(i + 1).copied().unwrap_or("").to_string();
-                        with_dep(&mut m.deps, &name, |_| {});
-                        Sec::DepNamed(name, false)
+                        let dev = segs.get(i) == Some(&"dev-dependencies");
+                        with_dep(&mut m.deps, &name, |d| d.normal |= !dev);
+                        Sec::DepNamed(name, false, dev)
                     }
                     _ => Sec::Other,
                 },
@@ -615,6 +656,9 @@ pub fn parse_manifest(text: &str) -> Manifest {
             Sec::Meta if key == "class" => {
                 m.class = Some(unquote(value).unwrap_or_else(|| value.to_string()));
             }
+            Sec::Meta if key == "role" => {
+                m.role = Some(unquote(value).unwrap_or_else(|| value.to_string()));
+            }
             Sec::Lints if key == "workspace" => m.lints_workspace = value == "true",
             Sec::LintsRust if key == "unsafe_code" => {
                 m.lints_unsafe_deny = unquote(value).as_deref() == Some("deny");
@@ -629,7 +673,7 @@ pub fn parse_manifest(text: &str) -> Manifest {
                     *last = unquote(value).unwrap_or_else(|| value.to_string());
                 }
             }
-            Sec::DepNamed(name, ws) => {
+            Sec::DepNamed(name, ws, _) => {
                 let deps = if *ws { &mut m.ws_deps } else { &mut m.deps };
                 with_dep(deps, name, |d| match key {
                     "path" => d.path = unquote(value),
@@ -638,7 +682,8 @@ pub fn parse_manifest(text: &str) -> Manifest {
                     _ => {}
                 });
             }
-            Sec::DepTable(ws) => {
+            Sec::DepTable(ws, dev) => {
+                let dev = *dev;
                 let parts = split_outside_quotes(key, '.');
                 let name = parts
                     .first()
@@ -646,17 +691,20 @@ pub fn parse_manifest(text: &str) -> Manifest {
                     .unwrap_or_default();
                 let sub = parts.get(1).map(|p| p.trim());
                 let deps = if *ws { &mut m.ws_deps } else { &mut m.deps };
-                with_dep(deps, &name, |d| match sub {
-                    Some("path") => d.path = unquote(value),
-                    Some("package") => d.package = unquote(value),
-                    Some("workspace") => d.workspace = value == "true",
-                    Some(_) => {}
-                    None if value.starts_with('{') => {
-                        d.path = inline_str(value, "path").or(d.path.take());
-                        d.package = inline_str(value, "package").or(d.package.take());
-                        d.workspace |= inline_true(value, "workspace");
+                with_dep(deps, &name, |d| {
+                    d.normal |= !dev;
+                    match sub {
+                        Some("path") => d.path = unquote(value),
+                        Some("package") => d.package = unquote(value),
+                        Some("workspace") => d.workspace = value == "true",
+                        Some(_) => {}
+                        None if value.starts_with('{') => {
+                            d.path = inline_str(value, "path").or(d.path.take());
+                            d.package = inline_str(value, "package").or(d.package.take());
+                            d.workspace |= inline_true(value, "workspace");
+                        }
+                        None => {}
                     }
-                    None => {}
                 });
             }
             _ => {}
@@ -2587,24 +2635,111 @@ fn has_f1_approval(root: &Path, member_dir: &str, package: &str, dep: &Dep) -> b
 
 /// Checks every workspace member under `root` (B7 to B9) against [`UNSPLIT_ALLOWED`].
 pub fn check(root: &Path) -> ClassReport {
-    check_inner(root, &UNSPLIT_ALLOWED, true)
+    check_inner(root, &UNSPLIT_ALLOWED, true, true)
 }
 
 /// [`check`] with another fixed unsplit list that is held to the stale-entry rule (for the
-/// fixtures).
+/// fixtures). Roles are not checked.
 pub fn check_listed(root: &Path, unsplit_allowed: &[&str]) -> ClassReport {
-    check_inner(root, unsplit_allowed, true)
+    check_inner(root, unsplit_allowed, true, false)
 }
 
-/// [`check`] with another fixed unsplit list (for the fixtures).
+/// [`check`] with another fixed unsplit list (for the fixtures). Roles are not checked.
 pub fn check_with(root: &Path, unsplit_allowed: &[&str]) -> ClassReport {
-    check_inner(root, unsplit_allowed, false)
+    check_inner(root, unsplit_allowed, false, false)
+}
+
+/// [`check_with`] that also holds every package to the role rules (for the fixtures).
+pub fn check_with_roles(root: &Path, unsplit_allowed: &[&str]) -> ClassReport {
+    check_inner(root, unsplit_allowed, false, true)
+}
+
+/// Every package declares a role, and no product package has a measurement, test or demo package
+/// in its closure of normal (and build) dependencies. Packages are the workspace members and the
+/// excluded manifests; `pkgs` holds each one's name, directory and parsed manifest.
+fn check_roles(pkgs: &[(String, String, Manifest)], ws_deps: &[Dep], fails: &mut Vec<String>) {
+    let mut roles: BTreeMap<&str, Role> = BTreeMap::new();
+    for (name, _, man) in pkgs {
+        match man.role.as_deref() {
+            None => fails.push(format!(
+                "{name}: no [package.metadata.openatca] role; declare {ROLE_NAMES}"
+            )),
+            Some(v) => match parse_role(v) {
+                Some(r) => {
+                    roles.insert(name.as_str(), r);
+                }
+                None => fails.push(format!("{name}: unknown role {v:?}; declare {ROLE_NAMES}")),
+            },
+        }
+    }
+    let by_dir: BTreeMap<&str, &str> = pkgs
+        .iter()
+        .map(|(n, d, _)| (d.as_str(), n.as_str()))
+        .collect();
+    // package -> the packages it depends on through `dependencies` or `build-dependencies`
+    let mut edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, dir, man) in pkgs {
+        let mut to = Vec::new();
+        for d in man.deps.iter().filter(|d| d.normal) {
+            let (e, base) = match d.workspace {
+                true => match ws_deps.iter().find(|w| w.key == d.key) {
+                    Some(w) => (w, ""),
+                    None => continue,
+                },
+                false => (d, dir.as_str()),
+            };
+            if let Some(target) = e
+                .path
+                .as_deref()
+                .and_then(|p| normalize(base, p))
+                .and_then(|n| by_dir.get(n.as_str()).copied())
+            {
+                to.push(target);
+            }
+        }
+        edges.insert(name.as_str(), to);
+    }
+    for (name, role) in &roles {
+        if *role != Role::Product {
+            continue;
+        }
+        // Breadth first from the product package, so each path named is a shortest one.
+        let mut parent: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut queue = std::collections::VecDeque::from([*name]);
+        while let Some(at) = queue.pop_front() {
+            for &next in edges.get(at).map(Vec::as_slice).unwrap_or(&[]) {
+                if next == *name || parent.contains_key(next) {
+                    continue;
+                }
+                parent.insert(next, at);
+                queue.push_back(next);
+            }
+        }
+        for (&dep, _) in &parent {
+            let Some(&r) = roles.get(dep) else { continue };
+            if matches!(r, Role::Measurement | Role::Test | Role::Demo) {
+                let mut path = vec![dep];
+                let mut at = dep;
+                while let Some(&p) = parent.get(at) {
+                    path.push(p);
+                    at = p;
+                }
+                path.reverse();
+                fails.push(format!(
+                    "{name}: product package has {} package {dep} in its dependency closure: {}",
+                    role_name(r),
+                    path.join(" -> ")
+                ));
+            }
+        }
+    }
 }
 
 fn check_inner(
     root: &Path,
     unsplit_allowed: &[&str],
     enforce_product_exceptions: bool,
+    check_package_roles: bool,
 ) -> ClassReport {
     let mut rep = ClassReport::default();
     let root_toml = root.join("Cargo.toml");
@@ -2657,6 +2792,22 @@ fn check_inner(
         .collect();
     cross_check_dirs(root, &member_dirs, &exclude, &mut rep.failures);
 
+    let mut role_pkgs: Vec<(String, String, Manifest)> = Vec::new();
+    if check_package_roles {
+        let root_man = parse_manifest(&text);
+        if let Some(name) = root_man.name.clone() {
+            role_pkgs.push((name, String::new(), root_man));
+        }
+        for dir in &exclude {
+            // An excluded directory with no Cargo.toml is not a package (cross_check_dirs
+            // reports a directory that is missing altogether).
+            if let Ok(t) = fs::read_to_string(root.join(dir).join("Cargo.toml")) {
+                let man = parse_manifest(&t);
+                let name = man.name.clone().unwrap_or_else(|| dir.clone());
+                role_pkgs.push((name, dir.clone(), man));
+            }
+        }
+    }
     let mut members = Vec::new();
     for dir in &member_dirs {
         let path = root.join(dir).join("Cargo.toml");
@@ -2670,6 +2821,9 @@ fn check_inner(
         };
         let man = parse_manifest(&t);
         let name = man.name.clone().unwrap_or_else(|| dir.clone());
+        if check_package_roles {
+            role_pkgs.push((name.clone(), dir.clone(), parse_manifest(&t)));
+        }
         let class = match man.class.as_deref() {
             None => {
                 rep.failures.push(format!(
@@ -2791,6 +2945,9 @@ fn check_inner(
     }
     float_budget(root, &members, &mut rep);
     sign_order(root, &members, &mut rep);
+    if check_package_roles {
+        check_roles(&role_pkgs, &ws_deps, &mut rep.failures);
+    }
 
     // B9: the unsplit list is fixed in this source and only shrinks
     for name in &rep.unsplit {
@@ -3767,7 +3924,7 @@ struct AbiSpec {
     build: Option<&'static str>,
 }
 
-const WASM_ABI_MANIFEST: [&str; 26] = [
+const WASM_ABI_MANIFEST: [&str; 27] = [
     "[package]",
     "name = \"oa-demo-wasm\"",
     "version.workspace = true",
@@ -3779,6 +3936,7 @@ const WASM_ABI_MANIFEST: [&str; 26] = [
     "build = \"build.rs\"",
     "[package.metadata.openatca]",
     "class = \"shell\"",
+    "role = \"demo\"",
     "[lib]",
     "crate-type = [\"cdylib\"]",
     "[dependencies]",
@@ -3798,7 +3956,7 @@ const WASM_ABI_MANIFEST: [&str; 26] = [
 
 const WEB_ABI_PACKAGE: &str = "oa-web-demo";
 const WEB_ABI_DIR: &str = "tools/oa-web-demo";
-const WEB_ABI_MANIFEST: [&str; 21] = [
+const WEB_ABI_MANIFEST: [&str; 22] = [
     "[package]",
     "name = \"oa-web-demo\"",
     "version.workspace = true",
@@ -3809,6 +3967,7 @@ const WEB_ABI_MANIFEST: [&str; 21] = [
     "publish = false",
     "[package.metadata.openatca]",
     "class = \"shell\"",
+    "role = \"demo\"",
     "[lib]",
     "crate-type = [\"cdylib\"]",
     "[dependencies]",

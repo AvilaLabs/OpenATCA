@@ -219,3 +219,6 @@ path = "fuzz_targets/sha256_paths.rs"
 test = false
 doc = false
 bench = false
+
+[package.metadata.openatca]
+role = "test"

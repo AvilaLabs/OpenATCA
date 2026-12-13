@@ -22,3 +22,6 @@ oa-regional-measure = { path = "../../tools/oa-regional-measure" }
 [profile.release]
 debug = 1
 overflow-checks = true
+
+[package.metadata.openatca]
+role = "test"

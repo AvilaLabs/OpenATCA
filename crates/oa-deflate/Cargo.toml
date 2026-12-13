@@ -18,6 +18,7 @@ oa-zip = { path = "../oa-zip" }
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"
 candidate_package_name = "openatca-deflate"
 release_profile = "0.1-candidate"
 api_tier = "preview"

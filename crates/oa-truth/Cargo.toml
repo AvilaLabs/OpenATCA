@@ -24,3 +24,5 @@ oa-ieee = { path = "../oa-ieee" }
 
 [package.metadata.openatca]
 class = "split"
+# role: the tracker uses its quality rules (oa_truth::quality_check), so it is linked into the product although it is also the truth side of the benchmark.
+role = "product"

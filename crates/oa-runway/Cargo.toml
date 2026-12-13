@@ -17,3 +17,5 @@ oa-ieee = { path = "../oa-ieee" }
 
 [package.metadata.openatca]
 class = "core"
+# role: linked into oa-regional-session.
+role = "product"

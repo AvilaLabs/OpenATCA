@@ -16,3 +16,4 @@ oa-audit-core = { path = "../oa-audit-core" }
 
 [package.metadata.openatca]
 class = "core"
+role = "product"

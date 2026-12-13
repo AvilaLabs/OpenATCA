@@ -7,9 +7,9 @@
 )]
 
 use oa_trace::classcheck::{
-    check, check_listed, check_with, ieee_api_problems, lib_rs_problems, mask, parse_manifest,
-    parse_members, render_text, scan_source, Class, Ctx, FloatFacts, UNSPLIT_ALLOWED,
-    WASM32_PACKAGE_ALLOWLIST,
+    check, check_listed, check_with, check_with_roles, ieee_api_problems, lib_rs_problems, mask,
+    parse_manifest, parse_members, render_text, scan_source, Class, Ctx, FloatFacts,
+    UNSPLIT_ALLOWED, WASM32_PACKAGE_ALLOWLIST,
 };
 use oa_trace::classcheck::{float_method_advice, FFI_UNSAFE_BLOCKS, FLOAT_METHODS};
 use std::collections::{BTreeMap, BTreeSet};
@@ -4679,4 +4679,239 @@ fn every_crate_reads_float_sign_and_order_through_oa_math_in_non_test_code() {
         .filter(|m| m.contains("lib.rs:1: total_cmp"))
         .count();
     assert_eq!(n, 1, "{:#?}", ws.failures());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Package roles: every package declares one, and a product package's normal dependency closure
+// holds no measurement, test or demo package.
+
+/// A workspace of `(directory, role, dependency tables)` packages named after their directory,
+/// each of class shell. A role of `""` leaves the key out. `exclude` lists directories of
+/// packages outside the workspace members.
+fn roles_ws(
+    tag: &str,
+    members: &[(&str, &str, &str)],
+    exclude: &[(&str, &str, &str)],
+) -> Vec<String> {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root =
+        std::env::temp_dir().join(format!("oa-trace-roles-{}-{n}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let put = |rel: &str, content: &str| {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, content).unwrap();
+    };
+    let list = |v: &[(&str, &str, &str)]| {
+        v.iter()
+            .map(|(d, _, _)| format!("\"{d}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    put(
+        "Cargo.toml",
+        &format!(
+            "[workspace]\nmembers = [{}]\nexclude = [{}]\n",
+            list(members),
+            list(exclude)
+        ),
+    );
+    put(ALLOW, "");
+    put(CALLBACKS, "");
+    put(BUDGET, "");
+    for (dir, role, deps) in members.iter().chain(exclude) {
+        let name = dir.rsplit('/').next().unwrap();
+        let role = if role.is_empty() {
+            String::new()
+        } else {
+            format!("role = \"{role}\"\n")
+        };
+        put(
+            &format!("{dir}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\n\n[package.metadata.openatca]\nclass = \"shell\"\n{role}\n{deps}\n"
+            ),
+        );
+        put(&format!("{dir}/src/lib.rs"), "pub fn go() {}\n");
+    }
+    let failures = check_with_roles(&root, &[]).failures;
+    let _ = fs::remove_dir_all(&root);
+    failures
+}
+
+const DEP_B: &str = "[dependencies]\nfx-b = { path = \"../fx-b\" }\n";
+
+// REQ: OA-TRC-201
+#[test]
+fn a_missing_role_names_the_package() {
+    let f = roles_ws(
+        "role-missing",
+        &[("crates/fx-a", "product", ""), ("crates/fx-b", "", "")],
+        &[],
+    );
+    assert!(
+        has(
+            &f,
+            "fx-b: no [package.metadata.openatca] role; declare product, support"
+        ),
+        "{f:#?}"
+    );
+    assert!(!has(&f, "fx-a:"), "{f:#?}");
+    // Near miss: all roles present is clean, so the error above is the missing key alone.
+    let f = roles_ws(
+        "role-present",
+        &[
+            ("crates/fx-a", "product", ""),
+            ("crates/fx-b", "support", ""),
+        ],
+        &[],
+    );
+    assert!(f.is_empty(), "{f:#?}");
+}
+
+// REQ: OA-TRC-201
+#[test]
+fn an_unknown_role_names_the_package_and_the_value() {
+    let f = roles_ws(
+        "role-unknown",
+        &[
+            ("crates/fx-a", "product", ""),
+            ("crates/fx-b", "banana", ""),
+        ],
+        &[],
+    );
+    assert!(has(&f, "fx-b: unknown role \"banana\""), "{f:#?}");
+    // Each of the five values is accepted.
+    for role in ["product", "support", "measurement", "test", "demo"] {
+        let f = roles_ws("role-each", &[("crates/fx-a", role, "")], &[]);
+        assert!(f.is_empty(), "{role}: {f:#?}");
+    }
+}
+
+// REQ: OA-TRC-201
+#[test]
+fn an_excluded_package_needs_a_role_too() {
+    let f = roles_ws(
+        "role-excluded",
+        &[("crates/fx-a", "product", "")],
+        &[("validation/fx-v", "", "")],
+    );
+    assert!(
+        has(&f, "fx-v: no [package.metadata.openatca] role"),
+        "{f:#?}"
+    );
+}
+
+// REQ: OA-TRC-201
+#[test]
+fn a_product_depending_directly_on_a_measurement_test_or_demo_package_is_an_error() {
+    for bad in ["measurement", "test", "demo"] {
+        let f = roles_ws(
+            "role-direct",
+            &[("crates/fx-a", "product", DEP_B), ("crates/fx-b", bad, "")],
+            &[],
+        );
+        assert!(
+            has(
+                &f,
+                &format!("fx-a: product package has {bad} package fx-b in its dependency closure: fx-a -> fx-b")
+            ),
+            "{bad}: {f:#?}"
+        );
+    }
+    // Near miss: a product depending on a support or product package is allowed.
+    for ok in ["product", "support"] {
+        let f = roles_ws(
+            "role-direct-ok",
+            &[("crates/fx-a", "product", DEP_B), ("crates/fx-b", ok, "")],
+            &[],
+        );
+        assert!(f.is_empty(), "{ok}: {f:#?}");
+    }
+    // Near miss: a measurement package may depend on a product package.
+    let f = roles_ws(
+        "role-reverse",
+        &[
+            ("crates/fx-a", "measurement", DEP_B),
+            ("crates/fx-b", "product", ""),
+        ],
+        &[],
+    );
+    assert!(f.is_empty(), "{f:#?}");
+}
+
+// REQ: OA-TRC-201
+#[test]
+fn a_product_reaching_a_measurement_package_through_others_is_an_error_naming_the_path() {
+    let members = [
+        ("crates/fx-a", "product", DEP_B),
+        (
+            "crates/fx-b",
+            "support",
+            "[dependencies]\nfx-c = { path = \"../fx-c\" }\n",
+        ),
+        ("crates/fx-c", "measurement", ""),
+    ];
+    let f = roles_ws("role-transitive", &members, &[]);
+    assert!(
+        has(
+            &f,
+            "fx-a: product package has measurement package fx-c in its dependency closure: fx-a -> fx-b -> fx-c"
+        ),
+        "{f:#?}"
+    );
+    // The support package alone is not a product, so only fx-a is named.
+    assert_eq!(f.len(), 1, "{f:#?}");
+}
+
+// REQ: OA-TRC-201
+#[test]
+fn a_dev_dependency_on_a_measurement_package_is_allowed_but_a_build_dependency_is_not() {
+    let f = roles_ws(
+        "role-dev",
+        &[
+            (
+                "crates/fx-a",
+                "product",
+                "[dev-dependencies]\nfx-b = { path = \"../fx-b\" }\n",
+            ),
+            ("crates/fx-b", "test", ""),
+        ],
+        &[],
+    );
+    assert!(f.is_empty(), "{f:#?}");
+    // A key in both tables is a normal dependency.
+    let f = roles_ws(
+        "role-both",
+        &[
+            (
+                "crates/fx-a",
+                "product",
+                "[dependencies]\nfx-b = { path = \"../fx-b\" }\n[dev-dependencies]\nfx-b = { path = \"../fx-b\" }\n",
+            ),
+            ("crates/fx-b", "test", ""),
+        ],
+        &[],
+    );
+    assert!(
+        has(&f, "fx-a: product package has test package fx-b"),
+        "{f:#?}"
+    );
+    let f = roles_ws(
+        "role-build",
+        &[
+            (
+                "crates/fx-a",
+                "product",
+                "[build-dependencies]\nfx-b = { path = \"../fx-b\" }\n",
+            ),
+            ("crates/fx-b", "demo", ""),
+        ],
+        &[],
+    );
+    assert!(
+        has(&f, "fx-a: product package has demo package fx-b"),
+        "{f:#?}"
+    );
 }

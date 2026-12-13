@@ -11,6 +11,8 @@ workspace = true
 
 [package.metadata.openatca]
 class = "core"
+# role: linked into oa-display, so product although its crate doc calls the contract experimental.
+role = "product"
 
 [dependencies]
 # F1: the approved recovery uses only the existing workspace core that owns FlightTable and

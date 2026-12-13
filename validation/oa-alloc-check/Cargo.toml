@@ -34,3 +34,6 @@ oa-runway = { path = "../../crates/oa-runway" }
 [profile.release]
 debug = 1
 overflow-checks = true
+
+[package.metadata.openatca]
+role = "test"

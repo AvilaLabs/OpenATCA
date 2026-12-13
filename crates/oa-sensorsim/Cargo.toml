@@ -25,3 +25,4 @@ path = "src/main.rs"
 
 [package.metadata.openatca]
 class = "shell"
+role = "measurement"

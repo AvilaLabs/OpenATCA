@@ -31,3 +31,5 @@ oa-time-window = { path = "../oa-time-window" }
 
 [package.metadata.openatca]
 class = "split"
+# role: linked into oa-flight-sfdps, which a facility runs, so product although its README calls it offline replay and measurement.
+role = "product"

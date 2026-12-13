@@ -11,6 +11,7 @@ workspace = true
 
 [package.metadata.openatca]
 class = "split"
+role = "demo"
 
 [dependencies]
 # F1: the demo runs the product's conflict alert on every scan.

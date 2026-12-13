@@ -35,3 +35,5 @@ oa-truth = { path = "../oa-truth" }
 
 [package.metadata.openatca]
 class = "split"
+# role: linked into oa-regional-session, so product although it also draws replay media.
+role = "product"

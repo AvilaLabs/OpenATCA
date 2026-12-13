@@ -21,3 +21,4 @@ oa-deflate = { path = "../oa-deflate" }
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"

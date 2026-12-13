@@ -18,6 +18,7 @@ oa-csv = { path = "../oa-csv" }
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"
 candidate_package_name = "openatca-nasr"
 release_profile = "0.1-candidate"
 api_tier = "preview"

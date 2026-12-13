@@ -16,6 +16,7 @@ workspace = true
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"
 candidate_package_name = "openatca-j2k"
 release_profile = "0.1-supporting-candidate"
 api_tier = "preview"

@@ -106,6 +106,7 @@ measure = []
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"
 
 [[bin]]
 name = "oa-regional-session"

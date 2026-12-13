@@ -11,3 +11,4 @@ workspace = true
 
 [package.metadata.openatca]
 class = "core"
+role = "product"

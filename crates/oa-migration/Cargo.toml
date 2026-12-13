@@ -13,3 +13,5 @@ workspace = true
 
 [package.metadata.openatca]
 class = "core"
+# role: cutover lifecycle model for facility staff, linked into no program (support or product).
+role = "support"

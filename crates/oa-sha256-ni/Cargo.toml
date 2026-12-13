@@ -9,6 +9,7 @@ description = "SHA-256 with the x86-64 SHA extensions, byte-identical to oa-sha2
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"
 
 [lib]
 path = "src/lib.rs"

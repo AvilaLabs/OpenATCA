@@ -9,6 +9,7 @@ publish = false
 
 [package.metadata.openatca]
 class = "shell"
+role = "demo"
 
 [lib]
 crate-type = ["cdylib"]

@@ -22,3 +22,4 @@ oa-math = { path = "../oa-math" }
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"

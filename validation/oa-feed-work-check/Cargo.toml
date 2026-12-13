@@ -20,3 +20,6 @@ oa-feed = { path = "../../crates/oa-feed" }
 [profile.release]
 debug = 1
 overflow-checks = true
+
+[package.metadata.openatca]
+role = "test"

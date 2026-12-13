@@ -36,3 +36,4 @@ oa-safety = { path = "../oa-safety" }
 
 [package.metadata.openatca]
 class = "split"
+role = "product"

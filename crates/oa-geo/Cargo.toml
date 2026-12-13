@@ -19,6 +19,7 @@ oa-ieee = { path = "../oa-ieee" }
 
 [package.metadata.openatca]
 class = "core"
+role = "product"
 candidate_package_name = "openatca-geo"
 release_profile = "0.1-candidate"
 api_tier = "preview"

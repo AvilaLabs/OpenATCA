@@ -24,3 +24,6 @@ oa-sha256 = { path = "../../crates/oa-sha256" }
 [profile.release]
 debug = 1
 overflow-checks = true
+
+[package.metadata.openatca]
+role = "test"

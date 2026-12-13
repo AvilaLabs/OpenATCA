@@ -11,3 +11,5 @@ workspace = true
 
 [package.metadata.openatca]
 class = "core"
+# role: cutover shadow comparison for facility staff, linked into no program (support or product).
+role = "support"

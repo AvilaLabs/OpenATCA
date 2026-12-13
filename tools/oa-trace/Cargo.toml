@@ -15,3 +15,5 @@ oa-sealed = { path = "../../crates/oa-sealed" }
 
 [package.metadata.openatca]
 class = "shell"
+# role: the repository's own traceability and class checker; no facility runs it.
+role = "test"

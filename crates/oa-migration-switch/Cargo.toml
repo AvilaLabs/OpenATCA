@@ -19,3 +19,5 @@ oa-migration = { path = "../oa-migration" }
 
 [package.metadata.openatca]
 class = "core"
+# role: cutover output-selection model for facility staff, linked into no program (support or product).
+role = "support"

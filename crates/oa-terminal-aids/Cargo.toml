@@ -16,3 +16,4 @@ oa-math = { path = "../oa-math" }
 
 [package.metadata.openatca]
 class = "core"
+role = "product"

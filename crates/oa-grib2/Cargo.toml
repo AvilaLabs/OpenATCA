@@ -22,6 +22,7 @@ oa-math = { path = "../oa-math" }
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"
 candidate_package_name = "openatca-grib2"
 release_profile = "0.1-candidate"
 api_tier = "preview"

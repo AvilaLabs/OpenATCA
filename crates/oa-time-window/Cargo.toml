@@ -11,6 +11,7 @@ readme = "README.md"
 
 [package.metadata.openatca]
 class = "core"
+role = "product"
 candidate_package_name = "openatca-time-window"
 release_profile = "0.1-supporting-candidate"
 api_tier = "preview"

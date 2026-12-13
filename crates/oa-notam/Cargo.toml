@@ -18,6 +18,8 @@ oa-xml = { path = "../oa-xml" }
 
 [package.metadata.openatca]
 class = "shell"
+# role: linked into the product through oa-replay.
+role = "product"
 candidate_package_name = "openatca-notam"
 release_profile = "0.1-candidate"
 api_tier = "preview"

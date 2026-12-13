@@ -15,3 +15,5 @@ oa-xml = { path = "../oa-xml" }
 
 [package.metadata.openatca]
 class = "shell"
+# role: the IWXXM weather decoder a facility's ingest would use; no program links it yet.
+role = "product"

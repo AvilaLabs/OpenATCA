@@ -25,6 +25,7 @@ oa-ieee = { path = "../oa-ieee" }
 
 [package.metadata.openatca]
 class = "split"
+role = "product"
 candidate_package_name = "openatca-airspace"
 release_profile = "supporting-dependency-candidate"
 api_tier = "preview"

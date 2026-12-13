@@ -21,3 +21,5 @@ oa-sealed = { path = "../oa-sealed" }
 
 [package.metadata.openatca]
 class = "shell"
+# role: the STDDS message parser a facility's ingest would use; no program links it yet (product or measurement).
+role = "product"

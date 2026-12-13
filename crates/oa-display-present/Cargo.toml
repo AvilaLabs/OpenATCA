@@ -9,6 +9,8 @@ description = "Direct Linux display and input presentation adapter for OpenATCA"
 
 [package.metadata.openatca]
 class = "shell"
+# role: linked into oa-regional-session.
+role = "product"
 
 [lib]
 path = "src/lib.rs"

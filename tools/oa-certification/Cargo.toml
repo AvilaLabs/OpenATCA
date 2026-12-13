@@ -34,3 +34,5 @@ oa-airspace = { path = "../../crates/oa-airspace" }
 
 [package.metadata.openatca]
 class = "shell"
+# role: release evidence tool run by staff, not part of a facility's operation.
+role = "support"

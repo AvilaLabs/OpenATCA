@@ -25,3 +25,4 @@ oa-sealed = { path = "../oa-sealed" }
 
 [package.metadata.openatca]
 class = "split"
+role = "product"

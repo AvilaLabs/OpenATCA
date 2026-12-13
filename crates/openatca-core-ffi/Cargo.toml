@@ -9,6 +9,7 @@ description = "Provisional C ABI shell for selected OpenATCA L0 math, integrity,
 
 [package.metadata.openatca]
 class = "shell"
+role = "product"
 
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
