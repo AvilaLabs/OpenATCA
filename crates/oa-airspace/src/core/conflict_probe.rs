@@ -80,6 +80,26 @@ fn unavailable(refusal: SuaRefusal) -> SuaProbeResult {
     }
 }
 
+/// The floor and ceiling a volume's bounds give, in MSL feet: a floor on the ground is below every
+/// track and an unlimited ceiling above every track (known bounds, not unknown ones). `None` when a
+/// bound is not known (`ALT_NONE`, `ALT_UNKNOWN`), a floor is unlimited or a ceiling on the ground
+/// (no volume has them), or the floor is above the ceiling; the sentinels are tested before the two
+/// are compared, so a floor above an unknown ceiling is an unknown altitude and not a comparison.
+fn bound_ft(floor_msl_ft: i32, ceiling_msl_ft: i32) -> Option<(i32, i32)> {
+    use crate::core::model::{ALT_GROUND, ALT_NONE, ALT_UNKNOWN, ALT_UNLIMITED};
+    let floor = match floor_msl_ft {
+        ALT_NONE | ALT_UNKNOWN | ALT_UNLIMITED => return None,
+        ALT_GROUND => i32::MIN,
+        feet => feet,
+    };
+    let ceiling = match ceiling_msl_ft {
+        ALT_NONE | ALT_UNKNOWN | ALT_GROUND => return None,
+        ALT_UNLIMITED => i32::MAX,
+        feet => feet,
+    };
+    (floor <= ceiling).then_some((floor, ceiling))
+}
+
 /// What can make `probe_sua` give anything but `Clear` is the position of a sample (inside the
 /// area, or within [`SUA_BOUNDARY_AMBIGUITY_M`] of an edge, or a step as long as the distance to
 /// an edge); it takes no track uncertainty (the r95 of a pair test is not an argument), and a
@@ -181,20 +201,22 @@ fn probe_sua_with(
     if trajectory.reserved_sample_count != [0; 6] || !(2..=SUA_KNOTS).contains(&count) {
         return unavailable(SuaRefusal::InvalidWindow);
     }
-    if matches!(
-        floor_msl_ft,
-        crate::core::model::ALT_NONE
-            | crate::core::model::ALT_GROUND
-            | crate::core::model::ALT_UNKNOWN
-            | crate::core::model::ALT_UNLIMITED
-    ) || matches!(
-        ceiling_msl_ft,
-        crate::core::model::ALT_NONE
-            | crate::core::model::ALT_GROUND
-            | crate::core::model::ALT_UNKNOWN
-            | crate::core::model::ALT_UNLIMITED
-    ) || floor_msl_ft > ceiling_msl_ft
-        || trajectory
+    // A path none of whose segments is near the volume is clear whatever its altitude, and whatever
+    // the volume's altitude bounds: a result other than `Clear` needs a sample inside the area or
+    // within the boundary ambiguity of an edge, or a step as long as its distance to an edge
+    // (`path_misses_area` leaves out none of those), and an altitude that is unknown only decides
+    // between entry and clear for such a sample. So the altitude refusals below are for the paths
+    // that are near. The refusals above (schedule, window) come first, and the ones after (the
+    // geometry, the times) are kept for every path, as before.
+    let misses_area = skip && path_misses_area(trajectory, count, area);
+    let (floor_msl_ft, ceiling_msl_ft) = match bound_ft(floor_msl_ft, ceiling_msl_ft) {
+        Some(bounds) => bounds,
+        // Never read: a path that misses the area returns clear before any geometry is tested.
+        None if misses_area => (i32::MAX, i32::MIN),
+        None => return unavailable(SuaRefusal::UnknownAltitude),
+    };
+    if !misses_area
+        && trajectory
             .altitude_msl_ft
             .get(..count)
             .is_none_or(|values| values.contains(&i32::MIN))
@@ -260,11 +282,10 @@ fn probe_sua_with(
             };
         }
     }
-    // A path none of whose segments comes within the margin of the area's box has no sample inside
-    // the area or within the boundary ambiguity of its edge, so every step of it is clear: the
+    // The path is near no part of the volume (see above): every step of it is clear, and the
     // geometry is not tested for it. Whole-path boxes are wide for a long climbing or turning
     // flight; each segment's is a few kilometres.
-    if skip && path_misses_area(trajectory, count, area) {
+    if misses_area {
         return SuaProbeResult {
             status: SuaStatus::Clear,
             refusal: SuaRefusal::None,
@@ -690,5 +711,124 @@ mod tests {
             assert_eq!(tested, if skipped { 0 } else { every }, "{name}");
             assert!(every > 0, "{name}");
         }
+    }
+
+    fn crossing_path(alt: impl Fn(usize) -> i32) -> SuaTrajectoryKnots {
+        knots(-872_000_000, 100_000, alt)
+    }
+
+    fn far_path(alt: impl Fn(usize) -> i32) -> SuaTrajectoryKnots {
+        knots(-950_000_000, 1_000, alt)
+    }
+
+    fn box_area() -> Area {
+        let ring: &[(i32, i32)] = &[
+            (409_000_000, -871_000_000),
+            (409_000_000, -869_000_000),
+            (411_000_000, -869_000_000),
+            (411_000_000, -871_000_000),
+        ];
+        build_area_e7(&[ring], 0.0).unwrap()
+    }
+
+    // Derivation: a floor on the ground is below every track and an unlimited ceiling above every
+    // track, so a path inside the box at 100 ft enters a volume whose floor is the ground (and does
+    // not enter one whose floor is 5,000 ft), and a path at 60,000 ft enters one whose ceiling is
+    // unlimited (and not one that ends at 10,000 ft). Each result is that of a known band that holds
+    // the path (floor -100,000 ft, ceiling 200,000 ft), and a floor that is unlimited or a ceiling on
+    // the ground, which no volume has, is an unknown altitude.
+    //
+    // Kills mutation: the ground floor or the unlimited ceiling left as an unknown altitude, the
+    // ground mapped to a floor above the track (`i32::MAX`), the unlimited ceiling to one below it.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_floor_on_the_ground_and_an_unlimited_ceiling_are_known_bounds() {
+        use crate::core::model::{ALT_GROUND, ALT_UNLIMITED};
+        let area = box_area();
+        let at = |path: &SuaTrajectoryKnots, floor, ceiling| {
+            probe_sua(path, &area, true, 0, SUA_HORIZON_MS, floor, ceiling)
+        };
+        let low = crossing_path(|_| 100);
+        let high = crossing_path(|_| 60_000);
+        assert_eq!(at(&low, ALT_GROUND, 10_000).status, SuaStatus::Entry);
+        assert_eq!(at(&low, ALT_GROUND, 10_000), at(&low, -100_000, 10_000));
+        assert_eq!(at(&low, 5_000, 10_000).status, SuaStatus::Clear);
+        assert_eq!(at(&high, 5_000, ALT_UNLIMITED).status, SuaStatus::Entry);
+        assert_eq!(at(&high, 5_000, ALT_UNLIMITED), at(&high, 5_000, 200_000));
+        assert_eq!(at(&high, 5_000, 10_000).status, SuaStatus::Clear);
+        assert_eq!(
+            at(&low, ALT_GROUND, ALT_UNLIMITED),
+            at(&low, -100_000, 200_000)
+        );
+        for (floor, ceiling) in [(ALT_UNLIMITED, 10_000), (0, ALT_GROUND)] {
+            assert_eq!(
+                at(&low, floor, ceiling).refusal,
+                SuaRefusal::UnknownAltitude,
+                "{floor} {ceiling}"
+            );
+        }
+    }
+
+    // Derivation: an unknown bound is tested before the two are compared: a known floor of 5,000 ft
+    // under an unknown ceiling (`i32::MIN + 2`, numerically below the floor) is an unknown altitude
+    // because the ceiling is unknown, and so is an unknown floor over a known ceiling; two known
+    // bounds with the floor above the ceiling are refused as before. A volume the path is not near
+    // is clear whatever its bounds (a path 5 degrees west), and one it crosses is an unknown
+    // altitude. The same for a track with no altitude (`i32::MIN` at a knot).
+    //
+    // Kills mutation: the comparison done before the sentinels (the refusal would be the same, but
+    // `bound_ft` would give the wrong answer for a floor and an unknown ceiling that compare the
+    // other way), the unknown bound refused before the lateral test (a far path would be refused),
+    // the lateral test taken away from a path with no altitude.
+    // REQ: OA-REG-073
+    #[test]
+    fn an_unknown_bound_or_altitude_is_refused_only_for_a_path_near_the_volume() {
+        use crate::core::model::{ALT_NONE, ALT_UNKNOWN};
+        assert_eq!(bound_ft(5_000, ALT_UNKNOWN), None);
+        assert_eq!(bound_ft(ALT_UNKNOWN, 5_000), None);
+        assert_eq!(bound_ft(ALT_UNKNOWN, ALT_UNKNOWN), None);
+        assert_eq!(bound_ft(ALT_NONE, 5_000), None);
+        assert_eq!(bound_ft(5_000, ALT_NONE), None);
+        assert_eq!(bound_ft(6_000, 5_000), None);
+        assert_eq!(bound_ft(5_000, 5_000), Some((5_000, 5_000)));
+        assert_eq!(bound_ft(-2_000, 100_000), Some((-2_000, 100_000)));
+        let area = box_area();
+        let at = |path: &SuaTrajectoryKnots, floor, ceiling| {
+            probe_sua(path, &area, true, 0, SUA_HORIZON_MS, floor, ceiling)
+        };
+        let near = crossing_path(|_| 7_000);
+        let far = far_path(|_| 7_000);
+        for (floor, ceiling) in [
+            (5_000, ALT_UNKNOWN),
+            (ALT_UNKNOWN, 10_000),
+            (ALT_UNKNOWN, ALT_UNKNOWN),
+            (ALT_NONE, 10_000),
+            (10_000, 5_000),
+        ] {
+            assert_eq!(
+                at(&near, floor, ceiling).refusal,
+                SuaRefusal::UnknownAltitude,
+                "{floor} {ceiling}"
+            );
+            let clear = at(&far, floor, ceiling);
+            assert_eq!(
+                (clear.status, clear.refusal),
+                (SuaStatus::Clear, SuaRefusal::None),
+                "{floor} {ceiling}"
+            );
+        }
+        // A track with no altitude at one knot.
+        let no_altitude = |path: fn(fn(usize) -> i32) -> SuaTrajectoryKnots| {
+            let mut out = path(|_| 7_000);
+            out.altitude_msl_ft[20] = i32::MIN;
+            out
+        };
+        let crossing = at(&no_altitude(crossing_path), 5_000, 10_000);
+        assert_eq!(crossing.refusal, SuaRefusal::UnknownAltitude);
+        let away = at(&no_altitude(far_path), 5_000, 10_000);
+        assert_eq!(
+            (away.status, away.refusal),
+            (SuaStatus::Clear, SuaRefusal::None)
+        );
     }
 }
