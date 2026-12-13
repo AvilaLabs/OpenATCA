@@ -49,11 +49,15 @@ id = "HZ-ARCHIVE-001"
   basis = "ours"
   why = "No requirement states a count; the reports exist, and zero damaged files is the only reading that lets an archive be called complete."
   next = "Confirm with the first archives replayed in service; relax only with a reason recorded."
-  [[hazard.gap]]
-  missing = "Members of an archive that are missing or repeated while the stream still decodes."
-  counter = "members_expected_vs_read"
-  counts = "Members the archive's own index lists against members read, as one number per archive."
-  hole = "FIELD-MON-ARCHIVE-MEMBERS"
+  [[hazard.indicator]]
+  means = "Members an archive's own directory lists against members read from it, as a pair per archive."
+  names = ["members_expected_vs_read"]
+  kind = "fn"
+  file = "crates/oa-zip/src/lib.rs"
+  target = "A shortfall (read below listed) for an archive that was meant to be read whole is an alarm: the archive is not presented as complete."
+  basis = "ours"
+  why = "No requirement states a count; the directory is the archive's own claim of what it holds, and a member never read is the hazard itself. The counter is in oa-zip, where members are extracted, not in the replay of oa-feed (which reads single frame files and has no member list)."
+  next = "Confirm with the first archives loaded in service which callers read every member, and alarm only for those."
 
 [[hazard]]
 id = "HZ-CA-001"
@@ -108,6 +112,7 @@ id = "HZ-COORDINATION-001"
   counter = "coordination_peer_state_differs"
   counts = "Coordination exchanges whose acknowledged state differs from the state we sent, one count per exchange."
   hole = "FIELD-MON-COORDINATION-PEER"
+  next = "Counter built with the interfacility exchange, row w4-17. No peer exchange exists today: crates/oa-flight/src/apply.rs:571 (`handoff_op`) applies a handoff step to our own flight table only, and no code receives or compares a state sent by a peer facility."
 
 [[hazard]]
 id = "HZ-CUTOVER-001"
@@ -181,6 +186,7 @@ id = "HZ-DISPLAY-002"
   counter = "text_below_floor_frames"
   counts = "Frames drawn with any text row under the configured minimum height in pixels, or under the configured contrast, one count per frame."
   hole = "FIELD-MON-DISPLAY-LEGIBILITY"
+  next = "The indicator moves to the display-interface conformance kit, row w2-73: the controller display is each user's to build (Connor, 13 Dec), so this product holds no configured text minimum to count against. No such minimum exists in crates/oa-display today."
 
 [[hazard]]
 id = "HZ-DISPLAY-003"
@@ -330,6 +336,7 @@ id = "HZ-GEOMETRY-001"
   counter = "geometry_cross_check_disagree"
   counts = "Results that differ between the primary computation and an independent one (the dissimilar-thread proposal of PROGRAM_SAFETY_PLAN.md), one count per result."
   hole = "FIELD-MON-GEOMETRY-CROSS-CHECK"
+  next = "Counter built with the dissimilar second thread, row w5-01. No second computation runs today: the dissimilar thread is a design proposal only (docs/safety/PROGRAM_SAFETY_PLAN.md:104-107 and :197)."
 
 [[hazard]]
 id = "HZ-MSAW-001"

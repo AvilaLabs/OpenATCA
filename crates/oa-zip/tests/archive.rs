@@ -713,3 +713,38 @@ fn caller_owned_archive_reader_preserves_bytes_and_reports_io_failure() {
     }
     assert!(matches!(oa_zip::read_archive(Broken), Err(ZipError::Io(_))));
 }
+
+// REQ: OA-ZIP-001
+// Kills mutations: the count of read members taken from the listed count, or never set by an
+// extraction; a failed extraction (an unsafe path) counted as read; a repeat read counted twice.
+#[test]
+fn members_expected_vs_read_counts_each_verified_member_once() {
+    let a = Archive::parse(STORED).unwrap();
+    assert_eq!(a.members_expected_vs_read(), (3, 0));
+    a.extract("a.txt").unwrap();
+    assert_eq!(a.members_expected_vs_read(), (3, 1));
+    // Near miss: the same member again, and a name that is not listed, leave the count where it is.
+    a.extract("a.txt").unwrap();
+    assert!(a.extract("nope").is_err());
+    assert_eq!(a.members_expected_vs_read(), (3, 1));
+    a.extract("empty.txt").unwrap();
+    a.extract("dir/").unwrap();
+    assert_eq!(a.members_expected_vs_read(), (3, 3));
+}
+
+// REQ: OA-ZIP-001
+// Kills mutation: an entry refused before extraction (traversal name) counted as read.
+#[test]
+fn members_expected_vs_read_ignores_a_refused_member() {
+    let a = Archive::parse(TRAVERSAL).unwrap();
+    let listed = a.entries().len();
+    let unsafe_name = a
+        .entries()
+        .iter()
+        .find(|e| !is_safe_path(e.name()))
+        .unwrap()
+        .name()
+        .to_string();
+    assert!(a.extract(&unsafe_name).is_err());
+    assert_eq!(a.members_expected_vs_read(), (listed, 0));
+}

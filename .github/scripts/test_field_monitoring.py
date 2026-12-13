@@ -66,6 +66,14 @@ class Check(unittest.TestCase):
         self.assertEqual(e, [])
         self.assertEqual(len(n), 1)
 
+    def test_gap_next_step_is_printed_and_absent_when_not_given(self):
+        g = {"missing": "m", "counter": "c_new", "counts": "k", "hole": "H1"}
+        t = fm.table({"hazard": [{"id": "HZ-A", "gap": [dict(g, next="built with row w9")]}]})
+        self.assertIn("HOLE H1 (revisit: true). Next: built with row w9 |", t)
+        t = fm.table({"hazard": [{"id": "HZ-A", "gap": [g]}]})
+        self.assertIn("HOLE H1 (revisit: true). |", t)
+        self.assertNotIn("Next:", t)
+
 
 if __name__ == "__main__":
     unittest.main()

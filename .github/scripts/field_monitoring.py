@@ -106,7 +106,7 @@ def table(data):
             out.append(f"| {h['id'] if first else ''} | {n['means']} {names} in `{n['file']}` | {n['target']} | {src} |")
             first = False
         for g in h.get("gap", []):
-            out.append(f"| {h['id'] if first else ''} | no indicator yet for: {g['missing']} Smallest counter: `{g['counter']}`, {g['counts']} | none | HOLE {g['hole']} (revisit: true) |")
+            out.append(f"| {h['id'] if first else ''} | no indicator yet for: {g['missing']} Smallest counter: `{g['counter']}`, {g['counts']} | none | HOLE {g['hole']} (revisit: true)." + (f" Next: {g['next']}" if g.get("next") else "") + " |")
             first = False
     return "\n".join(out) + "\n"
 

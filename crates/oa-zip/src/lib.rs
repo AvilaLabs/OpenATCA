@@ -27,6 +27,7 @@ pub use inflate::{
     inflate, Consumed, InflateError, InflateLimits, Inflater, StreamError, WINDOW_LEN,
 };
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
 use std::io::Read;
@@ -409,6 +410,8 @@ pub struct Archive<'a> {
     data: &'a [u8],
     entries: Vec<Entry>,
     cd_offset: u64,
+    /// Per entry of `entries`: it has been extracted and verified at least once.
+    read: RefCell<Vec<bool>>,
 }
 
 impl<'a> Archive<'a> {
@@ -458,16 +461,27 @@ impl<'a> Archive<'a> {
             entries.push(entry);
             p = next;
         }
+        let read = RefCell::new(vec![false; entries.len()]);
         Ok(Archive {
             data,
             entries,
             cd_offset: eocd.cd_offset,
+            read,
         })
     }
 
     /// Every entry, in directory order (unsafe names included).
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// Field-monitoring counter, one pair per archive: the members the archive's own directory
+    /// lists, and the distinct members extracted and verified so far (size and CRC-32 matched).
+    /// Reading the same member twice counts once. A caller that means to read every member sees a
+    /// shortfall here when a member was skipped, whatever the rest of the stream did.
+    pub fn members_expected_vs_read(&self) -> (usize, usize) {
+        let read = self.read.borrow().iter().filter(|r| **r).count();
+        (self.entries.len(), read)
     }
 
     /// Extract the entry called `name` into memory.
@@ -523,6 +537,11 @@ impl<'a> Archive<'a> {
                 expected: e.crc32,
                 actual,
             });
+        }
+        if let Some(i) = self.entries.iter().position(|x| x.name == e.name) {
+            if let Some(r) = self.read.borrow_mut().get_mut(i) {
+                *r = true;
+            }
         }
         Ok(out)
     }
