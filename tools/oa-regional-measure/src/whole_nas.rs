@@ -29,7 +29,7 @@ use crate::input::NormalizedEvent;
 use crate::memory_series::Series;
 use crate::recordings_reader::RecordingSource;
 use crate::recordings_stream::{
-    stream_normalized_events_days, NormalizedStreamSummary, StreamInput,
+    stream_normalized_events_days_marked, NormalizedStreamSummary, StreamInput,
 };
 use crate::runtime::{
     regional_enable_mci, regional_enable_route_conform, regional_enable_synthetic_msaw,
@@ -1076,6 +1076,20 @@ pub fn run_whole_nas_events_with_text(
         &mut dyn FnMut(NormalizedEvent, &crate::input::RouteTexts) -> Result<(), String>,
     ) -> Result<Option<NormalizedStreamSummary>, String>,
 ) -> Result<WholeNasRun, String> {
+    run_whole_nas_events_marked(config, |sink, _input_end| feed(sink))
+}
+
+/// [`run_whole_nas_events_with_text`] for a feed that says when it has read the end of its input
+/// (`input_end`, called once, before the events it still holds are given to the sink). The ticker
+/// holds the newest seconds until the stream ends, so the updates they make come after that read:
+/// the read is its own figure and is in no update's feed time.
+pub fn run_whole_nas_events_marked(
+    config: &WholeNasConfig,
+    feed: impl FnOnce(
+        &mut dyn FnMut(NormalizedEvent, &crate::input::RouteTexts) -> Result<(), String>,
+        &dyn Fn(),
+    ) -> Result<Option<NormalizedStreamSummary>, String>,
+) -> Result<WholeNasRun, String> {
     let started = Instant::now();
     let was_on = stage_clock::is_enabled();
     stage_clock::set_enabled(true);
@@ -1106,21 +1120,32 @@ pub fn run_whole_nas_events_with_text(
         started,
     };
     let mut ticker = Ticker::default();
-    // When the last event reached the ticker: what the stream does after it, up to its end, is
-    // the read of the rest of its input (the whole file's bytes are summed and checked), not the
-    // feed of any update.
-    let mut last_event = Instant::now();
-    let fed = feed(&mut |event, texts| {
-        let stepped = ticker.push_with_text(event, texts, &mut |ns, events, route_text| {
-            stepper.step(ns, events, route_text)
-        });
-        last_event = Instant::now();
-        stepped
-    });
-    // The ticker holds the newest seconds until the stream ends, so the updates they make come
-    // after that read; their feed time starts when the read is done.
-    let tail_drain_ns = u64::try_from(last_event.elapsed().as_nanos()).unwrap_or(u64::MAX);
-    stepper.mark = Instant::now();
+    // When the last event reached the ticker and when the input was read to its end: the time
+    // between is the read of the rest of the input (the whole file's bytes are summed and
+    // checked), not the feed of any update.
+    let last_event = std::cell::Cell::new(Instant::now());
+    let input_ended: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
+    let tail_drain_ns = std::cell::Cell::new(0_u64);
+    let restart_feed_clock = |stepper: &mut Stepper| {
+        if let Some(ended) = input_ended.take() {
+            let drain = ended.saturating_duration_since(last_event.get());
+            tail_drain_ns.set(u64::try_from(drain.as_nanos()).unwrap_or(u64::MAX));
+            stepper.mark = ended;
+        }
+    };
+    let fed = feed(
+        &mut |event, texts| {
+            restart_feed_clock(&mut stepper);
+            let stepped = ticker.push_with_text(event, texts, &mut |ns, events, route_text| {
+                stepper.step(ns, events, route_text)
+            });
+            last_event.set(Instant::now());
+            stepped
+        },
+        &|| input_ended.set(Some(Instant::now())),
+    );
+    restart_feed_clock(&mut stepper);
+    let tail_drain_ns = tail_drain_ns.get();
     let fed = match fed {
         Ok(summary) => Ok((summary, true)),
         Err(text) if text.contains(crate::scale_clip::STOP) => Ok((None, false)),
@@ -1274,9 +1299,9 @@ pub fn run_whole_nas_days_with_plans(
         (CENTRE, FLIGHT_CENTRE_ZAU)
     };
     let tally = std::cell::RefCell::new(crate::whole_nas_plans::PlanTally::default());
-    let mut run = run_whole_nas_events_with_text(config, |sink| {
+    let mut run = run_whole_nas_events_marked(config, |sink, input_end| {
         let days = u64::try_from(clips.len()).unwrap_or(u64::MAX);
-        stream_normalized_events_days(
+        stream_normalized_events_days_marked(
             &inputs,
             window_ns,
             centre,
@@ -1290,6 +1315,7 @@ pub fn run_whole_nas_days_with_plans(
                 }
                 sink(event, texts)
             },
+            || input_end(),
         )
         .map(Some)
     })?;
@@ -1634,10 +1660,6 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
         }
     }
     row("  step, not in any stage", stats.outside());
-    out.push_str(&format!(
-        "# after the last event the stream read the rest of its input for {:.1} s (the files' bytes are all summed and checked): in no update's time above\n",
-        run.tail_drain_ns as f64 / 1.0e9
-    ));
     out.push_str(&paced_lines(run));
     out.push_str("# nets: what each evaluated over the run, and what it ran on\nnet\tevaluations\tgated\tran on\tdetail\tnot possible in this run\n");
     for net in net_rows(run) {
@@ -1725,6 +1747,10 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
     for (text, updates) in &run.warnings {
         out.push_str(&format!("warning on {updates} updates: {text}\n"));
     }
+    out.push_str(&format!(
+        "drain: the replay harness read the input files to their end after the last event for {:.1} s (every file's bytes are summed and checked); the ticker holds the newest seconds until then, so their updates run after it, and it is in no update's time. A live feed has no end of input and the ticker steps a second when an event of a later second arrives, so it cannot reach this path\n",
+        run.tail_drain_ns as f64 / 1.0e9
+    ));
     let fails = failures(run, limits);
     out.push_str(&format!(
         "gate: p99 of the update at most {} ms, no update over {} ms, every gated net evaluated, scope drawn on every update\n",
@@ -2643,21 +2669,23 @@ mod tests {
     // that read into the feed time of the last update. The time after the last event is its own
     // figure (at least the 600 ms) and the feed of every update is under it.
     //
-    // Kills mutation: the feed clock of the held updates is not restarted after the stream ends
-    // (the last update's feed would be 600 ms or more).
+    // Kills mutation: the feed clock of the held updates is not restarted when the input ends
+    // (the last update's feed would be 600 ms or more), or restarted at the wrong time.
     // REQ: OA-REG-097
     #[test]
     fn the_read_of_the_rest_of_the_input_after_the_last_event_is_in_no_updates_feed_time() {
         let config = WholeNasConfig::default();
-        let run = run_whole_nas_events(&config, |sink| {
+        let run = run_whole_nas_events_marked(&config, |sink, input_end| {
+            let texts = crate::input::RouteTexts::new();
             for event in events_at(1)
                 .into_iter()
                 .chain(events_at(2))
                 .chain(events_at(3))
             {
-                sink(event)?;
+                sink(event, &texts)?;
             }
             std::thread::sleep(std::time::Duration::from_millis(600));
+            input_end();
             Ok(None)
         })
         .unwrap();
@@ -2668,7 +2696,7 @@ mod tests {
         }
         let text = report(&run, &Limits::default());
         assert!(
-            text.contains("after the last event the stream read the rest of its input for 0.6 s"),
+            text.contains("drain: the replay harness read the input files to their end after the last event for 0.6 s"),
             "{text}"
         );
     }

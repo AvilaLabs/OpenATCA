@@ -109,7 +109,7 @@ pub(crate) const PREFILTER_REACH_FT: i64 = (PROBE_VERTICAL_FT * 1.1) as i64 + 10
 const PREFILTER_MAX_LAT_E7: i64 = 800_000_000;
 const PREFILTER_MAX_LON_E7: i64 = 1_790_000_000;
 /// Margin, degrees, added to a flight's box before it is tested against a volume's box.
-const SUA_BOX_MARGIN_DEG: f64 = 0.05;
+const SUA_BOX_MARGIN_DEG: f64 = oa_airspace::core::conflict_probe::SUA_BOX_MARGIN_DEG;
 
 /// When a special-use volume is active. The schedule itself comes from outside the session; an
 /// unknown schedule is never read as inactive.

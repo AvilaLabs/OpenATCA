@@ -9,7 +9,7 @@
 //! `ScheduleUnknown` rather than predicted. Measured only; no decision reads it (RULESET B6).
 
 use oa_regional_session::probe_cycle::{AlertStatus, ProbeCycle, ProbeTarget};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// How many volumes and flights are named, most alerts first.
 pub const TOP: usize = 10;
@@ -33,7 +33,14 @@ pub struct AirspaceAlerts {
     /// Mode S address).
     by_volume: BTreeMap<u16, (String, u64)>,
     by_flight: BTreeMap<u32, u64>,
-    pairs: BTreeSet<(u32, u16)>,
+    /// Each distinct flight and volume pair with the last probe cycle (counted from 1) that had
+    /// an alert for it.
+    pairs: BTreeMap<(u32, u16), u64>,
+    /// Probe cycles seen, and the episodes: runs of consecutive cycles with an alert for one pair.
+    pub cycles: u64,
+    pub episodes: u64,
+    /// The unresolved alerts by the refusal the airspace check gave.
+    refusals: BTreeMap<String, u64>,
     /// Pairs not remembered because the table was full.
     pub pairs_over_cap: u64,
 }
@@ -41,6 +48,7 @@ pub struct AirspaceAlerts {
 impl AirspaceAlerts {
     /// Counts the airspace alerts of one probe cycle.
     pub fn note(&mut self, cycle: &ProbeCycle) {
+        self.cycles += 1;
         self.volumes = self.volumes.max(cycle.sua_volumes);
         self.active = self.active.max(cycle.sua_active);
         self.inactive = self.inactive.max(cycle.sua_inactive);
@@ -54,7 +62,10 @@ impl AirspaceAlerts {
                 match alert.status {
                     AlertStatus::Predicted => self.predicted += 1,
                     AlertStatus::ScheduleUnknown => self.schedule_unknown += 1,
-                    AlertStatus::Unresolved(_) => self.unresolved += 1,
+                    AlertStatus::Unresolved(refusal) => {
+                        self.unresolved += 1;
+                        *self.refusals.entry(format!("{refusal:?}")).or_insert(0) += 1;
+                    }
                     AlertStatus::NotEvaluated => continue,
                 }
                 let entry = self
@@ -64,8 +75,11 @@ impl AirspaceAlerts {
                 entry.1 += 1;
                 *self.by_flight.entry(row.key.aircraft_address).or_insert(0) += 1;
                 let pair = (row.key.aircraft_address, *index);
-                if self.pairs.len() < MAX_PAIRS || self.pairs.contains(&pair) {
-                    self.pairs.insert(pair);
+                if self.pairs.len() < MAX_PAIRS || self.pairs.contains_key(&pair) {
+                    let last = self.pairs.insert(pair, self.cycles);
+                    if last.is_none_or(|last| last + 1 < self.cycles) {
+                        self.episodes += 1;
+                    }
                 } else {
                     self.pairs_over_cap += 1;
                 }
@@ -91,12 +105,14 @@ impl AirspaceAlerts {
             self.total() as f64 / pairs as f64
         };
         let mut out = format!(
-            "airspace alerts of the conflict probe (one per flight and volume at each cycle the path enters the volume): predicted {}, schedule unknown {}, unresolved {}; {} distinct flight and volume pairs, {:.1} alerts each{}\n",
+            "airspace alerts of the conflict probe (one per flight and volume at each of {} probe cycles the path enters the volume): predicted {}, schedule unknown {}, unresolved {}; {} distinct flight and volume pairs, {:.1} alerts each, {} episodes (runs of consecutive cycles with an alert for one pair){}\n",
+            self.cycles,
             self.predicted,
             self.schedule_unknown,
             self.unresolved,
             pairs,
             each,
+            self.episodes,
             if self.pairs_over_cap > 0 {
                 format!(" (the table was full: {} more not remembered)", self.pairs_over_cap)
             } else {
@@ -107,6 +123,15 @@ impl AirspaceAlerts {
             "  volumes of the snapshot {}: most listed active at a cycle {}, inactive {}, schedule unknown {} (a volume of unknown schedule is probed as active and its alerts are marked schedule unknown)\n",
             self.volumes, self.active, self.inactive, self.unknown
         ));
+        if !self.refusals.is_empty() {
+            let mut reasons: Vec<(&String, &u64)> = self.refusals.iter().collect();
+            reasons.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+            out.push_str("  unresolved alerts by the refusal of the airspace check:");
+            for (reason, alerts) in reasons {
+                out.push_str(&format!(" {reason} {alerts};"));
+            }
+            out.push('\n');
+        }
         let mut volumes: Vec<(&u16, &(String, u64))> = self.by_volume.iter().collect();
         volumes.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then(a.0.cmp(b.0)));
         out.push_str(&format!("  top {TOP} volumes by alerts:"));
@@ -197,7 +222,13 @@ mod tests {
     // unknown 1, unresolved 1, five alerts; the distinct pairs (0xA1, R-1), (0xA1, R-2), (0xB2,
     // R-1), (0xB2, R-3) are 4, so 1.2 alerts each; R-1 has 3, and 0xA1 has 3. A pair alert of
     // two aircraft is not an airspace alert and is not counted. Of the 10 volumes, 3 are active,
-    // 2 inactive and 5 of unknown schedule.
+    // 2 inactive and 5 of unknown schedule. Episodes: the two consecutive cycles of (0xA1, R-1)
+    // are one, so the four pairs are 4 episodes; the one unresolved alert is an
+    // `UnsampledPossibleEntry` refusal.
+    //
+    // Kills mutation: a repeat in the next cycle counted as a new episode, a pair whose alert
+    // came back after a cycle without it not counted as new (see the second test), a refusal
+    // counted under the wrong name.
     // REQ: OA-REG-073
     #[test]
     fn airspace_alerts_are_counted_by_status_volume_and_flight_and_repeats_are_told_from_pairs() {
@@ -243,7 +274,11 @@ mod tests {
             (10, 3, 2, 5)
         );
         let lines = tally.lines();
-        assert!(lines.contains("predicted 3, schedule unknown 1, unresolved 1; 4 distinct flight and volume pairs, 1.2 alerts each"), "{lines}");
+        assert!(lines.contains("predicted 3, schedule unknown 1, unresolved 1; 4 distinct flight and volume pairs, 1.2 alerts each, 4 episodes"), "{lines}");
+        assert!(
+            lines.contains("by the refusal of the airspace check: UnsampledPossibleEntry 1;"),
+            "{lines}"
+        );
         assert!(
             lines.contains("top 10 volumes by alerts: R-1 (#0) 3; R-2 (#1) 1; R-3 (#2) 1;"),
             "{lines}"
@@ -253,6 +288,24 @@ mod tests {
             "{lines}"
         );
         assert!(lines.contains("volumes of the snapshot 10: most listed active at a cycle 3, inactive 2, schedule unknown 5"), "{lines}");
+    }
+
+    // Derivation: one pair with an alert at cycles 1, 2, 4 and 5 has two episodes (1 to 2, 4 to 5)
+    // and four alerts. A cycle with no row (3) is a gap.
+    //
+    // Kills mutation: the gap of one cycle not starting a new episode (`<` made `<=` in the test
+    // for a run), every alert counted as an episode.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_pair_that_alerts_again_after_a_cycle_without_an_alert_starts_a_new_episode() {
+        let mut tally = AirspaceAlerts::default();
+        let with = cycle(vec![(0xA1, vec![alert(0, "R-1", AlertStatus::Predicted)])]);
+        let without = cycle(vec![]);
+        for cycle in [&with, &with, &without, &with, &with] {
+            tally.note(cycle);
+        }
+        assert_eq!((tally.cycles, tally.total(), tally.episodes), (5, 4, 2));
+        assert_eq!(tally.pairs.len(), 1);
     }
 
     // REQ: OA-REG-073

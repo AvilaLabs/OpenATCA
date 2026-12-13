@@ -2,6 +2,7 @@
 
 use super::geom::{
     area_edge_count, area_edge_distance_e7, area_inside_e7, distance_e7, interpolate_e7, Area,
+    DEG_PER_E7,
 };
 
 pub const SUA_KNOTS: usize = 553;
@@ -16,6 +17,14 @@ pub const SUA_SUBSTEP_MS: i64 = 30_000;
 /// as an unambiguous interior entry.
 pub const SUA_BOUNDARY_AMBIGUITY_M: f64 = 0.02;
 pub const NO_SUA_ENTRY_MS: i64 = i64::MIN;
+/// Degrees added around an area's box before a path's segments are tested against it, so that the
+/// bulge of the geodesic between two knots (at most 30 s of flight, a few metres) and the rounding
+/// of the E7 positions are inside the box a point of the path is tested against.
+pub const SUA_BOX_MARGIN_DEG: f64 = 0.05;
+/// Positions past these (E7 degrees) are never skipped on the box test: an invalid latitude is for
+/// the geometry to refuse, and near the antimeridian a span of longitudes may wrap.
+const SKIP_MAX_LAT_E7: u32 = 900_000_000;
+const SKIP_MAX_LON_E7: u32 = 1_790_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -69,6 +78,63 @@ fn unavailable(refusal: SuaRefusal) -> SuaProbeResult {
         reserved: [0; 6],
         entry_ms: NO_SUA_ENTRY_MS,
     }
+}
+
+/// What can make `probe_sua` give anything but `Clear` is the position of a sample (inside the
+/// area, or within [`SUA_BOUNDARY_AMBIGUITY_M`] of an edge, or a step as long as the distance to
+/// an edge); it takes no track uncertainty (the r95 of a pair test is not an argument), and a
+/// lateral buffer is in the area's own box. So the lateral reach of a result is the segment's
+/// length plus the margin, and the margin is converted to longitude at the poleward latitude of
+/// the segment and the area, not at the equator.
+/// True when every segment of the first `count` knots is clear of the area's box by more than the
+/// segment's own length and [`SUA_BOX_MARGIN_DEG`]: no sample of it is inside the area, none is
+/// within the boundary ambiguity of an edge, and no step between two samples is as long as the
+/// distance to an edge, so the geometry would certify every step clear. False for an area with no
+/// box, and for a path with a position that is not valid, near the antimeridian or poleward of
+/// 70 degrees: the geometry decides those.
+fn path_misses_area(trajectory: &SuaTrajectoryKnots, count: usize, area: &Area) -> bool {
+    /// Metres of a degree of latitude at the least, and of a segment's length per degree at the most.
+    const MIN_M_PER_DEG: f64 = 110_000.0;
+    const MAX_M_PER_DEG: f64 = 112_000.0;
+    const MAX_LAT_DEG: f64 = 70.0;
+    let Some(bbox) = area.bbox else {
+        return false;
+    };
+    let (Some(lats), Some(lons)) = (
+        trajectory.lat_e7.get(..count),
+        trajectory.lon_e7.get(..count),
+    ) else {
+        return false;
+    };
+    if lats.iter().any(|lat| lat.unsigned_abs() > SKIP_MAX_LAT_E7)
+        || lons.iter().any(|lon| lon.unsigned_abs() > SKIP_MAX_LON_E7)
+    {
+        return false;
+    }
+    let area_lat = oa_math::max_f64(bbox.min_lat.abs(), bbox.max_lat.abs());
+    let degrees = |value: i32| f64::from(value) * DEG_PER_E7;
+    lats.iter()
+        .zip(lats.iter().skip(1))
+        .zip(lons.iter().zip(lons.iter().skip(1)))
+        .all(|((&lat0, &lat1), (&lon0, &lon1))| {
+            let (lat_a, lat_b) = (degrees(lat0), degrees(lat1));
+            let (lon_a, lon_b) = (degrees(lon0), degrees(lon1));
+            let reach = oa_math::max_f64(area_lat, oa_math::max_f64(lat_a.abs(), lat_b.abs()));
+            let length_deg =
+                oa_ieee::sqrt(oa_math::powi(lat_b - lat_a, 2) + oa_math::powi(lon_b - lon_a, 2));
+            let lat_margin = SUA_BOX_MARGIN_DEG + length_deg * MAX_M_PER_DEG / MIN_M_PER_DEG;
+            // A degree of longitude is shorter by the cosine of the latitude, so the same distance
+            // is more degrees of it; the latitude is the poleward one of the path and the area,
+            // widened by the margin.
+            if reach + lat_margin > MAX_LAT_DEG {
+                return false;
+            }
+            let lon_margin = lat_margin / oa_math::cos((reach + lat_margin).to_radians());
+            lat_a.max(lat_b) < bbox.min_lat - lat_margin
+                || lat_a.min(lat_b) > bbox.max_lat + lat_margin
+                || lon_a.max(lon_b) < bbox.min_lon - lon_margin
+                || lon_a.min(lon_b) > bbox.max_lon + lon_margin
+        })
 }
 
 /// Query a caller-supplied active schedule and MSL altitude band against bounded geometry.
@@ -193,6 +259,18 @@ fn probe_sua_with(
                 entry_ms: NO_SUA_ENTRY_MS,
             };
         }
+    }
+    // A path none of whose segments comes within the margin of the area's box has no sample inside
+    // the area or within the boundary ambiguity of its edge, so every step of it is clear: the
+    // geometry is not tested for it. Whole-path boxes are wide for a long climbing or turning
+    // flight; each segment's is a few kilometres.
+    if skip && path_misses_area(trajectory, count, area) {
+        return SuaProbeResult {
+            status: SuaStatus::Clear,
+            refusal: SuaRefusal::None,
+            reserved: [0; 6],
+            entry_ms: NO_SUA_ENTRY_MS,
+        };
     }
     let mut all_active_segments_certified = true;
     let mut previous: Option<(i64, i32, i32, i32, bool, f64)> = None;
@@ -386,8 +464,8 @@ mod tests {
                 knots(-872_000_000, 100_000, |i| 4_000 + 200 * i as i32),
                 false,
             ),
-            ("below, clear", knots(-890_000_000, 0, |_| 100), true),
-            ("in band, clear", knots(-890_000_000, 0, |_| 7_000), false),
+            ("below, clear", knots(-871_400_000, 0, |_| 100), true),
+            ("in band, clear", knots(-871_400_000, 0, |_| 7_000), false),
         ];
         for (name, path, skipped) in cases {
             let counted = |skip, tested: &mut usize| {
@@ -415,5 +493,202 @@ mod tests {
         let entry = knots(-872_000_000, 100_000, |_| 7_000);
         let result = probe_sua(&entry, &area, true, 0, SUA_HORIZON_MS, floor, ceiling);
         assert_eq!(result.status, SuaStatus::Entry);
+    }
+    /// Forty-one knots 30 s apart whose position is `place(i)` (E7 latitude, longitude), at 7,000 ft.
+    fn knots_by(place: impl Fn(usize) -> (i32, i32)) -> SuaTrajectoryKnots {
+        let mut out = knots(0, 0, |_| 7_000);
+        for i in 0..41 {
+            (out.lat_e7[i], out.lon_e7[i]) = place(i);
+        }
+        out
+    }
+
+    // Derivation: the area's box is the ring's, 40.9 to 41.1 N and 87.1 to 86.9 W, with 0.01 degree
+    // added each side (no buffer): 40.89 to 41.11 N, 87.11 to 86.89 W. A segment is left out when
+    // its own box is clear of that by more than `SUA_BOX_MARGIN_DEG` (0.05) and its own length
+    // (the geometry gives up on a step as long as the distance to an edge). A path at 41.17 N that
+    // moves 0.001 degree a step is 0.06 clear, over the 0.05 margin and the 0.0011 of length, and
+    // is left out; one at 41.15 N is 0.04 clear and is not. One at 41.17 N that moves 0.1 degree a
+    // step has a length of 0.1, so a clear of 0.06 is not enough and it is tested (the geometry
+    // gives `UnsampledPossibleEntry` for it, the result the skip must not change); at 41.40 N it is
+    // clear by more than 0.05 + 0.1 and is left out. An L of two legs, the first along 41.5 N from
+    // 88 W to 86 W and the second down 86 W to 40.0 N, has a whole box that holds the area, but no
+    // segment of it is near. A path with a latitude past 90 degrees, or a longitude past 179, is
+    // for the geometry to refuse or decide, and is never left out. In every case the result is the
+    // one from testing every sample, and the samples tested are none when the path is left out and
+    // as many as the unskipped path's (up to its refusal) when it is not.
+    //
+    // Kills mutation: the margin dropped or taken the wrong way (`-` for `+`), the length left out
+    // of the margin, a comparison made `<=`/`>=`, `all` made `any` (one far segment would leave
+    // out a path that crosses the area), the guard of positions removed.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_path_none_of_whose_segments_is_near_the_volume_gives_the_result_of_testing_every_sample() {
+        let ring: &[(i32, i32)] = &[
+            (409_000_000, -871_000_000),
+            (409_000_000, -869_000_000),
+            (411_000_000, -869_000_000),
+            (411_000_000, -871_000_000),
+        ];
+        let area = build_area_e7(&[ring], 0.0).unwrap();
+        // Along a latitude, `step` E7 degrees of longitude each knot.
+        let along = |lat: i32, step: i32| {
+            // A fast path starts west of the area and crosses its longitudes; a slow one sits over it.
+            let start = if step > 100_000 {
+                -880_000_000
+            } else {
+                -870_000_000
+            };
+            knots_by(move |i| (lat, start + step * i as i32))
+        };
+        let l_shape = knots_by(|i| {
+            if i <= 20 {
+                (415_000_000, -880_000_000 + 1_000_000 * i as i32)
+            } else {
+                (415_000_000 - 750_000 * (i as i32 - 20), -860_000_000)
+            }
+        });
+        let cases: [(&str, SuaTrajectoryKnots, bool); 11] = [
+            ("crossing", along(410_000_000, 1_000_000), false),
+            ("0.06 clear, slow", along(411_700_000, 10_000), true),
+            ("0.04 clear, slow", along(411_500_000, 10_000), false),
+            ("0.06 clear, south, slow", along(408_300_000, 10_000), true),
+            ("0.06 clear, fast", along(411_700_000, 1_000_000), false),
+            ("0.29 clear, fast", along(414_000_000, 1_000_000), true),
+            ("an L past the corner", l_shape, true),
+            (
+                "latitude past 90",
+                knots_by(|i| (910_000_000, -880_000_000 + 1_000_000 * i as i32)),
+                false,
+            ),
+            (
+                "near the antimeridian",
+                knots_by(|i| (410_000_000, 1_795_000_000 + 1_000 * i as i32)),
+                false,
+            ),
+            (
+                "wholly west",
+                knots_by(|i| (410_000_000, -950_000_000 + 1_000 * i as i32)),
+                true,
+            ),
+            (
+                "wholly poleward of 70",
+                knots_by(|i| (800_000_000, -871_000_000 + 1_000 * i as i32)),
+                false,
+            ),
+        ];
+        for (name, path, skipped) in cases {
+            let counted = |skip, tested: &mut usize| {
+                probe_sua_with(
+                    skip,
+                    &path,
+                    &area,
+                    (true, 0, SUA_HORIZON_MS),
+                    (5_000, 10_000),
+                    tested,
+                )
+            };
+            let (mut tested, mut every) = (0, 0);
+            let with = counted(true, &mut tested);
+            assert_eq!(with, counted(false, &mut every), "{name}");
+            // A path that is not left out is tested as the unskipped one is, to its refusal if any.
+            assert_eq!(tested, if skipped { 0 } else { every }, "{name}");
+            if skipped {
+                assert_eq!(with.status, SuaStatus::Clear, "{name}");
+                assert!(every > 0, "{name}: the unskipped path tested nothing");
+            }
+        }
+        // The path that crosses the area enters it, so the skip is not hiding an entry.
+        let mut tested = 0;
+        let crossing = probe_sua_with(
+            true,
+            &along(410_000_000, 1_000_000),
+            &area,
+            (true, 0, SUA_HORIZON_MS),
+            (5_000, 10_000),
+            &mut tested,
+        );
+        assert_eq!(crossing.status, SuaStatus::Entry);
+    }
+
+    // Derivation: the area's box carries its own buffer, so a buffer of 5 km makes the box
+    // 5,000 / 110,000 + 0.01 = 0.0555 degrees wider each way than the ring (41.1555 N at the top,
+    // the ring ending at 41.1); a slow path 0.06 degrees past that (41.2155 N) is left out, one
+    // 0.04 past it (41.1955 N) is not. `probe_sua` takes no r95, so the track's uncertainty cannot
+    // move its result and the equality holds for any r95. A degree of longitude at 60 N is 0.4975
+    // of one at the equator, so the margin of 0.05 degrees of latitude is about 0.1 of longitude: a
+    // slow path 0.07 degrees of longitude past the box of a ring at 60 N is not left out and one
+    // 0.13 past it is; at the equator's conversion both would be left out.
+    //
+    // Kills mutation: the buffer taken out of the box, the margin converted to longitude without
+    // the cosine of the latitude, the latitude taken as the area's alone.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_buffered_area_and_a_high_latitude_volume_keep_the_margin_in_metres() {
+        let ring = |lat: i32, lon: i32| -> Vec<(i32, i32)> {
+            vec![
+                (lat - 1_000_000, lon - 1_000_000),
+                (lat - 1_000_000, lon + 1_000_000),
+                (lat + 1_000_000, lon + 1_000_000),
+                (lat + 1_000_000, lon - 1_000_000),
+            ]
+        };
+        let low = ring(410_000_000, -870_000_000);
+        let high = ring(600_000_000, -1_000_000_000);
+        let buffered = build_area_e7(&[low.as_slice()], 5_000.0).unwrap();
+        let north = build_area_e7(&[high.as_slice()], 0.0).unwrap();
+        let slow = |lat: i32, lon: i32| knots_by(move |i| (lat, lon + 1_000 * i as i32));
+        let cases: [(&str, &Area, SuaTrajectoryKnots, bool); 5] = [
+            (
+                "buffer, 0.06 past",
+                &buffered,
+                slow(412_155_000, -870_000_000),
+                true,
+            ),
+            (
+                "buffer, 0.04 past",
+                &buffered,
+                slow(411_955_000, -870_000_000),
+                false,
+            ),
+            (
+                "60 N, 0.07 of longitude past",
+                &north,
+                slow(600_000_000, -998_200_000),
+                false,
+            ),
+            (
+                "60 N, 0.13 of longitude past",
+                &north,
+                slow(600_000_000, -997_600_000),
+                true,
+            ),
+            (
+                "60 N, inside",
+                &north,
+                slow(600_000_000, -1_000_000_000),
+                false,
+            ),
+        ];
+        for (name, area, path, skipped) in cases {
+            let counted = |skip, tested: &mut usize| {
+                probe_sua_with(
+                    skip,
+                    &path,
+                    area,
+                    (true, 0, SUA_HORIZON_MS),
+                    (5_000, 10_000),
+                    tested,
+                )
+            };
+            let (mut tested, mut every) = (0, 0);
+            assert_eq!(
+                counted(true, &mut tested),
+                counted(false, &mut every),
+                "{name}"
+            );
+            assert_eq!(tested, if skipped { 0 } else { every }, "{name}");
+            assert!(every > 0, "{name}");
+        }
     }
 }

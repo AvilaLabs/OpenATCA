@@ -1123,6 +1123,25 @@ pub fn stream_normalized_events_days(
         &crate::input::RouteTexts,
     ) -> Result<(), String>,
 ) -> Result<NormalizedStreamSummary, String> {
+    stream_normalized_events_days_marked(inputs, receive_window_ns, centre, days, visit, || {})
+}
+
+/// [`stream_normalized_events_days`] that calls `input_end` once every input has been read to its
+/// end (hashed and checked) and before the events the normalizer still holds are handed on. A
+/// caller that times the events it is given uses it to tell the read of the rest of the input
+/// from the work of an event.
+pub fn stream_normalized_events_days_marked(
+    inputs: &[StreamInput],
+    receive_window_ns: Option<(i64, i64)>,
+    centre: [u8; 4],
+    days: u64,
+    visit: impl FnMut(
+        crate::input::NormalizedEvent,
+        crate::recordings::EventProvenance,
+        &crate::input::RouteTexts,
+    ) -> Result<(), String>,
+    input_end: impl FnOnce(),
+) -> Result<NormalizedStreamSummary, String> {
     stream_normalized_events_limited(
         inputs,
         receive_window_ns,
@@ -1130,6 +1149,7 @@ pub fn stream_normalized_events_days(
         H2_LIMITS.for_days(days),
         NORMALIZED_EVENTS_PER_DAY.saturating_mul(days.max(1)),
         visit,
+        input_end,
     )
 }
 
@@ -1145,6 +1165,7 @@ fn stream_normalized_events_limited(
         crate::recordings::EventProvenance,
         &crate::input::RouteTexts,
     ) -> Result<(), String>,
+    input_end: impl FnOnce(),
 ) -> Result<NormalizedStreamSummary, String> {
     if !crate::input::is_valid_centre_code(&centre) {
         return Err("normalization centre must be a valid padded ASCII alphanumeric code".into());
@@ -1154,6 +1175,7 @@ fn stream_normalized_events_limited(
     let recording = stream_oaf_segments_limited(inputs, receive_window_ns, limits, |frame| {
         normalizer.process_frame(frame)
     })?;
+    input_end();
     normalizer.finish(recording)
 }
 
@@ -2711,6 +2733,48 @@ mod tests {
         Ok((path, len))
     }
 
+    // Derivation: the two-message stream gives two events. The input is read to its end before the
+    // normalizer hands on the events it still holds, so the end is signalled once, with the whole
+    // input read and no more events given than at the end.
+    //
+    // Kills mutation: `input_end` not called, called twice, or called after the held events.
+    // REQ: OA-REG-097
+    #[test]
+    fn the_end_of_the_input_is_signalled_once_before_the_held_events_are_handed_on(
+    ) -> Result<(), Box<dyn Error>> {
+        let (path, _) = two_message_stream("end-signal")?;
+        let inputs = [StreamInput {
+            source: RecordingSource::Adsb,
+            path: path.clone(),
+        }];
+        let seen = std::cell::Cell::new(0_u64);
+        let (ends, at_end) = (std::cell::Cell::new(0_u32), std::cell::Cell::new(u64::MAX));
+        let summary = super::stream_normalized_events_days_marked(
+            &inputs,
+            None,
+            *b"ZAU1",
+            1,
+            |_, _, _| {
+                seen.set(seen.get() + 1);
+                Ok(())
+            },
+            || {
+                ends.set(ends.get() + 1);
+                at_end.set(seen.get());
+            },
+        );
+        let _ = fs::remove_file(&path);
+        assert_eq!(summary?.normalized_events, 2);
+        assert_eq!(ends.get(), 1);
+        assert!(
+            at_end.get() < seen.get(),
+            "{} of {}",
+            at_end.get(),
+            seen.get()
+        );
+        Ok(())
+    }
+
     // Derivation: the stream above is `len` bytes and gives 2 normalized events. A physical cap
     // of exactly `len` holds it, because the cap is on a total over the cap, and a cap of one
     // byte less refuses it before reading: `>` becomes `==` (a stream over the cap passes) or
@@ -2737,6 +2801,7 @@ mod tests {
                 },
                 event_cap,
                 |_, _, _| Ok(()),
+                || {},
             )
         };
         let at = run(len, 2);
