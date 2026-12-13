@@ -90,17 +90,20 @@ pub fn probe_sua(
         area,
         (schedule_known, active_start_ms, active_end_ms),
         (floor_msl_ft, ceiling_msl_ft),
+        &mut 0,
     )
 }
 
 /// [`probe_sua`], and with `skip` false the path that tests every sample against the geometry,
 /// kept so a test can prove that skipping a flight wholly above or below the band changes nothing.
+/// `tested` counts the samples whose geometry was tested, which the result alone cannot say.
 fn probe_sua_with(
     skip: bool,
     trajectory: &SuaTrajectoryKnots,
     area: &Area,
     (schedule_known, active_start_ms, active_end_ms): (bool, i64, i64),
     (floor_msl_ft, ceiling_msl_ft): (i32, i32),
+    tested: &mut usize,
 ) -> SuaProbeResult {
     if !schedule_known {
         return unavailable(SuaRefusal::UnknownSchedule);
@@ -244,8 +247,7 @@ fn probe_sua_with(
             if previous.is_some_and(|(prior_time, ..)| prior_time == time) {
                 continue;
             }
-            #[cfg(test)]
-            GEOMETRY_SAMPLES.with(|n| n.set(n.get() + 1));
+            *tested = tested.saturating_add(1);
             let inside = match area_inside_e7(area, lat, lon) {
                 Ok(value) => value,
                 Err(_) => return unavailable(SuaRefusal::InvalidPosition),
@@ -309,13 +311,6 @@ fn probe_sua_with(
     }
 }
 
-/// The samples whose geometry `probe_sua_with` tested on this thread: a test reads it to see
-/// whether the altitude skip took place, which the result alone cannot say.
-#[cfg(test)]
-thread_local! {
-    static GEOMETRY_SAMPLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -347,7 +342,7 @@ mod tests {
     // Kills mutation: skip a path that is not wholly outside the band (`<` for `<=`, `||` for
     // `&&`, the floor for the ceiling), or give a result that differs from testing every sample.
     // The result of `||` made `&&` is the same, a path that is skipped is clear and a path that is
-    // tested but never enters is clear, so the samples tested are counted (`GEOMETRY_SAMPLES`).
+    // tested but never enters is clear, so the samples tested are counted (`tested`).
     // REQ: OA-REG-073
     #[test]
     fn a_path_wholly_above_or_below_the_band_gives_the_result_of_testing_every_sample() {
@@ -395,24 +390,25 @@ mod tests {
             ("in band, clear", knots(-890_000_000, 0, |_| 7_000), false),
         ];
         for (name, path, skipped) in cases {
-            let with = |skip| {
+            let counted = |skip, tested: &mut usize| {
                 probe_sua_with(
                     skip,
                     &path,
                     &area,
                     (true, 0, SUA_HORIZON_MS),
                     (floor, ceiling),
+                    tested,
                 )
             };
+            let with = |skip| counted(skip, &mut 0);
             assert_eq!(with(true), with(false), "{name}");
             if skipped {
                 assert_eq!(with(true).status, SuaStatus::Clear, "{name}");
             }
             // The skip is seen by the samples whose geometry was tested: none for a skipped path,
             // some for the others (the unskipped run tests every one).
-            GEOMETRY_SAMPLES.with(|n| n.set(0));
-            with(true);
-            let tested = GEOMETRY_SAMPLES.with(std::cell::Cell::get);
+            let mut tested = 0;
+            counted(true, &mut tested);
             assert_eq!(tested == 0, skipped, "{name}: {tested} samples tested");
         }
         // The crossing path in the band does enter, so the skip is not hiding every entry.

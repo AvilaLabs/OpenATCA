@@ -580,6 +580,16 @@ pub fn area_edge_distance_e7(area: &Area, lat_e7: i32, lon_e7: i32) -> Result<f6
 
 /// Geodesic distance from `p` to the nearest edge of any polygon, metres (exact).
 pub fn area_edge_distance_m(area: &Area, p: LatLon) -> Result<f64, GeoError> {
+    area_edge_distance_counted_m(area, p, &mut 0)
+}
+
+/// [`area_edge_distance_m`], and `solved` counts the edges whose exact distance was found, which
+/// the distance alone cannot say of how much the pruning left out.
+fn area_edge_distance_counted_m(
+    area: &Area,
+    p: LatLon,
+    solved: &mut usize,
+) -> Result<f64, GeoError> {
     // The exact distance of one edge is a scan and a search of tens of geodesic solutions, so it
     // is found only for the edges whose cheap estimate leaves them able to be the nearest. The
     // estimate is within `SCALE_ERR` of the exact distance and the edge's bow bound, so an edge
@@ -596,19 +606,11 @@ pub fn area_edge_distance_m(area: &Area, p: LatLon) -> Result<f64, GeoError> {
     for e in &area.edges {
         let at_least = (approx_edge_m(e, p3) - e.bow_m) / (1.0 + SCALE_ERR);
         if at_least <= nearest_at_most {
-            #[cfg(test)]
-            EXACT_EDGE_SOLUTIONS.with(|n| n.set(n.get() + 1));
+            *solved = solved.saturating_add(1);
             best = oa_math::min_f64(best, exact_edge_m(&area.ell, e.a, e.b, p)?);
         }
     }
     Ok(best)
-}
-
-/// The edges [`area_edge_distance_m`] found the exact distance of on this thread: a test reads it
-/// to see how much the pruning left out, which the distance alone cannot say.
-#[cfg(test)]
-thread_local! {
-    static EXACT_EDGE_SOLUTIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// [`area_edge_distance_m`] with the exact distance found for every edge, for a test to compare.
@@ -1467,9 +1469,8 @@ mod tests {
             (8..=16).contains(&can_be_nearest),
             "{can_be_nearest} of 40 edges can be nearest"
         );
-        EXACT_EDGE_SOLUTIONS.with(|n| n.set(0));
-        let d = area_edge_distance_m(&area, p).unwrap();
-        let solved = EXACT_EDGE_SOLUTIONS.with(core::cell::Cell::get);
+        let mut solved = 0;
+        let d = area_edge_distance_counted_m(&area, p, &mut solved).unwrap();
         assert_eq!(d, x);
         assert!(
             (1..=can_be_nearest).contains(&solved),
