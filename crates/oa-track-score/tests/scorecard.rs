@@ -2,13 +2,13 @@
 //! stripped from the plots, so the tracker works from anonymous returns) and fused (the same
 //! plots with the addresses they carry, plus ADS-B). The truth is synthetic (`oa-sensorsim` paths
 //! through `build_synthetic_truth`) or, in the ignored real-hour run, the truth `oa-truth` builds
-//! from a recorded clip; either way `oa_track::track_score` scores the published rows against it
+//! from a recorded clip; either way `oa_track_score::track_score` scores the published rows against it
 //! and never reads a plot's label.
 //!
 //! Run the scorecards (release mode, one command):
 //!
 //! ```text
-//! cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard
+//! cargo test --release -p oa-track-score --test scorecard -- --ignored --nocapture scorecard
 //! ```
 //!
 //! `scorecard_120_sites_synthetic` is the 120-site grid; `scorecard_real_hour` needs
@@ -34,12 +34,12 @@ use oa_track::fusion::{
     fusion_plots_for_sensor, fusion_stats, fusion_tracker_config, fusion_tracker_stats,
 };
 use oa_track::radar::{RadarPlot, RadarSite};
-use oa_track::synth_truth::{build_synthetic_truth, Seg, Traj};
-use oa_track::track_score::{score_tracks, Scorecard, TruthPoint, DEFAULT_PARAMS};
 use oa_track::{
     output_new, Measurement, TrackOutput, DEFAULT_CONFIG, M_HAS_VEL, NONE_I32, NO_ADDR, NO_IDENT,
     RADAR_KEY_BASE,
 };
+use oa_track_score::synth_truth::{build_synthetic_truth, Seg, Traj};
+use oa_track_score::track_score::{score_tracks, Scorecard, TruthPoint, DEFAULT_PARAMS};
 use oa_truth::core::query::{aircraft_addrs, truth_at};
 use oa_truth::core::types::{Truth, TruthQuery};
 

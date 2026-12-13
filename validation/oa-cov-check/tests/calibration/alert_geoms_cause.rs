@@ -305,7 +305,10 @@ fn fmt_pred(p: Option<Prediction>) -> String {
     })
 }
 
-fn true_pred(a: &oa_track::synth_truth::State, b: &oa_track::synth_truth::State) -> String {
+fn true_pred(
+    a: &oa_track_score::synth_truth::State,
+    b: &oa_track_score::synth_truth::State,
+) -> String {
     let z = Vertical {
         dz_ft: b.alt_ft - a.alt_ft,
         dvz_fps: (b.vrate_fpm - a.vrate_fpm) / 60.0,

@@ -53,7 +53,7 @@ def counted(rel):
 
 
 def crate_key(rel):
-    """`oa-track`, `tools/oa-msaw`, or `oa-display/core` for the display core."""
+    """`oa-track`, `tools/oa-ppb`, or `oa-display/core` for the display core."""
     parts = rel.split("/")
     name = parts[1]
     if parts[0] == "tools":

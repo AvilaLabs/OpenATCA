@@ -71,7 +71,7 @@ use crate::core::esassp_data::{
     ALT_TOL_FT, PUC_ALT_MIN, PUC_ID_MIN,
 };
 use crate::core::track_score::percentiles;
-use crate::core::types::{
+use oa_track::types::{
     TrackOutput, NO_ADDR, NO_IDENT, O_IDENTITY_UNCONFIRMED, O_TICK, RADAR_KEY_BASE,
 };
 use std::collections::BTreeMap;

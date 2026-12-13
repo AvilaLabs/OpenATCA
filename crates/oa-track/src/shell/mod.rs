@@ -6,5 +6,4 @@ pub mod adsb;
 pub mod cat048;
 pub mod footprint;
 pub mod fusion;
-pub mod synth_truth;
 pub(crate) mod tracker;

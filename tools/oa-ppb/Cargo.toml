@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 # The radar plot, site and fusion types the reader and the measurement run produce and drive.
 oa-track = { path = "../../crates/oa-track" }
+oa-track-score = { path = "../../crates/oa-track-score" }
 # The geodetic frame the scorer measures errors in.
 oa-geo = { path = "../../crates/oa-geo" }
 

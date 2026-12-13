@@ -1,6 +1,6 @@
 //! Calibration of the uncertainty the tracker states for each track (row w2-53, first step).
 //!
-//! Measurement only. Synthetic worlds (exact analytic paths from `oa_track::synth_truth`, radar
+//! Measurement only. Synthetic worlds (exact analytic paths from `oa_track_score::synth_truth`, radar
 //! plots and ADS-B reports generated with the declared sensor errors) go through the fusion
 //! layer and the tracker's public API. For every output row of a track the error against the
 //! truth at the row's own time is normalised by the covariance the row states, and the table of
@@ -61,11 +61,11 @@ use oa_track::fusion::{
 };
 use oa_track::fusion_params::{REG_PRIOR_SIGMA_AZ_DEG, REG_PRIOR_SIGMA_RANGE_M};
 use oa_track::radar::{polar_of, radar_geom, RadarPlot, RadarSite, FT_M, NONE_CODE};
-use oa_track::synth_truth::{duration_s, state_at, Seg, Traj};
 use oa_track::{
     output_new, r95_m_of, tracker_live, tracker_predict, Measurement, OutRow, TrackOutput,
     DEFAULT_CONFIG, MAX_AIRCRAFT_ADDRESS, M_HAS_VEL, NO_ADDR, NO_IDENT, O_COAST, O_HAS_ALT, O_TICK,
 };
+use oa_track_score::synth_truth::{duration_s, state_at, Seg, Traj};
 use std::collections::BTreeMap;
 
 #[path = "calibration/alert.rs"]

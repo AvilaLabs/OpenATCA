@@ -51,6 +51,7 @@ members = [
     "crates/oa-sensorsim",
     "crates/oa-demo-scenario",
     "crates/oa-track",
+    "crates/oa-track-score",
     "tools/oa-demo-wasm",
     "tools/oa-web-demo",
     "crates/openatca-core",

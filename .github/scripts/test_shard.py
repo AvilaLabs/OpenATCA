@@ -8,7 +8,7 @@ LEGS is the only list. Every leg runs doctests (plain `cargo test`).
 every binary's time. The legs run as parallel jobs, so a run takes about its longest leg instead. Times per
 package from main run 47858149172 (dev profile with debug assertions, seconds): oa-cov-check 305 (its
 calibration test), oa-geo 112, oa-regional-session 94 plus its cli and input-log tests, oa-track 135 with its
-radar_split and large_move tests, oa-track-core 29; everything else about 290.
+radar_split and large_move tests, oa-track-core 29, oa-track-score (the scorecard tests that moved out of oa-track); everything else about 290.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import sys
 LEGS = {
     "cov": ("oa-cov-check",),
     "slow": ("oa-geo", "oa-regional-session"),
-    "track": ("oa-track", "oa-track-core"),
+    "track": ("oa-track", "oa-track-core", "oa-track-score"),
 }
 REST = "rest"
 ALL_LEGS = (*LEGS, REST)

@@ -349,7 +349,7 @@ jobs:
           test "$library_sha" = "$(sha256sum "$ffi_lib" | cut -d' ' -f1)"
       - name: Tracker package behavior regressions
         run: |
-          cargo +1.89.0 test --release --locked -p oa-track
+          cargo +1.89.0 test --release --locked -p oa-track -p oa-track-score
       - name: Requirements and assurance traceability
         run: |
           set -euo pipefail

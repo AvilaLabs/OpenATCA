@@ -35,10 +35,10 @@ exclude_re = [
   # that only widens it (the band times or modulo the gate, the lower edge to `<=` or `==`, the
   # upper edge to `<`) leaves every claim as it was. The mutants that narrow or empty the window
   # stay and are killed.
-  '^crates/oa-track/src/core/track_score\.rs:\d+:\d+: replace (< with (<=|==)|<= with <|/ with [%*]) in lat_window$',
+  '^crates/oa-track-score/src/core/track_score\.rs:\d+:\d+: replace (< with (<=|==)|<= with <|/ with [%*]) in lat_window$',
   # Equations 1 and 2 of ESASSP R2 agree at exactly 100 portions (1 - (100 - NR) / 100 = NR / 100),
   # so `<` and `<=` at the short-flight limit give the same figure.
-  '^crates/oa-track/src/core/esassp\.rs:\d+:\d+: replace < with <= in pu_of$',
+  '^crates/oa-track-score/src/core/esassp\.rs:\d+:\d+: replace < with <= in pu_of$',
   # The room for saved digest states is `height / MARK_ROWS + 2` and at most `(height - 1) / MARK_ROWS + 1`
   # are saved, so the room guard is never reached and `<` and `<=` save the same states. (`==` and the
   # other mutants of the line stay and are killed.)

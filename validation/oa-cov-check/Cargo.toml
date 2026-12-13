@@ -13,6 +13,7 @@ workspace = true
 [dev-dependencies]
 # Workspace crates only (RULESET F1): the tracker's public API and the synthetic sensor model.
 oa-track = { path = "../../crates/oa-track" }
+oa-track-score = { path = "../../crates/oa-track-score" }
 oa-sensorsim = { path = "../../crates/oa-sensorsim" }
 oa-geo = { path = "../../crates/oa-geo" }
 oa-ca = { path = "../../crates/oa-ca" }

@@ -18,12 +18,12 @@ use crate::plane::PlaneMap;
 use crate::reader::{AdsReport, Capture, StarsRef};
 use crate::run::RunResult;
 use crate::sites::SiteFit;
-use oa_track::esassp::Detection;
 use oa_track::radar::{NONE_ALT, NONE_CODE};
-use oa_track::track_score::{
+use oa_track::{TrackOutput, NO_IDENT, O_HAS_ALT, O_TICK};
+use oa_track_score::esassp::Detection;
+use oa_track_score::track_score::{
     score_tracks_cover, ScoreParams as LibParams, TruthPoint, DEFAULT_PARAMS,
 };
-use oa_track::{TrackOutput, NO_IDENT, O_HAS_ALT, O_TICK};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
@@ -336,7 +336,7 @@ pub struct ScoreReport {
     /// between consecutive reports.
     pub wander_keys: usize,
     /// ESASSP R2 for the 5 NM and 3 NM services (flights, the share meeting the limit, the lowest).
-    pub pu: [oa_track::esassp::PuService; 2],
+    pub pu: [oa_track_score::esassp::PuService; 2],
     pub note: Vec<String>,
 }
 
@@ -1164,7 +1164,7 @@ fn esassp_block(
                 },
             });
             if q.code != NONE_CODE && q.code != last_code {
-                idents.push(oa_track::esassp::TruthIdent {
+                idents.push(oa_track_score::esassp::TruthIdent {
                     id,
                     t_ns: s.t,
                     mode_a: q.code,
@@ -1189,7 +1189,7 @@ fn esassp_block(
     ];
     rep.esassp = card.render("ESASSP");
     rep.note.push(format!(
-        "ESASSP block: the library scorer (oa_track::track_score, default settings: 1 NM, 500 ft, 6 s grid, 5 s stale) on {} truth points of radar-visible ADS-B aircraft; its claims are by position and altitude only",
+        "ESASSP block: the library scorer (oa_track_score::track_score, default settings: 1 NM, 500 ft, 6 s grid, 5 s stale) on {} truth points of radar-visible ADS-B aircraft; its claims are by position and altitude only",
         truth.len()
     ));
 }

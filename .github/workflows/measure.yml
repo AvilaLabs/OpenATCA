@@ -73,7 +73,7 @@ on:
         type: boolean
         default: false
       tracking_card:
-        description: Instead of the memory measurement, run the 120-site synthetic tracking scorecard (oa-track tests/scorecard.rs, row w6-13) and attach its cards, with the ESASSP block of each mode
+        description: Instead of the memory measurement, run the 120-site synthetic tracking scorecard (oa-track-score tests/scorecard.rs, row w6-13) and attach its cards, with the ESASSP block of each mode
         type: boolean
         default: false
       response_sizes:
@@ -753,7 +753,7 @@ jobs:
         run: |
           set -euo pipefail
           git log --oneline -1 | tee tracking-card.txt
-          cargo +1.89.0 test --release --locked -p oa-track --test scorecard -- --ignored --nocapture --exact scorecard_120_sites_synthetic \
+          cargo +1.89.0 test --release --locked -p oa-track-score --test scorecard -- --ignored --nocapture --exact scorecard_120_sites_synthetic \
             | sed -n '/^120 sites/,$p' | tee -a tracking-card.txt
           { echo '```'; cat tracking-card.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Attach the cards

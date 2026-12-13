@@ -11,8 +11,6 @@ DEFECTS.md
 !/testdata/adsblol/onset-fast-speed-2026.11.13.oaf
 /.claude/
 
-# Locally generated browser engine artifacts.
-/demo/site/engine/
 
 # CI/release artifacts generated from the hazard and requirement registers.
 /docs/safety/generated/

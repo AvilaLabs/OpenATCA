@@ -1,4 +1,4 @@
-//! Known-answer tests of the track scorer (`oa_track::track_score`) on planted scenes: straight
+//! Known-answer tests of the track scorer (`oa_track_score::track_score`) on planted scenes: straight
 //! flights in a plane about (40 N, 100 W), truth every 6 s and track rows every second, built
 //! from the truth plus a stated defect. No real data.
 #![allow(
@@ -9,14 +9,14 @@
 )]
 
 use oa_geo::aeqd::{frame_new, unproject, Frame};
-use oa_track::esassp::{Detection, Esassp, TruthIdent};
-use oa_track::track_score::{
-    percentiles, score_tracks, score_tracks_cover, score_tracks_ident, ScoreParams, Scorecard,
-    TruthPoint, DEFAULT_PARAMS,
-};
 use oa_track::{
     output_new, output_push, OutRow, TrackOutput, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT,
     O_TICK, RADAR_KEY_BASE,
+};
+use oa_track_score::esassp::{Detection, Esassp, TruthIdent};
+use oa_track_score::track_score::{
+    percentiles, score_tracks, score_tracks_cover, score_tracks_ident, ScoreParams, Scorecard,
+    TruthPoint, DEFAULT_PARAMS,
 };
 
 const NS: i64 = 1_000_000_000;
@@ -432,7 +432,7 @@ fn a_track_is_alive_for_exactly_the_stale_time() {
     let p = path(1, 0.0, 0, 6);
     let mut o = out();
     follow_with(&mut o, 1, &p, (0, 2, 2), EXACT, true);
-    let params = |stale_s: i64| oa_track::track_score::ScoreParams {
+    let params = |stale_s: i64| oa_track_score::track_score::ScoreParams {
         stale_ns: stale_s * NS,
         ..DEFAULT_PARAMS
     };
@@ -449,7 +449,7 @@ fn a_track_that_lives_between_two_scoring_times_is_unsampled_and_not_false() {
     follow(&mut o, 1, &p, 0, 18, EXACT);
     follow(&mut o, 5, &p, 0, 18, (0.0, 10.0, 0.0));
     follow(&mut o, 9, &p, 7, 9, (0.0, 60_000.0, 0.0));
-    let params = oa_track::track_score::ScoreParams {
+    let params = oa_track_score::track_score::ScoreParams {
         stale_ns: 2 * NS,
         ..DEFAULT_PARAMS
     };
@@ -584,7 +584,7 @@ fn the_gates_include_their_own_value() {
     let d = base.horizontal_m.p99;
     // The gate at the exact distance and altitude still claims; a hair under does not.
     let at = |gate_m: f64, gate_alt_ft: f64| {
-        let params = oa_track::track_score::ScoreParams {
+        let params = oa_track_score::track_score::ScoreParams {
             gate_m,
             gate_alt_ft,
             ..DEFAULT_PARAMS
@@ -1508,7 +1508,7 @@ fn esassp_outside_periods_listed_are_only_those_with_times_outside() {
 }
 
 // ESASSP data-item metrics (OA-TRK-444): R5, R6, R7, R10, R11, R14, R16, R17 and R18, each against
-// the reference built from the truth samples (crates/oa-track/src/core/esassp_data.rs).
+// the reference built from the truth samples (crates/oa-track-score/src/core/esassp_data.rs).
 
 fn climbing(vrate_fpm: f64) -> Path {
     Path {

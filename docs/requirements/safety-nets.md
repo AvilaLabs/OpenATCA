@@ -157,7 +157,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   exclusive lock through validation, removal and final publication. This is not distributed fencing
   or restoration of tracker/process state.
 
-## M5 — Conflict alert (oa-ca, tools/oa-ca)
+## M5 — Conflict alert (oa-ca)
 
 - **OA-CA-001** The horizontal loss interval of a pair is the solved quadratic `|r + v t| < H` inside
   `[0, T]`, from the closest-approach time and the perpendicular miss; the edges are strict (a pass at
@@ -1517,7 +1517,7 @@ alone.
   `malformed_and_over_capacity_inputs_refuse_before_mutation`,
   `maximum_capacities_fit_checked_work_budget` and `candidate_path_ids_must_be_strictly_increasing`.
 
-## M5 close-encounter record (oa-encounter, tools/oa-encounter)
+## M5 close-encounter record (the offline conflict probe)
 
 - **OA-ENC-023** The offline A8 conflict probe forecasts plan-to-plan conflicts, trial plans and
   special-use airspace entry from the shared route walk only (`crates/oa-flight/src/trajectory.rs`).

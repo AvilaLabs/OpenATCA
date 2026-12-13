@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 //! oa-track: the reusable surveillance tracker of OpenATCA (`docs/M3_DESIGN.md` section 3).
 //! Core (pure, B1): filters, association, fusion and the track table depend on measurements and
-//! times supplied by the caller; [`adsb`] adapts `oa-adsb` reports. Offline scoring and simulation
-//! commands live in the separate `oa-track-tools` shell package.
+//! times supplied by the caller; [`adsb`] adapts `oa-adsb` reports. The track scorecard and the synthetic
+//! truth live in the measurement crate `oa-track-score`.
 //!
 //! * [`Measurement`] is the interface every sensor plugs into: time of applicability, sensor id,
 //!   position with covariance, optional velocity with covariance, optional barometric or
@@ -32,10 +32,10 @@ pub mod shell;
 
 pub use crate::core::output_hash::{output_hash_into, OUTPUT_HASH_TAG};
 pub use crate::core::{
-    assoc, coarse, code_conflict, esassp, esassp_data, fixed_map, fusion_params, output_hash,
-    params, radar, radar_split, registration, scoring, track_score, types,
+    assoc, coarse, code_conflict, fixed_map, fusion_params, output_hash, params, radar,
+    radar_split, registration, scoring, types,
 };
-pub use crate::shell::{adsb, cat048, footprint, fusion, synth_truth};
+pub use crate::shell::{adsb, cat048, footprint, fusion};
 pub use oa_track_core::types::{
     check_config, ident_conflict_emergency, ident_conflict_level, log_checkpoint, log_new,
     output_checkpoint, output_clear, output_len, output_new, output_new_with_meas, output_push,

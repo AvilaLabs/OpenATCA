@@ -83,7 +83,7 @@ def esassp_line(text, label, occurrence):
 
 
 # name -> (label of the card line, regex over that line and the next, unit). Each reads one number
-# of the ESASSP block that crates/oa-track/src/core/esassp.rs and esassp_data.rs render.
+# of the ESASSP block that crates/oa-track-score/src/core/esassp.rs and esassp_data.rs render.
 CARD_PATTERNS = {
     "esassp_rms_max": ("position RMS per flight (R4)", r"max ([\d.]+) m", "m"),
     "esassp_long_gaps": ("long gaps (R3)", r"= ([\d.]+)% \(limit", "%"),

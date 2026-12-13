@@ -17,7 +17,7 @@
 //!
 //! # The true path, by formula
 //!
-//! `oa_track::synth_truth::state_at`: heading `h`, turn rate `w` (rad/s) and speed `s` constant in
+//! `oa_track_score::synth_truth::state_at`: heading `h`, turn rate `w` (rad/s) and speed `s` constant in
 //! a segment; with `w != 0`, `e += s/w (cos h - cos h1)`, `n += s/w (sin h1 - sin h)`, `h1 = h + w dt`;
 //! with `w == 0`, `e += s sin h dt`, `n += s cos h dt`; altitude changes by `vrate/60 dt`. Both
 //! aircraft are placed so that, with the manoeuvres applied, they are at the origin at the nominal
@@ -316,7 +316,7 @@ fn traj(addr: u32, t0: f64, head: f64, speed: f64, alt: f64, segs: Vec<Seg>) -> 
     }
 }
 
-fn at(tj: &Traj, t: f64) -> oa_track::synth_truth::State {
+fn at(tj: &Traj, t: f64) -> oa_track_score::synth_truth::State {
     state_at(tj, (t - tj.t0_s).clamp(0.0, duration_s(tj)))
 }
 

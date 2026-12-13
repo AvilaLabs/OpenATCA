@@ -30,7 +30,7 @@ EXPORT = {
                 entry("crates/oa-track/build.rs", 50, 0),
                 entry("crates/oa-display/src/core/c.rs", 40, 39),
                 entry("crates/oa-display/src/shell/d.rs", 20, 5),
-                entry("tools/oa-msaw/src/e.rs", 30, 30),
+                entry("tools/oa-ppb/src/e.rs", 30, 30),
                 entry("crates/oa-msaw/src/f.rs", 9, 0),
                 entry("crates/oa-zip/src/z.rs", 10, 10),
                 entry("/opt/x/.cargo/registry/src/y/lib.rs", 99, 0),
@@ -51,7 +51,7 @@ class CoverageReport(unittest.TestCase):
                 "crates/oa-track/src/b.rs",
                 "crates/oa-display/src/core/c.rs",
                 "crates/oa-display/src/shell/d.rs",
-                "tools/oa-msaw/src/e.rs",
+                "tools/oa-ppb/src/e.rs",
                 "crates/oa-msaw/src/f.rs",
                 "crates/oa-zip/src/z.rs",
             ],
@@ -62,7 +62,7 @@ class CoverageReport(unittest.TestCase):
         self.assertEqual(c.crate_key("crates/oa-display/src/core/c.rs"), "oa-display/core")
         self.assertEqual(c.crate_key("crates/oa-display/src/shell/d.rs"), "oa-display")
         self.assertEqual(c.crate_key("crates/oa-display/src/lib.rs"), "oa-display")
-        self.assertEqual(c.crate_key("tools/oa-msaw/src/e.rs"), "tools/oa-msaw")
+        self.assertEqual(c.crate_key("tools/oa-ppb/src/e.rs"), "tools/oa-ppb")
         self.assertEqual(c.crate_key("crates/oa-msaw/src/f.rs"), "oa-msaw")
 
     # REQ: OA-MEAS-003
@@ -79,7 +79,7 @@ class CoverageReport(unittest.TestCase):
     # REQ: OA-MEAS-003
     def test_crates_are_summed_and_safety_crates_come_first_in_their_order(self):
         text, crates, files = c.report(EXPORT, ROOT, 20)
-        self.assertEqual([r[0] for r in crates], ["oa-track", "oa-msaw", "oa-display/core", "oa-display", "oa-zip", "tools/oa-msaw"])
+        self.assertEqual([r[0] for r in crates], ["oa-track", "oa-msaw", "oa-display/core", "oa-display", "oa-zip", "tools/oa-ppb"])
         self.assertEqual(crates[0], ["oa-track", "safety", "2", "110", "20", "81.8", "50.0", "75.0", "70.0"])
         self.assertEqual(crates[1], ["oa-msaw", "safety", "1", "9", "9", "0.0", "50.0", "75.0", "-"])
         self.assertEqual(crates[3][1], "")

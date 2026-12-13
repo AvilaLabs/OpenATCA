@@ -50,8 +50,8 @@
 //!   speed, where it is undefined.
 
 use crate::core::esassp::GridPt;
-use crate::core::types::{TrackOutput, O_HAS_ALT, O_TICK};
 use oa_geo::aeqd::{frame_new, project};
+use oa_track::types::{TrackOutput, O_HAS_ALT, O_TICK};
 use std::collections::BTreeMap;
 
 /// The services of every pair below are in the order of [`crate::esassp::SERVICES`]: 5 NM, then

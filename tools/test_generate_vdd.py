@@ -27,7 +27,7 @@ import hazard_log
 from hazard_log_fixture import write_layout
 
 
-DOC_ROOTS = ("crates/", "tools/", "docs/", "validation/", "python/", "fuzz/", "demo/", ".github/")
+DOC_ROOTS = ("crates/", "tools/", "docs/", "validation/", "python/", "fuzz/", ".github/")
 DOC_EXT = r"(?:rs|py|md|json|toml|yaml|yml|sh|c|h|csv|txt|lock|hex)"
 DOC_PATH_RE = re.compile(r"(?<![\w./-])((?:" + "|".join(re.escape(x) for x in DOC_ROOTS) + r")[\w./+-]+\." + DOC_EXT + r")(?![\w.-])")
 REFERENCE_PATH_RE = re.compile(r"(?<![\w./-])((?:\.\.?/)*[\w+-][\w./+-]*\." + DOC_EXT + r")(?![\w.-])")

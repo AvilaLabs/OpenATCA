@@ -144,6 +144,7 @@ dependencies = [
  "oa-safety",
  "oa-sensorsim",
  "oa-track",
+ "oa-track-score",
 ]
 
 [[package]]
@@ -398,6 +399,7 @@ dependencies = [
  "oa-safety",
  "oa-sealed",
  "oa-track",
+ "oa-track-score",
 ]
 
 [[package]]
@@ -704,6 +706,19 @@ dependencies = [
  "oa-geo",
  "oa-ieee",
  "oa-math",
+]
+
+[[package]]
+name = "oa-track-score"
+version = "0.0.1"
+dependencies = [
+ "oa-adsb",
+ "oa-geo",
+ "oa-ieee",
+ "oa-math",
+ "oa-sensorsim",
+ "oa-track",
+ "oa-truth",
 ]
 
 [[package]]

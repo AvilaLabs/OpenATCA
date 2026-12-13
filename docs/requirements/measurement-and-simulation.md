@@ -681,7 +681,7 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 
 ## Historical COMPASS export (oa-compass)
 
-A tool crate (`tools/oa-compass`, class `split`) that writes one recorded UTC day of OpenATCA tracker output
+A tool crate (not in the workspace yet; class `split` when it is built) that writes one recorded UTC day of OpenATCA tracker output
 and of ERAM tracks as raw ASTERIX CAT062 Ed 1.21 for OpenATS COMPASS. The conversion of a row to the values of
 a record is core (`src/core`); the encoder glue, the files and the binary are shell. CAT021 export is not in
 scope.
