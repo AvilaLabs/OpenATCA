@@ -2715,7 +2715,7 @@ fn check_roles(pkgs: &[(String, String, Manifest)], ws_deps: &[Dep], fails: &mut
                 queue.push_back(next);
             }
         }
-        for (&dep, _) in &parent {
+        for &dep in parent.keys() {
             let Some(&r) = roles.get(dep) else { continue };
             if matches!(r, Role::Measurement | Role::Test | Role::Demo) {
                 let mut path = vec![dep];
