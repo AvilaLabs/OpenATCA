@@ -3532,6 +3532,138 @@ mod tests {
         }
     }
 
+    // Kills mutation: `decide` keeps the large-move rule on for a track that is not confirmed
+    // (the rule-off configuration loses its `confirm_moves: want`). A tentative track's second
+    // report has no velocity to be predicted with, so it lies far from the prediction as a matter
+    // of course; the plausibility rule judges it, and it is no unconfirmed move.
+    // REQ: OA-TRK-349
+    #[test]
+    fn a_tentative_tracks_far_second_report_is_applied_and_is_no_unconfirmed_move() {
+        let c = TrackerConfig {
+            tick_ns: 100_000 * S,
+            ..cfg(2, 0)
+        };
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        tracker_update(&mut t, &at(0, 0, 25.0), &mut out);
+        assert!(!tracker_is_confirmed(&t, ADDR));
+        // 3 s later, 1.11 km east: 370 m/s, plausible, and over `confirm_move_m` from where a
+        // track with no velocity predicts it.
+        tracker_update(&mut t, &at(3, 100_000, 25.0), &mut out);
+        assert!(tracker_is_confirmed(&t, ADDR));
+        let s = tracker_stats(&t);
+        assert_eq!((s.init_implausible, s.resyncs), (0, 0), "{s:?}");
+        assert_eq!(s.moves_unconfirmed, 0, "{s:?}");
+        assert_eq!(out.t_ns.len(), 1);
+        assert_eq!(out.flags.last().copied().unwrap() & O_MOVE_UNCONFIRMED, 0);
+    }
+
+    // The mutation that deletes the rule-off configuration of `note_refusal_on_moved` is
+    // equivalent: `confirm_moves` is read in `filter_apply` only where a report that passed the
+    // gate is returned as a large move, and every refusal is returned before that (the gate, the
+    // radar latch, a jump past the chart), so the rule on and off refuse the same reports and
+    // every other report is not a refusal either way. This checks it over reports from on the
+    // track to the far side of the earth.
+    // REQ: OA-TRK-349
+    #[test]
+    fn the_large_move_rule_changes_no_refusal_so_a_refusal_counts_as_with_the_rule_off() {
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for k in 0..=10 {
+            tracker_update(&mut t, &at(k, 0, 100.0), &mut out);
+        }
+        let slot = lookup(&t, ADDR).unwrap();
+        let live = col(&t.cur, slot, blank_filter());
+        let off = TrackerConfig {
+            confirm_moves: false,
+            ..c
+        };
+        let on = TrackerConfig {
+            confirm_moves: true,
+            ..c
+        };
+        let (mut refused, mut large) = (0, 0);
+        for (dt_s, dlon_e7, dlat_e7) in [
+            (1, 0, 0),
+            (1, 3_000, 0),
+            (1, 20_000, 0),
+            (1, 90_000, 90_000),
+            (30, 90_000, 0),
+            (30, 900_000, 0),
+            (1, 900_000, 0),
+            (1, 1_800_000_000, 0),
+            (1, 0, 900_000_000),
+        ] {
+            let mut m = at(10 + dt_s, dlon_e7, 100.0);
+            m.lat_e7 = dlat_e7;
+            let (mut f_on, mut f_off) = (live, live);
+            let with_on = filter_apply(&mut f_on, &m, &mut TrackerStats::default(), &on);
+            let with_off = filter_apply(&mut f_off, &m, &mut TrackerStats::default(), &off);
+            assert_eq!(
+                with_on == Applied::Rejected,
+                with_off == Applied::Rejected,
+                "{dt_s} s, {dlon_e7} / {dlat_e7}"
+            );
+            refused += usize::from(with_off == Applied::Rejected);
+            large += usize::from(with_on == Applied::Large);
+        }
+        // Both kinds are among the reports, or the check says nothing.
+        assert!(refused > 0 && large > 0, "{refused} refused, {large} large");
+    }
+
+    /// A confirmed track of `n` reports one second apart, the first three carrying the category
+    /// `0xA3` (a direct trust) and the rest none: its trusted category is `0xA3`, and the ring,
+    /// which holds the last `RING_DEPTH` of them, has no report that says so.
+    fn track_with_trusted_category_older_than_the_ring(n: i64) -> (Tracker, TrackOutput) {
+        let c = TrackerConfig {
+            tick_ns: 100_000 * S,
+            ..cfg(1, 0)
+        };
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for k in 0..n {
+            let mut m = at(k, 0, 100.0);
+            m.category = if k < 3 { 0xA3 } else { 0 };
+            tracker_update(&mut t, &m, &mut out);
+        }
+        let slot = lookup(&t, ADDR).unwrap();
+        assert!(col(&t.updates, slot, 0) as usize > RING_DEPTH);
+        assert_eq!(ring_len(&t, slot), RING_DEPTH);
+        assert_eq!(t.cat[slot].trusted, 0xA3);
+        (t, out)
+    }
+
+    // Kills mutation: a late replay of a track whose older reports left the ring forgets the
+    // trusted category they set (`update_late` rebuilds it from the ring alone).
+    // REQ: OA-TRK-348
+    #[test]
+    fn a_late_replay_keeps_the_trusted_category_of_reports_older_than_the_ring() {
+        let (mut t, mut out) = track_with_trusted_category_older_than_the_ring(25);
+        let slot = lookup(&t, ADDR).unwrap();
+        let before = t.updates[slot];
+        let mut late = at(22, 0, 100.0);
+        late.toa_ns += S / 2;
+        late.sensor = 2;
+        tracker_update(&mut t, &late, &mut out);
+        assert_eq!(t.updates[slot], before + 1, "the replay was applied");
+        assert_eq!(t.cat[slot].trusted, 0xA3);
+    }
+
+    // Kills mutation: the rollback point of a move, derived again from the ring, forgets the
+    // trusted category of reports older than the ring (`snap_before_entry`).
+    // REQ: OA-TRK-436
+    #[test]
+    fn the_rollback_point_derived_from_the_ring_keeps_the_trusted_category_older_than_it() {
+        let (mut t, mut out) = track_with_trusted_category_older_than_the_ring(25);
+        tracker_update(&mut t, &north(40_000, 225_000), &mut out);
+        let slot = lookup(&t, ADDR).unwrap();
+        assert!(move_active(&t, slot));
+        let first = (col(&t.mv_first_ns, slot, 0), col(&t.mv_first_sens, slot, 0));
+        let s = snap_before_entry(&t, slot, first).unwrap();
+        assert_eq!(s.cat.trusted, 0xA3);
+    }
+
     // A confirmed track holds a forged jump as an unconfirmed move; two reports on its old path,
     // apart, roll the move back: the forged report leaves the ring, the track is confirmed
     // still and listed, and the row is on the old path. Mutation killed: `snap_restore` made a

@@ -2533,6 +2533,164 @@ mod tests {
         Ok(())
     }
 
+    // Kills mutation: a report at exactly the start of the receive window is counted as outside
+    // it (`event.source_ns < start` made `<=` in `queue_events`). The window is half-open: its
+    // start is in, so the report at the start is delivered and only the one before it is a
+    // warm-up report.
+    //
+    // Equivalent, not killed: `if event.source_ns < start` made `<=` for the warm-up count. It
+    // is reached only for a report outside the window, `source_ns < start || source_ns >= end`,
+    // and a report at exactly `start` is outside only if `start >= end`, which the entry of
+    // `stream_oaf_segments_limited` refuses ("invalid H2 receive-time window", tested below). For
+    // every window that gets this far the two comparisons give the same count.
+    // REQ: OA-REG-097
+    #[test]
+    fn an_archive_report_at_exactly_the_window_start_is_in_the_window() -> Result<(), Box<dyn Error>>
+    {
+        use super::stream_normalized_events;
+        use std::fs::OpenOptions;
+
+        let path = temporary_path("adsb_window_start")?;
+        let sfdps_path = temporary_path("adsb_window_start_sfdps")?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let start_ns = 1_893_456_780_000_000_000i64;
+        let end_ns = start_ns + 20_000_000_000;
+        let before = crate::recordings::test_support::valid_adsb_row(
+            start_ns - 1_000_000_000,
+            0xABCDEF,
+            419_000_000,
+            -873_000_000,
+        );
+        let mut at_start = oa_adsb::Row {
+            time_ns: start_ns,
+            ..before
+        };
+        at_start.nac_p = oa_adsb::NONE_U8;
+        at_start.nic = oa_adsb::NONE_U8;
+        at_start.sil = oa_adsb::NONE_U8;
+        at_start.version = oa_adsb::NONE_U8;
+        at_start.nac_v = oa_adsb::NONE_U8;
+        write_adsb_row(&mut file, 1, &before)?;
+        write_adsb_row(&mut file, 2, &at_start)?;
+        file.sync_all()?;
+        drop(file);
+
+        write_kind_frames(&sfdps_path, &[(oa_feed::Kind::Status, start_ns)])?;
+        let inputs = [
+            StreamInput {
+                source: RecordingSource::Adsb,
+                path: path.clone(),
+            },
+            StreamInput {
+                source: RecordingSource::Sfdps,
+                path: sfdps_path.clone(),
+            },
+        ];
+        let mut source_times = Vec::new();
+        let result = stream_normalized_events(
+            &inputs,
+            Some((start_ns, end_ns)),
+            *b"ZAU1",
+            |event, _, _| {
+                source_times.push(event.source_ns);
+                Ok(())
+            },
+        );
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&sfdps_path);
+        let summary = result?;
+        assert_eq!(source_times, vec![start_ns]);
+        assert_eq!(summary.normalized_events, 1);
+        assert_eq!(summary.source_counts[0].adsb_warmup_events, 1);
+        assert_eq!(summary.source_counts[0].outside_window_events, 1);
+        Ok(())
+    }
+
+    /// Two input streams of the given sources that are not there: a run that gets past the
+    /// checks of the request fails on the open, and one that does not names the check.
+    fn run_missing_inputs(sources: &[RecordingSource], window: Option<(i64, i64)>) -> String {
+        let inputs = sources
+            .iter()
+            .enumerate()
+            .map(|(i, source)| StreamInput {
+                source: *source,
+                path: PathBuf::from(format!("/nonexistent-root/open/stream-{i}.oaf")),
+            })
+            .collect::<Vec<_>>();
+        super::stream_oaf_segments_limited(&inputs, window, super::H2_LIMITS, |_| Ok(()))
+            .err()
+            .unwrap_or_default()
+    }
+
+    // Derivation: a receive window is held to a start of at least 0 and an end after the start.
+    // -1 is refused (so `start < 0` is not `start == 0` and the two conditions are joined by
+    // `||`: with `&&`, a start of -1 with an end of 10 gets through); 0 is not (so the bound is
+    // `<` and not `<=`); an empty window (5, 5) and a backwards one (10, 5) are refused (so
+    // `start >= end` is kept, and `||` is `||` again: with `&&` (5, 5) gets through). A window that
+    // passes the check fails on the open of the missing files.
+    //
+    // Kills mutations: `||` made `&&`, and `<` made `==` or `<=`, in the window check of
+    // `stream_oaf_segments_limited`.
+    // REQ: OA-REG-097
+    #[test]
+    fn a_receive_window_must_start_at_zero_or_later_and_end_after_it() {
+        let both = [RecordingSource::Adsb, RecordingSource::Sfdps];
+        let refused = "invalid H2 receive-time window";
+        for window in [(-1, 10), (5, 5), (10, 5), (-1, -1)] {
+            let error = run_missing_inputs(&both, Some(window));
+            assert!(error.contains(refused), "{window:?}: {error}");
+        }
+        for window in [(0, 1), (0, 10), (5, 6)] {
+            let error = run_missing_inputs(&both, Some(window));
+            assert!(!error.contains(refused), "{window:?}: {error}");
+            assert!(
+                error.contains("guarded input refused"),
+                "{window:?}: {error}"
+            );
+        }
+    }
+
+    // Derivation: a receive window needs both an ADS-B and an SFDPS stream. ADS-B alone and SFDPS
+    // alone are each refused, so each of the two `any` tests is for its own source (`==` made `!=`
+    // lets SFDPS alone, or ADS-B alone, through) and the two are joined by `||` (`&&` lets either
+    // alone through, as only both missing would be refused). Both present is not refused, and
+    // without a window the general-purpose read takes one source alone.
+    //
+    // Kills mutations: `==` made `!=` in either source test, and `||` made `&&`, in the
+    // partition check of `stream_oaf_segments_limited`.
+    // REQ: OA-REG-097
+    #[test]
+    fn a_receive_window_needs_both_an_adsb_and_an_sfdps_stream() {
+        use RecordingSource::{Adsb, Sfdps};
+        let window = Some((0, 10));
+        let refused = "requires both ADS-B and SFDPS streams";
+        for sources in [
+            vec![Adsb],
+            vec![Sfdps],
+            vec![Adsb, Adsb],
+            vec![Sfdps, Sfdps],
+        ] {
+            let error = run_missing_inputs(&sources, window);
+            assert!(error.contains(refused), "{sources:?}: {error}");
+        }
+        for sources in [vec![Adsb, Sfdps], vec![Sfdps, Adsb]] {
+            let error = run_missing_inputs(&sources, window);
+            assert!(!error.contains(refused), "{sources:?}: {error}");
+        }
+        for sources in [vec![Adsb], vec![Sfdps]] {
+            let error = run_missing_inputs(&sources, None);
+            assert!(!error.contains(refused), "{sources:?}: {error}");
+        }
+    }
+
+    // Equivalent, not killed: `key < prior` made `<=` where the merge picks the next frame
+    // (`stream_oaf_segments_limited`). The key is (receipt time, stream index, sequence, source,
+    // byte offset), and no two open streams have the same stream index, so two heads never have
+    // equal keys: `<` and `<=` pick the same head.
+
     /// A stream of two ADS-B messages, a second apart: its size on disk and its two events.
     fn two_message_stream(name: &str) -> Result<(PathBuf, u64), Box<dyn Error>> {
         let path = temporary_path(name)?;
