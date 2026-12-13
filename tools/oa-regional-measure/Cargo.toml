@@ -38,6 +38,7 @@ oa-runway = { path = "../../crates/oa-runway" }
 
 [package.metadata.openatca]
 class = "shell"
+role = "measurement"
 
 [[bin]]
 name = "regional-scale-load"
