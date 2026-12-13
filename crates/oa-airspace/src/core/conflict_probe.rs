@@ -21,9 +21,9 @@ pub const NO_SUA_ENTRY_MS: i64 = i64::MIN;
 /// bulge of the geodesic between two knots (at most 30 s of flight, a few metres) and the rounding
 /// of the E7 positions are inside the box a point of the path is tested against.
 pub const SUA_BOX_MARGIN_DEG: f64 = 0.05;
-/// Positions past these (E7 degrees) are never skipped on the box test: an invalid latitude is for
-/// the geometry to refuse, and near the antimeridian a span of longitudes may wrap.
-const SKIP_MAX_LAT_E7: u32 = 900_000_000;
+/// A longitude past this (E7 degrees) is never skipped on the box test: near the antimeridian a span
+/// of longitudes may wrap. A latitude past 90 degrees is for the geometry to refuse; it needs no
+/// guard of its own, as the poleward limit of the margin (70 degrees) is passed by it first.
 const SKIP_MAX_LON_E7: u32 = 1_790_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,9 +126,7 @@ fn path_misses_area(trajectory: &SuaTrajectoryKnots, count: usize, area: &Area) 
     ) else {
         return false;
     };
-    if lats.iter().any(|lat| lat.unsigned_abs() > SKIP_MAX_LAT_E7)
-        || lons.iter().any(|lon| lon.unsigned_abs() > SKIP_MAX_LON_E7)
-    {
+    if lons.iter().any(|lon| lon.unsigned_abs() > SKIP_MAX_LON_E7) {
         return false;
     }
     let area_lat = oa_math::max_f64(bbox.min_lat.abs(), bbox.max_lat.abs());
@@ -830,5 +828,161 @@ mod tests {
             (away.status, away.refusal),
             (SuaStatus::Clear, SuaRefusal::None)
         );
+    }
+
+    /// A stationary path (41 knots at one position) over `lat_e7`, `lon_e7`.
+    fn still_at(lat_e7: i32, lon_e7: i32) -> SuaTrajectoryKnots {
+        knots_by(|_| (lat_e7, lon_e7))
+    }
+
+    /// The samples tested with the skip and without it, and whether the results are the same.
+    fn tested_with_and_without(path: &SuaTrajectoryKnots, area: &Area) -> (usize, usize) {
+        let run = |skip, tested: &mut usize| {
+            probe_sua_with(
+                skip,
+                path,
+                area,
+                (true, 0, SUA_HORIZON_MS),
+                (5_000, 10_000),
+                tested,
+            )
+        };
+        let (mut with, mut every) = (0, 0);
+        assert_eq!(run(true, &mut with), run(false, &mut every));
+        (with, every)
+    }
+
+    // Derivation: for a stationary path the margin is `SUA_BOX_MARGIN_DEG` and nothing of the
+    // length. A path whose latitude is exactly the area's box edge less (or plus) the margin, in
+    // f64, is not left out (the comparison is strict: the geometry tests it, and finds it clear),
+    // and one E7 unit farther is. The search finds an edge whose latitude has such a latitude
+    // on the E7 grid (rounding does not give one for every ring). The same for the poleward limit:
+    // a path whose latitude plus the margin is exactly 70 degrees is not left out, because the
+    // margin is applied at 70 degrees at most, and one E7 unit more is not either (the geometry
+    // decides); and the cosine takes the latitude plus the margin: for a path at 40 N the margin of
+    // longitude is 0.05 / cos(40.05 degrees), more than 0.05 / cos(39.95 degrees), and a path
+    // between the two (the middle of them, on the E7 grid) is not left out.
+    //
+    // Kills mutation: the comparisons of the box edges made `<=`/`>=` (latitude), the poleward
+    // limit made `>=` or its sum a difference, the sum in the cosine a difference.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_path_exactly_at_the_margin_is_tested_and_one_unit_beyond_is_not() {
+        let ring_at = |lat: i32| -> Vec<(i32, i32)> {
+            vec![
+                (lat - 1_000_000, -871_000_000),
+                (lat - 1_000_000, -869_000_000),
+                (lat + 1_000_000, -869_000_000),
+                (lat + 1_000_000, -871_000_000),
+            ]
+        };
+        let degrees = |v: i32| f64::from(v) * DEG_PER_E7;
+        // A ring whose south edge is `south` and north edge `north`.
+        let ring_between = |south: i32, north: i32| -> Vec<(i32, i32)> {
+            vec![
+                (south, -871_000_000),
+                (south, -869_000_000),
+                (north, -869_000_000),
+                (north, -871_000_000),
+            ]
+        };
+        // The latitude on the E7 grid that is exactly `target`, if there is one.
+        let on_grid = |target: f64| -> Option<i32> {
+            let near = (target / DEG_PER_E7).round() as i32;
+            (near - 3..=near + 3).find(|&v| degrees(v) == target)
+        };
+        // An area, and a path latitude that is exactly the area's box edge less (south) or plus
+        // (north) the margin, for the first edge from a few base latitudes that has one: a sum in
+        // f64 lands on the E7 grid for some edges and not for others.
+        let tie = |north: bool| -> Option<(Area, i32)> {
+            for base in [410, 300, 250, 350, 450, 500, 550, 200] {
+                for edge in (base * 1_000_000)..(base * 1_000_000 + 2_000) {
+                    // A geodesic edge bulges poleward of its ends, so the north edge is an apex:
+                    // the farthest point north of the ring is then its own vertex.
+                    let ring = if north {
+                        vec![
+                            (edge - 2_000_000, -871_000_000),
+                            (edge - 2_000_000, -869_000_000),
+                            (edge, -870_000_000),
+                        ]
+                    } else {
+                        ring_between(edge, edge + 2_000_000)
+                    };
+                    let area = build_area_e7(&[ring.as_slice()], 0.0).unwrap();
+                    let bbox = area.bbox.unwrap();
+                    let target = if north {
+                        bbox.max_lat + SUA_BOX_MARGIN_DEG
+                    } else {
+                        bbox.min_lat - SUA_BOX_MARGIN_DEG
+                    };
+                    if let Some(v) = on_grid(target) {
+                        return Some((area, v));
+                    }
+                }
+            }
+            None
+        };
+        let (area, south_path) = tie(false).unwrap();
+        let (with, every) = tested_with_and_without(&still_at(south_path, -870_000_000), &area);
+        assert_eq!(with, every, "south tie");
+        assert!(every > 0);
+        let (with, _) = tested_with_and_without(&still_at(south_path - 1, -870_000_000), &area);
+        assert_eq!(with, 0, "one unit south of the tie");
+        let (area, north_path) = tie(true).unwrap();
+        let (with, every) = tested_with_and_without(&still_at(north_path, -870_000_000), &area);
+        assert_eq!(with, every, "north tie");
+        assert!(every > 0);
+        let (with, _) = tested_with_and_without(&still_at(north_path + 1, -870_000_000), &area);
+        assert_eq!(with, 0, "one unit north of the tie");
+        // The poleward limit: a path far from a 41 N area whose latitude plus the margin is 70
+        // degrees exactly.
+        let area = build_area_e7(&[ring_at(410_000_000).as_slice()], 0.0).unwrap();
+        let pole = (699_000_000..=700_000_000)
+            .find(|&v| degrees(v) + SUA_BOX_MARGIN_DEG == 70.0)
+            .unwrap();
+        let (with, every) = tested_with_and_without(&still_at(pole, -870_000_000), &area);
+        assert_eq!(with, 0, "at the limit the path is left out");
+        assert!(every > 0);
+        let (with, every) = tested_with_and_without(&still_at(pole + 1, -870_000_000), &area);
+        assert_eq!(with, every, "one unit past the limit the geometry decides");
+        // The cosine: the margin of longitude at the poleward latitude of the path and the area,
+        // widened by the margin, is more than the one with the margin taken off.
+        let bbox = area.bbox.unwrap();
+        let reach = bbox.max_lat;
+        let wide = SUA_BOX_MARGIN_DEG / oa_math::cos((reach + SUA_BOX_MARGIN_DEG).to_radians());
+        let narrow = SUA_BOX_MARGIN_DEG / oa_math::cos((reach - SUA_BOX_MARGIN_DEG).to_radians());
+        assert!(wide > narrow);
+        let middle = bbox.max_lon + (wide + narrow) / 2.0;
+        let lon = (middle / DEG_PER_E7).round() as i32;
+        assert!(degrees(lon) < bbox.max_lon + wide && degrees(lon) > bbox.max_lon + narrow);
+        let (with, every) = tested_with_and_without(&still_at(410_000_000, lon), &area);
+        assert_eq!(with, every, "between the two margins the path is tested");
+        assert!(every > 0);
+        let (with, _) = tested_with_and_without(&still_at(410_000_000, lon + 4_000), &area);
+        assert_eq!(
+            with, 0,
+            "0.0004 degrees beyond the wider margin it is left out"
+        );
+    }
+
+    // Derivation: a longitude of exactly 179 degrees (1,790,000,000) is not past the guard of the
+    // antimeridian, so a path there is left out when far from a volume at 87 W, and one E7 unit
+    // more is not.
+    //
+    // Kills mutation: the guard `>=`.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_longitude_exactly_at_the_guard_is_left_out_and_one_unit_past_is_not() {
+        let area = box_area();
+        let (with, every) = tested_with_and_without(&still_at(410_000_000, 1_790_000_000), &area);
+        assert_eq!(with, 0);
+        assert!(every > 0);
+        let (with, every) = tested_with_and_without(&still_at(410_000_000, -1_790_000_000), &area);
+        assert_eq!(with, 0);
+        assert!(every > 0);
+        let (with, every) = tested_with_and_without(&still_at(410_000_000, 1_790_000_001), &area);
+        assert_eq!(with, every);
+        let (with, every) = tested_with_and_without(&still_at(410_000_000, -1_790_000_001), &area);
+        assert_eq!(with, every);
     }
 }

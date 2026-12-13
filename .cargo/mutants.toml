@@ -96,6 +96,12 @@ exclude_re = [
   # that `<` and `<=` tell apart; the distances are geodesic results in f64 and their difference
   # is not exactly 1,852 for any pair of positions the tests or a snapshot can give.
   '^crates/oa-airspace/src/shell/route_parse\.rs:\d+:\d+: replace < with <= in nearest_previous$',
+  # The longitude edge of the box reject in `path_misses_area` is the area's edge widened by the
+  # margin divided by a cosine; a tie between that sum and a longitude on the E7 grid needs a
+  # transcendental result to equal a multiple of 1e-7 in f64, which no path can be given (the
+  # latitude edges, whose widening is a plain sum, are tested at the tie). Where `<` and `<=`
+  # differ the path is exactly one margin (about 5 km) from the volume, so both give Clear.
+  '^crates/oa-airspace/src/core/conflict_probe\.rs:(153:37: replace < with <=|154:37: replace > with >=) in path_misses_area$',
   # In `resolve_item15_with` a coordinate element advances the element index (`i += 1`); with `*=`
   # the index stays 0 for a route whose first element is a coordinate and the loop never ends, so
   # the mutant can only be reported as a timeout, never as a failing test.
