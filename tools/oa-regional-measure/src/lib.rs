@@ -27,6 +27,7 @@ pub mod scale_tracking_causes;
 mod scale_tracking_causes_tests;
 pub mod update_summary;
 pub mod whole_nas;
+pub mod whole_nas_airspace;
 pub mod whole_nas_commands;
 pub mod whole_nas_days;
 #[cfg(test)]

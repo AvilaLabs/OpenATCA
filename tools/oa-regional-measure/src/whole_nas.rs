@@ -631,6 +631,11 @@ pub struct WholeNasRun {
     /// Every update of the run, summarised in a fixed size.
     pub stats: UpdateSummary,
     pub nets: NetCounts,
+    /// The conflict probe's airspace alerts, by status, volume and flight.
+    pub airspace: crate::whole_nas_airspace::AirspaceAlerts,
+    /// Nanoseconds from the last event the stream delivered to the end of the stream, which reads
+    /// the rest of its input: charged to no update.
+    pub tail_drain_ns: u64,
     /// The Mode C intruder alert's totals.
     pub mci: crate::mci_session::MciTotals,
     pub summary: Option<NormalizedStreamSummary>,
@@ -687,6 +692,7 @@ struct Stepper<'a> {
     updates: Vec<UpdateSample>,
     stats: UpdateSummary,
     nets: NetCounts,
+    airspace: crate::whole_nas_airspace::AirspaceAlerts,
     previous_rows: u64,
     warnings: std::collections::BTreeMap<String, u64>,
     sampler: Option<MemorySampler>,
@@ -927,6 +933,9 @@ impl Stepper<'_> {
         }
         self.nets
             .add(&NetCounts::of_update(&frame, runtime, &sample));
+        if let Some(probe) = &frame.conflict_probe {
+            self.airspace.note(probe);
+        }
         for text in &frame.surveillance.warnings {
             let key: String = text.chars().take(WARNING_KEY_CHARS).collect();
             if self.warnings.len() < MAX_WARNING_KINDS || self.warnings.contains_key(&key) {
@@ -1078,6 +1087,7 @@ pub fn run_whole_nas_events_with_text(
         updates: Vec::new(),
         stats: UpdateSummary::new(),
         nets: NetCounts::default(),
+        airspace: crate::whole_nas_airspace::AirspaceAlerts::default(),
         previous_rows: 0,
         warnings: std::collections::BTreeMap::new(),
         sampler: None,
@@ -1096,11 +1106,21 @@ pub fn run_whole_nas_events_with_text(
         started,
     };
     let mut ticker = Ticker::default();
+    // When the last event reached the ticker: what the stream does after it, up to its end, is
+    // the read of the rest of its input (the whole file's bytes are summed and checked), not the
+    // feed of any update.
+    let mut last_event = Instant::now();
     let fed = feed(&mut |event, texts| {
-        ticker.push_with_text(event, texts, &mut |ns, events, route_text| {
+        let stepped = ticker.push_with_text(event, texts, &mut |ns, events, route_text| {
             stepper.step(ns, events, route_text)
-        })
+        });
+        last_event = Instant::now();
+        stepped
     });
+    // The ticker holds the newest seconds until the stream ends, so the updates they make come
+    // after that read; their feed time starts when the read is done.
+    let tail_drain_ns = u64::try_from(last_event.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    stepper.mark = Instant::now();
     let fed = match fed {
         Ok(summary) => Ok((summary, true)),
         Err(text) if text.contains(crate::scale_clip::STOP) => Ok((None, false)),
@@ -1147,6 +1167,8 @@ pub fn run_whole_nas_events_with_text(
         updates: stepper.updates,
         stats: stepper.stats,
         nets: stepper.nets,
+        airspace: stepper.airspace,
+        tail_drain_ns,
         mci,
         summary,
         warnings: stepper.warnings,
@@ -1373,7 +1395,7 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
         },
         NetRow {
             name: "conflict probe",
-            adaptation: "built-in development separation (5 NM, 1,000 ft), no special-use volumes".to_string(),
+            adaptation: "built-in development separation (5 NM, 1,000 ft), the special-use volumes of the snapshot (schedules as it gives them, unknown ones probed as active)".to_string(),
             evaluations: n.probe_cycles,
             detail: format!(
                 "cycles run {}, active flights {}, flights probed {}, pairs probed {}, conflicts (pairs predicted in loss) {}, alerts {} (airspace {}, pairs not evaluated {})",
@@ -1612,6 +1634,10 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
         }
     }
     row("  step, not in any stage", stats.outside());
+    out.push_str(&format!(
+        "# after the last event the stream read the rest of its input for {:.1} s (the files' bytes are all summed and checked): in no update's time above\n",
+        run.tail_drain_ns as f64 / 1.0e9
+    ));
     out.push_str(&paced_lines(run));
     out.push_str("# nets: what each evaluated over the run, and what it ran on\nnet\tevaluations\tgated\tran on\tdetail\tnot possible in this run\n");
     for net in net_rows(run) {
@@ -1695,6 +1721,7 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
         out.push_str(&crate::whole_nas_plans::plan_lines(plans));
         out.push_str(&crate::whole_nas_plans::route_text_lines(&run.route_text));
     }
+    out.push_str(&run.airspace.lines());
     for (text, updates) in &run.warnings {
         out.push_str(&format!("warning on {updates} updates: {text}\n"));
     }
@@ -1960,6 +1987,8 @@ mod tests {
             stats: UpdateSummary::from_slice(&updates),
             updates,
             nets,
+            airspace: crate::whole_nas_airspace::AirspaceAlerts::default(),
+            tail_drain_ns: 0,
             mci: mci_seen(),
             summary: None,
             warnings: std::collections::BTreeMap::new(),
@@ -2607,6 +2636,41 @@ mod tests {
         assert_ne!(other.frames_sha256, run.frames_sha256);
         let shorter = run_whole_nas_events(&config, feed_seconds(&[1, 2])).unwrap();
         assert_ne!(shorter.frames_sha256, run.frames_sha256);
+    }
+
+    // Derivation: the ticker holds the newest second until the stream ends, so a stream that reads
+    // on for 600 ms after its last event (the rest of a day's file, summed and checked) would put
+    // that read into the feed time of the last update. The time after the last event is its own
+    // figure (at least the 600 ms) and the feed of every update is under it.
+    //
+    // Kills mutation: the feed clock of the held updates is not restarted after the stream ends
+    // (the last update's feed would be 600 ms or more).
+    // REQ: OA-REG-097
+    #[test]
+    fn the_read_of_the_rest_of_the_input_after_the_last_event_is_in_no_updates_feed_time() {
+        let config = WholeNasConfig::default();
+        let run = run_whole_nas_events(&config, |sink| {
+            for event in events_at(1)
+                .into_iter()
+                .chain(events_at(2))
+                .chain(events_at(3))
+            {
+                sink(event)?;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            Ok(None)
+        })
+        .unwrap();
+        assert!(run.tail_drain_ns >= 600_000_000, "{}", run.tail_drain_ns);
+        assert!(!run.updates.is_empty());
+        for update in &run.updates {
+            assert!(update.feed_ns < 500_000_000, "{} ns", update.feed_ns);
+        }
+        let text = report(&run, &Limits::default());
+        assert!(
+            text.contains("after the last event the stream read the rest of its input for 0.6 s"),
+            "{text}"
+        );
     }
 
     // REQ: OA-REG-097
