@@ -324,9 +324,11 @@ fn probe_sua_with(
         };
     }
     let mut all_active_segments_certified = true;
-    // A sample inside the area whose altitude is in the part of a band that is not certain, or a
-    // sample of the path anywhere in it: the answer can then rest on the band.
-    let (mut ambiguous_inside, mut ambiguous_altitude) = (false, false);
+    // A sample of the path in the part of a band that is not certain: the answer can then rest on
+    // the band. A sample inside the area at such an altitude leaves the steps to and from it
+    // uncertified (the geometry does not put it outside and the altitude is not outside), so the
+    // last test below is `AglBandAmbiguous` for it as well, after the entry a later sample may give.
+    let mut ambiguous_altitude = false;
     let mut previous: Option<(i64, i32, i32, i32, bool, f64)> = None;
     for index in 0..(count - 1) {
         let (
@@ -392,9 +394,6 @@ fn probe_sua_with(
             let surely_inside_band = altitude >= floor.1 && altitude <= ceiling.0;
             if !outside_band && !surely_inside_band {
                 ambiguous_altitude = true;
-                if time < active_end_ms && inside {
-                    ambiguous_inside = true;
-                }
             }
             if time < active_end_ms && surely_inside_band && inside {
                 if edge_distance <= SUA_BOUNDARY_AMBIGUITY_M {
@@ -437,9 +436,7 @@ fn probe_sua_with(
             previous = Some((time, lat, lon, altitude, inside, edge_distance));
         }
     }
-    if ambiguous_inside {
-        unavailable(SuaRefusal::AglBandAmbiguous)
-    } else if all_active_segments_certified {
+    if all_active_segments_certified {
         SuaProbeResult {
             status: SuaStatus::Clear,
             refusal: SuaRefusal::None,
@@ -935,6 +932,88 @@ mod tests {
         // A path that climbs from below the band to above it enters where it is surely in it.
         let climbing = crossing_path(|i| 5_000 + 200 * i as i32);
         assert_eq!(at(&climbing).status, SuaStatus::Entry);
+    }
+
+    // Derivation: a narrow volume (0.002 degree wide, 0.004 degree east of the last position A of
+    // a path that stands still there for 39 knots and then goes to B, 0.004 degree east of the
+    // volume) lies between the last two samples, which are 0.01 degree (about 840 m) apart, so the
+    // geometry cannot certify the step (A is 336 m from the volume, under the step), and only
+    // the altitude can; the steps before it have no length and are certified. A step is certified by
+    // its altitude when both ends are below the floor or both above the ceiling, and not when an end
+    // is at the floor or the ceiling, or when one end is on each side. From A to B at (5,000,
+    // 4,999), (4,999, 5,000) or (4,999, 5,001) ft, floor 5,000, and at (10,000, 10,001),
+    // (10,001, 10,000) or (10,001, 9,999) ft, ceiling 10,000, the step is `UnsampledPossibleEntry`;
+    // at 4,999 and 4,999, or 10,001 and 10,001, it is clear (every sample tested). A window that ends at the
+    // knot where the path first is inside the volume (knot 11, 330 s, 0.1 degree inside the edge) has
+    // no entry: the sample at the end of the window is not in the window, and the step to it is not
+    // certified.
+    //
+    // Kills mutation: `<=` or `>=` for the strict comparison of an end of the step with the floor or
+    // the ceiling, `||` for `&&` between the two ends, `<=` for `<` on the end of the window.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_step_is_certified_by_altitude_only_with_both_ends_outside_the_band_and_a_window_ends_before_its_last_sample(
+    ) {
+        let ring: &[(i32, i32)] = &[
+            (409_000_000, -869_960_000),
+            (409_000_000, -869_940_000),
+            (411_000_000, -869_940_000),
+            (411_000_000, -869_960_000),
+        ];
+        let narrow = build_area_e7(&[ring], 0.0).unwrap();
+        let run = |prior: i32, altitude: i32| {
+            let mut path = knots_by(|i| {
+                (
+                    410_000_000,
+                    if i < 40 { -870_000_000 } else { -869_900_000 },
+                )
+            });
+            for i in 0..41 {
+                path.altitude_msl_ft[i] = if i < 40 { prior } else { altitude };
+            }
+            let result = probe_sua_with(
+                false,
+                &path,
+                &narrow,
+                (true, 0, SUA_HORIZON_MS),
+                ((5_000, 5_000), (10_000, 10_000)),
+                &mut 0,
+            );
+            (result.status, result.refusal)
+        };
+        let uncertain = (SuaStatus::Unavailable, SuaRefusal::UnsampledPossibleEntry);
+        let clear = (SuaStatus::Clear, SuaRefusal::None);
+        for (prior, altitude) in [
+            (5_000, 4_999),
+            (4_999, 5_000),
+            (4_999, 5_001),
+            (10_000, 10_001),
+            (10_001, 10_000),
+            (10_001, 9_999),
+        ] {
+            assert_eq!(run(prior, altitude), uncertain, "{prior} {altitude}");
+        }
+        assert_eq!(run(4_999, 4_999), clear);
+        assert_eq!(run(10_001, 10_001), clear);
+        // The window ends at the first sample inside the box.
+        let area = box_area();
+        let ended = probe_sua_bands(
+            &crossing_path(|_| 7_000),
+            &area,
+            (true, 0, 330_000),
+            (5_000, 5_000),
+            (10_000, 10_000),
+        );
+        assert_eq!((ended.status, ended.refusal), uncertain);
+        let open = probe_sua_bands(
+            &crossing_path(|_| 7_000),
+            &area,
+            (true, 0, 330_001),
+            (5_000, 5_000),
+            (10_000, 10_000),
+        );
+        assert_eq!(open.status, SuaStatus::Entry);
+        assert_eq!(open.entry_ms, 330_000);
     }
 
     /// A stationary path (41 knots at one position) over `lat_e7`, `lon_e7`.

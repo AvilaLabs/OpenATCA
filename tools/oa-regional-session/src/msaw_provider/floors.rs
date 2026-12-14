@@ -2898,6 +2898,8 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             [
                 "MSAW coarse terrain blocks (table)",
                 "MSAW coarse terrain blocks (values)",
+                "MSAW coarse terrain lows (table)",
+                "MSAW coarse terrain lows (values)",
                 "MSAW obstacle cells (table)",
                 "MSAW obstacle cells (values)",
                 "MSAW obstacle coverage set",

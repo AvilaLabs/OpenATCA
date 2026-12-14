@@ -10,9 +10,12 @@
 //! never below the fine query over the same circle (`oa-tiff`'s conservative maximum, the oracle
 //! of the tests); it is also never given where the fine query is not.
 //!
-//! Beside the highest value every cell holds the lowest sample touching it (rounded down), taken
-//! in the same pass over the grid, so the span of the terrain under a box is read from the cells
-//! (`span`): the heights a limit above the ground can mean.
+//! The lowest terrain is kept at a coarser grain than the highest: one value for each 25 by 25
+//! cells (0.05 degree), the lowest sample touching any of them (rounded down), taken in the same
+//! pass over the grid. The span of the terrain under a box (`span`) takes its high from the cells
+//! and its low from the coarse cells the box touches, so its low can only be the same or lower
+//! than the fine one and the span only widens, which is the safe direction for the heights a
+//! limit above the ground can mean.
 
 use crate::checkpoint::CellMap;
 
@@ -35,6 +38,10 @@ const FT_HIGH: i32 = 32_000;
 const M_PER_DEG_LAT_MIN: f64 = 110_500.0;
 /// The most cells one lookup reads; a larger circle is refused.
 const MAX_LOOKUP_CELLS: i64 = 250_000;
+/// Cells along one side of a coarse cell of the low plane.
+const LOW_GRAIN: i32 = 25;
+/// Coarse cells along one side of a one-degree block.
+const LOW_PER_BLOCK: i32 = BLOCK_CELLS / LOW_GRAIN;
 /// The most cells one span reads (a box of 4 degrees by 4 degrees); a larger box is refused.
 const MAX_SPAN_CELLS: i64 = 4_000_000;
 /// Slack on a sample step and on a position, degrees (the lattice is not exact to the last bit).
@@ -58,9 +65,11 @@ pub enum Coarse {
 // A7.2: cold struct, size guard waived
 #[derive(Debug, Default)]
 pub struct CoarseTerrain {
-    /// Each block holds the highest value of every cell and then the lowest, a block's cells
-    /// twice over.
     blocks: CellMap<(i32, i32), Vec<i16>>,
+    /// The same blocks' lowest values, one for each `LOW_GRAIN` by `LOW_GRAIN` cells: the lowest
+    /// of the cells held in it (a cell that is missing or nodata is left out of the lowest, as
+    /// a span reads only cells that are held and not nodata).
+    lows: CellMap<(i32, i32), Vec<i16>>,
     /// The cells (south, north, west, east, inclusive) of the box around every block held, `None`
     /// while there is none. A lookup whose cells are not all inside it reaches a cell no block
     /// holds, which is missing, so it is answered without a look at any block.
@@ -113,7 +122,8 @@ impl CoarseTerrain {
 
     /// Bytes held by the cell grids.
     pub fn bytes(&self) -> usize {
-        self.blocks.len() * (BLOCK_CELLS as usize).pow(2) * 2 * 2
+        self.blocks.len() * (BLOCK_CELLS as usize).pow(2) * 2
+            + self.lows.len() * (LOW_PER_BLOCK as usize).pow(2) * 2
     }
 
     /// The size of the coarse terrain's buffers, for the scale tool's memory report.
@@ -122,6 +132,11 @@ impl CoarseTerrain {
             crate::scale_memory::RUNTIME,
             "MSAW coarse terrain blocks",
             &self.blocks,
+        );
+        rows.map_vecs(
+            crate::scale_memory::RUNTIME,
+            "MSAW coarse terrain lows",
+            &self.lows,
         );
     }
 
@@ -193,7 +208,7 @@ impl CoarseTerrain {
                 let block = self
                     .blocks
                     .entry(key)
-                    .or_insert_with(|| vec![MISSING; 2 * (BLOCK_CELLS * BLOCK_CELLS) as usize]);
+                    .or_insert_with(|| vec![MISSING; (BLOCK_CELLS * BLOCK_CELLS) as usize]);
                 let at = (gi.rem_euclid(BLOCK_CELLS) * BLOCK_CELLS + gj.rem_euclid(BLOCK_CELLS))
                     as usize;
                 if let Some(cell) = block.get_mut(at) {
@@ -201,10 +216,18 @@ impl CoarseTerrain {
                         *cell = v;
                     }
                 }
-                if let Some(cell) = block.get_mut(at + (BLOCK_CELLS * BLOCK_CELLS) as usize) {
-                    // A cell that touches a nodata sample stays nodata, as in the highest value.
-                    if *cell == MISSING || (*cell != NODATA && (low == NODATA || low < *cell)) {
-                        *cell = low;
+                if low != NODATA {
+                    let coarse = (gi.rem_euclid(BLOCK_CELLS) / LOW_GRAIN * LOW_PER_BLOCK
+                        + gj.rem_euclid(BLOCK_CELLS) / LOW_GRAIN)
+                        as usize;
+                    let lows = self
+                        .lows
+                        .entry(key)
+                        .or_insert_with(|| vec![MISSING; (LOW_PER_BLOCK * LOW_PER_BLOCK) as usize]);
+                    if let Some(cell) = lows.get_mut(coarse) {
+                        if *cell == MISSING || low < *cell {
+                            *cell = low;
+                        }
                     }
                 }
             }
@@ -230,7 +253,9 @@ impl CoarseTerrain {
     /// north, west, east), widened by one cell as a lookup's is. `None` when a cell of it is held
     /// by no grid or touches a nodata sample (there the terrain is not known, and a span that
     /// left the cell out could be too narrow), and when the box is not finite or has more than
-    /// [`MAX_SPAN_CELLS`] cells.
+    /// [`MAX_SPAN_CELLS`] cells. The high is the highest of the cells; the low is the lowest of
+    /// the coarse cells (`LOW_GRAIN` cells a side) the box touches, so it can only be the same or
+    /// lower than the lowest of the cells, and the span only widens (the safe direction).
     pub fn span(&self, south: f64, north: f64, west: f64, east: f64) -> Option<(i32, i32)> {
         if !(south.is_finite() && north.is_finite() && west.is_finite() && east.is_finite())
             || south > north
@@ -246,8 +271,7 @@ impl CoarseTerrain {
         if !self.extent_holds((i0, i1, j0, j1)) {
             return None;
         }
-        let plane = (BLOCK_CELLS * BLOCK_CELLS) as usize;
-        let (mut high, mut low) = (i16::MIN + 1, i16::MAX - 1);
+        let mut high = i16::MIN + 1;
         for i in i0..=i1 {
             let (bi, ri) = (i.div_euclid(BLOCK_CELLS), i.rem_euclid(BLOCK_CELLS));
             let mut j = j0;
@@ -257,16 +281,28 @@ impl CoarseTerrain {
                 let block = self.blocks.get(&(bi, bj))?;
                 let at = (ri * BLOCK_CELLS + j.rem_euclid(BLOCK_CELLS)) as usize;
                 let len = (end - j + 1) as usize;
-                let highs = block.get(at..at + len)?;
-                let lows = block.get(plane + at..plane + at + len)?;
-                for (&h, &l) in highs.iter().zip(lows) {
-                    if h == MISSING || h == NODATA || l == MISSING || l == NODATA {
+                for &h in block.get(at..at + len)? {
+                    if h == MISSING || h == NODATA {
                         return None;
                     }
                     high = high.max(h);
-                    low = low.min(l);
                 }
                 j = end + 1;
+            }
+        }
+        // The low is the lowest of the coarse cells the box touches: never above the lowest of the
+        // fine cells in it, so the span is the same or wider.
+        let mut low = i16::MAX - 1;
+        for ci in i0.div_euclid(LOW_GRAIN)..=i1.div_euclid(LOW_GRAIN) {
+            for cj in j0.div_euclid(LOW_GRAIN)..=j1.div_euclid(LOW_GRAIN) {
+                let block = (ci.div_euclid(LOW_PER_BLOCK), cj.div_euclid(LOW_PER_BLOCK));
+                let at = (ci.rem_euclid(LOW_PER_BLOCK) * LOW_PER_BLOCK
+                    + cj.rem_euclid(LOW_PER_BLOCK)) as usize;
+                let value = *self.lows.get(&block)?.get(at)?;
+                if value == MISSING || value == NODATA {
+                    return None;
+                }
+                low = low.min(value);
             }
         }
         Some((i32::from(low), i32::from(high)))
@@ -473,18 +509,23 @@ mod tests {
     }
 
     // Derivation: over the 100 m plain of the grid every cell holds 100 m: its highest is rounded
-    // up to 329 ft (328.08) and its lowest down to 328, so the span is (328, 329). Over the sloped
-    // grid the span of a box a tenth of a degree high is the heights of its cells widened by one
-    // cell and by the cells' reach (a sample step) at each edge: 100 m + 0.1 m a row, the north edge
-    // of the box (30.4 N) being row 605 and its south edge (30.3 N) row 705, so the highest is
-    // under 30.296 N (row 709, 170.9 m, 560.7 ft) and the lowest under 30.404 N (row 601, 160.1 m,
-    // 525.3 ft); the span is within a foot of those. A box that reaches the nodata sample, a cell
-    // no grid holds, a box outside the extent, one past the cell limit, an inverted one and a
-    // non-finite one have no span.
+    // up to 329 ft (328.08) and its lowest down to 328, so the span is (328, 329). The sloped grid
+    // is 100 m + 0.1 m a row, row r at 31.005 - 0.001 r N. The box 30.3 to 30.4 N is the cells
+    // 15149 to 15201 (widened by one cell). The high is the fine one: the southmost cell 15149
+    // (30.298 to 30.300 N) reaches 0.001 south to 30.297, row 708, 170.8 m, 560.4 ft, up to 561.
+    // The low is the coarse one: cell 15201 is in the coarse cell of cells 15200 to 15224 (30.40 to
+    // 30.45 N), whose northmost fine cell 15224 reaches 0.001 north of 30.450, 30.451, row 554,
+    // 155.4 m, 509.8 ft, down to 509; the fine low of cell 15201 alone is 30.405 N, row 600,
+    // 160.0 m, 524.9 ft, so the coarse low is 15 ft lower, the interval wider. A box of one cell
+    // (30.3 N) touches the coarse cells of 15149 (30.25 to 30.30) and 15150 to 15152 (30.30 to
+    // 30.35), the lowest of which is under 30.351 N, row 654, 165.4 m, 542.6 ft, down to 542. A
+    // box that reaches the nodata sample, a cell no grid holds, a box outside the extent, one past
+    // the cell limit, an inverted one and a non-finite one have no span.
     //
     // Kills mutation: the lowest taken for the highest or the reverse, a lowest that rounds up or a
     // highest that rounds down, a span that skips the last cell of a row or the first of a column,
-    // a nodata or missing cell left out of the span, the one-cell widening dropped.
+    // a nodata or missing cell left out of the span, the one-cell widening dropped, the coarse
+    // cell taken from the wrong row or column.
     // REQ: OA-REG-099
     #[test]
     fn the_span_of_a_box_is_the_lowest_and_highest_of_its_cells() {
@@ -503,11 +544,11 @@ mod tests {
         let mut sloped = CoarseTerrain::default();
         sloped.add_grid(&sloped_grid());
         let (low, high) = sloped.span(30.3, 30.4, -88.8, -88.7).unwrap();
-        assert!((524..=526).contains(&low), "{low}");
+        assert_eq!(low, 509);
         assert!((560..=562).contains(&high), "{high}");
-        // A box of one cell is the cell and its neighbour's reach.
         let (low, high) = sloped.span(30.3, 30.3, -88.8, -88.8).unwrap();
-        assert!(low < high && high - low < 12, "{low} {high}");
+        assert_eq!(low, 542);
+        assert!((560..=562).contains(&high), "{high}");
         // The span is never narrower than the highest value a lookup reads over the same circle.
         let peak = match sloped.lookup(30.35, -88.75, 5_000.0) {
             Coarse::Peak(peak) => peak,
@@ -515,7 +556,59 @@ mod tests {
         };
         let (_, high) = sloped.span(30.3, 30.4, -88.8, -88.7).unwrap();
         assert!(high >= peak - 3, "{high} {peak}");
-        assert_eq!(sloped.bytes(), sloped.blocks() * 500 * 500 * 2 * 2);
+        // 500 x 500 values of 2 bytes a block and 20 x 20 of the low plane.
+        assert_eq!(
+            sloped.bytes(),
+            sloped.blocks() * 500 * 500 * 2 + sloped.lows.len() * 20 * 20 * 2
+        );
+    }
+
+    // Derivation: the low of a coarse cell is never above the lowest under any fine cell in it. On
+    // the sloped grid a fine cell's lowest sample is in the row `ceil((31.005 - hi) / 0.001)` of
+    // the cell's northern edge `hi` widened by the reach of a sample, 100 m + 0.1 m a row, rounded
+    // down to feet; this is computed here for each fine cell of the grid and compared with the
+    // coarse cell holding it, and the coarse low equals the lowest of the fine lows in it (the
+    // northmost cell's), so it is not lower than it need be.
+    //
+    // Kills mutation: a coarse low taken as the highest, from a neighbouring coarse cell, or not
+    // lowered by a lower cell added later.
+    // REQ: OA-REG-099
+    #[test]
+    fn a_coarse_low_is_never_above_the_lowest_under_a_fine_cell_in_it_and_is_the_lowest_of_them() {
+        let mut t = CoarseTerrain::default();
+        t.add_grid(&sloped_grid());
+        let step = 1.0 / CELLS_PER_DEG;
+        let pad = 0.001 * (1.0 + STEP_SLACK) + POS_SLACK_DEG;
+        let fine_low = |gi: i32| {
+            let hi = f64::from(gi + 1) * step + pad;
+            let row = ((31.005 - hi) / 0.001).ceil();
+            floor_ft(f64::from(100.0 + 0.1 * row as f32)) as i16
+        };
+        let mut lowest_of = std::collections::BTreeMap::new();
+        let mut checked = 0;
+        for gi in cell_of(29.995)..=cell_of(31.005) {
+            let (lo, hi) = (f64::from(gi) * step - pad, f64::from(gi + 1) * step + pad);
+            if lo < 29.995 || hi > 31.005 {
+                continue;
+            }
+            let coarse = t.lows.get(&(
+                gi.div_euclid(BLOCK_CELLS),
+                cell_of(-88.5).div_euclid(BLOCK_CELLS),
+            ));
+            let at = ((gi.rem_euclid(BLOCK_CELLS) / LOW_GRAIN) * LOW_PER_BLOCK
+                + cell_of(-88.5).rem_euclid(BLOCK_CELLS) / LOW_GRAIN) as usize;
+            let value = coarse.unwrap()[at];
+            assert!(value <= fine_low(gi), "{gi}: {value} {}", fine_low(gi));
+            let slot = lowest_of
+                .entry(gi.div_euclid(LOW_GRAIN))
+                .or_insert((value, i16::MAX));
+            slot.1 = slot.1.min(fine_low(gi));
+            checked += 1;
+        }
+        assert!(checked > 400, "{checked}");
+        for (cell, (value, lowest)) in lowest_of {
+            assert_eq!(value, lowest, "coarse cell {cell}");
+        }
     }
 
     // REQ: OA-REG-099
