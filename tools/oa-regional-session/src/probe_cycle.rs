@@ -875,6 +875,8 @@ pub const TRACK_AGE_EDGES_MS: [i64; 8] =
 /// turns it on ([`ProbeWorkspace::enable_tally`]); it is off, and holds nothing, otherwise.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProbeTally {
+    /// The join of plans to tracks by address and by beacon code, over the run (OA-FLT-083).
+    pub join: crate::plan_join::JoinTally,
     /// Tracks whose address has exactly one plan claimant.
     pub claimed: BTreeSet<u32>,
     /// Of them, tracks whose flight matched on callsign and centre, freshness aside.

@@ -6,8 +6,8 @@ use oa_flight::{
     flight_get, flight_is_live, flights_apply, flights_claiming_address, flights_len, flights_new,
     flights_remove, flights_sharing_tfms, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable,
     Outcome, Stamp, ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_HANDOFF, DOUBT_OWNER,
-    HO_ACCEPTED, HO_NONE, HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE,
-    OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
+    HO_ACCEPTED, HO_NONE, HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL,
+    OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
     OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER,
     OP_SET_PLAN, OP_TYPE, REM_RETIRED, R_COUNT, ST_ACTIVE, ST_PROPOSED,
 };
@@ -938,6 +938,9 @@ fn flight_apply_validated_event(
         FlightOperation::SetAircraftType { .. } => {
             (OP_TYPE, 0, [0; 12], None, [0; 8], [0; 8], None, None)
         }
+        FlightOperation::SetBeacon { .. } => {
+            (OP_BEACON, 0, [0; 12], None, [0; 8], [0; 8], None, None)
+        }
         FlightOperation::SetDoubt { mask } => {
             // The mask rides in `state`; `op.doubt` is set below once the op exists.
             (OP_DOUBT, mask, [0; 12], None, [0; 8], [0; 8], None, None)
@@ -1084,6 +1087,9 @@ fn flight_apply_validated_event(
     }
     if let FlightOperation::SetAircraftType { code } = operation {
         op.aircraft_type = code;
+    }
+    if let FlightOperation::SetBeacon { code } = operation {
+        op.beacon = code;
     }
     if let Some((callsign, dep, arr)) = identity {
         op.callsign = callsign;
@@ -1450,6 +1456,66 @@ pub fn claimed_addresses(driver: &FlightDriver, out: &mut Vec<u32>) {
     );
     out.sort_unstable();
     out.dedup();
+}
+
+/// Whether a plan view is one the facility holds live: proposed, active or departed. A dropped,
+/// completed or cancelled plan holds nothing (OA-FLT-083).
+fn plan_view_live(flight: &Flight, centre: &[u8; 4]) -> bool {
+    oa_flight::view_of(flight, centre).is_some_and(|view| {
+        matches!(
+            view.state,
+            oa_flight::ST_PROPOSED | oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
+        )
+    })
+}
+
+/// Fills `out`, emptied first, with the plans the facility (the plan views of `centre`) holds live,
+/// in table order: each one's place, its ICAO address (0 when none or anonymous) and its assigned
+/// beacon code (0 when none). One walk of the table; nothing is counted. `out` is the caller's
+/// reserved buffer (OA-FLT-083).
+pub(crate) fn live_plans_into(
+    driver: &FlightDriver,
+    centre: [u8; 4],
+    out: &mut Vec<crate::plan_join::LivePlan>,
+) {
+    out.clear();
+    for (slot, flight) in driver.table.flights.iter().enumerate() {
+        if flight.key.kind == oa_flight::KEY_FREE || !plan_view_live(flight, &centre) {
+            continue;
+        }
+        let Ok(slot) = u32::try_from(slot) else {
+            break;
+        };
+        out.push(crate::plan_join::LivePlan {
+            slot,
+            address: if flight.address <= ICAO_ADDRESS_MAX {
+                flight.address
+            } else {
+                0
+            },
+            code: flight.beacon,
+        });
+    }
+}
+
+/// The GUFI of the flight at a table place; `None` for a free place or a flight with a full TFMS
+/// key.
+pub(crate) fn plan_gufi(driver: &FlightDriver, slot: u32) -> Option<u128> {
+    let flight = driver.table.flights.get(slot as usize)?;
+    (flight.key.kind == oa_flight::KEY_GUFI).then_some(flight.key.gufi)
+}
+
+/// Whether the place still holds the plan of `gufi` live at `centre`.
+pub(crate) fn plan_alive(driver: &FlightDriver, slot: u32, gufi: u128, centre: [u8; 4]) -> bool {
+    driver
+        .table
+        .flights
+        .get(slot as usize)
+        .is_some_and(|flight| {
+            flight.key.kind == oa_flight::KEY_GUFI
+                && flight.key.gufi == gufi
+                && plan_view_live(flight, &centre)
+        })
 }
 
 /// The most flights the table holds, which bounds [`controlled_addresses`].

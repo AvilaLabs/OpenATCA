@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-083",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: a flight plan joined by assigned beacon code to the wrong aircraft would give that aircraft a plan it does not fly, and the conflict alert would treat it as having one. A code joins only when it is discrete, exactly one live plan holds it, exactly one track holds it and that track reports it now; a code held twice, a stale report, a reserved or non-discrete code and a code that disagrees with the Mode S address join all join nothing, each is counted, the address join stands where both exist, and every join ends the cutoff its reason is gone. The join is recomputed each cutoff from the flight table and the tracker, so replay gives the same joins; the measured hour lists the plans whose code alone would pick another track."
+}

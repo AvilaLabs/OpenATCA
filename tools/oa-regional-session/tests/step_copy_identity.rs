@@ -104,10 +104,15 @@ const MSAW_PIXELS: &str = "a427442ea6bcaaa8633af89de74b146a3e7f0ef67b8afe4f5687b
 // table gained 13 slots for the liveness operation. With the last 13 values of that one array cut from each
 // frame report, the old values come back exactly (checked): 4d8e4ce5c77441ab42bdb4c9b717d672641eadb1ecc2a8932a290a40ee7a9c78 (session) and
 // 4c40886281a2edab67e86880f39aa9bb33de2c2505cb836265e6af4c4d21de9d (msaw).
+// Re-recorded (15 Dec 2026, OA-FLT-083): the refusal table gained 13 more slots for the beacon operation. With the
+// last 13 values of that one array cut from each frame report, the old values come back exactly (checked):
+// e17f3fae39cfad601e0ec07d4728ffc1dfb837e6ca16580c3809b15cf0514215 (session) and
+// c9bd8bf50af889611ba40a6187020afa52da6f19c65b8b07dfb4b74b17abe7cb (msaw). The five frame digests above are
+// unchanged: their text is taken without the last 26 values of the array.
 const CLI_SESSION_FRAME_LINES: &str =
-    "e17f3fae39cfad601e0ec07d4728ffc1dfb837e6ca16580c3809b15cf0514215";
+    "5e1027a7277d3ed558c087b3a06cae41330ec12861aea2a7aabd6b74503984df";
 const CLI_MSAW_FRAME_LINES: &str =
-    "c9bd8bf50af889611ba40a6187020afa52da6f19c65b8b07dfb4b74b17abe7cb";
+    "7883edfe2cc6f92db1c6dac948db452877c60f3091cbe9d6dffa07cfeb98e5ce";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -155,16 +160,16 @@ fn frame_text(frame: &impl std::fmt::Debug) -> String {
     if let Some(i) = text.find("untracked_pairs: 0, ") {
         text.replace_range(i..i + "untracked_pairs: 0, ".len(), "");
     }
-    // The liveness operation (OA-REG-002) made the operation count 21, not 20: the refusal table in
-    // the flight statistics gained its last 13 slots, one reason's column of the new row. They are
-    // left out, so the digests recorded below stand (checked: with them out the new text hashes to
-    // the recorded values).
+    // The liveness operation (OA-REG-002) made the operation count 21, not 20, and the beacon
+    // operation (OA-FLT-083) 22: the refusal table in the flight statistics gained its last 26
+    // slots, one row of 13 reasons for each. They are left out, so the digests recorded below stand
+    // (checked: with them out the new text hashes to the recorded values).
     let key = "refused_by_operation_reason: [";
     if let Some(i) = text.find(key) {
         let open = i + key.len();
         let close = open + text[open..].find(']').expect("the array closes");
         let mut items: Vec<&str> = text[open..close].split(", ").collect();
-        items.truncate(items.len() - 13);
+        items.truncate(items.len() - 26);
         let kept = items.join(", ");
         text.replace_range(open..close, &kept);
     }

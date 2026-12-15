@@ -1823,8 +1823,10 @@ fn a_bad_aircraft_type_is_refused_counted_and_changes_nothing() {
         Outcome::Refused(R_TERMINAL)
     );
     assert_eq!(OP_NAMES[usize::from(OP_TYPE)], "aircraft_type");
-    assert_eq!(OP_COUNT, usize::from(OP_LIVE) + 1);
+    assert_eq!(OP_COUNT, usize::from(OP_BEACON) + 1);
+    assert_eq!(usize::from(OP_BEACON), usize::from(OP_LIVE) + 1);
     assert_eq!(OP_NAMES[usize::from(OP_LIVE)], "live");
+    assert_eq!(OP_NAMES[usize::from(OP_BEACON)], "beacon");
 }
 
 // REQ: OA-FLT-072
@@ -1855,9 +1857,9 @@ fn the_audit_refuses_a_table_holding_a_bad_type() {
 
 // REQ: OA-FLT-072
 #[test]
-fn the_flight_record_is_816_bytes() {
-    assert_eq!(std::mem::size_of::<Flight>(), 816);
-    assert_eq!(F_COUNT, F_LIVE + 1);
+fn the_flight_record_is_848_bytes() {
+    assert_eq!(std::mem::size_of::<Flight>(), 848);
+    assert_eq!(F_COUNT, F_BEACON + 1);
 }
 
 // REQ: OA-FLT-072
@@ -1878,6 +1880,103 @@ fn the_digest_covers_a_flights_aircraft_type_and_assigned_altitude() {
     assert_eq!(base, flights_digest(&build("B738", 30_000)));
     assert_ne!(base, flights_digest(&build("A320", 30_000)));
     assert_ne!(base, flights_digest(&build("B738", 31_000)));
+}
+
+fn coded(key: FlightKey, ts: i64, beacon: u16) -> Op {
+    let mut o = op(OP_BEACON, key, ZAU, ts);
+    o.beacon = beacon;
+    o
+}
+
+// REQ: OA-FLT-083
+#[test]
+fn a_beacon_code_is_set_restated_changed_and_stamped() {
+    let mut t = table();
+    let k = gk(1);
+    live(&mut t, k);
+    assert_eq!(flight_get(&t, &k).unwrap().beacon, 0);
+    assert_eq!(apply(&mut t, &coded(k, 2_000, 0o4123)), Outcome::Applied);
+    let f = flight_get(&t, &k).unwrap();
+    assert_eq!(f.beacon, 0o4123);
+    assert_eq!(f.stamps[F_BEACON].ts_ms, 2_000);
+    assert_eq!(f.ops_applied, 2, "the plan and the code");
+    // Restated: nothing changes, not even the stamp.
+    assert_eq!(apply(&mut t, &coded(k, 3_000, 0o4123)), Outcome::Unchanged);
+    assert_eq!(flight_get(&t, &k).unwrap().stamps[F_BEACON].ts_ms, 2_000);
+    // Changed by a later value; an older one is stale, the same time with another value keeps the
+    // earlier.
+    assert_eq!(apply(&mut t, &coded(k, 4_000, 0o2345)), Outcome::Applied);
+    assert_eq!(
+        apply(&mut t, &coded(k, 3_500, 0o1111)),
+        Outcome::Refused(R_STALE)
+    );
+    let mut tie = coded(k, 4_000, 0o1111);
+    tie.msg = 99;
+    assert_eq!(
+        apply(&mut t, &tie),
+        Outcome::Refused(R_SAME_STAMP_DIFFERENT)
+    );
+    let f = flight_get(&t, &k).unwrap();
+    assert_eq!(f.beacon, 0o2345);
+    // It touches no other field.
+    assert_eq!(
+        (f.address, f.owner, f.doubt, f.aircraft_type),
+        (0, [0; 8], 0, [0; 4])
+    );
+    flights_check(&t).unwrap();
+}
+
+// REQ: OA-FLT-083
+#[test]
+fn a_beacon_code_that_is_none_or_over_octal_7777_is_refused_and_counted() {
+    let mut t = table();
+    let k = gk(1);
+    live(&mut t, k);
+    apply(&mut t, &coded(k, 2_000, 0o4123));
+    let before = flights_digest(&t);
+    for (i, bad) in [0u16, 0o10000, u16::MAX].into_iter().enumerate() {
+        assert_eq!(
+            apply(&mut t, &coded(k, 3_000 + 1_000 * i as i64, bad)),
+            Outcome::Refused(R_BAD_VALUE)
+        );
+    }
+    let f = flight_get(&t, &k).unwrap();
+    assert_eq!((f.beacon, f.stamps[F_BEACON].ts_ms), (0o4123, 2_000));
+    let slot = usize::from(OP_BEACON) * R_COUNT + usize::from(R_BAD_VALUE);
+    assert_eq!(t.stats.refused[slot], 3);
+    assert_ne!(flights_digest(&t), before);
+    // Unknown flight, and a flight whose plans ended.
+    assert_eq!(
+        apply(&mut t, &coded(gk(9), 2_000, 0o4123)),
+        Outcome::Refused(R_UNKNOWN_FLIGHT)
+    );
+    let mut ended = table();
+    live(&mut ended, k);
+    apply(&mut ended, &op(OP_CANCEL, k, ZAU, 10_000));
+    assert_eq!(
+        apply(&mut ended, &coded(k, 11_000, 0o4123)),
+        Outcome::Refused(R_TERMINAL)
+    );
+    // The code is in the digest, and the audit fails a held code over 7777.
+    let build = |code| {
+        let mut t = table();
+        live(&mut t, k);
+        apply(&mut t, &coded(k, 2_000, code));
+        t
+    };
+    assert_eq!(
+        flights_digest(&build(0o4123)),
+        flights_digest(&build(0o4123))
+    );
+    assert_ne!(
+        flights_digest(&build(0o4123)),
+        flights_digest(&build(0o4124))
+    );
+    let mut t = build(0o4123);
+    for f in t.flights.iter_mut().filter(|f| f.key.kind != KEY_FREE) {
+        f.beacon = 0o10000;
+    }
+    assert!(flights_check(&t).is_err());
 }
 
 // Two live flights holding one full TFMS key each see the other; a partial key, a different

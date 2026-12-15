@@ -10,14 +10,14 @@ use crate::types::{
     ALT_BLOCK, ALT_MAX_FT, ALT_MIN_FT, ALT_NIL, ALT_NONE, ALT_SIMPLE, ALT_VFR, ALT_VFR_ON_TOP_PLUS,
     C_ADDRESS_TWICE, C_PLAN_CHANGED, C_PLAN_REFILED, C_TFMS_KEY_TWICE, DOUBT_ALL, DOUBT_ASSIGNED,
     DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER, DOUBT_REQUESTED, DOUBT_STATUS, F_ADDRESS,
-    F_ASSIGNED, F_HANDOFF, F_IDENTITY, F_INTERIM, F_LIVE, F_OWNER, F_REQUESTED, F_TYPE,
+    F_ASSIGNED, F_BEACON, F_HANDOFF, F_IDENTITY, F_INTERIM, F_LIVE, F_OWNER, F_REQUESTED, F_TYPE,
     HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_GUFI, KEY_TFMS, LIVE_STEP_MS, MAX_VIEWS, OP_ADDRESS,
-    OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT,
-    OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM,
-    OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE, R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION,
-    R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT,
-    R_STALE, R_TABLE_FULL, R_TERMINAL, R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED,
-    ST_COMPLETED, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
+    OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP,
+    OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY,
+    OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE, R_BAD_KEY, R_BAD_TIME,
+    R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NO_HANDOFF, R_NO_VIEW,
+    R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL, R_UNKNOWN_FLIGHT, R_VIEWS_FULL,
+    ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
 };
 
 /// An operation of this kind on this flight at these times, every other part blank.
@@ -45,6 +45,7 @@ pub fn op_new(kind: u8, key: FlightKey, centre: [u8; 4], ts_ms: i64, seen_ms: i6
         arr: [0; 12],
         doubt: 0,
         aircraft_type: [0; 4],
+        beacon: 0,
     }
 }
 
@@ -302,6 +303,7 @@ fn apply_at(t: &mut FlightTable, op: &Op, avail: i64) -> Outcome {
         OP_ADDRESS => address_op(t, slot, op, avail),
         OP_IDENTITY => identity_op(t, slot, op, avail),
         OP_TYPE => type_op(t, slot, op, avail),
+        OP_BEACON => beacon_op(t, slot, op, avail),
         OP_LIVE => live_op(t, slot, op, avail),
         OP_DOUBT => doubt_op(t, slot, op),
         _ => Err(R_BAD_KEY),
@@ -783,6 +785,34 @@ fn type_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<bool, 
     if let Some(g) = t.flights.get_mut(slot as usize) {
         g.aircraft_type = op.aircraft_type;
         if let Some(s) = g.stamps.get_mut(F_TYPE) {
+            *s = stamp_of(op, avail);
+        }
+    }
+    Ok(true)
+}
+
+/// Sets the beacon code the plan is assigned (OA-FLT-083): a code of four octal digits, not 0000
+/// (never assigned by ATC, JO 7110.66H para 8, which is also how this record says none is stated).
+/// Whether the code is discrete is the join's question, not the record's: the source's value is
+/// held as it was given.
+fn beacon_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<bool, u8> {
+    if op.beacon == 0 || op.beacon > crate::beacon::CODE_MAX {
+        return Err(R_BAD_VALUE);
+    }
+    let f = *t.flights.get(slot as usize).ok_or(R_UNKNOWN_FLIGHT)?;
+    match gate(
+        f.stamps.get(F_BEACON).ok_or(R_BAD_VALUE)?,
+        op.ts_ms,
+        op.msg,
+        f.beacon == op.beacon,
+    ) {
+        Gate::Same => return Ok(false),
+        Gate::Refuse(r) => return Err(r),
+        Gate::Go => {}
+    }
+    if let Some(g) = t.flights.get_mut(slot as usize) {
+        g.beacon = op.beacon;
+        if let Some(s) = g.stamps.get_mut(F_BEACON) {
             *s = stamp_of(op, avail);
         }
     }

@@ -297,6 +297,10 @@ fn encode_flight_op(enc: &mut Enc, op: &FlightOperation) {
             enc.u8(18);
             enc.raw(&code);
         }
+        FlightOperation::SetBeacon { code } => {
+            enc.u8(20);
+            enc.u16(code);
+        }
         FlightOperation::HandoffByKey {
             key,
             operation,
@@ -367,6 +371,7 @@ fn decode_flight_op(dec: &mut Dec<'_>) -> Result<FlightOperation, CodecError> {
             to_unit: dec.arr()?,
         },
         18 => FlightOperation::SetAircraftType { code: dec.arr()? },
+        20 => FlightOperation::SetBeacon { code: dec.u16()? },
         _ => return Err(CodecError::UnknownTag("flight operation", tag)),
     })
 }

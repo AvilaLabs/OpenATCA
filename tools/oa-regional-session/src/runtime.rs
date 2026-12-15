@@ -129,6 +129,18 @@ struct RuntimeFrameBuffers {
     /// untracked aircraft (OA-CA-078). Reserved for the flight capacity; emptied and refilled
     /// each frame.
     claimed: Vec<u32>,
+    /// The join of the live plans to the tracks, by address and by assigned beacon code, and its
+    /// reserved lists (OA-FLT-083). Its previous frame's code joins are what the count of ended
+    /// joins reads; a runtime restored from a checkpoint starts without them.
+    join: crate::plan_join::PlanJoin,
+}
+
+/// Whether the track at `address` has a plan: the flight table claims the address (`claimed`,
+/// sorted), or a live plan is joined to the track by its assigned beacon code (OA-FLT-083). The
+/// code join ends the frame its code goes, so a track that turns to 1200 is untracked again at
+/// the next frame.
+fn track_has_plan(claimed: &[u32], join: &crate::plan_join::PlanJoin, address: u32) -> bool {
+    claimed.binary_search(&address).is_ok() || join.joined(address)
 }
 
 impl RuntimeFrameBuffers {
@@ -140,6 +152,10 @@ impl RuntimeFrameBuffers {
             target_views: Vec::with_capacity(profile.surveillance.max_tracks),
             by_address: Vec::with_capacity(profile.surveillance.max_tracks),
             claimed: Vec::with_capacity(profile.max_flights),
+            join: crate::plan_join::PlanJoin::new(
+                profile.max_flights,
+                profile.surveillance.max_tracks,
+            ),
         }
     }
 
@@ -4592,6 +4608,24 @@ fn execute(
         })
         .collect();
     surveillance::surveillance_set_flight_status(&mut runtime.surveillance, status);
+    // The join of the plans to the tracks, by address and by assigned beacon code (OA-FLT-083),
+    // made once from the flight table and the codes the tracks hold at this cutoff, before any
+    // product of the frame asks whether a track has a plan.
+    surveillance::surveillance_track_codes(
+        &runtime.surveillance,
+        batch.receipt_ns,
+        buffers.join.tracks_mut(),
+    );
+    {
+        let mut workspace = runtime
+            .probe_workspace
+            .lock()
+            .map_err(|_| "conflict probe workspace is unavailable")?;
+        let tally = workspace.tally_mut().map(|probe| &mut probe.join);
+        buffers
+            .join
+            .compute(&runtime.flights, runtime.centre, tally);
+    }
     let (mut surveillance, current_flight_views, corroborated_views, views, matched_gufis) = {
         let mut views = std::mem::take(&mut buffers.flight_views);
         let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
@@ -4599,11 +4633,13 @@ fn execute(
         let matched_gufis = std::cell::RefCell::new(Vec::<(u32, u128)>::new());
         let runtime_centre = runtime.centre;
         let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
-        // Whether the flight table holds a plan for an address, for the conflict alert's pairs of
-        // untracked aircraft (OA-CA-078): any plan that claims it, flying or not, of any centre.
+        // Whether a track has a plan, for the conflict alert's pairs of untracked aircraft
+        // (OA-CA-078): any plan that claims its address, flying or not, of any centre, or a live
+        // plan joined to it by its assigned beacon code (OA-FLT-083).
         let mut claimed = std::mem::take(&mut buffers.claimed);
         flight::claimed_addresses(&runtime.flights, &mut claimed);
-        let plan_joined = |address: u32| claimed.binary_search(&address).is_ok();
+        let join = &buffers.join;
+        let plan_joined = |address: u32| track_has_plan(&claimed, join, address);
         let flight_driver = &mut runtime.flights;
         let known_flights = &runtime.known_flights;
         let flight_liveness_now_ns = batch.receipt_ns;
@@ -5937,6 +5973,25 @@ pub fn regional_association_tally(
         .cloned())
 }
 
+/// Whether the track at `key` had a joined plan at the newest cutoff: a live plan states its
+/// address, or its assigned beacon code joined it to one (OA-FLT-083). False before the first
+/// frame. This is the question the conflict alert asks of a track with no plan to be left out
+/// by (row w2-72).
+pub fn regional_plan_joined(runtime: &RegionalRuntime, key: u32) -> bool {
+    runtime
+        .frame_buffers
+        .as_ref()
+        .is_some_and(|buffers| buffers.join.joined(key))
+}
+
+/// What the join of plans to tracks found at the newest cutoff, `None` before the first frame.
+pub fn regional_join_last(runtime: &RegionalRuntime) -> Option<crate::plan_join::JoinFrame> {
+    runtime
+        .frame_buffers
+        .as_ref()
+        .map(|buffers| buffers.join.last())
+}
+
 /// What the route conformance did on the newest cutoff, `None` when it is off (OA-REG-097).
 pub fn regional_route_conform_last(
     runtime: &RegionalRuntime,
@@ -6118,6 +6173,7 @@ mod transaction_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     mod alert_control_tests;
+    mod beacon_join_tests;
     mod block_overflow_tests;
     mod final_monitor_tests;
     mod flight_doubt_tests;
@@ -9575,10 +9631,13 @@ mod memory_guard_tests {
         // 512 bytes more than before the aircraft type (OA-FLT-072): 16 flight slots, each 32 bytes
         // larger (768 to 800). Another 256 for the liveness stamp (OA-REG-002): the same 16 slots,
         // each 16 bytes larger (800 to 816). Another 64 for the conflict alert's list of untracked
-        // aircraft (OA-CA-078): one u32 for each of the 16 track slots.
+        // aircraft (OA-CA-078): one u32 for each of the 16 track slots. Another 512 for the assigned
+        // beacon code and its stamp (OA-FLT-083): the same 16 flight slots, each 32 bytes larger (816
+        // to 848). The join's lists are reserved with the frame buffers at the first cutoff, so they
+        // are in neither count.
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_616_672, 64, 8_616_608)
+            (8_617_184, 64, 8_617_120)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -9637,7 +9696,8 @@ mod memory_guard_tests {
             prefault_all(&mut on).prefaulted_bytes + prefault_all(&mut *probe).prefaulted_bytes;
         // 256 bytes more for the liveness stamp: 16 flight slots of 16 bytes (OA-REG-002). Another 64
         // for the conflict alert's list of untracked aircraft: 16 track slots of 4 bytes (OA-CA-078).
-        assert_eq!((reserved, prefaulted), (9_067_104, 9_067_040));
+        // Another 512 for the beacon code and its stamp: 16 flight slots of 32 bytes (OA-FLT-083).
+        assert_eq!((reserved, prefaulted), (9_067_616, 9_067_552));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="

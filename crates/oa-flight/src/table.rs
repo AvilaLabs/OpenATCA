@@ -627,6 +627,7 @@ impl Digest {
         self.bytes(&f.dep);
         self.bytes(&f.arr);
         self.bytes(&f.aircraft_type);
+        self.bytes(&u16::to_le_bytes(f.beacon));
         self.bytes(&[f.n_views, f.doubt]);
         for v in f.views.iter().take(usize::from(f.n_views)) {
             self.bytes(&v.centre);
@@ -877,6 +878,9 @@ pub fn flights_check(t: &FlightTable) -> Result<(), FlightError> {
         }
         if f.aircraft_type != [0; 4] && !crate::apply::type_designator_valid(&f.aircraft_type) {
             return Err(inv("an aircraft type is blank or a valid designator"));
+        }
+        if f.beacon > crate::beacon::CODE_MAX {
+            return Err(inv("a beacon code is none or four octal digits"));
         }
         for (k, v) in f.views.iter().enumerate() {
             if k >= usize::from(f.n_views) {

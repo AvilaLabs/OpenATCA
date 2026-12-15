@@ -680,6 +680,7 @@ fn replay_sfdps_counted_inner(
                             interim: flight.interim,
                             requested: flight.requested,
                             aircraft_type: flight.aircraft_type,
+                            beacon: flight.beacon,
                             stamps: flight.stamps,
                             plan_state: oa_flight::view_of(&flight, &o.centre)
                                 .map(|view| view.state),

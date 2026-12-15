@@ -12,8 +12,8 @@ use oa_adsb::{
 };
 use oa_fixm::{new_events, Decoder, Field, Limits as FixmLimits};
 use oa_flight::{
-    Alt, ALT_NIL, ALT_SIMPLE, DOUBT_ALL, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT,
-    OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_INITIATE, OP_HO_TAKE, OP_HO_UPDATE,
+    Alt, ALT_NIL, ALT_SIMPLE, DOUBT_ALL, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE,
+    OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_INITIATE, OP_HO_TAKE, OP_HO_UPDATE,
     OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE,
 };
 use oa_flight_sfdps::{row_ops_with_doubt, AdapterStats as SfdpsAdapterStats, MAX_OPS_PER_MESSAGE};
@@ -2831,6 +2831,7 @@ fn adapt_sfdps_frame(
                 arr: op.arr,
                 doubt: op.doubt,
                 aircraft_type: op.aircraft_type,
+                beacon: op.beacon,
             }) {
                 Some((operation, address)) => {
                     let Some(source_ns) = op.ts_ms.checked_mul(1_000_000) else {
@@ -3066,6 +3067,7 @@ struct NormalizedFlightOperationInput {
     arr: [u8; 12],
     doubt: u8,
     aircraft_type: [u8; 4],
+    beacon: u16,
 }
 
 fn normalized_flight_operation(
@@ -3085,6 +3087,7 @@ fn normalized_flight_operation(
         arr,
         doubt,
         aircraft_type,
+        beacon,
     } = input;
     let op = match kind {
         OP_SET_PLAN if valid_padded_code(&plan_id) => FlightOperation::SetPlan {
@@ -3118,6 +3121,9 @@ fn normalized_flight_operation(
             FlightOperation::SetAircraftType {
                 code: aircraft_type,
             }
+        }
+        OP_BEACON if beacon != 0 && beacon <= crate::input::MAX_SQUAWK => {
+            FlightOperation::SetBeacon { code: beacon }
         }
         OP_DOUBT if doubt != 0 && doubt & !DOUBT_ALL == 0 => {
             FlightOperation::SetDoubt { mask: doubt }
@@ -3542,6 +3548,12 @@ fn append_recorded_event_payload(
                         return Err(AdapterError::InvalidField);
                     }
                     write!(out, "\tTYPE\t{}", ascii_trimmed(&code)?)
+                }
+                FlightOperation::SetBeacon { code } => {
+                    let text = crate::input::squawk_octal_text(code)
+                        .filter(|_| code != 0)
+                        .ok_or(AdapterError::InvalidField)?;
+                    write!(out, "\tBEACON\t{text}")
                 }
                 FlightOperation::SetDoubt { mask } => {
                     if mask == 0 || mask & !DOUBT_ALL != 0 {
@@ -4357,6 +4369,7 @@ mod tests {
             arr: [0; 12],
             doubt: 0,
             aircraft_type: [0; 4],
+            beacon: 0,
         });
         assert_eq!(
             set,
@@ -4384,6 +4397,7 @@ mod tests {
             arr: [0; 12],
             doubt: 0,
             aircraft_type: [0; 4],
+            beacon: 0,
         });
         assert_eq!(block, None);
         let initiation = normalized_flight_operation(NormalizedFlightOperationInput {
@@ -4399,6 +4413,7 @@ mod tests {
             arr: [0; 12],
             doubt: 0,
             aircraft_type: [0; 4],
+            beacon: 0,
         });
         assert_eq!(
             initiation,
@@ -4434,6 +4449,7 @@ mod tests {
             arr: [0; 12],
             doubt: 0,
             aircraft_type: [0; 4],
+            beacon: 0,
         };
         let unit = *b"ZJX\0";
         let mut with_sector = [0u8; 8];
@@ -4494,6 +4510,7 @@ mod tests {
             arr: [0; 12],
             doubt,
             aircraft_type: [0; 4],
+            beacon: 0,
         };
         assert_eq!(
             normalized_flight_operation(input(oa_flight::DOUBT_OWNER | oa_flight::DOUBT_HANDOFF)),
@@ -4522,6 +4539,7 @@ mod tests {
             arr: [0; 12],
             doubt: 0,
             aircraft_type,
+            beacon: 0,
         };
         assert_eq!(
             normalized_flight_operation(input(*b"B738")),

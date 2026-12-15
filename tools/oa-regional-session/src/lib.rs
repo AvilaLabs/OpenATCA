@@ -90,6 +90,9 @@ pub mod operator;
 mod operator_frames;
 mod operator_journal;
 pub mod performance;
+pub mod plan_join;
+#[cfg(test)]
+mod plan_join_tests;
 pub mod probe_cycle;
 mod probe_grid;
 mod probe_segments;

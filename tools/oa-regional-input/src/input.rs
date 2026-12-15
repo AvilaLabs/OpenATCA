@@ -197,6 +197,11 @@ pub enum FlightOperation {
     SetAircraftType {
         code: [u8; 4],
     },
+    /// The beacon (Mode 3/A) code assigned to the plan, as the number its four octal digits make
+    /// (OA-FLT-083). The flight table refuses 0000 and counts it.
+    SetBeacon {
+        code: u16,
+    },
     /// The flight source still reports the flight at the event's source time (`oa_flight::OP_LIVE`,
     /// OA-REG-002). It carries no plan field: the flight table applies it only when its time is
     /// 10 s or more after the last one applied.
@@ -729,6 +734,9 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
         "LIVE" if parts.len() == 10 => FlightOperation::Live,
         "TYPE" if parts.len() == 11 => FlightOperation::SetAircraftType {
             code: field::<4>(part(parts, 10)?)?,
+        },
+        "BEACON" if parts.len() == 11 => FlightOperation::SetBeacon {
+            code: parse_squawk(part(parts, 10)?)?,
         },
         "DOUBT" if parts.len() == 11 => FlightOperation::SetDoubt {
             mask: match part(parts, 10)?.parse::<u8>() {
@@ -1660,6 +1668,41 @@ mod tests {
                 code: *b"b738",
             });
         assert!(serialize_recorded_events(&[bad]).is_err());
+    }
+
+    // REQ: OA-FLT-083
+    #[test]
+    fn a_beacon_line_parses_round_trips_and_a_bad_one_is_refused() {
+        let line = "v1\t2000000000\t1000000000\t7\tFLIGHT\t00000000000000000000000000000001\t000000\tZAU\tFLIGHT\tBEACON\t4123";
+        let event = parse_event_line(line).unwrap();
+        assert!(matches!(
+            event.kind,
+            crate::input::EventKind::Flight(crate::input::FlightOperation::SetBeacon {
+                code: 0o4123
+            })
+        ));
+        let serialized = serialize_recorded_events(&[event]).unwrap();
+        let row = serialized.split_terminator('\n').nth(1).unwrap();
+        assert!(row.ends_with("\tBEACON\t4123"), "{row}");
+        assert_eq!(parse_event_line(row).unwrap(), event);
+        // A digit above 7, a short or long code, a missing value and an extra part are not a beacon
+        // line.
+        for bad in [
+            line.replace("4123", "4128"),
+            line.replace("4123", "412"),
+            line.replace("4123", "41234"),
+            line.replace("\t4123", ""),
+            format!("{line}\tX"),
+        ] {
+            assert!(parse_event_line(&bad).is_err(), "{bad}");
+        }
+        // 0000 and a code over 7777 are not written either.
+        for code in [0, 0o10000] {
+            let mut bad = event;
+            bad.kind =
+                crate::input::EventKind::Flight(crate::input::FlightOperation::SetBeacon { code });
+            assert!(serialize_recorded_events(&[bad]).is_err(), "{code}");
+        }
     }
 
     #[test]

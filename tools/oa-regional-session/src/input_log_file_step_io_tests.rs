@@ -153,6 +153,10 @@ fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
 // the log, the audit chain and evidence-000005 are unchanged.
 // Re-recorded again (15 Dec 2026, OA-CA-078) for the frame's `untracked_pairs` field, which the same digest hashes;
 // the log, the audit chain and evidence-000005 are unchanged.
+// Re-recorded again for the beacon operation (OA-FLT-083): the frame text prints the flight statistics, whose refusal
+// table gained 13 slots (the operation count 21 to 22). With the last 13 values of that one array left out of the text
+// the digests of the row above are reproduced (checked); only the evidence digests move, the log and the audit chain
+// do not.
 // REQ: OA-REG-097
 #[test]
 fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_moved() {
@@ -162,7 +166,7 @@ fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_mo
         owned(&[
             audit,
             ("run.log", "c30bcd7739b862cb"),
-            ("run.log.evidence", "4c39b0c50f25e788"),
+            ("run.log.evidence", "0f87a0cb169ef4ab"),
         ])
     );
     assert_eq!(
@@ -170,8 +174,8 @@ fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_mo
         owned(&[
             audit,
             ("evidence-000005.gz", "458c5a203299dd32"),
-            ("evidence-000006.gz", "266139af277e41ac"),
-            ("evidence-000007.gz", "a4b04a2c0538e966"),
+            ("evidence-000006.gz", "c8c9ddd143cd37fb"),
+            ("evidence-000007.gz", "99a75b2c74ccd30e"),
             ("log-000005.gz", "c4a301db77b1ff05"),
             ("log-000006.gz", "89630f65057ab43c"),
             ("log-000007.gz", "6bc165f39bfc9c74"),

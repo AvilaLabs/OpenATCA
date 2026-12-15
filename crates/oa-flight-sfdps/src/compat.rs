@@ -15,10 +15,10 @@ use oa_fixm::{
     STATUS_ACTIVE, STATUS_CANCELLED, STATUS_COMPLETED, STATUS_DROPPED, STATUS_PROPOSED,
 };
 use oa_flight::{
-    Op, Outcome, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT,
-    OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE,
-    OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_NAMES, OP_OWNER, OP_REQUEST, OP_SET_PLAN, R_COUNT,
-    R_NAMES,
+    Op, Outcome, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART,
+    OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE,
+    OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_NAMES, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
+    R_COUNT, R_NAMES,
 };
 
 pub const COMPATIBILITY_HEADER: &str = "H2-COMPATIBILITY-1\tscope=SFDPS-decoder-adapter-replay-compatibility\tindependent_predictions=not-measured\tindependent_agreement_denominator=not-observable";
@@ -325,6 +325,14 @@ fn expected_contributors(events: &Events, row: usize) -> [u64; OP_COUNT] {
     }
     if valid(Field::AircraftAddress) && events.address.get(row).is_some() {
         add(OP_ADDRESS, mask(&[Field::AircraftAddress]));
+    }
+    if valid(Field::Beacon)
+        && events
+            .beacon
+            .get(row)
+            .is_some_and(|&column| crate::adapter::beacon_from_digits(column).is_some())
+    {
+        add(OP_BEACON, mask(&[Field::Beacon]));
     }
     let identity_fields = [Field::Callsign, Field::Departure, Field::Arrival]
         .into_iter()
@@ -1298,6 +1306,7 @@ mod tests {
             Field::Departure,
             Field::Arrival,
             Field::AircraftAddress,
+            Field::Beacon,
         ];
         let mut events = source_row(0, &[]);
         events.present[0] &= !(1u64 << Field::HandoffEvent as u8);
@@ -1315,6 +1324,8 @@ mod tests {
         events.departure.push(*b"KJFK\0\0\0\0\0\0\0\0");
         events.arrival.push(*b"KBOS\0\0\0\0\0\0\0\0");
         events.address.push(0x123456);
+        // The four octal digits 4123, read as the decimal number the decoder holds.
+        events.beacon.push(4123);
 
         let mut adapter = AdapterStats::default();
         let mut ops = Vec::new();
@@ -1330,6 +1341,7 @@ mod tests {
             OP_REQUEST,
             OP_IDENTITY,
             OP_ADDRESS,
+            OP_BEACON,
         ] {
             assert_eq!(compat.expected_ops[usize::from(kind)], 1);
             assert_eq!(compat.emitted_ops[usize::from(kind)], 1);

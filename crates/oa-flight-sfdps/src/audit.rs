@@ -72,6 +72,8 @@ pub struct StateProjection {
     pub requested: Alt,
     /// The aircraft type designator held after the operation, zero padded; all zero when none.
     pub aircraft_type: [u8; 4],
+    /// The beacon code held after the operation, as a number; 0 when none.
+    pub beacon: u16,
     pub stamps: [Stamp; F_COUNT],
     pub plan_state: Option<u8>,
 }
@@ -401,7 +403,7 @@ mod encoding_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod counter_tests {
     use super::*;
-    use oa_flight::{key_gufi, OP_LIVE, OP_OWNER, OP_TYPE};
+    use oa_flight::{key_gufi, OP_BEACON, OP_LIVE, OP_OWNER, OP_TYPE};
 
     fn op(outcome: Outcome, kind: u8) -> Observation {
         Observation::Operation(OperationObservation {
@@ -435,6 +437,7 @@ mod counter_tests {
                 arr: [0; 12],
                 doubt: 0,
                 aircraft_type: [0; 4],
+                beacon: 0,
             },
             outcome,
             state: None,
@@ -491,21 +494,25 @@ mod counter_tests {
             limits: AuditLimits {
                 frames: 1,
                 rows: 1,
-                events: 4,
+                events: 5,
             },
             stats: AuditStats::default(),
             inputs: Vec::new(),
             sink: &mut sink,
         };
-        assert_eq!(usize::from(OP_LIVE) + 1, OP_COUNT);
+        assert_eq!(usize::from(OP_BEACON) + 1, OP_COUNT);
         audit_emit(&mut audit, op(Outcome::Applied, OP_TYPE)).unwrap();
         audit_emit(&mut audit, op(Outcome::Refused(2), OP_TYPE)).unwrap();
         assert_eq!(audit.stats.operations_applied[usize::from(OP_TYPE)], 1);
         assert_eq!(audit.stats.operations_refused[usize::from(OP_TYPE)][2], 1);
         assert_eq!(audit.stats.operations_applied[usize::from(OP_TYPE) - 1], 0);
-        // The liveness operation is the last code and has its own counters.
+        // The liveness operation and the beacon operation have their own counters, the beacon
+        // operation the last.
         audit_emit(&mut audit, op(Outcome::Applied, OP_LIVE)).unwrap();
         audit_emit(&mut audit, op(Outcome::Unchanged, OP_LIVE)).unwrap();
+        assert_eq!(audit.stats.operations_applied[usize::from(OP_LIVE)], 1);
+        audit_emit(&mut audit, op(Outcome::Applied, OP_BEACON)).unwrap();
+        assert_eq!(audit.stats.operations_applied[usize::from(OP_BEACON)], 1);
         assert_eq!(audit.stats.operations_applied[usize::from(OP_LIVE)], 1);
         assert_eq!(audit.stats.operations_applied[usize::from(OP_TYPE)], 1);
     }

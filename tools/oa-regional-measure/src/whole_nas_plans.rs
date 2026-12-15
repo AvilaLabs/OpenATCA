@@ -144,6 +144,45 @@ pub struct RouteTextReport {
     pub association: Option<oa_regional_session::probe_cycle::ProbeTally>,
 }
 
+/// The report lines of the join of plans to tracks by address and by assigned beacon code
+/// (OA-FLT-083): distinct plans over the run, the codes that joined nothing and why, the joins that
+/// ended by cause, and the plans whose code alone would have picked another track than their
+/// address, with the first of them listed.
+fn join_lines(j: &oa_regional_session::plan_join::JoinTally) -> String {
+    let mut out = format!(
+        "beacon join (OA-FLT-083; distinct live plans of the run's own centre, a track joined by the Mode S address, by the assigned beacon code, or both): plans live {}, with an assigned code {}, joined by address {}, joined by code {}, joined by both {}\n\
+         \x20 codes refused: ambiguous (two plans hold it or two tracks report it) {}, plans holding a non-discrete code {} (distinct codes {}), conflicts (a code join an address join refused) {}\n\
+         \x20 code joins made {} (track-frames), ended: plan dropped {}, code changed {}, stale {}, track gone {}, other {}\n\
+         \x20 plans with an address and a code {}: the code alone picks the track the address picks {}, another track (a wrong join) {}, no track at the address to compare {}\n",
+        j.plans.len(),
+        j.plans_with_code.len(),
+        j.by_address.len(),
+        j.by_code.len(),
+        j.by_both.len(),
+        j.ambiguous_codes.len(),
+        j.refused_plans.len(),
+        j.refused_codes.len(),
+        j.conflicts.len(),
+        j.code_joins_made,
+        j.ended_plan_dropped,
+        j.ended_code_changed,
+        j.ended_stale,
+        j.ended_track_gone,
+        j.ended_other,
+        j.plans_with_both.len(),
+        j.both_agree.len(),
+        j.both_disagree.len(),
+        j.both_unverifiable.len(),
+    );
+    for d in &j.disagreements {
+        out.push_str(&format!(
+            "\x20   wrong join: plan {:032x} address {:06X} code {:04o}: {}\n",
+            d.gufi, d.address, d.code, d.reason
+        ));
+    }
+    out
+}
+
 /// The report lines of the liveness operations and of what the probe answered a flight with a
 /// derived leg (OA-REG-002, OA-REG-073).
 fn live_lines(a: &oa_regional_session::probe_cycle::ProbeTally) -> String {
@@ -361,6 +400,9 @@ pub fn route_text_lines(r: &RouteTextReport) -> String {
             a.derived_cursor.len(),
             a.probed.len(),
         ));
+    }
+    if let Some(a) = &r.association {
+        out.push_str(&join_lines(&a.join));
     }
     if let Some(a) = &r.association {
         out.push_str(&probe_reason_lines(a));

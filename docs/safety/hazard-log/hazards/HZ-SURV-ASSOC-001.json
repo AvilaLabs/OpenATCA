@@ -81,12 +81,17 @@
     "OA-DSP-119",
     "OA-DSP-131",
     "OA-TRK-443",
-    "OA-TRK-445"
+    "OA-TRK-445",
+    "OA-FLT-083"
   ],
   "source_refs": [
     {
       "document": "docs/requirements/tracking.md",
       "locator": "OA-TRK-001 through OA-TRK-326 in the owning functional sections"
+    },
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-083"
     }
   ],
   "verification_refs": [
@@ -819,6 +824,16 @@
       "requirement_id": "OA-TRK-445",
       "file": "crates/oa-scope-replay/tests/outage_drill.rs",
       "test_name": "a_radar_whose_registration_is_not_converging_appears_on_a_fresh_scope_with_its_count"
+    },
+    {
+      "requirement_id": "OA-FLT-083",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "the_address_join_wins_when_the_code_picks_another_track"
+    },
+    {
+      "requirement_id": "OA-FLT-083",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "two_plans_on_one_code_join_nothing_and_are_counted"
     }
   ],
   "proof_refs": [

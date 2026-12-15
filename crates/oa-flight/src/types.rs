@@ -157,8 +157,10 @@ pub const F_TYPE: usize = 7;
 /// The newest source message time counted as the flight source still holding the flight
 /// ([`OP_LIVE`]); it is no plan field.
 pub const F_LIVE: usize = 8;
+/// The assigned beacon (Mode 3/A) code ([`OP_BEACON`]).
+pub const F_BEACON: usize = 9;
 /// Number of stamped fields.
-pub const F_COUNT: usize = 9;
+pub const F_COUNT: usize = 10;
 
 /// One flight's record.
 // A3 exception, recorded: one array of structs, because every operation reads and writes several
@@ -199,6 +201,10 @@ pub struct Flight {
     /// The ICAO aircraft type designator (Doc 8643), upper case, zero padded; all zero when not
     /// stated. Never inferred from the callsign or the address.
     pub aircraft_type: [u8; 4],
+    /// The beacon (Mode 3/A) code assigned to the plan, as the number the four octal digits make
+    /// (octal 4123 is 0o4123); 0 when not stated. A code is never a plan's identity: it is held,
+    /// not checked for being discrete here (OA-FLT-083).
+    pub beacon: u16,
     pub views: [View; MAX_VIEWS],
     /// Stamps by `F_*`.
     pub stamps: [Stamp; F_COUNT],
@@ -208,7 +214,7 @@ pub struct Flight {
     pub last_avail_ms: i64,
 }
 // Budget: held once per flight (tens of thousands live); read and written by every operation.
-const _: () = assert!(core::mem::size_of::<Flight>() == 816);
+const _: () = assert!(core::mem::size_of::<Flight>() == 848);
 
 /// The slot of a flight not in use.
 pub const FLIGHT_FREE: Flight = Flight {
@@ -249,6 +255,7 @@ pub const FLIGHT_FREE: Flight = Flight {
     n_views: 0,
     doubt: 0,
     aircraft_type: [0; 4],
+    beacon: 0,
     views: [View {
         centre: [0; 4],
         state: ST_NONE,
@@ -308,12 +315,15 @@ pub const OP_TYPE: u8 = 19;
 /// later than the time of the last one applied; an earlier, equal or nearer time restates and
 /// changes nothing, and never moves the stamp back.
 pub const OP_LIVE: u8 = 20;
+/// The beacon code assigned to the plan (`Op::beacon`): one to 0o7777. A restated value changes
+/// nothing; a later one replaces it (OA-FLT-083).
+pub const OP_BEACON: u8 = 21;
 /// The least gap, in milliseconds, between two applied [`OP_LIVE`] times of a flight. Ours: it
 /// keeps the operations near one per flight per 10 s while a flight lease is 120 s, and a flight
 /// source message comes every 11.0 s at the median and 34.5 s at the 95th percentile.
 pub const LIVE_STEP_MS: i64 = 10_000;
 /// Number of operation codes.
-pub const OP_COUNT: usize = 21;
+pub const OP_COUNT: usize = 22;
 
 /// Display names, indexed by operation code.
 pub const OP_NAMES: [&str; OP_COUNT] = [
@@ -338,6 +348,7 @@ pub const OP_NAMES: [&str; OP_COUNT] = [
     "doubt",
     "aircraft_type",
     "live",
+    "beacon",
 ];
 
 /// One operation on a flight, as plain data. A7.2: cold struct, size guard waived (built and
@@ -369,6 +380,8 @@ pub struct Op {
     pub doubt: u8,
     /// The type designator for [`OP_TYPE`], zero padded.
     pub aircraft_type: [u8; 4],
+    /// The code for [`OP_BEACON`].
+    pub beacon: u16,
 }
 
 /// Why an operation was refused.

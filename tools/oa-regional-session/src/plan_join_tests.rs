@@ -1,0 +1,533 @@
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
+//! The join of flight plans to tracks by address and by assigned beacon code (OA-FLT-083).
+
+use crate::flight::{
+    flight_apply_event, flight_driver_new_bounded, FlightDriver, FlightDriverConfig,
+};
+use crate::input::{EventKind, FlightOperation, Identity, NormalizedEvent, SourceKind};
+use crate::plan_join::{CodeState, JoinFrame, JoinTally, PlanJoin, TrackCode, LIST_MAX, NO_SLOT};
+
+const CENTRE: [u8; 4] = *b"ZAU1";
+
+fn driver(capacity: usize) -> FlightDriver {
+    flight_driver_new_bounded(
+        FlightDriverConfig {
+            flight_capacity: capacity,
+            refusal_log_capacity: capacity,
+            conflict_log_capacity: capacity,
+        },
+        64,
+    )
+    .expect("bounded driver config is valid")
+}
+
+/// A flight event of the facility's centre at `ms` of source time.
+fn event(gufi: u128, address: u32, ms: i64, operation: FlightOperation) -> NormalizedEvent {
+    NormalizedEvent {
+        source_message_id: None,
+        receipt_ns: ms * 1_000_000,
+        input_receipt_ns: ms * 1_000_000,
+        source_ns: ms * 1_000_000,
+        sequence: u64::try_from(ms).unwrap_or(0),
+        source: SourceKind::Flight,
+        identity: Identity {
+            flight_gufi: gufi,
+            aircraft_address: address,
+        },
+        centre: CENTRE,
+        kind: EventKind::Flight(operation),
+    }
+}
+
+/// The flights of a test and the time of their last operation.
+struct Plans {
+    d: FlightDriver,
+    ms: i64,
+    capacity: u32,
+}
+
+impl Plans {
+    fn new() -> Self {
+        Self::with_capacity(16)
+    }
+
+    fn with_capacity(capacity: u32) -> Self {
+        Self {
+            d: driver(capacity as usize),
+            ms: 1_000,
+            capacity,
+        }
+    }
+
+    fn apply(&mut self, gufi: u128, address: u32, operation: FlightOperation) {
+        self.ms += 1_000;
+        flight_apply_event(&mut self.d, &event(gufi, address, self.ms, operation))
+            .expect("whole-millisecond stamps");
+    }
+
+    /// An active plan of flight `gufi`, with the address and the code it states, if any.
+    fn plan(&mut self, gufi: u128, address: Option<u32>, code: Option<u16>) {
+        let mut plan_id = *b"PLAN00000000";
+        plan_id[4..].copy_from_slice(format!("{gufi:08}").as_bytes());
+        self.apply(gufi, 0, FlightOperation::SetPlan { plan_id, status: 2 });
+        if let Some(address) = address {
+            self.apply(gufi, address, FlightOperation::SetAddress);
+        }
+        if let Some(code) = code {
+            self.apply(gufi, 0, FlightOperation::SetBeacon { code });
+        }
+    }
+
+    fn slot_of(&self, gufi: u128) -> u32 {
+        (0..self.capacity)
+            .find(|&slot| crate::flight::plan_gufi(&self.d, slot) == Some(gufi))
+            .expect("the flight is in the table")
+    }
+}
+
+fn track(key: u32, code: u16) -> TrackCode {
+    TrackCode {
+        key,
+        code,
+        state: CodeState::Current,
+    }
+}
+
+fn silent(key: u32) -> TrackCode {
+    TrackCode {
+        key,
+        code: 0,
+        state: CodeState::None,
+    }
+}
+
+/// One cutoff: the tracks, and the join they and the plans make.
+fn frame(
+    join: &mut PlanJoin,
+    plans: &Plans,
+    tracks: &[TrackCode],
+    tally: Option<&mut JoinTally>,
+) -> JoinFrame {
+    let into = join.tracks_mut();
+    into.extend_from_slice(tracks);
+    join.compute(&plans.d, CENTRE, tally)
+}
+
+fn join() -> PlanJoin {
+    PlanJoin::new(16, 16)
+}
+
+const A: u32 = 0x00ab_0001;
+const B: u32 = 0x00ab_0002;
+const C: u32 = 0x00ab_0003;
+const CODE: u16 = 0o4123;
+
+// Derivation: plan 1 states no address and the discrete code 4123; the track at B reports 4123 and
+// nothing else does. The track joins the plan by code; a track that reports another code, and
+// the plan's own place in the table, do not.
+// REQ: OA-FLT-083
+#[test]
+fn a_discrete_code_one_plan_holds_and_one_track_reports_joins() {
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    let mut j = join();
+    let f = frame(&mut j, &plans, &[track(B, CODE), track(C, 0o2222)], None);
+    assert_eq!((f.by_code, f.by_address, f.by_both, f.joined), (1, 0, 0, 1));
+    assert!(j.joined(B));
+    assert!(!j.joined(C));
+    assert_eq!(j.plan_of(B), Some(plans.slot_of(1)));
+    assert_eq!(j.row(B).unwrap().by_address, NO_SLOT);
+    assert_eq!(j.code_joins().len(), 1);
+    assert_eq!(f.ambiguous_codes + f.conflicts + f.refused_plans, 0);
+}
+
+// Derivation: each code that is not discrete, held by the one plan and reported by the one track,
+// joins nothing: 1200, 7000 and 4100, 2200 (ending 00), 7500, 7600 and 7700. Both sides are
+// counted as refused. A reserved code of Table A-1 that does not end in 00 (4401, 7777, 1255) is
+// refused the same way.
+// REQ: OA-FLT-083
+#[test]
+fn each_non_discrete_code_is_refused() {
+    for code in [
+        0o1200, 0o7000, 0o4100, 0o2200, 0o0100, 0o7500, 0o7600, 0o7700, 0o4401, 0o7777, 0o1255,
+    ] {
+        let mut plans = Plans::new();
+        plans.plan(1, None, Some(code));
+        let mut j = join();
+        let mut tally = JoinTally::default();
+        let f = frame(&mut j, &plans, &[track(B, code)], Some(&mut tally));
+        assert_eq!(f.by_code, 0, "{code:04o} joined");
+        assert!(!j.joined(B), "{code:04o} joined");
+        assert_eq!((f.refused_plans, f.refused_tracks), (1, 1), "{code:04o}");
+        assert!(tally.refused_codes.contains(&code));
+    }
+}
+
+// Derivation: two live plans hold 4123 and one track reports it: the code is ambiguous and joins
+// nothing, and the one plan that holds a different code still joins its own track.
+// REQ: OA-FLT-083
+#[test]
+fn two_plans_on_one_code_join_nothing_and_are_counted() {
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    plans.plan(2, None, Some(CODE));
+    plans.plan(3, None, Some(0o2345));
+    let mut j = join();
+    let mut tally = JoinTally::default();
+    let f = frame(
+        &mut j,
+        &plans,
+        &[track(A, CODE), track(B, 0o2345)],
+        Some(&mut tally),
+    );
+    assert_eq!(f.ambiguous_codes, 1);
+    assert!(!j.joined(A));
+    assert!(j.joined(B));
+    assert_eq!(f.by_code, 1);
+    assert_eq!(tally.ambiguous_codes.len(), 1);
+}
+
+// Derivation: one plan holds 4123 and two tracks report it: ambiguous, nothing joins, counted once.
+// A code two tracks report that no plan holds is not counted: nothing was left unjoined by it.
+// REQ: OA-FLT-083
+#[test]
+fn two_tracks_on_one_code_join_nothing_and_are_counted() {
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    let mut j = join();
+    let f = frame(
+        &mut j,
+        &plans,
+        &[
+            track(A, CODE),
+            track(B, CODE),
+            track(C, 0o3333),
+            track(0x00ab_0004, 0o3333),
+        ],
+        None,
+    );
+    assert_eq!(f.ambiguous_codes, 1);
+    assert_eq!((f.by_code, f.joined), (0, 0));
+}
+
+// Derivation: one plan holds 4123. The track at A last gave 4123 longer ago than the bound and the
+// track at B gives it now: the code is held twice, so it is ambiguous and joins nothing, though B is
+// the only current report; a code only a stale track holds is no join and no ambiguity. A track whose
+// two sources are at odds holds no code, so it neither joins nor counts against another.
+// REQ: OA-FLT-083
+#[test]
+fn a_track_that_still_holds_the_code_stale_makes_it_ambiguous() {
+    let stale = |key| TrackCode {
+        key,
+        code: CODE,
+        state: CodeState::Stale,
+    };
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    let mut j = join();
+    let f = frame(&mut j, &plans, &[stale(A), track(B, CODE)], None);
+    assert_eq!(
+        (f.ambiguous_codes, f.by_code, f.tracks_with_code),
+        (1, 0, 1)
+    );
+    assert!(!j.joined(B));
+    let f = frame(&mut j, &plans, &[stale(A)], None);
+    assert_eq!(
+        (f.ambiguous_codes, f.by_code, f.tracks_with_code),
+        (0, 0, 0)
+    );
+    let odds = TrackCode {
+        key: A,
+        code: CODE,
+        state: CodeState::Conflict,
+    };
+    let f = frame(&mut j, &plans, &[odds, track(B, CODE)], None);
+    assert_eq!((f.ambiguous_codes, f.by_code), (0, 1));
+    assert!(j.joined(B));
+}
+
+// Derivation: plan 1 states address A and code 4123. The track at A reports 2222 and the track at B
+// reports 4123, so the code alone picks B and the address picks A. The address stands: A is joined
+// by address, B is not joined, the disagreement is counted as a conflict and listed with its
+// reason. A second case: plan 2 holds code 3333 and no address, and the track at A reports 3333,
+// but A is plan 3's by address: the code join is refused, and A stays plan 3's.
+// REQ: OA-FLT-083
+#[test]
+fn the_address_join_wins_when_the_code_picks_another_track() {
+    let mut plans = Plans::new();
+    plans.plan(1, Some(A), Some(CODE));
+    let mut j = join();
+    let mut tally = JoinTally::default();
+    let tracks = [track(A, 0o2222), track(B, CODE)];
+    let f = frame(&mut j, &plans, &tracks, Some(&mut tally));
+    assert_eq!((f.by_address, f.by_code, f.conflicts), (1, 0, 1));
+    assert_eq!(
+        (f.both_agree, f.both_disagree, f.both_unverifiable),
+        (0, 1, 0)
+    );
+    assert_eq!(j.plan_of(A), Some(plans.slot_of(1)));
+    assert!(!j.joined(B));
+    assert_eq!(tally.disagreements.len(), 1);
+    let listed = &tally.disagreements[0];
+    assert_eq!((listed.gufi, listed.address, listed.code_track), (1, A, B));
+    assert!(
+        listed.reason.contains("current code 2222"),
+        "{}",
+        listed.reason
+    );
+
+    let mut plans = Plans::new();
+    plans.plan(3, Some(A), None);
+    plans.plan(2, None, Some(0o3333));
+    let mut j = join();
+    let f = frame(&mut j, &plans, &[track(A, 0o3333)], None);
+    assert_eq!((f.by_address, f.by_code, f.conflicts), (1, 0, 1));
+    assert_eq!(j.plan_of(A), Some(plans.slot_of(3)));
+}
+
+// Derivation: plan 1 states address A and code 4123 and the track at A reports 4123: both joins are
+// the one plan and the code alone agrees with the address. A plan whose address names no live
+// track joins by code and is counted as one the address cannot check.
+// REQ: OA-FLT-083
+#[test]
+fn a_code_that_agrees_with_the_address_is_a_join_by_both() {
+    let mut plans = Plans::new();
+    plans.plan(1, Some(A), Some(CODE));
+    plans.plan(2, Some(C), Some(0o2345));
+    let mut j = join();
+    let f = frame(&mut j, &plans, &[track(A, CODE), track(B, 0o2345)], None);
+    assert_eq!((f.by_address, f.by_code, f.by_both), (1, 2, 1));
+    assert_eq!(
+        (f.both_agree, f.both_disagree, f.both_unverifiable),
+        (1, 0, 1)
+    );
+    assert_eq!(f.plans_with_both, 2);
+    assert_eq!(f.conflicts, 0);
+    assert_eq!(j.plan_of(B), Some(plans.slot_of(2)));
+}
+
+// Derivation: an address two live plans state joins no plan by address, but the aircraft has a
+// plan, so the track is joined for the conflict alert; a track with a plan of nobody's address and
+// no code is not.
+// REQ: OA-FLT-083
+#[test]
+fn an_address_two_plans_state_is_a_plan_held_but_no_address_join() {
+    let mut plans = Plans::new();
+    plans.plan(1, Some(A), None);
+    plans.plan(2, Some(A), None);
+    let mut j = join();
+    let f = frame(&mut j, &plans, &[silent(A), silent(B)], None);
+    assert_eq!((f.by_address, f.joined), (0, 1));
+    assert!(j.joined(A));
+    assert_eq!(j.row(A).unwrap().address_claims, 2);
+    assert!(!j.joined(B));
+    assert_eq!(j.plan_of(A), None);
+}
+
+// Derivation: frame 1 joins plan 1 to the track at B by 4123. In frame 2 the track reports 5555
+// (not stale, not gone): the join is gone in that frame and counted once as the code changed. In
+// frame 3 the code is back: it joins again, and a join made again is not an end.
+// REQ: OA-FLT-083
+#[test]
+fn a_code_change_ends_the_join_at_the_next_frame() {
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    let mut j = join();
+    let mut tally = JoinTally::default();
+    assert_eq!(
+        frame(&mut j, &plans, &[track(B, CODE)], Some(&mut tally)).by_code,
+        1
+    );
+    let f = frame(&mut j, &plans, &[track(B, 0o5555)], Some(&mut tally));
+    assert_eq!((f.by_code, f.ended_code_changed), (0, 1));
+    assert!(!j.joined(B));
+    let f = frame(&mut j, &plans, &[track(B, 0o5555)], Some(&mut tally));
+    assert_eq!(f.ended_code_changed, 0);
+    let f = frame(&mut j, &plans, &[track(B, CODE)], Some(&mut tally));
+    assert_eq!((f.by_code, f.ended_code_changed), (1, 0));
+    assert_eq!(tally.code_joins_made, 2);
+    assert_eq!(tally.ended_code_changed, 1);
+}
+
+// Derivation: the track keeps reporting 4123, but the report is older than the bound at frame 2: the
+// join ends as stale, with the code unchanged. A code that stopped being held at all is a change.
+// REQ: OA-FLT-083
+#[test]
+fn a_stale_code_ends_the_join() {
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    let mut j = join();
+    assert_eq!(frame(&mut j, &plans, &[track(B, CODE)], None).by_code, 1);
+    let stale = TrackCode {
+        key: B,
+        code: CODE,
+        state: CodeState::Stale,
+    };
+    let f = frame(&mut j, &plans, &[stale], None);
+    assert_eq!((f.by_code, f.ended_stale, f.ended_code_changed), (0, 1, 0));
+    assert!(!j.joined(B));
+    // Back to current and away to none: a code no longer held is a code changed away.
+    assert_eq!(frame(&mut j, &plans, &[track(B, CODE)], None).by_code, 1);
+    let f = frame(&mut j, &plans, &[silent(B)], None);
+    assert_eq!((f.ended_code_changed, f.ended_stale), (1, 0));
+    // Two sources at odds is not a code either.
+    assert_eq!(frame(&mut j, &plans, &[track(B, CODE)], None).by_code, 1);
+    let odds = TrackCode {
+        key: B,
+        code: CODE,
+        state: CodeState::Conflict,
+    };
+    let f = frame(&mut j, &plans, &[odds], None);
+    assert_eq!((f.by_code, f.ended_code_changed), (0, 1));
+}
+
+// Derivation: the join ends the frame after its plan is dropped, completed or cancelled, or its
+// code changes; the track that is gone ends it too. Each is counted under its own cause.
+// REQ: OA-FLT-083
+#[test]
+fn a_dropped_plan_ends_the_join_and_so_does_each_other_end_of_it() {
+    for (label, ending) in [
+        ("drop", Some(FlightOperation::Drop)),
+        ("complete", Some(FlightOperation::Complete)),
+        ("cancel", Some(FlightOperation::Cancel)),
+    ] {
+        let mut plans = Plans::new();
+        plans.plan(1, None, Some(CODE));
+        let mut j = join();
+        assert_eq!(
+            frame(&mut j, &plans, &[track(B, CODE)], None).by_code,
+            1,
+            "{label}"
+        );
+        plans.apply(1, 0, ending.unwrap());
+        let f = frame(&mut j, &plans, &[track(B, CODE)], None);
+        assert_eq!((f.by_code, f.ended_plan_dropped), (0, 1), "{label}");
+        assert!(!j.joined(B), "{label}");
+        assert_eq!(f.plans_live, 0, "{label}");
+    }
+    // The plan is recoded: the old code no longer names it.
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    let mut j = join();
+    frame(&mut j, &plans, &[track(B, CODE)], None);
+    plans.apply(1, 0, FlightOperation::SetBeacon { code: 0o2345 });
+    let f = frame(&mut j, &plans, &[track(B, CODE)], None);
+    assert_eq!((f.by_code, f.ended_other), (0, 1));
+    // The track ends.
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    let mut j = join();
+    frame(&mut j, &plans, &[track(B, CODE)], None);
+    let f = frame(&mut j, &plans, &[], None);
+    assert_eq!((f.by_code, f.ended_track_gone), (0, 1));
+}
+
+// Derivation: plan 1 joins the track at A; in the next frame its code is on the track at B and A
+// reports another. The plan is B's now and A has none: the join follows the code and never
+// stays with the first track. The same plan is never joined to two tracks by code.
+// REQ: OA-FLT-083
+#[test]
+fn no_join_persists_to_a_different_track() {
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    let mut j = join();
+    frame(&mut j, &plans, &[track(A, CODE), track(B, 0o1111)], None);
+    assert!(j.joined(A) && !j.joined(B));
+    let f = frame(&mut j, &plans, &[track(A, 0o1111), track(B, CODE)], None);
+    assert!(!j.joined(A) && j.joined(B));
+    assert_eq!((f.by_code, f.ended_code_changed), (1, 1));
+    assert_eq!(j.code_joins().len(), 1);
+    assert_eq!(j.code_joins()[0].key, B);
+}
+
+// Derivation: two runs of the same plans and the same tracks, frame by frame, give frame for frame
+// the same counts, the same joins and the same tally, however many times they are made, in whatever
+// order the tracks were listed in, and with the buffers dirty from an earlier frame.
+// REQ: OA-FLT-083
+#[test]
+fn the_same_inputs_give_the_same_joins_in_any_listing_order() {
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    plans.plan(2, Some(A), Some(0o2345));
+    plans.plan(3, None, Some(0o3456));
+    plans.plan(4, None, Some(0o3456));
+    let frames: Vec<Vec<TrackCode>> = vec![
+        vec![track(A, 0o2345), track(B, CODE), track(C, 0o3456)],
+        vec![track(C, 0o3456), track(A, 0o2345), track(B, 0o5555)],
+        vec![track(B, CODE), track(C, 0o1200), track(A, 0o2222)],
+    ];
+    let run = |reverse: bool| {
+        let mut j = join();
+        let mut tally = JoinTally::default();
+        let mut seen = Vec::new();
+        for tracks in &frames {
+            let mut tracks = tracks.clone();
+            if reverse {
+                tracks.reverse();
+            }
+            let f = frame(&mut j, &plans, &tracks, Some(&mut tally));
+            seen.push((f, j.code_joins().to_vec()));
+        }
+        (seen, tally)
+    };
+    let (first, tally_first) = run(false);
+    assert_eq!(first, run(false).0);
+    let (reversed, tally_reversed) = run(true);
+    assert_eq!(first, reversed);
+    assert_eq!(tally_first, tally_reversed);
+    // And the frames are not all the same: the test sees something.
+    assert!(first.iter().any(|(f, _)| f.by_code > 0));
+    assert!(first.iter().any(|(f, _)| f.ended_code_changed > 0));
+    assert!(first.iter().any(|(f, _)| f.ambiguous_codes > 0));
+}
+
+// Derivation: 30 plans each state an address and a code that picks a track other than the one the
+// address names; the address tracks report no code. The tally counts all 30 and lists the first 20,
+// each with its own reason, in the order of the plans.
+// REQ: OA-FLT-083
+#[test]
+fn the_tally_lists_at_most_twenty_wrong_joins() {
+    let mut plans = Plans::with_capacity(64);
+    let mut tracks = Vec::new();
+    for n in 0..30u128 {
+        let address = 0x00cd_0000 + u32::try_from(n).unwrap();
+        let wrong = 0x00ce_0000 + u32::try_from(n).unwrap();
+        let code = 0o4001 + u16::try_from(n).unwrap();
+        plans.plan(n + 1, Some(address), Some(code));
+        tracks.push(silent(address));
+        tracks.push(track(wrong, code));
+    }
+    let mut j = PlanJoin::new(64, 64);
+    let mut tally = JoinTally::default();
+    let f = frame(&mut j, &plans, &tracks, Some(&mut tally));
+    assert_eq!((f.both_disagree, f.conflicts), (30, 30));
+    assert_eq!(tally.both_disagree.len(), 30);
+    assert_eq!(tally.disagreements.len(), LIST_MAX);
+    let first: Vec<u128> = tally.disagreements.iter().map(|d| d.gufi).collect();
+    assert_eq!(first, (1..=20).collect::<Vec<u128>>());
+    assert!(tally
+        .disagreements
+        .iter()
+        .all(|d| d.reason.contains("no code")));
+}
+
+// Derivation: the buffers are reserved once and a frame does not grow them.
+// REQ: OA-REG-081
+#[test]
+fn a_frame_allocates_nothing() {
+    let mut plans = Plans::new();
+    plans.plan(1, Some(A), Some(CODE));
+    plans.plan(2, None, Some(0o2345));
+    let mut j = join();
+    let reserved = j.reserved_bytes();
+    assert!(reserved > 0);
+    for _ in 0..3 {
+        frame(
+            &mut j,
+            &plans,
+            &[track(A, CODE), track(B, 0o2345), track(C, 0o1200)],
+            None,
+        );
+        assert_eq!(j.reserved_bytes(), reserved);
+    }
+}

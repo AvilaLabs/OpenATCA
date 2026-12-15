@@ -1,0 +1,573 @@
+//! The join of flight plans to tracks by aircraft address and by assigned beacon code
+//! (OA-FLT-083). Shell, no clock and no random choice: the join of a frame is a function of the
+//! plans the flight table holds, the tracks and the code each reports at the frame, and the
+//! previous frame's code joins (which only the ended-join counts read).
+//!
+//! A plan is live in the facility when its plan view of the runtime's centre is proposed, active
+//! or departed. A track reports a code it holds, given within [`CODE_AGE_NS`] of the frame, and
+//! not in doubt between two sources. Both lists are reserved once; a frame sorts them in place and
+//! allocates nothing (OA-REG-081).
+//!
+//! The question the conflict alert asks, "does this track have a joined plan", is
+//! [`PlanJoin::joined`].
+
+use std::collections::BTreeSet;
+
+use crate::flight::FlightDriver;
+
+/// How old the last report of a track's code may be, at a frame, for it to count as what the
+/// aircraft reports now: three scans of 12 s, the age a code may have to count in the radar
+/// fusion's decisions.
+pub const CODE_AGE_NS: i64 = oa_track::fusion_params::ADOPT_CODE_AGE_NS;
+
+/// The place of no plan.
+pub const NO_SLOT: u32 = u32::MAX;
+
+/// The most wrong joins the tally lists with their reasons.
+pub const LIST_MAX: usize = 20;
+
+/// What a track says of its Mode 3/A code at a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeState {
+    /// The track holds no code.
+    None,
+    /// A code given within [`CODE_AGE_NS`] of the frame, with no disagreement between sources.
+    Current,
+    /// A code, last given longer ago than [`CODE_AGE_NS`] (or at a time after the frame).
+    Stale,
+    /// Two sources gave codes at odds at one time: no code is held as known.
+    Conflict,
+}
+
+/// One live track and the Mode 3/A code it holds. 8 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackCode {
+    pub key: u32,
+    /// The held code as a number (octal 1200 is 0o1200); 0 with [`CodeState::None`].
+    pub code: u16,
+    pub state: CodeState,
+}
+
+/// One live plan of the facility. 12 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LivePlan {
+    /// The plan's place in the flight table.
+    pub slot: u32,
+    /// The ICAO address the plan states; 0 when none, or anonymous (above 24 bits).
+    pub address: u32,
+    /// The assigned beacon code; 0 when none.
+    pub code: u16,
+}
+
+/// What one track is joined to. 12 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackJoin {
+    pub key: u32,
+    /// The one live plan that states the track's address, or [`NO_SLOT`].
+    pub by_address: u32,
+    /// The plan the track's code joins it to, or [`NO_SLOT`].
+    pub by_code: u32,
+    /// How many live plans state the address (a second makes the address join none).
+    pub address_claims: u8,
+}
+
+/// A join made by code: kept between frames so that its end can be counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeJoin {
+    pub key: u32,
+    pub slot: u32,
+    pub code: u16,
+    pub gufi: u128,
+}
+
+/// What one frame found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JoinFrame {
+    pub plans_live: u32,
+    pub plans_with_code: u32,
+    pub tracks: u32,
+    pub tracks_with_code: u32,
+    /// Tracks joined to a plan by the address.
+    pub by_address: u32,
+    /// Tracks joined to a plan by the code.
+    pub by_code: u32,
+    /// Tracks whose address join and code join are the one plan.
+    pub by_both: u32,
+    /// Tracks with a joined plan by either (or an address several plans state).
+    pub joined: u32,
+    /// Codes two plans hold or two tracks report, with the other side present: they join nothing.
+    pub ambiguous_codes: u32,
+    /// Live plans holding a code that is not discrete.
+    pub refused_plans: u32,
+    /// Tracks reporting a non-discrete code that a live plan holds.
+    pub refused_tracks: u32,
+    /// Code joins a different address join (the track's or the plan's) refused.
+    pub conflicts: u32,
+    /// Plans stating both an address and a code.
+    pub plans_with_both: u32,
+    /// Of those, plans whose code alone picks the track the address picks.
+    pub both_agree: u32,
+    /// Of those, plans whose code alone picks another track than the address.
+    pub both_disagree: u32,
+    /// Of those, plans whose code alone picks a track but the address has none to compare.
+    pub both_unverifiable: u32,
+    /// Code joins that ended this frame, by cause.
+    pub ended_plan_dropped: u32,
+    pub ended_code_changed: u32,
+    pub ended_stale: u32,
+    pub ended_track_gone: u32,
+    pub ended_other: u32,
+}
+
+/// A plan whose code alone picked another track than its address. A7.2: cold record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disagreement {
+    pub gufi: u128,
+    pub address: u32,
+    pub code: u16,
+    pub code_track: u32,
+    pub reason: String,
+}
+
+/// What a run joined, distinct plans and codes over the run, and joins ended by cause. A7.2: cold
+/// record, kept only when the run asks for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JoinTally {
+    pub frames: u64,
+    pub plans: BTreeSet<u128>,
+    pub plans_with_code: BTreeSet<u128>,
+    pub by_address: BTreeSet<u128>,
+    pub by_code: BTreeSet<u128>,
+    pub by_both: BTreeSet<u128>,
+    pub ambiguous_codes: BTreeSet<u16>,
+    pub refused_plans: BTreeSet<u128>,
+    pub refused_codes: BTreeSet<u16>,
+    pub conflicts: BTreeSet<(u128, u32)>,
+    pub plans_with_both: BTreeSet<u128>,
+    pub both_agree: BTreeSet<u128>,
+    pub both_unverifiable: BTreeSet<u128>,
+    pub both_disagree: BTreeSet<(u128, u32)>,
+    /// The first [`LIST_MAX`] disagreements, in the order they first appeared.
+    pub disagreements: Vec<Disagreement>,
+    pub code_joins_made: u64,
+    pub ended_plan_dropped: u64,
+    pub ended_code_changed: u64,
+    pub ended_stale: u64,
+    pub ended_track_gone: u64,
+    pub ended_other: u64,
+}
+
+/// The join and the buffers a frame fills. Reserved once by [`PlanJoin::new`].
+pub struct PlanJoin {
+    plans: Vec<LivePlan>,
+    tracks: Vec<TrackCode>,
+    plan_codes: Vec<(u16, u32, u32)>,
+    /// A held code, the track's key and whether the report is current; sorted.
+    track_codes: Vec<(u16, u32, bool)>,
+    rows: Vec<TrackJoin>,
+    joins: Vec<CodeJoin>,
+    previous: Vec<CodeJoin>,
+    last: JoinFrame,
+}
+
+impl PlanJoin {
+    /// A join with room for `max_flights` plans and `max_tracks` tracks.
+    pub fn new(max_flights: usize, max_tracks: usize) -> Self {
+        Self {
+            plans: Vec::with_capacity(max_flights),
+            tracks: Vec::with_capacity(max_tracks),
+            plan_codes: Vec::with_capacity(max_flights),
+            track_codes: Vec::with_capacity(max_tracks),
+            rows: Vec::with_capacity(max_tracks),
+            joins: Vec::with_capacity(max_tracks),
+            previous: Vec::with_capacity(max_tracks),
+            last: JoinFrame::default(),
+        }
+    }
+
+    /// Bytes the join reserves.
+    pub fn reserved_bytes(&self) -> usize {
+        fn bytes<T>(v: &Vec<T>) -> usize {
+            v.capacity().saturating_mul(core::mem::size_of::<T>())
+        }
+        bytes(&self.plans)
+            + bytes(&self.tracks)
+            + bytes(&self.plan_codes)
+            + bytes(&self.track_codes)
+            + bytes(&self.rows)
+            + bytes(&self.joins)
+            + bytes(&self.previous)
+    }
+
+    /// The buffer the caller fills with the tracks of the frame, emptied first.
+    pub fn tracks_mut(&mut self) -> &mut Vec<TrackCode> {
+        self.tracks.clear();
+        &mut self.tracks
+    }
+
+    /// What the newest frame found.
+    pub fn last(&self) -> JoinFrame {
+        self.last
+    }
+
+    /// The join row of a track of the newest frame.
+    pub fn row(&self, key: u32) -> Option<TrackJoin> {
+        let at = self.rows.binary_search_by_key(&key, |row| row.key).ok()?;
+        self.rows.get(at).copied()
+    }
+
+    /// Whether the track has a joined plan: one live plan states its address or several do (the
+    /// aircraft has a plan, which of them is open), or its code joins it to one. This is the
+    /// question the conflict alert asks of a track (OA-FLT-083).
+    pub fn joined(&self, key: u32) -> bool {
+        self.row(key)
+            .is_some_and(|row| row.address_claims > 0 || row.by_code != NO_SLOT)
+    }
+
+    /// The plan the track is joined to, by address first: its place in the flight table.
+    pub fn plan_of(&self, key: u32) -> Option<u32> {
+        let row = self.row(key)?;
+        [row.by_address, row.by_code]
+            .into_iter()
+            .find(|&slot| slot != NO_SLOT)
+    }
+
+    /// The code joins of the newest frame, by track.
+    pub fn code_joins(&self) -> &[CodeJoin] {
+        &self.joins
+    }
+
+    /// Joins the plans of `driver` at `centre` to the tracks the caller put in
+    /// [`Self::tracks_mut`]. With a tally, the distinct plans and codes of the run are kept too.
+    pub fn compute(
+        &mut self,
+        driver: &FlightDriver,
+        centre: [u8; 4],
+        mut tally: Option<&mut JoinTally>,
+    ) -> JoinFrame {
+        let mut f = JoinFrame::default();
+        crate::flight::live_plans_into(driver, centre, &mut self.plans);
+        self.tracks.sort_unstable_by_key(|t| t.key);
+        f.plans_live = count(self.plans.len());
+        f.tracks = count(self.tracks.len());
+
+        self.plan_codes.clear();
+        for p in &self.plans {
+            if p.code != 0 {
+                self.plan_codes.push((p.code, p.slot, p.address));
+            }
+            if p.code != 0 && p.address != 0 {
+                f.plans_with_both += 1;
+            }
+        }
+        self.plan_codes.sort_unstable();
+        f.plans_with_code = count(self.plan_codes.len());
+        self.track_codes.clear();
+        // A track that last gave a code longer ago than the bound still holds it: it counts
+        // against a second track reporting the code, though it never joins by it.
+        for t in &self.tracks {
+            if matches!(t.state, CodeState::Current | CodeState::Stale) && t.code != 0 {
+                self.track_codes
+                    .push((t.code, t.key, t.state == CodeState::Current));
+            }
+        }
+        self.track_codes.sort_unstable();
+        f.tracks_with_code = count(self.track_codes.iter().filter(|t| t.2).count());
+
+        // The address join: exactly one live plan states the track's address.
+        self.plans.sort_unstable_by_key(|p| (p.address, p.slot));
+        self.rows.clear();
+        for t in &self.tracks {
+            let (first, end) = if t.key == 0 || t.key > ICAO_ADDRESS_MAX {
+                (0, 0)
+            } else {
+                (
+                    self.plans.partition_point(|p| p.address < t.key),
+                    self.plans.partition_point(|p| p.address <= t.key),
+                )
+            };
+            let claims = end - first;
+            let by_address = match (claims, self.plans.get(first)) {
+                (1, Some(plan)) => plan.slot,
+                _ => NO_SLOT,
+            };
+            self.rows.push(TrackJoin {
+                key: t.key,
+                by_address,
+                by_code: NO_SLOT,
+                address_claims: u8::try_from(claims).unwrap_or(u8::MAX),
+            });
+        }
+
+        // The code join: a discrete code held by one live plan and reported by one track.
+        self.joins.clear();
+        let (mut i, mut j) = (0, 0);
+        while let Some(&(code, ..)) = self.plan_codes.get(i) {
+            let plans_end = group_end(&self.plan_codes, i, |p| p.0 == code);
+            while self.track_codes.get(j).is_some_and(|t| t.0 < code) {
+                j += 1;
+            }
+            let tracks_end = group_end(&self.track_codes, j, |t| t.0 == code);
+            let (np, nt) = (plans_end - i, tracks_end - j);
+            let current = self
+                .track_codes
+                .get(j..tracks_end)
+                .map_or(0, |held| held.iter().filter(|t| t.2).count());
+            if !oa_flight::code_is_discrete(code) {
+                f.refused_plans += count(np);
+                f.refused_tracks += count(current);
+                if let Some(t) = tally.as_deref_mut() {
+                    t.refused_codes.insert(code);
+                    for &(_, slot, _) in self.plan_codes.get(i..plans_end).unwrap_or_default() {
+                        if let Some(gufi) = crate::flight::plan_gufi(driver, slot) {
+                            t.refused_plans.insert(gufi);
+                        }
+                    }
+                }
+            } else if current > 0 {
+                if np > 1 || nt > 1 {
+                    f.ambiguous_codes += 1;
+                    if let Some(t) = tally.as_deref_mut() {
+                        t.ambiguous_codes.insert(code);
+                    }
+                } else if let (Some(&(_, slot, address)), Some(&(_, key, _))) =
+                    (self.plan_codes.get(i), self.track_codes.get(j))
+                {
+                    let pick = Pick {
+                        slot,
+                        address,
+                        key,
+                        code,
+                    };
+                    self.candidate(driver, pick, &mut f, &mut tally);
+                }
+            }
+            i = plans_end;
+            j = tracks_end;
+        }
+        self.joins.sort_unstable_by_key(|join| join.key);
+        for join in &self.joins {
+            if let Ok(at) = self.rows.binary_search_by_key(&join.key, |row| row.key) {
+                if let Some(row) = self.rows.get_mut(at) {
+                    row.by_code = join.slot;
+                }
+            }
+        }
+        for row in &self.rows {
+            f.by_address += u32::from(row.by_address != NO_SLOT);
+            f.by_code += u32::from(row.by_code != NO_SLOT);
+            f.by_both += u32::from(row.by_address != NO_SLOT && row.by_address == row.by_code);
+            f.joined += u32::from(row.address_claims > 0 || row.by_code != NO_SLOT);
+        }
+        self.count_ended(driver, centre, &mut f);
+        if let Some(t) = tally {
+            self.note(driver, &f, t);
+        }
+        self.previous.clear();
+        self.previous.extend_from_slice(&self.joins);
+        self.last = f;
+        f
+    }
+
+    /// One discrete code held by one plan and reported by one track. Compares the code's pick with
+    /// the address's, then joins unless an address join says otherwise (the address join wins).
+    fn candidate(
+        &mut self,
+        driver: &FlightDriver,
+        pick: Pick,
+        f: &mut JoinFrame,
+        tally: &mut Option<&mut JoinTally>,
+    ) {
+        let Pick {
+            slot,
+            address,
+            key,
+            code,
+        } = pick;
+        let gufi = crate::flight::plan_gufi(driver, slot).unwrap_or(0);
+        // The plan's own address names a track: the code must name the same one.
+        let address_track = (address != 0)
+            .then(|| {
+                self.tracks
+                    .binary_search_by_key(&address, |t| t.key)
+                    .ok()
+                    .and_then(|at| self.tracks.get(at).copied())
+            })
+            .flatten();
+        let mut vetoed = false;
+        if address != 0 {
+            match address_track {
+                Some(held) if held.key == key => {
+                    f.both_agree += 1;
+                    if let Some(t) = tally.as_deref_mut() {
+                        t.both_agree.insert(gufi);
+                    }
+                }
+                Some(held) => {
+                    f.both_disagree += 1;
+                    vetoed = true;
+                    if let Some(t) = tally.as_deref_mut() {
+                        if t.both_disagree.insert((gufi, key)) && t.disagreements.len() < LIST_MAX {
+                            t.disagreements.push(Disagreement {
+                                gufi,
+                                address,
+                                code,
+                                code_track: key,
+                                reason: disagreement_reason(held, key, code),
+                            });
+                        }
+                    }
+                }
+                None => {
+                    f.both_unverifiable += 1;
+                    if let Some(t) = tally.as_deref_mut() {
+                        t.both_unverifiable.insert(gufi);
+                    }
+                }
+            }
+        }
+        let by_address = self
+            .tracks
+            .binary_search_by_key(&key, |t| t.key)
+            .ok()
+            .and_then(|at| self.rows.get(at))
+            .map_or(NO_SLOT, |row| row.by_address);
+        if by_address != NO_SLOT && by_address != slot {
+            vetoed = true;
+        }
+        if vetoed {
+            f.conflicts += 1;
+            if let Some(t) = tally.as_deref_mut() {
+                t.conflicts.insert((gufi, key));
+            }
+            return;
+        }
+        self.joins.push(CodeJoin {
+            key,
+            slot,
+            code,
+            gufi,
+        });
+    }
+
+    /// Counts the code joins of the previous frame that this frame does not have, by cause.
+    fn count_ended(&self, driver: &FlightDriver, centre: [u8; 4], f: &mut JoinFrame) {
+        for old in &self.previous {
+            let kept = self
+                .joins
+                .binary_search_by_key(&old.key, |join| join.key)
+                .ok()
+                .and_then(|at| self.joins.get(at))
+                .is_some_and(|join| join.gufi == old.gufi);
+            if kept {
+                continue;
+            }
+            let track = self
+                .tracks
+                .binary_search_by_key(&old.key, |t| t.key)
+                .ok()
+                .and_then(|at| self.tracks.get(at).copied());
+            let cause = if !crate::flight::plan_alive(driver, old.slot, old.gufi, centre) {
+                &mut f.ended_plan_dropped
+            } else {
+                match track {
+                    None => &mut f.ended_track_gone,
+                    Some(t) if t.state == CodeState::Current && t.code == old.code => {
+                        &mut f.ended_other
+                    }
+                    Some(t) if t.state == CodeState::Stale && t.code == old.code => {
+                        &mut f.ended_stale
+                    }
+                    Some(_) => &mut f.ended_code_changed,
+                }
+            };
+            *cause += 1;
+        }
+    }
+
+    /// Adds what the frame found to the run's tally.
+    fn note(&self, driver: &FlightDriver, f: &JoinFrame, t: &mut JoinTally) {
+        t.frames += 1;
+        for p in &self.plans {
+            let Some(gufi) = crate::flight::plan_gufi(driver, p.slot) else {
+                continue;
+            };
+            t.plans.insert(gufi);
+            if p.code != 0 {
+                t.plans_with_code.insert(gufi);
+            }
+            if p.code != 0 && p.address != 0 {
+                t.plans_with_both.insert(gufi);
+            }
+        }
+        for row in &self.rows {
+            for (slot, set) in [
+                (row.by_address, &mut t.by_address),
+                (row.by_code, &mut t.by_code),
+            ] {
+                if let Some(gufi) = (slot != NO_SLOT)
+                    .then(|| crate::flight::plan_gufi(driver, slot))
+                    .flatten()
+                {
+                    set.insert(gufi);
+                }
+            }
+            if row.by_address != NO_SLOT && row.by_address == row.by_code {
+                if let Some(gufi) = crate::flight::plan_gufi(driver, row.by_address) {
+                    t.by_both.insert(gufi);
+                }
+            }
+        }
+        for join in &self.joins {
+            if !self
+                .previous
+                .iter()
+                .any(|old| old.key == join.key && old.gufi == join.gufi)
+            {
+                t.code_joins_made += 1;
+            }
+        }
+        t.ended_plan_dropped += u64::from(f.ended_plan_dropped);
+        t.ended_code_changed += u64::from(f.ended_code_changed);
+        t.ended_stale += u64::from(f.ended_stale);
+        t.ended_track_gone += u64::from(f.ended_track_gone);
+        t.ended_other += u64::from(f.ended_other);
+    }
+}
+
+/// A plan and a track a discrete code picks for each other, and the plan's own address.
+#[derive(Clone, Copy)]
+struct Pick {
+    slot: u32,
+    address: u32,
+    key: u32,
+    code: u16,
+}
+
+/// The largest ICAO (24-bit) address.
+const ICAO_ADDRESS_MAX: u32 = 0x00ff_ffff;
+
+/// The end of the run of items from `from` that `same` holds for.
+fn group_end<T>(items: &[T], from: usize, same: impl Fn(&T) -> bool) -> usize {
+    from + items
+        .get(from..)
+        .map_or(0, |rest| rest.iter().take_while(|item| same(item)).count())
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Why a code picked another track than the plan's address did.
+fn disagreement_reason(address_track: TrackCode, code_track: u32, code: u16) -> String {
+    let held = match address_track.state {
+        CodeState::None => "no code".to_string(),
+        CodeState::Current => format!("current code {:04o}", address_track.code),
+        CodeState::Stale => format!("stale code {:04o}", address_track.code),
+        CodeState::Conflict => "codes at odds".to_string(),
+    };
+    format!(
+        "the plan's address track {:06X} reports {held}; track {:06X} reports its code {:04o}",
+        address_track.key, code_track, code
+    )
+}

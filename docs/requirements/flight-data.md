@@ -549,3 +549,73 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
     NAS route text from the SFDPS `agreed/route@nasRouteText` (FIXM 3.0 NAS extension); the radial-distance form and the
     airway and procedure forms from the FAA flight-plan route grammar as OA-NAM-038 cites it. Everything marked ours above is
     ours, with its reason beside it.
+- **OA-FLT-083** A flight plan joins a track by its assigned beacon (Mode 3/A) code as well as by the aircraft address
+  (row w2-74). The plan's code is a field of the flight record set by its own operation (`OP_BEACON`, event line
+  `FLIGHT ... BEACON <four octal digits>`, `FlightOperation::SetBeacon`, tag 20 of a flight operation in the input log),
+  taken by the SFDPS adapter from `enRoute/beaconCodeAssignment/currentBeaconCode` (the decoder's column is the four octal
+  digits read as a decimal number; the adapter makes the number the digits stand for, so octal 4123 is 0o4123, and a
+  column with a digit above 7 or all zero makes no operation). The join is recomputed at every cutoff from what the flight
+  table and the tracker hold then: it holds no state of its own, so the same input log gives the same joins, and a join
+  never outlives its reasons. **Source.** JO 7110.65BB 5-2-1 b has the computer assign the beacon code of a flight, and its
+  note says that a code assigned by the ARTCC computer gives the adjacent facility advance information on the aircraft and
+  causes auto-acquisition of it before the handoff: the assigned code is what ties a plan to a radar track. The rules of how
+  ERAM and STARS do that are not in this repository's documents, so every rule below is ours unless it names an order.
+  - **Live plan.** A plan of the facility is the plan view of the runtime's centre while it is proposed, active or departed.
+    A dropped, completed or cancelled plan holds no code and no address for the join. A code is held per plan, not per
+    centre; a plan with no view of the runtime's centre is not the facility's. Ours.
+  - **Discrete.** A code joins only if it is discrete: a discrete code is any Mode 3/A code except those ending in zero zero
+    (JO 7110.65BB Pilot/Controller Glossary, DISCRETE CODE; JO 7110.66H Appendix C 2.e counts the 64 others), so 1200, 7000,
+    7500, 7600 and 7700 are never one; and it is not a reserved or special code of JO 7110.66H Table A-1 (`code_is_discrete`,
+    OA-FLT-048), which many aircraft hold at once. Every other code is refused: counted for the plans that hold it and the
+    tracks that report it, and never joined. Excluding the Table A-1 codes that do not end in 00 is ours. JO 7110.65BB 5-2-1 b
+    says the computer assigns only discrete codes unless every discrete code allocated to the facility is in use, so a plan
+    holding a non-discrete code is the exhausted case, and the code cannot name one aircraft.
+  - **One and one.** A discrete code joins when exactly one live plan holds it and exactly one track holds it, and that
+    track reports it now. A code two live plans hold, or two tracks hold, with a current report of it on the track side
+    and the plan side present, joins nothing and counts as one ambiguous code. A track that last gave the code longer ago
+    than the bound still holds it: it never joins, but it makes the code ambiguous for a second track that gives it now.
+    Ours: no order gives a rule for which of two takes it, and a guess would put a plan on a stranger's aircraft. The
+    first measurement (12 December 2026, 15:30 to 16:30 UTC, ZJX) counted only current reports on the track side and
+    found plans whose code alone picked another track than their address in 78 of 542 plans with both, most often with
+    the address track's own report of the code a little too old; the stale holder is counted since.
+  - **Current.** A track reports a code only if it was given within `ADOPT_CODE_AGE_NS` (36 s, three scans of 12 s, the age
+    the radar fusion already takes a code to be current) of the cutoff, and only if the sources agree: a code older than
+    that, in the future, or held as at odds between two sources at one time is no report. Ours, the bound as the fusion's.
+  - **Address wins.** A track whose address exactly one live plan states is joined to that plan by the address, and a code
+    join to another plan for that track is refused and counted as a conflict. A plan whose own address names a live track
+    is joined only to that track: a code that picks another track for it is a disagreement, refused and counted as a
+    conflict, and the plan's address track stands. A plan whose address names no live track may join by code, and counts
+    as one the address cannot check. A track whose address several plans state has no address join and may join by code.
+    The conflict alert and the other products ask one question, whether the track has a joined plan: an address stated by
+    one or several live plans, or a code join. Ours.
+  - **Ending.** A code join ends at the first cutoff at which any reason of it is gone: the track reports another code or
+    none, its code is stale, the plan is dropped, completed or cancelled, the plan's code changes (5-2-1 b: computer-assigned
+    codes may be modified), the code becomes ambiguous, or the track ends. Each end is counted by its cause (`plan dropped`, `code changed`, `stale`, `track
+    gone`, `other`). A join is between one plan and one track at one cutoff and never carries over: the code on another
+    track joins that track, and the first is ended.
+  - **Measure.** For each plan with an address and a code, the code alone must pick the track the address picks. The run's
+    tally counts the plans where it does, where it picks another track (a wrong join, listed with the first 20 reasons) and
+    where the address has no track to compare, and the whole-NAS report prints them with the joins by address, by code and
+    by both, the ambiguous and the refused codes and the conflicts.
+  - **Measured (12 December 2026, 15:30 to 16:30 UTC, ZJX, SFDPS plans kept local).** Of 1413 distinct live plans, 670
+    hold an assigned code; 498 are joined by address, 599 by code and 457 by both. 96 codes were ambiguous, none of the
+    plans held a non-discrete code (the facility assigns discrete codes only, as 5-2-1 b says), and 25 code joins were
+    refused because they disagreed with an address join. Of 542 plans with an address and a code, the code alone picks
+    the track the address picks for 465, another track for 19 (a wrong join) and has no address track to compare for 36.
+    The 19 are plans whose assigned code is not the one their own aircraft squawks (it reports no code, an older one or
+    another one) while a different aircraft squawks it; all are refused by the address rule, so none joins. The first
+    run, which let a track holding the code stale not count against a second track giving it now, found 78 such plans;
+    that is why a stale holder counts (above). The update p99 was 308.29 ms with the laptop at load 25 to 45 and 176.27 ms
+    (max 288.22 ms) in a last run, on the rebased code with the conflict alert reading the join, at load 6 (the gate is 500
+    ms; 265.83 ms on main in an earlier run); peak resident memory 290240 KiB (291628 KiB on main). Every join count above
+    was the same in both runs.
+  - **Cost.** One walk of the flight table and the track list a cutoff into lists reserved at the table's and the
+    tracker's capacity, sorted in place; nothing is allocated in a frame (OA-REG-081).
+  - **Not in this row.** A code join does not make the plan the track's drawn plan: the data block, the level and route
+    conformance and the probe still take a flight through the address with the callsign, centre and lease agreeing
+    (OA-REG-002). The join answers whether a plan holds the aircraft, for the measurement and for the conflict alert's pairs
+    of aircraft with no plan (OA-CA-078): a track has a plan when the flight table claims its address or a live plan is
+    joined to it by code, and a track whose code turns to 1200 loses the code join at that frame and is untracked again.
+  - **Tests.** `tools/oa-regional-session/src/plan_join_tests.rs`, `crates/oa-flight/tests/flight.rs` (the operation),
+    `crates/oa-flight-sfdps/src/adapter.rs` (the digits), `tools/oa-regional-input/src/input.rs` and
+    `tools/oa-regional-session/src/input_log_codec_tests.rs` (the event line and the log tag).

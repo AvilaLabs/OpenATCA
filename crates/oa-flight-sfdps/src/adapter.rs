@@ -20,16 +20,16 @@ use oa_fixm::{
 use oa_flight::{
     key_gufi, op_new, Alt, Op, ALT_AT_FIX, ALT_BLOCK, ALT_NIL, ALT_SIMPLE, ALT_VFR,
     ALT_VFR_ON_TOP_PLUS, DOUBT_ASSIGNED, DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER,
-    DOUBT_REQUESTED, DOUBT_STATUS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT,
-    OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT,
-    OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
-    ST_ACTIVE, ST_PROPOSED,
+    DOUBT_REQUESTED, DOUBT_STATUS, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE,
+    OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
+    OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER,
+    OP_REQUEST, OP_SET_PLAN, ST_ACTIVE, ST_PROPOSED,
 };
 
 /// Operations one message can make: a plan, a departure, three altitudes, the owner, a handoff,
-/// the address, the identity, the liveness operation and the doubt operation (ten from `row_ops`,
-/// eleven with the doubt).
-pub const MAX_OPS_PER_MESSAGE: usize = 11;
+/// the address, the beacon code, the identity, the liveness operation and the doubt operation
+/// (eleven from `row_ops`, twelve with the doubt).
+pub const MAX_OPS_PER_MESSAGE: usize = 12;
 
 /// What the adapter did, counted over every row. A7.2: cold struct, size guard waived.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -403,7 +403,24 @@ fn owner_handoff_ops(c: &RowCtx<'_>, st: &mut AdapterStats, out: &mut Vec<Op>) -
     doubt
 }
 
-/// The address and the identity.
+/// The beacon code a decoded column holds as the number the octal digits make: the column is the
+/// four digits read as a decimal number (`parse_beacon`), so each decimal digit must be 0 to 7, and
+/// 0000, which no plan is assigned (JO 7110.66H para 8), is no code. `None` for either.
+pub fn beacon_from_digits(column: u16) -> Option<u16> {
+    let mut code = 0u16;
+    let mut rest = column;
+    for place in 0..4 {
+        let digit = rest % 10;
+        if digit > 7 {
+            return None;
+        }
+        code |= digit << (3 * place);
+        rest /= 10;
+    }
+    (rest == 0 && code != 0).then_some(code)
+}
+
+/// The address, the beacon code and the identity.
 fn identity_ops(c: &RowCtx<'_>, st: &mut AdapterStats, out: &mut Vec<Op>) {
     let ev = c.ev;
     let row = c.row;
@@ -411,6 +428,16 @@ fn identity_ops(c: &RowCtx<'_>, st: &mut AdapterStats, out: &mut Vec<Op>) {
         if let Some(&a) = ev.address.get(row) {
             let mut o = mk(c, OP_ADDRESS);
             o.address = a;
+            push(o, st, out);
+        }
+    }
+    // The assigned beacon code (OA-FLT-083): the column holds the four octal digits read as a
+    // decimal number, the table the code as a number (octal 4123 is 0o4123). A column that is not
+    // a code makes no operation.
+    if ok(c, Field::Beacon) {
+        if let Some(code) = ev.beacon.get(row).copied().and_then(beacon_from_digits) {
+            let mut o = mk(c, OP_BEACON);
+            o.beacon = code;
             push(o, st, out);
         }
     }
@@ -429,5 +456,26 @@ fn identity_ops(c: &RowCtx<'_>, st: &mut AdapterStats, out: &mut Vec<Op>) {
         o.dep = dep.unwrap_or([0; 12]);
         o.arr = arr.unwrap_or([0; 12]);
         push(o, st, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: OA-FLT-083
+    #[test]
+    fn the_column_of_octal_digits_becomes_the_code_they_stand_for() {
+        // The decoder reads four octal digits as a decimal number: 4123 is the code 0o4123.
+        assert_eq!(beacon_from_digits(4123), Some(0o4123));
+        assert_eq!(beacon_from_digits(1200), Some(0o1200));
+        assert_eq!(beacon_from_digits(7777), Some(0o7777));
+        assert_eq!(beacon_from_digits(1), Some(0o1));
+        // 0000 is no code; a digit above 7 and a number over four digits are not codes either.
+        assert_eq!(beacon_from_digits(0), None);
+        assert_eq!(beacon_from_digits(4128), None);
+        assert_eq!(beacon_from_digits(4180), None);
+        assert_eq!(beacon_from_digits(8000), None);
+        assert_eq!(beacon_from_digits(10_000), None);
     }
 }
