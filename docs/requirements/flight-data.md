@@ -492,24 +492,40 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
     fix, navaid and airport with its position, every airway as its ordered fix list with its minimum enroute altitudes, and the
     procedures of the cycle's CIFP for the area's airports. It is for resolving route text only, and is the NASR cycle
     effective 29 October 2026 (CIFP 2610 of the same date); it is 8.7 MB. The resolved route keeps every point of the text;
-    route conformance and the conflict probe use the part of it they need. Ours: the scope name, and the rule that an airway
-    is read in its coded direction (a route against it is refused: the model carries no opposite-direction constraint).
-  - **Open: an airway flown against its coded direction (finding, ours, kept refused).** The route reference holds the
-    airway minimum enroute altitudes in the coded direction only, and a route against it is refused. Counts: of the 977
-    distinct texts of the 10 December 2026 hour, 180 are refused for this (the largest class after unknown point); of the
-    1,022 texts the runtime put to the resolver, 222. The NASR source does not settle what a blank opposite-direction
-    value means. `AWY DATA LAYOUT.pdf` of the 29 October 2026 cycle names `MIN_ENROUTE_ALT_OPPOSITE` "Point To Point
-    Minimum Enroute Altitude (MEA-Opposite Direction)", `MIN_ENROUTE_ALT_OPPOSITE_DIR` "Point To Point Minimum Enroute
-    Direction (MEA-Opposite Direction)", and `GPS_MIN_ENROUTE_ALT_OPPOSITE` and `GPS_MEA_OPPOSITE_DIR` likewise for the
-    GNSS MEA; `AWY_CSV_DATA_STRUCTURE.csv` gives each as nullable (`Yes`). Neither says that a blank means one-way or
-    both ways. The data does not say either. Of the 19,540 rows of `AWY_SEG_ALT.csv`, `MIN_ENROUTE_ALT_OPPOSITE` is
-    filled on 856, every one of them on a V airway (856 of 9,264 V rows); on the 1,979 J, 1,882 Q and 4,024 T rows it is
-    blank, and `GPS_MIN_ENROUTE_ALT_OPPOSITE` is filled on 1 row of the file (a T airway). A blank on a V row may mean
-    that the opposite MEA is the one given, and on J, Q and T rows that the airway is not flown against its direction or
-    that the opposite MEA is not published: the file cannot tell these apart, and the layout gives no meaning to a blank,
-    so reading a blank either way is unsupported and the refusal stays. What would settle it: an FAA source for the meaning of a
-    blank opposite MEA (the NASR data layout's own definition, the AIM or JO 7400 text for MEA direction, or the
-    airway's direction in the Enroute chart legend); until then a route against its direction is refused and counted.
+    route conformance and the conflict probe use the part of it they need. Ours: the scope name, and the rules of the
+    next three bullets for an airway read against its coded order, a dogleg flag and an airway after an airway.
+  - **An airway flown against its coded order (ours, from the NASR data; row w2-51).** The airway legs of the reference are in
+    NASR order (`POINT_SEQ`); a text may fly them the other way. NASR names no one-way airway: the layout (`AWY DATA
+    LAYOUT.pdf` of the 29 October 2026 cycle) gives `MIN_ENROUTE_ALT_DIR` and `GPS_MIN_ENROUTE_ALT_DIR` as the direction of
+    that MEA, and `MIN_ENROUTE_ALT_OPPOSITE` and `GPS_MIN_ENROUTE_ALT_OPPOSITE` as the MEA the other way. Of the 19,540 rows of
+    `AWY_SEG_ALT.csv`, 11,032 carry a MEA with no direction (V airways, which are two-way by definition, among them) and 7,940 a
+    GPS MEA with no direction, and only 856 carry an opposite MEA and 1 an opposite GPS MEA, each with its directions. A MEA with
+    no direction therefore holds both ways; it is the direction fields that say where it does not. The rule: against the coded
+    order a leg takes its opposite MEA when it has one, else its MEA when that has no direction, and is refused when the MEA
+    has a direction and no opposite (not known the other way); a GPS MEA with no direction holds both ways and one with a
+    direction is refused (the reference holds no opposite GPS MEA). The level is checked against what holds in the way flown.
+    Evidence beside the data: of the 919 texts the resolver refused in the hour of 12 December 2026 (ZJX, 15:30 to 16:30 UTC),
+    255 were refused for this, and none of the 971 legs of the airway each flew against its order has a direction or an
+    opposite value on its MEA or GPS MEA; the text is the agreed route of the host, which accepted those flights. What would overturn it: a NASR or FAA source naming an airway or
+    a leg as flown one way only. The earlier rule (an airway is read only in its coded order) refused 180 of the 977 distinct
+    texts of 10 December and 255 of 919 refusals of 12 December.
+  - **A dogleg flag is a turn point (ours, from the NASR layout; row w2-51).** `DOGLEG` is "a turn point not at a NAVAID", and
+    the layout says a GPS RNAV route (Q, T, TK) has it at its first point, its end and every turn, so a leg with the flag is
+    a leg of the airway as any other (4,386 of the 19,540 rows have it). Only `AWY_SEG_GAP_FLAG` (airway discontinued) and
+    `SIGNAL_GAP_FLAG` refuse for a discontinuity. Treating the dogleg flag as a gap refused every text that flew a leg of a
+    Q or T route between two turns: 121 of the 919 refusals of 12 December.
+  - **An airway named straight after an airway (row w2-51).** In `A.J12.C.J13.E` the fix C ends J12 and starts J13 and is named
+    once. J13 starts from the last point of J12; an airway named after anything but an airway has no entry and is refused as an
+    unknown airway, and one that does not hold C is refused as holding no such point. The text separators do not tell
+    `C..J13.E` from `C.J13.E`, so both are read the same.
+  - **A fix and a radial and distance of five letters (row w2-51).** `REFER090010` is eleven bytes, the length of a latitude
+    and longitude without its slash, and was read as one and refused as an unknown point; a text is a latitude and longitude only
+    where it has the shape (digits, `N` or `S`, digits, `E` or `W`). A radial and distance ends in six digits and is never
+    dropped as a SID or STAR name that the snapshot lacks (the drop below is for names that end in a digit and are no such
+    point). A radial from a fix that is no navaid has no variation of its own and is refused for that.
+  - **An airport with no ICAO region code (row w2-51).** NASR leaves the field blank for an airport outside the area it covers
+    (Bahamas, Canada, Mexico, the Caribbean). Such an airport as the departure or destination was refused as a malformed model; it
+    has no procedure in the reference, so it is looked up for one, finds none, and the route between the ends resolves.
   - **A SID or STAR the snapshot holds no procedure for** (an airport outside the area's CIFP) is dropped from the end of the
     text it names, only when the rest of the text resolves without it, and the drop is returned with the route. The route is
     then the part of the filed route between the procedures. Both ends may be dropped together when neither alone leaves a

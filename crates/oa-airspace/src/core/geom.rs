@@ -613,6 +613,51 @@ fn area_edge_distance_counted_m(
     Ok(best)
 }
 
+/// Whether the geodesic distance from an E7 position to the nearest area boundary edge is over
+/// `limit_m`: the answer of `area_edge_distance_e7(..)? > limit_m`, found without the exact
+/// distance when the spherical estimates decide it. `known` holds the exact distance of this
+/// position once it has been found, so a position asked about twice is solved at most once. The
+/// estimate of each edge is within `SCALE_ERR` of the exact distance and the edge's bow bound
+/// (the bounds of [`area_edge_distance_counted_m`]), so the nearest edge is at least the least
+/// over the edges of `(estimate - bow) / (1 + SCALE_ERR)` away, and at most the least of
+/// `(estimate + bow) / (1 - SCALE_ERR)`; a limit outside both is decided, and only a limit
+/// between them needs the exact distance. An edge the bounds leave out is never solved, here or
+/// in the exact distance.
+pub fn area_edge_distance_over_e7(
+    area: &Area,
+    lat_e7: i32,
+    lon_e7: i32,
+    limit_m: f64,
+    known: &mut Option<f64>,
+) -> Result<bool, GeoError> {
+    if let Some(distance) = *known {
+        return Ok(distance > limit_m);
+    }
+    let point = LatLon::new(
+        f64::from(lat_e7) * DEG_PER_E7,
+        f64::from(lon_e7) * DEG_PER_E7,
+    )?;
+    let p3 = unit(point);
+    let mut nearest_at_most = f64::INFINITY;
+    let mut nearest_at_least = f64::INFINITY;
+    for e in &area.edges {
+        let estimate = approx_edge_m(e, p3);
+        nearest_at_most =
+            oa_math::min_f64(nearest_at_most, (estimate + e.bow_m) / (1.0 - SCALE_ERR));
+        nearest_at_least =
+            oa_math::min_f64(nearest_at_least, (estimate - e.bow_m) / (1.0 + SCALE_ERR));
+    }
+    if nearest_at_least > limit_m {
+        return Ok(true);
+    }
+    if nearest_at_most <= limit_m {
+        return Ok(false);
+    }
+    let distance = area_edge_distance_m(area, point)?;
+    *known = Some(distance);
+    Ok(distance > limit_m)
+}
+
 /// [`area_edge_distance_m`] with the exact distance found for every edge, for a test to compare.
 #[cfg(test)]
 fn area_edge_distance_unpruned_m(area: &Area, p: LatLon) -> Result<f64, GeoError> {
@@ -1390,6 +1435,89 @@ mod tests {
             worst_ratio > 0.5 && worst_bow > 0.5,
             "{worst_ratio} {worst_bow}"
         );
+    }
+
+    // Derivation: the answer is `exact > limit` for every limit, and the exact distance is solved
+    // only for a limit between the bounds of the estimate: a limit of half the distance or twice
+    // it and a hundred metres is decided from the estimates alone (the bounds are within 0.5 per
+    // cent and the bow of an edge of a few kilometres), a limit at the distance or a metre to
+    // either side of it is not.
+    //
+    // Kills mutation: a bound on the wrong side of a limit, `>` for `>=` at a limit equal to the
+    // distance, a result that is not cached.
+    // REQ: OA-ASP-002
+    #[test]
+    fn the_distance_over_a_limit_is_the_exact_distance_compared_with_it() {
+        let round: Vec<(i32, i32)> = (0..40)
+            .map(|i| {
+                let a = f64::from(i) * core::f64::consts::TAU / 40.0;
+                (
+                    350_000_000 + (a.sin() * 3_600_000.0) as i32,
+                    -900_000_000 + (a.cos() * 4_400_000.0) as i32,
+                )
+            })
+            .collect();
+        let area = build_area_e7(&[round.as_slice()], 0.0).unwrap();
+        let (mut decided, mut solved) = (0, 0);
+        for dlat in [-2.0, -0.5, -0.03, -0.01, 0.0, 0.01, 0.2, 0.3, 2.0] {
+            for dlon in [-6.0, -1.0, -0.03, -0.02, 0.0, 0.02, 0.5, 0.7, 6.0] {
+                let (lat_e7, lon_e7) = (
+                    350_000_000 + (dlat * 1e7) as i32,
+                    -900_000_000 + (dlon * 1e7) as i32,
+                );
+                let exact = area_edge_distance_e7(&area, lat_e7, lon_e7).unwrap();
+                for limit in [
+                    -1.0,
+                    0.0,
+                    0.02,
+                    exact * 0.5,
+                    exact - 1.0,
+                    exact,
+                    exact + 1.0,
+                    exact * 2.0 + 100.0,
+                    1.0e9,
+                ] {
+                    let mut known = None;
+                    let over = area_edge_distance_over_e7(&area, lat_e7, lon_e7, limit, &mut known)
+                        .unwrap();
+                    assert_eq!(
+                        over,
+                        exact > limit,
+                        "{dlat} {dlon} limit {limit} exact {exact}"
+                    );
+                    match known {
+                        Some(distance) => {
+                            assert_eq!(distance, exact);
+                            solved += 1;
+                        }
+                        None => decided += 1,
+                    }
+                    // A second question of the same position is answered from what is known.
+                    let again =
+                        area_edge_distance_over_e7(&area, lat_e7, lon_e7, limit, &mut known)
+                            .unwrap();
+                    assert_eq!(again, over);
+                    if exact > 1_000.0 && (limit == exact * 0.5 || limit == exact * 2.0 + 100.0) {
+                        assert_eq!(known, None, "{dlat} {dlon} limit {limit}");
+                    }
+                    if limit == exact {
+                        assert_eq!(known, Some(exact));
+                    }
+                }
+                let mut known = Some(5.0);
+                assert!(
+                    !area_edge_distance_over_e7(&area, lat_e7, lon_e7, 5.0, &mut known).unwrap()
+                );
+                assert!(
+                    area_edge_distance_over_e7(&area, lat_e7, lon_e7, 4.999, &mut known).unwrap()
+                );
+            }
+        }
+        assert!(decided > 200 && solved > 20, "{decided} {solved}");
+        // A position that is no coordinate is refused and leaves nothing known.
+        let mut known = None;
+        assert!(area_edge_distance_over_e7(&area, 910_000_000, 0, 1.0, &mut known).is_err());
+        assert_eq!(known, None);
     }
 
     // Kills mutation: a pruning bound that drops the nearest edge (the bow or scale term left

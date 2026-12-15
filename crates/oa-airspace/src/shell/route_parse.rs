@@ -322,6 +322,19 @@ pub(crate) fn point_identity(
     })
 }
 
+/// The identity of the last point of a converted route.
+fn last_point(converted: &route::ConvertedRoute) -> Result<FixIdentity, Item15Reject> {
+    let last = usize::from(converted.len)
+        .checked_sub(1)
+        .ok_or(Item15Reject::Model)?;
+    Ok(FixIdentity {
+        ident: *converted.ident.get(last).ok_or(Item15Reject::Model)?,
+        region: *converted.region.get(last).ok_or(Item15Reject::Model)?,
+        scope: *converted.scope.get(last).ok_or(Item15Reject::Model)?,
+        class: *converted.class.get(last).ok_or(Item15Reject::Model)?,
+    })
+}
+
 fn identity_eq(a: route::FixIdentity, b: route::FixIdentity) -> bool {
     a.ident == b.ident && a.region == b.region && a.scope == b.scope && a.class == b.class
 }
@@ -365,6 +378,18 @@ fn coordinate_e7(text: &str) -> Result<Option<(i32, i32)>, Item15Reject> {
             _ => Err(Item15Reject::UnknownPoint),
         }
     };
+    // Only the shape of a latitude and longitude is one: a name of the same length (a five-letter
+    // fix and a radial and distance, `REFER090010`, is eleven bytes) is no coordinate.
+    let digits = |part: Option<&[u8]>| part.is_some_and(|p| p.iter().all(u8::is_ascii_digit));
+    let at = |i: usize, letters: &[u8]| b.get(i).is_some_and(|c| letters.contains(c));
+    let shaped = match b.len() {
+        7 => digits(b.get(0..2)) && at(2, b"NS") && digits(b.get(3..6)) && at(6, b"EW"),
+        11 => digits(b.get(0..4)) && at(4, b"NS") && digits(b.get(5..10)) && at(10, b"EW"),
+        _ => false,
+    };
+    if !shaped {
+        return Ok(None);
+    }
     match b.len() {
         7 => Ok(Some((
             signed(
@@ -398,7 +423,89 @@ fn coordinate_e7(text: &str) -> Result<Option<(i32, i32)>, Item15Reject> {
     }
 }
 
+/// What a resolution has already looked up in the model, so a text read again (the prefix and
+/// drop retries of `resolve_nas_route` read the same elements 30 times) does not scan the table
+/// again. The model is borrowed immutably for the whole scope and every lookup is a function of
+/// it and its arguments alone, so a remembered answer is the answer a scan would give. The memo
+/// lives only inside a [`MemoScope`], on the calling thread, and is emptied when the outermost one
+/// ends. Ours: the memo, from the cost of 30 table scans per fix element.
+#[derive(Default)]
+struct Memo {
+    depth: usize,
+    named: std::collections::HashMap<String, Result<Vec<route::FixIdentity>, Item15Reject>>,
+    position: std::collections::HashMap<Vec<u8>, Result<(i32, i32), Item15Reject>>,
+    once: std::collections::HashMap<String, Result<route::ConvertedRoute, route::RouteFailure>>,
+}
+
+thread_local! {
+    static MEMO: std::cell::RefCell<Memo> = std::cell::RefCell::new(Memo::default());
+}
+
+/// Holds the memo open for the resolutions made while it lives; dropping the outermost one empties it.
+pub(crate) struct MemoScope;
+
+impl MemoScope {
+    pub(crate) fn enter() -> Self {
+        MEMO.with(|memo| memo.borrow_mut().depth += 1);
+        Self
+    }
+}
+
+impl Drop for MemoScope {
+    fn drop(&mut self) {
+        MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            memo.depth = memo.depth.saturating_sub(1);
+            if memo.depth == 0 {
+                *memo = Memo::default();
+            }
+        });
+    }
+}
+
+fn memoized<K: Clone + std::hash::Hash + Eq, V: Clone>(
+    key: K,
+    table: impl Fn(&mut Memo) -> &mut std::collections::HashMap<K, V>,
+    compute: impl FnOnce() -> V,
+) -> V {
+    let held = MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.depth == 0 {
+            return None;
+        }
+        Some(table(&mut memo).get(&key).cloned())
+    });
+    match held {
+        Some(Some(value)) => value,
+        Some(None) => {
+            let value = compute();
+            MEMO.with(|memo| {
+                table(&mut memo.borrow_mut()).insert(key, value.clone());
+            });
+            value
+        }
+        None => compute(),
+    }
+}
+
+fn identity_key(key: route::FixIdentity) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&[key.ident.len, key.region.len, key.scope.len, key.class]);
+    out.extend_from_slice(&key.ident.bytes);
+    out.extend_from_slice(&key.region.bytes);
+    out.extend_from_slice(&key.scope.bytes);
+    out
+}
+
 fn named_candidates(m: &model::Model, name: &str) -> Result<Vec<route::FixIdentity>, Item15Reject> {
+    memoized(
+        name.to_string(),
+        |memo| &mut memo.named,
+        || scan_named(m, name),
+    )
+}
+
+fn scan_named(m: &model::Model, name: &str) -> Result<Vec<route::FixIdentity>, Item15Reject> {
     let n = m.points.kind.len();
     if [
         m.points.ident.len(),
@@ -481,6 +588,14 @@ fn bearing_distance_parts(token: &str) -> Result<Option<(&str, u16, u16)>, Item1
 }
 
 fn exact_position(m: &model::Model, key: route::FixIdentity) -> Result<(i32, i32), Item15Reject> {
+    memoized(
+        identity_key(key),
+        |memo| &mut memo.position,
+        || scan_position(m, key),
+    )
+}
+
+fn scan_position(m: &model::Model, key: route::FixIdentity) -> Result<(i32, i32), Item15Reject> {
     let mut result = None;
     let wanted = key
         .ident
@@ -676,6 +791,17 @@ fn route_once(
     m: &model::Model,
     step: RouteStep,
 ) -> Result<crate::core::route::ConvertedRoute, crate::core::route::RouteFailure> {
+    memoized(
+        format!("{step:?}"),
+        |memo| &mut memo.once,
+        || convert_once(m, step),
+    )
+}
+
+fn convert_once(
+    m: &model::Model,
+    step: RouteStep,
+) -> Result<crate::core::route::ConvertedRoute, crate::core::route::RouteFailure> {
     let mut plan = route_empty_plan();
     plan.steps[0] = step;
     plan.len = 1;
@@ -748,8 +874,10 @@ fn airway_candidate(
     entries: &[FixIdentity],
     exits: &[FixIdentity],
     altitude_ft: i32,
-) -> Result<RouteStep, Item15Reject> {
+) -> Result<(RouteStep, FixIdentity), Item15Reject> {
     let mut accepted = Vec::new();
+    // The last point of each accepted step, as it was converted when the step was tried.
+    let mut lasts = Vec::new();
     let mut found = false;
     let mut gap = false;
     let mut low = false;
@@ -791,7 +919,13 @@ fn airway_candidate(
                     planned_altitude_ft: altitude_ft,
                 };
                 match route_once(m, step) {
-                    Ok(_) => unique_step(&mut accepted, step)?,
+                    Ok(converted) => {
+                        let before = accepted.len();
+                        unique_step(&mut accepted, step)?;
+                        if accepted.len() > before {
+                            lasts.push(last_point(&converted)?);
+                        }
+                    }
                     Err(route::RouteFailure::Ambiguous) => ambiguous = true,
                     Err(route::RouteFailure::AirwayGap | route::RouteFailure::BorderCrossing) => {
                         gap = true
@@ -808,7 +942,7 @@ fn airway_candidate(
         }
     }
     match accepted.as_slice() {
-        [step] => Ok(*step),
+        [step] => Ok((*step, *lasts.first().ok_or(Item15Reject::Model)?)),
         [] if ambiguous => Err(Item15Reject::AmbiguousPoint),
         [] if gap => Err(Item15Reject::Discontinuity),
         [] if low => Err(Item15Reject::AltitudeBelowMea),
@@ -835,9 +969,11 @@ fn airport_candidates(
             route_string(m, *m.points.ident.get(row).ok_or(Item15Reject::Model)?)?,
             false,
         )?;
+        // An airport outside the area NASR covers has no ICAO region code; it has no procedure
+        // of the snapshot either, so its region is never used to name one.
         let region = route_label(
             route_string(m, *m.points.region.get(row).ok_or(Item15Reject::Model)?)?,
-            false,
+            true,
         )?;
         if !out.iter().any(|(old, _, _)| *old == ix) {
             out.push((ix, name, region));
@@ -1231,6 +1367,7 @@ pub fn resolve_item15_with(
     variations: &[MagneticVariationSource],
     policy: AmbiguityPolicy,
 ) -> Result<ResolvedItem15, Item15Reject> {
+    let _memo = MemoScope::enter();
     if elements.is_empty() || elements.len() > MAX_ROUTE_STEPS {
         return Err(Item15Reject::Capacity);
     }
@@ -1270,7 +1407,10 @@ pub fn resolve_item15_with(
     let mut coordinate_pos: Option<(i32, i32)> = None;
     let mut current_altitude = level_ft;
     let mut i = 0usize;
+    // Whether the element just taken was an airway, whose last point an airway next to it starts from.
+    let mut after_airway = false;
     while i < atoms.len() {
+        let chained = std::mem::take(&mut after_airway);
         match *atoms.get(i).ok_or(Item15Reject::MalformedGroup)? {
             FiledAtom::Rules | FiledAtom::Dct => i += 1,
             FiledAtom::Truncate => break,
@@ -1366,19 +1506,38 @@ pub fn resolve_item15_with(
                         Err(_) => {}
                     }
                 }
-                if let (
-                    Some(FiledAtom::Point {
-                        name: airway_name, ..
-                    }),
-                    Some(FiledAtom::Point {
-                        name: exit_name,
-                        level_ft: exit_level,
-                    }),
-                ) = (atoms.get(i + 1), atoms.get(i + 2))
-                {
-                    if named_airway(m, airway_name)? {
+                // An airway named straight after an airway starts where that one ended: `A.J12.C.J13.E`
+                // is J12 from A to C and J13 from C to E (the fix between them is named once).
+                let chain = match (chained, previous, atoms.get(i + 1)) {
+                    (
+                        true,
+                        Some(last),
+                        Some(FiledAtom::Point {
+                            name: exit_name,
+                            level_ft: exit_level,
+                        }),
+                    ) if named_airway(m, name)? => Some((&name, exit_name, exit_level, vec![last])),
+                    _ => None,
+                };
+                let named_form = match (atoms.get(i + 1), atoms.get(i + 2)) {
+                    (
+                        Some(FiledAtom::Point {
+                            name: airway_name, ..
+                        }),
+                        Some(FiledAtom::Point {
+                            name: exit_name,
+                            level_ft: exit_level,
+                        }),
+                    ) if chain.is_none() && named_airway(m, airway_name)? => {
                         let entries =
                             resolve_point(m, name, variations, &mut evidence)?.model_points()?;
+                        Some((airway_name, exit_name, exit_level, entries))
+                    }
+                    _ => None,
+                };
+                let consumed = if chain.is_some() { 2 } else { 3 };
+                if let Some((airway_name, exit_name, exit_level, entries)) = chain.or(named_form) {
+                    {
                         let exits = resolve_point(m, exit_name, variations, &mut evidence)?
                             .model_points()?;
                         let mut contextual_entries = entries;
@@ -1388,7 +1547,7 @@ pub fn resolve_item15_with(
                             }
                         }
                         let altitude = current_altitude.ok_or(Item15Reject::MissingRouteLevel)?;
-                        let airway = airway_candidate(
+                        let (airway, last) = airway_candidate(
                             m,
                             airway_name,
                             &contextual_entries,
@@ -1403,23 +1562,22 @@ pub fn resolve_item15_with(
                             steps.push(RouteStep::Direct(entry));
                         }
                         steps.push(airway);
-                        let converted =
-                            route_once(m, airway).map_err(|_| Item15Reject::Discontinuity)?;
-                        let last = usize::from(converted.len)
-                            .checked_sub(1)
-                            .ok_or(Item15Reject::Model)?;
-                        previous = Some(FixIdentity {
-                            ident: *converted.ident.get(last).ok_or(Item15Reject::Model)?,
-                            region: *converted.region.get(last).ok_or(Item15Reject::Model)?,
-                            scope: *converted.scope.get(last).ok_or(Item15Reject::Model)?,
-                            class: *converted.class.get(last).ok_or(Item15Reject::Model)?,
-                        });
+                        previous = Some(last);
                         if let Some(value) = exit_level {
                             current_altitude = Some(*value);
                         }
-                        i += 3;
+                        i += consumed;
+                        after_airway = true;
                         continue;
                     }
+                }
+                if let (
+                    Some(FiledAtom::Point {
+                        name: airway_name, ..
+                    }),
+                    Some(FiledAtom::Point { .. }),
+                ) = (atoms.get(i + 1), atoms.get(i + 2))
+                {
                     if looks_like_ats_designator(airway_name) {
                         match named_candidates(m, airway_name) {
                             Err(Item15Reject::UnknownPoint) => {
@@ -1658,5 +1816,163 @@ mod work_tests {
         let mut work = 0;
         assert_eq!(charge_work(&mut work, 0, 0), Ok(()));
         assert_eq!(charge_work(&mut work, 1, 0), Err(Item15Reject::Capacity));
+    }
+}
+
+#[cfg(test)]
+mod memo_tests {
+    use super::*;
+    use crate::core::model::{AirwayLegIx, Meta, PointIx, Span, StrIx};
+
+    fn intern(m: &mut model::Model, value: &str) -> StrIx {
+        let raw = u32::try_from(m.strings.offsets.len() - 1).unwrap_or(u32::MAX);
+        m.strings.text.push_str(value);
+        let end = u32::try_from(m.strings.text.len()).unwrap_or(u32::MAX);
+        m.strings.offsets.push(end);
+        StrIx::new(raw)
+    }
+
+    fn point(m: &mut model::Model, ident: &str, region: &str, lat: i32) -> PointIx {
+        let ix = u32::try_from(m.points.kind.len()).unwrap_or(u32::MAX);
+        let ident = intern(m, ident);
+        let region = intern(m, region);
+        m.points.kind.push(model::point_kind::FIX);
+        m.points.lat.push(lat);
+        m.points.lon.push(0);
+        m.points.elev_ft.push(model::ELEV_NONE);
+        m.points.ident.push(ident);
+        m.points.alt_ident.push(StrIx::NONE);
+        m.points.region.push(region);
+        m.points.scope.push(StrIx::NONE);
+        m.points.name.push(StrIx::NONE);
+        PointIx::new(ix)
+    }
+
+    /// J12 from A to B with a MEA of 6,000 ft, and two points named DUP.
+    fn world() -> model::Model {
+        let mut m = model::Model {
+            meta: Meta {
+                nasr_effective: 20261101,
+                cifp_cycle: 2611,
+                artcc: "TEST".into(),
+                buffer_m: 0,
+                nasr_sha256: [0; 32],
+                cifp_sha256: [0; 32],
+            },
+            strings: model::StrTable::default(),
+            points: model::Points::default(),
+            vertices: Vec::new(),
+            boundaries: model::Boundaries::default(),
+            segments: model::Segments::default(),
+            airways: model::Airways::default(),
+            airway_legs: model::AirwayLegs::default(),
+            procs: model::Procs::default(),
+            routes: model::Routes::default(),
+            legs: model::Legs::default(),
+            preferred_route_state: model::preferred_route_state::UNAVAILABLE,
+            preferred_routes: model::PreferredRoutes::default(),
+            preferred_route_segments: model::PreferredRouteSegments::default(),
+            mora: model::Mora::default(),
+            unresolved: model::Unresolved::default(),
+            disagreements: model::Disagreements::default(),
+            cycle_override: None,
+        };
+        let a = point(&mut m, "A", "K1", 100);
+        let b = point(&mut m, "B", "K1", 200);
+        point(&mut m, "DUP", "K1", 300);
+        point(&mut m, "DUP", "K2", 400);
+        let designator = intern(&mut m, "J12");
+        m.airways.designator.push(designator);
+        m.airways.location.push(b'H');
+        m.airways.legs.push(Span {
+            start: AirwayLegIx::new(0),
+            len: 1,
+        });
+        m.airway_legs.from.push(a);
+        m.airway_legs.to.push(b);
+        m.airway_legs.mea_ft.push(6000);
+        m.airway_legs.mea_opp_ft.push(model::ALT_NONE);
+        m.airway_legs.gps_mea_ft.push(model::ALT_NONE);
+        m.airway_legs.mea_dir.push(model::compass::NONE);
+        m.airway_legs.gps_mea_dir.push(model::compass::NONE);
+        model::bit_push(&mut m.airway_legs.gap, false);
+        model::bit_push(&mut m.airway_legs.signal_gap, false);
+        model::bit_push(&mut m.airway_legs.dogleg, false);
+        m
+    }
+
+    fn step(m: &model::Model, altitude_ft: i32) -> Option<RouteStep> {
+        Some(RouteStep::Airway {
+            designator: route_label("J12", false).ok()?,
+            location: b'H',
+            entry: point_identity(m, 0).ok()?,
+            exit: point_identity(m, 1).ok()?,
+            planned_altitude_ft: altitude_ft,
+        })
+    }
+
+    // REQ: OA-FLT-073
+    #[test]
+    fn a_remembered_lookup_answers_as_the_scan_does() {
+        // Derivation: one name with one point, one with two, one with none and one too long for a
+        // route label; the positions of a point and of a name no row has; the airway above and
+        // below its MEA. Each is asked twice inside a scope and must be what the scan says, both
+        // times.
+        let m = world();
+        let _scope = MemoScope::enter();
+        for name in ["A", "DUP", "NOPE", "ABCDEFGHIJKLM"] {
+            let scan = scan_named(&m, name);
+            assert_eq!(named_candidates(&m, name), scan, "{name}");
+            assert_eq!(named_candidates(&m, name), scan, "{name} again");
+        }
+        assert_eq!(scan_named(&m, "DUP").map(|ids| ids.len()), Ok(2));
+        assert_eq!(scan_named(&m, "NOPE"), Err(Item15Reject::UnknownPoint));
+        let mut keys = Vec::new();
+        for row in 0..m.points.kind.len() {
+            keys.extend(point_identity(&m, row).ok());
+        }
+        assert_eq!(keys.len(), 4);
+        keys.extend(keys.first().map(|key| FixIdentity {
+            class: key.class.wrapping_add(1),
+            ..*key
+        }));
+        for key in keys {
+            let scan = scan_position(&m, key);
+            assert_eq!(exact_position(&m, key), scan);
+            assert_eq!(exact_position(&m, key), scan);
+        }
+        for altitude_ft in [9000, 5000] {
+            let step = step(&m, altitude_ft);
+            assert!(step.is_some(), "the fixture has both ends");
+            let Some(step) = step else { continue };
+            let converted = convert_once(&m, step);
+            assert_eq!(converted.is_ok(), altitude_ft == 9000);
+            for _ in 0..2 {
+                assert_eq!(route_once(&m, step), converted);
+            }
+        }
+    }
+
+    // REQ: OA-FLT-073
+    #[test]
+    fn a_lookup_is_remembered_until_the_outermost_scope_ends_and_not_outside_one() {
+        // Derivation: the model is changed between two lookups by adding a second point named A, so
+        // a fresh scan finds two and a remembered answer still says one.
+        let count = |m: &model::Model| named_candidates(m, "A").map(|ids| ids.len());
+        let mut m = world();
+        assert_eq!(count(&m), Ok(1));
+        point(&mut m, "A", "K2", 500);
+        assert_eq!(count(&m), Ok(2), "nothing is remembered outside a scope");
+
+        let mut m = world();
+        let outer = MemoScope::enter();
+        let inner = MemoScope::enter();
+        assert_eq!(count(&m), Ok(1));
+        drop(inner);
+        point(&mut m, "A", "K2", 500);
+        assert_eq!(count(&m), Ok(1), "the outer scope still holds it");
+        drop(outer);
+        let _scope = MemoScope::enter();
+        assert_eq!(count(&m), Ok(2), "the next scope starts empty");
     }
 }

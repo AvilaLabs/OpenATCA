@@ -88,6 +88,28 @@ fn airway(m: &mut Model, a: model::PointIx, b: model::PointIx, c: model::PointIx
         model::bit_push(&mut m.airway_legs.dogleg, false);
     }
 }
+/// A second airway J13 over c, d, e, appended after J12's two legs; two-way, no GPS MEA.
+fn second_airway(m: &mut Model, c: model::PointIx, d: model::PointIx, e: model::PointIx) {
+    let designator = intern(m, "J13");
+    m.airways.designator.push(designator);
+    m.airways.location.push(b'H');
+    m.airways.legs.push(Span {
+        start: AirwayLegIx::new(2),
+        len: 2,
+    });
+    m.airway_legs.from.extend([c, d]);
+    m.airway_legs.to.extend([d, e]);
+    m.airway_legs.mea_ft.extend([6000, 7000]);
+    m.airway_legs.mea_opp_ft.extend([model::ALT_NONE; 2]);
+    m.airway_legs.gps_mea_ft.extend([model::ALT_NONE; 2]);
+    m.airway_legs.mea_dir.extend([model::compass::NONE; 2]);
+    m.airway_legs.gps_mea_dir.extend([model::compass::NONE; 2]);
+    for _ in 0..2 {
+        model::bit_push(&mut m.airway_legs.gap, false);
+        model::bit_push(&mut m.airway_legs.signal_gap, false);
+        model::bit_push(&mut m.airway_legs.dogleg, false);
+    }
+}
 fn sid(m: &mut Model, airport: model::PointIx, first: model::PointIx, last: model::PointIx) {
     let ident = intern(m, "TEST1");
     m.procs.kind.push(model::proc_kind::SID);
@@ -776,4 +798,210 @@ fn a_route_of_more_elements_than_a_plan_holds_is_refused_naming_the_one_past_the
     let e = resolve_nas_route(&m, &text, Some(9000), &[]).unwrap_err();
     assert_eq!(e.reason, NasRouteReason::Element(Item15Reject::Capacity));
     assert_eq!(e.element.as_deref(), Some("A"));
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn an_airway_follows_the_airway_before_it_from_the_fix_where_that_one_ended() {
+    // Derivation: `A.J12.C.J13.E` is J12 from A to C, then J13 from C (where J12 ended) to E:
+    // the exit of one airway is the entry of the next, named once. J12 runs A, B, C and J13 runs
+    // C, D, E, so the route is A, B, C, D, E. An airway with no airway before it has no entry,
+    // one that does not hold the fix where the last ended is refused as holding no such point.
+    let mut m = world();
+    let (c, d, e) = (
+        model::PointIx::new(3),
+        point(&mut m, "D", "K1", model::point_kind::FIX, 400, 500),
+        point(&mut m, "E", "K1", model::point_kind::FIX, 500, 600),
+    );
+    second_airway(&mut m, c, d, e);
+    let ok = resolve_nas_route(&m, "KAAA..A.J12.C.J13.E..KBBB", Some(9000), &[]).unwrap();
+    let route = &ok.resolved.route;
+    assert_eq!(route.len, 5);
+    let idents: Vec<_> = (0..5).map(|i| route.ident[i]).collect();
+    assert_eq!(idents, ["A", "B", "C", "D", "E"].map(label::<12>).to_vec());
+    assert_eq!(route.connected[3], 1);
+    assert_eq!(route.connected[4], 1);
+    // Level and the minimum enroute altitude of the second airway apply to it.
+    assert_eq!(
+        resolve_nas_route(&m, "KAAA..A.J12.C.J13.E..KBBB", Some(6500), &[])
+            .unwrap_err()
+            .reason,
+        NasRouteReason::Element(Item15Reject::AltitudeBelowMea)
+    );
+    assert_eq!(
+        resolve_nas_route(&m, "KAAA..A.J12.C.J13.A..KBBB", Some(9000), &[])
+            .unwrap_err()
+            .reason,
+        NasRouteReason::Element(Item15Reject::AirwayDoesNotContainPoint)
+    );
+    assert_eq!(
+        resolve_nas_route(&m, "KAAA..J13.E..KBBB", Some(9000), &[])
+            .unwrap_err()
+            .reason,
+        NasRouteReason::Element(Item15Reject::UnknownAirway)
+    );
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn a_radial_distance_fix_of_a_five_letter_name_is_read_and_is_never_dropped_as_a_procedure() {
+    // Derivation: REFER090010 is eleven bytes, the length of a latitude and longitude written
+    // `DDMMN/DDDMMW` without its slash, and is the 090 degree radial at 10 NM of the five-letter
+    // name REFER: it resolves as REF090010 does (a variation of 5.00 degrees east, bearing 95,
+    // 18,520 m). With no variation it is refused for that; the name of an unknown point with a
+    // radial is refused as an unknown point. It ends in a digit, as a SID or STAR name does, but a
+    // route is never made by skipping it.
+    let mut m = world();
+    point(
+        &mut m,
+        "REFER",
+        "K1",
+        model::point_kind::VOR,
+        1_000_000,
+        2_000_000,
+    );
+    let variations = oa_airspace::shell::nas_route::nasr_variations(
+        &m,
+        &[navaid("REFER", 0.1, 0.2, Some(5.0), Some("E"))],
+    );
+    assert_eq!(variations.len(), 1);
+    let ok = resolve_nas_route(&m, "KAAA./.REFER090010..KBBB", Some(9000), &variations).unwrap();
+    let want = oa_geo::wgs84()
+        .direct(oa_geo::LatLon::new(0.1, 0.2).unwrap(), 95.0, 18_520.0)
+        .unwrap()
+        .position;
+    assert!((f64::from(ok.resolved.route.lat_e7[0]) / 1e7 - want.lat()).abs() < 2e-7);
+    assert!(ok.route.dropped_procedures.is_empty());
+    for text in [
+        "KAAA./.REFER090010..KBBB",
+        "KAAA..A..REFER090010..KBBB",
+        "KAAA..REFER090010..A..KBBB",
+    ] {
+        assert_eq!(
+            resolve_nas_route(&m, text, Some(9000), &[])
+                .unwrap_err()
+                .reason,
+            NasRouteReason::Element(Item15Reject::MissingVariation),
+            "{text}"
+        );
+    }
+    for text in ["KAAA..A..NOPEE090010..KBBB", "KAAA..NOPEE090010..A..KBBB"] {
+        let e = resolve_nas_route(&m, text, Some(9000), &variations).unwrap_err();
+        assert_eq!(
+            e.reason,
+            NasRouteReason::Element(Item15Reject::UnknownPoint),
+            "{text}"
+        );
+        assert_eq!(e.element.as_deref(), Some("NOPEE090010"), "{text}");
+    }
+    // A latitude and longitude is still read as one, and one out of range is still refused.
+    assert!(resolve_nas_route(&m, "KAAA..A..3224N08345W..KBBB", Some(9000), &[]).is_ok());
+    assert_eq!(
+        resolve_nas_route(&m, "KAAA..A..9124N08345W..KBBB", Some(9000), &[])
+            .unwrap_err()
+            .reason,
+        NasRouteReason::Element(Item15Reject::UnknownPoint)
+    );
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn an_airport_with_no_region_code_is_an_end_of_the_route_like_any_other() {
+    // Derivation: NASR gives no ICAO region code for an airport outside the area it covers (a
+    // Bahamian, Canadian or Mexican airport has the field blank), and such an airport has no
+    // procedure in the snapshot; as the departure or destination of a text it is looked up for a
+    // SID or STAR of its own, finds none, and the route between the two ends resolves. It was
+    // refused as a malformed model for the empty region.
+    let mut m = world();
+    point(&mut m, "KFFF", "", model::point_kind::AIRPORT, 700, 800);
+    for text in [
+        "KFFF..A.J12.C..KBBB",
+        "KAAA..A.J12.C..KFFF",
+        "KFFF..A.J12.C..KFFF",
+    ] {
+        let ok = resolve_nas_route(&m, text, Some(9000), &[]);
+        assert!(ok.is_ok(), "{text}: {ok:?}");
+        assert_eq!(ok.unwrap().resolved.route.len, 3, "{text}");
+    }
+    // The route of the text is still the one between the ends: a name that is no point refuses.
+    assert_eq!(
+        resolve_nas_route(&m, "KFFF..A..NOPE..KAAA", Some(9000), &[])
+            .unwrap_err()
+            .reason,
+        NasRouteReason::Element(Item15Reject::UnknownPoint)
+    );
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn a_text_is_a_coordinate_only_where_every_part_of_its_shape_holds() {
+    // Derivation: a latitude and longitude is `DDN DDDE` (7 bytes) or `DDMMN DDDMMW` (11 bytes), the
+    // letters being N or S and E or W. A fix named with the length of one and four of the five
+    // parts of its shape (each breaks one part) is a name, and resolves as the fix it is; the
+    // coordinates themselves are read at both lengths.
+    let mut m = world();
+    let near_misses = [
+        "A2N123E",
+        "12X123E",
+        "12N12XE",
+        "12N123X",
+        "12X4N12345W",
+        "1234X12345W",
+        "1234N1234XW",
+        "1234N12345X",
+    ];
+    for (index, name) in near_misses.iter().enumerate() {
+        let at = i32::try_from(index).unwrap() * 100;
+        point(
+            &mut m,
+            name,
+            "K1",
+            model::point_kind::FIX,
+            1_000 + at,
+            2_000,
+        );
+    }
+    for name in near_misses {
+        let text = format!("KAAA..A..{name}..KBBB");
+        let ok = resolve_nas_route(&m, &text, Some(9000), &[]);
+        assert!(ok.is_ok(), "{name}: {ok:?}");
+        let route = ok.unwrap().resolved.route;
+        assert_eq!(route.ident[route.len as usize - 1], label::<12>(name));
+    }
+    for (text, lat, lon) in [
+        ("46N078W", 460_000_000, -780_000_000),
+        ("4630N07815W", 465_000_000, -782_500_000),
+        ("4630S07815E", -465_000_000, 782_500_000),
+    ] {
+        let ok = resolve_nas_route(&m, &format!("KAAA..A..{text}..KBBB"), Some(9000), &[]).unwrap();
+        let route = ok.resolved.route;
+        let last = route.len as usize - 1;
+        assert_eq!(
+            (route.lat_e7[last], route.lon_e7[last]),
+            (lat, lon),
+            "{text}"
+        );
+        assert_eq!(
+            route.source[last],
+            oa_airspace::core::route::RouteSource::Coordinate as u8
+        );
+    }
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn a_fix_after_an_airway_is_an_entry_of_the_next_airway_and_not_a_chain() {
+    // Derivation: in `A.J12.C..D.J13.E` the fix D follows J12, and D.J13.E is J13 from D to E, with
+    // a direct from C to D: A, B, C, D, E. D is no airway, so the text is no chain of airways.
+    let mut m = world();
+    let (c, d, e) = (
+        model::PointIx::new(3),
+        point(&mut m, "D", "K1", model::point_kind::FIX, 400, 500),
+        point(&mut m, "E", "K1", model::point_kind::FIX, 500, 600),
+    );
+    second_airway(&mut m, c, d, e);
+    let ok = resolve_nas_route(&m, "KAAA..A.J12.C..D.J13.E..KBBB", Some(9000), &[]).unwrap();
+    let route = &ok.resolved.route;
+    let idents: Vec<_> = (0..route.len as usize).map(|i| route.ident[i]).collect();
+    assert_eq!(idents, ["A", "B", "C", "D", "E"].map(label::<12>).to_vec());
 }

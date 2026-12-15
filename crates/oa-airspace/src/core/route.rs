@@ -851,12 +851,6 @@ fn convert_airway(
     if candidates > 1 {
         return Err(RouteFailure::Ambiguous);
     }
-    // E5/E6: the adaptation currently drops the opposite GPS MEA and opposite MEA direction.
-    // Absence of the forward GPS value does not prove absence of a reverse-only restriction.
-    // Reverse conversion cannot be qualified from this model and is explicitly refused.
-    if reverse {
-        return Err(RouteFailure::UnsupportedConstraint);
-    }
     let selected_start = selected_start.ok_or(RouteFailure::NotFound)?;
     let mut rows = [0; MAX_ROUTE_POINTS];
     let mut count = 0usize;
@@ -936,33 +930,33 @@ fn convert_airway(
     for n in 0..count {
         charge(work)?;
         let row = value(&rows, n)?;
-        if bit_value(&legs.gap, row)
-            || bit_value(&legs.signal_gap, row)
-            || bit_value(&legs.dogleg, row)
-        {
+        // A dogleg flag is a turn point not at a navaid (every point of a GPS RNAV route): the
+        // airway goes through it. Only a gap (airway discontinued) or a signal gap refuses.
+        if bit_value(&legs.gap, row) || bit_value(&legs.signal_gap, row) {
             return Err(RouteFailure::AirwayGap);
         }
-        let mea = if reverse {
-            value(&legs.mea_opp_ft, row)?
+        let forward_mea = value(&legs.mea_ft, row)?;
+        let forward_gps = value(&legs.gps_mea_ft, row)?;
+        let forward_mea_dir = value(&legs.mea_dir, row)?;
+        let forward_gps_dir = value(&legs.gps_mea_dir, row)?;
+        let (mea, gps, mea_dir, gps_dir) = if reverse {
+            // Against the coded order a MEA with no direction holds both ways, and a directional
+            // one holds the other way only through its opposite value; the model has no opposite
+            // GPS MEA, so a directional one is not known the other way. Not known: refused.
+            let opposite = value(&legs.mea_opp_ft, row)?;
+            let mea = if opposite != model::ALT_NONE {
+                opposite
+            } else if forward_mea == model::ALT_NONE || forward_mea_dir == model::compass::NONE {
+                forward_mea
+            } else {
+                return Err(RouteFailure::UnsupportedConstraint);
+            };
+            if forward_gps != model::ALT_NONE && forward_gps_dir != model::compass::NONE {
+                return Err(RouteFailure::UnsupportedConstraint);
+            }
+            (mea, forward_gps, model::compass::NONE, model::compass::NONE)
         } else {
-            value(&legs.mea_ft, row)?
-        };
-        // This model has no opposite-direction GPS MEA column. If a forward GPS MEA is present,
-        // reverse eligibility is not established and must be refused rather than weakened.
-        let source_gps = value(&legs.gps_mea_ft, row)?;
-        if reverse && source_gps != model::ALT_NONE {
-            return Err(RouteFailure::UnsupportedConstraint);
-        }
-        let gps = if reverse { model::ALT_NONE } else { source_gps };
-        let mea_dir = if reverse {
-            model::compass::NONE
-        } else {
-            value(&legs.mea_dir, row)?
-        };
-        let gps_dir = if reverse {
-            model::compass::NONE
-        } else {
-            value(&legs.gps_mea_dir, row)?
+            (forward_mea, forward_gps, forward_mea_dir, forward_gps_dir)
         };
         if (mea != model::ALT_NONE && altitude < mea) || (gps != model::ALT_NONE && altitude < gps)
         {

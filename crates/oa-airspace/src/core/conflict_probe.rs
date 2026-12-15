@@ -1,7 +1,7 @@
 //! Bounded, pure active-volume query over shared trajectory knots (OA-ENC-023).
 
 use super::geom::{
-    area_edge_count, area_edge_distance_e7, area_inside_e7, distance_e7, interpolate_e7, Area,
+    area_edge_count, area_edge_distance_over_e7, area_inside_e7, distance_e7, interpolate_e7, Area,
     DEG_PER_E7,
 };
 
@@ -25,6 +25,16 @@ pub const SUA_BOX_MARGIN_DEG: f64 = 0.05;
 /// of longitudes may wrap. A latitude past 90 degrees is for the geometry to refuse; it needs no
 /// guard of its own, as the poleward limit of the margin (70 degrees) is passed by it first.
 const SKIP_MAX_LON_E7: u32 = 1_790_000_000;
+
+/// [`area_edge_distance_over_e7`] of a position, `None` when the distance cannot be found.
+fn edge_over(
+    area: &Area,
+    (lat_e7, lon_e7): (i32, i32),
+    limit_m: f64,
+    known: &mut Option<f64>,
+) -> Option<bool> {
+    area_edge_distance_over_e7(area, lat_e7, lon_e7, limit_m, known).ok()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -329,7 +339,7 @@ fn probe_sua_with(
     // uncertified (the geometry does not put it outside and the altitude is not outside), so the
     // last test below is `AglBandAmbiguous` for it as well, after the entry a later sample may give.
     let mut ambiguous_altitude = false;
-    let mut previous: Option<(i64, i32, i32, i32, bool, f64)> = None;
+    let mut previous: Option<(i64, i32, i32, i32, bool, Option<f64>)> = None;
     for index in 0..(count - 1) {
         let (
             Some(&t0),
@@ -386,17 +396,20 @@ fn probe_sua_with(
                 Ok(value) => value,
                 Err(_) => return unavailable(SuaRefusal::InvalidPosition),
             };
-            let edge_distance = match area_edge_distance_e7(area, lat, lon) {
-                Ok(value) => value,
-                Err(_) => return unavailable(SuaRefusal::InvalidPosition),
-            };
+            // The exact distance of this sample to the nearest edge, once one test needs it: most
+            // are decided by the estimate alone (`area_edge_distance_over_e7`).
+            let mut known = None;
             let outside_band = altitude < floor.0 || altitude > ceiling.1;
             let surely_inside_band = altitude >= floor.1 && altitude <= ceiling.0;
             if !outside_band && !surely_inside_band {
                 ambiguous_altitude = true;
             }
             if time < active_end_ms && surely_inside_band && inside {
-                if edge_distance <= SUA_BOUNDARY_AMBIGUITY_M {
+                let Some(over) = edge_over(area, (lat, lon), SUA_BOUNDARY_AMBIGUITY_M, &mut known)
+                else {
+                    return unavailable(SuaRefusal::InvalidPosition);
+                };
+                if !over {
                     return unavailable(SuaRefusal::UnsampledPossibleEntry);
                 }
                 return SuaProbeResult {
@@ -406,34 +419,38 @@ fn probe_sua_with(
                     entry_ms: time,
                 };
             }
-            if let Some((
-                prior_time,
-                prior_lat,
-                prior_lon,
-                prior_alt,
-                prior_inside,
-                prior_edge_distance,
-            )) = previous
+            if let Some((prior_time, prior_lat, prior_lon, prior_alt, prior_inside, prior_known)) =
+                previous.as_mut()
             {
-                let movement = match distance_e7(prior_lat, prior_lon, lat, lon) {
+                let movement = match distance_e7(*prior_lat, *prior_lon, lat, lon) {
                     Ok(value) => value,
                     Err(_) => return unavailable(SuaRefusal::InvalidPosition),
                 };
-                let altitude_outside_same_side = (prior_alt < floor.0 && altitude < floor.0)
-                    || (prior_alt > ceiling.1 && altitude > ceiling.1);
-                let geometry_outside_for_interval = !prior_inside
-                    && !inside
-                    && prior_edge_distance > movement
-                    && edge_distance > movement;
+                let altitude_outside_same_side = (*prior_alt < floor.0 && altitude < floor.0)
+                    || (*prior_alt > ceiling.1 && altitude > ceiling.1);
                 if time <= active_end_ms
-                    && prior_time < active_end_ms
+                    && *prior_time < active_end_ms
                     && !altitude_outside_same_side
-                    && !geometry_outside_for_interval
                 {
-                    all_active_segments_certified = false;
+                    // Both ends of the step are outside the area and each farther from every edge
+                    // than the step is long. The earlier end is asked first and the other only if
+                    // it is over: what is not over the step's length decides nothing more.
+                    let geometry_outside_for_interval = !*prior_inside
+                        && !inside
+                        && match edge_over(area, (*prior_lat, *prior_lon), movement, prior_known) {
+                            None => return unavailable(SuaRefusal::InvalidPosition),
+                            Some(false) => false,
+                            Some(true) => match edge_over(area, (lat, lon), movement, &mut known) {
+                                None => return unavailable(SuaRefusal::InvalidPosition),
+                                Some(over) => over,
+                            },
+                        };
+                    if !geometry_outside_for_interval {
+                        all_active_segments_certified = false;
+                    }
                 }
             }
-            previous = Some((time, lat, lon, altitude, inside, edge_distance));
+            previous = Some((time, lat, lon, altitude, inside, known));
         }
     }
     if all_active_segments_certified {
@@ -1170,5 +1187,248 @@ mod tests {
         assert_eq!(with, every);
         let (with, every) = tested_with_and_without(&still_at(410_000_000, -1_790_000_001), &area);
         assert_eq!(with, every);
+    }
+
+    // The sample loop of the probe as it was when every sample's exact distance to the nearest edge
+    // was found at the sample (`area_edge_distance_e7`), kept verbatim as the reference of the test
+    // below. It starts where the checks of the schedule, the window, the altitudes and the times
+    // have passed and no prefilter has left the path out.
+    use crate::core::geom::area_edge_distance_e7;
+
+    fn reference_loop(
+        trajectory: &SuaTrajectoryKnots,
+        area: &Area,
+        (active_start_ms, active_end_ms): (i64, i64),
+        (floor, ceiling): ((i32, i32), (i32, i32)),
+        tested: &mut usize,
+    ) -> SuaProbeResult {
+        let count = usize::from(trajectory.sample_count);
+        let mut all_active_segments_certified = true;
+        // A sample of the path in the part of a band that is not certain: the answer can then rest on
+        // the band. A sample inside the area at such an altitude leaves the steps to and from it
+        // uncertified (the geometry does not put it outside and the altitude is not outside), so the
+        // last test below is `AglBandAmbiguous` for it as well, after the entry a later sample may give.
+        let mut ambiguous_altitude = false;
+        let mut previous: Option<(i64, i32, i32, i32, bool, f64)> = None;
+        for index in 0..(count - 1) {
+            let (
+                Some(&t0),
+                Some(&t1),
+                Some(&lat0),
+                Some(&lon0),
+                Some(&lat1),
+                Some(&lon1),
+                Some(&alt0),
+                Some(&alt1),
+            ) = (
+                trajectory.time_ms.get(index),
+                trajectory.time_ms.get(index + 1),
+                trajectory.lat_e7.get(index),
+                trajectory.lon_e7.get(index),
+                trajectory.lat_e7.get(index + 1),
+                trajectory.lon_e7.get(index + 1),
+                trajectory.altitude_msl_ft.get(index),
+                trajectory.altitude_msl_ft.get(index + 1),
+            )
+            else {
+                return unavailable(SuaRefusal::InvalidPosition);
+            };
+            let start = t0.max(active_start_ms);
+            let end = t1.min(active_end_ms);
+            if start >= end {
+                continue;
+            }
+            let segment_duration = t1 - t0;
+            let active_duration = end - start;
+            let subdivisions = ((active_duration + SUA_SUBSTEP_MS - 1) / SUA_SUBSTEP_MS).max(1);
+            for sample_index in 0..=subdivisions {
+                let elapsed = active_duration * sample_index / subdivisions;
+                let time = start + elapsed;
+                let fraction = (time - t0) as f64 / segment_duration as f64;
+                let (lat, lon) = match interpolate_e7(lat0, lon0, lat1, lon1, fraction) {
+                    Ok(value) => value,
+                    Err(_) => return unavailable(SuaRefusal::InvalidPosition),
+                };
+                let altitude_value = oa_ieee::round(
+                    f64::from(alt0) + (f64::from(alt1) - f64::from(alt0)) * fraction,
+                );
+                if !altitude_value.is_finite()
+                    || altitude_value < f64::from(i32::MIN)
+                    || altitude_value > f64::from(i32::MAX)
+                {
+                    return unavailable(SuaRefusal::UnknownAltitude);
+                }
+                let altitude = altitude_value as i32;
+                if previous.is_some_and(|(prior_time, ..)| prior_time == time) {
+                    continue;
+                }
+                *tested = tested.saturating_add(1);
+                let inside = match area_inside_e7(area, lat, lon) {
+                    Ok(value) => value,
+                    Err(_) => return unavailable(SuaRefusal::InvalidPosition),
+                };
+                let edge_distance = match area_edge_distance_e7(area, lat, lon) {
+                    Ok(value) => value,
+                    Err(_) => return unavailable(SuaRefusal::InvalidPosition),
+                };
+                let outside_band = altitude < floor.0 || altitude > ceiling.1;
+                let surely_inside_band = altitude >= floor.1 && altitude <= ceiling.0;
+                if !outside_band && !surely_inside_band {
+                    ambiguous_altitude = true;
+                }
+                if time < active_end_ms && surely_inside_band && inside {
+                    if edge_distance <= SUA_BOUNDARY_AMBIGUITY_M {
+                        return unavailable(SuaRefusal::UnsampledPossibleEntry);
+                    }
+                    return SuaProbeResult {
+                        status: SuaStatus::Entry,
+                        refusal: SuaRefusal::None,
+                        reserved: [0; 6],
+                        entry_ms: time,
+                    };
+                }
+                if let Some((
+                    prior_time,
+                    prior_lat,
+                    prior_lon,
+                    prior_alt,
+                    prior_inside,
+                    prior_edge_distance,
+                )) = previous
+                {
+                    let movement = match distance_e7(prior_lat, prior_lon, lat, lon) {
+                        Ok(value) => value,
+                        Err(_) => return unavailable(SuaRefusal::InvalidPosition),
+                    };
+                    let altitude_outside_same_side = (prior_alt < floor.0 && altitude < floor.0)
+                        || (prior_alt > ceiling.1 && altitude > ceiling.1);
+                    let geometry_outside_for_interval = !prior_inside
+                        && !inside
+                        && prior_edge_distance > movement
+                        && edge_distance > movement;
+                    if time <= active_end_ms
+                        && prior_time < active_end_ms
+                        && !altitude_outside_same_side
+                        && !geometry_outside_for_interval
+                    {
+                        all_active_segments_certified = false;
+                    }
+                }
+                previous = Some((time, lat, lon, altitude, inside, edge_distance));
+            }
+        }
+        if all_active_segments_certified {
+            SuaProbeResult {
+                status: SuaStatus::Clear,
+                refusal: SuaRefusal::None,
+                reserved: [0; 6],
+                entry_ms: NO_SUA_ENTRY_MS,
+            }
+        } else if ambiguous_altitude {
+            unavailable(SuaRefusal::AglBandAmbiguous)
+        } else {
+            unavailable(SuaRefusal::UnsampledPossibleEntry)
+        }
+    }
+
+    /// A ring of `n` vertices of about 0.35 by 0.45 degrees around (41.0, -87.0).
+    fn round_area(n: i32) -> Area {
+        let ring: Vec<(i32, i32)> = (0..n)
+            .map(|i| {
+                let a = f64::from(i) * core::f64::consts::TAU / f64::from(n);
+                (
+                    410_000_000 + (a.sin() * 3_500_000.0) as i32,
+                    -870_000_000 + (a.cos() * 4_500_000.0) as i32,
+                )
+            })
+            .collect();
+        build_area_e7(&[ring.as_slice()], 0.0).unwrap()
+    }
+
+    // Derivation: the distance of a sample to the nearest edge is asked only by the two tests that
+    // use it, against the length of the step and against the boundary ambiguity, and is then
+    // decided by the estimate where it can be. Paths of every kind near three areas (a box, a ring
+    // of 8 and one of 40 edges): across, along the edge, toward it, short of it and away, still,
+    // fast and slow, at altitudes inside, on either side of and at the edge of the band, and
+    // with the active window whole, cut at either end and inside one step. The result, its
+    // refusal and its entry time are those of the probe that solved every sample.
+    //
+    // Kills mutation: a bound of the distance on the wrong side of the step, the step's end that
+    // is not asked, the first end asked after the second, an `||` for an `&&` of the two ends.
+    // REQ: OA-REG-073
+    #[test]
+    fn the_probe_gives_the_result_of_solving_the_distance_of_every_sample() {
+        let areas = [box_area(), round_area(8), round_area(40)];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let windows = [
+            (0, SUA_HORIZON_MS),
+            (SUA_HORIZON_MS / 4, SUA_HORIZON_MS / 2),
+            (-1_000, SUA_HORIZON_MS / 3),
+            (SUA_HORIZON_MS / 2, SUA_HORIZON_MS + 5_000),
+            (45_000, 60_000),
+        ];
+        let bands = [
+            ((5_000, 5_000), (10_000, 10_000)),
+            ((4_000, 6_000), (9_000, 11_000)),
+            ((0, 0), (i32::MAX, i32::MAX)),
+        ];
+        let altitudes = [4_999, 5_000, 7_000, 10_000, 10_001, 12_000];
+        let (mut entries, mut clears, mut refusals) = (0, 0, 0);
+        for area in &areas {
+            for _ in 0..200 {
+                let (lat0, lon0) = (
+                    410_000_000 + next(14_000_000) as i32 - 7_000_000,
+                    -870_000_000 + next(14_000_000) as i32 - 7_000_000,
+                );
+                let (dlat, dlon) = match next(6) {
+                    0 => (0, 0),
+                    1 => (next(20_000) as i32 - 10_000, next(20_000) as i32 - 10_000),
+                    2 => (
+                        next(200_000) as i32 - 100_000,
+                        next(200_000) as i32 - 100_000,
+                    ),
+                    3 => (
+                        next(600_000) as i32 - 300_000,
+                        next(600_000) as i32 - 300_000,
+                    ),
+                    4 => (0, next(400_000) as i32 - 200_000),
+                    _ => (next(400_000) as i32 - 200_000, 0),
+                };
+                let base = altitudes[next(altitudes.len() as u64) as usize];
+                let climb = [0, 5, -5, 400][next(4) as usize];
+                let mut path = knots_by(|i| (lat0 + dlat * i as i32, lon0 + dlon * i as i32));
+                for i in 0..41 {
+                    path.altitude_msl_ft[i] = base + climb * i as i32;
+                }
+                let (window, band) = (windows[next(5) as usize], bands[next(3) as usize]);
+                let given = (true, window.0, window.1);
+                let (mut tested, mut reference_tested) = (0, 0);
+                let result = probe_sua_with(false, &path, area, given, band, &mut tested);
+                let (floor, ceiling) = bound_ft(band.0, band.1).unwrap();
+                let reference =
+                    reference_loop(&path, area, window, (floor, ceiling), &mut reference_tested);
+                assert_eq!(
+                    result, reference,
+                    "{lat0} {lon0} {dlat} {dlon} {base} {window:?}"
+                );
+                assert_eq!(tested, reference_tested);
+                match result.status {
+                    SuaStatus::Entry => entries += 1,
+                    SuaStatus::Clear => clears += 1,
+                    SuaStatus::Unavailable => refusals += 1,
+                }
+            }
+        }
+        // The cases are of every kind, or the test proves nothing about one.
+        assert!(
+            entries > 20 && clears > 50 && refusals > 10,
+            "{entries} {clears} {refusals}"
+        );
     }
 }

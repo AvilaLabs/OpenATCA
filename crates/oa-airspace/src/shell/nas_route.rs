@@ -66,6 +66,18 @@ impl NasRouteReason {
     }
 }
 
+/// Whether a name may be a SID or STAR: it ends in a digit and is not a radial and distance
+/// (`REFER090010`, which ends in six digits and is a point of its own, never one to drop).
+fn procedure_like(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.last().is_some_and(u8::is_ascii_digit)
+        && !b
+            .len()
+            .checked_sub(6)
+            .and_then(|from| b.get(from..))
+            .is_some_and(|tail| tail.iter().all(u8::is_ascii_digit))
+}
+
 /// A NAS route text taken apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NasRoute {
@@ -154,6 +166,7 @@ pub fn resolve_nas_route(
     level_ft: Option<i32>,
     variations: &[MagneticVariationSource],
 ) -> Result<ResolvedNasRoute, NasRouteRefusal> {
+    let _memo = crate::shell::route_parse::MemoScope::enter();
     let route = split_nas_route(text)?;
     if route.elements.is_empty() {
         return Err(refusal(NasRouteReason::NoPoints));
@@ -181,7 +194,7 @@ pub fn resolve_nas_route(
             Err(Item15Reject::UnknownPoint) if elements.len() > 1 => {
                 let last = elements.last().cloned().unwrap_or_default();
                 let first = elements.first().cloned().unwrap_or_default();
-                let named = |name: &str| name.bytes().last().is_some_and(|b| b.is_ascii_digit());
+                let named = procedure_like;
                 let probe = |keep: &[String]| resolve(keep).is_ok();
                 if named(&last) && probe(elements.get(..elements.len() - 1).unwrap_or(&[])) {
                     dropped.push(last);
@@ -218,7 +231,7 @@ pub fn resolve_nas_route(
             // ending in a digit is a procedure the snapshot may lack: it fails alone as a prefix
             // (and as the whole route's last) and would be named whatever the real cause, so the
             // prefixes are taken over the elements between those two names first.
-            let named = |name: &String| name.bytes().last().is_some_and(|b| b.is_ascii_digit());
+            let named = |name: &String| procedure_like(name);
             let all = &route.elements;
             let start = usize::from(all.len() > 2 && all.first().is_some_and(named));
             let stop = all.len() - usize::from(all.len() > 2 && all.last().is_some_and(named));

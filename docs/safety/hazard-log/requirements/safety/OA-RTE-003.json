@@ -2,5 +2,5 @@
   "id": "OA-RTE-003",
   "function": "navigation_and_adaptation_data",
   "hazard_id": "HZ-AIRSPACE-001",
-  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Airway expansion follows only a contiguous supported forward sequence from the exact entry to exit, retains MEA data, and refuses a gap or unsupported reverse constraints."
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: Airway expansion follows only a contiguous sequence of legs from the exact entry to exit, in the coded order or against it, retains MEA data, and refuses a gap (airway discontinued or signal gap) and any leg whose altitudes are not known the way it is flown. A dogleg flag is a turn point and no gap. Against the coded order a MEA or GPS MEA with no direction holds both ways and a directional MEA holds the other way only through its opposite value; a directional GPS MEA, which the model holds no opposite of, is not known the other way and refuses. Decided by Connor 14 Dec 2026."
 }

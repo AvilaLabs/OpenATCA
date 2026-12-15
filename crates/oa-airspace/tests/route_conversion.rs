@@ -207,14 +207,211 @@ fn airway_expands_only_contiguous_legs_and_keeps_mea() {
         exit: identity("A", "K1", ""),
         planned_altitude_ft: 9000,
     };
+    // Against the order the leg has its opposite MEA (OA-RTE-003): C to B is leg B to C, 9000.
     let reverse = convert(&m, &plan(reverse_step));
-    assert_eq!(reverse.report.failure, RouteFailure::UnsupportedConstraint);
-    assert_eq!(reverse.route.len, 0);
+    assert_eq!(reverse.report.failure, RouteFailure::None);
+    assert_eq!(reverse.route.mea_ft[1], 9000);
 
     model::bit_set(&mut m.airway_legs.gap, 0, true);
     let refused = convert(&m, &plan(step));
     assert_eq!(refused.report.failure, RouteFailure::AirwayGap);
     assert_eq!(refused.route.len, 0);
+}
+
+/// Airway J12 of the fixes A, B, C (legs A to B and B to C), each leg with the given MEA, opposite
+/// MEA, GPS MEA and the directions of the MEA and the GPS MEA, and no gap flag.
+fn j12(mea: [i32; 2], opposite: [i32; 2], gps: [i32; 2], mea_dir: u8, gps_dir: u8) -> Model {
+    let mut m = model();
+    let a = point(&mut m, "A", "K1", "", model::point_kind::FIX, 0, 0);
+    let b = point(&mut m, "B", "K1", "", model::point_kind::FIX, 100, 100);
+    let c = point(&mut m, "C", "K1", "", model::point_kind::FIX, 200, 200);
+    let designator = intern(&mut m, "J12");
+    m.airways.designator.push(designator);
+    m.airways.location.push(b'H');
+    m.airways.legs.push(Span {
+        start: AirwayLegIx::new(0),
+        len: 2,
+    });
+    m.airway_legs.from.extend([a, b]);
+    m.airway_legs.to.extend([b, c]);
+    m.airway_legs.mea_ft.extend(mea);
+    m.airway_legs.mea_opp_ft.extend(opposite);
+    m.airway_legs.gps_mea_ft.extend(gps);
+    m.airway_legs.mea_dir.extend([mea_dir; 2]);
+    m.airway_legs.gps_mea_dir.extend([gps_dir; 2]);
+    for _ in 0..2 {
+        add_bit(&mut m.airway_legs.gap, false);
+        add_bit(&mut m.airway_legs.signal_gap, false);
+        add_bit(&mut m.airway_legs.dogleg, false);
+    }
+    m
+}
+
+fn fly(m: &Model, from: &str, to: &str, altitude_ft: i32) -> Run {
+    convert(
+        m,
+        &plan(RouteStep::Airway {
+            designator: label("J12"),
+            location: b'H',
+            entry: identity(from, "K1", ""),
+            exit: identity(to, "K1", ""),
+            planned_altitude_ft: altitude_ft,
+        }),
+    )
+}
+
+// REQ: OA-RTE-003
+#[test]
+fn a_dogleg_flag_is_a_turn_point_and_the_airway_goes_through_it() {
+    // Derivation: NASR names DOGLEG "a turn point not at a NAVAID" and says a GPS RNAV route has it
+    // at its first point, its end and every turn, so a leg carrying it is a leg of the airway as
+    // any other. The gap flag (airway discontinued) and the signal gap flag still refuse.
+    const NONE: i32 = model::ALT_NONE;
+    let mut m = j12(
+        [NONE; 2],
+        [NONE; 2],
+        [NONE; 2],
+        model::compass::NONE,
+        model::compass::NONE,
+    );
+    model::bit_set(&mut m.airway_legs.dogleg, 0, true);
+    model::bit_set(&mut m.airway_legs.dogleg, 1, true);
+    let through = fly(&m, "A", "C", 18_000);
+    assert_eq!(through.report.failure, RouteFailure::None);
+    assert_eq!(through.route.len, 3);
+    assert_eq!(through.route.ident[0], label("A"));
+    assert_eq!(through.route.ident[1], label("B"));
+    assert_eq!(through.route.ident[2], label("C"));
+    let back = fly(&m, "C", "A", 18_000);
+    assert_eq!(back.report.failure, RouteFailure::None);
+    assert_eq!(back.route.len, 3);
+    assert_eq!(back.route.ident[1], label("B"));
+
+    model::bit_set(&mut m.airway_legs.gap, 1, true);
+    assert_eq!(
+        fly(&m, "A", "C", 18_000).report.failure,
+        RouteFailure::AirwayGap
+    );
+    model::bit_set(&mut m.airway_legs.gap, 1, false);
+    model::bit_set(&mut m.airway_legs.signal_gap, 0, true);
+    assert_eq!(
+        fly(&m, "A", "C", 18_000).report.failure,
+        RouteFailure::AirwayGap
+    );
+}
+
+// REQ: OA-RTE-003
+#[test]
+fn an_airway_is_flown_against_its_coded_order_with_the_altitudes_that_hold_that_way() {
+    // Derivation: a MEA or GPS MEA carrying no direction is the leg's altitude in either direction
+    // (V airways, which are two-way, carry no direction on 11,032 NASR rows); a MEA with a direction
+    // and an opposite value has that opposite value the other way; a directional value with no
+    // opposite one, or a directional GPS MEA (the model holds no opposite GPS MEA), is not known
+    // for the other way and refuses. The altitude is checked against what holds in the way flown.
+    const NONE: i32 = model::ALT_NONE;
+    let two_way = j12(
+        [6000, 7000],
+        [NONE; 2],
+        [8000, 9000],
+        model::compass::NONE,
+        model::compass::NONE,
+    );
+    let back = fly(&two_way, "C", "A", 9000);
+    assert_eq!(back.report.failure, RouteFailure::None);
+    assert_eq!(back.route.len, 3);
+    assert_eq!(back.route.ident[0], label("C"));
+    assert_eq!(back.route.ident[1], label("B"));
+    assert_eq!(back.route.ident[2], label("A"));
+    // B to C is the first leg flown (MEA 7000, GPS 9000), then A to B (MEA 6000, GPS 8000).
+    assert_eq!(back.route.mea_ft[1], 7000);
+    assert_eq!(back.route.gps_mea_ft[1], 9000);
+    assert_eq!(back.route.mea_ft[2], 6000);
+    assert_eq!(back.route.gps_mea_ft[2], 8000);
+    assert_eq!(back.route.connected[2], 1);
+    // The GPS MEA of the first leg flown is 9000: 8999 is below it, the other way as well.
+    assert_eq!(
+        fly(&two_way, "C", "A", 8999).report.failure,
+        RouteFailure::MeaNotSatisfied
+    );
+    assert_eq!(
+        fly(&two_way, "A", "C", 8999).report.failure,
+        RouteFailure::MeaNotSatisfied
+    );
+    assert_eq!(
+        fly(&two_way, "A", "C", 9000).report.failure,
+        RouteFailure::None
+    );
+
+    // A MEA of no GPS value: below the leg's MEA refuses against the order too.
+    let mea_only = j12(
+        [6000, 7000],
+        [NONE; 2],
+        [NONE; 2],
+        model::compass::NONE,
+        model::compass::NONE,
+    );
+    assert_eq!(
+        fly(&mea_only, "C", "A", 6999).report.failure,
+        RouteFailure::MeaNotSatisfied
+    );
+    assert_eq!(
+        fly(&mea_only, "C", "A", 7000).report.failure,
+        RouteFailure::None
+    );
+
+    // A directional MEA with its opposite value: the opposite value holds the other way.
+    let directional = j12(
+        [6000, 7000],
+        [8000, 9000],
+        [NONE; 2],
+        model::compass::EAST,
+        model::compass::NONE,
+    );
+    let opposite = fly(&directional, "C", "A", 9000);
+    assert_eq!(opposite.report.failure, RouteFailure::None);
+    assert_eq!(opposite.route.mea_ft[1], 9000);
+    assert_eq!(opposite.route.mea_ft[2], 8000);
+    assert_eq!(
+        fly(&directional, "C", "A", 8999).report.failure,
+        RouteFailure::MeaNotSatisfied
+    );
+    assert_eq!(
+        fly(&directional, "A", "C", 7000).report.failure,
+        RouteFailure::None
+    );
+
+    // A directional MEA with no opposite value, and a directional GPS MEA: not known the other way.
+    let unopposed = j12(
+        [6000, 7000],
+        [NONE; 2],
+        [NONE; 2],
+        model::compass::EAST,
+        model::compass::NONE,
+    );
+    assert_eq!(
+        fly(&unopposed, "C", "A", 18_000).report.failure,
+        RouteFailure::UnsupportedConstraint
+    );
+    assert_eq!(
+        fly(&unopposed, "A", "C", 18_000).report.failure,
+        RouteFailure::None
+    );
+    let gps_directional = j12(
+        [NONE; 2],
+        [NONE; 2],
+        [5000, 6000],
+        model::compass::NONE,
+        model::compass::EAST,
+    );
+    assert_eq!(
+        fly(&gps_directional, "C", "A", 18_000).report.failure,
+        RouteFailure::UnsupportedConstraint
+    );
+    assert_eq!(
+        fly(&gps_directional, "A", "C", 18_000).report.failure,
+        RouteFailure::None
+    );
+    assert_eq!(fly(&gps_directional, "C", "A", 18_000).route.len, 0);
 }
 
 // REQ: OA-RTE-004
