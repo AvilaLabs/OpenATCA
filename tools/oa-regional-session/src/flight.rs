@@ -1431,6 +1431,27 @@ pub fn address_flight_active(driver: &FlightDriver, address: u32) -> Option<bool
     })
 }
 
+/// Collects into `out`, sorted and without repeats, the address of every flight the table holds
+/// that has one that is not zero and not anonymous (above 24 bits): a plan in any state and of any
+/// centre, a second claimant of an address included. The conflict alert takes a plan held at all
+/// as a plan joined, so the most that can be said of an aircraft with none is what it can lose by
+/// (OA-CA-078); an address that is zero or anonymous is claimed by nothing, as in
+/// [`flight_views_for_address`]. One walk of the table; nothing is counted in the driver. `out` is
+/// the caller's buffer.
+pub fn claimed_addresses(driver: &FlightDriver, out: &mut Vec<u32>) {
+    out.clear();
+    out.extend(
+        driver
+            .table
+            .flights
+            .iter()
+            .map(|flight| flight.address)
+            .filter(|&address| address != 0 && address <= ICAO_ADDRESS_MAX),
+    );
+    out.sort_unstable();
+    out.dedup();
+}
+
 /// The most flights the table holds, which bounds [`controlled_addresses`].
 pub fn controlled_capacity(driver: &FlightDriver) -> usize {
     driver.capacity
@@ -2129,6 +2150,72 @@ mod bank_tests {
             }
         }
         assert_eq!(types(&d, *b"ZAU1"), vec![(0x00ff_ffff, *b"B738")]);
+    }
+
+    // Derivation: flights 1 to 3 have the addresses 0xAB0003, 0xAB0001 and 0xFFFFFF; 4 has 0xAB0001
+    // too (a second claimant), 5 the anonymous 0x1000000 and 6 none. The list is sorted, holds each
+    // address once, holds the ICAO address of any flight whether its plan is live or completed, and
+    // none of the anonymous or the zero one; the stale content of the buffer is gone. It answers
+    // as `flight_views_for_address` does: an address is in it when that finds a claimant.
+    // REQ: OA-CA-078
+    #[test]
+    fn the_claimed_addresses_are_those_of_every_flight_held_once_and_sorted() {
+        let mut d = driver();
+        let mut at = 0;
+        for (gufi, address) in [
+            (1_u128, 0x00ab_0003_u32),
+            (2, 0x00ab_0001),
+            (3, 0x00ff_ffff),
+            (4, 0x00ab_0001),
+            (5, 0x0100_0000),
+            (6, 0),
+        ] {
+            let mut plan_id = *b"PLAN00000000";
+            plan_id[11] = b'0' + u8::try_from(gufi).unwrap();
+            for op in [
+                FlightOperation::SetPlan { plan_id, status: 2 },
+                FlightOperation::SetAddress,
+            ] {
+                at += 1_000;
+                flight_apply_event(&mut d, &event_at(gufi, address, at, op))
+                    .expect("whole-millisecond stamps");
+            }
+        }
+        let mut out = vec![9, 9];
+        claimed_addresses(&d, &mut out);
+        assert_eq!(out, vec![0x00ab_0001, 0x00ab_0003, 0x00ff_ffff]);
+        // A completed flight's address stays claimed: a plan held at all counts.
+        at += 1_000;
+        flight_apply_event(
+            &mut d,
+            &event_at(1, 0x00ab_0003, at, FlightOperation::Complete),
+        )
+        .expect("whole-millisecond stamps");
+        claimed_addresses(&d, &mut out);
+        assert_eq!(out, vec![0x00ab_0001, 0x00ab_0003, 0x00ff_ffff]);
+        // No flight, no address.
+        claimed_addresses(&driver(), &mut out);
+        assert!(out.is_empty());
+        // The same answer as the view of an address finds a claimant for.
+        let mut views = Vec::with_capacity(8);
+        for address in [
+            0x00ab_0001_u32,
+            0x00ab_0002,
+            0x00ab_0003,
+            0x00ff_ffff,
+            0x0100_0000,
+            0,
+        ] {
+            claimed_addresses(&d, &mut out);
+            let claimed = out.binary_search(&address).is_ok();
+            let found = flight_views_for_address(&mut d, address, *b"ZAU1", i64::MAX, &mut views);
+            assert_eq!(
+                claimed,
+                found.claimants > 0,
+                "{address:#x} {:?}",
+                found.status
+            );
+        }
     }
 
     fn activate_plan(d: &mut FlightDriver, gufi: u128, time_ms: i64, plan_id: [u8; 12]) {

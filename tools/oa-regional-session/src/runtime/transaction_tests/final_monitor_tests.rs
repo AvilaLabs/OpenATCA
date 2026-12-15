@@ -987,6 +987,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // Re-recorded (10 Dec 2026, row w3-03) for the font's `!`: the 300th frame draws a `CA!` tag, which drew the crossed box until
 // the font had the glyph, so its pixel hash is now ede7be02...680a (was 5214bee2...820c), and the output digest ebbd9542...b60e
 // (was ec2a68e4...53f2). Cut proof: with the `!` glyph removed from `font.rs` both old values come back exactly (checked).
+// Re-recorded (15 Dec 2026, OA-CA-078): the excerpt is bare ADS-B tracks with no flight plans, so the conflict alert leaves out
+// the pairs of two aircraft on code 1200 (297 of the 300 frames count one or more), and the 300th frame draws what remains:
+// its pixel hash is now 4c9e449f...0303 (was ede7be02...680a), and the output digest c82238a5...1159 (was ebbd9542...ab60e).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -994,10 +997,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "ede7be026b23b805d56b8e1433365d12b20eaf6abe0bf55d61db6c4adbd3680a"
+        "4c9e449f68ed24b2a7dffbe790b5e7d75ec591a1910764e6db9466bcdf3d0303"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "ebbd95420e72cca4b3bbfdd9605a48ff0a3c3812d5929afd6e529d91ad6ab60e"
+        "c82238a5dc86c1548ed38d31bc4b3d455046277b740f72f60809f32eb9ee1159"
     );
 }

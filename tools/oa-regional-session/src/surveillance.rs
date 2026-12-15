@@ -52,7 +52,7 @@ use oa_track::{
     tracker_is_backed, tracker_last_update_ns, tracker_live_iter, tracker_new,
     tracker_newest_update_ns, tracker_stats, tracker_update, Measurement, OutRow, TrackOutput,
     Tracker, TrackerStats, DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL, M_LOW_QUALITY, NONE_I32,
-    NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
+    NO_IDENT, NO_IDENT_NS, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
@@ -721,6 +721,7 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
     rows.vec(RUNTIME, "CA open alerts", c.open);
     rows.vec(RUNTIME, "CA altitude records", c.alt_prev);
     rows.vec(RUNTIME, "CA altitude records", c.alt_next);
+    rows.vec(RUNTIME, "CA untracked aircraft", c.untracked);
     rows.vec(
         RUNTIME,
         "closed-alert log (AlertLog.items)",
@@ -1740,6 +1741,9 @@ struct ProductCycleContext<'a, 'policy, 'src> {
     policy_for_track: Option<&'a mut TrafficPolicySelector<'policy>>,
     /// Where the route conformance asks for a track's flight and route; `None` when it is off.
     route_source: Option<&'a mut (dyn crate::route_conform::RouteSource + 'src)>,
+    /// Whether the flight table holds a plan for an address; `None` when the flight table was not
+    /// told to the frame, and then no pair is left out as untracked (OA-CA-078).
+    plan_joined: Option<&'a dyn Fn(u32) -> bool>,
     /// Aircraft the nets did not see this frame: told to both nets as rows lost before them.
     tracks_not_shown: u32,
 }
@@ -2458,6 +2462,7 @@ impl crate::memory_guard::ReservedTables for Surveillance {
         visit("ca.open", tables.open);
         visit("ca.alt_prev", tables.alt_prev);
         visit("ca.alt_next", tables.alt_next);
+        visit("ca.untracked", tables.untracked);
         let log = oa_track::tracker_log_tables_mut(&mut self.tracker);
         visit("tracker.log.addr", &mut log.addr);
         visit("tracker.log.first_ns", &mut log.first_ns);
@@ -5178,6 +5183,27 @@ pub fn surveillance_finish(
     surveillance_finish_with_visibility(s, ownership, true, None)
 }
 
+/// A frame as [`surveillance_finish`] makes it, with the flight table told to the conflict alert as
+/// `plan_joined` (OA-CA-078): the runtime's frame, which always tells it.
+#[cfg(test)]
+pub(crate) fn surveillance_finish_with_plans(
+    s: &mut Surveillance,
+    plan_joined: &dyn Fn(u32) -> bool,
+) -> Result<SurveillanceFrame, String> {
+    surveillance_finish_with_policy(
+        s,
+        None,
+        true,
+        None,
+        None,
+        SECOND_NS,
+        FrameSources {
+            route_source: None,
+            plan_joined: Some(plan_joined),
+        },
+    )
+}
+
 pub(crate) fn surveillance_finish_with_visibility(
     s: &mut Surveillance,
     ownership: Option<&OwnershipStatus>,
@@ -5191,8 +5217,19 @@ pub(crate) fn surveillance_finish_with_visibility(
         unavailable_reason,
         None,
         SECOND_NS,
-        None,
+        FrameSources::default(),
     )
+}
+
+/// What a frame reads from the session's other tables: the route conformance's source of flights
+/// and routes (`None` with the feature off), and whether the flight table holds a plan for an
+/// address (any plan that claims it, whatever its state or centre). With the second the conflict
+/// alert leaves out the pairs of two aircraft on code 1200 with no plan (OA-CA-078); without it
+/// every pair alerts.
+#[derive(Default)]
+pub(crate) struct FrameSources<'a, 'src> {
+    pub(crate) route_source: Option<&'a mut (dyn crate::route_conform::RouteSource + 'src)>,
+    pub(crate) plan_joined: Option<&'a dyn Fn(u32) -> bool>,
 }
 
 type TrafficPolicySelector<'a> = dyn FnMut(
@@ -5217,7 +5254,7 @@ pub(crate) fn surveillance_finish_with_traffic_policy_and_track_period(
         unavailable_reason,
         Some(policy_for_track),
         track_health_period_ns,
-        None,
+        FrameSources::default(),
     )
 }
 
@@ -5231,7 +5268,7 @@ pub(crate) fn surveillance_finish_with_route_conform(
     unavailable_reason: Option<ProductUnavailableReason>,
     policy_for_track: &mut TrafficPolicySelector<'_>,
     track_health_period_ns: i64,
-    route_source: Option<&mut dyn crate::route_conform::RouteSource>,
+    sources: FrameSources<'_, '_>,
 ) -> Result<SurveillanceFrame, String> {
     surveillance_finish_with_policy(
         s,
@@ -5240,7 +5277,7 @@ pub(crate) fn surveillance_finish_with_route_conform(
         unavailable_reason,
         Some(policy_for_track),
         track_health_period_ns,
-        route_source,
+        sources,
     )
 }
 
@@ -6025,6 +6062,37 @@ fn raw_picture_nets(s: &mut Surveillance, time_ns: i64) -> Result<oa_ca::CycleOu
     })
 }
 
+/// The Mode A code that marks an aircraft as one the controller does not track when the aircraft
+/// has no flight plan: the VFR code of the United States, 1200 (FAA JO 7110.65, 5-2-2 and the glossary
+/// of CONFLICT ALERT and MODE C INTRUDER ALERT).
+pub const UNTRACKED_CODE: u16 = 0o1200;
+
+/// How old the last report of a Mode A code may be, at a cycle, for the code to count as what the
+/// aircraft reports now: the age a code may have to count in the radar fusion's decisions, three
+/// scans of 12 s. An older code is unknown, and an unknown code never leaves a pair out.
+pub const UNTRACKED_CODE_AGE_NS: i64 = oa_track::fusion_params::ADOPT_CODE_AGE_NS;
+
+/// The addresses of the rows whose aircraft the conflict alert holds untracked at the cycle at
+/// `time_ns` (OA-CA-078): the held Mode A code is 1200, given within [`UNTRACKED_CODE_AGE_NS`] of
+/// the cycle, and no plan is joined (`joined` is false). Anything else about a code, or a plan,
+/// leaves the aircraft out of the list, so a pair with it alerts as it always did; two codes at
+/// odds at one time leave the tracker holding none (`NO_IDENT`). In the order of the rows, one at
+/// a time: the conflict alert's reserved table takes them and sorts them, so the frame builds no
+/// list of its own.
+fn untracked_addresses<'a>(
+    tracker: &'a Tracker,
+    rows: &'a [CaTrack],
+    time_ns: i64,
+    joined: &'a dyn Fn(u32) -> bool,
+) -> impl Iterator<Item = u32> + 'a {
+    rows.iter().filter_map(move |row| {
+        let (code, _, at) = oa_track_core::tracker_held_ident(tracker, row.addr)?;
+        let age = time_ns.saturating_sub(at);
+        let current = at != NO_IDENT_NS && (0..=UNTRACKED_CODE_AGE_NS).contains(&age);
+        (code == UNTRACKED_CODE && current && !joined(row.addr)).then_some(row.addr)
+    })
+}
+
 /// The nets that read tracks, run for one frame.
 fn track_nets(
     s: &mut Surveillance,
@@ -6032,6 +6100,7 @@ fn track_nets(
     ca_rows: &[CaTrack],
     msaw_rows: &[oa_msaw::MsawTrack],
     tracks: &[ObservedTrack],
+    plan_joined: Option<&dyn Fn(u32) -> bool>,
 ) -> Result<
     (
         Option<crate::msaw_bridge::RegionalMsawFrame>,
@@ -6043,6 +6112,18 @@ fn track_nets(
     let msaw = msaw_stage(s, time_ns, msaw_rows);
     let msaw = msaw.transpose()?;
     let ca_mark = stage_clock::enter(Stage::ConflictAlert);
+    if let Some(joined) = plan_joined {
+        let tracker = match &s.fusion {
+            Some(radar) => radar.tracker(),
+            None => &s.tracker,
+        };
+        let untracked = untracked_addresses(tracker, ca_rows, time_ns, joined);
+        oa_ca::ca_untracked_begin(&mut s.ca);
+        for address in untracked {
+            oa_ca::ca_untracked_push(&mut s.ca, address);
+        }
+        oa_ca::ca_untracked_end(&mut s.ca);
+    }
     let ca = ca_cycle_with_inhibits(
         &mut s.ca,
         time_ns,
@@ -6153,6 +6234,7 @@ fn run_frame_products(
             context.ca_rows,
             context.msaw_rows,
             context.tracks,
+            context.plan_joined,
         )?
     };
     let (ca_suppressed_open, ca_presented) = ca_shown_split(&s.ca, raw, context.time_ns);
@@ -8036,8 +8118,12 @@ fn surveillance_finish_with_policy(
     unavailable_reason: Option<ProductUnavailableReason>,
     policy_for_track: Option<&mut TrafficPolicySelector<'_>>,
     track_health_period_ns: i64,
-    route_source: Option<&mut dyn crate::route_conform::RouteSource>,
+    sources: FrameSources<'_, '_>,
 ) -> Result<SurveillanceFrame, String> {
+    let FrameSources {
+        route_source,
+        plan_joined,
+    } = sources;
     let time_ns = finish_frame_preconditions(s, include_surveillance, unavailable_reason)?;
     // From this point the tracker, CA and scope are mutated. Any later error makes this object
     // terminal so callers cannot append events to or retry the partially completed frame.
@@ -8108,6 +8194,7 @@ fn surveillance_finish_with_policy(
             msaw_rows: &msaw_rows,
             policy_for_track,
             route_source,
+            plan_joined,
             tracks_not_shown: if include_surveillance {
                 track_loss.tracks_not_shown
             } else {
@@ -11808,6 +11895,7 @@ mod tests {
     mod radar_fusion_tests;
     mod raw_fallback_tests;
     mod seventh_a_tests;
+    mod untracked_tests;
 
     use oa_airspace::core::model::{self, Model};
     use oa_ca::{ca_cycle, AIRBORNE};
@@ -14331,7 +14419,10 @@ mod tests {
                 None,
                 &mut selector,
                 SECOND_NS,
-                Some(&mut routes),
+                FrameSources {
+                    route_source: Some(&mut routes),
+                    plan_joined: None,
+                },
             )?;
             let rows: Vec<&str> = (0..s.scope.list.texts.layer.len())
                 .map(|row| text_at(&s.scope.list, row))
@@ -25107,7 +25198,7 @@ mod reserved_tables_tests {
                 );
             }
         }
-        assert_eq!(ca_tables, 14);
+        assert_eq!(ca_tables, 15);
         // Every column of the ended-track log.
         let types_source = include_str!("../../../crates/oa-track-core/src/types.rs");
         let log_body = types_source

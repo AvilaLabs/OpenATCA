@@ -1,0 +1,81 @@
+{
+  "id": "HZ-CA-002",
+  "function": "conflict_alert",
+  "cause": "Two aircraft that both report Mode A code 1200 and have no flight plan joined to their tracks come into conflict and no conflict alert is shown for the pair. The rule of OA-CA-078 leaves such a pair out, because the FAA glossary of JO 7110.65BB defines conflict alert between tracked targets (known IFR or VFR aircraft) and Mode C intruder alert between a tracked and an untracked target, and neither covers two untracked ones. The hazard is that an aircraft on 1200 is in fact IFR, flies under a plan the flight table does not hold, or is tracked by a controller by hand, so that a pair left out was a pair of tracked targets. Measured on the nationwide clip of 19 November 2026 (20:50 to 22:00 UTC, no flight plans in the clip, so every both-1200 pair qualified), 5,203 alerts of both-1200 pairs were removed, 562 of them of class loss (the recorded reports show the two aircraft closer than the minima), 1,222 near, 3,414 nuisance and 5 unverifiable. Held down by: only a Mode A code held within 36 s of the cycle counts as 1200; any joined plan (of any state or centre), any other, unknown or older code on either aircraft keeps the alert; a flight table not told leaves no pair out; the terrain warning and the Mode C intruder alert are unchanged; and the pairs left out are counted in every cycle and in the whole-NAS report.",
+  "effect": "The controller may not receive a timely warning of a developing loss of separation between two aircraft on code 1200 that are in fact tracked.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A missed conflict warning can contribute to collision; likelihood and independent barriers are not assessed.",
+  "mitigation_requirement_ids": [
+    "OA-CA-078"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-CA-078"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_of_two_untracked_aircraft_is_in_conflict_and_raises_no_alert"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_list_of_untracked_aircraft_serves_one_cycle_and_does_not_extend_an_alert_already_open"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_list_is_sorted_and_what_does_not_fit_is_left_out_to_keep_alerting"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "tools/oa-regional-session/src/surveillance/tests/untracked_tests.rs",
+      "test_name": "a_pair_on_code_1200_with_no_plan_raises_no_alert_and_is_counted"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "tools/oa-regional-session/src/surveillance/tests/untracked_tests.rs",
+      "test_name": "a_pair_with_any_other_code_or_none_keeps_its_alert"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "tools/oa-regional-session/src/surveillance/tests/untracked_tests.rs",
+      "test_name": "a_plan_for_either_aircraft_keeps_the_alert_of_two_aircraft_on_code_1200"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "tools/oa-regional-session/src/surveillance/tests/untracked_tests.rs",
+      "test_name": "a_code_that_changes_takes_effect_at_the_next_cycle_in_both_directions"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "tools/oa-regional-session/src/surveillance/tests/untracked_tests.rs",
+      "test_name": "a_plan_that_joins_in_the_encounter_takes_effect_at_the_next_cycle"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "tools/oa-regional-session/src/surveillance/tests/untracked_tests.rs",
+      "test_name": "a_code_not_reported_for_over_36_s_is_unknown_and_the_pair_alerts"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "tools/oa-regional-session/src/surveillance/tests/untracked_tests.rs",
+      "test_name": "only_the_pair_of_two_untracked_aircraft_is_left_out_not_the_aircraft"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "the_pair_of_two_aircraft_on_code_1200_is_left_out_on_the_radar_path_and_the_fused_path"
+    },
+    {
+      "requirement_id": "OA-CA-078",
+      "file": "tools/oa-regional-session/src/flight.rs",
+      "test_name": "the_claimed_addresses_are_those_of_every_flight_held_once_and_sorted"
+    }
+  ],
+  "proof_refs": []
+}

@@ -352,6 +352,9 @@ pub struct CycleStats {
     pub in_conflict: u64,
     /// Pair cycles hidden by an explicit pair/group control or area inhibition.
     pub suppressed: u64,
+    /// Of `in_conflict`: pair cycles of two aircraft the shell named untracked ([`crate::ca_set_untracked`]:
+    /// both on Mode A code 1200 with no flight plan), which raise no alert (OA-CA-078). Not a shortfall.
+    pub untracked_pairs: u64,
     /// Suppression audit entries that did not fit; suppression still applied and the net degrades.
     pub suppressions_dropped: u64,
     /// Explicit-control lookups refused for an insufficient work budget.
@@ -386,5 +389,5 @@ pub struct CycleStats {
 
 // A7.1: add one explicit aggregate-overflow flag (8 bytes including alignment, 320 -> 328) so
 // lifetime counter saturation cannot be reported as a complete run. The per-cycle ground-close
-// count adds another eight bytes to this bounded aggregate.
-const _: () = assert!(core::mem::size_of::<CycleStats>() == 344);
+// count adds another eight bytes to this bounded aggregate, and the untracked-pair count eight more.
+const _: () = assert!(core::mem::size_of::<CycleStats>() == 352);

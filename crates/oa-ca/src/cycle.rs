@@ -103,6 +103,7 @@ fn add(t: &mut CycleStats, s: &CycleStats) {
     );
     add_count(&mut t.in_conflict, s.in_conflict, &mut overflowed);
     add_count(&mut t.suppressed, s.suppressed, &mut overflowed);
+    add_count(&mut t.untracked_pairs, s.untracked_pairs, &mut overflowed);
     add_count(
         &mut t.suppressions_dropped,
         s.suppressions_dropped,
@@ -623,6 +624,15 @@ fn evaluate(
         return true;
     };
     stats.in_conflict += 1;
+    // Two aircraft the shell holds untracked (both on code 1200, neither with a plan) are not
+    // between tracked targets: the pair raises no alert, opens none and extends none, and is
+    // counted (OA-CA-078). An alert open from an earlier cycle is not extended and ends as one
+    // whose pair left conflict does.
+    if st.untracked.binary_search(&oi.addr).is_ok() && st.untracked.binary_search(&oj.addr).is_ok()
+    {
+        stats.untracked_pairs += 1;
+        return true;
+    }
     let seen = Seen {
         t_ns,
         p,
@@ -1021,6 +1031,21 @@ pub fn ca_cycle_with_inhibits(
 }
 
 fn ca_cycle_inner(
+    st: &mut CaState,
+    t_ns: i64,
+    rows: &[CaTrack],
+    alerts: &mut AlertLog,
+    events: &mut EventLog,
+    net: &mut StateTable,
+    inhibits: Option<&mut InhibitTable>,
+) -> CycleOut {
+    let out = ca_cycle_body(st, t_ns, rows, alerts, events, net, inhibits);
+    // The shell's list of untracked aircraft is for the cycle it was given before, refused or not.
+    st.untracked.clear();
+    out
+}
+
+fn ca_cycle_body(
     st: &mut CaState,
     t_ns: i64,
     rows: &[CaTrack],

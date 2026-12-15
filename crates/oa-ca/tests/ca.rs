@@ -3727,3 +3727,179 @@ fn a_pair_with_one_unknown_rate_is_counted_even_when_no_rate_can_bring_it_inside
     assert_eq!(out.stats.rate_unknown_pairs, 0);
     assert_eq!(ca_open_len(&r.st), 0);
 }
+
+// A pair of two aircraft the shell names untracked is counted in conflict and raises no alert; one
+// named alone, two others, and a pair never named alert as they did (OA-CA-078).
+// REQ: OA-CA-078
+#[test]
+fn a_pair_of_two_untracked_aircraft_is_in_conflict_and_raises_no_alert() {
+    let pair = still(1, 0.0, 0.0, 500.0);
+    let cycle = |untracked: &[u32]| {
+        let mut r = rig();
+        assert_eq!(ca_set_untracked(&mut r.st, untracked), 0);
+        let out = step(&mut r, 0, &pair);
+        (out.stats, ca_open_len(&r.st), r.alerts.items.len())
+    };
+    // Not named: an alert, as before the list existed.
+    let (stats, open, _) = cycle(&[]);
+    assert_eq!(
+        (stats.in_conflict, stats.untracked_pairs, stats.opened),
+        (1, 0, 1)
+    );
+    assert_eq!(open, 1);
+    // Both named, in either order: in conflict, counted, nothing opened.
+    for named in [[1, 2], [2, 1]] {
+        let (stats, open, logged) = cycle(&named);
+        assert_eq!(
+            (
+                stats.in_conflict,
+                stats.untracked_pairs,
+                stats.opened,
+                stats.suppressed
+            ),
+            (1, 1, 0, 0),
+            "{named:?}"
+        );
+        assert_eq!((open, logged), (0, 0));
+        assert_eq!(stats.evaluated, 1);
+    }
+    // Either one alone, or two others: the pair alerts.
+    for named in [&[1][..], &[2], &[3, 4], &[1, 3], &[2, 3], &[3]] {
+        let (stats, open, _) = cycle(named);
+        assert_eq!(
+            (stats.untracked_pairs, stats.opened, open),
+            (0, 1, 1),
+            "{named:?}"
+        );
+    }
+    // A pair named but not in conflict (100 km apart) is not counted.
+    let mut r = rig();
+    ca_set_untracked(&mut r.st, &[1, 2]);
+    let out = step(&mut r, 0, &still(1, 0.0, 0.0, 100_000.0));
+    assert_eq!((out.stats.in_conflict, out.stats.untracked_pairs), (0, 0));
+    // Three named aircraft in a row of pairs: each pair of two named is counted once.
+    let mut r = rig();
+    ca_set_untracked(&mut r.st, &[1, 2, 3]);
+    let rows = [
+        trk(1, 0.0, 0.0, 0.0, 0.0, 10_000.0),
+        trk(2, 500.0, 0.0, 0.0, 0.0, 10_000.0),
+        trk(3, 1_000.0, 0.0, 0.0, 0.0, 10_000.0),
+    ];
+    let out = step(&mut r, 0, &rows);
+    assert_eq!((out.stats.in_conflict, out.stats.untracked_pairs), (3, 3));
+    assert_eq!(ca_open_len(&r.st), 0);
+    // The count is in the run's totals.
+    assert_eq!(ca_totals(&r.st).untracked_pairs, 3);
+}
+
+// The list is for the next cycle alone, a refused cycle included, and an alert open from before is
+// neither extended nor kept past what any alert whose pair left conflict is (OA-CA-078).
+// REQ: OA-CA-078
+#[test]
+fn the_list_of_untracked_aircraft_serves_one_cycle_and_does_not_extend_an_alert_already_open() {
+    let pair = still(1, 0.0, 0.0, 500.0);
+    // One cycle: named at 0, not named at 1: the pair alerts at 1.
+    let mut r = rig();
+    ca_set_untracked(&mut r.st, &[1, 2]);
+    assert_eq!(step(&mut r, 0, &pair).stats.untracked_pairs, 1);
+    let out = step(&mut r, 1, &pair);
+    assert_eq!(
+        (
+            out.stats.untracked_pairs,
+            out.stats.opened,
+            ca_open_len(&r.st)
+        ),
+        (0, 1, 1)
+    );
+    // A cycle refused for its time (not after the last) takes the list with it.
+    let mut r = rig();
+    step(&mut r, 5, &pair);
+    ca_set_untracked(&mut r.st, &[1, 2]);
+    let refused = step(&mut r, 5, &pair);
+    assert_eq!(refused.stats.out_of_order, 1);
+    let next = step(&mut r, 6, &pair);
+    assert_eq!((next.stats.untracked_pairs, ca_open_len(&r.st)), (0, 1));
+    // An alert open at 0 and 1 is not extended at 2 and 3 where the pair is named, and closes as
+    // one whose pair left conflict does (the 5 s hysteresis of the test configuration after its
+    // last cycle in conflict, here 1).
+    let mut r = rig();
+    step(&mut r, 0, &pair);
+    step(&mut r, 1, &pair);
+    assert_eq!(ca_open(&r.st)[0].ticks_conflict, 2);
+    for t in 2..=6 {
+        ca_set_untracked(&mut r.st, &[1, 2]);
+        let out = step(&mut r, t, &pair);
+        assert_eq!((out.stats.untracked_pairs, out.stats.opened), (1, 0), "{t}");
+        assert_eq!(
+            ca_open(&r.st).first().map(|a| a.ticks_conflict),
+            (t < 6).then_some(2),
+            "{t}"
+        );
+    }
+    assert_eq!((ca_open_len(&r.st), r.alerts.items.len()), (0, 1));
+    assert_eq!(r.alerts.items[0].end_ns, S);
+    // The pair is named, then not: a new alert, since the old one has closed.
+    let out = step(&mut r, 7, &pair);
+    assert_eq!((out.stats.opened, ca_open_len(&r.st)), (1, 1));
+}
+
+// Addresses given one at a time fill the reserved table as the slice does, and never grow it
+// (OA-CA-078).
+// REQ: OA-CA-078
+#[test]
+fn addresses_given_one_at_a_time_fill_the_reserved_table_and_never_grow_it() {
+    let mut c = cfg();
+    c.max_tracks = 3;
+    let mut r = rig_with(&c);
+    let reserved = ca_buffers(&r.st).untracked.capacity();
+    ca_untracked_begin(&mut r.st);
+    assert!([9, 3, 7]
+        .into_iter()
+        .all(|a| ca_untracked_push(&mut r.st, a)));
+    ca_untracked_end(&mut r.st);
+    assert_eq!(ca_buffers(&r.st).untracked, &vec![3, 7, 9]);
+    // Beginning again empties it; what does not fit is refused, and a repeat is dropped at the end.
+    ca_untracked_begin(&mut r.st);
+    let named: Vec<bool> = (1..=5).map(|a| ca_untracked_push(&mut r.st, a)).collect();
+    assert_eq!(named, [true, true, true, false, false]);
+    ca_untracked_end(&mut r.st);
+    assert_eq!(ca_buffers(&r.st).untracked, &vec![1, 2, 3]);
+    ca_untracked_begin(&mut r.st);
+    ca_untracked_end(&mut r.st);
+    assert!(ca_buffers(&r.st).untracked.is_empty());
+    assert_eq!(ca_buffers(&r.st).untracked.capacity(), reserved);
+}
+
+// The list is kept sorted and without repeats, and what does not fit is left out and keeps
+// alerting (OA-CA-078).
+// REQ: OA-CA-078
+#[test]
+fn the_list_is_sorted_and_what_does_not_fit_is_left_out_to_keep_alerting() {
+    let mut r = rig();
+    assert_eq!(ca_set_untracked(&mut r.st, &[9, 3, 3, 7, 1, 9]), 0);
+    assert_eq!(ca_buffers(&r.st).untracked, &vec![1, 3, 7, 9]);
+    // A second list replaces the first.
+    assert_eq!(ca_set_untracked(&mut r.st, &[4]), 0);
+    assert_eq!(ca_buffers(&r.st).untracked, &vec![4]);
+    assert_eq!(ca_set_untracked(&mut r.st, &[]), 0);
+    assert!(ca_buffers(&r.st).untracked.is_empty());
+    // A table for two tracks names the first two and reports one left out; the pair of the one
+    // left out and a named one alerts.
+    let mut c = cfg();
+    c.max_tracks = 2;
+    let mut r = rig_with(&c);
+    assert_eq!(ca_set_untracked(&mut r.st, &[1, 2, 3]), 1);
+    assert_eq!(ca_buffers(&r.st).untracked, &vec![1, 2]);
+    let out = step(&mut r, 0, &still(1, 0.0, 0.0, 500.0));
+    assert_eq!((out.stats.untracked_pairs, out.stats.opened), (1, 0));
+    let mut r = rig_with(&c);
+    assert_eq!(ca_set_untracked(&mut r.st, &[1, 3, 2]), 1);
+    let out = step(&mut r, 0, &still(2, 0.0, 0.0, 500.0));
+    assert_eq!((out.stats.untracked_pairs, out.stats.opened), (0, 1));
+    // The checkpoint of the state holds the list's place.
+    let copy = ca_checkpoint(&r.st).unwrap();
+    assert_eq!(
+        ca_buffers(&copy).untracked.capacity(),
+        ca_buffers(&r.st).untracked.capacity()
+    );
+}

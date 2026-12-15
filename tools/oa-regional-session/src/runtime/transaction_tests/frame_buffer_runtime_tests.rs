@@ -189,6 +189,28 @@ fn flights_that_appear_change_lose_their_plan_and_drop_show_no_leftover_row() {
     );
 }
 
+// The addresses of the plans the flight table holds, which the conflict alert reads for its pairs of
+// untracked aircraft, are held in a buffer reserved for the flight capacity: it keeps that capacity
+// and the plans of every frame are in it, sorted (OA-CA-078).
+// REQ: OA-REG-081
+#[test]
+fn the_buffer_of_claimed_addresses_keeps_its_reserved_capacity_across_frames() {
+    let (everyone, frames) = scene();
+    let mut a = scene_runtime(&everyone);
+    let mut reserved = None;
+    for (at, listed, complete) in &frames {
+        regional_step(&mut a, &batch(*at, listed, complete)).expect("frame");
+        let held = &a.frame_buffers.as_ref().expect("buffers").claimed;
+        assert!(held.windows(2).all(|pair| pair[0] < pair[1]));
+        let mut direct = Vec::new();
+        flight::claimed_addresses(&a.flights, &mut direct);
+        assert_eq!(*held, direct);
+        assert!(!held.is_empty());
+        assert_eq!(held.capacity(), *reserved.get_or_insert(held.capacity()));
+    }
+    assert!(reserved.is_some_and(|capacity| capacity >= a.profile.max_flights));
+}
+
 // A refusal in `execute` fails the session for good (OA-REG-018): every later cutoff is refused,
 // so no cutoff can read a buffer a refused one left. These tests show that, and that what the
 // refused cutoff held is dropped, not put back. No input a session can be given reaches such a

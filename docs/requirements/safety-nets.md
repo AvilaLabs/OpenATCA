@@ -654,6 +654,76 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   - **Tests.** `the_own_rate_reaches_the_alert_for_ten_minutes_inclusive_and_never_a_fast_one` and
     `what_is_made_of_the_aircrafts_own_report_is_named_and_the_pairs_of_reports_are_measured`
     (`tools/oa-regional-session/src/surveillance.rs`).
+- **OA-CA-078** A pair of two aircraft that both report Mode A code 1200 and neither of which has a flight plan raises no
+  conflict alert (row w2-72). The pair is still evaluated: it is counted in `in_conflict` and in its own count,
+  `untracked_pairs` (pair-cycles, in the cycle's statistics, in the totals and in the whole-NAS report's conflict alert
+  row), and no alert is opened, extended or presented for it. Everything else is unchanged: a pair of which either
+  aircraft has another code, no code, a code that is not current, or a plan, alerts as it did, and the terrain
+  warning and the Mode C intruder alert are not touched.
+  - **Aircraft held untracked.** The shell names them for each cycle (`oa_ca::ca_set_untracked`; conflict alert does not
+    know why, and the list is emptied by the cycle that reads it, a refused one included, so a cycle that was not
+    told runs as before). An aircraft is named when (1) the Mode A code the tracker holds for it is 1200 (octal; the
+    code of a track in conflict between two codes at one time is held as none), (2) that code was given at most 36 s
+    before the cycle (inclusive; the age a code counts in the radar fusion's own decisions, three scans of 12 s,
+    `ADOPT_CODE_AGE_NS`), so an aircraft that has stopped reporting a code is unknown after it, and (3) no flight in
+    the flight table claims its Mode S address: a plan in any state, of any centre, a second claimant included,
+    since a plan held at all may be the aircraft's. A track keyed by a radar handle, or an address above 24 bits,
+    is claimed by no plan. The code is read at every cycle, from the track as it is then: a code that changes
+    takes effect at the cycle after the report that carries it, and a plan that joins or ends the same, so a pair
+    is left out or alerts at the cycle where it is so, and not before. Without the flight table told to the frame
+    (a session outside the runtime) no aircraft is named.
+  - **What is not done.** No plan joined is not taken for no plan: the join is incomplete (about 475 of the
+    1,284 plans of the measured ZJX hour matched an aircraft), so only a code is not enough, and only 1200 together
+    with no plan at all leaves a pair out. There is no configuration switch. An alert open when the pair becomes
+    untracked is not extended: it is not presented 3 s after its last cycle in conflict (OA-CA-076) and ends 120 s
+    after it, as one whose pair left conflict does; the pair in conflict again as tracked inside that hold is the same
+    alert. A pair left out is not an alert whose end is logged, and it is not a closed alert.
+  - **Source.** FAA JO 7110.65BB, pilot/controller glossary: CONFLICT ALERT is a warning of aircraft that are, or soon
+    will be, in unsafe proximity "between tracked targets (known IFR or VFR aircraft)", and MODE C INTRUDER ALERT is a
+    warning of an untracked target with Mode C in unsafe proximity to a tracked target; neither is between two
+    untracked targets. Code 1200 is the VFR code of the United States. That a target on 1200 with no
+    plan is untracked is ours: the document names no test for it, and a controller may track a 1200 aircraft by
+    a flight plan, a data block or a handoff. Unknown: what ERAM or STARS holds as tracked for a 1200 target (an
+    aircraft given a data block by hand, a VFR flight following), which the flight table does not show.
+    Next: ask a controller what makes a 1200 aircraft tracked, and whether a pair of two VFR aircraft in conflict
+    should show at all.
+  - **Hazard.** `HZ-CA-002` in the hazard log: two aircraft both on code 1200 with no joined plan come into conflict and no conflict alert is shown.
+  - **Residual risk.** An aircraft on 1200 that is IFR, a flight under a plan the table does not hold (the
+    plan not received, not matched, or filed under another address), or a VFR aircraft a controller tracks by
+    hand is treated as untracked, and a pair of two such loses its alert; one with a plan held is not. The count of
+    pair-cycles left out is in every report. The Mode A code is the pilot's setting and may be wrong.
+  - **Measured.** 15 December 2026, the same hour before (769ebe1 behaviour) and after, on the same inputs, under
+    load (load average 11 to 17). Nationwide (the 19 November 2026 clip, 20:50 to 22:00 UTC, 16,174 aircraft,
+    `regional-nuisance`; the clip carries no flight plans, so every pair of two aircraft on 1200 qualifies and these
+    figures are the most the rule can remove): alerts raised 151,868 to 150,423 (-1,445, -0.95 %), 804.63 to 796.98
+    per hour per 100 aircraft; open alerts per frame, mean 2,857.5 to 2,205.1 (-22.8 %), most 3,126 to 2,466;
+    still open at the end 5,618 to 5,058. Of the before alerts, 5,279 have no alert of the same pair within 120 s
+    after the change, and 5,203 of them were both-1200 pairs (562 of class loss, 1,222 near, 3,414 nuisance, 5
+    unverifiable); the other 76 are pairs whose alerts moved with the changed alerts around them. The alerts
+    still counted split differently, so the class counts move both ways (loss 26,535 to 27,402). Alerts the rule
+    removed in the loss class are 562, all of them with both aircraft on 1200: the rule's cost is those pairs whose
+    separation was lost. One ARTCC with real plans (ZJX, SFDPS 12 December 2026, 15:30 to 16:30 UTC, whole-NAS run
+    with the grader's files): 9,900 to 9,074 alerts (-826, -8.3 %), mean open 112.9 to 92.2, most open 309 to 280,
+    open at the end 90 to 79; 43,333 pair-cycles in conflict left out as untracked. The run's other outputs: 5,451,351
+    track-updates and 10,547,675 pairs evaluated, both unchanged; the frames and safety digests change
+    (safety `ebeb5ccf...` to `b1181ac0...`) because alerts changed. Per ARTCC beyond ZJX: not measured, no probe
+    here reads the alerts by centre (the facility breakdown is parked work).
+  - **Tests.** `crates/oa-ca/tests/ca.rs`:
+    `a_pair_of_two_untracked_aircraft_is_in_conflict_and_raises_no_alert` (both, either one, two others, not in conflict,
+    three aircraft, the totals), `the_list_of_untracked_aircraft_serves_one_cycle_and_does_not_extend_an_alert_already_open`
+    (one cycle, a refused cycle, an alert open before) and
+    `the_list_is_sorted_and_what_does_not_fit_is_left_out_to_keep_alerting`. The ADS-B path
+    (`tools/oa-regional-session/src/surveillance/tests/untracked_tests.rs`):
+    `a_pair_on_code_1200_with_no_plan_raises_no_alert_and_is_counted`, `a_pair_with_any_other_code_or_none_keeps_its_alert`,
+    `a_plan_for_either_aircraft_keeps_the_alert_of_two_aircraft_on_code_1200`,
+    `a_code_that_changes_takes_effect_at_the_next_cycle_in_both_directions`,
+    `a_plan_that_joins_in_the_encounter_takes_effect_at_the_next_cycle`,
+    `a_code_not_reported_for_over_36_s_is_unknown_and_the_pair_alerts` and
+    `only_the_pair_of_two_untracked_aircraft_is_left_out_not_the_aircraft`. The radar path and the fused path
+    (`.../radar_fusion_tests.rs`):
+    `the_pair_of_two_aircraft_on_code_1200_is_left_out_on_the_radar_path_and_the_fused_path`. The flight table's
+    addresses (`tools/oa-regional-session/src/flight.rs`):
+    `the_claimed_addresses_are_those_of_every_flight_held_once_and_sorted`.
 
 - **OA-CA-073** A flood of forged tracks cannot take the conflict-alert cycle's time or leave the real aircraft
   unscanned or unevaluated for long. The cycle is bounded in three places, each counted and each shown by the

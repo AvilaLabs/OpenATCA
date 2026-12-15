@@ -150,6 +150,11 @@ fn frame_text(frame: &impl std::fmt::Debug) -> String {
     if let Some(i) = text.find("terrain_inhibits: [], ") {
         text.replace_range(i..i + "terrain_inhibits: [], ".len(), "");
     }
+    // The count of pairs left out as untracked (OA-CA-078) is a new frame field, zero in these runs:
+    // taken out likewise.
+    if let Some(i) = text.find("untracked_pairs: 0, ") {
+        text.replace_range(i..i + "untracked_pairs: 0, ".len(), "");
+    }
     // The liveness operation (OA-REG-002) made the operation count 21, not 20: the refusal table in
     // the flight statistics gained its last 13 slots, one reason's column of the new row. They are
     // left out, so the digests recorded below stand (checked: with them out the new text hashes to
@@ -324,6 +329,11 @@ fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str]) -> Strin
             let name = fields.get(3).expect("the report's name");
             let mut report = fs::read_to_string(output.join(name)).expect("frame report");
             let key = "terrain_inhibits: [],\n";
+            let i = report.find(key).expect("the report prints the field");
+            let indent = report[..i].len() - report[..i].trim_end_matches(' ').len();
+            report.replace_range(i..i + key.len() + indent, "");
+            // The count of pairs left out as untracked (OA-CA-078) is another new field, zero here.
+            let key = "untracked_pairs: 0,\n";
             let i = report.find(key).expect("the report prints the field");
             let indent = report[..i].len() - report[..i].trim_end_matches(' ').len();
             report.replace_range(i..i + key.len() + indent, "");

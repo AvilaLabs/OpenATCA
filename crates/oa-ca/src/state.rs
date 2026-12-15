@@ -110,6 +110,10 @@ pub struct CaState {
     /// The pairs that entered conflict while the open table was full, with what their evaluation saw,
     /// for the end of the cycle (`second_pass`); empty between cycles.
     pub(crate) deferred: Vec<crate::cycle::Deferred>,
+    /// The addresses, sorted, the shell names untracked for the next cycle only
+    /// ([`ca_set_untracked`]); a pair of two of them raises no alert (OA-CA-078). Taken empty by the
+    /// cycle that reads it, so a cycle the shell did not tell runs as it always did.
+    pub(crate) untracked: Vec<u32>,
 }
 
 /// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
@@ -147,6 +151,7 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         scan_from: state.scan_from,
         track_work_max: state.track_work_max,
         deferred: checkpoint_vec(&state.deferred, state.cfg.max_open)?,
+        untracked: checkpoint_vec(&state.untracked, state.cfg.max_tracks)?,
     })
 }
 
@@ -317,6 +322,7 @@ pub struct CaTables<'a> {
     pub open: &'a mut Vec<Alert>,
     pub alt_prev: &'a mut Vec<AltRec>,
     pub alt_next: &'a mut Vec<AltRec>,
+    pub untracked: &'a mut Vec<u32>,
 }
 
 /// Every table [`ca_new`] reserves with `table(..)`.
@@ -336,6 +342,7 @@ pub fn ca_tables_mut(st: &mut CaState) -> CaTables<'_> {
         open: &mut st.open,
         alt_prev: &mut st.alt_prev,
         alt_next: &mut st.alt_next,
+        untracked: &mut st.untracked,
     }
 }
 
@@ -380,6 +387,7 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         // Reserved here so a shortfall shows at start, but not lent to the start-time touch: its pages
         // are written only in a cycle that finds the open table full.
         deferred: table::<crate::cycle::Deferred>(cfg.max_open)?,
+        untracked: table(cfg.max_tracks)?,
     })
 }
 
@@ -401,6 +409,7 @@ pub struct CaBuffers<'a> {
     pub open: &'a Vec<Alert>,
     pub alt_prev: &'a Vec<AltRec>,
     pub alt_next: &'a Vec<AltRec>,
+    pub untracked: &'a Vec<u32>,
 }
 
 /// The buffers of the conflict-alert state, read only.
@@ -421,6 +430,7 @@ pub fn ca_buffers(st: &CaState) -> CaBuffers<'_> {
         open: &st.open,
         alt_prev: &st.alt_prev,
         alt_next: &st.alt_next,
+        untracked: &st.untracked,
     }
 }
 
@@ -455,6 +465,51 @@ pub fn ca_note_lost_input(st: &mut CaState, n: u64) {
             st.lost_input_overflow = true;
         }
     }
+}
+
+/// Names the aircraft the shell holds untracked for the next cycle: a pair of two of them that is in
+/// conflict raises no alert and is counted ([`CycleStats::untracked_pairs`], OA-CA-078). The
+/// shell decides who they are (both on Mode A code 1200 and no flight plan); conflict alert does not
+/// know why. The list is for that cycle alone: the cycle that reads it empties it, so a cycle the
+/// shell did not tell names none. The addresses are taken in any order and are kept sorted; one
+/// that does not fit the table (the capacity of the row table, which a list of the cycle's own
+/// rows never exceeds) is not named and keeps alerting. Returns how many were left out that way.
+/// Never allocates.
+pub fn ca_set_untracked(st: &mut CaState, addresses: &[u32]) -> usize {
+    ca_untracked_begin(st);
+    let mut left_out = 0;
+    for &address in addresses {
+        if !ca_untracked_push(st, address) {
+            left_out += 1;
+        }
+    }
+    ca_untracked_end(st);
+    left_out
+}
+
+/// The same list built one aircraft at a time, so the shell fills the reserved table without a list
+/// of its own: [`ca_untracked_begin`] empties it, [`ca_untracked_push`] names an aircraft and
+/// [`ca_untracked_end`] sorts it. The cycle reads the list as it stands, so a list begun and not
+/// ended is read unsorted: end it before the cycle. Never allocates.
+pub fn ca_untracked_begin(st: &mut CaState) {
+    st.untracked.clear();
+}
+
+/// Names `address` untracked for the next cycle. False when the table has no room (as many as
+/// the row table holds), in which case it is not named and keeps alerting.
+pub fn ca_untracked_push(st: &mut CaState, address: u32) -> bool {
+    if st.untracked.len() < st.cfg.max_tracks {
+        st.untracked.push(address);
+        true
+    } else {
+        false
+    }
+}
+
+/// Puts the list in order and drops an address named twice.
+pub fn ca_untracked_end(st: &mut CaState) {
+    st.untracked.sort_unstable();
+    st.untracked.dedup();
 }
 
 /// The most grid work one track's search spent in the last cycle.
@@ -632,6 +687,6 @@ mod tables_tests {
                 );
             }
         }
-        assert_eq!(fields, 14);
+        assert_eq!(fields, 15);
     }
 }

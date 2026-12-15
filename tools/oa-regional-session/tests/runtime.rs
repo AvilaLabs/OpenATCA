@@ -1640,6 +1640,13 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
         let indent = text[..i].len() - text[..i].trim_end_matches(' ').len();
         text.replace_range(i..i + "terrain_inhibits: [],\n".len() + indent, "");
     }
+    // The count of pairs left out as untracked (OA-CA-078) is a new frame field, not a change of any
+    // recorded output: the text is hashed without its line, so the recorded values stand.
+    while let Some(i) = text.find("untracked_pairs: ") {
+        let from = text[..i].rfind('\n').map_or(0, |n| n + 1);
+        let to = i + text[i..].find('\n').map_or(text.len() - i, |n| n + 1);
+        text.replace_range(from..to, "");
+    }
     (
         oa_sha256::to_hex(&oa_sha256::sha256(text.as_bytes())),
         oa_sha256::to_hex(&frame.surveillance.frame_sha256),

@@ -340,6 +340,18 @@ fn a_conflict_is_alerted_alike_for_address_keyed_and_radar_keyed_tracks() {
 }
 
 fn run_pair(s: &mut Surveillance, rows: &[RadarRow], with_adsb: bool) -> Vec<SurveillanceFrame> {
+    run_pair_with(s, rows, with_adsb, None, None)
+}
+
+/// [`run_pair`] with the flight table told to the frames as holding a plan for each address of
+/// `plans` (`None`: not told), and the Mode A code `adsb_code` on the ADS-B reports.
+fn run_pair_with(
+    s: &mut Surveillance,
+    rows: &[RadarRow],
+    with_adsb: bool,
+    plans: Option<&[u32]>,
+    adsb_code: Option<u16>,
+) -> Vec<SurveillanceFrame> {
     let mut next = 0;
     let mut frames = Vec::new();
     for second in 1..=60_i64 {
@@ -352,16 +364,23 @@ fn run_pair(s: &mut Surveillance, rows: &[RadarRow], with_adsb: bool) -> Vec<Sur
             for (address, dlon, east) in [(0x111111_u32, -0.2, 1.0), (0x222222, 0.2, -1.0)] {
                 let (lat, lon) = at(second as f64, 0.0, dlon);
                 let lon = lon + (east - 1.0) * DEG_LON_PER_S * (second as f64 - 1.0);
-                let event = adsb_event(
+                let mut event = adsb_event(
                     second,
                     address,
                     (lat, lon),
                     (east * SPEED_MPS * 1000.0) as i32,
                 );
+                if let EventKind::Position { squawk, .. } = &mut event.kind {
+                    *squawk = adsb_code;
+                }
                 surveillance_event(s, &event).expect("position");
             }
         }
-        frames.push(surveillance_finish(s, None).expect("frame"));
+        frames.push(match plans {
+            Some(held) => surveillance_finish_with_plans(s, &|address| held.contains(&address))
+                .expect("frame"),
+            None => surveillance_finish(s, None).expect("frame"),
+        });
     }
     frames
 }
@@ -2270,4 +2289,65 @@ fn a_fusion_that_silently_drops_plots_steps_down_with_no_ads_b() {
     assert_eq!(c.fused_unexplained_adsb, 0);
     assert!(c.fused_drill_dropped > 100, "{c:?}");
     assert_eq!(c.fused_unexplained_plots, c.fused_drill_dropped, "{c:?}");
+}
+
+// Derivation: the Mode A code reaches the conflict alert for a radar-only aircraft (a radar key,
+// from the radars' plots, which no plan can claim) and for an aircraft ADS-B and the radars both see
+// (an address key, from the ADS-B report, the plan of which is the table's). Two aircraft on 1200
+// and no plan are left out, under either key; the same flights with no code, with another code, or
+// with a plan held for either address alert as they do when the flight table is not told
+// (OA-CA-078).
+// REQ: OA-CA-078
+#[test]
+fn the_pair_of_two_aircraft_on_code_1200_is_left_out_on_the_radar_path_and_the_fused_path() {
+    let sites = sites();
+    let pair = [(0.0, -0.2, 1.0), (0.0, 0.2, -1.0)];
+    let radar = |code: Option<u16>| plots(&sites, 60, &pair, [code, code]);
+    let alerts = |frames: &[SurveillanceFrame]| frames.iter().any(|f| !f.ca_open.is_empty());
+    let left_out = |frames: &[SurveillanceFrame]| -> u64 {
+        frames.iter().map(|f| f.ca_stats.untracked_pairs).sum()
+    };
+    let vfr = Some(0o1200);
+    // Radar keys: the code is the radars'.
+    let rows = radar(vfr);
+    let mut s = radar_session(false);
+    let frames = run_pair_with(&mut s, &rows, false, None, None);
+    assert!(alerts(&frames), "radar keys, not told");
+    assert_eq!(left_out(&frames), 0);
+    let mut s = radar_session(false);
+    let frames = run_pair_with(&mut s, &rows, false, Some(&[]), None);
+    assert!(!alerts(&frames), "radar keys, 1200 and no plan");
+    assert!(left_out(&frames) > 0);
+    for (name, code) in [("2000", Some(0o2000)), ("no code", None)] {
+        let mut s = radar_session(false);
+        let frames = run_pair_with(&mut s, &radar(code), false, Some(&[]), None);
+        assert!(alerts(&frames), "radar keys, {name}");
+        assert_eq!(left_out(&frames), 0, "radar keys, {name}");
+    }
+    // Address keys: the code is the ADS-B report's, and a plan is the table's by address.
+    let rows = radar(None);
+    let mut s = radar_session(false);
+    let frames = run_pair_with(&mut s, &rows, true, None, vfr);
+    assert!(alerts(&frames), "address keys, not told");
+    assert_eq!(left_out(&frames), 0);
+    let mut s = radar_session(false);
+    let frames = run_pair_with(&mut s, &rows, true, Some(&[]), vfr);
+    assert!(!alerts(&frames), "address keys, 1200 and no plan");
+    assert!(left_out(&frames) > 0);
+    for (name, code) in [("2000", Some(0o2000)), ("no code", None)] {
+        let mut s = radar_session(false);
+        let frames = run_pair_with(&mut s, &rows, true, Some(&[]), code);
+        assert!(alerts(&frames), "address keys, {name}");
+        assert_eq!(left_out(&frames), 0, "address keys, {name}");
+    }
+    for held in [&[0x111111_u32][..], &[0x222222], &[0x111111, 0x222222]] {
+        let mut s = radar_session(false);
+        let frames = run_pair_with(&mut s, &rows, true, Some(held), vfr);
+        assert!(alerts(&frames), "{held:?}");
+        assert_eq!(left_out(&frames), 0, "{held:?}");
+    }
+    // A plan for an address the aircraft do not have changes nothing.
+    let mut s = radar_session(false);
+    let frames = run_pair_with(&mut s, &rows, true, Some(&[0x333333]), vfr);
+    assert!(!alerts(&frames));
 }

@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-078",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-002",
+  "rationale": "A pair of two aircraft that both report the VFR code 1200 with no flight plan held for either is not a pair of tracked targets, the pair the definition of conflict alert names, and raising an alert for it buries the alerts of tracked pairs. Leaving such a pair out hides a real conflict if an aircraft on 1200 is in fact IFR, flies under a plan the flight table does not hold, or is tracked by a controller by hand. So only 1200 on both aircraft together with no plan claiming either address leaves a pair out; no plan joined alone does not (the join is incomplete), a code that is another, unknown or older than 36 s does not, and a plan of any state or centre keeps the alert. The pairs left out are counted in every cycle and report, and the terrain warning and the Mode C intruder alert are not changed."
+}

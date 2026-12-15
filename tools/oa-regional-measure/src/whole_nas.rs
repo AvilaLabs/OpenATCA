@@ -481,6 +481,9 @@ pub struct NetCounts {
     /// Conflict alert: tracks it was given, and pairs it evaluated.
     pub ca_tracks: u64,
     pub ca_pairs: u64,
+    /// Of the pairs in conflict, those of two aircraft on code 1200 with no plan, which raise no
+    /// alert (OA-CA-078).
+    pub ca_untracked_pairs: u64,
     /// Terrain warning: rows it evaluated, and rows at a point its terrain does not cover.
     pub msaw_evaluated: u64,
     pub msaw_no_coverage: u64,
@@ -523,6 +526,7 @@ impl NetCounts {
         let mut counts = Self {
             ca_tracks: s.ca_stats.tracks,
             ca_pairs: s.ca_stats.evaluated,
+            ca_untracked_pairs: s.ca_stats.untracked_pairs,
             msaw_evaluated: sample.counters.msaw_evaluated,
             msaw_no_coverage: sample.counters.msaw_no_coverage,
             level_bust_tracks: regional_level_bust_tracks(runtime) as u64,
@@ -568,6 +572,7 @@ impl NetCounts {
         let fields = [
             (&mut self.ca_tracks, other.ca_tracks),
             (&mut self.ca_pairs, other.ca_pairs),
+            (&mut self.ca_untracked_pairs, other.ca_untracked_pairs),
             (&mut self.msaw_evaluated, other.msaw_evaluated),
             (&mut self.msaw_no_coverage, other.msaw_no_coverage),
             (&mut self.probe_cycles, other.probe_cycles),
@@ -1441,7 +1446,10 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
             name: "conflict alert",
             adaptation: "built-in development settings, no facility preset".to_string(),
             evaluations: n.ca_tracks,
-            detail: format!("track-updates given {}, pairs evaluated {}", n.ca_tracks, n.ca_pairs),
+            detail: format!(
+                "track-updates given {}, pairs evaluated {}, pair-cycles in conflict left out as untracked (both on code 1200, no plan) {}",
+                n.ca_tracks, n.ca_pairs, n.ca_untracked_pairs
+            ),
             gated: true,
             missing: "no facility preset (separation volumes of a facility)".to_string(),
         },
@@ -2342,6 +2350,32 @@ mod tests {
             failures(&run, &Limits::default()),
             vec!["Mode C intruder alert made no evaluations"]
         );
+    }
+
+    // Derivation: the conflict alert's row says how many pair-cycles in conflict were left out as
+    // untracked (OA-CA-078), the count of the updates summed, and the count is zero as such, not
+    // absent, for a run that left none out.
+    // REQ: OA-CA-078
+    #[test]
+    fn the_conflict_alert_row_counts_the_pairs_left_out_as_untracked() {
+        let mut nets = passing_nets(20);
+        nets.ca_untracked_pairs = 7;
+        let run = fake(vec![update(10); 20], nets);
+        let row = net_rows(&run)
+            .into_iter()
+            .find(|row| row.name == "conflict alert")
+            .expect("the conflict alert row");
+        assert!(
+            row.detail.ends_with("(both on code 1200, no plan) 7"),
+            "{}",
+            row.detail
+        );
+        let none = fake(vec![update(10); 20], passing_nets(20));
+        let row = net_rows(&none)
+            .into_iter()
+            .find(|row| row.name == "conflict alert")
+            .expect("the conflict alert row");
+        assert!(row.detail.ends_with("(both on code 1200, no plan) 0"));
     }
 
     // REQ: OA-REG-097

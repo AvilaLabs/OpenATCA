@@ -88,6 +88,17 @@ id = "HZ-CA-001"
   next = "Run the ledger over the first field quarter and set both figures from it."
 
 [[hazard]]
+id = "HZ-CA-002"
+  [[hazard.indicator]]
+  means = "Pair-cycles in conflict that raised no alert because both aircraft were untracked (code 1200, no plan): the alerts the rule of OA-CA-078 did not show."
+  names = ["untracked_pairs"]
+  kind = "field"
+  file = "crates/oa-ca/src/types.rs"
+  target = "The count is published with the cycle's counts and in the whole-NAS report; a pair left out is never an alert, and the count is how the rule's reach is seen."
+  basis = "requirement"
+  source = "OA-CA-078"
+
+[[hazard]]
 id = "HZ-COORDINATION-001"
   [[hazard.indicator]]
   means = "Coordination messages refused at the flight driver: wrong source, order, time or unknown flight."

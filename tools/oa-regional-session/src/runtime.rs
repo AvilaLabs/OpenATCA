@@ -125,6 +125,10 @@ struct RuntimeFrameBuffers {
     corroborated: Vec<SharedFlightView>,
     target_views: Vec<oa_display::interaction::TargetView>,
     by_address: Vec<(u32, u32)>,
+    /// The addresses the flight table holds a plan for, sorted, for the conflict alert's pairs of
+    /// untracked aircraft (OA-CA-078). Reserved for the flight capacity; emptied and refilled
+    /// each frame.
+    claimed: Vec<u32>,
 }
 
 impl RuntimeFrameBuffers {
@@ -135,6 +139,7 @@ impl RuntimeFrameBuffers {
             corroborated: Vec::with_capacity(profile.surveillance.max_tracks),
             target_views: Vec::with_capacity(profile.surveillance.max_tracks),
             by_address: Vec::with_capacity(profile.surveillance.max_tracks),
+            claimed: Vec::with_capacity(profile.max_flights),
         }
     }
 
@@ -4594,6 +4599,11 @@ fn execute(
         let matched_gufis = std::cell::RefCell::new(Vec::<(u32, u128)>::new());
         let runtime_centre = runtime.centre;
         let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
+        // Whether the flight table holds a plan for an address, for the conflict alert's pairs of
+        // untracked aircraft (OA-CA-078): any plan that claims it, flying or not, of any centre.
+        let mut claimed = std::mem::take(&mut buffers.claimed);
+        flight::claimed_addresses(&runtime.flights, &mut claimed);
+        let plan_joined = |address: u32| claimed.binary_search(&address).is_ok();
         let flight_driver = &mut runtime.flights;
         let known_flights = &runtime.known_flights;
         let flight_liveness_now_ns = batch.receipt_ns;
@@ -4732,10 +4742,15 @@ fn execute(
             unavailable_reason,
             &mut select_traffic_detail,
             track_health_period_ns,
-            route_on.then_some(&mut route_source as &mut dyn crate::route_conform::RouteSource),
+            surveillance::FrameSources {
+                route_source: route_on
+                    .then_some(&mut route_source as &mut dyn crate::route_conform::RouteSource),
+                plan_joined: Some(&plan_joined),
+            },
         );
         surveillance::surveillance_defer_raster_to_controls(&mut runtime.surveillance, false);
         stage_clock::leave(finish_mark);
+        buffers.claimed = claimed;
         let surveillance = surveillance?;
         (
             surveillance,
@@ -9559,10 +9574,11 @@ mod memory_guard_tests {
         assert_eq!(report.prefaulted_bytes, reserved - used);
         // 512 bytes more than before the aircraft type (OA-FLT-072): 16 flight slots, each 32 bytes
         // larger (768 to 800). Another 256 for the liveness stamp (OA-REG-002): the same 16 slots,
-        // each 16 bytes larger (800 to 816).
+        // each 16 bytes larger (800 to 816). Another 64 for the conflict alert's list of untracked
+        // aircraft (OA-CA-078): one u32 for each of the 16 track slots.
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_616_608, 64, 8_616_544)
+            (8_616_672, 64, 8_616_608)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -9619,8 +9635,9 @@ mod memory_guard_tests {
         let reserved = reserved_bytes(&mut on) + reserved_bytes(&mut *probe);
         let prefaulted =
             prefault_all(&mut on).prefaulted_bytes + prefault_all(&mut *probe).prefaulted_bytes;
-        // 256 bytes more for the liveness stamp: 16 flight slots of 16 bytes (OA-REG-002).
-        assert_eq!((reserved, prefaulted), (9_067_040, 9_066_976));
+        // 256 bytes more for the liveness stamp: 16 flight slots of 16 bytes (OA-REG-002). Another 64
+        // for the conflict alert's list of untracked aircraft: 16 track slots of 4 bytes (OA-CA-078).
+        assert_eq!((reserved, prefaulted), (9_067_104, 9_067_040));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="
