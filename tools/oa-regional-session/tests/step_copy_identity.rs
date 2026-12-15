@@ -145,6 +145,11 @@ fn frame_text(frame: &impl std::fmt::Debug) -> String {
             .expect("the next field follows");
         text.replace_range(i..to, "");
     }
+    // The terrain inhibits in force are a new frame field (OA-CA-062); none is in force in these
+    // runs, so the text is taken without it and the recorded digests stand.
+    if let Some(i) = text.find("terrain_inhibits: [], ") {
+        text.replace_range(i..i + "terrain_inhibits: [], ".len(), "");
+    }
     // The liveness operation (OA-REG-002) made the operation count 21, not 20: the refusal table in
     // the flight statistics gained its last 13 slots, one reason's column of the new row. They are
     // left out, so the digests recorded below stand (checked: with them out the new text hashes to
@@ -309,10 +314,23 @@ fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str]) -> Strin
         String::from_utf8_lossy(&result.stderr)
     );
     let manifest = fs::read_to_string(output.join("manifest.tsv")).expect("manifest");
+    // The frame report prints the terrain inhibits in force, a new frame field (OA-CA-062) and
+    // empty here. Each report is hashed again without its line, so the recorded digests stand.
     let lines: String = manifest
         .lines()
         .filter(|line| line.starts_with("frame\t"))
-        .map(|line| format!("{line}\n"))
+        .map(|line| {
+            let mut fields: Vec<String> = line.split('\t').map(str::to_owned).collect();
+            let name = fields.get(3).expect("the report's name");
+            let mut report = fs::read_to_string(output.join(name)).expect("frame report");
+            let key = "terrain_inhibits: [],\n";
+            let i = report.find(key).expect("the report prints the field");
+            let indent = report[..i].len() - report[..i].trim_end_matches(' ').len();
+            report.replace_range(i..i + key.len() + indent, "");
+            *fields.get_mut(4).expect("the report's digest") =
+                oa_sha256::to_hex(&oa_sha256::sha256(report.as_bytes()));
+            format!("{}\n", fields.join("\t"))
+        })
         .collect();
     assert!(
         lines.lines().count() > 1,

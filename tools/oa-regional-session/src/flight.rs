@@ -1412,6 +1412,25 @@ pub fn address_has_flying_flight(driver: &FlightDriver, address: u32) -> bool {
     flights_claiming_address(&driver.table, address, &mut none, 0).flying > 0
 }
 
+/// Whether the flight of the address has an active status: `Some(true)` when a flight claiming it
+/// holds a plan that is active or departed, `Some(false)` when flights claim it and none does
+/// (cancelled, completed, dropped or only proposed), `None` when the table holds no flight for the
+/// address at all, as for a VFR aircraft with no plan: it has no status to end (OA-CA-062).
+#[must_use]
+pub fn address_flight_active(driver: &FlightDriver, address: u32) -> Option<bool> {
+    let mut flying = Vec::new();
+    let claimants = flights_claiming_address(&driver.table, address, &mut flying, driver.capacity);
+    (claimants.total > 0).then(|| {
+        flying.iter().any(|flight| {
+            flight
+                .views
+                .iter()
+                .take(usize::from(flight.n_views))
+                .any(|view| matches!(view.state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED))
+        })
+    })
+}
+
 /// The most flights the table holds, which bounds [`controlled_addresses`].
 pub fn controlled_capacity(driver: &FlightDriver) -> usize {
     driver.capacity
@@ -2377,5 +2396,44 @@ mod bank_tests {
         let key = core::mem::size_of::<oa_flight::FlightKey>();
         assert_eq!(key, 64);
         assert_eq!(flight_driver_unplaced_reserved_bytes(&d), 8 * key);
+    }
+
+    // Derivation: an address no flight claims has no status to end (None). A flight with a
+    // proposed plan claims it and is not active; its plan active it is; departed it still is; once
+    // cancelled it is not. Another address is untouched throughout.
+    // REQ: OA-CA-062
+    #[test]
+    fn a_flight_is_active_from_its_active_plan_and_not_once_cancelled() {
+        let mut d = driver();
+        let address = 0x00ac_0001;
+        let plan = *b"PLAN00000001";
+        let mut at = 1_000;
+        let mut apply = |d: &mut FlightDriver, op| {
+            at += 1_000;
+            flight_apply_event(d, &event_at(1, address, at, op)).expect("whole-millisecond stamps");
+        };
+        assert_eq!(address_flight_active(&d, address), None);
+        apply(
+            &mut d,
+            FlightOperation::SetPlan {
+                plan_id: plan,
+                status: 1,
+            },
+        );
+        apply(&mut d, FlightOperation::SetAddress);
+        assert_eq!(address_flight_active(&d, address), Some(false), "proposed");
+        apply(
+            &mut d,
+            FlightOperation::SetPlan {
+                plan_id: plan,
+                status: 2,
+            },
+        );
+        assert_eq!(address_flight_active(&d, address), Some(true), "active");
+        apply(&mut d, FlightOperation::Depart);
+        assert_eq!(address_flight_active(&d, address), Some(true), "departed");
+        assert_eq!(address_flight_active(&d, address + 1), None);
+        apply(&mut d, FlightOperation::Complete);
+        assert_eq!(address_flight_active(&d, address), Some(false), "completed");
     }
 }

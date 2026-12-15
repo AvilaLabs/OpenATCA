@@ -393,14 +393,20 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     tried again every frame until it is on the chain, and the strip shows `ALERT END NOT AUDITED n`
     from the next frame. A record that can no longer be held is counted in n. On a full row a lost
     alerting track comes before this text.
-- **OA-CA-062** The console takes a group suppression, a conflict alert area inhibit, a terrain warning area inhibit and
+- **OA-CA-062** The console takes a group suppression, a conflict alert area inhibit, the three terrain warning inhibits (one adapted volume, one aircraft, the whole function) and
   the removal of any control. Each command names a principal, the role claimed and a reason of 1 to 32 characters,
   and goes through the session input log.
   - **Role.** A claimed role that is not the registry's is refused, audited as refused, and creates nothing.
-  - **Removal.** It names the kind and the number. The wrong kind is refused and the actual kind is named.
-  - **Terrain inhibit.** It is refused unless the facility's preset sets a longest duration. No issued preset sets one,
-    because no source for the value has been found, so the command is refused in every issued configuration.
-  - **Length.** These command lines may be 1,024 bytes. Every other action line keeps 128.
+  - **Removal.** It names the kind (`pair`, `group`, `area`, `terrain`, `terrain-aircraft`, `terrain-all`) and the number. The wrong kind is refused and the actual kind is named.
+    A terrain inhibit can be removed at any time by a principal that may acknowledge alerts, whoever made it: removing one restores alerts.
+  - **Source.** JO 7110.65BB 5-13-2 and 5-14-7, JO 7210.3EE 12-6-7 and EUROCONTROL MSAW-14 and MSAW-15, read on 7 December 2026. The rule below is theirs, not an Avila Labs value.
+  - **Terrain inhibit, aircraft.** `TERRAIN_INHIBIT_AIRCRAFT <principal> <role> <address> <case> <reason>`, the case one of `VFR` (a VFR flight, or one that cancelled IFR, that has not asked for alerts), `IFR_CANCELLED` or `BELOW_MIN_KNOWN` (a flight known to fly below the minimum altitude, a low-level military route for one). No other case is taken. It counts as acknowledging the alert. It ends by itself, once, with a record on the audit chain under the principal that made it (reason `TRACK DROPPED` or `STATUS ENDED`), when the aircraft's track is no longer held or when the flight's active status ends: a flight with a plan active or departed whose plan is then no longer either. A flight the table holds no plan for has no status to end, and one that was not active when the inhibit was made (a cancelled clearance) ends by its track only. An aircraft holds one inhibit.
+  - **Terrain inhibit, volume.** `TERRAIN_INHIBIT <principal> <role> <volume> <reason>` names a volume by the number the facility adapted it under in the file of `--terrain-volumes` (`volume <id> <low ft> <high ft> <area>` lines, checked as an inhibit area is). The command carries no polygon and no duration, and no console command makes a volume (MSAW-14, 12-6-7d2). A number the facility did not adapt is refused and audited; a volume holds one inhibit.
+  - **Terrain inhibit, whole function.** `TERRAIN_INHIBIT_ALL <principal> <role> <reason>` is the facility manager's: the registry role of the principal must be configure (JO 7210.3EE 12-6-7a). Any other role is refused, audited as refused with the role named, and creates nothing.
+  - **No clock limit.** No source sets a duration for a terrain inhibit, so none is set: a terrain inhibit has no end time, the session's policy gives the terrain net no limit (`NO_DURATION_LIMIT`), and the scope labels a volume `MSAW NO END BY <principal>: <reason>`. A conflict alert inhibit keeps the preset's limit. The console asks for no confirmation again.
+  - **Published.** Every terrain inhibit is in the frame every position is given (`terrain_inhibits`): its number, the volume, aircraft with case, or function it covers, the principal and the reason; the net's line on the scope counts them and reads inhibited.
+  - **Input log and replay.** Each command is a record of the session input log, and the digest of the volume file is the first record of a session given one. A replay given no volume file, or another, is refused by name at that record.
+  - **Length.** The conflict alert command lines (`CA_GROUP`, `CA_INHIBIT`, `CA_REMOVE`) may be 1,024 bytes. Every other action line, the terrain commands among them, keeps 128.
 
 - **OA-CA-063** Conflict alert runs with a look-ahead of 120 s and a hysteresis of 120 s (the hold of OA-CA-076) on every profile and
   every preset; a preset carries neither. A pair is in conflict in a cycle when its predicted loss of
@@ -934,7 +940,11 @@ FAA value.
   caution and then at warning.
 - **OA-MSAW-007** An inhibition of the net in force at the track's position and altitude hides the
   alert, is recorded against its id, shows the net as inhibited with the inhibition and its end time,
-  and stops hiding at its end time; an inhibition of another net or band hides nothing.
+  and stops hiding at its end time; an inhibition of another net or band hides nothing. An inhibition of
+  one track (for a named case), of an adapted volume or of the whole function has no end time: it hides from
+  its start, is recorded against its id (with the track's address for a track), and ends only by removal or,
+  for a track, when the track drops or the flight's active status ends; an inhibited track does not hide the
+  alerts of the other tracks in the same volume, and the whole function hides every alert of the net at any altitude.
 - **OA-MSAW-008** Outside the corridors the floor is the higher of terrain plus the general clearance and
   obstacle top plus its clearance, the top raised by its vertical accuracy and the obstacle reached
   within its horizontal accuracy (OA-DOF-012); the chart altitude is no floor; no terrain or obstacle coverage gives no floor.

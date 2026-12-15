@@ -2433,3 +2433,20 @@ mod text_sizes {
         }
     }
 }
+
+// REQ: OA-MSAW-007
+#[test]
+fn an_open_ended_inhibition_is_labelled_with_no_end_not_a_date() {
+    let mut t = Box::new(inhibits_new());
+    let volume = AdaptedVolume::new(7, -1000, 5000, &SQUARE).unwrap();
+    inhibits_set_volumes(&mut t, &[volume]).unwrap();
+    let mut limits = inhibit_config_none();
+    limits.max_duration_ns[net_index(NetId::Msaw)] = Some(NO_DURATION_LIMIT);
+    volume_inhibit_create(&mut t, &limits, NetId::Msaw, 7, ("RANGE 3", "P51"), NOW).unwrap();
+    let mut b = oa_display::text::text_new();
+    inhibit_label(&mut b, &inhibits_slice(&t)[0]);
+    assert_eq!(
+        oa_display::text::text_str(&b),
+        format!("{} NO END BY P51: RANGE 3", net_name(NetId::Msaw))
+    );
+}

@@ -21,6 +21,7 @@ fn main() {
             sector_config: options.sector_config.as_deref(),
             code_bank: options.code_bank.as_deref(),
             sua_file: options.sua_file.as_deref(),
+            terrain_volumes: options.terrain_volumes.as_deref(),
             controllers: options.controllers.as_deref(),
             preferences: options.preferences.as_deref(),
             scope: options.scope,

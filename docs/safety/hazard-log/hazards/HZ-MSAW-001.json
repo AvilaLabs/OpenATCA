@@ -107,6 +107,31 @@
       "test_name": "guam_synthetic_with_an_inhibition_there_is_no_alert_and_the_inhibition_is_visible"
     },
     {
+      "requirement_id": "OA-MSAW-007",
+      "file": "crates/oa-safety/tests/terrain_inhibit.rs",
+      "test_name": "a_track_drop_ends_exactly_that_inhibition"
+    },
+    {
+      "requirement_id": "OA-MSAW-007",
+      "file": "crates/oa-safety/tests/terrain_inhibit.rs",
+      "test_name": "a_status_end_ends_exactly_that_inhibition_after_the_status_was_seen_active"
+    },
+    {
+      "requirement_id": "OA-MSAW-007",
+      "file": "crates/oa-safety/tests/terrain_inhibit.rs",
+      "test_name": "an_adapted_volume_is_inhibited_by_its_id_and_an_unknown_id_is_refused"
+    },
+    {
+      "requirement_id": "OA-MSAW-007",
+      "file": "crates/oa-safety/tests/terrain_inhibit.rs",
+      "test_name": "a_whole_function_inhibition_hides_every_alert_of_its_net_until_removed"
+    },
+    {
+      "requirement_id": "OA-MSAW-007",
+      "file": "crates/oa-msaw/tests/msaw.rs",
+      "test_name": "an_inhibited_track_is_hidden_while_another_track_on_the_same_ridge_still_alerts"
+    },
+    {
       "requirement_id": "OA-MSAW-008",
       "file": "crates/oa-msaw/tests/msaw.rs",
       "test_name": "the_floor_is_the_higher_of_terrain_and_obstacle_with_clearances_and_the_chart_is_none"

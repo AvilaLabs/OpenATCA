@@ -6,9 +6,9 @@
 use super::*;
 use crate::alert_control::{
     alert_controls_text, AlertControlAudit, AlertControlCommand, AlertControlKind,
-    AlertControlRequest, NOTICE_MAX_CHARS,
+    AlertControlRequest, PublishedTarget, NOTICE_MAX_CHARS,
 };
-use oa_safety::inhibit::GroupSuppressPurpose;
+use oa_safety::inhibit::{GroupSuppressPurpose, TrackCase};
 
 const S: i64 = 1_000_000_000;
 /// Six tracks in three co-located pairs, so three conflicts: (0,1), (2,3) and (4,5).
@@ -481,6 +481,8 @@ fn each_kind_of_control_can_be_removed_and_the_alert_returns() {
                     AlertControlKind::Group => "group",
                     AlertControlKind::Area => "area",
                     AlertControlKind::Terrain => "terrain",
+                    AlertControlKind::TerrainAircraft => "terrain-aircraft",
+                    AlertControlKind::TerrainAll => "terrain-all",
                 },
                 made.id
             )
@@ -1035,6 +1037,18 @@ fn enter(f: &mut Fixture, principal: u64, second: i64, request: AlertControlRequ
         .expect("command is accepted");
 }
 
+/// The reason a command through the session's own chain is refused for.
+fn enter_refused(
+    f: &mut Fixture,
+    principal: u64,
+    second: i64,
+    request: AlertControlRequest,
+) -> String {
+    regional_ca_control(&mut f.runtime, &command(principal, second, request))
+        .expect_err("command is refused")
+        .reason
+}
+
 /// The end records (`op end`) among the chain records.
 fn end_records(f: &Fixture) -> Vec<oa_audit_core::Record> {
     chain_records(f)
@@ -1445,16 +1459,27 @@ fn end_records_wait_for_the_chain_and_are_written_once_when_it_returns() {
 /// reported; an inhibit in force adds its count.
 const MSAW_PLAIN: &[&str] = &["MSAW UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN, AGE --"];
 const MSAW_INHIBITED: &[&str] = &[
-    "MSAW UNTIL 1970-01-01 00:00Z BY P51: SECTOR COORDINAT",
+    "MSAW NO END BY P51: SECTOR COORDINAT",
     "MSAW UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN, AGE --, INH 1",
 ];
 
-fn terrain_request(duration_s: i64) -> AlertControlRequest {
-    AlertControlRequest::TerrainInhibit {
-        vertices: AREA_AROUND_PAIR_01.to_vec(),
-        alt_low_ft: 10_000,
-        alt_high_ft: 30_000,
-        duration_ns: duration_s * S,
+/// The facility's adapted volumes of these tests: volume 7 is the square around aircraft 0 and 1
+/// and 10,000 to 30,000 ft, volume 9 a square far from every aircraft.
+const VOLUMES: &str = "volume 7 10000 30000 40.5,-87.5/41.5,-87.5/41.5,-86.7/40.5,-86.7\nvolume 9 0 5000 10.5,-87.5/11.5,-87.5/11.5,-86.7/10.5,-86.7\n";
+
+fn adapt_volumes(f: &mut Fixture) {
+    let config = crate::terrain_volumes::parse_volumes_file(VOLUMES.as_bytes()).expect("volumes");
+    crate::runtime::regional_enable_terrain_volumes(&mut f.runtime, &config).expect("volumes set");
+}
+
+fn terrain_request(volume: u32) -> AlertControlRequest {
+    AlertControlRequest::TerrainVolume { volume }
+}
+
+fn aircraft_request(k: u32, case: TrackCase) -> AlertControlRequest {
+    AlertControlRequest::TerrainAircraft {
+        addr: 0x00ac_0000 + k,
+        case,
     }
 }
 
@@ -1471,65 +1496,84 @@ fn refusal(f: &mut Fixture, c: &AlertControlCommand) -> crate::alert_control::Al
     regional_alert_control(&mut f.runtime, &mut f.audit, c).expect_err("command is refused")
 }
 
-// Derivation: no issued preset carries a terrain-inhibit duration limit, so the session has none
-// and refuses the command with that reason, audited as refused, and nothing is in force. With a
-// 4 s limit the same command at 5 s is accepted (kind terrain, 5 s to 9 s), the scope shows the
-// terrain net inhibited at 6 s and 8 s but not at 9 s, and conflict alert is untouched: the pair
-// inside the area is still presented, and the conflict-alert strip notice does not appear.
+// Derivation: the facility's volumes are adapted before the run. A session given none refuses
+// volume 7 as unknown, audited as refused. Given the volumes, volume 7 is accepted at 7 s with no
+// end (the receipt's end is the open end), the scope shows the terrain net inhibited with "NO END" at
+// 8 s, at 10 s and at 100,000 s (no clock ends it), and conflict alert is untouched: the pair inside the
+// area is still presented and the conflict-alert strip notice does not appear. A volume the
+// facility did not adapt (8) is refused and audited, and creates nothing.
 // REQ: OA-CA-062
 #[test]
-fn a_terrain_inhibit_needs_a_facility_limit_shows_on_the_scope_and_ends() {
+fn a_terrain_inhibit_names_an_adapted_volume_shows_on_the_scope_and_has_no_end() {
     let mut f = fixture();
     warm(&mut f.runtime);
-    let refused = refusal(&mut f, &command(51, 5, terrain_request(4)));
+    let refused = refusal(&mut f, &command(51, 5, terrain_request(7)));
     assert_eq!(
         refused.reason,
-        "facility policy sets no terrain inhibit duration limit; REPORT TO TECHNICIAN"
+        "no adapted volume has that number; give a volume the facility adapted"
     );
     assert!(refused.audited);
     let log = records(&f);
     assert_eq!(log.len(), 1);
-    assert_eq!(target(&log[0]), "TERRAIN-AREA vertices=4");
+    assert_eq!(target(&log[0]), "TERRAIN-VOLUME 7");
     assert!(details(&log[0]).contains("result\trefused\n"));
     let frame = step(&mut f.runtime, 6);
     assert_eq!(msaw_rows(&f.runtime), MSAW_PLAIN);
     assert!(has_pair(&frame, 0));
 
-    crate::runtime::regional_terrain_limit_for_test(&mut f.runtime, 4 * S);
-    let receipt = control(&mut f, &command(51, 7, terrain_request(4)));
+    adapt_volumes(&mut f);
+    let unknown = refusal(&mut f, &command(51, 6, terrain_request(8)));
+    assert_eq!(
+        unknown.reason,
+        "no adapted volume has that number; give a volume the facility adapted"
+    );
+    assert!(unknown.audited);
+    let receipt = control(&mut f, &command(51, 7, terrain_request(7)));
     assert_eq!(receipt.kind, AlertControlKind::Terrain);
-    assert_eq!((receipt.start_ns, receipt.end_ns), (7 * S, 11 * S));
+    assert_eq!((receipt.start_ns, receipt.end_ns), (7 * S, i64::MAX));
     let log = records(&f);
-    assert_eq!(log.len(), 2);
-    assert_eq!(target(&log[1]), "TERRAIN-AREA vertices=4");
-    let text = details(&log[1]);
-    assert!(text.contains("kind\tterrain\n") && text.contains("result\taccepted\n"));
-    for second in [8, 10] {
+    assert_eq!(log.len(), 3);
+    assert_eq!(target(&log[2]), "TERRAIN-VOLUME 7");
+    let text = details(&log[2]);
+    assert!(
+        text.contains("kind\tterrain\n")
+            && text.contains("volume\t7\n")
+            && text.contains("end\tnone\n")
+            && text.contains("result\taccepted\n"),
+        "{text}"
+    );
+    for second in [8, 10, 60, 110] {
         let frame = step(&mut f.runtime, second);
         assert_eq!(msaw_rows(&f.runtime), MSAW_INHIBITED, "at {second} s");
         assert!(has_pair(&frame, 0), "conflict alert is not inhibited");
         assert!(strip_texts(&f.runtime).is_empty());
+        let published = &frame.surveillance.terrain_inhibits;
+        assert_eq!(published.len(), 1, "published to every position");
+        assert_eq!(
+            (published[0].id, published[0].target, published[0].principal),
+            (receipt.id, PublishedTarget::Volume(7), 51)
+        );
+        assert_eq!(published[0].start_ns, 7 * S);
     }
-    step(&mut f.runtime, 11);
-    assert_eq!(msaw_rows(&f.runtime), MSAW_PLAIN, "ended at 11 s");
+    // Once is enough.
+    let again = refusal(&mut f, &command(51, 110, terrain_request(7)));
+    assert_eq!(
+        again.reason,
+        "that volume is already inhibited; remove its inhibit first"
+    );
 }
 
-// Derivation: a terrain inhibit made at 5 s for 4 s is removed at 6 s by principal 53: the record
-// names the terrain kind and the id, the scope stops showing it at the next frame, and removing it
-// a second time is refused, audited, with "no such control in force; check the id". A command that is over the
-// limit by one second is refused with the duration reason.
+// Derivation: a terrain inhibit made at 5 s is removed at 6 s by principal 53: the record names the
+// terrain kind and the id, the scope stops showing it at the next frame, and removing it a second
+// time is refused, audited, with "no such control in force; check the id". The volume can then be
+// inhibited again.
 // REQ: OA-CA-062
 #[test]
-fn a_terrain_inhibit_is_removed_by_id_and_the_limit_is_exact() {
+fn a_terrain_inhibit_is_removed_by_id_at_any_time() {
     let mut f = fixture();
     warm(&mut f.runtime);
-    crate::runtime::regional_terrain_limit_for_test(&mut f.runtime, 4 * S);
-    let over = refusal(&mut f, &command(51, 5, terrain_request(5)));
-    assert_eq!(
-        over.reason,
-        "the duration exceeds the facility maximum; give a shorter duration"
-    );
-    let receipt = control(&mut f, &command(51, 5, terrain_request(4)));
+    adapt_volumes(&mut f);
+    let receipt = control(&mut f, &command(51, 5, terrain_request(7)));
     step(&mut f.runtime, 6);
     assert_eq!(msaw_rows(&f.runtime), MSAW_INHIBITED);
     let remove = AlertControlRequest::Remove {
@@ -1552,6 +1596,277 @@ fn a_terrain_inhibit_is_removed_by_id_and_the_limit_is_exact() {
     let again = refusal(&mut f, &command(53, 7, remove));
     assert_eq!(again.reason, "no such control in force; check the id");
     assert!(again.audited);
+    control(&mut f, &command(51, 8, terrain_request(7)));
+}
+
+// Derivation: the whole terrain warning function is the facility manager's: principal 53 holds the
+// configure role in the registry, 51 operate. 51 claiming configure is refused as a claim; 51
+// claiming its own role is refused for the role and the refusal is on the chain with the principal's
+// role named and nothing is in force; 53 is accepted, the net shows one inhibit, a second is
+// refused, and the removal by an operator ends it (restoring alerts is no one's privilege).
+// REQ: OA-CA-062
+#[test]
+fn only_the_facility_manager_inhibits_the_whole_terrain_warning_function() {
+    use oa_audit_core::Role;
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let with_role = |principal, role, second| AlertControlCommand {
+        role: Some(role),
+        ..command(principal, second, AlertControlRequest::TerrainAll)
+    };
+    let claimed = refusal(&mut f, &with_role(51, Role::Configure, 6));
+    assert_eq!(
+        claimed.reason,
+        "the principal's role is Operate, not the Configure claimed; REPORT TO TECHNICIAN"
+    );
+    let operator = refusal(&mut f, &with_role(51, Role::Operate, 6));
+    assert_eq!(
+        operator.reason,
+        "only the facility manager (configure role) may inhibit all terrain warning; role is Operate"
+    );
+    assert!(operator.audited);
+    let log = records(&f);
+    assert_eq!(log.len(), 2, "both refusals are on the chain");
+    assert_eq!(target(&log[1]), "TERRAIN-ALL");
+    assert_eq!(log[1].event.principal, 51);
+    assert_eq!(log[1].event.role, Role::Operate);
+    let text = details(&log[1]);
+    assert!(
+        text.contains("result\trefused\n") && text.contains("claimed_role\tOperate\n"),
+        "{text}"
+    );
+    step(&mut f.runtime, 7);
+    assert_eq!(msaw_rows(&f.runtime), MSAW_PLAIN, "nothing is inhibited");
+
+    let made = control(&mut f, &with_role(53, Role::Configure, 7));
+    assert_eq!(made.kind, AlertControlKind::TerrainAll);
+    assert_eq!(made.end_ns, i64::MAX);
+    step(&mut f.runtime, 8);
+    assert_eq!(
+        msaw_rows(&f.runtime).last().map(String::as_str),
+        Some("MSAW UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN, AGE --, INH 1")
+    );
+    let second = refusal(&mut f, &command(53, 8, AlertControlRequest::TerrainAll));
+    assert_eq!(
+        second.reason,
+        "the terrain warning function is already inhibited; remove its inhibit first"
+    );
+    let removed = control(
+        &mut f,
+        &command(
+            51,
+            9,
+            AlertControlRequest::Remove {
+                kind: AlertControlKind::TerrainAll,
+                id: made.id,
+            },
+        ),
+    );
+    assert!(removed.removed);
+    step(&mut f.runtime, 10);
+    assert_eq!(msaw_rows(&f.runtime), MSAW_PLAIN);
+}
+
+// Derivation: aircraft 0 and 2 are inhibited at 5 s for the cases VFR and BELOW_MIN_KNOWN, the
+// scope counting two. Aircraft 0 is then not reported again while the others are, until the
+// tracker drops it (a report older than 60 s, at 63 s): exactly the inhibit of aircraft 0 ends, once,
+// with one record on the chain dated at its end, under principal 51 with the reason TRACK DROPPED,
+// and aircraft 2's stays: the net counts one. A second inhibit of the same aircraft is refused
+// while it holds one, and an address of zero is refused.
+// REQ: OA-CA-062
+#[test]
+fn an_aircraft_inhibit_ends_with_its_dropped_track_and_nothing_else_does() {
+    let mut f = chained();
+    for second in 1..=70 {
+        let events = TRACKS
+            .iter()
+            .filter(|k| **k != 0 || second <= 2)
+            .map(|k| {
+                report(
+                    &f.runtime,
+                    second * S,
+                    *k,
+                    u64::try_from(second).unwrap() * 100 + u64::from(*k),
+                )
+            })
+            .collect();
+        let frame = regional_step(
+            &mut f.runtime,
+            &ReceiptBatch {
+                route_text: Default::default(),
+                receipt_ns: second * S,
+                source_clock_regressions: 0,
+                events,
+            },
+        )
+        .expect("frame");
+        // Every position is shown the same list: each inhibit with its aircraft, case, principal
+        // and reason, and none that has ended.
+        let published: Vec<_> = frame
+            .surveillance
+            .terrain_inhibits
+            .iter()
+            .map(|i| (i.target, i.principal, i.reason.as_str()))
+            .collect();
+        let held = |k: u32, case| PublishedTarget::Aircraft {
+            addr: 0x00ac_0000 + k,
+            case,
+        };
+        if (6..=62).contains(&second) {
+            assert_eq!(
+                published,
+                [
+                    (held(0, TrackCase::Vfr), 51, "SECTOR COORDINATION"),
+                    (held(2, TrackCase::BelowMinKnown), 51, "SECTOR COORDINATION"),
+                ],
+                "at {second} s"
+            );
+        } else if second == 70 {
+            assert_eq!(
+                published,
+                [(held(2, TrackCase::BelowMinKnown), 51, "SECTOR COORDINATION")]
+            );
+        }
+        if second == 5 {
+            enter(&mut f, 51, 5, aircraft_request(0, TrackCase::Vfr));
+            enter(&mut f, 51, 5, aircraft_request(2, TrackCase::BelowMinKnown));
+            let again = enter_refused(&mut f, 51, 5, aircraft_request(0, TrackCase::Vfr));
+            assert_eq!(
+                again,
+                "that aircraft is already inhibited; remove its inhibit first"
+            );
+            let zero = AlertControlRequest::TerrainAircraft {
+                addr: 0,
+                case: TrackCase::Vfr,
+            };
+            assert_eq!(
+                enter_refused(&mut f, 51, 5, zero),
+                "the aircraft address is zero; check the address"
+            );
+        }
+        let counted = msaw_rows(&f.runtime).last().cloned().unwrap_or_default();
+        if second == 6 {
+            assert!(counted.ends_with("INH 2"), "{counted}");
+        }
+        if second == 62 {
+            assert!(counted.ends_with("INH 2"), "still held at 62 s: {counted}");
+        }
+    }
+    let counted = msaw_rows(&f.runtime).last().cloned().unwrap_or_default();
+    assert!(counted.ends_with("INH 1"), "{counted}");
+    let ends = end_records(&f);
+    assert_eq!(ends.len(), 1, "one end, once");
+    assert_eq!(ends[0].event.principal, 51);
+    assert_eq!(target(&ends[0]), "TERRAIN-AIRCRAFT AC0000");
+    let text = details(&ends[0]);
+    assert!(
+        text.contains("op\tend\n")
+            && text.contains("kind\tterrain-aircraft\n")
+            && text.contains("case\tVFR\n")
+            && text.contains("operator_reason\tTRACK DROPPED\n"),
+        "{text}"
+    );
+    let end_ns = ends[0].event.time_ns;
+    assert!(end_ns > u64::try_from(62 * S).unwrap() && end_ns <= u64::try_from(70 * S).unwrap());
+}
+
+/// A flight row of the session's input: `body` for the flight `flight`, aircraft `k`, at `second`.
+fn flight_row(second: i64, sequence: u64, flight: u128, k: u32, body: &str) -> NormalizedEvent {
+    let t = second * S;
+    let address = 0x00ac_0000 + k;
+    oa_regional_input::test_texts::parse(&format!(
+        "v1\t{t}\t{t}\t{sequence}\tFLIGHT\t{flight:032X}\t{address:06X}\tZAU1\t{body}"
+    ))
+    .expect("valid flight row")
+}
+
+// Derivation: aircraft 0 and aircraft 2 each have an active plan from 2 s and both are inhibited at
+// 5 s (the first for a cancelled IFR flight, the second for a flight below the minimum). The track
+// sweep sees both active at 6 s. The first flight is cancelled at 10 s: its inhibit ends then, at
+// that frame's sweep and not before, with one end record `STATUS ENDED` under the principal that made it,
+// and the other inhibit stays in force and published to the end of the run at 40 s, with its
+// track still held, so nothing but the cancelled flight's status ended it.
+// REQ: OA-CA-062
+#[test]
+fn an_aircraft_inhibit_ends_when_its_flights_active_status_ends_and_only_that_one() {
+    let mut f = chained();
+    for second in 1..=40 {
+        let mut events: Vec<NormalizedEvent> = TRACKS
+            .iter()
+            .map(|k| {
+                report(
+                    &f.runtime,
+                    second * S,
+                    *k,
+                    u64::try_from(second).unwrap() * 100 + u64::from(*k),
+                )
+            })
+            .collect();
+        let base = u64::try_from(second).unwrap() * 100 + 50;
+        if second == 2 {
+            for (n, (flight, k)) in [(1u128, 0u32), (3, 2)].into_iter().enumerate() {
+                let plan = format!("FLIGHT\tPLAN\tPLAN0000000{flight}\t2");
+                let n = u64::try_from(n).unwrap() * 2;
+                events.push(flight_row(second, base + n, flight, k, &plan));
+                events.push(flight_row(
+                    second,
+                    base + n + 1,
+                    flight,
+                    k,
+                    "FLIGHT\tADDRESS",
+                ));
+            }
+        }
+        if second == 10 {
+            events.push(flight_row(second, base, 1, 0, "FLIGHT\tCANCEL"));
+        }
+        let frame = regional_step(
+            &mut f.runtime,
+            &ReceiptBatch {
+                route_text: oa_regional_input::test_texts::all(),
+                receipt_ns: second * S,
+                source_clock_regressions: 0,
+                events,
+            },
+        )
+        .expect("frame");
+        let held: Vec<u32> = frame
+            .surveillance
+            .terrain_inhibits
+            .iter()
+            .filter_map(|i| match i.target {
+                PublishedTarget::Aircraft { addr, .. } => Some(addr - 0x00ac_0000),
+                _ => None,
+            })
+            .collect();
+        if second == 5 {
+            enter(&mut f, 51, 5, aircraft_request(0, TrackCase::IfrCancelled));
+            enter(&mut f, 51, 5, aircraft_request(2, TrackCase::BelowMinKnown));
+        }
+        match second {
+            1..=5 => {}
+            6..=9 => {
+                assert_eq!(held, [0, 2], "both held at {second} s");
+                assert!(
+                    end_records(&f).is_empty(),
+                    "no end before the cancel at 10 s, {second} s"
+                );
+            }
+            10..=40 => assert_eq!(held, [2], "only the second held at {second} s"),
+            _ => {}
+        }
+    }
+    let ends = end_records(&f);
+    assert_eq!(ends.len(), 1, "one end, once");
+    assert_eq!(ends[0].event.principal, 51);
+    assert_eq!(target(&ends[0]), "TERRAIN-AIRCRAFT AC0000");
+    let text = details(&ends[0]);
+    assert!(
+        text.contains("case\tIFR_CANCELLED\n") && text.contains("operator_reason\tSTATUS ENDED\n"),
+        "{text}"
+    );
+    let end_ns = ends[0].event.time_ns;
+    assert!(end_ns >= u64::try_from(10 * S).unwrap() && end_ns <= u64::try_from(11 * S).unwrap());
 }
 
 // Derivation: principal 51 is `operate`, 53 `configure`, 52 `monitor` in the registry. A command
@@ -1626,10 +1941,12 @@ fn a_claimed_role_must_be_the_role_the_registry_holds() {
 fn a_removal_names_the_kind_of_the_control_it_ends() {
     let mut f = fixture();
     warm(&mut f.runtime);
-    crate::runtime::regional_terrain_limit_for_test(&mut f.runtime, 120 * S);
+    adapt_volumes(&mut f);
     let pair = control(&mut f, &command(51, 5, pair_request(0, 60))).id;
     let group = control(&mut f, &command(51, 5, group_request(60))).id;
-    let terrain = control(&mut f, &command(51, 5, terrain_request(60))).id;
+    let terrain = control(&mut f, &command(51, 5, terrain_request(7))).id;
+    let aircraft = control(&mut f, &command(51, 5, aircraft_request(4, TrackCase::Vfr))).id;
+    let function = control(&mut f, &command(53, 5, AlertControlRequest::TerrainAll)).id;
     let area = control(&mut f, &command(51, 5, area_request(60))).id;
     let remove = |kind, id| AlertControlRequest::Remove { kind, id };
     let before = records(&f).len();
@@ -1638,6 +1955,37 @@ fn a_removal_names_the_kind_of_the_control_it_ends() {
         (AlertControlKind::Pair, group, "group", "pair"),
         (AlertControlKind::Area, terrain, "terrain", "area"),
         (AlertControlKind::Terrain, area, "area", "terrain"),
+        (
+            AlertControlKind::Terrain,
+            aircraft,
+            "terrain-aircraft",
+            "terrain",
+        ),
+        (
+            AlertControlKind::Terrain,
+            function,
+            "terrain-all",
+            "terrain",
+        ),
+        (
+            AlertControlKind::TerrainAircraft,
+            terrain,
+            "terrain",
+            "terrain-aircraft",
+        ),
+        (
+            AlertControlKind::TerrainAll,
+            aircraft,
+            "terrain-aircraft",
+            "terrain-all",
+        ),
+        (
+            AlertControlKind::TerrainAircraft,
+            pair,
+            "pair",
+            "terrain-aircraft",
+        ),
+        (AlertControlKind::Area, function, "terrain-all", "area"),
     ];
     for (n, (named, id, actual, word)) in wrong.into_iter().enumerate() {
         let refused = refusal(&mut f, &command(53, 6, remove(named, id)));
@@ -1660,11 +2008,17 @@ fn a_removal_names_the_kind_of_the_control_it_ends() {
         strip_texts(&f.runtime),
         ["CA SUPPRESSIONS 2 INHIBITS 1 ENDED 0"]
     );
-    assert_eq!(msaw_rows(&f.runtime).len(), 2, "the terrain inhibit stands");
+    assert_eq!(
+        msaw_rows(&f.runtime).last().map(String::as_str),
+        Some("MSAW UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN, AGE --, INH 3"),
+        "the three terrain inhibits stand"
+    );
     for (kind, id) in [
         (AlertControlKind::Pair, pair),
         (AlertControlKind::Group, group),
         (AlertControlKind::Terrain, terrain),
+        (AlertControlKind::TerrainAircraft, aircraft),
+        (AlertControlKind::TerrainAll, function),
         (AlertControlKind::Area, area),
     ] {
         let removed = control(&mut f, &command(53, 7, remove(kind, id)));

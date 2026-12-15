@@ -1,5 +1,6 @@
 //! Console grammar for the conflict-alert controls beyond one pair (shell): a group suppression,
-//! a conflict-alert area inhibit, a terrain-warning area inhibit, and the removal of any control.
+//! a conflict-alert area inhibit, the terrain-warning inhibits (an adapted volume, one aircraft,
+//! the whole function), and the removal of any control.
 //! Each command names its principal, the role that principal claims and a reason; the session
 //! checks the claim against its registry and audits the command before it takes effect
 //! (`crate::alert_control`). This module only reads the text into plain data.
@@ -7,18 +8,23 @@
 //! ```text
 //! CA_GROUP        <principal> <role> <seconds> <addr>,<addr>,... <reason>
 //! CA_INHIBIT      <principal> <role> <seconds> <low ft> <high ft> <lat,lon>/<lat,lon>/... <reason>
-//! TERRAIN_INHIBIT <principal> <role> <seconds> <low ft> <high ft> <lat,lon>/<lat,lon>/... <reason>
-//! CA_REMOVE       <principal> <role> <pair|group|area|terrain> <id> <reason>
+//! TERRAIN_INHIBIT          <principal> <role> <volume id> <reason>
+//! TERRAIN_INHIBIT_AIRCRAFT <principal> <role> <addr> <VFR|IFR_CANCELLED|BELOW_MIN_KNOWN> <reason>
+//! TERRAIN_INHIBIT_ALL      <principal> <role> <reason>
+//! CA_REMOVE       <principal> <role> <pair|group|area|terrain|terrain-aircraft|terrain-all> <id> <reason>
 //! ```
 //!
-//! The reason is the rest of the line, one to 32 characters.
+//! The reason is the rest of the line, one to 32 characters. A terrain inhibit has no duration and
+//! no area of its own: a volume is named by the id the facility adapted it under, an aircraft
+//! inhibit is for one of three cases and ends with the track or the flight's active status, and
+//! the whole function is for the facility manager (the registry's configure role) alone.
 
 use crate::alert_control::{AlertControlKind, AlertControlRequest};
 use crate::operator::{parse_address, parse_degrees_e7};
 use crate::surveillance::SECOND_NS;
 use oa_audit_core::Role;
 use oa_safety::geom::{Vertex, MAX_VERTICES};
-use oa_safety::inhibit::{GroupSuppressPurpose, GROUP_TRACK_CAP, REASON_BYTES};
+use oa_safety::inhibit::{GroupSuppressPurpose, TrackCase, GROUP_TRACK_CAP, REASON_BYTES};
 
 /// What a control command asks for. Fixed arrays keep the action plain `Copy` data.
 // A7.2: cold enum, size guard waived; one per console command.
@@ -30,16 +36,21 @@ pub enum ControlWhat {
         count: u8,
         seconds: u32,
     },
-    /// Inhibit conflict alert (`terrain` false) or terrain warning (`terrain` true) in the polygon
-    /// of `count` vertices and the altitude band for `seconds`.
+    /// Inhibit conflict alert in the polygon of `count` vertices and the altitude band for
+    /// `seconds`.
     Area {
-        terrain: bool,
         alt_low_ft: i32,
         alt_high_ft: i32,
         vertices: [Vertex; MAX_VERTICES],
         count: u8,
         seconds: u32,
     },
+    /// Inhibit terrain warning in the adapted volume `volume`.
+    TerrainVolume { volume: u32 },
+    /// Inhibit the terrain warning of the aircraft `addr` for `case`.
+    TerrainAircraft { addr: u32, case: TrackCase },
+    /// Inhibit the whole terrain warning function.
+    TerrainAll,
     /// End the control `id` of `kind` now.
     Remove { kind: AlertControlKind, id: u32 },
 }
@@ -69,8 +80,10 @@ impl ControlEntry {
     pub fn label(&self) -> String {
         let verb = match self.what {
             ControlWhat::Group { .. } => "CA_GROUP".to_owned(),
-            ControlWhat::Area { terrain: false, .. } => "CA_INHIBIT".to_owned(),
-            ControlWhat::Area { terrain: true, .. } => "TERRAIN_INHIBIT".to_owned(),
+            ControlWhat::Area { .. } => "CA_INHIBIT".to_owned(),
+            ControlWhat::TerrainVolume { .. } => "TERRAIN_INHIBIT".to_owned(),
+            ControlWhat::TerrainAircraft { .. } => "TERRAIN_INHIBIT_AIRCRAFT".to_owned(),
+            ControlWhat::TerrainAll => "TERRAIN_INHIBIT_ALL".to_owned(),
             ControlWhat::Remove { kind, id } => {
                 format!("CA_REMOVE {} {id}", kind_word(kind))
             }
@@ -91,31 +104,22 @@ impl ControlEntry {
                 duration_ns: seconds_ns(seconds),
             },
             ControlWhat::Area {
-                terrain,
                 alt_low_ft,
                 alt_high_ft,
                 vertices,
                 count,
                 seconds,
-            } => {
-                let vertices = vertices.get(..usize::from(count)).unwrap_or(&[]).to_vec();
-                let duration_ns = seconds_ns(seconds);
-                if terrain {
-                    AlertControlRequest::TerrainInhibit {
-                        vertices,
-                        alt_low_ft,
-                        alt_high_ft,
-                        duration_ns,
-                    }
-                } else {
-                    AlertControlRequest::AreaInhibit {
-                        vertices,
-                        alt_low_ft,
-                        alt_high_ft,
-                        duration_ns,
-                    }
-                }
+            } => AlertControlRequest::AreaInhibit {
+                vertices: vertices.get(..usize::from(count)).unwrap_or(&[]).to_vec(),
+                alt_low_ft,
+                alt_high_ft,
+                duration_ns: seconds_ns(seconds),
+            },
+            ControlWhat::TerrainVolume { volume } => AlertControlRequest::TerrainVolume { volume },
+            ControlWhat::TerrainAircraft { addr, case } => {
+                AlertControlRequest::TerrainAircraft { addr, case }
             }
+            ControlWhat::TerrainAll => AlertControlRequest::TerrainAll,
             ControlWhat::Remove { kind, id } => AlertControlRequest::Remove { kind, id },
         }
     }
@@ -127,6 +131,8 @@ fn kind_word(kind: AlertControlKind) -> &'static str {
         AlertControlKind::Group => "group",
         AlertControlKind::Area => "area",
         AlertControlKind::Terrain => "terrain",
+        AlertControlKind::TerrainAircraft => "terrain-aircraft",
+        AlertControlKind::TerrainAll => "terrain-all",
     }
 }
 
@@ -212,6 +218,8 @@ pub fn parse_control(fields: &[&str]) -> Option<Result<ControlEntry, String>> {
         "CA_GROUP" => "CA_GROUP",
         "CA_INHIBIT" => "CA_INHIBIT",
         "TERRAIN_INHIBIT" => "TERRAIN_INHIBIT",
+        "TERRAIN_INHIBIT_AIRCRAFT" => "TERRAIN_INHIBIT_AIRCRAFT",
+        "TERRAIN_INHIBIT_ALL" => "TERRAIN_INHIBIT_ALL",
         "CA_REMOVE" => "CA_REMOVE",
         _ => return None,
     };
@@ -240,12 +248,11 @@ fn parse_control_fields(verb: &'static str, rest: &[&str]) -> Result<ControlEntr
                 words,
             )
         }
-        ("CA_INHIBIT" | "TERRAIN_INHIBIT", [seconds, low, high, area, words @ ..]) => {
+        ("CA_INHIBIT", [seconds, low, high, area, words @ ..]) => {
             let seconds = parse_seconds(seconds, verb)?;
             let (vertices, count) = parse_polygon(area, verb)?;
             (
                 ControlWhat::Area {
-                    terrain: verb == "TERRAIN_INHIBIT",
                     alt_low_ft: parse_feet(low, verb)?,
                     alt_high_ft: parse_feet(high, verb)?,
                     vertices,
@@ -255,13 +262,34 @@ fn parse_control_fields(verb: &'static str, rest: &[&str]) -> Result<ControlEntr
                 words,
             )
         }
+        ("TERRAIN_INHIBIT", [volume, words @ ..]) => {
+            let volume = volume
+                .parse::<u32>()
+                .ok()
+                .filter(|volume| *volume > 0)
+                .ok_or_else(|| "TERRAIN_INHIBIT requires an adapted volume number".to_owned())?;
+            (ControlWhat::TerrainVolume { volume }, words)
+        }
+        ("TERRAIN_INHIBIT_AIRCRAFT", [addr, case, words @ ..]) => {
+            let addr = parse_address(addr, verb)?;
+            let case = TrackCase::parse(case).ok_or_else(|| {
+                "TERRAIN_INHIBIT_AIRCRAFT takes VFR, IFR_CANCELLED or BELOW_MIN_KNOWN".to_owned()
+            })?;
+            (ControlWhat::TerrainAircraft { addr, case }, words)
+        }
+        ("TERRAIN_INHIBIT_ALL", words) => (ControlWhat::TerrainAll, words),
         ("CA_REMOVE", [kind, id, words @ ..]) => {
             let kind = match *kind {
                 "pair" => AlertControlKind::Pair,
                 "group" => AlertControlKind::Group,
                 "area" => AlertControlKind::Area,
                 "terrain" => AlertControlKind::Terrain,
-                _ => return Err("CA_REMOVE takes pair, group, area or terrain".into()),
+                "terrain-aircraft" => AlertControlKind::TerrainAircraft,
+                "terrain-all" => AlertControlKind::TerrainAll,
+                _ => return Err(
+                    "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft or terrain-all"
+                        .into(),
+                ),
             };
             let id = id
                 .parse::<u32>()
@@ -463,19 +491,91 @@ mod tests {
                 duration_ns: 60 * SECOND_NS,
             }
         );
-        let terrain = parse(&format!(
-            "TERRAIN_INHIBIT 53 configure 60 -50 30000 {SQUARE} TRAINING"
-        ))
-        .unwrap();
-        assert_eq!(terrain.label(), "TERRAIN_INHIBIT P53");
+    }
+
+    // REQ: OA-CA-062
+    #[test]
+    fn a_terrain_inhibit_names_a_volume_an_aircraft_with_a_case_or_the_whole_function() {
+        let volume = parse("TERRAIN_INHIBIT 53 configure 7 RANGE 3").unwrap();
+        assert_eq!(volume.label(), "TERRAIN_INHIBIT P53");
+        assert_eq!(volume.reason_text(), "RANGE 3");
         assert_eq!(
-            terrain.request(),
-            AlertControlRequest::TerrainInhibit {
-                vertices: expected,
-                alt_low_ft: -50,
-                alt_high_ft: 30_000,
-                duration_ns: 60 * SECOND_NS,
+            volume.request(),
+            AlertControlRequest::TerrainVolume { volume: 7 }
+        );
+        let aircraft = parse("TERRAIN_INHIBIT_AIRCRAFT 51 operate ac0001 VFR NO ALERTS").unwrap();
+        assert_eq!(aircraft.label(), "TERRAIN_INHIBIT_AIRCRAFT P51");
+        assert_eq!(aircraft.reason_text(), "NO ALERTS");
+        assert_eq!(
+            aircraft.request(),
+            AlertControlRequest::TerrainAircraft {
+                addr: 0xac0001,
+                case: TrackCase::Vfr
             }
+        );
+        for (word, case) in [
+            ("VFR", TrackCase::Vfr),
+            ("IFR_CANCELLED", TrackCase::IfrCancelled),
+            ("BELOW_MIN_KNOWN", TrackCase::BelowMinKnown),
+        ] {
+            let entry = parse(&format!("TERRAIN_INHIBIT_AIRCRAFT 1 operate 1 {word} R")).unwrap();
+            assert_eq!(
+                entry.request(),
+                AlertControlRequest::TerrainAircraft { addr: 1, case }
+            );
+        }
+        let all = parse("TERRAIN_INHIBIT_ALL 53 configure RADAR OUTAGE").unwrap();
+        assert_eq!(all.label(), "TERRAIN_INHIBIT_ALL P53");
+        assert_eq!(all.request(), AlertControlRequest::TerrainAll);
+    }
+
+    // REQ: OA-CA-062
+    #[test]
+    fn a_terrain_inhibit_takes_no_polygon_and_no_duration_and_only_the_closed_cases() {
+        // The free-form shape of the old command is a volume number that is not one.
+        assert!(err(&format!(
+            "TERRAIN_INHIBIT 1 operate 60 -50 30000 {SQUARE} R"
+        ))
+        .starts_with("TERRAIN_INHIBIT requires"));
+        assert_eq!(
+            err(&format!("TERRAIN_INHIBIT 1 operate {SQUARE} R")),
+            "TERRAIN_INHIBIT requires an adapted volume number"
+        );
+        assert_eq!(
+            err("TERRAIN_INHIBIT 1 operate 0 R"),
+            "TERRAIN_INHIBIT requires an adapted volume number"
+        );
+        assert_eq!(
+            err("TERRAIN_INHIBIT 1 operate 4294967296 R"),
+            "TERRAIN_INHIBIT requires an adapted volume number"
+        );
+        assert!(parse("TERRAIN_INHIBIT 1 operate 4294967295 R").is_ok());
+        assert_eq!(
+            err("TERRAIN_INHIBIT 1 operate 7"),
+            "TERRAIN_INHIBIT requires a reason of 1 to 32 characters"
+        );
+        assert_eq!(
+            err("TERRAIN_INHIBIT 1 operate"),
+            "TERRAIN_INHIBIT is malformed; see the control grammar"
+        );
+        let cases = "TERRAIN_INHIBIT_AIRCRAFT takes VFR, IFR_CANCELLED or BELOW_MIN_KNOWN";
+        for case in ["vfr", "NUISANCE", "PILOT_REQUEST", "ALL", "60"] {
+            assert_eq!(
+                err(&format!("TERRAIN_INHIBIT_AIRCRAFT 1 operate 1 {case} R")),
+                cases
+            );
+        }
+        assert_eq!(
+            err("TERRAIN_INHIBIT_AIRCRAFT 1 operate zz VFR R"),
+            "TERRAIN_INHIBIT_AIRCRAFT requires a positive full hexadecimal address"
+        );
+        assert_eq!(
+            err("TERRAIN_INHIBIT_AIRCRAFT 1 operate 1 VFR"),
+            "TERRAIN_INHIBIT_AIRCRAFT requires a reason of 1 to 32 characters"
+        );
+        assert_eq!(
+            err("TERRAIN_INHIBIT_ALL 1 configure"),
+            "TERRAIN_INHIBIT_ALL requires a reason of 1 to 32 characters"
         );
     }
 
@@ -516,12 +616,12 @@ mod tests {
             "CA_INHIBIT requires a positive whole number of seconds"
         );
         assert_eq!(
-            err(&format!("TERRAIN_INHIBIT 1 operate 1 1 2 {SQUARE}")),
-            "TERRAIN_INHIBIT requires a reason of 1 to 32 characters"
+            err(&format!("CA_INHIBIT 1 operate 1 1 2 {SQUARE}")),
+            "CA_INHIBIT requires a reason of 1 to 32 characters"
         );
         assert_eq!(
-            err("TERRAIN_INHIBIT 1 operate 1 1 2"),
-            "TERRAIN_INHIBIT is malformed; see the control grammar"
+            err("CA_INHIBIT 1 operate 1 1 2"),
+            "CA_INHIBIT is malformed; see the control grammar"
         );
     }
 
@@ -533,6 +633,8 @@ mod tests {
             ("group", AlertControlKind::Group),
             ("area", AlertControlKind::Area),
             ("terrain", AlertControlKind::Terrain),
+            ("terrain-aircraft", AlertControlKind::TerrainAircraft),
+            ("terrain-all", AlertControlKind::TerrainAll),
         ] {
             let entry = parse(&format!("CA_REMOVE 53 configure {word} 7 END OF EXERCISE")).unwrap();
             assert_eq!(entry.request(), AlertControlRequest::Remove { kind, id: 7 });
@@ -558,7 +660,7 @@ mod tests {
         );
         assert_eq!(
             err("CA_REMOVE 1 operate Area 1 R"),
-            "CA_REMOVE takes pair, group, area or terrain"
+            "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft or terrain-all"
         );
         assert_eq!(
             err("CA_REMOVE 1 operate pair 1"),

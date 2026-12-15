@@ -148,7 +148,9 @@ fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 // Derivation: the digests are those the files had when every write was made by the step thread,
-// taken from a run of this test before the writes moved to the writer thread (9c016cf).
+// taken from a run of this test before the writes moved to the writer thread (9c016cf). Re-recorded for the frame's
+// `terrain_inhibits` field (OA-CA-062): the evidence state digest hashes the frame's debug text, which now holds it;
+// the log, the audit chain and evidence-000005 are unchanged.
 // REQ: OA-REG-097
 #[test]
 fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_moved() {
@@ -158,7 +160,7 @@ fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_mo
         owned(&[
             audit,
             ("run.log", "c30bcd7739b862cb"),
-            ("run.log.evidence", "ce1c1d3ad579af65"),
+            ("run.log.evidence", "4c0ebb0c3f4d9559"),
         ])
     );
     assert_eq!(
@@ -166,8 +168,8 @@ fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_mo
         owned(&[
             audit,
             ("evidence-000005.gz", "458c5a203299dd32"),
-            ("evidence-000006.gz", "9434c2cba0bbb8cc"),
-            ("evidence-000007.gz", "5b705f9a6fd6b775"),
+            ("evidence-000006.gz", "abc437382f693dca"),
+            ("evidence-000007.gz", "afd71f50c193bebf"),
             ("log-000005.gz", "c4a301db77b1ff05"),
             ("log-000006.gz", "89630f65057ab43c"),
             ("log-000007.gz", "6bc165f39bfc9c74"),

@@ -21,6 +21,13 @@
 use crate::geom::{polygon_contains, polygon_extent, polygon_new, Polygon, Vertex, POLYGON_EMPTY};
 use crate::net::{net_index, NetId, NET_COUNT};
 
+mod terrain;
+pub use terrain::{
+    function_inhibit_create, function_inhibits_slice, inhibits_set_volumes, is_open_ended,
+    volume_inhibit_create, volumes_slice, AdaptedVolume, FunctionInhibit, VolumeError,
+    MAX_ADAPTED_VOLUMES,
+};
+
 /// Most inhibitions retained at once, all nets. C2: a facility runs a few deliberate inhibitions at a
 /// time (a closed range, a helicopter route, a noisy approach); 64 is more than 15 per net, so
 /// reaching it means the inhibitions themselves need review. A request past it is refused.
@@ -47,6 +54,17 @@ pub const CONTROL_LOOKUP_WORK_MAX: u32 =
 /// or removed) for the whole table.
 pub const EVENT_CAP: usize = 256;
 
+/// Per-track inhibitions retained at once, all nets (a track is inhibited for a stated case, a
+/// handful at a time; a request past the bound is refused).
+pub const TRACK_INHIBIT_CAP: usize = 32;
+
+/// The configured maximum duration of a net that has no clock limit: an inhibition on it may be
+/// open-ended (`end_ns` = [`OPEN_END`]) and then ends only by removal or its own end condition. A
+/// net with any other maximum keeps its cap exactly.
+pub const NO_DURATION_LIMIT: i64 = i64::MAX;
+/// The end of an open-ended inhibition: never reached by a clock.
+pub const OPEN_END: TimeNs = i64::MAX;
+
 /// Time in nanoseconds since the epoch.
 pub type TimeNs = i64;
 
@@ -64,9 +82,12 @@ pub struct Inhibition {
     pub reason: [u8; REASON_BYTES],
     pub author: [u8; AUTHOR_BYTES],
     pub net: NetId,
+    /// The adapted volume this inhibition covers ([`AdaptedVolume::id`]); 0 for an area that is
+    /// not an adapted volume.
+    pub volume: u32,
 }
 // Budget: scanned for every alert candidate; the polygon (260), two times (16), id and band (12),
-// the two texts (56) and the net, padded to the 8-byte alignment of the times.
+// the two texts (56), the net and the volume id, padded to the 8-byte alignment of the times.
 const _: () = assert!(core::mem::size_of::<Inhibition>() == 352);
 
 const EMPTY: Inhibition = Inhibition {
@@ -79,7 +100,116 @@ const EMPTY: Inhibition = Inhibition {
     reason: [0; REASON_BYTES],
     author: [0; AUTHOR_BYTES],
     net: NetId::ConflictAlert,
+    volume: 0,
 };
+
+/// Why one track is inhibited: a closed list. (JO 7110.65BB 5-13-2.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TrackCase {
+    /// A VFR flight the pilot has not asked alerts for.
+    Vfr = 1,
+    /// An IFR flight whose clearance is cancelled, the pilot not asking for alerts.
+    IfrCancelled = 2,
+    /// A flight known to be below the minimum altitude (a low-level military route, say).
+    BelowMinKnown = 3,
+}
+
+impl TrackCase {
+    /// The word an operator types and a log shows.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Vfr => "VFR",
+            Self::IfrCancelled => "IFR_CANCELLED",
+            Self::BelowMinKnown => "BELOW_MIN_KNOWN",
+        }
+    }
+
+    /// The number a log writes for the case.
+    pub const fn tag(self) -> u8 {
+        self as u8
+    }
+
+    /// The case a number names; any other number is `None`.
+    pub const fn from_tag(tag: u8) -> Option<Self> {
+        match tag {
+            1 => Some(Self::Vfr),
+            2 => Some(Self::IfrCancelled),
+            3 => Some(Self::BelowMinKnown),
+            _ => None,
+        }
+    }
+
+    /// The case a word names; any other text is `None`.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "VFR" => Some(Self::Vfr),
+            "IFR_CANCELLED" => Some(Self::IfrCancelled),
+            "BELOW_MIN_KNOWN" => Some(Self::BelowMinKnown),
+            _ => None,
+        }
+    }
+}
+
+/// One inhibition of one track. It has no end time: it ends by removal, by the track dropping or
+/// by the flight's active status ending. Only [`track_inhibit_create`] makes a valid one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct TrackInhibit {
+    pub start_ns: TimeNs,
+    pub id: u32,
+    /// The track's address.
+    pub addr: u32,
+    pub reason: [u8; REASON_BYTES],
+    pub author: [u8; AUTHOR_BYTES],
+    pub net: NetId,
+    pub case: TrackCase,
+    /// True once a sweep has seen the flight's status active. The status ends the inhibition only
+    /// after it was seen active: a flight whose clearance was already cancelled when the inhibition
+    /// was made (the case [`TrackCase::IfrCancelled`]) never had an active status to end.
+    pub seen_active: bool,
+}
+// Budget: scanned once per violating track per cycle; times and ids (16), two texts (56), three
+// bytes, padded to the 8-byte alignment.
+const _: () = assert!(core::mem::size_of::<TrackInhibit>() == 80);
+
+const TRACK_EMPTY: TrackInhibit = TrackInhibit {
+    start_ns: 0,
+    id: 0,
+    addr: 0,
+    reason: [0; REASON_BYTES],
+    author: [0; AUTHOR_BYTES],
+    net: NetId::ConflictAlert,
+    case: TrackCase::Vfr,
+    seen_active: false,
+};
+
+/// What a per-track inhibition asks for. Plain data, borrowed.
+// A7.2: cold struct, size guard waived (one per request).
+#[derive(Clone, Copy, Debug)]
+pub struct TrackInhibitRequest<'a> {
+    pub net: NetId,
+    pub addr: u32,
+    pub case: TrackCase,
+    pub start_ns: TimeNs,
+    pub reason: &'a str,
+    pub author: &'a str,
+}
+
+/// A track the shell holds now, and whether its flight is still active: the input of
+/// [`track_inhibits_sweep`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackLive {
+    pub addr: u32,
+    pub active: bool,
+}
+
+/// How many per-track inhibitions ended each way since the table was made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrackEnds {
+    pub dropped: u64,
+    pub status_ended: u64,
+}
 
 /// The maximum duration of an inhibition on each net, from the configuration. There is no default:
 /// a net without a maximum accepts no inhibition.
@@ -161,6 +291,21 @@ pub enum InhibitError {
     AlertControlIdsExhausted,
     /// Lookup budget was too small to inspect all bounded control records.
     AlertControlWorkLimit,
+    /// A per-track inhibition needs a net whose configuration has no duration limit
+    /// ([`NO_DURATION_LIMIT`]); this net has a cap.
+    NotOpenEnded,
+    /// The track address is zero.
+    BadTrackAddress,
+    /// The track already has an inhibition in force on the net.
+    TrackAlreadyInhibited,
+    /// The per-track table is full.
+    TrackTableFull,
+    /// The volume id names no adapted volume of the facility.
+    UnknownVolume,
+    /// The adapted volume already has an inhibition in force on the net.
+    VolumeAlreadyInhibited,
+    /// The net already has a whole-function inhibition in force.
+    FunctionAlreadyInhibited,
 }
 
 /// Why a removal was refused.
@@ -183,6 +328,10 @@ pub enum EventKind {
     Expired = 1,
     /// Removed before its end by an explicit action; `by` names who.
     Removed = 2,
+    /// A per-track inhibition ended because its track is no longer held.
+    TrackDropped = 3,
+    /// A per-track inhibition ended because the flight's active status ended.
+    StatusEnded = 4,
 }
 
 /// One entry of the event log. For `Created` and `Expired`, `by` is the inhibition's author; for
@@ -221,7 +370,8 @@ pub struct Suppressed {
     pub lat_e7: i32,
     pub lon_e7: i32,
     pub net: NetId,
-    /// 0 area inhibition, 1 pair control, 2 group control.
+    /// 0 area inhibition, 1 pair control, 2 group control, 3 per-track inhibition, 4 whole-function
+    /// inhibition.
     pub source: u8,
 }
 // Budget: one bounded acknowledgement/audit record per suppressed alert instance.
@@ -367,12 +517,16 @@ fn free_id(t: &InhibitTable) -> Option<u32> {
                 .iter()
                 .take(t.group_controls_len)
                 .any(|x| x.id == id)
+            || t.tracks.iter().take(t.tracks_len).any(|x| x.id == id)
+            || t.functions.iter().any(|x| x.id == id)
     };
     let mut id = t.next_id;
     let tries = t
         .len
         .saturating_add(t.pair_controls_len)
         .saturating_add(t.group_controls_len)
+        .saturating_add(t.tracks_len)
+        .saturating_add(NET_COUNT)
         .saturating_add(1);
     for _ in 0..tries {
         if id == u32::MAX || id == 0 {
@@ -403,6 +557,12 @@ pub struct InhibitTable {
     pair_controls_len: usize,
     group_controls: [GroupSuppression; GROUP_SUPPRESS_CAP],
     group_controls_len: usize,
+    tracks: [TrackInhibit; TRACK_INHIBIT_CAP],
+    tracks_len: usize,
+    track_ends: TrackEnds,
+    volumes: [AdaptedVolume; MAX_ADAPTED_VOLUMES],
+    volumes_len: usize,
+    functions: [FunctionInhibit; NET_COUNT],
     refused_control: u32,
     control_work_refused: u64,
     refused_full: u32,
@@ -428,6 +588,15 @@ pub fn inhibits_new() -> InhibitTable {
         pair_controls_len: 0,
         group_controls: [GROUP_SUPPRESSION_EMPTY; GROUP_SUPPRESS_CAP],
         group_controls_len: 0,
+        tracks: [TRACK_EMPTY; TRACK_INHIBIT_CAP],
+        tracks_len: 0,
+        track_ends: TrackEnds {
+            dropped: 0,
+            status_ended: 0,
+        },
+        volumes: [terrain::VOLUME_EMPTY; MAX_ADAPTED_VOLUMES],
+        volumes_len: 0,
+        functions: [terrain::FUNCTION_EMPTY; NET_COUNT],
         refused_control: 0,
         control_work_refused: 0,
         refused_full: 0,
@@ -1131,6 +1300,7 @@ pub fn inhibit_create(
         reason,
         author,
         net: r.net,
+        volume: 0,
     };
     t.len += 1;
     t.next_id = id + 1;
@@ -1158,7 +1328,14 @@ pub fn inhibits_in_force(t: &InhibitTable, net: NetId, now_ns: TimeNs) -> u32 {
     let n = inhibits_slice(t)
         .iter()
         .filter(|i| i.net == net && in_force(i.start_ns, i.end_ns, now_ns))
-        .count();
+        .count()
+        + track_inhibits_slice(t)
+            .iter()
+            .filter(|i| i.net == net && i.start_ns <= now_ns)
+            .count()
+        + function_inhibits_slice(t)
+            .filter(|i| i.net == net && i.start_ns <= now_ns)
+            .count();
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
@@ -1315,7 +1492,8 @@ pub fn inhibit_remove(
     let by = text_put::<AUTHOR_BYTES>(by, InhibitError::EmptyAuthor)
         .map_err(|_| RemoveError::BadAuthor)?;
     let Some(at) = inhibits_slice(t).iter().position(|i| i.id == id) else {
-        return Err(RemoveError::NotFound);
+        return track_inhibit_remove(t, id, by, now_ns)
+            .or_else(|e| terrain::function_inhibit_remove(t, id, by, now_ns).map_err(|_| e));
     };
     let Some(it) = t.items.get(at).copied() else {
         return Err(RemoveError::NotFound);
@@ -1352,6 +1530,297 @@ pub fn inhibit_remove(
         },
     );
     Ok(())
+}
+
+fn track_validate(
+    t: &InhibitTable,
+    cfg: &InhibitConfig,
+    r: &TrackInhibitRequest<'_>,
+    now_ns: TimeNs,
+) -> Result<([u8; REASON_BYTES], [u8; AUTHOR_BYTES]), InhibitError> {
+    match cfg.max_duration_ns.get(net_index(r.net)).copied().flatten() {
+        None => return Err(InhibitError::NoMaxConfigured),
+        Some(m) if m != NO_DURATION_LIMIT => return Err(InhibitError::NotOpenEnded),
+        Some(_) => {}
+    }
+    if r.addr == 0 {
+        return Err(InhibitError::BadTrackAddress);
+    }
+    if r.start_ns > now_ns {
+        return Err(InhibitError::StartTooFar);
+    }
+    if track_inhibits_slice(t)
+        .iter()
+        .any(|i| i.net == r.net && i.addr == r.addr)
+    {
+        return Err(InhibitError::TrackAlreadyInhibited);
+    }
+    let reason = text_put::<REASON_BYTES>(r.reason, InhibitError::EmptyReason)?;
+    let author = text_put::<AUTHOR_BYTES>(r.author, InhibitError::EmptyAuthor)?;
+    Ok((reason, author))
+}
+
+/// Makes a per-track inhibition and returns its id (ids are shared with the area inhibitions).
+/// The net's configured maximum must be [`NO_DURATION_LIMIT`]: a per-track inhibition has no end
+/// but its own end condition, so a net with a cap refuses it ([`InhibitError::NotOpenEnded`]).
+/// The start may not be in the future. A track holds one inhibition per net. A refusal is counted
+/// and changes nothing else. The creation is logged at `now_ns`.
+pub fn track_inhibit_create(
+    t: &mut InhibitTable,
+    cfg: &InhibitConfig,
+    r: &TrackInhibitRequest<'_>,
+    now_ns: TimeNs,
+) -> Result<u32, InhibitError> {
+    let checked = track_validate(t, cfg, r, now_ns);
+    let (reason, author) = match checked {
+        Ok(v) => v,
+        Err(e) => {
+            t.refused_invalid = t.refused_invalid.saturating_add(1);
+            return Err(e);
+        }
+    };
+    if t.tracks_len >= TRACK_INHIBIT_CAP {
+        t.refused_full = t.refused_full.saturating_add(1);
+        return Err(InhibitError::TrackTableFull);
+    }
+    if t.events_len >= EVENT_CAP {
+        t.refused_event_full = t.refused_event_full.saturating_add(1);
+        return Err(InhibitError::EventLogFull);
+    }
+    let Some(id) = free_id(t) else {
+        t.refused_invalid = t.refused_invalid.saturating_add(1);
+        return Err(InhibitError::IdsExhausted);
+    };
+    let Some(slot) = t.tracks.get_mut(t.tracks_len) else {
+        t.refused_full = t.refused_full.saturating_add(1);
+        return Err(InhibitError::TrackTableFull);
+    };
+    *slot = TrackInhibit {
+        start_ns: r.start_ns,
+        id,
+        addr: r.addr,
+        reason,
+        author,
+        net: r.net,
+        case: r.case,
+        seen_active: false,
+    };
+    t.tracks_len += 1;
+    t.next_id = id + 1;
+    log_event(
+        t,
+        Event {
+            time_ns: now_ns,
+            id,
+            kind: EventKind::Created,
+            net: r.net,
+            by: author,
+        },
+    );
+    Ok(id)
+}
+
+/// The per-track inhibitions held, in creation order.
+pub fn track_inhibits_slice(t: &InhibitTable) -> &[TrackInhibit] {
+    t.tracks.get(..t.tracks_len).unwrap_or(&[])
+}
+
+/// How many per-track inhibitions ended by a dropped track and by an ended active status.
+pub fn track_inhibit_ends(t: &InhibitTable) -> TrackEnds {
+    t.track_ends
+}
+
+fn track_remove_at(t: &mut InhibitTable, at: usize) {
+    if at >= t.tracks_len {
+        return;
+    }
+    t.tracks.copy_within(at + 1..t.tracks_len, at);
+    t.tracks_len -= 1;
+    if let Some(last) = t.tracks.get_mut(t.tracks_len) {
+        *last = TRACK_EMPTY;
+    }
+}
+
+fn track_inhibit_remove(
+    t: &mut InhibitTable,
+    id: u32,
+    by: [u8; AUTHOR_BYTES],
+    now_ns: TimeNs,
+) -> Result<(), RemoveError> {
+    let Some(at) = track_inhibits_slice(t).iter().position(|i| i.id == id) else {
+        return Err(RemoveError::NotFound);
+    };
+    let Some(it) = t.tracks.get(at).copied() else {
+        return Err(RemoveError::NotFound);
+    };
+    if t.events_len >= EVENT_CAP {
+        return Err(RemoveError::EventLogFull);
+    }
+    track_remove_at(t, at);
+    log_event(
+        t,
+        Event {
+            time_ns: now_ns,
+            id,
+            kind: EventKind::Removed,
+            net: it.net,
+            by,
+        },
+    );
+    Ok(())
+}
+
+/// One per-track inhibition the sweep ended: what the shell records on its audit chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackEnded {
+    pub id: u32,
+    pub addr: u32,
+    pub net: NetId,
+    pub case: TrackCase,
+    /// The author of the inhibition.
+    pub author: [u8; AUTHOR_BYTES],
+    /// [`EventKind::TrackDropped`] or [`EventKind::StatusEnded`].
+    pub why: EventKind,
+}
+
+/// The value to fill a sweep's output with.
+pub const TRACK_ENDED_EMPTY: TrackEnded = TrackEnded {
+    id: 0,
+    addr: 0,
+    net: NetId::ConflictAlert,
+    case: TrackCase::Vfr,
+    author: [0; AUTHOR_BYTES],
+    why: EventKind::TrackDropped,
+};
+
+/// Ends the per-track inhibitions whose track the shell no longer holds ([`EventKind::TrackDropped`])
+/// or whose flight's active status has ended ([`EventKind::StatusEnded`]: the status was seen
+/// active by an earlier sweep and is not now), one event each, counted in [`track_inhibit_ends`].
+/// `live` lists the tracks held now; a track not listed has dropped. Each end is written to `out`
+/// and the count of those written is returned. An inhibition ends whatever the room in the event log
+/// (it must never outlive its track, or an address that returns would inherit it); an end the full
+/// log cannot hold is counted in [`events_overflow`]. One that does not fit `out` stays and is ended
+/// on a later sweep. Work: the inhibitions times
+/// `live`.
+pub fn track_inhibits_sweep(
+    t: &mut InhibitTable,
+    now_ns: TimeNs,
+    live: &[TrackLive],
+    out: &mut [TrackEnded],
+) -> usize {
+    let mut ended = 0usize;
+    let mut i = 0usize;
+    while i < t.tracks_len {
+        let Some(it) = t.tracks.get(i).copied() else {
+            break;
+        };
+        let kind = match live.iter().find(|l| l.addr == it.addr) {
+            None => Some(EventKind::TrackDropped),
+            Some(l) if l.active => {
+                if let Some(slot) = t.tracks.get_mut(i) {
+                    slot.seen_active = true;
+                }
+                None
+            }
+            Some(_) if it.seen_active => Some(EventKind::StatusEnded),
+            Some(_) => None,
+        };
+        let Some(kind) = kind else {
+            i += 1;
+            continue;
+        };
+        let Some(slot) = out.get_mut(ended) else {
+            break;
+        };
+        *slot = TrackEnded {
+            id: it.id,
+            addr: it.addr,
+            net: it.net,
+            case: it.case,
+            author: it.author,
+            why: kind,
+        };
+        log_event(
+            t,
+            Event {
+                time_ns: now_ns,
+                id: it.id,
+                kind,
+                net: it.net,
+                by: it.author,
+            },
+        );
+        if kind == EventKind::TrackDropped {
+            t.track_ends.dropped = t.track_ends.dropped.saturating_add(1);
+        } else {
+            t.track_ends.status_ended = t.track_ends.status_ended.saturating_add(1);
+        }
+        track_remove_at(t, i);
+        ended += 1;
+    }
+    ended
+}
+
+/// [`inhibit_suppress`] for the alert of one track: the area inhibitions that cover the position
+/// and altitude, the per-track inhibition of `addr` on the net and the net's whole-function
+/// inhibition, each in force from its start. Every one that hides the candidate is recorded in the
+/// suppressed-alert log (a per-track one with `source` 3 and the address in `addr_a`, a
+/// whole-function one with `source` 4). The ids of the area inhibitions come first.
+pub fn inhibit_suppress_track(
+    t: &mut InhibitTable,
+    net: NetId,
+    addr: u32,
+    lat_e7: i32,
+    lon_e7: i32,
+    alt_ft: Option<i32>,
+    now_ns: TimeNs,
+) -> Suppressors {
+    let mut s = inhibit_suppress(t, net, lat_e7, lon_e7, alt_ft, now_ns);
+    let track = track_inhibits_slice(t)
+        .iter()
+        .find(|i| i.net == net && i.addr == addr && i.start_ns <= now_ns)
+        .map(|i| i.id);
+    let function = function_inhibits_slice(t)
+        .find(|i| i.net == net && i.start_ns <= now_ns)
+        .map(|i| i.id);
+    for (id, source) in [(track, 3u8), (function, 4u8)] {
+        let Some(id) = id else { continue };
+        if let Some(slot) = s.ids.get_mut(s.count as usize) {
+            *slot = id;
+            s.count += 1;
+        }
+        log_suppressed(
+            t,
+            Suppressed {
+                time_ns: now_ns,
+                alert_start_ns: 0,
+                inhibition_id: id,
+                addr_a: addr,
+                addr_b: 0,
+                lat_e7,
+                lon_e7,
+                net,
+                source,
+            },
+        );
+    }
+    s
+}
+
+/// Records one suppressed alert; a full log counts the entry in the overflow of its net.
+fn log_suppressed(t: &mut InhibitTable, entry: Suppressed) {
+    match t.suppressed.get_mut(t.suppressed_len) {
+        Some(slot) => {
+            *slot = entry;
+            t.suppressed_len += 1;
+        }
+        None => {
+            t.suppressed_overflow = t.suppressed_overflow.saturating_add(1);
+            if let Some(n) = t.suppressed_overflow_net.get_mut(net_index(entry.net)) {
+                *n = n.saturating_add(1);
+            }
+        }
+    }
 }
 
 /// Removes slot `at`, keeping the order of the rest (so replay is deterministic).

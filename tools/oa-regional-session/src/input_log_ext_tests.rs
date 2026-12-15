@@ -15,7 +15,7 @@ use crate::input_log_codec_tests::{check, refuses, seq, B};
 use oa_audit_core::Role;
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
 use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
-use oa_safety::inhibit::GroupSuppressPurpose;
+use oa_safety::inhibit::{GroupSuppressPurpose, TrackCase};
 use std::collections::BTreeSet;
 
 /// No wildcard: a new performance source does not compile until it is listed here.
@@ -148,7 +148,9 @@ fn request_slot(request: &AlertControlRequest) -> usize {
         AlertControlRequest::GroupSuppress { .. } => 1,
         AlertControlRequest::AreaInhibit { .. } => 2,
         AlertControlRequest::Remove { .. } => 3,
-        AlertControlRequest::TerrainInhibit { .. } => 4,
+        AlertControlRequest::TerrainVolume { .. } => 4,
+        AlertControlRequest::TerrainAircraft { .. } => 5,
+        AlertControlRequest::TerrainAll => 6,
     }
 }
 
@@ -159,6 +161,8 @@ fn control_kind_slot(kind: AlertControlKind) -> usize {
         AlertControlKind::Group => 1,
         AlertControlKind::Area => 2,
         AlertControlKind::Terrain => 3,
+        AlertControlKind::TerrainAircraft => 4,
+        AlertControlKind::TerrainAll => 5,
     }
 }
 
@@ -202,12 +206,14 @@ fn every_alert_control_request_has_its_exact_bytes() {
             (AlertControlKind::Pair, 0),
             (AlertControlKind::Group, 1),
             (AlertControlKind::Area, 2),
-            (AlertControlKind::Terrain, 3)
+            (AlertControlKind::Terrain, 3),
+            (AlertControlKind::TerrainAircraft, 4),
+            (AlertControlKind::TerrainAll, 5)
         ]
         .iter()
         .map(|(k, _)| control_kind_slot(*k))
         .collect::<BTreeSet<_>>(),
-        (0..4).collect()
+        (0..6).collect()
     );
     assert_eq!(
         [
@@ -270,28 +276,25 @@ fn every_alert_control_request_has_its_exact_bytes() {
                 .done(),
         ),
         (
-            AlertControlRequest::TerrainInhibit {
-                vertices: vec![(5, -6)],
-                alt_low_ft: -7,
-                alt_high_ft: 8_000,
-                duration_ns: 98,
-            },
-            B::default()
-                .u8(4)
-                .u32(1)
-                .i32(5)
-                .i32(-6)
-                .i32(-7)
-                .i32(8_000)
-                .i64(98)
-                .done(),
+            AlertControlRequest::TerrainVolume { volume: 7 },
+            B::default().u8(5).u32(7).done(),
         ),
+        (
+            AlertControlRequest::TerrainAircraft {
+                addr: 0xAC0001,
+                case: TrackCase::BelowMinKnown,
+            },
+            B::default().u8(6).u32(0xAC0001).u8(3).done(),
+        ),
+        (AlertControlRequest::TerrainAll, B::default().u8(7).done()),
     ];
     for (kind, tag) in [
         (AlertControlKind::Pair, 0),
         (AlertControlKind::Group, 1),
         (AlertControlKind::Area, 2),
         (AlertControlKind::Terrain, 3),
+        (AlertControlKind::TerrainAircraft, 4),
+        (AlertControlKind::TerrainAll, 5),
     ] {
         rows.push((
             AlertControlRequest::Remove { kind, id: 42 },
@@ -302,7 +305,7 @@ fn every_alert_control_request_has_its_exact_bytes() {
         rows.iter()
             .map(|(r, _)| request_slot(r))
             .collect::<BTreeSet<_>>(),
-        (0..5).collect()
+        (0..7).collect()
     );
     for (request, bytes) in rows {
         let expect = command_head(b"ok").raw(&bytes).done();
@@ -363,14 +366,28 @@ fn alert_control_unknown_tags_and_bad_reasons_are_refused() {
     let head = command_head(b"");
     let tail = |bytes: &[u8]| B::default().raw(&head.0).raw(bytes).done();
     refuses(
-        &tail(&[5]),
+        &tail(&[8]),
         decode_alert_command,
-        CodecError::UnknownTag("control request", 5),
+        CodecError::UnknownTag("control request", 8),
     );
+    // Tag 4 was the terrain inhibit of a free-form area, which no console takes now.
     refuses(
-        &tail(&[3, 4, 0, 0, 0, 0]),
+        &tail(&[4, 1, 0, 0, 0, 0]),
         decode_alert_command,
-        CodecError::UnknownTag("control kind", 4),
+        CodecError::UnknownTag("control request", 4),
+    );
+    // A case number outside the three is refused by name.
+    for bad in [0, 4, 255] {
+        refuses(
+            &tail(&[6, 1, 0, 0, 0, bad]),
+            decode_alert_command,
+            CodecError::UnknownTag("terrain case", bad),
+        );
+    }
+    refuses(
+        &tail(&[3, 6, 0, 0, 0, 0]),
+        decode_alert_command,
+        CodecError::UnknownTag("control kind", 6),
     );
     for bad in [0, 2, 254] {
         let bytes = tail(&[1, 0, 0, 0, 0, bad]);
@@ -455,7 +472,7 @@ fn alert_control_reason_and_list_bounds_are_exact() {
         enc_command,
         decode_alert_command,
     );
-    for tag in [1u8, 2, 4] {
+    for tag in [1u8, 2] {
         let bytes = command_head(b"").u8(tag).u32(1025).done();
         refuses(
             &bytes,

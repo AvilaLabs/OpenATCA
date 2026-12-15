@@ -131,12 +131,12 @@ fn every_alert_command_and_claimed_role_round_trips_through_the_log_codec() {
             alt_high_ft: 30_000,
             duration_ns: 4 * S,
         },
-        AlertControlRequest::TerrainInhibit {
-            vertices,
-            alt_low_ft: -100,
-            alt_high_ft: 9_000,
-            duration_ns: 5 * S,
+        AlertControlRequest::TerrainVolume { volume: 7 },
+        AlertControlRequest::TerrainAircraft {
+            addr: 0xac_0001,
+            case: oa_safety::inhibit::TrackCase::Vfr,
         },
+        AlertControlRequest::TerrainAll,
     ];
     for purpose in [
         GroupSuppressPurpose::MilitarySpecialOperation,
@@ -153,6 +153,8 @@ fn every_alert_command_and_claimed_role_round_trips_through_the_log_codec() {
         AlertControlKind::Group,
         AlertControlKind::Area,
         AlertControlKind::Terrain,
+        AlertControlKind::TerrainAircraft,
+        AlertControlKind::TerrainAll,
     ] {
         requests.push(AlertControlRequest::Remove { kind, id: 7 });
     }
@@ -185,12 +187,12 @@ fn every_alert_command_and_claimed_role_round_trips_through_the_log_codec() {
                 Err(CodecError::UnknownTag("claimed role", 4))
             );
             bytes[21] = role_byte;
-            bytes[22] = 5;
+            bytes[22] = 8;
             assert_eq!(
                 decode_alert_command(&mut Dec::new(&bytes)),
-                Err(CodecError::UnknownTag("control request", 5))
+                Err(CodecError::UnknownTag("control request", 8))
             );
-            assert!(tag <= 4);
+            assert!(tag <= 7);
         }
     }
 }

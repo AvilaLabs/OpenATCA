@@ -30,11 +30,13 @@ pub const MAX_SCRIPT_ACTIONS: usize = 4096;
 pub const MAX_ACTION_BYTES: usize = 128;
 /// The longest line of a conflict-alert control command (`crate::ca_console`), in bytes.
 ///
-/// Derivation, longest legal form of each verb with its widest fields: `TERRAIN_INHIBIT ` 16, a
+/// Derivation, longest legal form of each verb with its widest fields: `CA_INHIBIT ` 11, a
 /// principal of 20 digits and a space 21, `configure ` 10, seconds of 10 digits 11, two altitudes
 /// of 11 characters (`-2147483648`) and a space each 24, 32 vertices of `-90.0000000,-180.0000000`
-/// (24) joined by 31 slashes 799 with a space 800, and a reason of 32: 16, 21, 10, 11, 24, 800 and
-/// 32 make 914. `CA_GROUP` is shorter: 9, 21, 10, 11, (64 addresses of 7 hex digits and 63
+/// (24) joined by 31 slashes 799 with a space 800, and a reason of 32: 11, 21, 10, 11, 24, 800 and
+/// 32 make 909. The terrain verbs take no area and fit the 128 of every other action: the longest,
+/// `TERRAIN_INHIBIT_AIRCRAFT ` 25, 21, 10, an address of at most 8 and a space 9, a case of 15 and a
+/// space 16 and a reason of 32 make 113. `CA_GROUP` is shorter: 9, 21, 10, 11, (64 addresses of 7 hex digits and 63
 /// commas = 511), 1 and 32 make 595. 1,024 holds both with room for extra white space; every other
 /// action keeps [`MAX_ACTION_BYTES`].
 pub const MAX_CONTROL_ACTION_BYTES: usize = 1024;
@@ -184,6 +186,8 @@ pub struct ConsoleOptions {
     pub code_bank: Option<PathBuf>,
     /// The special use area file (OA-DSP-136); without it no area is drawn and `SUA` is refused.
     pub sua_file: Option<PathBuf>,
+    /// The adapted terrain volume file (OA-CA-062); without it every `TERRAIN_INHIBIT` is refused.
+    pub terrain_volumes: Option<PathBuf>,
     /// The controller registry file (OA-FLT-066); without it there is no sign-in.
     pub controllers: Option<PathBuf>,
     /// The file the controllers' scope preferences are kept in; needs the registry.
@@ -203,6 +207,7 @@ pub struct ConsoleFiles<'a> {
     pub sector_config: Option<&'a Path>,
     pub code_bank: Option<&'a Path>,
     pub sua_file: Option<&'a Path>,
+    pub terrain_volumes: Option<&'a Path>,
     pub controllers: Option<&'a Path>,
     pub preferences: Option<&'a Path>,
     /// The scope's size, as [`ConsoleOptions::scope`]. A replay takes the size its run had.
@@ -234,7 +239,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut drm, mut tty, mut connector, mut input_device) = (None, None, None, None);
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
-    let (mut code_bank, mut sua_file) = (None, None);
+    let (mut code_bank, mut sua_file, mut terrain_volumes) = (None, None, None);
     let (mut controllers, mut preferences) = (None, None);
     let mut scope = None;
     let mut scalar_sha256 = false;
@@ -299,6 +304,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--sector-config" if sector_config.is_none() => sector_config = Some(path(&mut index)?),
             "--code-bank" if code_bank.is_none() => code_bank = Some(path(&mut index)?),
             "--sua-file" if sua_file.is_none() => sua_file = Some(path(&mut index)?),
+            "--terrain-volumes" if terrain_volumes.is_none() => {
+                terrain_volumes = Some(path(&mut index)?)
+            }
             "--controllers" if controllers.is_none() => controllers = Some(path(&mut index)?),
             "--preferences" if preferences.is_none() => preferences = Some(path(&mut index)?),
             "--scalar-sha256" if !scalar_sha256 => scalar_sha256 = true,
@@ -336,25 +344,11 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         )
     };
     let model = resolve_model(model, issued_package, issued_manifest_pin, processor_id)?;
-    let mode = if let Some(log) = replay_log {
-        ConsoleMode::Replay {
-            log,
-            check: check_evidence,
-        }
-    } else if let Some(script) = script {
-        if drm.is_some() || tty.is_some() || connector.is_some() || input_device.is_some() {
-            return Err("--script cannot be combined with device options".into());
-        }
-        ConsoleMode::Script(script)
-    } else {
-        ConsoleMode::Device {
-            drm: drm.ok_or("device mode requires --drm")?,
-            tty: tty.ok_or("device mode requires --tty")?,
-            connector: connector.ok_or("device mode requires --connector")?,
-            input_device: input_device.ok_or("device mode requires --input-device")?,
-            idle_limit_seconds: idle,
-        }
-    };
+    let mode = console_mode(
+        (replay_log, check_evidence, script),
+        (drm, tty, connector, input_device),
+        idle,
+    )?;
     if preferences.is_some() && controllers.is_none() {
         return Err("--preferences needs --controllers".into());
     }
@@ -368,10 +362,40 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         sector_config,
         code_bank,
         sua_file,
+        terrain_volumes,
         controllers,
         preferences,
         scope,
         scalar_sha256,
+    })
+}
+
+/// The mode the options name: a replay, a script, or the device.
+fn console_mode(
+    (replay_log, check, script): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>),
+    (drm, tty, connector, input_device): (
+        Option<String>,
+        Option<String>,
+        Option<u32>,
+        Option<String>,
+    ),
+    idle_limit_seconds: u64,
+) -> Result<ConsoleMode, String> {
+    Ok(if let Some(log) = replay_log {
+        ConsoleMode::Replay { log, check }
+    } else if let Some(script) = script {
+        if drm.is_some() || tty.is_some() || connector.is_some() || input_device.is_some() {
+            return Err("--script cannot be combined with device options".into());
+        }
+        ConsoleMode::Script(script)
+    } else {
+        ConsoleMode::Device {
+            drm: drm.ok_or("device mode requires --drm")?,
+            tty: tty.ok_or("device mode requires --tty")?,
+            connector: connector.ok_or("device mode requires --connector")?,
+            input_device: input_device.ok_or("device mode requires --input-device")?,
+            idle_limit_seconds,
+        }
     })
 }
 
@@ -515,10 +539,10 @@ fn resolve_model(
 }
 
 /// The most bytes a line may hold: [`MAX_CONTROL_ACTION_BYTES`] when it starts with a control verb
-/// (`CA_GROUP`, `CA_INHIBIT`, `TERRAIN_INHIBIT`, `CA_REMOVE`), else [`MAX_ACTION_BYTES`].
+/// (`CA_GROUP`, `CA_INHIBIT`, `CA_REMOVE`), else [`MAX_ACTION_BYTES`].
 pub fn action_limit(line: &str) -> usize {
     let verb = line.split_ascii_whitespace().next().unwrap_or("");
-    if ["CA_GROUP", "CA_INHIBIT", "TERRAIN_INHIBIT", "CA_REMOVE"].contains(&verb) {
+    if ["CA_GROUP", "CA_INHIBIT", "CA_REMOVE"].contains(&verb) {
         MAX_CONTROL_ACTION_BYTES
     } else {
         MAX_ACTION_BYTES
@@ -2685,6 +2709,16 @@ impl SessionRunner {
         self.strict(&LogInput::CodeBank { sha256 }).map(|_| ())
     }
 
+    /// Logs the digest of the adapted terrain volume file once at the start, so a replay given
+    /// other volumes, or none, is refused by name. Nothing without a file: no byte.
+    fn log_terrain_volumes(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_terrain_volumes_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        self.strict(&LogInput::TerrainVolumes { sha256 })
+            .map(|_| ())
+    }
+
     /// Logs the digest of the special use area file once at the start, so a replay given another
     /// file or none is refused by name. Nothing without a file: no byte.
     fn log_sua_file(&mut self) -> Result<(), String> {
@@ -3494,6 +3528,7 @@ struct Loaded<'a> {
     sectors: Option<&'a crate::sectors::SectorConfig>,
     code_bank: Option<&'a crate::code_bank_session::CodeBankConfig>,
     sua: Option<&'a crate::sua::SuaConfig>,
+    terrain_volumes: Option<&'a crate::terrain_volumes::TerrainVolumesConfig>,
     signin: Option<&'a SignInSetup>,
     /// The scope's size when it is not the 962x600 default.
     scope: Option<(u32, u32)>,
@@ -3510,6 +3545,9 @@ impl Loaded<'_> {
         }
         if let Some(config) = self.sua {
             crate::runtime::regional_enable_sua(runtime, config)?;
+        }
+        if let Some(config) = self.terrain_volumes {
+            crate::runtime::regional_enable_terrain_volumes(runtime, config)?;
         }
         if let Some(setup) = self.signin {
             crate::runtime::regional_enable_signin(runtime, &setup.registry)?;
@@ -3699,6 +3737,7 @@ fn init_runner_with_holds(
     runner.log_sector_config()?;
     runner.log_code_bank()?;
     runner.log_sua_file()?;
+    runner.log_terrain_volumes()?;
     runner.log_signin_config()?;
     Ok((runner, model_sha, executable_sha))
 }
@@ -3977,6 +4016,18 @@ fn load_sua(path: Option<&Path>) -> Result<Option<crate::sua::SuaConfig>, String
     .transpose()
 }
 
+/// The terrain volume file the caller named, read once through the guard and checked, or none.
+fn load_terrain_volumes(
+    path: Option<&Path>,
+) -> Result<Option<crate::terrain_volumes::TerrainVolumesConfig>, String> {
+    path.map(|path| {
+        let bytes = crate::cli::read_guarded(path, crate::terrain_volumes::MAX_VOLUMES_BYTES)?;
+        crate::terrain_volumes::parse_volumes_file(&bytes)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    })
+    .transpose()
+}
+
 /// As [`run_script_session`], with the caller's hold limits when it gave them.
 pub fn run_script_session_with_holds(
     input: &Path,
@@ -4028,6 +4079,7 @@ pub fn run_script_session_with_files(
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
+    let terrain_volumes = load_terrain_volumes(files.terrain_volumes)?;
     let signin = load_signin(files)?;
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
     let input_sha = oa_sha256::sha256(&input_bytes);
@@ -4046,6 +4098,7 @@ pub fn run_script_session_with_files(
             sectors: sectors.as_ref(),
             code_bank: code_bank.as_ref(),
             sua: sua.as_ref(),
+            terrain_volumes: terrain_volumes.as_ref(),
             signin: signin.as_ref(),
             scope: files.scope,
         },
@@ -4360,6 +4413,7 @@ pub fn run_device_session_with_files(
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
+    let terrain_volumes = load_terrain_volumes(files.terrain_volumes)?;
     let signin = load_signin(files)?;
     let NativeConsoleConfig {
         drm,
@@ -4396,6 +4450,7 @@ pub fn run_device_session_with_files(
             sectors: sectors.as_ref(),
             code_bank: code_bank.as_ref(),
             sua: sua.as_ref(),
+            terrain_volumes: terrain_volumes.as_ref(),
             signin: signin.as_ref(),
             scope: Some(scope),
         },
@@ -4851,11 +4906,13 @@ pub fn replay_input_log_with_files(
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
+    let terrain_volumes = load_terrain_volumes(files.terrain_volumes)?;
     let signin = load_signin(files)?;
     let loaded = Loaded {
         sectors: sectors.as_ref(),
         code_bank: code_bank.as_ref(),
         sua: sua.as_ref(),
+        terrain_volumes: terrain_volumes.as_ref(),
         signin: signin.as_ref(),
         scope: files.scope,
     };
@@ -6347,7 +6404,7 @@ mod entry_console_tests {
             ("CA_GROUP 51 operate 60 ABC101 EXERCISE", "a group needs two to 64 tracks"),
             ("CA_INHIBIT 53 configure 60 0 60000 30.0,-88.0/42.0,-88.0/42.0,-86.0 EXERCISE", "the area exceeds the facility extent limit; give a smaller area"),
             ("CA_INHIBIT 53 configure 61 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "the duration exceeds the facility maximum; give a shorter duration"),
-            ("TERRAIN_INHIBIT 53 configure 60 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "facility policy sets no terrain inhibit duration limit; REPORT TO TECHNICIAN"),
+            ("TERRAIN_INHIBIT 53 configure 7 EXERCISE", "no adapted volume has that number; give a volume the facility adapted"),
             ("CA_REMOVE 53 configure group 1 NOTHING THERE", "no such control in force; check the id"),
         ];
         for (n, (line, reason)) in refusals.iter().enumerate() {
@@ -6369,7 +6426,7 @@ mod entry_console_tests {
 
     // Derivation: principal 51 (operate) suppresses the group of both aircraft for 60 s, principal
     // 53 (configure) inhibits conflict alert in a 2 by 2 degree square around them, then inhibits
-    // terrain warning once the session has a terrain limit. The strip counts the group and the
+    // terrain warning in the adapted volume 7. The strip counts the group and the
     // area, the terrain net's line on the scope shows one inhibit while it is in force, and 53
     // removes the terrain inhibit and the group by number: the strip and the terrain line go back.
     // Every accepted command is on the chain, 5 records.
@@ -6402,17 +6459,17 @@ mod entry_console_tests {
             scope_rows(&runner, "CA SUPPRESSIONS"),
             ["CA SUPPRESSIONS 1 INHIBITS 1 ENDED 0"]
         );
-        crate::runtime::regional_terrain_limit_for_test(&mut runner.runtime, 60_000_000_000);
-        run(
-            &mut runner,
-            0,
-            &format!("TERRAIN_INHIBIT 53 configure 60 0 60000 {SQUARE} EXERCISE"),
-        );
+        let volumes = crate::terrain_volumes::parse_volumes_file(
+            format!("volume 7 0 60000 {SQUARE}\n").as_bytes(),
+        )
+        .unwrap();
+        crate::runtime::regional_enable_terrain_volumes(&mut runner.runtime, &volumes).unwrap();
+        run(&mut runner, 0, "TERRAIN_INHIBIT 53 configure 7 EXERCISE");
         let terrain = accepted_id(&runner, "TERRAIN_INHIBIT P53");
         run(&mut runner, 0, "NEXT");
         assert_eq!(
             scope_rows(&runner, "MSAW "),
-            ["MSAW UNTIL 1970-01-01 00:01Z BY P53: EXERCISE"]
+            ["MSAW NO END BY P53: EXERCISE"]
         );
         assert_eq!(
             scope_rows(&runner, "CA SUPPRESSIONS"),
@@ -6505,7 +6562,8 @@ mod entry_console_tests {
     // Derivation: a control line is bounded by `MAX_CONTROL_ACTION_BYTES`, every other line by 128.
     // The longest legal group (64 addresses of 7 digits, a 20 digit principal, `configure`, a 10
     // digit duration and a 32 character reason) is 595 bytes and the longest legal polygon
-    // command (32 vertices, extreme altitudes) is 914; both parse. White space pads a legal line
+    // command (32 vertices, extreme altitudes) is 909; both parse. The longest terrain commands, which
+    // take no area, are 113 and fit the 128 of every other line. White space pads a legal line
     // to exactly 1,024, which parses, and one byte more is refused with the bound named. The
     // control verb only lifts the bound as the first word.
     // REQ: OA-CA-062
@@ -6519,9 +6577,15 @@ mod entry_console_tests {
         assert!(matches!(parse_action(&group), Ok(Action::CaControl(_))));
         let vertices = vec!["-90.0000000,-180.0000000"; 32].join("/");
         let polygon = format!(
-            "TERRAIN_INHIBIT 18446744073709551615 configure 4294967295 -2147483648 -2147483648 {vertices} {reason}"
+            "CA_INHIBIT 18446744073709551615 configure 4294967295 -2147483648 -2147483648 {vertices} {reason}"
         );
-        assert_eq!(polygon.len(), 914);
+        assert_eq!(polygon.len(), 909);
+        let aircraft = format!(
+            "TERRAIN_INHIBIT_AIRCRAFT 18446744073709551615 configure 0xffffff BELOW_MIN_KNOWN {reason}"
+        );
+        assert!(aircraft.len() <= 113, "{}", aircraft.len());
+        assert!(matches!(parse_action(&aircraft), Ok(Action::CaControl(_))));
+        assert_eq!(action_limit(&aircraft), MAX_ACTION_BYTES);
         assert!(matches!(parse_action(&polygon), Ok(Action::CaControl(_))));
         let padded = |n: usize| {
             format!(
@@ -6600,7 +6664,7 @@ mod entry_console_tests {
         assert!(line_has_room(&other(127)));
         assert!(!line_has_room(&other(128)));
         assert!(!line_has_room(&other(129)));
-        for verb in ["CA_GROUP", "CA_INHIBIT", "TERRAIN_INHIBIT", "CA_REMOVE"] {
+        for verb in ["CA_GROUP", "CA_INHIBIT", "CA_REMOVE"] {
             assert_eq!(action_limit(verb), MAX_CONTROL_ACTION_BYTES, "{verb}");
             let line = |n: usize| format!("{verb}{}", " ".repeat(n - verb.len()));
             assert!(line_has_room(&line(1023)), "{verb}");
@@ -6987,6 +7051,85 @@ mod entry_console_tests {
             ))
         );
         let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: a session given the adapted terrain volumes logs their digest first. A replay
+    // from the same file reaches the live evidence; one given no file, or a file that differs by a
+    // single altitude, is refused by name at the first record and runs nothing.
+    // REQ: OA-CA-062
+    #[test]
+    fn a_replay_under_other_terrain_volumes_is_refused() {
+        let dir = std::env::temp_dir().join(format!("oa-terrain-volumes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, low: i32| {
+            let path = dir.join(name);
+            fs::write(&path, format!("volume 7 {low} 5000 {SQUARE}\n")).unwrap();
+            path
+        };
+        let (file, other) = (write("volumes", 0), write("other", 1));
+        let log = dir.join("input.oalog");
+        let source = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap();
+        let recording: String = source
+            .lines()
+            .filter(|line| !line.contains("\tCOMMAND\t"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let volumes = load_terrain_volumes(Some(&file)).unwrap().unwrap();
+        let (mut runner, _, _) = init_runner_with_holds(
+            &dir.join("out"),
+            &crate::cli::ModelSource::Synthetic,
+            parse_recording(recording.as_bytes()).unwrap(),
+            Some(&log),
+            None,
+            Loaded {
+                terrain_volumes: Some(&volumes),
+                ..Loaded::default()
+            },
+        )
+        .unwrap();
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        let summary = runner.log.take().unwrap().finish();
+        let evidence = crate::input_log_file::evidence_path(&log);
+        let replay = |files: ConsoleFiles<'_>| {
+            replay_input_log_with_files(
+                &log,
+                &crate::cli::ModelSource::Synthetic,
+                Some(&evidence),
+                None,
+                &files,
+            )
+        };
+        assert_eq!(
+            replay(ConsoleFiles {
+                terrain_volumes: Some(&file),
+                ..ConsoleFiles::default()
+            }),
+            Ok(format!(
+                "replay matches live evidence: {} records",
+                summary.records
+            ))
+        );
+        let none = replay(ConsoleFiles::default()).unwrap_err();
+        assert!(
+            none.contains("terrain volumes") && none.contains("this session was given none"),
+            "{none}"
+        );
+        let wrong = replay(ConsoleFiles {
+            terrain_volumes: Some(&other),
+            ..ConsoleFiles::default()
+        })
+        .unwrap_err();
+        assert!(
+            wrong.contains("the log was written under terrain volumes")
+                && wrong.contains("and this session was given"),
+            "{wrong}"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     // Derivation: with the journal at its close room, a QUIT that cannot end the session writes no

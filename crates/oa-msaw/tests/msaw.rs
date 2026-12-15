@@ -15,8 +15,9 @@ use oa_msaw::calc::{
 };
 use oa_msaw::*;
 use oa_safety::inhibit::{
-    inhibit_create, inhibits_new, inhibits_slice, suppressed_log, text_of, InhibitConfig,
-    InhibitRequest, InhibitTable,
+    inhibit_config_none, inhibit_create, inhibits_new, inhibits_slice, suppressed_log, text_of,
+    track_inhibit_create, InhibitConfig, InhibitRequest, InhibitTable, TrackCase,
+    TrackInhibitRequest, NO_DURATION_LIMIT,
 };
 use oa_safety::net::{net_status, state_table_new, NetId, NetReport, NetState, Reason, StateTable};
 
@@ -535,6 +536,49 @@ fn guam_synthetic_with_an_inhibition_there_is_no_alert_and_the_inhibition_is_vis
     assert_eq!(o.stats.suppressed, 0);
     assert_eq!(o.stats.opened, 1);
     assert_eq!(msaw_open(&r.st)[0].peak, Grade::Warning);
+}
+
+// REQ: OA-MSAW-007
+#[test]
+fn an_inhibited_track_is_hidden_while_another_track_on_the_same_ridge_still_alerts() {
+    let mut r = rig(&cfg());
+    let mut limits = inhibit_config_none();
+    limits.max_duration_ns[oa_safety::net::net_index(NetId::Msaw)] = Some(NO_DURATION_LIMIT);
+    let request = TrackInhibitRequest {
+        net: NetId::Msaw,
+        addr: 801,
+        case: TrackCase::BelowMinKnown,
+        start_ns: 0,
+        reason: "LOW LEVEL ROUTE",
+        author: "P51",
+    };
+    let id = track_inhibit_create(&mut r.inh, &limits, &request, 0).unwrap();
+    // Two aircraft on the same early descent over the same ridge, 0.01 degree apart in longitude.
+    let beside = |c: i64| MsawTrack {
+        addr: 802,
+        lon_deg: 144.81,
+        ..approach(c)
+    };
+    for c in 0..25 {
+        cycle(&mut r, c * S, &[approach(c), beside(c)], &ridge);
+    }
+    let open = msaw_open(&r.st);
+    assert_eq!(open.len(), 1, "one alert, the one of the other track");
+    assert_eq!(open[0].addr, 802);
+    let totals = msaw_totals(&r.st);
+    assert_eq!(totals.opened, 1);
+    assert!(totals.suppressed >= 20, "{}", totals.suppressed);
+    // Each hidden violation is recorded against the track inhibition's id and address.
+    let log = suppressed_log(&r.inh);
+    assert!(!log.is_empty());
+    assert!(log
+        .iter()
+        .all(|e| e.inhibition_id == id && e.addr_a == 801 && e.source == 3));
+    // Removing it makes the same track alert at once.
+    oa_safety::inhibit::inhibit_remove(&mut r.inh, id, "P51", 25 * S).unwrap();
+    let o = cycle(&mut r, 25 * S, &[approach(25), beside(25)], &ridge);
+    assert_eq!(o.stats.opened, 1);
+    assert_eq!(msaw_open(&r.st).len(), 2);
 }
 
 // REQ: OA-MSAW-007

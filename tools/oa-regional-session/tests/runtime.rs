@@ -1634,6 +1634,12 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
         let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
         text.replace_range(i..to, "");
     }
+    // The list of terrain inhibits in force is a new frame field (OA-CA-062); none is in force
+    // here, so the text is hashed without its line and the recorded values stand.
+    if let Some(i) = text.find("terrain_inhibits: [],\n") {
+        let indent = text[..i].len() - text[..i].trim_end_matches(' ').len();
+        text.replace_range(i..i + "terrain_inhibits: [],\n".len() + indent, "");
+    }
     (
         oa_sha256::to_hex(&oa_sha256::sha256(text.as_bytes())),
         oa_sha256::to_hex(&frame.surveillance.frame_sha256),

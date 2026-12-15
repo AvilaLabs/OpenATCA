@@ -81,7 +81,7 @@ use crate::core::traffic::{targets_columns, TargetSet, MAX_TARGETS};
 use oa_safety::geom::MAX_VERTICES;
 use oa_safety::inhibit::{
     events_overflow, in_force, inhibits_expired_waiting, inhibits_slice, suppressed_overflow,
-    text_of, InhibitTable, Inhibition, INHIBIT_CAP,
+    text_of, InhibitTable, Inhibition, INHIBIT_CAP, OPEN_END,
 };
 use oa_safety::net::{
     net_index, net_name, net_statuses, reason_text, state_rejected, status_needs_banner,
@@ -604,18 +604,23 @@ pub fn frozen_line(b: &mut TextBuf, age_ns: Option<i64>) {
 pub fn inhibit_label(b: &mut TextBuf, i: &Inhibition) {
     text_clear(b);
     text_push_str(b, net_name(i.net));
-    text_push_str(b, " UNTIL ");
-    let (y, mo, d, h, mi) = utc_parts(i.end_ns);
-    push_signed(b, y);
-    text_push_char(b, b'-');
-    push_dec2(b, mo);
-    text_push_char(b, b'-');
-    push_dec2(b, d);
-    text_push_char(b, b' ');
-    push_dec2(b, h);
-    text_push_char(b, b':');
-    push_dec2(b, mi);
-    text_push_str(b, "Z BY ");
+    if i.end_ns == OPEN_END {
+        // No clock ends it: it stays until it is removed.
+        text_push_str(b, " NO END BY ");
+    } else {
+        text_push_str(b, " UNTIL ");
+        let (y, mo, d, h, mi) = utc_parts(i.end_ns);
+        push_signed(b, y);
+        text_push_char(b, b'-');
+        push_dec2(b, mo);
+        text_push_char(b, b'-');
+        push_dec2(b, d);
+        text_push_char(b, b' ');
+        push_dec2(b, h);
+        text_push_char(b, b':');
+        push_dec2(b, mi);
+        text_push_str(b, "Z BY ");
+    }
     text_push_str(b, text_of(&i.author));
     text_push_str(b, ": ");
     let reason = text_of(&i.reason);

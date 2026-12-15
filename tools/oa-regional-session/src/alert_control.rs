@@ -20,11 +20,14 @@ use oa_audit_core::{Action, Checkpoint, Event, PrincipalRegistry};
 use oa_safety::geom::Vertex;
 use oa_safety::inhibit::{
     alert_control_expire, alert_control_remove, alert_controls_in_force, events_take,
-    group_suppress_create, group_suppressions, inhibit_create, inhibit_remove, inhibits_in_force,
-    inhibits_slice, pair_suppress_create, pair_suppressions, AlertControlText,
-    Event as InhibitEvent, EventKind, GroupSuppressPurpose, GroupSuppressRequest, InhibitConfig,
-    InhibitError, InhibitRequest, InhibitTable, PairSuppressRequest, RemoveError, AUTHOR_BYTES,
-    EVENT_CAP, GROUP_TRACK_CAP,
+    function_inhibit_create, function_inhibits_slice, group_suppress_create, group_suppressions,
+    inhibit_create, inhibit_remove, inhibits_in_force, inhibits_slice, pair_suppress_create,
+    pair_suppressions, track_inhibit_create, track_inhibits_slice, track_inhibits_sweep,
+    volume_inhibit_create, AlertControlText, Event as InhibitEvent, EventKind,
+    GroupSuppressPurpose, GroupSuppressRequest, InhibitConfig, InhibitError, InhibitRequest,
+    InhibitTable, PairSuppressRequest, RemoveError, TrackCase, TrackEnded, TrackInhibitRequest,
+    TrackLive, AUTHOR_BYTES, EVENT_CAP, GROUP_TRACK_CAP, NO_DURATION_LIMIT, TRACK_ENDED_EMPTY,
+    TRACK_INHIBIT_CAP,
 };
 use oa_safety::net::NetId;
 use std::fmt::Write as _;
@@ -56,8 +59,12 @@ pub enum AlertControlKind {
     Group,
     /// Alerts inside an area and altitude band.
     Area,
-    /// Terrain warnings inside an area and altitude band.
+    /// Terrain warnings inside an adapted volume.
     Terrain,
+    /// Terrain warnings of one aircraft, for a named case.
+    TerrainAircraft,
+    /// Every terrain warning of the facility.
+    TerrainAll,
 }
 
 impl AlertControlKind {
@@ -67,6 +74,8 @@ impl AlertControlKind {
             Self::Group => "group",
             Self::Area => "area",
             Self::Terrain => "terrain",
+            Self::TerrainAircraft => "terrain-aircraft",
+            Self::TerrainAll => "terrain-all",
         }
     }
 }
@@ -94,13 +103,14 @@ pub enum AlertControlRequest {
         alt_high_ft: i32,
         duration_ns: i64,
     },
-    /// Inhibit terrain warning (MSAW) in the polygon and the altitude band for `duration_ns`.
-    TerrainInhibit {
-        vertices: Vec<Vertex>,
-        alt_low_ft: i32,
-        alt_high_ft: i32,
-        duration_ns: i64,
-    },
+    /// Inhibit terrain warning (MSAW) in the adapted volume the facility names by `volume`. No
+    /// polygon and no duration: the volume is as adapted and the inhibit ends when removed.
+    TerrainVolume { volume: u32 },
+    /// Inhibit the terrain warning of one aircraft for a named case. It ends when the track drops
+    /// or the flight's active status ends, or when removed.
+    TerrainAircraft { addr: u32, case: TrackCase },
+    /// Inhibit the whole terrain warning function. The facility manager only.
+    TerrainAll,
     /// End the control `id` of `kind` now.
     Remove { kind: AlertControlKind, id: u32 },
 }
@@ -163,8 +173,8 @@ fn refuse(reason: impl Into<String>) -> AlertControlRefusal {
 }
 
 /// The session's conflict-alert control policy, from the issued preset: pair and group limits and
-/// the area-inhibit limits for the conflict-alert net. A session without a preset has none, so
-/// every command is refused (the libraries accept nothing without a configured maximum).
+/// the area-inhibit limits for the conflict-alert net, and the terrain net's lack of a clock limit.
+/// A session without a preset has none, so every command is refused (the libraries accept nothing without a configured maximum).
 pub fn policy_from_preset(preset: Option<&oa_ca::CaPreset>) -> InhibitConfig {
     let mut policy = oa_safety::inhibit::inhibit_config_none();
     if let Some(preset) = preset {
@@ -174,12 +184,83 @@ pub fn policy_from_preset(preset: Option<&oa_ca::CaPreset>) -> InhibitConfig {
         {
             *slot = preset.inhibit_max_duration_ns;
         }
+        // Terrain warning has no clock limit: no source sets one (JO 7110.65BB 5-13-2, JO 7210.3EE
+        // 12-6-7, EUROCONTROL MSAW-14/15), so its inhibits end by removal or their own condition.
+        if let Some(slot) = policy
+            .max_duration_ns
+            .get_mut(oa_safety::net::net_index(NetId::Msaw))
+        {
+            *slot = Some(NO_DURATION_LIMIT);
+        }
         policy.max_start_ahead_ns = preset.inhibit_max_start_ahead_ns;
         policy.max_extent_e7 = preset.inhibit_max_extent_e7;
         policy.max_alert_suppression_ns = preset.max_alert_suppression_ns;
         policy.allow_military_group_suppression = preset.allow_military_group_suppression;
     }
     policy
+}
+
+/// What a terrain inhibit covers, as every position is told.
+// A7.2: cold enum, size guard waived; one per inhibit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishedTarget {
+    /// An adapted volume, by the number the facility adapted it under.
+    Volume(u32),
+    /// One aircraft, by its address, and the case it was inhibited for.
+    Aircraft { addr: u32, case: TrackCase },
+    /// The whole terrain warning function.
+    Function,
+}
+
+/// One terrain inhibit in force: what the frame carries to every position, with the principal and
+/// reason it was made under (EUROCONTROL MSAW-15).
+// A7.2: cold struct, size guard waived; one per inhibit in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedInhibit {
+    pub id: u32,
+    pub target: PublishedTarget,
+    pub principal: u64,
+    pub reason: String,
+    pub start_ns: i64,
+}
+
+/// The terrain inhibits held, volumes first, then aircraft in the order they were made, then the
+/// function. None has an end time.
+pub fn published_terrain_inhibits(table: &InhibitTable) -> Vec<PublishedInhibit> {
+    let text = |field: &[u8]| oa_safety::inhibit::text_of(field).to_owned();
+    let volumes = inhibits_slice(table)
+        .iter()
+        .filter(|i| i.net == NetId::Msaw && i.volume != 0)
+        .map(|i| PublishedInhibit {
+            id: i.id,
+            target: PublishedTarget::Volume(i.volume),
+            principal: author_principal(&i.author),
+            reason: text(&i.reason),
+            start_ns: i.start_ns,
+        });
+    let aircraft = track_inhibits_slice(table)
+        .iter()
+        .filter(|i| i.net == NetId::Msaw)
+        .map(|i| PublishedInhibit {
+            id: i.id,
+            target: PublishedTarget::Aircraft {
+                addr: i.addr,
+                case: i.case,
+            },
+            principal: author_principal(&i.author),
+            reason: text(&i.reason),
+            start_ns: i.start_ns,
+        });
+    let function = function_inhibits_slice(table)
+        .filter(|i| i.net == NetId::Msaw)
+        .map(|i| PublishedInhibit {
+            id: i.id,
+            target: PublishedTarget::Function,
+            principal: author_principal(&i.author),
+            reason: text(&i.reason),
+            start_ns: i.start_ns,
+        });
+    volumes.chain(aircraft).chain(function).collect()
 }
 
 /// The strip text for the controls in force and the ones that ended in the last minute, or `None`
@@ -223,9 +304,10 @@ pub struct EndedControl {
     pub kind: AlertControlKind,
     pub id: u32,
     pub end_ns: i64,
-    /// A pair suppression that ran out or lost its alert and whose end is not yet on the audit
-    /// chain; `None` for every other end.
-    pub audit: Option<PairEnd>,
+    /// A pair suppression that ran out or lost its alert, or an aircraft inhibit whose track
+    /// dropped or whose flight's status ended, and whose end is not yet on the audit chain; `None`
+    /// for every other end.
+    pub audit: Option<EndAudit>,
 }
 
 /// Why a pair suppression ended without a command.
@@ -248,6 +330,14 @@ impl EndReason {
             Self::AlertClosed => "ALERT CLOSED",
         }
     }
+}
+
+/// The record of an end that came without a command, kept until it is on the audit chain.
+// A7.2: cold enum, size guard waived; one per ended control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndAudit {
+    Pair(PairEnd),
+    Aircraft(TrackEnded),
 }
 
 /// The record of a pair suppression's end, kept until it is on the audit chain.
@@ -435,6 +525,37 @@ pub(crate) fn end_pairs_without_alert(
     lost
 }
 
+/// Ends the aircraft inhibits whose track is no longer held or whose flight's active status has
+/// ended (`live` has the tracks held now, with the status of each), notes each as ended with the
+/// record to put on the audit chain, and returns how many ended. The sweep is the only way these
+/// end besides a removal command.
+pub(crate) fn end_aircraft_inhibits(
+    table: &mut InhibitTable,
+    ended: &mut EndedControls,
+    live: &[TrackLive],
+    now_ns: i64,
+) -> usize {
+    if track_inhibits_slice(table).is_empty() {
+        return 0;
+    }
+    let mut out = [TRACK_ENDED_EMPTY; TRACK_INHIBIT_CAP];
+    let n = track_inhibits_sweep(table, now_ns, live, &mut out);
+    let mut lost = 0u64;
+    for end in out.iter().take(n) {
+        let control = EndedControl {
+            kind: AlertControlKind::TerrainAircraft,
+            id: end.id,
+            end_ns: now_ns,
+            audit: Some(EndAudit::Aircraft(*end)),
+        };
+        if !ended.push(control) {
+            lost = lost.saturating_add(1);
+        }
+    }
+    oa_safety::inhibit::events_overflow_add(table, lost);
+    n
+}
+
 /// [`housekeeping`] after [`end_pairs_without_alert`]: the ends in `lost` are noted with their
 /// reason instead of as expiries.
 pub(crate) fn housekeeping_ended(
@@ -474,13 +595,15 @@ fn housekeeping_inner(
                 kind: AlertControlKind::Pair,
                 id: c.id,
                 end_ns: c.end_ns,
-                audit: record_pairs.then(|| PairEnd {
-                    reason,
-                    principal: author_principal(&c.author),
-                    addr_a: c.addr_a,
-                    addr_b: c.addr_b,
-                    alert_start_ns: c.alert_start_ns,
-                    start_ns: c.start_ns,
+                audit: record_pairs.then(|| {
+                    EndAudit::Pair(PairEnd {
+                        reason,
+                        principal: author_principal(&c.author),
+                        addr_a: c.addr_a,
+                        addr_b: c.addr_b,
+                        alert_start_ns: c.alert_start_ns,
+                        start_ns: c.start_ns,
+                    })
                 }),
             },
         );
@@ -505,7 +628,11 @@ fn housekeeping_inner(
     let taken = events_take(table, &mut events);
     for event in events.iter().take(taken) {
         // A creation is in the command's audit record; an expiry or a removal is the end to review.
-        if event.kind != EventKind::Created {
+        // An aircraft inhibit's end by track or status is noted by its own sweep, with its record.
+        if !matches!(
+            event.kind,
+            EventKind::Created | EventKind::TrackDropped | EventKind::StatusEnded
+        ) {
             note(
                 ended,
                 EndedControl {
@@ -602,14 +729,7 @@ fn plan(cmd: &AlertControlCommand, open: &[oa_ca::Alert], now_ns: i64) -> Planne
             alt_low_ft,
             alt_high_ft,
             duration_ns,
-        }
-        | AlertControlRequest::TerrainInhibit {
-            vertices,
-            alt_low_ft,
-            alt_high_ft,
-            duration_ns,
         } => {
-            let terrain = matches!(cmd.request, AlertControlRequest::TerrainInhibit { .. });
             let mut verts = String::new();
             for (i, (lat, lon)) in vertices.iter().enumerate() {
                 if i > 0 {
@@ -618,22 +738,35 @@ fn plan(cmd: &AlertControlCommand, open: &[oa_ca::Alert], now_ns: i64) -> Planne
                 let _ = write!(verts, "{lat}:{lon}");
             }
             Planned {
-                kind: if terrain {
-                    AlertControlKind::Terrain
-                } else {
-                    AlertControlKind::Area
-                },
+                kind: AlertControlKind::Area,
                 op: "create",
-                target: format!(
-                    "{} vertices={}",
-                    if terrain { "TERRAIN-AREA" } else { "CA-AREA" },
-                    vertices.len()
-                ),
+                target: format!("CA-AREA vertices={}", vertices.len()),
                 detail: format!(
                     "vertices\t{verts}\nalt_ft\t{alt_low_ft}..{alt_high_ft}\nstart_ns\t{now_ns}\nduration_ns\t{duration_ns}"
                 ),
             }
         }
+        AlertControlRequest::TerrainVolume { volume } => Planned {
+            kind: AlertControlKind::Terrain,
+            op: "create",
+            target: format!("TERRAIN-VOLUME {volume}"),
+            detail: format!("volume\t{volume}\nstart_ns\t{now_ns}\nend\tnone"),
+        },
+        AlertControlRequest::TerrainAircraft { addr, case } => Planned {
+            kind: AlertControlKind::TerrainAircraft,
+            op: "create",
+            target: format!("TERRAIN-AIRCRAFT {addr:06X}"),
+            detail: format!(
+                "addr\t{addr:06X}\ncase\t{}\nstart_ns\t{now_ns}\nend\ttrack drop or status end",
+                case.word()
+            ),
+        },
+        AlertControlRequest::TerrainAll => Planned {
+            kind: AlertControlKind::TerrainAll,
+            op: "create",
+            target: "TERRAIN-ALL".to_owned(),
+            detail: format!("start_ns\t{now_ns}\nend\tnone"),
+        },
         AlertControlRequest::Remove { kind, id } => Planned {
             kind: *kind,
             op: "remove",
@@ -652,8 +785,13 @@ fn create_reason(
 ) -> String {
     let text = match error {
         InhibitError::NoMaxConfigured => {
-            if matches!(request, AlertControlRequest::TerrainInhibit { .. }) {
-                "facility policy sets no terrain inhibit duration limit; REPORT TO TECHNICIAN"
+            if matches!(
+                request,
+                AlertControlRequest::TerrainVolume { .. }
+                    | AlertControlRequest::TerrainAircraft { .. }
+                    | AlertControlRequest::TerrainAll
+            ) {
+                "facility policy permits no terrain inhibit; REPORT TO TECHNICIAN"
             } else {
                 "facility policy sets no area inhibit duration limit; REPORT TO TECHNICIAN"
             }
@@ -692,6 +830,23 @@ fn create_reason(
         InhibitError::AlertControlFull => "the suppression table is full; REPORT TO TECHNICIAN",
         InhibitError::AlertControlWorkLimit => {
             "the suppression lookup budget is too small; REPORT TO TECHNICIAN"
+        }
+        InhibitError::NotOpenEnded => {
+            "the facility policy sets a duration limit on this net; REPORT TO TECHNICIAN"
+        }
+        InhibitError::BadTrackAddress => "the aircraft address is zero; check the address",
+        InhibitError::TrackAlreadyInhibited => {
+            "that aircraft is already inhibited; remove its inhibit first"
+        }
+        InhibitError::TrackTableFull => "the aircraft inhibit table is full; REPORT TO TECHNICIAN",
+        InhibitError::UnknownVolume => {
+            "no adapted volume has that number; give a volume the facility adapted"
+        }
+        InhibitError::VolumeAlreadyInhibited => {
+            "that volume is already inhibited; remove its inhibit first"
+        }
+        InhibitError::FunctionAlreadyInhibited => {
+            "the terrain warning function is already inhibited; remove its inhibit first"
         }
         InhibitError::BadAlertControl => {
             let duration = match request {
@@ -737,6 +892,57 @@ struct Applied {
     removed: bool,
     start_ns: i64,
     end_ns: i64,
+}
+
+/// A terrain inhibit made, which has no end time ([`oa_safety::inhibit::OPEN_END`]), or why not.
+fn open_ended(
+    made: Result<u32, InhibitError>,
+    policy: &InhibitConfig,
+    request: &AlertControlRequest,
+    now_ns: i64,
+) -> Result<Applied, String> {
+    made.map(|id| Applied {
+        id,
+        removed: false,
+        start_ns: now_ns,
+        end_ns: oa_safety::inhibit::OPEN_END,
+    })
+    .map_err(|error| create_reason(&error, policy, request))
+}
+
+/// The three terrain inhibits, none of which has an end time.
+fn apply_terrain(
+    trial: &mut InhibitTable,
+    policy: &InhibitConfig,
+    cmd: &AlertControlCommand,
+    author: &str,
+    now_ns: i64,
+) -> Result<Applied, String> {
+    let created = match &cmd.request {
+        AlertControlRequest::TerrainVolume { volume } => volume_inhibit_create(
+            trial,
+            policy,
+            NetId::Msaw,
+            *volume,
+            (&cmd.reason, author),
+            now_ns,
+        ),
+        AlertControlRequest::TerrainAircraft { addr, case } => track_inhibit_create(
+            trial,
+            policy,
+            &TrackInhibitRequest {
+                net: NetId::Msaw,
+                addr: *addr,
+                case: *case,
+                start_ns: now_ns,
+                reason: &cmd.reason,
+                author,
+            },
+            now_ns,
+        ),
+        _ => function_inhibit_create(trial, policy, NetId::Msaw, (&cmd.reason, author), now_ns),
+    };
+    open_ended(created, policy, &cmd.request, now_ns)
 }
 
 fn apply(
@@ -828,18 +1034,7 @@ fn apply(
             alt_low_ft,
             alt_high_ft,
             duration_ns,
-        }
-        | AlertControlRequest::TerrainInhibit {
-            vertices,
-            alt_low_ft,
-            alt_high_ft,
-            duration_ns,
         } => {
-            let net = if matches!(cmd.request, AlertControlRequest::TerrainInhibit { .. }) {
-                NetId::Msaw
-            } else {
-                NetId::ConflictAlert
-            };
             let end_ns = now_ns
                 .checked_add(*duration_ns)
                 .ok_or("the duration overflows")?;
@@ -848,7 +1043,7 @@ fn apply(
                     trial,
                     policy,
                     &InhibitRequest {
-                        net,
+                        net: NetId::ConflictAlert,
                         vertices,
                         alt_low_ft: *alt_low_ft,
                         alt_high_ft: *alt_high_ft,
@@ -862,6 +1057,9 @@ fn apply(
                 *duration_ns,
             )
         }
+        AlertControlRequest::TerrainVolume { .. }
+        | AlertControlRequest::TerrainAircraft { .. }
+        | AlertControlRequest::TerrainAll => apply_terrain(trial, policy, cmd, author, now_ns),
         AlertControlRequest::Remove { kind, id } => {
             if let Some(actual) = removal_mismatch(trial, *kind, *id, now_ns) {
                 return Err(format!(
@@ -870,9 +1068,10 @@ fn apply(
                 ));
             }
             let result = match kind {
-                AlertControlKind::Area | AlertControlKind::Terrain => {
-                    inhibit_remove(trial, *id, author, now_ns)
-                }
+                AlertControlKind::Area
+                | AlertControlKind::Terrain
+                | AlertControlKind::TerrainAircraft
+                | AlertControlKind::TerrainAll => inhibit_remove(trial, *id, author, now_ns),
                 AlertControlKind::Pair | AlertControlKind::Group => {
                     alert_control_remove(trial, *id, author, now_ns)
                 }
@@ -917,11 +1116,37 @@ fn removal_mismatch(
         .iter()
         .find(|i| i.id == id)
         .map(|i| i.net);
-    match kind {
-        AlertControlKind::Pair if !pair && group => Some("group"),
-        AlertControlKind::Group if !group && pair => Some("pair"),
-        AlertControlKind::Area if area_net == Some(NetId::Msaw) => Some("terrain"),
-        AlertControlKind::Terrain if area_net == Some(NetId::ConflictAlert) => Some("area"),
+    let aircraft = track_inhibits_slice(table).iter().any(|c| c.id == id);
+    let function = function_inhibits_slice(table).any(|c| c.id == id);
+    // The aircraft and function inhibits are named apart from every other kind, both ways.
+    let actual = if aircraft {
+        Some(AlertControlKind::TerrainAircraft)
+    } else if function {
+        Some(AlertControlKind::TerrainAll)
+    } else {
+        None
+    };
+    let terrain_kind = |k| {
+        matches!(
+            k,
+            AlertControlKind::TerrainAircraft | AlertControlKind::TerrainAll
+        )
+    };
+    match (kind, actual) {
+        (k, Some(a)) if k != a => Some(a.word()),
+        (k, None) if terrain_kind(k) && area_net.is_some() => {
+            Some(if area_net == Some(NetId::Msaw) {
+                "terrain"
+            } else {
+                "area"
+            })
+        }
+        (k, None) if terrain_kind(k) && pair => Some("pair"),
+        (k, None) if terrain_kind(k) && group => Some("group"),
+        (AlertControlKind::Pair, None) if !pair && group => Some("group"),
+        (AlertControlKind::Group, None) if !group && pair => Some("pair"),
+        (AlertControlKind::Area, None) if area_net == Some(NetId::Msaw) => Some("terrain"),
+        (AlertControlKind::Terrain, None) if area_net == Some(NetId::ConflictAlert) => Some("area"),
         _ => None,
     }
 }
@@ -1004,8 +1229,72 @@ pub(crate) fn audit_ended(
     first_error.map_or(Ok(()), Err)
 }
 
-/// One pair end's record on the chain; the checkpoint moves only when the append succeeds.
+/// One end's record on the chain; the checkpoint moves only when the append succeeds.
 fn audit_one(
+    id: u32,
+    end_ns: i64,
+    end: &EndAudit,
+    audit: &mut AlertControlAudit,
+) -> Result<(), String> {
+    match end {
+        EndAudit::Pair(end) => audit_pair_end(id, end_ns, end, audit),
+        EndAudit::Aircraft(end) => audit_aircraft_end(id, end_ns, end, audit),
+    }
+}
+
+/// The record of an aircraft inhibit that ended by its track dropping or its flight's status
+/// ending, under the principal that made it and dated at the sweep that found it.
+fn audit_aircraft_end(
+    id: u32,
+    end_ns: i64,
+    end: &TrackEnded,
+    audit: &mut AlertControlAudit,
+) -> Result<(), String> {
+    let principal = author_principal(&end.author);
+    let role =
+        oa_audit_core::authorize_principal(&audit.registry, principal, Action::AlertAcknowledge)
+            .map_err(|error| format!("alert control end principal refused: {error:?}"))?;
+    let why = if end.why == EventKind::TrackDropped {
+        "TRACK DROPPED"
+    } else {
+        "STATUS ENDED"
+    };
+    let planned = Planned {
+        kind: AlertControlKind::TerrainAircraft,
+        op: "end",
+        target: format!("TERRAIN-AIRCRAFT {:06X}", end.addr),
+        detail: format!(
+            "addr\t{:06X}\ncase\t{}\nend_ns\t{end_ns}",
+            end.addr,
+            end.case.word()
+        ),
+    };
+    let cmd = AlertControlCommand {
+        principal,
+        time_ns: u64::try_from(end_ns).map_err(|_| "negative end time".to_owned())?,
+        reason: why.into(),
+        role: None,
+        request: AlertControlRequest::Remove {
+            kind: AlertControlKind::TerrainAircraft,
+            id,
+        },
+    };
+    let applied = Applied {
+        id,
+        removed: true,
+        start_ns: end_ns,
+        end_ns,
+    };
+    let event = audit_event(principal, role, &planned, &cmd, Ok(&applied))?;
+    let (checkpoint, _) =
+        crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
+            .map_err(|error| format!("alert control end audit append: {error:?}"))?;
+    audit.checkpoint = checkpoint;
+    Ok(())
+}
+
+/// One pair end's record on the chain.
+fn audit_pair_end(
     id: u32,
     end_ns: i64,
     end: &PairEnd,
@@ -1089,6 +1378,14 @@ pub(crate) fn run(
     let outcome = if let Some(claimed) = cmd.role.filter(|claimed| *claimed != role) {
         Err(format!(
             "the principal's role is {role:?}, not the {claimed:?} claimed; REPORT TO TECHNICIAN"
+        ))
+    } else if matches!(cmd.request, AlertControlRequest::TerrainAll)
+        && role != oa_audit_core::Role::Configure
+    {
+        // JO 7210.3EE 12-6-7a: switching the whole function off is the facility manager's action,
+        // read from the registry, not from the claim.
+        Err(format!(
+            "only the facility manager (configure role) may inhibit all terrain warning; role is {role:?}"
         ))
     } else if clock_ns.is_some_and(|clock| now_ns < clock) {
         Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
@@ -1349,7 +1646,12 @@ mod tests {
         assert_eq!(policy.max_start_ahead_ns, Some(13));
         assert_eq!(policy.max_extent_e7, Some(17));
         for net in oa_safety::net::NETS {
-            let expected = (net == NetId::ConflictAlert).then_some(11);
+            // The terrain net takes no clock limit: none is sourced (OA-CA-062).
+            let expected = match net {
+                NetId::ConflictAlert => Some(11),
+                NetId::Msaw => Some(oa_safety::inhibit::NO_DURATION_LIMIT),
+                _ => None,
+            };
             assert_eq!(
                 policy.max_duration_ns[oa_safety::net::net_index(net)],
                 expected
@@ -1357,7 +1659,11 @@ mod tests {
         }
         let bare = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\n";
         let preset = oa_ca::ca_preset_parse(bytes_of(bare), "ZAU").unwrap();
-        assert_eq!(policy_from_preset(Some(&preset)), inhibit_config_none());
+        // A preset gives the terrain net its no-limit slot and nothing else.
+        let mut expected = inhibit_config_none();
+        expected.max_duration_ns[oa_safety::net::net_index(NetId::Msaw)] =
+            Some(oa_safety::inhibit::NO_DURATION_LIMIT);
+        assert_eq!(policy_from_preset(Some(&preset)), expected);
     }
 
     fn bytes_of(b: &'static [u8]) -> &'static [u8] {
@@ -1677,14 +1983,14 @@ mod tests {
 
     fn pending_end(id: u32, end_ns: i64) -> EndedControl {
         EndedControl {
-            audit: Some(PairEnd {
+            audit: Some(EndAudit::Pair(PairEnd {
                 reason: EndReason::Expired,
                 principal: 51,
                 addr_a: 1,
                 addr_b: 2,
                 alert_start_ns: 0,
                 start_ns: 0,
-            }),
+            })),
             ..ended_at(id, end_ns)
         }
     }

@@ -204,6 +204,11 @@ pub enum LogInput {
     },
     /// One special use area set active or inactive (OA-DSP-136).
     Sua(SuaCommand),
+    /// The SHA-256 of the adapted terrain volume file the run was given (OA-CA-062), logged before
+    /// the first step so a replay given other volumes, or none, is refused by name.
+    TerrainVolumes {
+        sha256: [u8; 32],
+    },
     /// The SHA-256 of the radar site table the run was given and whether registration is on
     /// (OA-REG-098), logged before the first step so a replay given another table, none, or the
     /// other setting is refused by name. Written only by a run that has radar.
@@ -429,6 +434,10 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.u32(*lag);
             37
         }
+        LogInput::TerrainVolumes { sha256 } => {
+            enc.raw(sha256);
+            38
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -575,6 +584,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
             work_cap: dec.u16()?,
         }),
         37 => LogInput::LogBehind { lag: dec.u32()? },
+        38 => LogInput::TerrainVolumes { sha256: dec.arr()? },
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
 }
@@ -1300,6 +1310,10 @@ pub fn apply_with(
                 .map(|()| format!("sua file {}", oa_sha256::to_hex(sha256))),
         ),
         LogInput::Sua(command) => apply_sua(runtime, command),
+        LogInput::TerrainVolumes { sha256 } => done_evidence(
+            crate::runtime::regional_check_terrain_volumes(runtime, sha256)
+                .map(|()| format!("terrain volumes {}", oa_sha256::to_hex(sha256))),
+        ),
         LogInput::RadarSetup {
             sha256,
             registration,
@@ -2436,6 +2450,7 @@ fn is_setup_record(input: &LogInput) -> bool {
             | LogInput::CodeBank { .. }
             | LogInput::RadarSetup { .. }
             | LogInput::SuaFile { .. }
+            | LogInput::TerrainVolumes { .. }
             | LogInput::SetPosition { .. }
             | LogInput::EnableSyntheticMsaw
             | LogInput::EnableMsaw { .. }

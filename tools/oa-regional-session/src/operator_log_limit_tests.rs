@@ -137,11 +137,6 @@ fn control_lines() -> Vec<(&'static str, String, String)> {
             format!("1 operate 60 0 60000 {SQUARE} EXERCISE"),
         ),
         (
-            "TERRAIN_INHIBIT",
-            "TERRAIN_INHIBIT".into(),
-            format!("1 operate 60 0 60000 {SQUARE} EXERCISE"),
-        ),
-        (
             "CA_REMOVE",
             "CA_REMOVE".into(),
             "1 operate group 1 EXERCISE".into(),
@@ -149,15 +144,15 @@ fn control_lines() -> Vec<(&'static str, String, String)> {
     ]
 }
 
-// Derivation: each of the four control verbs is padded with white space after the verb to 128,
+// Derivation: each of the three control verbs is padded with white space after the verb to 128,
 // 129 and 1,024 bytes and typed into a session writing an input log. The console takes all
 // three sizes. The command reaches the log as a structured alert-control record (principal,
 // time, reason of at most 32 bytes, request), never as console text, so the log's 128-byte
 // console bound does not see it; only the overlay text the console shows (cut to 128 characters)
 // is console text. The log therefore holds, per line, one alert-control
-// record and one console record (24 of the 63 records measured; the rest are the audit start and
+// record and one console record (18 of the 54 records measured; the rest are the audit start and
 // the five cutoffs), and does not stop, and the
-// replay equals the live evidence. The stock facility policy refuses all four verbs with its reason;
+// replay equals the live evidence. The stock facility policy refuses all three verbs with its reason;
 // a refused command is logged exactly as an accepted one (the record is made before the decision).
 // REQ: OA-REG-078
 #[test]
@@ -182,7 +177,7 @@ fn a_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_the_same_ev
     let summary = runner.log.take().unwrap().finish();
     assert_eq!(summary.stop, None, "the log did not stop");
     assert_eq!(summary.unlogged, 0);
-    assert_eq!(summary.records, 63);
+    assert_eq!(summary.records, 54);
     let replayed = replay_input_log(
         &log,
         &crate::cli::ModelSource::Synthetic,

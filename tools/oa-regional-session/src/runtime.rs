@@ -420,6 +420,8 @@ pub struct RegionalRuntime {
     /// The digest of the special use area file the run loaded (OA-DSP-136); `None` when it gave
     /// none, and then no area is drawn and nothing is logged.
     sua_sha256: Option<[u8; 32]>,
+    /// The digest of the adapted terrain volume file the session was given (OA-CA-062).
+    terrain_volumes_sha256: Option<[u8; 32]>,
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
@@ -753,6 +755,7 @@ impl RegionalRuntime {
             wake: self.wake.clone(),
             code_bank_sha256: self.code_bank_sha256,
             sua_sha256: self.sua_sha256,
+            terrain_volumes_sha256: self.terrain_volumes_sha256,
             log_stopped: self.log_stopped,
             log_behind: self.log_behind,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
@@ -3358,6 +3361,46 @@ pub(crate) fn regional_check_sua_file(
     }
 }
 
+/// Gives the session the facility's adapted terrain volumes (OA-CA-062), the only areas a terrain
+/// inhibit may name. Called once, before the first frame; without it `TERRAIN_INHIBIT` is refused
+/// for every volume number.
+pub fn regional_enable_terrain_volumes(
+    runtime: &mut RegionalRuntime,
+    config: &crate::terrain_volumes::TerrainVolumesConfig,
+) -> Result<(), String> {
+    if runtime.terrain_volumes_sha256.is_some() {
+        return Err("terrain volumes are already set".into());
+    }
+    surveillance::surveillance_enable_terrain_volumes(&mut runtime.surveillance, config.volumes())?;
+    runtime.terrain_volumes_sha256 = Some(config.sha256());
+    Ok(())
+}
+
+/// The digest of the terrain volume file, `None` when the run loaded none.
+pub fn regional_terrain_volumes_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    runtime.terrain_volumes_sha256
+}
+
+/// Checks the digest of the terrain volume file a log was written under against this session's. A
+/// session with none, or another file, refuses and names both.
+pub(crate) fn regional_check_terrain_volumes(
+    runtime: &RegionalRuntime,
+    logged: &[u8; 32],
+) -> Result<(), String> {
+    match runtime.terrain_volumes_sha256 {
+        Some(own) if own == *logged => Ok(()),
+        Some(own) => Err(format!(
+            "the log was written under terrain volumes {} and this session was given {}",
+            oa_sha256::to_hex(logged),
+            oa_sha256::to_hex(&own)
+        )),
+        None => Err(format!(
+            "the log was written under terrain volumes {} and this session was given none",
+            oa_sha256::to_hex(logged)
+        )),
+    }
+}
+
 /// Takes one special use area command on the session's entry chain, then sets the area's status,
 /// so the next frame draws it or not. Refused, unaudited, when the session keeps no chain. See
 /// [`crate::sua`].
@@ -3560,12 +3603,6 @@ pub fn regional_sector_plan(
         None => Err(crate::sectors::NOT_CONFIGURED.to_owned()),
         Some(sectors) => sectors.plan_of(request, &flight::flight_sector_facts(&runtime.flights)),
     }
-}
-
-/// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
-#[cfg(test)]
-pub(crate) fn regional_terrain_limit_for_test(runtime: &mut RegionalRuntime, limit_ns: i64) {
-    surveillance::surveillance_terrain_limit_for_test(&mut runtime.surveillance, limit_ns);
 }
 
 /// Returns the immutable validated capacities selected at construction.
@@ -3936,6 +3973,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         wake: None,
         code_bank_sha256: None,
         sua_sha256: None,
+        terrain_volumes_sha256: None,
         log_stopped: None,
         log_behind: None,
         views: Vec::with_capacity(profile.max_flights),
@@ -4538,6 +4576,17 @@ fn execute(
         .map_err(|_| "conflict probe workspace is unavailable")?
         .tally()
         .is_some();
+    // The flight status of each aircraft that holds a terrain inhibit, as the flight table has
+    // it after this cutoff's operations: the sweep of the frame ends an inhibit whose flight
+    // was active and no longer is.
+    let inhibited = surveillance::surveillance_inhibited_aircraft(&runtime.surveillance);
+    let status = inhibited
+        .into_iter()
+        .filter_map(|address| {
+            flight::address_flight_active(&runtime.flights, address).map(|active| (address, active))
+        })
+        .collect();
+    surveillance::surveillance_set_flight_status(&mut runtime.surveillance, status);
     let (mut surveillance, current_flight_views, corroborated_views, views, matched_gufis) = {
         let mut views = std::mem::take(&mut buffers.flight_views);
         let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));

@@ -421,6 +421,10 @@ pub struct Surveillance {
     ended_controls: Box<crate::alert_control::EndedControls>,
     /// The facility's alert-control limits from the issued preset; none without one.
     alert_policy: oa_safety::inhibit::InhibitConfig,
+    /// Whether the flight at each address that holds an aircraft inhibit is active, set by the
+    /// runtime before each frame from its flight table (row w4-27); an address not listed has no
+    /// status that can end.
+    flight_status: Vec<(u32, bool)>,
     seen: [Option<i64>; 5],
     down: [bool; 5],
     /// Per input source: events refused over its share of a cutoff since the start, and the receipt
@@ -1086,6 +1090,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         inhibits: Box::new(source.inhibits.as_ref().clone()),
         ended_controls: Box::new(source.ended_controls.as_ref().clone()),
         alert_policy: source.alert_policy,
+        flight_status: source.flight_status.clone(),
         seen: source.seen,
         down: source.down,
         input_refused: source.input_refused,
@@ -1808,6 +1813,9 @@ pub struct SurveillanceFrame {
     /// Per-alert acknowledgement/audit rows retained from the inhibition subsystem.
     pub ca_suppressed: Vec<oa_safety::inhibit::Suppressed>,
     pub ca_suppressed_overflow: u64,
+    /// The terrain inhibits in force, each with the volume, aircraft or function it covers and the
+    /// principal and reason it was made under: the same list at every position (OA-CA-062).
+    pub terrain_inhibits: Vec<crate::alert_control::PublishedInhibit>,
     pub msaw: Option<crate::msaw_bridge::RegionalMsawFrame>,
     pub msaw_markers: Option<oa_display::core::alert_markers::MarkerStats>,
     pub msaw_altitude_source_unknown: u32,
@@ -2621,6 +2629,7 @@ pub fn surveillance_new_with_profile_and_ca(
         inhibits: Box::new(inhibits_new()),
         ended_controls: Box::new(crate::alert_control::EndedControls::new()),
         alert_policy: crate::alert_control::policy_from_preset(preset.map(|(p, _)| p)),
+        flight_status: Vec::new(),
         seen: [None; 5],
         down: [false; 5],
         input_refused: [(0, 0); 5],
@@ -3357,16 +3366,54 @@ pub(crate) fn surveillance_clock_ns(s: &Surveillance) -> Option<i64> {
     s.previous_ns
 }
 
-/// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
-#[cfg(test)]
-pub(crate) fn surveillance_terrain_limit_for_test(s: &mut Surveillance, limit_ns: i64) {
-    if let Some(slot) = s
-        .alert_policy
-        .max_duration_ns
-        .get_mut(oa_safety::net::net_index(NetId::Msaw))
-    {
-        *slot = Some(limit_ns);
+/// Gives the session the facility's adapted terrain volumes, the only areas a terrain inhibit may
+/// name (OA-CA-062). Refused, with the reason, for a list the table does not take.
+pub(crate) fn surveillance_enable_terrain_volumes(
+    s: &mut Surveillance,
+    volumes: &[oa_safety::inhibit::AdaptedVolume],
+) -> Result<(), String> {
+    oa_safety::inhibit::inhibits_set_volumes(&mut s.inhibits, volumes)
+        .map_err(|e| format!("terrain volumes refused: {e:?}"))
+}
+
+/// The addresses that hold an aircraft terrain inhibit now: the ones whose flight status the
+/// runtime must read before the next frame.
+pub(crate) fn surveillance_inhibited_aircraft(s: &Surveillance) -> Vec<u32> {
+    oa_safety::inhibit::track_inhibits_slice(&s.inhibits)
+        .iter()
+        .map(|i| i.addr)
+        .collect()
+}
+
+/// Sets whether the flight at each of those addresses is active (OA-CA-062): the sweep of the
+/// next frame ends an aircraft inhibit whose flight was active and no longer is.
+pub(crate) fn surveillance_set_flight_status(s: &mut Surveillance, status: Vec<(u32, bool)>) {
+    s.flight_status = status;
+}
+
+/// Ends the aircraft terrain inhibits whose track the frame does not hold or whose flight's
+/// active status has ended; each end goes on the audit chain after the frame.
+fn sweep_aircraft_inhibits(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns: i64) {
+    if oa_safety::inhibit::track_inhibits_slice(&s.inhibits).is_empty() {
+        return;
     }
+    let live: Vec<oa_safety::inhibit::TrackLive> = tracks
+        .iter()
+        .map(|t| oa_safety::inhibit::TrackLive {
+            addr: t.address,
+            active: s
+                .flight_status
+                .iter()
+                .find(|(address, _)| *address == t.address)
+                .is_none_or(|(_, active)| *active),
+        })
+        .collect();
+    crate::alert_control::end_aircraft_inhibits(
+        &mut s.inhibits,
+        &mut s.ended_controls,
+        &live,
+        now_ns,
+    );
 }
 
 /// Puts the end of each pair suppression that ran out or lost its alert on the audit chain.
@@ -5992,6 +6039,7 @@ fn track_nets(
     ),
     String,
 > {
+    sweep_aircraft_inhibits(s, tracks, time_ns);
     let msaw = msaw_stage(s, time_ns, msaw_rows);
     let msaw = msaw.transpose()?;
     let ca_mark = stage_clock::enter(Stage::ConflictAlert);
@@ -8165,6 +8213,7 @@ fn surveillance_finish_with_policy(
         ca_altitude_lost,
         ca_suppressed,
         ca_suppressed_overflow,
+        terrain_inhibits: crate::alert_control::published_terrain_inhibits(&s.inhibits),
         msaw,
         msaw_markers,
         msaw_altitude_source_unknown,

@@ -897,6 +897,12 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
             let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
             text.replace_range(i..to, "");
         }
+        // The list of terrain inhibits in force is a new frame field (OA-CA-062); the excerpt has
+        // none, so the digest is taken without it and no recorded value moves.
+        while let Some(i) = text.find("terrain_inhibits: [") {
+            let to = i + text[i..].find("], ").unwrap() + "], ".len();
+            text.replace_range(i..to, "");
+        }
         digest.update(text.as_bytes()).expect("short message");
     }
     oa_sha256::to_hex(&digest.finalize())

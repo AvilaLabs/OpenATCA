@@ -14,7 +14,7 @@ use oa_audit_core::Role;
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
 use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
 use oa_hold::{Efc, Leg, Turn};
-use oa_safety::inhibit::GroupSuppressPurpose;
+use oa_safety::inhibit::{GroupSuppressPurpose, TrackCase};
 
 /// Most members or vertices one alert-control command may carry in the log.
 const MAX_LIST: usize = 1024;
@@ -122,6 +122,8 @@ fn kind_tag(kind: AlertControlKind) -> u8 {
         AlertControlKind::Group => 1,
         AlertControlKind::Area => 2,
         AlertControlKind::Terrain => 3,
+        AlertControlKind::TerrainAircraft => 4,
+        AlertControlKind::TerrainAll => 5,
     }
 }
 
@@ -131,6 +133,8 @@ fn kind_from(tag: u8) -> Result<AlertControlKind, CodecError> {
         1 => AlertControlKind::Group,
         2 => AlertControlKind::Area,
         3 => AlertControlKind::Terrain,
+        4 => AlertControlKind::TerrainAircraft,
+        5 => AlertControlKind::TerrainAll,
         _ => return Err(CodecError::UnknownTag("control kind", tag)),
     })
 }
@@ -177,22 +181,17 @@ fn encode_request(enc: &mut Enc, request: &AlertControlRequest) -> Result<(), Co
             enc.i32(*alt_high_ft);
             enc.i64(*duration_ns);
         }
-        AlertControlRequest::TerrainInhibit {
-            vertices,
-            alt_low_ft,
-            alt_high_ft,
-            duration_ns,
-        } => {
-            enc.u8(4);
-            put_count(enc, vertices.len())?;
-            for (lat, lon) in vertices {
-                enc.i32(*lat);
-                enc.i32(*lon);
-            }
-            enc.i32(*alt_low_ft);
-            enc.i32(*alt_high_ft);
-            enc.i64(*duration_ns);
+        // Tag 4 was the terrain inhibit of a free-form area; a log of it is refused.
+        AlertControlRequest::TerrainVolume { volume } => {
+            enc.u8(5);
+            enc.u32(*volume);
         }
+        AlertControlRequest::TerrainAircraft { addr, case } => {
+            enc.u8(6);
+            enc.u32(*addr);
+            enc.u8(case.tag());
+        }
+        AlertControlRequest::TerrainAll => enc.u8(7),
         AlertControlRequest::Remove { kind, id } => {
             enc.u8(3);
             enc.u8(kind_tag(*kind));
@@ -244,19 +243,15 @@ fn decode_request(dec: &mut Dec<'_>) -> Result<AlertControlRequest, CodecError> 
             kind: kind_from(dec.u8()?)?,
             id: dec.u32()?,
         },
-        4 => {
-            let count = get_count(dec, MAX_LIST)?;
-            let mut vertices = Vec::new();
-            for _ in 0..count {
-                vertices.push((dec.i32()?, dec.i32()?));
-            }
-            AlertControlRequest::TerrainInhibit {
-                vertices,
-                alt_low_ft: dec.i32()?,
-                alt_high_ft: dec.i32()?,
-                duration_ns: dec.i64()?,
-            }
-        }
+        5 => AlertControlRequest::TerrainVolume { volume: dec.u32()? },
+        6 => AlertControlRequest::TerrainAircraft {
+            addr: dec.u32()?,
+            case: {
+                let tag = dec.u8()?;
+                TrackCase::from_tag(tag).ok_or(CodecError::UnknownTag("terrain case", tag))?
+            },
+        },
+        7 => AlertControlRequest::TerrainAll,
         _ => return Err(CodecError::UnknownTag("control request", tag)),
     })
 }

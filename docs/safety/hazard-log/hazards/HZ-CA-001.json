@@ -489,17 +489,17 @@
     {
       "requirement_id": "OA-CA-062",
       "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
-      "test_name": "a_terrain_inhibit_needs_a_facility_limit_shows_on_the_scope_and_ends"
-    },
-    {
-      "requirement_id": "OA-CA-062",
-      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
       "test_name": "a_claimed_role_must_be_the_role_the_registry_holds"
     },
     {
       "requirement_id": "OA-CA-062",
       "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
       "test_name": "a_removal_names_the_kind_of_the_control_it_ends"
+    },
+    {
+      "requirement_id": "OA-CA-062",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "only_the_facility_manager_inhibits_the_whole_terrain_warning_function"
     },
     {
       "requirement_id": "OA-CA-063",

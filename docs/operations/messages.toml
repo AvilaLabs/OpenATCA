@@ -6199,8 +6199,8 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 
 [[message]]
 id = "MSG-460"
-text = "facility policy sets no terrain inhibit duration limit; REPORT TO TECHNICIAN"
-condition = "the facility policy has no terrain inhibit duration limit (a configuration gap)"
+text = "facility policy permits no terrain inhibit; REPORT TO TECHNICIAN"
+condition = "the facility policy gives the terrain net no open-ended inhibit (a configuration gap)"
 next_action = "REPORT TO TECHNICIAN"
 source = "tools/oa-regional-session/src/alert_control.rs"
 failure = true
@@ -6278,7 +6278,7 @@ technician = false
 
 [[message]]
 id = "MSG-466"
-text = "CA_REMOVE takes pair, group, area or terrain"
+text = "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft or terrain-all"
 condition = "CA_REMOVE names another kind"
 next_action = "the text gives the kinds"
 source = "tools/oa-regional-session/src/ca_console.rs"
@@ -7100,6 +7100,112 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-543"
+text = "no adapted volume has that number; give a volume the facility adapted"
+condition = "a terrain inhibit names a volume the facility did not adapt"
+next_action = "the text says to give an adapted volume"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-544"
+text = "that volume is already inhibited; remove its inhibit first"
+condition = "a terrain inhibit names a volume that already has one"
+next_action = "the text says to remove the inhibit first"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-545"
+text = "that aircraft is already inhibited; remove its inhibit first"
+condition = "a terrain inhibit names an aircraft that already has one"
+next_action = "the text says to remove the inhibit first"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-546"
+text = "the aircraft address is zero; check the address"
+condition = "a terrain inhibit names address zero"
+next_action = "the text says to check the address"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-547"
+text = "the terrain warning function is already inhibited; remove its inhibit first"
+condition = "a whole-function inhibit is made while one is held"
+next_action = "the text says to remove the inhibit first"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-548"
+text = "the aircraft inhibit table is full; REPORT TO TECHNICIAN"
+condition = "the table of aircraft inhibits has no room (a capacity fault)"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-549"
+text = "the facility policy sets a duration limit on this net; REPORT TO TECHNICIAN"
+condition = "a terrain inhibit has no end but the policy sets a limit on the net (a configuration gap)"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-550"
+text = "only the facility manager (configure role) may inhibit all terrain warning; role is {role:?}"
+condition = "a principal without the configure role inhibits the whole terrain warning function"
+next_action = "the text names the role needed"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "crates/oa-display/src/core/interaction.rs"
 text = "NOT SENDABLE: "
@@ -7597,3 +7703,18 @@ changed = false
 no_action = false
 held = false
 technician = false
+
+[[label]]
+source = "tools/oa-regional-session/src/alert_control.rs"
+text = "terrain-aircraft"
+why = "the name of a control kind"
+
+[[label]]
+source = "tools/oa-regional-session/src/alert_control.rs"
+text = "terrain-all"
+why = "the name of a control kind"
+
+[[label]]
+source = "crates/oa-display/src/core/safety.rs"
+text = " NO END BY "
+why = "the scope's label for an inhibition with no end time, then the principal"

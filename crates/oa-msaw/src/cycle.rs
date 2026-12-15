@@ -9,7 +9,7 @@
 //!    (recording it), keeps one alert per track from first to last violating cycle and publishes
 //!    the net's state.
 
-use oa_safety::inhibit::{inhibit_suppress, InhibitTable};
+use oa_safety::inhibit::{inhibit_suppress_track, InhibitTable};
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
 use crate::calc::{
@@ -733,9 +733,10 @@ pub fn msaw_evaluate(
         };
         stats.violations = stats.violations.saturating_add(1);
         let (lat_e7, lon_e7) = pts.first().map_or((0, 0), |p| (p.lat_e7, p.lon_e7));
-        let s = inhibit_suppress(
+        let s = inhibit_suppress_track(
             inh,
             NetId::Msaw,
+            tr.addr,
             lat_e7,
             lon_e7,
             Some(alt_floor_ft(f64::from(tr.alt_ft))),
