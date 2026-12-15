@@ -7,16 +7,24 @@
 //! many records are on disk (the durable watermark). Nothing is dropped: a full channel makes the
 //! caller wait, and a failed sync is kept for the caller to read, which closes the log where it
 //! stands. See OA-REG-078 for what is durable when.
+//!
+//! The writes of the input log and its evidence go through the same channel (row w2-67), so the
+//! step makes no call on their files and the writer makes them in the order the step did. A write
+//! that fails is kept for the caller to read, as a failed sync is.
 
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
-/// Cutoffs the channel holds: ten seconds at one cutoff a second. A crash loses at most these and
-/// the one being synced.
+/// Cutoffs that may wait behind the one being synced: ten seconds at one cutoff a second. A crash
+/// loses at most these and the one being synced.
 pub const CHANNEL_CUTOFFS: usize = 10;
+
+/// Items the channel holds: the cutoffs, and between them the records, evidence lines and audit
+/// syncs. Past it the caller waits, as it does at [`CHANNEL_CUTOFFS`].
+const QUEUE_ITEMS: usize = 1024;
 
 /// The log is behind when more than this many earlier cutoffs are not yet on disk as the next one
 /// is written; it stops being behind when that count is back at [`CAUGHT_UP`] or fewer. One
@@ -28,6 +36,35 @@ pub const CAUGHT_UP: u64 = 1;
 /// One sync: runs on the writer thread, and is `Ok` when what it was made for is on disk.
 pub type SyncJob = Box<dyn FnOnce() -> io::Result<()> + Send + 'static>;
 
+/// Which write failed on the writer thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// A record of the log: the log holds the records written before it.
+    Record,
+    /// A line of the evidence.
+    Evidence,
+}
+
+/// What an item of the channel is.
+#[derive(Clone, Copy)]
+enum Work {
+    /// The sync of a cutoff, at which the log held `records` records.
+    Cutoff { records: u64 },
+    /// The sync of the entry audit chain.
+    Audit,
+    /// The write of the record whose digest is `tail`.
+    Record { tail: [u8; 32] },
+    /// The write of evidence.
+    Line,
+}
+
+/// One item of the channel. A7.2: cold struct.
+struct Item {
+    job: SyncJob,
+    work: Work,
+    queued: Instant,
+}
+
 /// What the writer thread publishes and the session reads.
 // A7.2: cold struct, size guard waived; one per log.
 struct Shared {
@@ -36,6 +73,14 @@ struct Shared {
     durable_records: AtomicU64,
     /// The first sync that failed, or the writer's panic: the log closes where it stands.
     failure: Mutex<Option<String>>,
+    /// The first write that failed.
+    write_failure: Mutex<Option<(Lost, String)>>,
+    /// Whether a record failed to be written: no later record is written and no later cutoff is
+    /// claimed, so the log stays a prefix.
+    record_lost: AtomicBool,
+    /// Records of the log written, and the digest of the last.
+    records_written: AtomicU64,
+    written_tail: Mutex<[u8; 32]>,
     /// Syncs of the entry audit chain that have finished (see [`SyncWriter::submit_audit`]).
     audit_done: AtomicU64,
     /// The queue time and the sync time of the cutoff last finished, nanoseconds (measurement).
@@ -59,6 +104,96 @@ impl Shared {
         drop(slot);
         self.done.notify_all();
     }
+
+    fn fail_write(&self, what: Lost, reason: String) {
+        if what == Lost::Record {
+            self.record_lost.store(true, Ordering::Release);
+        }
+        self.write_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert((what, reason));
+        self.wake();
+    }
+
+    fn write_failure(&self) -> Option<(Lost, String)> {
+        self.write_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Wakes a waiter, under its lock, so it cannot miss this between its check and its wait.
+    fn wake(&self) {
+        drop(self.failure.lock().unwrap_or_else(PoisonError::into_inner));
+        self.done.notify_all();
+    }
+
+    /// Runs one item and publishes what it did.
+    fn run(&self, item: Item) {
+        let Item { job, work, queued } = item;
+        let record_lost = self.record_lost.load(Ordering::Acquire);
+        // After a failed sync nothing more is claimed durable, and after a record that was not
+        // written no record follows it; the queue is still emptied, so no caller waits on a full
+        // channel. Evidence is written whatever failed, as the lines that say where the log
+        // stopped are.
+        let skip = match work {
+            Work::Cutoff { .. } => record_lost || self.failure().is_some(),
+            Work::Audit => self.failure().is_some(),
+            Work::Record { .. } => record_lost,
+            Work::Line => false,
+        };
+        if skip {
+            return;
+        }
+        let started = Instant::now();
+        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+            Ok(outcome) => outcome.map_err(|error| error.to_string()),
+            Err(_) => Err("the sync worker panicked".into()),
+        };
+        let timing = || {
+            let queue_ns = crate::wait_split::ns_between(queued, started);
+            self.last_queue_ns.store(queue_ns, Ordering::Relaxed);
+            let sync_ns = crate::wait_split::since_ns(started);
+            self.last_sync_ns.store(sync_ns, Ordering::Relaxed);
+        };
+        match (work, outcome) {
+            (Work::Cutoff { records }, Ok(())) => {
+                timing();
+                self.durable_records.store(records, Ordering::Release);
+                self.durable_cutoffs.fetch_add(1, Ordering::Release);
+                self.wake();
+            }
+            (Work::Audit, Ok(())) => {
+                timing();
+                self.audit_done.fetch_add(1, Ordering::Release);
+                self.wake();
+            }
+            (Work::Record { tail }, Ok(())) => {
+                *self
+                    .written_tail
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = tail;
+                self.records_written.fetch_add(1, Ordering::Release);
+            }
+            (Work::Line, Ok(())) => {}
+            (Work::Cutoff { .. } | Work::Audit, Err(reason)) => self.fail(reason),
+            (Work::Record { .. }, Err(reason)) => self.fail_write(Lost::Record, reason),
+            (Work::Line, Err(reason)) => self.fail_write(Lost::Evidence, reason),
+        }
+    }
+}
+
+/// What the writer has written of the log, for the jobs that follow a record. A7.2: cold struct.
+#[derive(Clone)]
+pub struct Written(Arc<Shared>);
+
+impl Written {
+    /// Whether record `record` (counted from 0) was not written and will not be.
+    pub fn lost(&self, record: u64) -> bool {
+        self.0.record_lost.load(Ordering::Acquire)
+            && record >= self.0.records_written.load(Ordering::Acquire)
+    }
 }
 
 /// How far behind the step the log was over the run, for the evidence.
@@ -71,7 +206,7 @@ pub struct BehindSummary {
     pub max_lag: u64,
     /// Whether it was still raised when the log closed.
     pub open_at_end: bool,
-    /// Cutoffs that found the channel full and waited for room.
+    /// Times a hand-over found the channel full and waited for room.
     pub full_waits: u64,
 }
 
@@ -88,7 +223,7 @@ pub struct Drained {
 
 /// The writer thread and the caller's side of it. A7.2: cold struct; one per log.
 pub struct SyncWriter {
-    send: Option<SyncSender<(SyncJob, u64, Instant, bool)>>,
+    send: Option<SyncSender<Item>>,
     shared: Arc<Shared>,
     handle: Option<std::thread::JoinHandle<()>>,
     requested: u64,
@@ -107,46 +242,19 @@ impl SyncWriter {
             last_queue_ns: AtomicU64::new(0),
             last_sync_ns: AtomicU64::new(0),
             failure: Mutex::new(None),
+            write_failure: Mutex::new(None),
+            record_lost: AtomicBool::new(false),
+            records_written: AtomicU64::new(0),
+            written_tail: Mutex::new([0; 32]),
             done: Condvar::new(),
         });
-        let (send, receive) = sync_channel::<(SyncJob, u64, Instant, bool)>(CHANNEL_CUTOFFS);
+        let (send, receive) = sync_channel::<Item>(QUEUE_ITEMS);
         let theirs = Arc::clone(&shared);
         let handle = std::thread::Builder::new()
             .name("input-log-sync".into())
             .spawn(move || {
-                for (job, records, queued, audit) in receive {
-                    if theirs.failure().is_some() {
-                        // After a failure nothing more is claimed durable; the queue is emptied
-                        // so no caller waits on a full channel.
-                        continue;
-                    }
-                    let started = Instant::now();
-                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                    let queue_ns = crate::wait_split::ns_between(queued, started);
-                    let sync_ns = crate::wait_split::since_ns(started);
-                    match outcome {
-                        Ok(Ok(())) => {
-                            theirs.last_queue_ns.store(queue_ns, Ordering::Relaxed);
-                            theirs.last_sync_ns.store(sync_ns, Ordering::Relaxed);
-                            if audit {
-                                theirs.audit_done.fetch_add(1, Ordering::Release);
-                            } else {
-                                theirs.durable_records.store(records, Ordering::Release);
-                                theirs.durable_cutoffs.fetch_add(1, Ordering::Release);
-                            }
-                            // Wake under the lock, so a waiter cannot miss it between its check
-                            // and its wait.
-                            drop(
-                                theirs
-                                    .failure
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner),
-                            );
-                            theirs.done.notify_all();
-                        }
-                        Ok(Err(error)) => theirs.fail(error.to_string()),
-                        Err(_) => theirs.fail("the sync worker panicked".into()),
-                    }
+                for item in receive {
+                    theirs.run(item);
                 }
             })?;
         Ok(Self {
@@ -161,37 +269,122 @@ impl SyncWriter {
     }
 
     /// Hands `job` over for the cutoff at which the log holds `records` records, and returns the
-    /// cutoff's number (counting from 1). A full channel makes this wait for room, and is counted:
-    /// nothing is dropped. `Err` when the writer has stopped.
+    /// cutoff's number (counting from 1). With [`CHANNEL_CUTOFFS`] cutoffs waiting behind the one
+    /// being synced this waits for room, and is counted: nothing is dropped. `Err` when the writer
+    /// has stopped.
     pub fn submit(&mut self, job: SyncJob, records: u64) -> Result<u64, String> {
-        let Some(send) = self.send.as_ref() else {
-            return Err("the sync writer is finished".into());
-        };
-        match send.try_send((job, records, Instant::now(), false)) {
-            Ok(()) => {}
-            Err(TrySendError::Full(item)) => {
-                self.behind.full_waits = self.behind.full_waits.saturating_add(1);
-                send.send(item)
-                    .map_err(|_| "the sync writer stopped".to_string())?;
-            }
-            Err(TrySendError::Disconnected(_)) => return Err("the sync writer stopped".into()),
+        let mut waited = false;
+        if self.lag() > CHANNEL_CUTOFFS as u64 {
+            waited = true;
+            self.behind.full_waits = self.behind.full_waits.saturating_add(1);
+            self.wait_for_room();
         }
+        self.hand(job, Work::Cutoff { records }, waited)?;
         self.requested = self.requested.saturating_add(1);
         Ok(self.requested)
     }
 
-    /// Hands over the sync of the entry audit chain's file(s) for the records an input wrote, and
-    /// returns its number among the audit syncs (counting from 1). It runs after every sync handed
-    /// over before it, so the input's own record is on disk first. It is not a cutoff: it does not
-    /// count toward the lag or the durable cutoffs. A full channel makes this wait for room.
-    pub fn submit_audit(&mut self, job: SyncJob) -> Result<u64, String> {
+    /// Waits until the cutoffs behind the one being synced leave room, or the writer can finish
+    /// no more of them.
+    fn wait_for_room(&self) {
+        let mut slot = self
+            .shared
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while self.lag() > CHANNEL_CUTOFFS as u64
+            && slot.is_none()
+            && !self.shared.record_lost.load(Ordering::Acquire)
+            && !self.handle.as_ref().is_some_and(|h| h.is_finished())
+        {
+            slot = self
+                .shared
+                .done
+                .wait_timeout(slot, std::time::Duration::from_millis(50))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Sends one item. A full channel makes this wait for room, counted unless `waited` says this
+    /// hand-over is counted already.
+    fn hand(&mut self, job: SyncJob, work: Work, waited: bool) -> Result<(), String> {
         let Some(send) = self.send.as_ref() else {
             return Err("the sync writer is finished".into());
         };
-        send.send((job, 0, Instant::now(), true))
-            .map_err(|_| "the sync writer stopped".to_string())?;
+        let item = Item {
+            job,
+            work,
+            queued: Instant::now(),
+        };
+        match send.try_send(item) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(item)) => {
+                if !waited {
+                    self.behind.full_waits = self.behind.full_waits.saturating_add(1);
+                }
+                send.send(item)
+                    .map_err(|_| "the sync writer stopped".to_string())
+            }
+            Err(TrySendError::Disconnected(_)) => Err("the sync writer stopped".into()),
+        }
+    }
+
+    /// Hands over the sync of the entry audit chain's file(s) for the records an input wrote, and
+    /// returns its number among the audit syncs (counting from 1). It runs after every item handed
+    /// over before it, so the input's own record is written first. It is not a cutoff: it does not
+    /// count toward the lag or the durable cutoffs. A full channel makes this wait for room.
+    pub fn submit_audit(&mut self, job: SyncJob) -> Result<u64, String> {
+        self.hand(job, Work::Audit, false)?;
         self.audit_requested = self.audit_requested.saturating_add(1);
         Ok(self.audit_requested)
+    }
+
+    /// Hands over the write of one record of the log, whose digest is `tail`.
+    pub fn submit_record(&mut self, job: SyncJob, tail: [u8; 32]) -> Result<(), String> {
+        self.hand(job, Work::Record { tail }, false)
+    }
+
+    /// Hands over a write of the evidence.
+    pub fn submit_line(&mut self, job: SyncJob) -> Result<(), String> {
+        self.hand(job, Work::Line, false)
+    }
+
+    /// The log held `records` records, the last with digest `tail`, when its writes began to come
+    /// here. Called before the first of them.
+    pub fn start_at(&mut self, records: u64, tail: [u8; 32]) {
+        self.shared
+            .records_written
+            .store(records, Ordering::Release);
+        *self
+            .shared
+            .written_tail
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = tail;
+    }
+
+    /// The first write that failed, if any.
+    pub fn write_failure(&self) -> Option<(Lost, String)> {
+        self.shared.write_failure()
+    }
+
+    /// When a record failed to be written: the records the log holds, and the digest of the last.
+    pub fn records_kept(&self) -> Option<(u64, [u8; 32])> {
+        self.shared.record_lost.load(Ordering::Acquire).then(|| {
+            (
+                self.shared.records_written.load(Ordering::Acquire),
+                *self
+                    .shared
+                    .written_tail
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            )
+        })
+    }
+
+    /// What the writer has written, for a job that runs after a record's.
+    pub fn written(&self) -> Written {
+        Written(Arc::clone(&self.shared))
     }
 
     /// Earlier cutoffs not yet on disk, as of now; call it before [`SyncWriter::submit`] for the
@@ -237,7 +430,7 @@ impl SyncWriter {
 
     /// Waits until cutoff `cutoff` is on disk. `Err` is the failure that came first.
     pub fn wait_for(&self, cutoff: u64) -> Result<(), String> {
-        self.wait_on(&self.shared.durable_cutoffs, cutoff)
+        self.wait_on(&self.shared.durable_cutoffs, cutoff, true)
     }
 
     /// Where audit sync number `audit` stands, without waiting: `None` while it is queued or
@@ -257,10 +450,11 @@ impl SyncWriter {
 
     /// Waits until audit sync number `audit` has run. `Err` is the failure that came first.
     pub fn wait_for_audit(&self, audit: u64) -> Result<(), String> {
-        self.wait_on(&self.shared.audit_done, audit)
+        self.wait_on(&self.shared.audit_done, audit, false)
     }
 
-    fn wait_on(&self, counter: &AtomicU64, cutoff: u64) -> Result<(), String> {
+    /// `of_log` is whether a record that was not written ends the wait, as it does for a cutoff.
+    fn wait_on(&self, counter: &AtomicU64, cutoff: u64, of_log: bool) -> Result<(), String> {
         let mut slot = self
             .shared
             .failure
@@ -280,6 +474,9 @@ impl SyncWriter {
             if let Some(reason) = slot.clone() {
                 return Err(reason);
             }
+            if let Some((Lost::Record, reason)) = self.shared.write_failure().filter(|_| of_log) {
+                return Err(reason);
+            }
             if self.handle.as_ref().is_some_and(|h| h.is_finished()) {
                 return Err("the sync writer stopped".into());
             }
@@ -293,7 +490,7 @@ impl SyncWriter {
         }
     }
 
-    /// Closes the channel, lets every queued sync run and joins the thread. What was durable is
+    /// Closes the channel, lets every queued write and sync run and joins the thread. What was durable is
     /// read after the join, so it is final.
     pub fn finish(&mut self) -> Drained {
         self.send = None;

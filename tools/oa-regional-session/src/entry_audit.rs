@@ -57,6 +57,7 @@ pub(crate) fn append_receipt(
     // counts: a gap states what was lost, and nothing a caller can do makes the log say less.
     let before = slot.gap.lost();
     let appending = std::time::Instant::now();
+    crate::step_io::stall_point(path, "audit-write");
     let result = oa_audit_log::shell::append_receipt_resuming(path, expected, event, &mut slot.gap);
     crate::wait_split::note_audit(crate::wait_split::since_ns(appending));
     // Cumulative, so the monitor sees each new loss however many gaps were closed before.

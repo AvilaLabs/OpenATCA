@@ -495,6 +495,7 @@ fn whole_nas(args: &Args) -> ExitCode {
         grade_files: args.grade_files,
         memory_series: args.memory_series,
         source_interval_ms: args.source_interval_ms,
+        hour_updates: oa_regional_measure::whole_nas_pace::HOUR_UPDATES,
         from_s: args.clip.from_s,
         to_s: args.clip.to_s,
         size: args.clip.size.unwrap_or(FRAME_SIZE),

@@ -55,6 +55,7 @@ use crate::whole_nas_pace::{
     sample_margin_ns, Pacer, RealAdaptation, HOUR_HEADER, HOUR_UPDATES, MARGINS_HEADER,
 };
 use crate::whole_nas_record::DayRecorder;
+use crate::whole_nas_writer::RecordWriter;
 use oa_regional_session::probe_cycle::{AlertStatus, ProbeTarget};
 
 use std::fs;
@@ -444,6 +445,9 @@ pub struct WholeNasConfig {
     /// conflict probe predicts from a track no older than the larger of 5 s and twice this
     /// (OA-REG-073). The default is live ADS-B at 1 s.
     pub source_interval_ms: i64,
+    /// Updates in one hourly record line and one hourly track file; a test makes it small to
+    /// reach the hour's writes in a short run.
+    pub hour_updates: usize,
 }
 
 impl Default for WholeNasConfig {
@@ -465,6 +469,7 @@ impl Default for WholeNasConfig {
             grade_files: false,
             memory_series: false,
             source_interval_ms: oa_regional_session::route::LIVE_ADSB_INTERVAL_MS,
+            hour_updates: HOUR_UPDATES,
         }
     }
 }
@@ -704,6 +709,8 @@ struct Stepper<'a> {
     /// Parallel pairs the final monitor runs on in a real-adaptation run; 0 otherwise.
     real_pairs: usize,
     commands: Option<Commands>,
+    /// Makes every write of the run's records, so the step makes none (row w2-67).
+    writer: RecordWriter,
     recorder: Option<DayRecorder>,
     series: Option<Series>,
     safety: [u8; 32],
@@ -715,6 +722,23 @@ struct Stepper<'a> {
 }
 
 impl Stepper<'_> {
+    /// Hands the writer one line for stderr; `label` names it to the test stall point.
+    fn say(
+        writer: &mut RecordWriter,
+        config: &WholeNasConfig,
+        label: &'static str,
+        line: String,
+    ) -> Result<(), String> {
+        let dir = config.record.clone();
+        writer.send(move || {
+            if let Some(dir) = dir {
+                oa_regional_session::step_io::stall_point(&dir, label);
+            }
+            eprintln!("{line}");
+            Ok(())
+        })
+    }
+
     /// Appends the memory sample of update `second` to `memory-series.tsv`: the runtime's tables
     /// and what this run holds beside it, each by name.
     fn write_series(&mut self, second: u32) -> Result<(), String> {
@@ -752,7 +776,7 @@ impl Stepper<'_> {
         if let Some(recorder) = &self.recorder {
             recorder.memory_rows(&mut rows);
         }
-        series.write(second, &rows)
+        series.write(second, &rows, &mut self.writer)
     }
 
     /// Appends the record of every full hour of updates not yet written, and with `last` the
@@ -774,8 +798,9 @@ impl Stepper<'_> {
         let mut hourly = String::new();
         let mut taken = 0usize;
         while let Some(chunk) = self.updates.get(taken..) {
-            let n = if chunk.len() >= HOUR_UPDATES {
-                HOUR_UPDATES
+            let hour = config.hour_updates.max(1);
+            let n = if chunk.len() >= hour {
+                hour
             } else if last && !chunk.is_empty() {
                 chunk.len()
             } else {
@@ -805,25 +830,29 @@ impl Stepper<'_> {
             } else {
                 body
             };
-            append_record(&dir.join(name), &text)?;
+            append_later(&mut self.writer, dir.join(name), text)?;
         }
         if let Some(commands) = self.commands.as_mut() {
             let rows = commands.new_rows();
             if !rows.is_empty() {
-                append_record(&dir.join("commands.csv"), &rows)?;
+                append_later(&mut self.writer, dir.join("commands.csv"), rows)?;
             }
             commands.drop_written();
-            let (files, window) = commands.window();
             let head = if fresh { LOG_HEADER } else { "" };
-            append_record(
-                &dir.join("input-log.tsv"),
-                &format!(
-                    "{head}{}\t{}\t{files}\t{window}\t{}\n",
-                    self.hourly_written,
-                    commands.log_bytes(),
-                    commands.audit_bytes()
-                ),
-            )?;
+            let (path, disk) = (dir.join("input-log.tsv"), commands.disk());
+            let first = self.hourly_written;
+            // The writer lists the chunks and sizes the audit chain, as it writes the line.
+            self.writer.send(move || {
+                let (files, window) = disk.window();
+                append_record(
+                    &path,
+                    &format!(
+                        "{head}{first}\t{}\t{files}\t{window}\t{}\n",
+                        disk.log_bytes(),
+                        disk.audit_bytes()
+                    ),
+                )
+            })?;
         }
         self.updates.drain(..taken);
         self.hourly_written += taken;
@@ -854,7 +883,10 @@ impl Stepper<'_> {
             self.sampler = Some(sampler);
         }
         if let (true, Some(dir)) = (self.config.grade_files, self.config.record.as_deref()) {
-            self.recorder = Some(DayRecorder::start(dir)?);
+            self.recorder = Some(DayRecorder::start(
+                dir,
+                u32::try_from(self.config.hour_updates).unwrap_or(u32::MAX),
+            )?);
         }
         if let (true, Some(dir)) = (self.config.memory_series, self.config.record.as_deref()) {
             self.series = Some(Series::create(dir)?);
@@ -958,14 +990,15 @@ impl Stepper<'_> {
         };
         // A paced update past its deadline is said at once, not only in the hourly record.
         if self.config.pace && sample_margin_ns(&update) < 0 {
-            eprintln!(
+            let line = format!(
                 "MISSED DEADLINE second {second} late {} ms step {} ms",
                 ms(update.late_ns),
                 ms(update.step_ns)
             );
+            Self::say(&mut self.writer, self.config, "stderr-missed", line)?;
         }
         if self.config.progress && index % 10 == 0 {
-            eprintln!(
+            let line = format!(
                 "second {second} wall {:.0} s tracks {} events {} update {} ms rss {} MiB",
                 self.started.elapsed().as_secs_f64(),
                 update.tracks,
@@ -973,11 +1006,12 @@ impl Stepper<'_> {
                 ms(update.update_ns()),
                 update.peak_rss_kib / 1024
             );
+            Self::say(&mut self.writer, self.config, "stderr-progress", line)?;
         }
         self.stats.add(&update);
         self.updates.push(update);
         if let Some(recorder) = self.recorder.as_mut() {
-            recorder.update(index, &frame)?;
+            recorder.update(index, &frame, &mut self.writer)?;
         }
         // After the update is measured, and before the next feed's clock starts.
         if let Some(writer) = self.frames.as_mut() {
@@ -988,7 +1022,7 @@ impl Stepper<'_> {
                 live_tracks: update.tracks,
                 ca_open: &frame.surveillance.ca_open,
             };
-            writer.after_update(runtime, self.stats.count(), &row)?;
+            writer.after_update(runtime, self.stats.count(), &row, &mut self.writer)?;
         }
         if Series::due(index) {
             self.write_series(index)?;
@@ -1116,6 +1150,7 @@ pub fn run_whole_nas_events_marked(
         pacer: Pacer::default(),
         real_pairs: 0,
         commands: None,
+        writer: RecordWriter::start()?,
         recorder: None,
         series: None,
         safety: [0; 32],
@@ -1171,6 +1206,10 @@ pub fn run_whole_nas_events_marked(
     };
     stage_clock::set_enabled(was_on);
     let summary = finished?;
+    // The commands still recording at the end of the feed are waited for and shown.
+    if let (Some(commands), Some(runtime)) = (stepper.commands.as_mut(), stepper.runtime.as_mut()) {
+        commands.show_recorded(runtime, None)?;
+    }
     stepper.write_hourly(true)?;
     // A feed with no report still builds the runtime, so that a manifest that cannot be read fails.
     if stepper.runtime.is_none() {
@@ -1181,6 +1220,13 @@ pub fn run_whole_nas_events_marked(
     };
     // Read before the memory probe, which clones the runtime and would add its copy.
     let peak_rss_kib = peak_rss_kib();
+    // Every record the run handed to its writer is on disk, or the run fails with why, before
+    // anything reads them.
+    let track_bytes = match stepper.recorder.take() {
+        Some(recorder) => recorder.finish(&mut stepper.writer)?,
+        None => 0,
+    };
+    stepper.writer.drain()?;
     let memory_tsv = match stepper.sampler.take() {
         Some(mut sampler) => {
             sampler.clone_probe(runtime)?;
@@ -1220,7 +1266,7 @@ pub fn run_whole_nas_events_marked(
             .take()
             .map(|commands| commands.finish(runtime)),
         safety_sha256: stepper.safety,
-        track_bytes: stepper.recorder.take().map_or(Ok(0), DayRecorder::finish)?,
+        track_bytes,
         plans: None,
         route_text: crate::whole_nas_plans::RouteTextReport {
             counts: runtime.nas_route_counts().clone(),
@@ -1860,10 +1906,22 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
     Ok(())
 }
 
+/// Hands `writer` an [`append_record`] of `text` to `path`.
+fn append_later(writer: &mut RecordWriter, path: PathBuf, text: String) -> Result<(), String> {
+    writer.send(move || append_record(&path, &text))
+}
+
 /// Appends `text` to the record file `path`, creating it; the path passes the sealed-path guard.
 fn append_record(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     oa_sealed::refuse(path).map_err(|e| format!("guarded output: {e}"))?;
+    if let Some(dir) = path.parent() {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        oa_regional_session::step_io::stall_point(
+            dir,
+            &format!("append-{}", name.unwrap_or_default()),
+        );
+    }
     // seal-allow: the guard refused this output name on the line above; the file is opened only to append
     let mut file = fs::OpenOptions::new()
         .create(true)

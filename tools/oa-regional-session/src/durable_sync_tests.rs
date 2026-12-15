@@ -6,7 +6,7 @@
 )]
 
 use super::*;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -181,4 +181,87 @@ fn a_panicking_sync_is_a_failed_sync() {
     assert!(writer.wait_for(1).is_err());
     assert!(writer.failure().is_some());
     let _ = writer.finish();
+}
+
+// Derivation: the second record's write fails. The first is held by the log; the third, handed
+// over behind the failure, is not written; the cutoff behind them is not claimed durable and a
+// wait for it returns the failure; a line handed over after all of it is still written.
+// REQ: OA-REG-097
+#[test]
+fn a_record_that_cannot_be_written_ends_the_log_and_the_evidence_goes_on() {
+    let mut writer = SyncWriter::start().unwrap();
+    let (first, second) = ([1; 32], [2; 32]);
+    writer.submit_record(done(), first).unwrap();
+    writer
+        .submit_record(Box::new(|| Err(io::Error::other("disk gone"))), second)
+        .unwrap();
+    let (third_ran, third) = mpsc::channel::<()>();
+    writer
+        .submit_record(
+            Box::new(move || {
+                let _ = third_ran.send(());
+                Ok(())
+            }),
+            [3; 32],
+        )
+        .unwrap();
+    let cutoff = writer.submit(done(), 3).unwrap();
+    let (line_ran, line) = mpsc::channel::<()>();
+    writer
+        .submit_line(Box::new(move || {
+            let _ = line_ran.send(());
+            Ok(())
+        }))
+        .unwrap();
+    line.recv_timeout(WAIT).unwrap();
+    assert_eq!(writer.wait_for(cutoff), Err("disk gone".to_string()));
+    assert_eq!(writer.records_kept(), Some((1, first)));
+    assert_eq!(
+        writer.write_failure(),
+        Some((Lost::Record, "disk gone".to_string()))
+    );
+    let written = writer.written();
+    assert_eq!((written.lost(0), written.lost(1)), (false, true));
+    assert!(third.try_recv().is_err(), "no record follows the lost one");
+    let drained = writer.finish();
+    assert_eq!((drained.durable_cutoffs, drained.failure), (0, None));
+}
+
+// Derivation: with the writer held on its first item, the channel takes QUEUE_ITEMS lines and the
+// next finds no room: it waits, is counted once, and runs with the others once the gate opens.
+// REQ: OA-REG-097
+#[test]
+fn a_channel_full_of_lines_makes_the_step_wait_and_counts_it() {
+    let mut writer = SyncWriter::start().unwrap();
+    let (job, open, started) = gated();
+    writer.submit_line(job).unwrap();
+    started.recv_timeout(WAIT).unwrap();
+    let ran = Arc::new(AtomicU64::new(0));
+    let line = |ran: &Arc<AtomicU64>| -> SyncJob {
+        let ran = Arc::clone(ran);
+        Box::new(move || {
+            ran.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    };
+    for _ in 0..QUEUE_ITEMS {
+        writer.submit_line(line(&ran)).unwrap();
+    }
+    let returned = Arc::new(AtomicBool::new(false));
+    let (flag, last) = (Arc::clone(&returned), line(&ran));
+    let handle = std::thread::spawn(move || {
+        writer.submit_line(last).unwrap();
+        flag.store(true, Ordering::SeqCst);
+        writer
+    });
+    let deadline = std::time::Instant::now() + Duration::from_millis(300);
+    while std::time::Instant::now() < deadline {
+        assert!(!returned.load(Ordering::SeqCst));
+        std::thread::yield_now();
+    }
+    open.send(()).unwrap();
+    let mut writer = handle.join().unwrap();
+    let drained = writer.finish();
+    assert_eq!(ran.load(Ordering::SeqCst), QUEUE_ITEMS as u64 + 1);
+    assert_eq!(drained.behind.full_waits, 1);
 }

@@ -1,6 +1,7 @@
 //! File-backed input log for a session run (shell). The log file is appended and flushed per
 //! record and fsynced per frame cutoff; beside it the run writes `<log>.evidence`, one line per
-//! record, which a replay from the log alone is checked against.
+//! record, which a replay from the log alone is checked against. With the group commit every
+//! call on these files is made by the writer thread (row w2-67).
 
 use crate::durable_sync::{Drained, SyncJob};
 use crate::fill_monitor::FillSample;
@@ -18,7 +19,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Records and bytes one file-backed log may hold (an hour of ticks is well inside both).
 const MAX_RECORDS: u64 = 1 << 24;
@@ -66,40 +67,140 @@ pub(crate) fn create_new(path: &Path) -> Result<File, String> {
 
 /// Where a log's bytes go: one file, or the rolling window of compressed chunks.
 // A7.2: cold enum, size guard waived; one per run.
-enum Sink {
-    Plain(File),
+enum LogFile {
+    Plain(File, PathBuf),
     Rolling(Box<Rolling>),
 }
 
-impl Write for Sink {
+impl LogFile {
+    /// The path its file operations are named under, for the test stall points.
+    fn scope(&self) -> &Path {
+        match self {
+            LogFile::Plain(_, path) => path,
+            LogFile::Rolling(rolling) => &rolling.config.dir,
+        }
+    }
+}
+
+impl Write for LogFile {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
-            Sink::Plain(file) => file.write(buf),
-            Sink::Rolling(rolling) => rolling.write(buf),
+            LogFile::Plain(file, path) => {
+                crate::step_io::stall_point(path, "input-log-write");
+                file.write(buf)
+            }
+            LogFile::Rolling(rolling) => rolling.write(buf),
         }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
-            Sink::Plain(file) => file.flush(),
-            Sink::Rolling(rolling) => rolling.flush(),
+            LogFile::Plain(file, _) => file.flush(),
+            LogFile::Rolling(rolling) => rolling.flush(),
         }
     }
 }
 
-impl Durable for Sink {
+impl Durable for LogFile {
     fn make_durable(&mut self) -> std::io::Result<()> {
         match self {
-            Sink::Plain(file) => file.sync_data(),
-            Sink::Rolling(rolling) => rolling.make_durable(),
+            LogFile::Plain(file, _) => file.sync_data(),
+            LogFile::Rolling(rolling) => rolling.make_durable(),
         }
     }
 
     fn prepare_sync(&mut self) -> std::io::Result<SyncJob> {
         match self {
-            Sink::Plain(file) => file.prepare_sync(),
-            Sink::Rolling(rolling) => rolling.prepare_sync(),
+            LogFile::Plain(file, _) => file.prepare_sync(),
+            LogFile::Rolling(rolling) => rolling.prepare_sync(),
         }
+    }
+}
+
+/// The lock of a file the step and the writer thread share: the writer holds it for each call it
+/// makes, and the step takes it only once the writer is drained.
+fn lock<T>(file: &Mutex<T>) -> MutexGuard<'_, T> {
+    file.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The log's side of its file: with a writer thread the bytes of each write are kept and handed to
+/// it, and the whole of a cutoff's sync is its job; without one they are written at once.
+// A7.2: cold struct, size guard waived; one per run.
+struct Sink {
+    file: Arc<Mutex<LogFile>>,
+    queued: bool,
+    /// The writes not yet taken for the writer, each as the log made it.
+    pending: Vec<Vec<u8>>,
+    /// The bytes the log's compressor holds, which never change: read once.
+    compressor: u64,
+}
+
+impl Sink {
+    fn new(file: LogFile) -> Self {
+        let compressor = match &file {
+            LogFile::Rolling(rolling) => rolling.gz.reserved_bytes() as u64,
+            LogFile::Plain(..) => 0,
+        };
+        Self {
+            file: Arc::new(Mutex::new(file)),
+            queued: false,
+            pending: Vec::new(),
+            compressor,
+        }
+    }
+}
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.queued {
+            self.pending.push(buf.to_vec());
+            return Ok(buf.len());
+        }
+        lock(&self.file).write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.queued {
+            return Ok(());
+        }
+        lock(&self.file).flush()
+    }
+}
+
+impl Durable for Sink {
+    fn make_durable(&mut self) -> std::io::Result<()> {
+        lock(&self.file).make_durable()
+    }
+
+    fn prepare_sync(&mut self) -> std::io::Result<SyncJob> {
+        if !self.queued {
+            return lock(&self.file).prepare_sync();
+        }
+        let file = Arc::clone(&self.file);
+        Ok(Box::new(move || {
+            let (sync, scope) = {
+                let mut file = lock(&file);
+                (file.prepare_sync()?, file.scope().to_path_buf())
+            };
+            crate::step_io::stall_point(&scope, "input-log-sync");
+            sync()
+        }))
+    }
+
+    fn set_queued(&mut self, queued: bool) {
+        self.queued = queued;
+    }
+
+    fn take_write(&mut self) -> Option<SyncJob> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let writes = std::mem::take(&mut self.pending);
+        let file = Arc::clone(&self.file);
+        Some(Box::new(move || {
+            let mut file = lock(&file);
+            writes.iter().try_for_each(|bytes| file.write_all(bytes))
+        }))
     }
 }
 
@@ -156,14 +257,14 @@ struct Rolling {
 /// log's chunk number.
 // A7.2: cold enum, size guard waived; one per run.
 enum EvidenceSink {
-    Plain(File),
+    Plain(File, PathBuf),
     Rolling(Box<RollingEvidence>),
 }
 
 impl EvidenceSink {
     fn sync_all(&self) -> std::io::Result<()> {
         match self {
-            EvidenceSink::Plain(file) => file.sync_all(),
+            EvidenceSink::Plain(file, _) => file.sync_all(),
             EvidenceSink::Rolling(rolling) => rolling.file.sync_all(),
         }
     }
@@ -172,15 +273,42 @@ impl EvidenceSink {
 impl Write for EvidenceSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
-            EvidenceSink::Plain(file) => file.write(buf),
+            EvidenceSink::Plain(file, path) => {
+                crate::step_io::stall_point(path, "evidence-write");
+                file.write(buf)
+            }
             EvidenceSink::Rolling(rolling) => rolling.write(buf),
         }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
-            EvidenceSink::Plain(file) => file.flush(),
+            EvidenceSink::Plain(file, _) => file.flush(),
             EvidenceSink::Rolling(rolling) => rolling.flush(),
+        }
+    }
+}
+
+/// The log's side of its evidence file, which the writer thread shares.
+// A7.2: cold struct, size guard waived; one per run.
+struct EvidenceOut {
+    file: Arc<Mutex<BufWriter<EvidenceSink>>>,
+    /// The bytes of the writer's buffer and of the compressor, which never change: read once.
+    buffer: u64,
+    compressor: u64,
+}
+
+impl EvidenceOut {
+    fn new(sink: EvidenceSink) -> Self {
+        let compressor = match &sink {
+            EvidenceSink::Rolling(rolling) => rolling.gz.reserved_bytes() as u64,
+            EvidenceSink::Plain(..) => 0,
+        };
+        let file = BufWriter::new(sink);
+        Self {
+            buffer: file.capacity() as u64,
+            compressor,
+            file: Arc::new(Mutex::new(file)),
         }
     }
 }
@@ -223,15 +351,18 @@ impl RollingEvidence {
         let now = self.chunk.load(Ordering::Relaxed);
         while self.index < now {
             let file = &mut self.file;
+            crate::step_io::stall_point(&self.dir, "evidence-write");
             self.gz.finish(&mut |bytes| file.write_all(bytes))?;
             self.index += 1;
             self.gz = oa_deflate::GzipWriter::new(1);
+            crate::step_io::stall_point(&self.dir, "evidence-create");
             self.file = create_new(&evidence_chunk_path(&self.dir, self.index))
                 .map_err(std::io::Error::other)?;
         }
         // The evidence of a chunk the log no longer holds goes with it.
         let oldest = self.oldest.load(Ordering::Relaxed);
         while self.first < oldest.min(self.index) {
+            crate::step_io::stall_point(&self.dir, "evidence-remove");
             std::fs::remove_file(evidence_chunk_path(&self.dir, self.first))?;
             self.first += 1;
         }
@@ -243,7 +374,11 @@ impl Write for RollingEvidence {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.follow()?;
         let file = &mut self.file;
-        self.gz.write(buf, &mut |bytes| file.write_all(bytes))?;
+        let dir = &self.dir;
+        self.gz.write(buf, &mut |bytes| {
+            crate::step_io::stall_point(dir, "evidence-write");
+            file.write_all(bytes)
+        })?;
         Ok(buf.len())
     }
 
@@ -273,11 +408,13 @@ impl Rolling {
     }
 
     fn emit(
+        dir: &Path,
         file: &mut File,
         written: &AtomicU64,
         chunk_compressed: &mut u64,
         bytes: &[u8],
     ) -> std::io::Result<()> {
+        crate::step_io::stall_point(dir, "input-log-write");
         written.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         *chunk_compressed = chunk_compressed.saturating_add(bytes.len() as u64);
         file.write_all(bytes)
@@ -285,10 +422,14 @@ impl Rolling {
 
     /// Ends the chunk, starts the next, and deletes the one that has left the window.
     fn roll(&mut self, sync_now: bool) -> std::io::Result<()> {
-        let (file, written, compressed) =
-            (&mut self.file, &self.written, &mut self.chunk_compressed);
+        let (dir, file, written, compressed) = (
+            &self.config.dir,
+            &mut self.file,
+            &self.written,
+            &mut self.chunk_compressed,
+        );
         self.gz
-            .finish(&mut |bytes| Self::emit(file, written, compressed, bytes))?;
+            .finish(&mut |bytes| Self::emit(dir, file, written, compressed, bytes))?;
         if sync_now {
             self.file.sync_data()?;
         }
@@ -298,6 +439,7 @@ impl Rolling {
         self.syncs = 0;
         (self.chunk_compressed, self.chunk_records, self.chunk_bytes) = (0, 0, 0);
         self.gz = oa_deflate::GzipWriter::new(1);
+        crate::step_io::stall_point(&self.config.dir, "input-log-create");
         self.file =
             create_new(&chunk_path(&self.config.dir, self.index)).map_err(std::io::Error::other)?;
         // Oldest first: past the window of `keep` chunks (the open one counts), then past the cap.
@@ -313,6 +455,7 @@ impl Rolling {
             let Some((old, _)) = self.closed.pop_front() else {
                 break;
             };
+            crate::step_io::stall_point(&self.config.dir, "input-log-remove");
             std::fs::remove_file(chunk_path(&self.config.dir, old))?;
             self.oldest.store(old + 1, Ordering::Relaxed);
         }
@@ -326,10 +469,14 @@ fn chunk_path(dir: &Path, index: u32) -> PathBuf {
 
 impl Write for Rolling {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let (file, written, compressed) =
-            (&mut self.file, &self.written, &mut self.chunk_compressed);
+        let (dir, file, written, compressed) = (
+            &self.config.dir,
+            &mut self.file,
+            &self.written,
+            &mut self.chunk_compressed,
+        );
         self.gz.write(buf, &mut |bytes| {
-            Self::emit(file, written, compressed, bytes)
+            Self::emit(dir, file, written, compressed, bytes)
         })?;
         self.chunk_records = self.chunk_records.saturating_add(1);
         self.chunk_bytes = self.chunk_bytes.saturating_add(buf.len() as u64);
@@ -344,10 +491,14 @@ impl Write for Rolling {
 
 impl Durable for Rolling {
     fn make_durable(&mut self) -> std::io::Result<()> {
-        let (file, written, compressed) =
-            (&mut self.file, &self.written, &mut self.chunk_compressed);
+        let (dir, file, written, compressed) = (
+            &self.config.dir,
+            &mut self.file,
+            &self.written,
+            &mut self.chunk_compressed,
+        );
         self.gz
-            .flush(&mut |bytes| Self::emit(file, written, compressed, bytes))?;
+            .flush(&mut |bytes| Self::emit(dir, file, written, compressed, bytes))?;
         self.file.sync_data()?;
         self.syncs += 1;
         if self.syncs >= self.config.chunk_syncs
@@ -364,10 +515,14 @@ impl Durable for Rolling {
     /// is closed here and the job syncs it, trailer and all, so the next chunk starts while the
     /// last one is still being synced.
     fn prepare_sync(&mut self) -> std::io::Result<SyncJob> {
-        let (file, written, compressed) =
-            (&mut self.file, &self.written, &mut self.chunk_compressed);
+        let (dir, file, written, compressed) = (
+            &self.config.dir,
+            &mut self.file,
+            &self.written,
+            &mut self.chunk_compressed,
+        );
         self.gz
-            .flush(&mut |bytes| Self::emit(file, written, compressed, bytes))?;
+            .flush(&mut |bytes| Self::emit(dir, file, written, compressed, bytes))?;
         let chunk = self.file.try_clone()?;
         self.syncs += 1;
         if self.syncs >= self.config.chunk_syncs
@@ -417,7 +572,7 @@ impl LogSummary {
 // A7.2: cold struct, size guard waived; one per run.
 pub struct FileLog {
     session: SessionLog<Sink>,
-    evidence: BufWriter<EvidenceSink>,
+    evidence: EvidenceOut,
     /// The evidence line for a stop is written once, when the stop is first seen.
     stop_written: bool,
     /// Where the line that states what was durable is written when the log finishes.
@@ -436,19 +591,6 @@ pub struct FileLog {
 }
 
 impl FileLog {
-    /// The bytes the log's and the evidence's compressors hold; 0 for a plain log.
-    fn compressor_bytes(&self) -> (u64, u64) {
-        let log = match self.session.sink() {
-            Sink::Rolling(rolling) => rolling.gz.reserved_bytes() as u64,
-            Sink::Plain(_) => 0,
-        };
-        let evidence = match self.evidence.get_ref() {
-            EvidenceSink::Rolling(rolling) => rolling.gz.reserved_bytes() as u64,
-            EvidenceSink::Plain(_) => 0,
-        };
-        (log, evidence)
-    }
-
     /// What the log holds beside its files, for the memory series: the settled digests, the
     /// evidence writer's buffer and the two compressors of a rolling log. The session log's own
     /// buffers (`SessionLog`) are not itemised.
@@ -458,7 +600,7 @@ impl FileLog {
             "input log settled digests (FileLog.settled)",
             &self.settled,
         );
-        let evidence = self.evidence.capacity() as u64;
+        let evidence = self.evidence.buffer;
         rows.counted(
             "run",
             "input log evidence writer buffer (BufWriter)",
@@ -467,7 +609,7 @@ impl FileLog {
                 used: evidence,
             },
         );
-        let (log_gz, evidence_gz) = self.compressor_bytes();
+        let (log_gz, evidence_gz) = (self.session.sink().compressor, self.evidence.compressor);
         for (name, bytes) in [
             ("input log compressor (GzipWriter, fixed)", log_gz),
             (
@@ -493,8 +635,8 @@ impl FileLog {
         let evidence = create_new(&evidence_path(path))?;
         let (max_records, max_bytes) = limits();
         Self::with_sink(
-            Sink::Plain(log),
-            EvidenceSink::Plain(evidence),
+            LogFile::Plain(log, path.to_path_buf()),
+            EvidenceSink::Plain(evidence, evidence_path(path)),
             adaptation,
             (max_records, max_bytes),
             durable_path(path),
@@ -519,7 +661,7 @@ impl FileLog {
         )?));
         // No count is of the whole log: the chunks hold the records, and a session has no lifetime.
         let log = Self::with_sink(
-            Sink::Rolling(Box::new(sink)),
+            LogFile::Rolling(Box::new(sink)),
             evidence,
             adaptation,
             (u64::MAX, u64::MAX),
@@ -529,20 +671,20 @@ impl FileLog {
     }
 
     fn with_sink(
-        sink: Sink,
+        sink: LogFile,
         evidence: EvidenceSink,
         adaptation: [u8; 32],
         (max_records, max_bytes): (u64, u64),
         durable_path: PathBuf,
     ) -> Result<Self, String> {
-        let mut session = SessionLog::durable(adaptation, sink, max_records, max_bytes)
+        let mut session = SessionLog::durable(adaptation, Sink::new(sink), max_records, max_bytes)
             .map_err(|error| error.text())?;
         // The sync runs behind the step (OA-REG-078). With no thread to run it on, the log keeps
         // the sync beside the step, which waits for it.
         let _ = session.group_commit();
         Ok(Self {
             session,
-            evidence: BufWriter::new(evidence),
+            evidence: EvidenceOut::new(evidence),
             stop_written: false,
             durable_path,
             deferring: false,
@@ -676,8 +818,18 @@ impl FileLog {
     }
 
     fn write_evidence(&mut self, record: u64, evidence: &Evidence) {
-        let written = writeln!(self.evidence, "{record}\t{}", evidence.line());
-        if let Err(error) = written {
+        let line = evidence.line();
+        let file = Arc::clone(&self.evidence.file);
+        let written = self.session.written();
+        let outcome = self.session.write_behind(Box::new(move || {
+            // A record the writer could not write has no line, as one that did not reach the log
+            // has none.
+            if written.is_some_and(|written| written.lost(record)) {
+                return Ok(());
+            }
+            writeln!(lock(&file), "{record}\t{line}")
+        }));
+        if let Err(error) = outcome {
             self.session
                 .stop_logging(format!("evidence write failed: {error}"));
         }
@@ -785,13 +937,16 @@ impl FileLog {
         }
         if let Some(stop) = self.session.stop() {
             self.stop_written = true;
-            // Best effort: when the evidence file is what failed, this fails too.
-            let _ = writeln!(
-                self.evidence,
+            let line = format!(
                 "{STOP_MARK}\t{}\t{}",
                 stop.records,
                 stop.reason.replace(['\t', '\n'], " ")
             );
+            let file = Arc::clone(&self.evidence.file);
+            // Best effort: when the evidence file is what failed, this fails too.
+            let _ = self
+                .session
+                .write_behind(Box::new(move || writeln!(lock(&file), "{line}")));
         }
     }
 
@@ -822,28 +977,26 @@ impl FileLog {
             self.write_evidence(record, &evidence);
         }
         self.pending_len = 0;
-        let mut flushed = self
-            .evidence
-            .flush()
-            .map_err(|error| format!("evidence flush failed: {error}"));
-        if flushed.is_ok() {
-            flushed = self
-                .evidence
-                .get_ref()
-                .sync_all()
-                .map_err(|error| format!("evidence sync failed: {error}"));
-        }
+        let flushed = {
+            let mut evidence = lock(&self.evidence.file);
+            evidence
+                .flush()
+                .map_err(|error| format!("evidence flush failed: {error}"))
+                .and_then(|()| {
+                    evidence
+                        .get_ref()
+                        .sync_all()
+                        .map_err(|error| format!("evidence sync failed: {error}"))
+                })
+        };
         if let Err(reason) = flushed {
             self.session.stop_logging(reason);
         }
         self.note_stop();
         if self.session.stop().is_some() {
-            let _ = writeln!(
-                self.evidence,
-                "{UNLOGGED_MARK}\t{}",
-                self.session.unlogged()
-            );
-            let _ = self.evidence.flush();
+            let mut evidence = lock(&self.evidence.file);
+            let _ = writeln!(evidence, "{UNLOGGED_MARK}\t{}", self.session.unlogged());
+            let _ = evidence.flush();
         }
         if let Some(drained) = &durable {
             // What is on disk when the writer stopped, and how far behind it ran: a file of its
@@ -1103,3 +1256,7 @@ mod defer_tests;
 #[cfg(test)]
 #[path = "input_log_file_rolling_tests.rs"]
 mod rolling_tests;
+
+#[cfg(test)]
+#[path = "input_log_file_step_io_tests.rs"]
+mod step_io_tests;

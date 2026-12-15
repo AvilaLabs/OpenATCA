@@ -409,9 +409,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   listed field, and the pixel digest is the one of the drawn frame.
 - **OA-REG-078** A failing input log never stops the session or withholds a frame. The log stops where it is, the
   records written so far stay a valid prefix, later inputs are applied and counted as not logged, and the
-  controller's strip says so from the next frame. What is durable when (the group commit): at a frame cutoff
-  the record is written and its sync is handed to one writer thread, over a channel that holds ten
-  cutoffs; the step does not wait for the disk, so a frame can be shown before its record is on disk, by up to
+  controller's strip says so from the next frame. What is durable when (the group commit): each record and
+  evidence line is handed to one writer thread, which writes it, and at a frame cutoff the sync is handed to it
+  too; at most ten cutoffs wait behind the one being synced; the step does not wait for the disk, so a frame can be shown before its record is on disk, by up to
   the lag the strip shows, and a crash can lose the cutoffs not yet synced, at most ten seconds' worth and the
   one being synced. The writer publishes the cutoffs and records on disk (the durable watermark). When more
   than two earlier cutoffs are not yet on disk the strip shows INPUT LOG BEHIND n S, after INPUT LOG STOPPED
@@ -1333,6 +1333,22 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     altitude in feet, east and north velocity in millimetres a second, the tracker's flags), and `alerts.tsv`, a line
     for each conflict-alert episode the session closed and, at the end, each still open. Terrain, final-monitor and
     Mode C alerts are not in it yet. It changes no output of the run, which a test checks by the safety digest.
+  - **The paced step does not wait on the disk (row w2-67).** A 72-hour run on 13 December missed one deadline: a
+    step started 1,128 ms late, while it took 59 ms itself, during a spike of disk waits from builds on the same
+    laptop. The run's record files (tracks, alerts, frames, the memory series, the hourly, updates, margins, commands
+    and input-log lines with their listing of the log's chunks and sizing of the audit chain, and the missed-deadline
+    and progress lines on stderr) are written by one writer thread of their own, which takes them, owned, from a queue
+    of 64 writes; a full queue makes the step wait, nothing is dropped, and the first write that fails ends the run,
+    as one on the step did. The input log's and its evidence's writes, chunk rolls and removals are made by the group
+    commit's writer thread (OA-REG-078), in the order the step made them, so the bytes of the log, the evidence and
+    the audit chain are those of the sequential form, which a test holds to the digests of the files from before the
+    move. The writer's channel holds 1,024 items and at most ten cutoffs wait behind the one being synced; a write
+    that fails there closes the log where it stands, with the records it could write and every later input counted as
+    not logged, as one that failed on the step did. An audited command whose record is not on disk by the next cutoff
+    is left shown as recording and is shown as accepted at a later second, so the step does not wait for it. A test
+    stalls each of these operations for two seconds and requires that it ran off the step thread and that no update
+    was left less than half its second. The record of an audited command itself is still appended to the entry audit
+    chain by the step thread, which applies the command only when that append succeeded (LS-603).
   - **Frames have no stop (row w2-66).** The surveillance session and the MSAW service keep nothing per frame, so
     neither stops at a frame count (the stop at the 513th frame of the console profile is gone; a test steps the
     console profile through three hours and a minute of one-second frames, with the synthetic MSAW service

@@ -626,8 +626,10 @@ impl Console<'_> {
     }
 
     /// Waits for the audit record of the command shown as recording to be on disk and shows its
-    /// result, as the session's console does; `Ok(true)` when there was such a command.
-    pub(crate) fn accept(&mut self) -> Result<bool, String> {
+    /// result, as the session's console does, no later than `until`; `Ok(true)` when there was such
+    /// a command and it was shown. Past `until` the command is left shown as recording, in
+    /// `accepting`, for a later call (row w2-67); with no `until` it waits for the disk.
+    pub(crate) fn accept_by(&mut self, until: Option<Instant>) -> Result<bool, String> {
         let Some((ticket, line)) = self.accepting.take() else {
             return Ok(false);
         };
@@ -636,6 +638,10 @@ impl Console<'_> {
                 Some(Ok(())) => break,
                 Some(Err(reason)) => {
                     return Err(format!("the audit record was not recorded: {reason}"))
+                }
+                None if until.is_some_and(|until| Instant::now() >= until) => {
+                    self.accepting = Some((ticket, line));
+                    return Ok(false);
                 }
                 None => std::thread::sleep(Duration::from_micros(200)),
             }
@@ -689,7 +695,7 @@ impl Console<'_> {
                     Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
                 };
                 // A record the writer has still to sync is shown as recording, at once; the
-                // result is shown when it is on disk (see `Console::accept`).
+                // result is shown when it is on disk (see `Console::accept_by`).
                 if let Some(ticket) = self.log.take_audit_ticket() {
                     self.accepting = Some((ticket, line));
                     return self.row(&recording_row(&text));

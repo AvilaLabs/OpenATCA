@@ -122,6 +122,7 @@ pub mod signin;
 #[cfg(test)]
 mod signin_tests;
 pub mod stage_clock;
+pub mod step_io;
 mod strip_row;
 pub mod sua;
 #[cfg(test)]

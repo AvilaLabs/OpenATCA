@@ -9,10 +9,11 @@
 
 use crate::scale_memory::Rows;
 use crate::scale_resident::status_kib;
+use crate::whole_nas_writer::{lock, RecordWriter};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::Path;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Updates between two samples: one a minute at one update a second.
 pub const EVERY_UPDATES: u32 = 60;
@@ -41,7 +42,9 @@ pub fn set_sample_hook(hook: fn(u32)) {
 
 /// The writer of `memory-series.tsv`. A7.2: cold struct.
 pub struct Series {
-    file: File,
+    dir: PathBuf,
+    /// Written by the run's record writer (row w2-67).
+    file: Arc<Mutex<File>>,
     written: u32,
 }
 
@@ -58,7 +61,11 @@ impl Series {
             .map_err(|e| format!("create {}: {e}", path.display()))?;
         file.write_all(HEADER.as_bytes())
             .map_err(|e| format!("write {}: {e}", path.display()))?;
-        Ok(Self { file, written: 0 })
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            file: Arc::new(Mutex::new(file)),
+            written: 0,
+        })
     }
 
     /// Whether update `second` is one to sample.
@@ -71,12 +78,21 @@ impl Series {
         self.written
     }
 
-    /// Appends the sample of update `second`: the process, then each row.
-    pub fn write(&mut self, second: u32, rows: &Rows) -> Result<(), String> {
+    /// Hands the writer the sample of update `second`: the process, then each row.
+    pub fn write(
+        &mut self,
+        second: u32,
+        rows: &Rows,
+        writer: &mut RecordWriter,
+    ) -> Result<(), String> {
         let text = sample_text(second, rows);
-        self.file
-            .write_all(text.as_bytes())
-            .map_err(|e| format!("write memory-series.tsv: {e}"))?;
+        let (file, dir) = (Arc::clone(&self.file), self.dir.clone());
+        writer.send(move || {
+            oa_regional_session::step_io::stall_point(&dir, "series-write");
+            lock(&file)
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("write memory-series.tsv: {e}"))
+        })?;
         self.written = self.written.saturating_add(1);
         if let Some(hook) = SAMPLE_HOOK.get() {
             hook(second);

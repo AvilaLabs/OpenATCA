@@ -14,7 +14,7 @@
 use crate::alert_control::{
     AlertControlAudit, AlertControlCommand, AlertControlReceipt, AlertControlRefusal,
 };
-use crate::durable_sync::{Drained, SyncJob, SyncWriter};
+use crate::durable_sync::{Drained, Lost, SyncJob, SyncWriter, Written};
 use crate::entry_audit::Stamp;
 use crate::holds::{HoldCommand, HoldReceipt, HoldRefusal};
 use crate::input::InputError;
@@ -757,6 +757,13 @@ impl<W: Write> InputLogWriter<W> {
     /// Closes the log where it stands; every later append is refused.
     pub fn close(&mut self) {
         self.closed = true;
+    }
+
+    /// The log holds only its first `records` records, the last with digest `tail`: those after
+    /// were given to a writer that could not write them.
+    pub(crate) fn rewind(&mut self, records: u64, tail: [u8; 32]) {
+        self.next_sequence = records;
+        self.tail = tail;
     }
 
     /// Makes the log durable with `make_durable` (counted); a failure is counted and closes it.
@@ -1617,6 +1624,16 @@ pub trait Durable: Write {
         self.make_durable()?;
         Ok(Box::new(|| Ok(())))
     }
+
+    /// With `queued` set, a write keeps its bytes for [`Durable::take_write`] instead of making
+    /// the call on its file; unset, writes are made on the caller's thread again. A sink that
+    /// cannot hand its writes over ignores this and goes on writing at once.
+    fn set_queued(&mut self, _queued: bool) {}
+
+    /// The writes kept since the last call, as one job for the writer thread.
+    fn take_write(&mut self) -> Option<SyncJob> {
+        None
+    }
 }
 
 impl Durable for std::fs::File {
@@ -1653,6 +1670,10 @@ pub struct SessionLog<W: Write> {
     /// With a group commit (see [`SessionLog::group_commit`]): the first part of a sync, and the
     /// writer thread that runs the second.
     prepare: Option<fn(&mut W) -> std::io::Result<SyncJob>>,
+    /// With a group commit: the writes the sink kept for the writer, and the switch that has it
+    /// keep them (row w2-67).
+    take_write: Option<fn(&mut W) -> Option<SyncJob>>,
+    set_queued: Option<fn(&mut W, bool)>,
     writer: Option<SyncWriter>,
     /// What the writer left on disk, once it has been drained.
     drained: Option<Drained>,
@@ -1694,6 +1715,8 @@ impl<W: Write> SessionLog<W> {
             side: InputSide::none(),
             durable: None,
             prepare: None,
+            take_write: None,
+            set_queued: None,
             writer: None,
             drained: None,
             behind_shown: None,
@@ -1858,6 +1881,13 @@ impl<W: Write> SessionLog<W> {
         let Some(job) = oa_audit_log::shell::take_deferred_syncs() else {
             return;
         };
+        let path = self.side.entry_audit_path.clone();
+        let job: SyncJob = Box::new(move || {
+            if let Some(path) = path {
+                crate::step_io::stall_point(&path, "audit-sync");
+            }
+            job()
+        });
         let Some(writer) = self.writer.as_mut() else {
             let _ = job();
             return;
@@ -1865,7 +1895,7 @@ impl<W: Write> SessionLog<W> {
         if !wait {
             match writer.submit_audit(job) {
                 Ok(number) => self.audit_ticket = Some(number),
-                Err(reason) => self.fail_audit_sync(reason),
+                Err(reason) => self.fail_writer(reason),
             }
             return;
         }
@@ -1881,12 +1911,12 @@ impl<W: Write> SessionLog<W> {
             done
         });
         if let Err(reason) = outcome {
-            self.fail_audit_sync(reason);
+            self.fail_writer(reason);
         }
     }
 
-    /// An audit sync that failed or could not be handed over closes the log where it stands.
-    fn fail_audit_sync(&mut self, reason: String) {
+    /// A sync or a write that failed or could not be handed over closes the log where it stands.
+    fn fail_writer(&mut self, reason: String) {
         if self.stop.is_none() {
             let error = self.log.fail_sync(reason);
             self.stop = Some(LogStop {
@@ -1917,7 +1947,7 @@ impl<W: Write> SessionLog<W> {
                     crate::wait_split::note_audit_wait(0, queue_ns, sync_ns);
                 }
             }
-            Some(Err(reason)) => self.fail_audit_sync(reason.clone()),
+            Some(Err(reason)) => self.fail_writer(reason.clone()),
             None => {}
         }
         state
@@ -1942,6 +1972,7 @@ impl<W: Write> SessionLog<W> {
             });
             return apply_with(runtime, &mut self.side, input);
         }
+        self.hand_over_record();
         let records = self.log.records();
         let job = match prepare(self.log.sink_mut()) {
             Ok(job) => job,
@@ -1976,11 +2007,10 @@ impl<W: Write> SessionLog<W> {
             Err(reason) => Some(reason),
         };
         if let Some(reason) = failed {
-            let error = self.log.fail_sync(reason);
-            self.stop = Some(LogStop {
-                records: self.log.records(),
-                reason: error.text(),
-            });
+            // A record the writer could not write is read first, so the stop counts what the log
+            // holds.
+            self.take_writer_failure();
+            self.fail_writer(reason);
         }
         apply_with(runtime, &mut self.side, input)
     }
@@ -2003,6 +2033,7 @@ impl<W: Write> SessionLog<W> {
         };
         // A log that cannot take the record meets the same failure at the cutoff's own.
         if self.log.append(&notice).is_ok() {
+            self.hand_over_record();
             self.behind_shown = shown;
             self.notice_applied = Some(apply_with(runtime, &mut self.side, &notice).evidence);
         }
@@ -2030,20 +2061,74 @@ impl<W: Write> SessionLog<W> {
         self.notice_applied.take()
     }
 
-    /// Reads a sync that failed on the writer thread: the log is closed where it stands, as a
-    /// failed sync of the sequential form closes it.
+    /// Reads a sync or a write that failed on the writer thread.
     fn take_writer_failure(&mut self) {
-        if self.stop.is_some() {
-            return;
+        if let Some(writer) = self.writer.take() {
+            self.read_failures(&writer);
+            self.writer = Some(writer);
         }
-        let Some(reason) = self.writer.as_ref().and_then(SyncWriter::failure) else {
+    }
+
+    /// The log is closed where it stands, as a failed sync or write of the sequential form closes
+    /// it. A record that was not written is not held by the log, and the inputs from it on are
+    /// counted as not logged.
+    fn read_failures(&mut self, writer: &SyncWriter) {
+        if self.stop.is_none() {
+            let reason = match (writer.failure(), writer.write_failure()) {
+                (Some(reason), _) | (None, Some((Lost::Record, reason))) => {
+                    Some(self.log.fail_sync(reason).text())
+                }
+                (None, Some((Lost::Evidence, reason))) => {
+                    self.log.close();
+                    Some(format!("evidence write failed: {reason}"))
+                }
+                (None, None) => None,
+            };
+            if let Some(reason) = reason {
+                self.stop = Some(LogStop {
+                    records: self.log.records(),
+                    reason,
+                });
+            }
+        }
+        if let Some((records, tail)) = writer.records_kept() {
+            let lost = self.log.records().saturating_sub(records);
+            if lost > 0 {
+                self.unlogged = self.unlogged.saturating_add(lost);
+                self.log.rewind(records, tail);
+                if let Some(stop) = self.stop.as_mut() {
+                    stop.records = records;
+                }
+            }
+        }
+    }
+
+    /// Hands the writer the record just appended, when the sink kept its write for it.
+    fn hand_over_record(&mut self) {
+        let (Some(take), Some(writer)) = (self.take_write, self.writer.as_mut()) else {
             return;
         };
-        let error = self.log.fail_sync(reason);
-        self.stop = Some(LogStop {
-            records: self.log.records(),
-            reason: error.text(),
-        });
+        let Some(job) = take(self.log.sink_mut()) else {
+            return;
+        };
+        if let Err(reason) = writer.submit_record(job, self.log.tail()) {
+            self.fail_writer(reason);
+        }
+    }
+
+    /// Runs a write of the log's side files on the writer thread, after everything handed over
+    /// before it, or at once when there is no writer. A write that fails on the writer is read at
+    /// the next input; one made at once is the `Err`.
+    pub(crate) fn write_behind(&mut self, job: SyncJob) -> Result<(), String> {
+        match self.writer.as_mut() {
+            Some(writer) => writer.submit_line(job),
+            None => job().map_err(|error| error.to_string()),
+        }
+    }
+
+    /// What the writer has written of the log, for a job that follows a record.
+    pub(crate) fn written(&self) -> Option<Written> {
+        self.writer.as_ref().map(SyncWriter::written)
     }
 
     /// Back to the sync beside the step: what the writer holds is drained first, and a failure
@@ -2065,14 +2150,9 @@ impl<W: Write> SessionLog<W> {
     pub fn drain_writer(&mut self) -> Option<Drained> {
         if let Some(mut writer) = self.writer.take() {
             self.drained = Some(writer.finish());
-            if self.stop.is_none() {
-                if let Some(reason) = self.drained.as_ref().and_then(|d| d.failure.clone()) {
-                    let error = self.log.fail_sync(reason);
-                    self.stop = Some(LogStop {
-                        records: self.log.records(),
-                        reason: error.text(),
-                    });
-                }
+            self.read_failures(&writer);
+            if let Some(set_queued) = self.set_queued {
+                set_queued(self.log.sink_mut(), false);
             }
         }
         self.drained.clone()
@@ -2103,6 +2183,7 @@ impl<W: Write> SessionLog<W> {
     /// record itself reached the log.
     fn log_input(&mut self, input: &LogInput) -> Result<(), (LogWriteError, bool)> {
         self.log.append(input).map_err(|error| (error, false))?;
+        self.hand_over_record();
         if let (true, Some(make_durable)) = (closes_cutoff(input), self.durable) {
             self.log
                 .sync_with(make_durable)
@@ -2149,6 +2230,7 @@ impl<W: Write> SessionLog<W> {
         input: &LogInput,
     ) -> Result<Applied, LogWriteError> {
         self.log.append(input)?;
+        self.hand_over_record();
         if let (true, Some(make_durable)) = (closes_cutoff(input), self.durable) {
             self.log.sync_with(make_durable)?;
         }
@@ -2176,8 +2258,12 @@ impl<W: Durable> SessionLog<W> {
         if self.durable.is_none() || self.writer.is_some() {
             return Ok(());
         }
-        let writer = SyncWriter::start().map_err(|error| format!("sync writer: {error}"))?;
+        let mut writer = SyncWriter::start().map_err(|error| format!("sync writer: {error}"))?;
+        writer.start_at(self.log.records(), self.log.tail());
+        W::set_queued(self.log.sink_mut(), true);
         self.prepare = Some(W::prepare_sync);
+        self.take_write = Some(W::take_write);
+        self.set_queued = Some(W::set_queued);
         self.writer = Some(writer);
         Ok(())
     }

@@ -9,6 +9,7 @@
 use crate::runtime::{
     regional_frame_spec, regional_pixels, regional_scope_rows_for_images, RegionalRuntime,
 };
+use crate::whole_nas_writer::RecordWriter;
 use oa_display::core::list::{list_clear, list_new, DisplayList};
 use oa_display::core::project::{projection_new, Projection};
 use oa_display::core::raster::{frame_len, rasterize, FrameSpec};
@@ -18,6 +19,8 @@ use oa_display::core::traffic::{
 };
 use oa_scope_replay::rows::{targets_at, Callsigns, DEFAULT_CONVERT};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Updates between saved frames when `--frames-every` is not given.
@@ -227,6 +230,8 @@ pub struct FrameWriter {
     config: FramesConfig,
     written: u64,
     write_ns: u64,
+    /// The time the run's record writer spent on the frame files (row w2-67).
+    file_ns: Arc<AtomicU64>,
     csv: String,
     /// Made at the first saved frame of the post view.
     post: Option<PostPicture>,
@@ -238,6 +243,7 @@ impl FrameWriter {
             config: config.clone(),
             written: 0,
             write_ns: 0,
+            file_ns: Arc::new(AtomicU64::new(0)),
             csv: CSV_HEADER.to_string(),
             post: None,
         }
@@ -250,19 +256,25 @@ impl FrameWriter {
         runtime: &RegionalRuntime,
         updates_done: u64,
         row: &FrameRow<'_>,
+        writer: &mut RecordWriter,
     ) -> Result<(), String> {
         if updates_done % u64::from(self.config.every) != 0 {
             return Ok(());
         }
         let before = Instant::now();
-        let saved = self.save(runtime, row);
+        let saved = self.save(runtime, row, writer);
         self.write_ns = self
             .write_ns
             .saturating_add(u64::try_from(before.elapsed().as_nanos()).unwrap_or(u64::MAX));
         saved
     }
 
-    fn save(&mut self, runtime: &RegionalRuntime, row: &FrameRow<'_>) -> Result<(), String> {
+    fn save(
+        &mut self,
+        runtime: &RegionalRuntime,
+        row: &FrameRow<'_>,
+        writer: &mut RecordWriter,
+    ) -> Result<(), String> {
         let time = oa_feed::record::utc_iso(row.receipt_ns.div_euclid(1_000_000_000))
             .ok_or("the recording's time is outside the years 1 to 9999")?;
         let mut ppm = Vec::new();
@@ -285,7 +297,17 @@ impl FrameWriter {
         }
         .map_err(|error| format!("frame encoding: {error}"))?;
         let name = format!("frame-{:06}.ppm", self.written);
-        crate::cli::write_new(&self.config.dir.join(name), &ppm)?;
+        let (dir, spent) = (self.config.dir.clone(), Arc::clone(&self.file_ns));
+        writer.send(move || {
+            let before = Instant::now();
+            oa_regional_session::step_io::stall_point(&dir, "frame-write");
+            let written = crate::cli::write_new(&dir.join(name), &ppm);
+            spent.fetch_add(
+                u64::try_from(before.elapsed().as_nanos()).unwrap_or(u64::MAX),
+                Ordering::Relaxed,
+            );
+            written
+        })?;
         self.csv.push_str(&format!(
             "{},{},{},{},{}\n",
             self.written,
@@ -298,12 +320,13 @@ impl FrameWriter {
         Ok(())
     }
 
-    /// Writes `frames.csv` and gives what the run saved.
+    /// Writes `frames.csv` and gives what the run saved, once the record writer is drained.
     pub fn finish(self) -> Result<FramesReport, String> {
         let before = Instant::now();
         crate::cli::write_new(&self.config.dir.join("frames.csv"), self.csv.as_bytes())?;
         let write_ns = self
             .write_ns
+            .saturating_add(self.file_ns.load(Ordering::Relaxed))
             .saturating_add(u64::try_from(before.elapsed().as_nanos()).unwrap_or(u64::MAX));
         Ok(FramesReport {
             dir: self.config.dir,

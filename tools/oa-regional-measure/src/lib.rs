@@ -38,6 +38,9 @@ pub mod whole_nas_frames;
 pub mod whole_nas_pace;
 pub mod whole_nas_plans;
 pub mod whole_nas_record;
+#[cfg(test)]
+mod whole_nas_step_io_tests;
+pub mod whole_nas_writer;
 
 // The session's modules the harness reaches, under their own names, so the code moved here reads as it did.
 use oa_regional_session::{

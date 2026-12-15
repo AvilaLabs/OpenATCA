@@ -14,28 +14,43 @@
 //!
 //! The terrain, final-monitor and Mode C alerts are not in `alerts.tsv` yet: the day runs
 //! terrain warning without terrain, and the others have no real adaptation values.
+//!
+//! The step makes each update's block and lines; the compression and every call on the files are
+//! made by the run's record writer (row w2-67).
 
 use crate::runtime::RegionalFrame;
 use crate::scale_memory::{Bytes, Rows};
+use crate::whole_nas_writer::{lock, RecordWriter};
 use oa_deflate::GzipWriter;
+use oa_regional_session::step_io::stall_point;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-/// Updates in one hourly track file.
-const HOUR: u32 = 3_600;
 /// The header of `alerts.tsv`.
 pub const ALERTS_HEADER: &str = "state\taddr_a\taddr_b\tstart_ns\tend_ns\tpeak_ns\tttl_first_s\tttl_peak_s\th_now_peak_m\tmin_h_miss_m\tmin_v_miss_ft\tlat_e7\tlon_e7\n";
 
-/// The writer of the grader's files. A7.2: cold struct.
-pub struct DayRecorder {
+/// The grader's files, as the record writer holds them. A7.2: cold struct.
+struct Files {
     dir: PathBuf,
     gz: Option<(GzipWriter, File, u32)>,
     alerts: File,
-    block: Vec<u8>,
     /// Compressed bytes written to the track files.
-    pub track_bytes: u64,
+    track_bytes: u64,
+}
+
+/// The step's side of the grader's files. A7.2: cold struct.
+pub struct DayRecorder {
+    files: Arc<Mutex<Files>>,
+    /// Updates in one hourly track file.
+    hour: u32,
+    block: Vec<u8>,
+    /// The buffer of a block already written, for the next one.
+    spare: Arc<Mutex<Vec<u8>>>,
     last_open: Vec<oa_ca::Alert>,
+    /// The bytes a track compressor holds, which never change; 0 before the first update.
+    compressor: u64,
 }
 
 impl DayRecorder {
@@ -51,16 +66,12 @@ impl DayRecorder {
             "recorder open alerts (DayRecorder.last_open)",
             &self.last_open,
         );
-        let gz = self
-            .gz
-            .as_ref()
-            .map_or(0, |(gz, _, _)| gz.reserved_bytes() as u64);
         rows.counted(
             "run",
             "recorder track compressor (GzipWriter, fixed)",
             Bytes {
-                reserved: gz,
-                used: gz,
+                reserved: self.compressor,
+                used: self.compressor,
             },
         );
     }
@@ -94,31 +105,102 @@ fn alert_line(state: &str, a: &oa_ca::Alert) -> String {
     )
 }
 
+impl Files {
+    /// Writes the block of one update, in the track file of `hour`, and the alerts it closed.
+    fn update(&mut self, hour: u32, block: &[u8], closed: &str) -> Result<(), String> {
+        if self.gz.as_ref().is_none_or(|(_, _, h)| *h != hour) {
+            self.close_hour()?;
+            stall_point(&self.dir, "tracks-create");
+            let file = create(&self.dir.join(format!("tracks-{hour:04}.bin.gz")))?;
+            self.gz = Some((GzipWriter::new(1), file, hour));
+        }
+        let Some((gz, file, _)) = self.gz.as_mut() else {
+            return Err("no track file".into());
+        };
+        let mut written = 0u64;
+        let dir = &self.dir;
+        gz.write(block, &mut |b| {
+            written += b.len() as u64;
+            stall_point(dir, "tracks-write");
+            file.write_all(b)
+        })
+        .map_err(|e| format!("track file: {e}"))?;
+        // A sync flush each second, so a run that stops loses at most the second it was in.
+        gz.flush(&mut |b| {
+            written += b.len() as u64;
+            stall_point(dir, "tracks-write");
+            file.write_all(b)
+        })
+        .map_err(|e| format!("track file: {e}"))?;
+        self.track_bytes += written;
+        if !closed.is_empty() {
+            stall_point(&self.dir, "alerts-write");
+            self.alerts
+                .write_all(closed.as_bytes())
+                .map_err(|e| format!("alerts.tsv: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn close_hour(&mut self) -> Result<(), String> {
+        if let Some((mut gz, mut file, _)) = self.gz.take() {
+            let mut written = 0u64;
+            gz.finish(&mut |b| {
+                written += b.len() as u64;
+                file.write_all(b)
+            })
+            .map_err(|e| format!("track file: {e}"))?;
+            self.track_bytes += written;
+            stall_point(&self.dir, "tracks-sync");
+            file.sync_all().map_err(|e| format!("track file: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Ends the files: the open hour is closed and the alerts still open are written.
+    fn finish(&mut self, open: &str) -> Result<(), String> {
+        self.close_hour()?;
+        self.alerts
+            .write_all(open.as_bytes())
+            .map_err(|e| format!("alerts.tsv: {e}"))?;
+        self.alerts
+            .sync_all()
+            .map_err(|e| format!("alerts.tsv: {e}"))
+    }
+}
+
 impl DayRecorder {
-    /// Starts the files in the existing directory `dir`.
-    pub fn start(dir: &Path) -> Result<Self, String> {
+    /// Starts the files in the existing directory `dir`, before the run's first update.
+    pub fn start(dir: &Path, hour: u32) -> Result<Self, String> {
         let mut alerts = create(&dir.join("alerts.tsv"))?;
         alerts
             .write_all(ALERTS_HEADER.as_bytes())
             .map_err(|e| format!("alerts.tsv: {e}"))?;
         Ok(Self {
-            dir: dir.to_path_buf(),
-            gz: None,
-            alerts,
+            files: Arc::new(Mutex::new(Files {
+                dir: dir.to_path_buf(),
+                gz: None,
+                alerts,
+                track_bytes: 0,
+            })),
+            hour: hour.max(1),
             block: Vec::new(),
-            track_bytes: 0,
+            spare: Arc::new(Mutex::new(Vec::new())),
             last_open: Vec::new(),
+            compressor: 0,
         })
     }
 
-    /// Writes update `index` and the alerts it closed.
-    pub fn update(&mut self, index: u32, frame: &RegionalFrame) -> Result<(), String> {
+    /// Hands the writer update `index` and the alerts it closed.
+    pub fn update(
+        &mut self,
+        index: u32,
+        frame: &RegionalFrame,
+        writer: &mut RecordWriter,
+    ) -> Result<(), String> {
         let s = &frame.surveillance;
-        let hour = index / HOUR;
-        if self.gz.as_ref().is_none_or(|(_, _, h)| *h != hour) {
-            self.close_hour()?;
-            let file = create(&self.dir.join(format!("tracks-{hour:04}.bin.gz")))?;
-            self.gz = Some((GzipWriter::new(1), file, hour));
+        if self.compressor == 0 {
+            self.compressor = GzipWriter::new(1).reserved_bytes() as u64;
         }
         self.block.clear();
         self.block.extend_from_slice(&index.to_le_bytes());
@@ -143,62 +225,104 @@ impl DayRecorder {
             self.block.extend_from_slice(&flags.to_le_bytes());
             self.block.extend_from_slice(&[0, 0]);
         }
-        let Some((gz, file, _)) = self.gz.as_mut() else {
-            return Err("no track file".into());
-        };
-        let mut written = 0u64;
-        gz.write(&self.block, &mut |b| {
-            written += b.len() as u64;
-            file.write_all(b)
-        })
-        .map_err(|e| format!("track file: {e}"))?;
-        // A sync flush each second, so a run that stops loses at most the second it was in.
-        gz.flush(&mut |b| {
-            written += b.len() as u64;
-            file.write_all(b)
-        })
-        .map_err(|e| format!("track file: {e}"))?;
-        self.track_bytes += written;
-        let mut text = String::new();
+        let mut closed = String::new();
         for a in &s.ca_closed {
-            text.push_str(&alert_line("closed", a));
-        }
-        if !text.is_empty() {
-            self.alerts
-                .write_all(text.as_bytes())
-                .map_err(|e| format!("alerts.tsv: {e}"))?;
+            closed.push_str(&alert_line("closed", a));
         }
         self.last_open.clone_from(&s.ca_open);
-        Ok(())
+        let block = std::mem::replace(&mut self.block, std::mem::take(&mut lock(&self.spare)));
+        let (files, spare) = (Arc::clone(&self.files), Arc::clone(&self.spare));
+        let hour = index / self.hour;
+        writer.send(move || {
+            lock(&files).update(hour, &block, &closed)?;
+            *lock(&spare) = block;
+            Ok(())
+        })
     }
 
-    fn close_hour(&mut self) -> Result<(), String> {
-        if let Some((mut gz, mut file, _)) = self.gz.take() {
-            let mut written = 0u64;
-            gz.finish(&mut |b| {
-                written += b.len() as u64;
-                file.write_all(b)
-            })
-            .map_err(|e| format!("track file: {e}"))?;
-            self.track_bytes += written;
-            file.sync_all().map_err(|e| format!("track file: {e}"))?;
-        }
-        Ok(())
-    }
-
-    /// Ends the files: the open hour is closed and the alerts still open are written.
-    pub fn finish(mut self) -> Result<u64, String> {
-        self.close_hour()?;
+    /// Ends the files once the writer has made every write, and gives the track bytes written.
+    pub fn finish(self, writer: &mut RecordWriter) -> Result<u64, String> {
         let mut text = String::new();
         for a in &self.last_open {
             text.push_str(&alert_line("open", a));
         }
-        self.alerts
-            .write_all(text.as_bytes())
-            .map_err(|e| format!("alerts.tsv: {e}"))?;
-        self.alerts
-            .sync_all()
-            .map_err(|e| format!("alerts.tsv: {e}"))?;
-        Ok(self.track_bytes)
+        let files = Arc::clone(&self.files);
+        writer.send(move || lock(&files).finish(&text))?;
+        writer.drain()?;
+        let written = lock(&self.files).track_bytes;
+        Ok(written)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
+    use crate::scale_run::{centre_for, new_runtime, profile_for};
+    use oa_regional_session::step_io::{arm_stall, take_stall};
+    use std::time::Duration;
+
+    // Derivation: a real frame of a small synthetic run is given one closed alert, which the run
+    // would hold only for conflicting aircraft. The recorder hands the update to the writer; the
+    // line of the alert is written there, by the thread the stall was reached on, and the file
+    // holds the header and the line.
+    // REQ: OA-REG-097
+    #[test]
+    fn a_closed_alert_line_is_written_off_the_step_thread() {
+        let load = ScaleLoad::new(LoadSpec {
+            seed: 7,
+            aircraft: 30,
+            variant: LoadVariant::Conus,
+        });
+        let mut runtime =
+            new_runtime(centre_for(LoadVariant::Conus), profile_for(true), false).unwrap();
+        let mut frame = None;
+        for second in 1..=3 {
+            let batch = load.batch(second).unwrap();
+            frame = Some(crate::runtime::regional_step(&mut runtime, &batch).unwrap());
+        }
+        let mut frame = frame.unwrap();
+        frame.surveillance.ca_closed.push(oa_ca::Alert {
+            addr_a: 0xabc001,
+            addr_b: 0xdef001,
+            start_ns: 10,
+            end_ns: 20,
+            peak_ns: 15,
+            ttl_first_s: 60.0,
+            ttl_peak_s: 30.0,
+            h_now_peak_m: 1000.0,
+            h_miss_peak_m: 900.0,
+            min_h_miss_m: 800.0,
+            min_v_miss_ft: 500.0,
+            h_eff_m: 5000.0,
+            v_eff_ft: 1000.0,
+            alt_ft: 12_000.0,
+            lat_e7: 410_000_000,
+            lon_e7: -870_000_000,
+            ticks_conflict: 5,
+            ticks_current: 3,
+            ticks_unevaluated: 1,
+            flags: 7,
+            ground_either: 1,
+        });
+        let dir = std::env::temp_dir().join(format!("oa-recorder-alerts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        arm_stall(&dir, "alerts-write", Duration::from_millis(50));
+        let mut writer = RecordWriter::start().unwrap();
+        let mut recorder = DayRecorder::start(&dir, 4).unwrap();
+        recorder.update(0, &frame, &mut writer).unwrap();
+        assert!(recorder.finish(&mut writer).unwrap() > 0);
+        let thread = take_stall(&dir, "alerts-write");
+        // seal-allow: test reads the alerts file it wrote in its temp dir
+        let alerts = std::fs::read_to_string(dir.join("alerts.tsv")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(alerts.starts_with("state\taddr_a"), "{alerts}");
+        assert!(
+            alerts.contains("\nclosed\t11255809\t14610433\t10\t20\t15\t"),
+            "{alerts}"
+        );
+        assert_ne!(thread.unwrap(), std::thread::current().id());
     }
 }

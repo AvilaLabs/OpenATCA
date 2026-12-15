@@ -208,6 +208,14 @@ impl CommandStats {
     }
 }
 
+/// The time from `delivered` to now on the screen: with the copy and the flip bound.
+fn screen_ns(delivered: Instant, present_ns: u64) -> u64 {
+    u64::try_from(delivered.elapsed().as_nanos())
+        .unwrap_or(u64::MAX)
+        .saturating_add(present_ns)
+        .saturating_add(FLIP_BOUND_NS)
+}
+
 /// What the commands did over a run. A7.2: cold struct.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandsRun {
@@ -265,6 +273,17 @@ pub struct Commands {
     /// Each audited command's acceptance screen time: delivery to the row that says its record is
     /// on disk, with the flip bound.
     accepts: Vec<u64>,
+    /// The audited commands still shown as recording: their records are not yet on disk.
+    recording: Vec<Recording>,
+}
+
+/// An audited command left shown as recording when the next cutoff came (row w2-67).
+/// A7.2: cold struct.
+struct Recording {
+    /// The ticket of its record's sync, and the row it is shown as once that has run.
+    waiting: (u64, String),
+    delivered: Instant,
+    present_ns: u64,
 }
 
 impl Commands {
@@ -318,6 +337,7 @@ impl Commands {
             rows_written: 0,
             splits: Vec::new(),
             accepts: Vec::new(),
+            recording: Vec::new(),
         })
     }
 
@@ -403,6 +423,48 @@ impl Commands {
         self.zero.get_or_insert(zero);
     }
 
+    /// The console over `runtime` and the run's log, holding nothing of an earlier command.
+    fn console<'a>(&'a mut self, runtime: &'a mut RegionalRuntime) -> Console<'a> {
+        Console {
+            runtime,
+            log: &mut self.log,
+            time_ns: self.time_ns,
+            baseline: std::mem::take(&mut self.baseline),
+            tool_drawn: None,
+            target: self.target,
+            fault: Fault::None,
+            trace: Vec::new(),
+            accepting: None,
+        }
+    }
+
+    /// Shows as accepted each command still recording whose record is on disk by `until`, or, with
+    /// no `until`, waits for all of them. None waits past `until`, so no step is held by one.
+    pub fn show_recorded(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        until: Option<Instant>,
+    ) -> Result<(), String> {
+        while !self.recording.is_empty() {
+            let next = self.recording.remove(0);
+            let mut console = self.console(runtime);
+            console.accepting = Some(next.waiting);
+            let shown = console.accept_by(until);
+            let left = console.accepting.take();
+            let baseline = std::mem::take(&mut console.baseline);
+            self.baseline = baseline;
+            if shown? {
+                self.accepts
+                    .push(screen_ns(next.delivered, next.present_ns));
+            }
+            if let Some(waiting) = left {
+                self.recording.insert(0, Recording { waiting, ..next });
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Delivers every command due before `deadline`: waits for its instant, then takes it up. A
     /// command that is late because the step before it ran long waits that long.
     pub fn run_due(
@@ -416,11 +478,14 @@ impl Commands {
         loop {
             let delivered = zero + Duration::from_nanos(self.next_at_ns);
             if delivered > deadline {
-                return Ok(());
+                // The time left before the cutoff goes to the commands still recording.
+                return self.show_recorded(runtime, Some(deadline));
             }
+            // A command recorded since the last one is shown before the next is taken up.
+            self.show_recorded(runtime, Some(Instant::now()))?;
             // Before the first track is on the scope there is nothing to draw to: the slot passes.
             if self.target.is_some() {
-                self.deliver(runtime, delivered)?;
+                self.deliver(runtime, delivered, deadline)?;
             }
             self.next += 1;
             let every_ns = self.config.every_s * 1_000_000_000;
@@ -428,7 +493,12 @@ impl Commands {
         }
     }
 
-    fn deliver(&mut self, runtime: &mut RegionalRuntime, delivered: Instant) -> Result<(), String> {
+    fn deliver(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        delivered: Instant,
+        deadline: Instant,
+    ) -> Result<(), String> {
         let k = u32::try_from(self.next).unwrap_or(u32::MAX);
         let kind = KINDS
             .get(self.next as usize % KINDS.len())
@@ -485,15 +555,18 @@ impl Commands {
             )?;
         }
         // The command shown as recording is shown as accepted when its record is on disk: the time
-        // from delivery to that row, and the same copy and flip bound as the first display.
-        if sample.seen && console.accept()? {
-            let screen = u64::try_from(delivered.elapsed().as_nanos())
-                .unwrap_or(u64::MAX)
-                .saturating_add(sample.present_ns)
-                .saturating_add(FLIP_BOUND_NS);
-            self.accepts.push(screen);
-        } else {
-            console.accepting = None;
+        // from delivery to that row, and the same copy and flip bound as the first display. It is
+        // waited for only to the cutoff (row w2-67).
+        if sample.seen {
+            if console.accept_by(Some(deadline))? {
+                self.accepts.push(screen_ns(delivered, sample.present_ns));
+            } else if let Some(waiting) = console.accepting.take() {
+                self.recording.push(Recording {
+                    waiting,
+                    delivered,
+                    present_ns: sample.present_ns,
+                });
+            }
         }
         let split = oa_regional_session::wait_split::take();
         if kind == Kind::Audited {
@@ -556,36 +629,21 @@ impl Commands {
         }
     }
 
-    /// Compressed bytes of the log written so far.
-    pub fn log_bytes(&self) -> u64 {
-        self.written.load(Ordering::Relaxed)
-    }
-
-    /// The entry audit chain's size now, bytes.
-    pub fn audit_bytes(&self) -> u64 {
-        // seal-allow: sizes the audit chain this run wrote in its own record directory
-        std::fs::metadata(self.config.dir.join(crate::scale_response::AUDIT_FILE))
-            .map_or(0, |m| m.len())
-    }
-
-    /// The chunks on disk now and their bytes.
-    pub fn window(&self) -> (u64, u64) {
-        // seal-allow: lists the chunks this run wrote in its own record directory
-        let Ok(dir) = std::fs::read_dir(&self.config.dir) else {
-            return (0, 0);
-        };
-        dir.flatten()
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".gz"))
-            .filter_map(|e| e.metadata().ok())
-            .fold((0, 0), |(n, b), m| (n + 1, b + m.len()))
+    /// What a run's record says of the log and the audit chain on disk, for the writer to read.
+    pub fn disk(&self) -> OnDisk {
+        OnDisk {
+            dir: self.config.dir.clone(),
+            written: Arc::clone(&self.written),
+        }
     }
 
     /// Closes the log and gives what the commands did.
     pub fn finish(self, runtime: &RegionalRuntime) -> CommandsRun {
-        let log_bytes = self.written.load(Ordering::Relaxed);
-        let audit_bytes = self.audit_bytes();
+        let disk = self.disk();
         let (audit_records, audit_error) = self.read_audit_chain(runtime);
         let summary = self.log.finish();
+        // Read once the log's writer has made every write.
+        let (log_bytes, audit_bytes) = (disk.log_bytes(), disk.audit_bytes());
         CommandsRun {
             samples: self.samples,
             delivered_ns: self.delivered_ns,
@@ -613,6 +671,40 @@ impl Commands {
             Ok(_) => (records, String::new()),
             Err(error) => (records, format!("{error:?}")),
         }
+    }
+}
+
+/// The files of a run's commands, read by the record writer as it writes the run's line of them,
+/// so the step neither lists nor sizes them (row w2-67). A7.2: cold struct.
+pub struct OnDisk {
+    dir: PathBuf,
+    written: Arc<AtomicU64>,
+}
+
+impl OnDisk {
+    /// Compressed bytes of the log written so far.
+    pub fn log_bytes(&self) -> u64 {
+        self.written.load(Ordering::Relaxed)
+    }
+
+    /// The entry audit chain's size now, bytes.
+    pub fn audit_bytes(&self) -> u64 {
+        oa_regional_session::step_io::stall_point(&self.dir, "audit-size");
+        // seal-allow: sizes the audit chain this run wrote in its own record directory
+        std::fs::metadata(self.dir.join(crate::scale_response::AUDIT_FILE)).map_or(0, |m| m.len())
+    }
+
+    /// The chunks on disk now and their bytes.
+    pub fn window(&self) -> (u64, u64) {
+        oa_regional_session::step_io::stall_point(&self.dir, "window-scan");
+        // seal-allow: lists the chunks this run wrote in its own record directory
+        let Ok(dir) = std::fs::read_dir(&self.dir) else {
+            return (0, 0);
+        };
+        dir.flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".gz"))
+            .filter_map(|e| e.metadata().ok())
+            .fold((0, 0), |(n, b), m| (n + 1, b + m.len()))
     }
 }
 
