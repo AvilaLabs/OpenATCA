@@ -1498,6 +1498,22 @@ pub(crate) fn live_plans_into(
     }
 }
 
+/// The view at `centre` of the flight at a table place, when the place still holds the plan of
+/// `gufi` and none of its stamps is after `cutoff_ms` (the plan of a code join, OA-FLT-084).
+pub(crate) fn view_at_slot(
+    driver: &FlightDriver,
+    slot: u32,
+    gufi: u128,
+    centre: [u8; 4],
+    cutoff_ms: i64,
+) -> Option<SharedFlightView> {
+    let flight = driver.table.flights.get(slot as usize)?;
+    if flight.key.kind != oa_flight::KEY_GUFI || flight.key.gufi != gufi {
+        return None;
+    }
+    view_for_flight(flight, centre).filter(|view| stamps_within_cutoff(view, cutoff_ms))
+}
+
 /// The GUFI of the flight at a table place; `None` for a free place or a flight with a full TFMS
 /// key.
 pub(crate) fn plan_gufi(driver: &FlightDriver, slot: u32) -> Option<u128> {

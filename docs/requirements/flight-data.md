@@ -597,25 +597,137 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
     tally counts the plans where it does, where it picks another track (a wrong join, listed with the first 20 reasons) and
     where the address has no track to compare, and the whole-NAS report prints them with the joins by address, by code and
     by both, the ambiguous and the refused codes and the conflicts.
-  - **Measured (12 December 2026, 15:30 to 16:30 UTC, ZJX, SFDPS plans kept local).** Of 1413 distinct live plans, 670
-    hold an assigned code; 498 are joined by address, 599 by code and 457 by both. 96 codes were ambiguous, none of the
-    plans held a non-discrete code (the facility assigns discrete codes only, as 5-2-1 b says), and 25 code joins were
-    refused because they disagreed with an address join. Of 542 plans with an address and a code, the code alone picks
-    the track the address picks for 465, another track for 19 (a wrong join) and has no address track to compare for 36.
-    The 19 are plans whose assigned code is not the one their own aircraft squawks (it reports no code, an older one or
-    another one) while a different aircraft squawks it; all are refused by the address rule, so none joins. The first
-    run, which let a track holding the code stale not count against a second track giving it now, found 78 such plans;
-    that is why a stale holder counts (above). The update p99 was 308.29 ms with the laptop at load 25 to 45 and 176.27 ms
-    (max 288.22 ms) in a last run, on the rebased code with the conflict alert reading the join, at load 6 (the gate is 500
-    ms; 265.83 ms on main in an earlier run); peak resident memory 290240 KiB (291628 KiB on main). Every join count above
-    was the same in both runs.
+  - **Measured (12 December 2026, 15:30 to 16:30 UTC, ZJX, SFDPS plans kept local; row w2-75 first made with two runs that agreed, then remade after the route store was keyed by the plan and the ends of a route were judged by the airports: two further runs, the second with the plans listed).**
+    Of the 599 plans joined by code, 390 were confirmed at some cutoff and 209 never (341 and 258 before the two changes:
+    the key gave 361 and 238, the ends 390 and 209). Track-cutoffs of code joins by outcome: on the route 171,979, near an
+    airport 35,842, plan not fresh 46,890, no route or airport 10,313, outside the corridor 76,720, far from the airports
+    183,450, level not the plan's 70,039. Confirmed joins that left (unconfirmed at the next cutoff, join standing): 754
+    times, 289 plans (575 and 236 before). Of the 465 plans whose code and address agree, 311 were confirmed at some cutoff
+    and 154 never; 175,804 of their 478,362 track-cutoffs were confirmed (before: 288, 177 and 160,803). The 154 met most
+    often: far from the airports 117, outside the corridor 14, level not the plan's 10, no route or airport 9, plan not
+    fresh 4. The key moved none of the agreeing plans, which all state an address and had their route already: it gave 20
+    plans joined by code only theirs; the ends gave 29, 23 of them agreeing. Of the 19 plans whose code picked another
+    track than their address, the check would have confirmed 1 (20 of the 6,788 track-cutoffs; unchanged). Update p99 191.22
+    ms (max 424.01 ms; the gate is 500 ms; 178.59 and 176.47 before, 176.27 the run before this row) with the laptop at
+    load 2 to 3: more routes resolve and are measured; peak resident memory 292,372 KiB (289,804 and 290,680 before, 290,240
+    the run before this row).
+  - **Why the agreeing plans flew over 40 NM from their resolved route (row w2-75; 105 plans, 20 taken spread over them in
+    order of GUFI, the route texts filed for each listed beside the nearest point of the route).** In 49 of the 105 the
+    nearest point at the farthest was the first point of the route with the track behind the first leg, in 55 the last with
+    the track beyond the last leg, in 1 a leg: 104 are the ends of the route. Of the 20, 5 were behind the first point and 15
+    beyond the last. In 18 the text names a SID or a STAR (`CSHEL8`, `ICONS8`, `GAIRY2`, `SHFTY6`, `GNDLF3`, `CUUDA3`,
+    `DMSTR2`, `BANGZ2`, `STOCR7`, `CLMNT3`, `LUBBR4`, `TTHOR3`, `ROBUC3`, `BAYPO2`) that the snapshot cannot expand, so the
+    route is the part between them and the track was on the procedure (that the distances run to 200 NM is read from the
+    positions, the procedures' own paths not being in the snapshot). In 2 (`NOKIE..KBQK`, `SHRKS..KMCN`) the text names no
+    procedure and the last leg runs from the last point straight to the airport, which the plan states and the polyline
+    lacks. In 7 (`ICONS8` to `CAE122017`, `2808N/08234W` to `PIE353053`, `RRS` to `PAM348029`, `GSO232045` to `FLO299050`,
+    `CSHEL8` to `ROGAN086004`, `ROD185025` to `SAV275048`, `CSHEL8` to `CRG010038`) the route was amended after filing: a
+    direct clearance written into the plan. Each was read as the newest route as of the cutoff, and none changed the
+    destination. None was a route resolved wrong, and no route was guessed; what was our misreading was that the track
+    behind or beyond an end of a route was never given the airport it was leaving or approaching, and it is now (above).
+    A track on a SID or STAR farther than 30 NM from its airport is still unconfirmed: deciding it needs the procedure (the
+    snapshot has none for these airports) or the fact that the text names none, which the route revision does not keep (a
+    flag on the revision would move the route digest and the pins that hold it); that is left.
   - **Cost.** One walk of the flight table and the track list a cutoff into lists reserved at the table's and the
     tracker's capacity, sorted in place; nothing is allocated in a frame (OA-REG-081).
-  - **Not in this row.** A code join does not make the plan the track's drawn plan: the data block, the level and route
-    conformance and the probe still take a flight through the address with the callsign, centre and lease agreeing
-    (OA-REG-002). The join answers whether a plan holds the aircraft, for the measurement and for the conflict alert's pairs
-    of aircraft with no plan (OA-CA-078): a track has a plan when the flight table claims its address or a live plan is
-    joined to it by code, and a track whose code turns to 1200 loses the code join at that frame and is untracked again.
+  - **Not in this row.** A code join does not by itself make the plan the track's drawn plan: that is the position check
+    of OA-FLT-084, which confirms a code join where the track is where the plan expects it. An unconfirmed join keeps the
+    effect of this row only: it answers whether a plan holds the aircraft, for the measurement and for the conflict alert's
+    pairs of aircraft with no plan (OA-CA-078). A track has a plan when the flight table claims its address or a live plan
+    is joined to it by code, and a track whose code turns to 1200 loses the code join at that frame and is untracked again.
   - **Tests.** `tools/oa-regional-session/src/plan_join_tests.rs`, `crates/oa-flight/tests/flight.rs` (the operation),
     `crates/oa-flight-sfdps/src/adapter.rs` (the digits), `tools/oa-regional-input/src/input.rs` and
     `tools/oa-regional-session/src/input_log_codec_tests.rs` (the event line and the log tag).
+- **OA-FLT-084** A flight plan joined to a track by its assigned beacon code (OA-FLT-083) is CONFIRMED only where the
+  track is where the plan expects it (row w2-75). A confirmed join makes the plan the track's drawn plan and lets the
+  route and level conformance and the conflict probe judge it, as an address join does; an unconfirmed join keeps the
+  effect of OA-FLT-083 only (conflict alert eligibility, `plan_joined`). The check is made again at each cutoff from what the
+  flight table, the route store, the adaptation and the track hold then, and holds no state that decides it, so the same
+  input log gives the same confirmations; a confirmed join that no longer fits is unconfirmed at that cutoff and
+  counted. An address join is not touched: a track the flight table names by address is drawn and judged as it was, and the
+  check is made on its code join (if any) for the count only.
+  - **Where the plan expects the track** (`plan_confirm::judge`, in this order). The plan is active or departed; the track
+    has a position; then, with the plan's resolved route (the route the conformance judges, `lookup_route`, with at least
+    two points), the track is within `CORRIDOR_M` of the whole route polyline (the nearest point of any leg, as
+    OA-FLT-060); without one (no route, a doubtful one, or one the library will not measure), the track is within
+    `AIRPORT_M` of the plan's departure airport if the plan is active (not known to have departed) or of its departure or
+    its arrival airport if it has departed; and the level fits. A plan that names no airport the adaptation holds, and has no
+    resolved route, has nothing to confirm by (`no route or airport`). The airports are those of the adaptation (ICAO or FAA
+    identifier, `AirportIndex`); an identifier two airports of different position share names none. A resolved route that
+    the track is outside of is not rescued by an airport, except at its two ends: the resolved route is the part of the filed
+    route between the SID and STAR the snapshot lacks (`resolve_nas_route` drops a procedure name it cannot expand, and the
+    legs from the departure airport to the first point and from the last point to the arrival airport are no part of the
+    polyline either), so a track whose nearest point of the route is the first point and which lies behind the first leg, or
+    the last and beyond the last leg, and is outside the corridor, is judged by the airports the phase allows, as a plan with
+    no route is (`near an airport`, the route's distance still counted). A track beside a leg, in the middle of the route,
+    is not.
+  - **Level.** The plan states a level when its assigned or interim altitude is one level (the levels the route conformance
+    judges against, not in doubt). The track fits when it is within the tolerance of ICAO Doc 4444 8.5.5.2.1 of a stated
+    level (200 ft from FL290 to FL410, 300 ft elsewhere, as OA-DSP-118 has it), or is climbing from below or descending from
+    above one at `MOVING_FPM` (300 ft a minute) or more. A plan that states no level, and a track with no altitude, are not
+    contradicted. The 300 ft a minute is ours: the tolerance in one minute.
+  - **The numbers, and their sources.** `CORRIDOR_M` = 18,520 m (10 NM) and `AIRPORT_M` = 55,560 m (30 NM) are ours. No
+    document of this repository gives a distance for an aircraft being on its filed route or near its airport (the route
+    conformance's lateral limit is a number each run gives, as OA-FLT-059 says; JO 7110.65BB's radar separation minima are
+    between two aircraft), and no outside document was consulted, so none is cited. The corridor is wide on purpose:
+    aircraft are cleared direct and vectored off the filed line, and the check tells the plan's aircraft from a stranger, it
+    does not judge conformance (a confirmed join then has the run's own limit). The airport reach is a terminal area, so a
+    track climbing out or descending in is inside it. Both were chosen before the first measurement and are the values the
+    measurement below was made with; neither was changed after seeing it. The level tolerance is the repository's own from
+    Doc 4444, and `MOVING_FPM` is ours.
+  - **What a confirmed join changes** (`runtime.rs`, `check_code_join`). Where the address names no plan for the track (no
+    flight claims it, or several do), a confirmed code join gives the plan's view as the track's corroborated flight view,
+    which the data block, the level bust and route conformance, the conflict probe and the controller views read, with the
+    same freshness an address join needs (the plan's flight data received within the tracker's drop time, and no stamp after
+    the cutoff). It does not need the plan's address to equal the track's or the callsigns to agree: the position is the
+    evidence. The association tally's gates still count addresses only. Where one plan states the track's address, the
+    address path is used whatever the check finds.
+  - **A route needs no address** (the store keys a route by the plan, row w2-75). The route store keyed a route by the
+    flight's full key, which needed an address in 1 to 0x00ffffff (row w2-51 in regional-session.md), so a plan that stated
+    no address had no route stored and was checked against its airports only (304 texts of the hour were quarantined for
+    it). A plan with no address is now keyed with address 0, as a plan of its own: `valid_refusal_key` takes 0 to 0x00ffffff,
+    `nas_route_stage::stage` refuses only an anonymous address (above 24 bits), and an issue to the trajectory library, which
+    needs the aircraft's address, is made under the track's (`prepare_route_issue_with_leg` reads the store by the plan's key
+    and signs the issue, and its route provenance, with the track's address). The stored key of a plan that states an
+    address is the same as before, so no digest of a flight that states one moves. With it 1,675 texts were put to the
+    resolver (1,371 before), 1,001 resolved and 674 were refused, none quarantined for want of an address.
+  - **Counts.** Each cutoff counts the code joins confirmed and not, each by its outcome (`on the route`, `near an airport`,
+    `plan not flying`, `plan not fresh`, `no position`, `no route or airport`, `outside the corridor`, `far from the airports`,
+    `level not the plan's`), the joins not looked at, and the joins confirmed at the cutoff before and not now with the join
+    standing (`left`). The run's tally keeps the distinct plans, the track-cutoffs by outcome, the left count, and for the
+    plans with an address and a code the agreeing picks and the picks the address refused, each with its distance from the
+    resolved route in buckets (2, 5, 10, 20, 40, 80 NM, farther, no route); the refused picks are checked for the count and
+    are never joined. The whole-NAS report prints them (`position check of the code joins`).
+  - **Measured (12 December 2026, 15:30 to 16:30 UTC, ZJX, SFDPS plans kept local; two runs, every count the same in both).**
+    Of the 599 plans joined by code, 341 were confirmed at some cutoff and 258 never. Track-cutoffs of code joins by outcome:
+    on the route 156,814, near an airport 21,754, plan not fresh 46,890, no route or airport 12,251, outside the corridor
+    98,633, far from the airports 210,408, level not the plan's 48,483. Confirmed joins that left (unconfirmed at the next
+    cutoff, join standing): 575 times, 236 plans. Of the 465 plans whose code and address agree, 288 were confirmed at some
+    cutoff and 177 never; 160,803 of their 478,362 track-cutoffs were confirmed. The 177 met most often: far from the
+    airports 119, outside the corridor 34, level not the plan's 10, no route or airport 9, plan not fresh 5: so 128 of them
+    had no resolved route and were never within 30 NM of an airport the rule counts, which is the rule's limit and not a
+    failure of the position (221,714 of the 478,362 track-cutoffs of these plans had no resolved route to measure from), and
+    34 flew outside 10 NM of their resolved route (distance from the route, track-cutoffs: to 2 NM 125,877, to 5 NM 20,008, to
+    10 NM 16,189, to 20 NM 18,089, to 40 NM 22,698, to 80 NM 22,390, farther 31,397). The expectation that almost all the
+    agreeing picks are confirmed is therefore not met (62 per cent); the cause is that most of the hour's flights have no
+    resolved route and are in cruise, away from their airports. Of the 19 plans whose code picked another track than their
+    address, the check would have confirmed 1 (20 of the 6,788 track-cutoffs; distance from the plan's route, track-cutoffs:
+    to 2 NM 0, to 5 NM 4, to 10 NM 16, to 20 NM 56, to 40 NM 188, to 80 NM 157, farther 2,283, no route 4,084): the
+    expectation that almost none is confirmed is met. Update p99 178.59 ms and 176.47 ms (max 287.19 and 288.79 ms; the gate is
+    500 ms, the run before this row 176.27 ms) with the laptop at load 2 to 3; peak resident memory 289,804 and 290,680 KiB
+    (290,240 KiB before).
+  - **Cost.** One search of the route store's revisions and one nearest-point search of a route for each code-joined track
+    of a cutoff (at most the route conformance's solutions per track); the table is reserved at the track capacity, the route
+    scratch at 256 points and the airport index (one row for each identifier of the adaptation's airports, 12 bytes of name
+    and two positions) when the cutoff's buffers are first made; a cutoff allocates nothing for it (OA-REG-081).
+  - **Not in this row.** The check does not draw a plan for a track whose plan is not active or departed, does not use the
+    plan's callsign, and does not look for the aircraft between the airports when the route is not resolved: a corridor along
+    the line from departure to arrival would confirm many of the 128 plans above and would admit more of the picks the address
+    refused; it is not made here. Nor does it draw the procedure the snapshot lacks, or the straight leg from the last
+    point to the airport that a plan states without naming a procedure.
+  - **Tests.** `tools/oa-regional-session/src/plan_confirm_tests.rs` (the decision, the table of a cutoff, the buckets) and
+    `tools/oa-regional-session/src/code_confirm_session_tests.rs` (through the real session: a code join on the corridor
+    is drawn and its route judged; just outside it is not; an unresolved route near the departure airport is confirmed and
+    far from it not; a level the plan does not state is not; a confirmed join that leaves the corridor or whose level stops
+    fitting is unconfirmed at the next cutoff and counted; an address join is unaffected; a pick the address refused is
+    measured and never drawn; the live run, the replay of its log and a second runtime agree; the reserved size is constant).

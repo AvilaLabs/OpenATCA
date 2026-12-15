@@ -303,6 +303,10 @@ pub fn whole_nas_runtime_with_pairs(
     if !keep_background_cache {
         regional_release_scope_background(&mut runtime)?;
     }
+    if std::env::var_os("OPENATCA_FAR_PLANS").is_some() {
+        // A diagnosis of the plans far from their route keeps the route texts it needs.
+        runtime.keep_nas_route_texts();
+    }
     if let Some(real) = real {
         // The navaid variations of a route-reference snapshot sit beside it (OA-FLT-073).
         let mut beside = real.snapshot.as_os_str().to_owned();
@@ -1277,6 +1281,7 @@ pub fn run_whole_nas_events_marked(
             counts: runtime.nas_route_counts().clone(),
             conform: regional_route_conform_totals(runtime).unwrap_or_default(),
             association: oa_regional_session::runtime::regional_association_tally(runtime)?,
+            texts: runtime.nas_route_texts().cloned().unwrap_or_default(),
         },
     })
 }

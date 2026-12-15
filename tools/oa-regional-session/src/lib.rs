@@ -21,6 +21,8 @@ pub mod cli;
 pub mod code_bank_session;
 #[cfg(test)]
 mod code_bank_session_tests;
+#[cfg(test)]
+mod code_confirm_session_tests;
 pub mod commands;
 pub mod conflict_probe;
 pub mod crda_session;
@@ -90,6 +92,9 @@ pub mod operator;
 mod operator_frames;
 mod operator_journal;
 pub mod performance;
+pub mod plan_confirm;
+#[cfg(test)]
+mod plan_confirm_tests;
 pub mod plan_join;
 #[cfg(test)]
 mod plan_join_tests;

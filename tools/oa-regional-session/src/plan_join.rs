@@ -9,7 +9,8 @@
 //! allocates nothing (OA-REG-081).
 //!
 //! The question the conflict alert asks, "does this track have a joined plan", is
-//! [`PlanJoin::joined`].
+//! [`PlanJoin::joined`]. Whether a code join may also draw the plan and enable route and level
+//! conformance is the position check of [`crate::plan_confirm`] (OA-FLT-084).
 
 use std::collections::BTreeSet;
 
@@ -77,6 +78,8 @@ pub struct CodeJoin {
     pub key: u32,
     pub slot: u32,
     pub code: u16,
+    /// Whether the plan's own address names this same track (the code and the address agree).
+    pub agrees: bool,
     pub gufi: u128,
 }
 
@@ -155,6 +158,8 @@ pub struct JoinTally {
     pub ended_stale: u64,
     pub ended_track_gone: u64,
     pub ended_other: u64,
+    /// What the position check made of the code joins (OA-FLT-084).
+    pub confirm: crate::plan_confirm::ConfirmTally,
 }
 
 /// The join and the buffers a frame fills. Reserved once by [`PlanJoin::new`].
@@ -166,6 +171,9 @@ pub struct PlanJoin {
     track_codes: Vec<(u16, u32, bool)>,
     rows: Vec<TrackJoin>,
     joins: Vec<CodeJoin>,
+    /// The picks the plan's own address refused (the code named another track than the address),
+    /// kept only when the run asks for a tally, for the measurement of the position check.
+    picks: Vec<CodeJoin>,
     previous: Vec<CodeJoin>,
     last: JoinFrame,
 }
@@ -180,6 +188,7 @@ impl PlanJoin {
             track_codes: Vec::with_capacity(max_tracks),
             rows: Vec::with_capacity(max_tracks),
             joins: Vec::with_capacity(max_tracks),
+            picks: Vec::with_capacity(max_tracks),
             previous: Vec::with_capacity(max_tracks),
             last: JoinFrame::default(),
         }
@@ -196,6 +205,7 @@ impl PlanJoin {
             + bytes(&self.track_codes)
             + bytes(&self.rows)
             + bytes(&self.joins)
+            + bytes(&self.picks)
             + bytes(&self.previous)
     }
 
@@ -235,6 +245,12 @@ impl PlanJoin {
     /// The code joins of the newest frame, by track.
     pub fn code_joins(&self) -> &[CodeJoin] {
         &self.joins
+    }
+
+    /// The picks of the newest frame that the plan's own address refused, by track; empty unless
+    /// the frame was computed with a tally.
+    pub fn refused_picks(&self) -> &[CodeJoin] {
+        &self.picks
     }
 
     /// Joins the plans of `driver` at `centre` to the tracks the caller put in
@@ -301,6 +317,7 @@ impl PlanJoin {
 
         // The code join: a discrete code held by one live plan and reported by one track.
         self.joins.clear();
+        self.picks.clear();
         let (mut i, mut j) = (0, 0);
         while let Some(&(code, ..)) = self.plan_codes.get(i) {
             let plans_end = group_end(&self.plan_codes, i, |p| p.0 == code);
@@ -346,6 +363,7 @@ impl PlanJoin {
             j = tracks_end;
         }
         self.joins.sort_unstable_by_key(|join| join.key);
+        self.picks.sort_unstable_by_key(|join| join.key);
         for join in &self.joins {
             if let Ok(at) = self.rows.binary_search_by_key(&join.key, |row| row.key) {
                 if let Some(row) = self.rows.get_mut(at) {
@@ -395,9 +413,11 @@ impl PlanJoin {
             })
             .flatten();
         let mut vetoed = false;
+        let mut agrees = false;
         if address != 0 {
             match address_track {
                 Some(held) if held.key == key => {
+                    agrees = true;
                     f.both_agree += 1;
                     if let Some(t) = tally.as_deref_mut() {
                         t.both_agree.insert(gufi);
@@ -406,6 +426,15 @@ impl PlanJoin {
                 Some(held) => {
                     f.both_disagree += 1;
                     vetoed = true;
+                    if tally.is_some() {
+                        self.picks.push(CodeJoin {
+                            key,
+                            slot,
+                            code,
+                            agrees: false,
+                            gufi,
+                        });
+                    }
                     if let Some(t) = tally.as_deref_mut() {
                         if t.both_disagree.insert((gufi, key)) && t.disagreements.len() < LIST_MAX {
                             t.disagreements.push(Disagreement {
@@ -446,6 +475,7 @@ impl PlanJoin {
             key,
             slot,
             code,
+            agrees,
             gufi,
         });
     }

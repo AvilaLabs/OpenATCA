@@ -540,7 +540,9 @@ pub fn icao_route_revision(
 
 pub(crate) fn valid_refusal_key(key: t::FlightKey) -> bool {
     key.gufi.iter().any(|&byte| byte != 0)
-        && (1..=0x00ff_ffff).contains(&key.aircraft_address)
+        // A plan that states no address is keyed with 0: the store keys a route by the plan, the
+        // address optional (OA-FLT-084).
+        && key.aircraft_address <= 0x00ff_ffff
         && crate::input::is_valid_centre_code(&key.centre)
         && key.plan_id.iter().any(|&byte| byte != 0)
 }
@@ -1548,6 +1550,11 @@ pub(crate) struct PreparedRouteIssue {
 }
 
 impl PreparedRouteIssue {
+    /// The key the issue is made under: the plan's, its address the track's when the plan states none.
+    pub(crate) fn key(&self) -> t::FlightKey {
+        self.key
+    }
+
     /// The route digest and next-fix index of a derived cursor, `None` for a source cursor or none.
     pub(crate) fn derived_leg(&self) -> Option<([u8; 32], usize)> {
         self.derived_leg
@@ -1710,7 +1717,17 @@ pub(crate) fn prepare_route_issue_with_leg(
     if !flight_view_in_cutoff(view, cutoff_ms) {
         return Err("flight view has invalid or future-stamped state at cutoff".into());
     }
-    let key = flight_key(view);
+    let store_key = flight_key(view);
+    // A plan that states no address is keyed with address 0 in the store; the trajectory library
+    // needs the aircraft's own, so the issue is made under the track's (OA-FLT-084).
+    let key = if store_key.aircraft_address == 0 {
+        t::FlightKey {
+            aircraft_address: observed.address,
+            ..store_key
+        }
+    } else {
+        store_key
+    };
     if store.revisions.len() > store.revision_capacity
         || store.route_refusals.len() > store.refusal_capacity
         || (!store.reclaim_current_by_key
@@ -1720,7 +1737,7 @@ pub(crate) fn prepare_route_issue_with_leg(
     {
         return Err("route store budget exceeded or cursor columns inconsistent".into());
     }
-    if route_history_expired(store, key, cutoff_ms)? {
+    if route_history_expired(store, store_key, cutoff_ms)? {
         return Err("route as-of history expired after current-route reclamation".into());
     }
     // The selector's quadratic evidence contract remains capped at 256 candidates. The current
@@ -1728,8 +1745,8 @@ pub(crate) fn prepare_route_issue_with_leg(
     let evidence: Vec<_> = store
         .revisions
         .iter()
-        .filter(|r| r.evidence.key == key)
-        .map(|r| r.evidence)
+        .filter(|r| r.evidence.key == store_key)
+        .map(|r| t::RevisionEvidence { key, ..r.evidence })
         .collect();
     let selected = t::select_revision_evidence(key, cutoff_ms, &evidence);
     if selected.available == t::Availability::Unavailable {
@@ -1738,13 +1755,17 @@ pub(crate) fn prepare_route_issue_with_leg(
     if selected.selected.key != key {
         return Err("newest route revision does not match frozen flight plan".into());
     }
-    if route_refusal_blocks(store, selected.selected, cutoff_ms)? {
+    let stored = t::RevisionEvidence {
+        key: store_key,
+        ..selected.selected
+    };
+    if route_refusal_blocks(store, stored, cutoff_ms)? {
         return Err("route refusal fence makes selected revision unavailable".into());
     }
     let revision = store
         .revisions
         .iter()
-        .find(|r| r.evidence == selected.selected)
+        .find(|r| r.evidence == stored)
         .ok_or("selected revision unavailable")?;
     if revision.report.failure != RouteFailure::None {
         return Err(RouteRefusal::Conversion(revision.report));
@@ -1767,7 +1788,7 @@ pub(crate) fn prepare_route_issue_with_leg(
         .zip(&store.cursor_text_hashes)
         .enumerate()
     {
-        if left.available_ms > cutoff_ms || !same_flight(left.key, key) {
+        if left.available_ms > cutoff_ms || !same_flight(left.key, store_key) {
             continue;
         }
         if left.source_ms > left.available_ms
@@ -1784,7 +1805,7 @@ pub(crate) fn prepare_route_issue_with_leg(
             .skip(i + 1)
         {
             if right.available_ms > cutoff_ms
-                || !same_flight(right.key, key)
+                || !same_flight(right.key, store_key)
                 || right.source_ms != left.source_ms
             {
                 continue;
@@ -1803,7 +1824,7 @@ pub(crate) fn prepare_route_issue_with_leg(
     }
     let mut selected_cursor: Option<(t::ActiveRouteCursor, [u8; 32])> = None;
     for (candidate, text_hash) in store.cursors.iter().zip(&store.cursor_text_hashes) {
-        if candidate.available_ms > cutoff_ms || !same_flight(candidate.key, key) {
+        if candidate.available_ms > cutoff_ms || !same_flight(candidate.key, store_key) {
             continue;
         }
         if candidate.source_ms > candidate.available_ms
@@ -1822,9 +1843,10 @@ pub(crate) fn prepare_route_issue_with_leg(
     }
     let cursor = match selected_cursor {
         Some((mut chosen, text_hash)) => {
-            if chosen.key != key {
+            if chosen.key != store_key {
                 return Err("newest active cursor belongs to a different plan revision".into());
             }
+            chosen.key = key;
             if text_hash != revision.text_sha256 {
                 return Err("active cursor binds a different filed-route payload".into());
             }
@@ -1907,7 +1929,7 @@ pub(crate) fn prepare_route_issue_with_leg(
     };
     let r = revision.evidence;
     let route = t::RouteProvenance {
-        key: r.key,
+        key,
         source_ms: r.source_ms,
         available_ms: r.available_ms,
         message_id: r.message_id,
@@ -2524,7 +2546,9 @@ mod admit_batch_tests {
         // Room for one fenced route remains whatever number of keyless routes are offered.
         assert!(route_admit_batch(&store, &[event, event, filed(1, 1)]).is_ok());
         let mut event = filed(1, 1);
-        event.identity.aircraft_address = 0;
+        // An address above 24 bits is anonymous and keys nothing; address 0 (a plan stating none)
+        // is keyed by the plan (OA-FLT-084).
+        event.identity.aircraft_address = 0x0100_0000;
         assert!(route_admit_batch(&store, &[event]).is_ok());
         assert!(matches!(
             route_stage_event(

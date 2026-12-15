@@ -82,7 +82,8 @@
     "OA-DSP-131",
     "OA-TRK-443",
     "OA-TRK-445",
-    "OA-FLT-083"
+    "OA-FLT-083",
+    "OA-FLT-084"
   ],
   "source_refs": [
     {
@@ -92,6 +93,10 @@
     {
       "document": "docs/requirements/flight-data.md",
       "locator": "OA-FLT-083"
+    },
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-084"
     }
   ],
   "verification_refs": [
@@ -834,6 +839,36 @@
       "requirement_id": "OA-FLT-083",
       "file": "tools/oa-regional-session/src/plan_join_tests.rs",
       "test_name": "two_plans_on_one_code_join_nothing_and_are_counted"
+    },
+    {
+      "requirement_id": "OA-FLT-084",
+      "file": "tools/oa-regional-session/src/plan_confirm_tests.rs",
+      "test_name": "a_track_on_the_route_corridor_is_confirmed_and_just_outside_it_is_not"
+    },
+    {
+      "requirement_id": "OA-FLT-084",
+      "file": "tools/oa-regional-session/src/plan_confirm_tests.rs",
+      "test_name": "with_no_resolved_route_a_track_near_an_airport_is_confirmed_and_far_from_both_is_not"
+    },
+    {
+      "requirement_id": "OA-FLT-084",
+      "file": "tools/oa-regional-session/src/plan_confirm_tests.rs",
+      "test_name": "an_altitude_the_plan_does_not_allow_is_not_confirmed"
+    },
+    {
+      "requirement_id": "OA-FLT-084",
+      "file": "tools/oa-regional-session/src/plan_confirm_tests.rs",
+      "test_name": "a_confirmed_join_that_leaves_the_corridor_is_unconfirmed_the_next_cutoff_and_counted"
+    },
+    {
+      "requirement_id": "OA-FLT-084",
+      "file": "tools/oa-regional-session/src/code_confirm_session_tests.rs",
+      "test_name": "a_code_join_on_the_route_corridor_is_confirmed_and_drives_the_drawn_plan_and_conformance"
+    },
+    {
+      "requirement_id": "OA-FLT-084",
+      "file": "tools/oa-regional-session/src/code_confirm_session_tests.rs",
+      "test_name": "an_address_join_is_unaffected_by_the_check"
     }
   ],
   "proof_refs": [

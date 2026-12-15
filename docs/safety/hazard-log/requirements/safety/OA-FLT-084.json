@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-084",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: a code join that is the wrong aircraft must not give that aircraft a drawn flight plan or a route and level judgement. A code join is confirmed only where the track is where the plan expects it: within a stated corridor of its resolved route, or, with no resolved route, within a stated distance of the departure or arrival airport its phase allows, at a level the plan states or moving toward one. An unconfirmed join keeps only its conflict alert effect; a confirmed join that leaves the corridor is unconfirmed at the next cutoff and counted; an address join is not touched. The check is made again at each cutoff from the flight table, the route store and the track, so replay gives the same result; the measured hour counts how many agreeing picks are confirmed and how many picks the address refused the check would have confirmed."
+}

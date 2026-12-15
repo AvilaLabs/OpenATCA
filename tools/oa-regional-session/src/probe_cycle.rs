@@ -1741,7 +1741,11 @@ pub(crate) fn run_frame_cycle(
         addresses.push(track.address);
         newest_ns.push(track.newest_source_ns);
         r95_mm.push(track.r95_mm);
-        prepared.push((route::flight_key(view), issue));
+        // The issue's own key (the track's address when the plan states none) is the cycle's.
+        let key = issue
+            .as_ref()
+            .map_or_else(|| route::flight_key(view), |i| i.key());
+        prepared.push((key, issue));
     }
     workspace.leg_hold = leg_hold;
     if let Some(tally) = workspace.tally.as_deref_mut() {

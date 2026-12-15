@@ -142,6 +142,8 @@ pub struct RouteTextReport {
     pub conform: oa_regional_session::route_conform::ConformTotals,
     /// The distinct flights counted at each gate of the association and of the probe.
     pub association: Option<oa_regional_session::probe_cycle::ProbeTally>,
+    /// The route texts put to the resolver by GUFI, kept only to diagnose a plan (empty otherwise).
+    pub texts: std::collections::BTreeMap<u128, Vec<(i64, String)>>,
 }
 
 /// The report lines of the join of plans to tracks by address and by assigned beacon code
@@ -174,11 +176,151 @@ fn join_lines(j: &oa_regional_session::plan_join::JoinTally) -> String {
         j.both_disagree.len(),
         j.both_unverifiable.len(),
     );
+    out.push_str(&confirm_lines(j));
     for d in &j.disagreements {
         out.push_str(&format!(
             "\x20   wrong join: plan {:032x} address {:06X} code {:04o}: {}\n",
             d.gufi, d.address, d.code, d.reason
         ));
+    }
+    out
+}
+
+/// The report lines of the position check of the code joins (OA-FLT-084): the plans confirmed and
+/// not, the track-cutoffs by outcome, the confirmed joins that left, and the split of plans with an
+/// address and a code into the code's agreeing picks and the picks the address refused, with the
+/// lateral distance of each from the plan's resolved route.
+fn confirm_lines(j: &oa_regional_session::plan_join::JoinTally) -> String {
+    use oa_regional_session::plan_confirm::{Outcome, AIRPORT_M, CORRIDOR_M};
+    let c = &j.confirm;
+    let never = j.by_code.difference(&c.confirmed_plans).count();
+    let agree_never = j.both_agree.difference(&c.agree_confirmed).count();
+    let by_outcome = Outcome::ALL
+        .iter()
+        .zip(&c.by_outcome)
+        .map(|(o, n)| format!("{}={n}", o.name()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // The outcome each never-confirmed agreeing plan met most often.
+    let mut why = [0usize; oa_regional_session::plan_confirm::OUTCOMES];
+    for gufi in j.both_agree.difference(&c.agree_confirmed) {
+        let most = c.plan_outcomes.get(gufi).and_then(|n| {
+            n.iter()
+                .enumerate()
+                .rev()
+                .max_by_key(|&(_, count)| *count)
+                .map(|(at, _)| at)
+        });
+        if let Some(slot) = most.and_then(|at| why.get_mut(at)) {
+            *slot += 1;
+        }
+    }
+    let never_why = Outcome::ALL
+        .iter()
+        .zip(&why)
+        .filter(|(_, n)| **n > 0)
+        .map(|(o, n)| format!("{}={n}", o.name()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let buckets = |counts: &[u64]| {
+        counts
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!(
+        "position check of the code joins (OA-FLT-084; corridor {:.1} NM of the resolved route, {:.1} NM of the departure or arrival airport with none, the level the plan states): plans joined by code {}, confirmed at some cutoff {}, never confirmed {}, not confirmed at some cutoff {}\n\
+         \x20 code-join track-cutoffs by outcome: {}\n\
+         \x20 confirmed joins that left (unconfirmed the next cutoff, join standing): {} times, {} plans\n\
+         \x20 plans with an address and a code, the code's pick agreeing with the address: {}, of them confirmed at some cutoff {}, never confirmed {}; track-cutoffs confirmed {} of {}\n\
+         \x20 the agreeing plans never confirmed, by the outcome each met most often: {}\n\
+         \x20 picks the address refused (a wrong join, measured and never joined): {}, of them the check would have confirmed at some cutoff {}; track-cutoffs it would have confirmed {} of {}\n\
+         \x20 distance from the resolved route, track-cutoffs in buckets (to 2, 5, 10, 20, 40, 80 NM, farther, no route): agreeing {}; refused {}\n",
+        CORRIDOR_M / 1852.0,
+        AIRPORT_M / 1852.0,
+        j.by_code.len(),
+        c.confirmed_plans.len(),
+        never,
+        c.unconfirmed_plans.len(),
+        by_outcome,
+        c.left,
+        c.left_plans.len(),
+        j.both_agree.len(),
+        c.agree_confirmed.len(),
+        agree_never,
+        c.agree_frames[0],
+        c.agree_frames[1],
+        never_why,
+        j.both_disagree.len(),
+        c.disagree_confirmed.len(),
+        c.disagree_frames[0],
+        c.disagree_frames[1],
+        buckets(&c.agree_buckets),
+        buckets(&c.disagree_buckets),
+    )
+}
+
+/// The agreeing plans that sat outside the corridor of their resolved route, 20 of them spread over
+/// the list in GUFI order, each with the route texts filed for it (a diagnosis; only when texts
+/// were kept).
+fn far_lines(
+    c: &oa_regional_session::plan_confirm::ConfirmTally,
+    texts: &std::collections::BTreeMap<u128, Vec<(i64, String)>>,
+) -> String {
+    if texts.is_empty() {
+        return String::new();
+    }
+    const FAR_M: u32 = 40 * 1852;
+    let far: Vec<_> = c
+        .far_plans
+        .iter()
+        .filter(|(_, p)| p.farthest.distance_m > FAR_M)
+        .collect();
+    let mut out = format!(
+        "agreeing plans outside the corridor, farthest over 40 NM: {} (of {} outside it at some cutoff); 20 spread over them:\n",
+        far.len(),
+        c.far_plans.len()
+    );
+    let mut places = [0usize; 3];
+    for (_, p) in &far {
+        if let Some(n) = places.get_mut(usize::from(p.farthest.place)) {
+            *n += 1;
+        }
+    }
+    let [before, along, beyond] = places;
+    out.push_str(&format!(
+        "  where the nearest point of the route was at the farthest: before the first leg {}, along {}, beyond the last leg {}\n",
+        before, along, beyond
+    ));
+    let step = (far.len() / 20).max(1);
+    for (gufi, p) in far.iter().step_by(step).take(20) {
+        let n = &p.farthest;
+        let degrees = |v: i32| f64::from(v) / 1e7;
+        out.push_str(&format!(
+            "  gufi {gufi:032x} track {:06x}: {} track-cutoffs outside, {:.1} to {:.1} NM, nearest point {} (candidate {} of {} points), route {:016x} from ({:.3}, {:.3}) to ({:.3}, {:.3}), track ({:.3}, {:.3}) at {} ft\n",
+            p.address,
+            p.frames,
+            f64::from(p.nearest_m) / 1852.0,
+            f64::from(n.distance_m) / 1852.0,
+            ["before the first leg", "along", "beyond the last leg"]
+                .get(usize::from(n.place))
+                .copied()
+                .unwrap_or("?"),
+            n.candidate,
+            n.points,
+            n.version,
+            degrees(n.first.0),
+            degrees(n.first.1),
+            degrees(n.last.0),
+            degrees(n.last.1),
+            degrees(n.track.0),
+            degrees(n.track.1),
+            n.altitude_ft,
+        ));
+        for (at_ms, text) in texts.get(gufi).map(Vec::as_slice).unwrap_or(&[]) {
+            out.push_str(&format!("    filed at {at_ms} ms: {text}\n"));
+        }
     }
     out
 }
@@ -403,6 +545,7 @@ pub fn route_text_lines(r: &RouteTextReport) -> String {
     }
     if let Some(a) = &r.association {
         out.push_str(&join_lines(&a.join));
+        out.push_str(&far_lines(&a.join.confirm, &r.texts));
     }
     if let Some(a) = &r.association {
         out.push_str(&probe_reason_lines(a));

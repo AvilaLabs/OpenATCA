@@ -35,7 +35,8 @@ pub struct NasRouteCounts {
     pub refused: BTreeMap<&'static str, u64>,
     /// Texts for a GUFI the flight table does not hold, quarantined.
     pub route_for_unknown_flight: u64,
-    /// Texts for a flight with no aircraft address, so no full key, quarantined.
+    /// Texts for a flight whose address is anonymous (above 24 bits), so no key, quarantined. A
+    /// flight with no address is keyed by its plan with address 0 (OA-FLT-084).
     pub route_for_flight_without_key: u64,
     /// Texts resolved at the plan's requested altitude.
     pub level_requested: u64,
@@ -50,6 +51,9 @@ pub struct NasRouteCounts {
 pub struct NasRouteState {
     pub variations: Vec<MagneticVariationSource>,
     pub counts: NasRouteCounts,
+    /// The texts put to the resolver by GUFI, with the source time of each (milliseconds), kept
+    /// only when a run asks for them to diagnose a plan (`None` otherwise: nothing is kept).
+    pub kept: Option<std::collections::BTreeMap<u128, Vec<(i64, String)>>>,
 }
 
 /// A filed route's text is NAS route text, not the instruction grammar (`FIX:`, `DCT:`, `AWY:`,
@@ -101,7 +105,8 @@ pub fn stage(
             fence: None,
         });
     };
-    if !(1..=0x00ff_ffff).contains(&view.address) {
+    // A plan that states no address is keyed with 0 (OA-FLT-084); an anonymous address has none.
+    if view.address > 0x00ff_ffff {
         state.counts.route_for_flight_without_key += 1;
         return Ok(RouteStage::Refusal {
             reason: oa_quarantine::REASON_IDENTITY_OR_LOCATION_CONFLICT,
@@ -114,6 +119,12 @@ pub fn stage(
     keyed.centre = view.centre;
     if let EventKind::FiledRoute { plan_id, .. } = &mut keyed.kind {
         *plan_id = view.plan_id;
+    }
+    if let Some(kept) = state.kept.as_mut() {
+        kept.entry(event.identity.flight_gufi).or_default().push((
+            event.source_ns / 1_000_000,
+            String::from_utf8_lossy(used).into_owned(),
+        ));
     }
     let (level_ft, source) = level_for(requested_altitude_ft, &view);
     let nas = NasStage {
