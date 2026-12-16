@@ -1,0 +1,115 @@
+vectors-v1
+# Synthetic conflict vectors of the simple thread (row w5-01). Frozen before the first run; the
+# SHA-256 of this file is in VECTORS.sha256. See vectors/README.md for what each field means and how
+# every expected value below was derived (by hand, from the geometry, not from the thread's output).
+base 30.0 -82.0
+epoch 1800000000
+
+# Positive: loss of separation (under 5 NM and under 1,000 ft) begins inside the 120 s horizon, so the
+# alert must be open by the time given.
+vector P01 kind=positive duration=240 open_by=30 pair=1,2 text=head-on, level, 450 kt each, loss begins at 130 s
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150
+ac 2 trk=270 gs=450 alt=35000 vr=0 pass=150
+
+vector P02 kind=positive duration=240 open_by=20 pair=1,2 text=crossing at 90 degrees, level, 420 kt each, loss begins at 119.7 s
+ac 1 trk=090 gs=420 alt=33000 vr=0 pass=150
+ac 2 trk=000 gs=420 alt=33000 vr=0 pass=150
+
+vector P03 kind=positive duration=200 open_by=10 pair=1,2 text=overtaking, 480 kt behind 400 kt at 7 NM, level, loss begins at 90 s
+ac 1 trk=090 gs=480 alt=35000 vr=0 pass=0
+ac 2 trk=090 gs=400 alt=35000 vr=0 pass=0 e=12964
+
+vector P04 kind=positive duration=240 open_by=20 pair=1,2 text=crossing, one level and one climbing 1500 ft/min through its level at the crossing, loss begins at 119.7 s
+ac 1 trk=090 gs=420 alt=35000 vr=0 pass=150
+ac 2 trk=000 gs=420 alt=35000 vr=1500 pass=150
+
+vector P05 kind=positive duration=240 open_by=20 pair=1,2 text=crossing, one level and one descending 2000 ft/min through its level at the crossing, loss begins at 120 s
+ac 1 trk=090 gs=420 alt=35000 vr=0 pass=150
+ac 2 trk=000 gs=420 alt=35000 vr=-2000 pass=150
+
+vector P06 kind=positive duration=240 open_by=38 pair=1,2 text=opposite directions 4 NM abeam, level, loss begins at 138 s
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150
+ac 2 trk=270 gs=450 alt=35000 vr=0 pass=150 n=7408
+
+vector P07 kind=positive duration=240 open_by=20 pair=1,2 text=crossing, level 500 ft apart, loss begins at 119.7 s
+ac 1 trk=090 gs=420 alt=35000 vr=0 pass=150
+ac 2 trk=000 gs=420 alt=35500 vr=0 pass=150
+
+vector P08 kind=positive duration=240 open_by=10 pair=1,2 text=450 kt jet and 120 kt aircraft converging at 20 degrees, level, loss begins at 97 s
+ac 1 trk=090 gs=450 alt=8000 vr=0 pass=150
+ac 2 trk=070 gs=120 alt=8000 vr=0 pass=150
+
+vector P09 kind=positive duration=240 open_by=30 pair=1,2 text=head-on with the altitude of one aircraft missing, horizontal test only, loss begins at 130 s
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150
+ac 2 trk=270 gs=450 alt=none vr=none pass=150
+
+vector P10 kind=positive duration=240 open_by=35 pair=1,2 text=head-on, one climbing and one descending 2000 ft/min through the same level at the crossing, loss begins at 135 s
+ac 1 trk=090 gs=450 alt=35000 vr=2000 pass=150
+ac 2 trk=270 gs=450 alt=35000 vr=-2000 pass=150
+
+vector P11 kind=positive duration=240 open_by=30 pair=1,2 text=head-on, reports carry position only (no ground speed or track), loss begins at 130 s
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150 noposvel=1
+ac 2 trk=270 gs=450 alt=35000 vr=0 pass=150 noposvel=1
+
+vector P12 kind=positive duration=240 open_by=30 pair=1,2 only_pair=1 text=head-on pair with a third aircraft 30 NM away on a parallel course, only the first pair may alert
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150
+ac 2 trk=270 gs=450 alt=35000 vr=0 pass=150
+ac 3 trk=090 gs=450 alt=35000 vr=0 pass=150 n=55560
+
+vector P13 kind=positive duration=200 open_by=10 pair=1,2 text=overtaking 7 NM behind with the faster aircraft 200 ft below, loss begins at 90 s
+ac 1 trk=090 gs=480 alt=35000 vr=0 pass=0
+ac 2 trk=090 gs=400 alt=35200 vr=0 pass=0 e=12964
+
+# Clear controls: separation is never lost (or the geometry cannot be in conflict), so no alert may
+# open at any time. The margins are at least 0.5 NM or 300 ft beyond the minimum.
+vector C01 kind=clear duration=240 text=opposite directions 5.5 NM abeam, level, closest approach 5.5 NM
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150
+ac 2 trk=270 gs=450 alt=35000 vr=0 pass=150 n=10186
+
+vector C02 kind=clear duration=240 text=head-on on the same line, level 2000 ft apart
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150
+ac 2 trk=270 gs=450 alt=37000 vr=0 pass=150
+
+vector C03 kind=clear duration=300 text=crossing at 90 degrees, level, one aircraft passes the crossing 70 s after the other, closest approach 5.8 NM
+ac 1 trk=090 gs=420 alt=33000 vr=0 pass=150
+ac 2 trk=000 gs=420 alt=33000 vr=0 pass=220
+
+vector C04 kind=clear duration=240 text=diverging from 12 km apart, level
+ac 1 trk=270 gs=450 alt=35000 vr=0 pass=0 e=-6000
+ac 2 trk=090 gs=450 alt=35000 vr=0 pass=0 e=6000
+
+vector C05 kind=clear duration=240 text=in trail 8 NM, same track and speed, level
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=0
+ac 2 trk=090 gs=450 alt=35000 vr=0 pass=0 e=14816
+
+vector C06 kind=clear duration=240 text=crossing, one level and one climbing 500 ft/min from 36800 ft at the crossing, 1500 ft apart at the nearest
+ac 1 trk=090 gs=420 alt=35000 vr=0 pass=150
+ac 2 trk=000 gs=420 alt=36800 vr=500 pass=150
+
+vector C07 kind=clear duration=200 text=overtaking 7 NM behind, the faster aircraft 2000 ft above
+ac 1 trk=090 gs=480 alt=37000 vr=0 pass=0
+ac 2 trk=090 gs=400 alt=35000 vr=0 pass=0 e=12964
+
+vector C08 kind=positive duration=200 open_by=40 clear_until=19 pair=1,2 text=head-on from 40 NM, loss begins at 140 s, so no alert before 20 s and one by 40 s
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=0
+ac 2 trk=270 gs=450 alt=35000 vr=0 pass=0 e=74080
+
+vector C09 kind=clear duration=300 text=same track, level, passing the same point 180 s apart
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=100
+ac 2 trk=090 gs=450 alt=35000 vr=0 pass=280
+
+vector C10 kind=clear duration=240 text=opposite directions 6 NM abeam and 1200 ft apart
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150
+ac 2 trk=270 gs=450 alt=36200 vr=0 pass=150 n=11112
+
+vector C11 kind=clear duration=240 text=same direction 6 NM abeam, level
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=0
+ac 2 trk=090 gs=450 alt=35000 vr=0 pass=0 n=11112
+
+vector C12 kind=clear duration=120 text=two aircraft on the ground 500 m apart (ground reports never make a track)
+ac 1 trk=090 gs=10 alt=none vr=none pass=0 ground=1
+ac 2 trk=270 gs=10 alt=none vr=none pass=0 e=500 ground=1
+
+vector C13 kind=clear duration=120 text=two aircraft 2 NM apart, one reported by multilateration (not ADS-B class)
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=0
+ac 2 trk=090 gs=450 alt=35000 vr=0 pass=0 e=3704 source=5

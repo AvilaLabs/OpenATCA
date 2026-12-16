@@ -1,6 +1,10 @@
 # Dissimilar safety thread: design proposal
 
-**Status:** Proposal, under review.
+**Status:** First increment built, 16 Dec 2026 (row w5-01): a separate Rust process (`dissimilar/`, std only,
+ADS-B with Mode S address association, fixed-point, no outside crate), a live comparator, a takeover drill and
+the isolation check, measured on one real hour. Ada/SPARK on ARM64, the separate repository and the hardware
+selector below are later increments, not built. Spec: `dissimilar/SPEC.md`; format: `dissimilar/FORMAT.md`;
+requirements: `docs/requirements/dissimilar.md` (OA-DIS).
 
 ## Purpose and first scope
 
@@ -39,6 +43,37 @@ or nuisance alerts. Evaluation against independent truth and surge tests may sho
 if so, revise the algorithm before implementation rather than silently borrowing the primary's
 logic.
 
+### What is built, and why Rust in this repository first
+
+The first increment is written in Rust, in the top-level `dissimilar/` directory of this repository,
+as its own Cargo workspace. It is not a member of the main workspace, depends on no crate of it and on
+no outside crate, and has its own parser for the ADS-B input, its own integer maths and its own conflict
+alert. Isolation is checked, not promised: a test in the main workspace
+(`tools/oa-dis-compare/tests/isolation.rs`) and the CI script `.github/scripts/check_dissimilar_isolation.py`
+fail if anything under `dissimilar/` names a main-workspace crate, any outside crate, a path dependency or a
+`use` outside the standard library and its own paths. The thread was written without reading the source of
+`oa-track` or `oa-ca`, only the requirement text of the main conflict alert; `dissimilar/README.md` records
+this rule.
+
+The reasons for this order are practical. The finish line agreed on 8 Dec is a simple pair run beside the main
+one in its own process, compared live, taken over to in a drill, and measured for agreement on a real hour; a
+Rust process in a walled-off workspace reaches that on the development laptop with the toolchain already
+pinned, and it needs no outside toolchain, board or second repository to be bought, installed and frozen. It
+also keeps the walled-off process small, so a display or other fault in the session never reaches the alerts.
+
+The Ada/SPARK path below stays the target for a later increment, where a different language, compiler and proof
+path add dissimilarity that Rust in the same repository cannot. In-tree isolation reduces accidental sharing of
+code; it does not give a separate team, a separate source history or an independent compiler, and the
+hazard log (HZ-DISSIMILAR-001) says so.
+
+The horizon is 120 s, the main conflict alert's look-ahead, so that a pair is compared with the same
+question: a shorter horizon would alert later than the main one and a longer one would alert on pairs the
+main one is not asked about. Minima are 5 NM and 1,000 ft en route, strictly less than (JO 7110.65BB 5-5-4, the
+same paragraph the main alert cites); the 3 NM terminal minimum is not applied, because the thread has no
+terminal-area adaptation. Both are engineering values, not operational minima.
+
+### Later increment: Ada/SPARK on ARM64
+
 Use an ARMv8-A, AArch64 Linux server with ECC memory and hardware watchdog for the first alternate
 evaluation. This gives a different processor architecture from the x86-64 primary evaluation
 target while retaining a hosted Linux environment for a separate display and sensor gateway.
@@ -58,7 +93,7 @@ choice if the selected board lacks a supported runtime/toolchain pairing, if the
 rejects the assurance evidence, or if measured worst-case execution misses the target below. Do not
 port the Rust implementation or share generated code as a shortcut.
 
-Keep the alternate in its own repository and source history, with a separate build pipeline,
+In the later increment, keep the alternate in its own repository and source history, with a separate build pipeline,
 release process, reviewer set, issue tracking, and requirements-to-test trace. Requirements may
 be shared as approved interface contracts, but each implementation's design, source, test vectors,
 and expected results are authored independently. A reviewer who did not implement the alternate
@@ -208,7 +243,7 @@ does not itself authorize a transfer.
 - **Independent surveillance feed.** The sensor fan-out, alternate feed, source timing, and failure
   isolation available at the intended facility are unknown. Next step: document the actual network,
   gateway, time, power, and facility dependency graph before selecting hardware.
-- **Selected evaluation platform.** The baseline is FSF GNAT and FSF SPARK via Alire on ARM64 Linux;
+- **Selected evaluation platform (later increment).** The baseline is FSF GNAT and FSF SPARK via Alire on ARM64 Linux;
   the exact board, distribution, runtime profile, compiler and SPARK releases, dependency/index
   revisions, compiler options, safety evidence, and execution performance remain open. GNAT Pro
   is an optional supported alternative. Next step: freeze and reproduce the selected open toolchain

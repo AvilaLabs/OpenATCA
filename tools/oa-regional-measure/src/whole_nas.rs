@@ -442,6 +442,9 @@ pub struct WholeNasConfig {
     pub safety_digest: bool,
     /// Write `tracks-HHHH.bin.gz` and `alerts.tsv` to `record` for the grader.
     pub grade_files: bool,
+    /// With `grade_files`, also write `open-alerts.tsv`: the open conflict alerts of every update
+    /// (row w5-01, OA-DIS-020). Off by default; it changes nothing the run does.
+    pub open_alerts: bool,
     /// Write `memory-series.tsv` to `record`: the process and every itemised structure once a
     /// minute of updates.
     pub memory_series: bool,
@@ -471,6 +474,7 @@ impl Default for WholeNasConfig {
             commands: None,
             safety_digest: false,
             grade_files: false,
+            open_alerts: false,
             memory_series: false,
             source_interval_ms: oa_regional_session::route::LIVE_ADSB_INTERVAL_MS,
             hour_updates: HOUR_UPDATES,
@@ -897,9 +901,10 @@ impl Stepper<'_> {
             self.sampler = Some(sampler);
         }
         if let (true, Some(dir)) = (self.config.grade_files, self.config.record.as_deref()) {
-            self.recorder = Some(DayRecorder::start(
+            self.recorder = Some(DayRecorder::start_with(
                 dir,
                 u32::try_from(self.config.hour_updates).unwrap_or(u32::MAX),
+                self.config.open_alerts,
             )?);
         }
         if let (true, Some(dir)) = (self.config.memory_series, self.config.record.as_deref()) {
@@ -1938,6 +1943,7 @@ pub struct OptionsGiven {
     pub commands: bool,
     pub safety_digest: bool,
     pub grade_files: bool,
+    pub open_alerts: bool,
     pub memory_series: bool,
 }
 
@@ -1958,6 +1964,7 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
             ("--commands", given.commands),
             ("--safety-digest", given.safety_digest),
             ("--grade-files", given.grade_files),
+            ("--open-alerts", given.open_alerts),
             ("--memory-series", given.memory_series),
         ] {
             if set {
@@ -1968,6 +1975,8 @@ pub fn refuse_options(given: &OptionsGiven) -> Result<(), String> {
         return Err("regional-scale-load: --commands needs --pace and --record DIR".to_string());
     } else if given.grade_files && !given.record {
         return Err("regional-scale-load: --grade-files needs --record DIR".to_string());
+    } else if given.open_alerts && !given.grade_files {
+        return Err("regional-scale-load: --open-alerts needs --grade-files".to_string());
     } else if given.memory_series && !given.record {
         return Err("regional-scale-load: --memory-series needs --record DIR".to_string());
     } else if given.frames_every && !given.frames_dir {

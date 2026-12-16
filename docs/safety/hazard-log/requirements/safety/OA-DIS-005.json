@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-005",
+  "function": "surveillance_tracking_and_conflict_alert_common_mode",
+  "hazard_id": "HZ-DISSIMILAR-001",
+  "rationale": "Engineering safety candidate: this register clause constrains the second, simple tracker and conflict alert; its failure can contribute to the stated hazard. Register clause: With no input, and with frames arriving that give no cycle, the thread still writes a heartbeat line each second, so a stalled input is told apart from a stalled thread."
+}

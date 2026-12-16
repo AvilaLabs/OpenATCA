@@ -1,0 +1,21 @@
+[package]
+name = "dis-thread"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+# No dependencies of any kind: this crate is std only.
+[dependencies]
+
+[[bin]]
+name = "dis-thread"
+path = "src/main.rs"
+
+[[bin]]
+name = "dis-vectors"
+path = "src/bin/dis-vectors.rs"

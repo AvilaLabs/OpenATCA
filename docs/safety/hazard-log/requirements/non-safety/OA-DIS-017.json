@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-017",
+  "function": "dissimilar_thread_comparison_and_drill_tooling",
+  "rationale": "This is offline or beside-the-session measurement tooling (comparator, drill, isolation check, a session option off by default); it feeds no alert or display.",
+  "register_clause": "The live comparator joins the session's updates and the simple thread's cycles by the second of the input and reports each joined second."
+}

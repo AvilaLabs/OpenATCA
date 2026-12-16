@@ -1,0 +1,25 @@
+# The dissimilar second thread (row w5-01, docs/design/DISSIMILAR_THREAD.md). Its own workspace: it
+# is not a member of the main workspace and depends on no crate of it and on no outside crate
+# (checked by tools/check_dissimilar_isolation.py and the oa-dis-compare isolation test).
+[workspace]
+resolver = "2"
+members = ["dis-thread"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.89"
+authors = ["Avila Labs"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+[profile.release]
+overflow-checks = true

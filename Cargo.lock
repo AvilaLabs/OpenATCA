@@ -199,6 +199,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-dis-compare"
+version = "0.0.1"
+dependencies = [
+ "oa-deflate",
+ "oa-sealed",
+ "oa-zip",
+]
+
+[[package]]
 name = "oa-display"
 version = "0.0.1"
 dependencies = [

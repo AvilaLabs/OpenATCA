@@ -23,3 +23,4 @@ IDs are never reused. A retired ID is listed in `docs/requirements/RETIRED.txt` 
 | Core API | [docs/requirements/core-api.md](docs/requirements/core-api.md) |
 | Operations | [docs/requirements/operations.md](docs/requirements/operations.md) |
 | Migration | [docs/requirements/migration.md](docs/requirements/migration.md) |
+| Dissimilar thread | [docs/requirements/dissimilar.md](docs/requirements/dissimilar.md) |

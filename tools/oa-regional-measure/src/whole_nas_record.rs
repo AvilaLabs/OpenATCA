@@ -12,6 +12,11 @@
 //!   the smallest predicted horizontal miss in metres, the smallest predicted vertical miss in
 //!   feet and the midpoint of the pair in 1e-7 degree.
 //!
+//! * `open-alerts.tsv`, only when asked for (`--open-alerts`, row w5-01, OA-DIS-020): a line for
+//!   every update, with the update number, the frame's time in Unix ns, the number of open alerts and
+//!   then each open pair as `addr_a-addr_b` in decimal, tab separated. The dissimilar thread's
+//!   comparator reads it while the run goes, since `alerts.tsv` has an alert only once it is closed.
+//!
 //! * `flights.tsv` (row w5-03, the shadow comparison): a line each time one flight of the
 //!   session's flight table changes in a field the comparison with SFDPS reads: the time in Unix
 //!   ns, the flight's GUFI, the Mode S address it holds, the centre, the callsign, the plan state,
@@ -49,6 +54,8 @@ struct Files {
     gz: Option<(GzipWriter, File, u32)>,
     alerts: File,
     flights: File,
+    /// The open alerts of each update, when asked for.
+    open: Option<File>,
     /// Compressed bytes written to the track files.
     track_bytes: u64,
 }
@@ -199,6 +206,7 @@ impl Files {
         block: &[u8],
         closed: &str,
         flights: &str,
+        open: &str,
     ) -> Result<(), String> {
         if self.gz.as_ref().is_none_or(|(_, _, h)| *h != hour) {
             self.close_hour()?;
@@ -225,6 +233,11 @@ impl Files {
         })
         .map_err(|e| format!("track file: {e}"))?;
         self.track_bytes += written;
+        if let Some(file) = self.open.as_mut() {
+            stall_point(&self.dir, "alerts-write");
+            file.write_all(open.as_bytes())
+                .map_err(|e| format!("open-alerts.tsv: {e}"))?;
+        }
         if !closed.is_empty() {
             stall_point(&self.dir, "alerts-write");
             self.alerts
@@ -273,6 +286,16 @@ impl Files {
 impl DayRecorder {
     /// Starts the files in the existing directory `dir`, before the run's first update.
     pub fn start(dir: &Path, hour: u32) -> Result<Self, String> {
+        Self::start_with(dir, hour, false)
+    }
+
+    /// As `start`; `open_alerts` also writes `open-alerts.tsv`, a line for every update.
+    pub fn start_with(dir: &Path, hour: u32, open_alerts: bool) -> Result<Self, String> {
+        let open = if open_alerts {
+            Some(create(&dir.join("open-alerts.tsv"))?)
+        } else {
+            None
+        };
         let mut alerts = create(&dir.join("alerts.tsv"))?;
         alerts
             .write_all(ALERTS_HEADER.as_bytes())
@@ -287,6 +310,7 @@ impl DayRecorder {
                 gz: None,
                 alerts,
                 flights,
+                open,
                 track_bytes: 0,
             })),
             hour: hour.max(1),
@@ -354,12 +378,22 @@ impl DayRecorder {
             closed.push_str(&alert_line("closed", a));
         }
         self.last_open.clone_from(&s.ca_open);
+        let open = if lock(&self.files).open.is_some() {
+            let mut line = format!("{index}\t{}\t{}", s.time_ns, s.ca_open.len());
+            for a in &s.ca_open {
+                line.push_str(&format!("\t{}-{}", a.addr_a, a.addr_b));
+            }
+            line.push('\n');
+            line
+        } else {
+            String::new()
+        };
         let flights = self.changed_flights(s.time_ns, &frame.flight_data);
         let block = std::mem::replace(&mut self.block, std::mem::take(&mut lock(&self.spare)));
         let (files, spare) = (Arc::clone(&self.files), Arc::clone(&self.spare));
         let hour = index / self.hour;
         writer.send(move || {
-            lock(&files).update(hour, &block, &closed, &flights)?;
+            lock(&files).update(hour, &block, &closed, &flights, &open)?;
             *lock(&spare) = block;
             Ok(())
         })
@@ -519,5 +553,68 @@ mod tests {
         assert_eq!(second.lines().count(), 2, "{second}");
         assert!(second.contains("\tZTL/22\t"), "{second}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Derivation: with open alerts asked for, an update that has one open alert writes the line
+    // "index, time, 1, addr_a-addr_b" to open-alerts.tsv and one with none writes the count 0; without
+    // the option no such file exists, which is what every other run has always had.
+    // REQ: OA-DIS-020
+    #[test]
+    fn open_alerts_are_written_only_when_asked_for() {
+        let alert = || oa_ca::Alert {
+            addr_a: 11,
+            addr_b: 22,
+            start_ns: 1,
+            end_ns: 2,
+            peak_ns: 1,
+            ttl_first_s: 60.0,
+            ttl_peak_s: 30.0,
+            h_now_peak_m: 1000.0,
+            h_miss_peak_m: 900.0,
+            min_h_miss_m: 800.0,
+            min_v_miss_ft: 500.0,
+            h_eff_m: 5000.0,
+            v_eff_ft: 1000.0,
+            alt_ft: 12_000.0,
+            lat_e7: 410_000_000,
+            lon_e7: -870_000_000,
+            ticks_conflict: 5,
+            ticks_current: 3,
+            ticks_unevaluated: 1,
+            flags: 7,
+            ground_either: 1,
+        };
+        let load = ScaleLoad::new(LoadSpec {
+            seed: 7,
+            aircraft: 30,
+            variant: LoadVariant::Conus,
+        });
+        let mut runtime =
+            new_runtime(centre_for(LoadVariant::Conus), profile_for(true), false).unwrap();
+        let mut frame =
+            crate::runtime::regional_step(&mut runtime, &load.batch(1).unwrap()).unwrap();
+        frame.surveillance.time_ns = 5_000_000_000;
+        let mut texts = Vec::new();
+        for asked in [true, false] {
+            let dir = std::env::temp_dir()
+                .join(format!("oa-recorder-open-{}-{asked}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut writer = RecordWriter::start().unwrap();
+            let mut recorder = DayRecorder::start_with(&dir, 4, asked).unwrap();
+            frame.surveillance.ca_open = vec![alert()];
+            recorder.update(0, &frame, &mut writer).unwrap();
+            frame.surveillance.ca_open.clear();
+            recorder.update(1, &frame, &mut writer).unwrap();
+            recorder.finish(&mut writer).unwrap();
+            // seal-allow: test reads the file it wrote in its temp dir
+            texts.push(std::fs::read_to_string(dir.join("open-alerts.tsv")).ok());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert_eq!(
+            texts[0].as_deref(),
+            Some("0\t5000000000\t1\t11-22\n1\t5000000000\t0\n")
+        );
+        assert_eq!(texts[1], None);
     }
 }

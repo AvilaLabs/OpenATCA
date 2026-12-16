@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-020",
+  "function": "dissimilar_thread_comparison_and_drill_tooling",
+  "rationale": "This is offline or beside-the-session measurement tooling (comparator, drill, isolation check, a session option off by default); it feeds no alert or display.",
+  "register_clause": "The session writes the pairs open at each update to `open-alerts.tsv` only when run with `--open-alerts` (which needs `--grade-files`); by default it writes no such file and the session's output is unchanged."
+}

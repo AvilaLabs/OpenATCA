@@ -85,6 +85,7 @@ members = [
     "tools/oa-fresh-day",
     "tools/oa-regional-session",
     "tools/oa-regional-measure",
+    "tools/oa-dis-compare",
     "tools/oa-trace",
     "validation/oa-cov-check",
 ]

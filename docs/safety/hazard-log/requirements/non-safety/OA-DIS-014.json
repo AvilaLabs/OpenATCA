@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-014",
+  "function": "dissimilar_thread_comparison_and_drill_tooling",
+  "rationale": "This is offline or beside-the-session measurement tooling (comparator, drill, isolation check, a session option off by default); it feeds no alert or display.",
+  "register_clause": "The comparator follows the session's track files as they grow, each update as it is written, joins each update to its open-alert line (waiting for it), and follows the next hour's file."
+}

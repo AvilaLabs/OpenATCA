@@ -1,0 +1,261 @@
+{
+  "id": "HZ-DISSIMILAR-001",
+  "function": "surveillance_tracking_and_conflict_alert_common_mode",
+  "cause": "One fault in the main tracker, the main conflict alert or the process that holds them (a software defect, a poisoned or damaged input, a stalled or killed process, a display or other fault reaching the alert) leaves the controller with no tracks or no conflict alert, or with wrong ones, and nothing else is running to show it.",
+  "effect": "The controller may lose the traffic picture or the conflict warning, or be given a wrong one, without a second independent output to compare it with or to take over.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A lost or wrong picture and conflict alert can contribute to loss of separation; likelihood and independent barriers are not assessed. The simple thread is a second opinion by a different method written by the same team; it is not a certified or independently developed system, and the display side of a switch is the buyer's (row w2-73).",
+  "mitigation_requirement_ids": [
+    "OA-DIS-001",
+    "OA-DIS-002",
+    "OA-DIS-003",
+    "OA-DIS-004",
+    "OA-DIS-005",
+    "OA-DIS-006",
+    "OA-DIS-007",
+    "OA-DIS-008",
+    "OA-DIS-009",
+    "OA-DIS-010",
+    "OA-DIS-011",
+    "OA-DIS-012"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/design/DISSIMILAR_THREAD.md",
+      "locator": "the whole document"
+    },
+    {
+      "document": "docs/requirements/dissimilar.md",
+      "locator": "OA-DIS-001 through OA-DIS-012"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-DIS-001",
+      "file": "dissimilar/dis-thread/src/oaf.rs",
+      "test_name": "a_damaged_frame_is_skipped_and_the_next_one_is_read"
+    },
+    {
+      "requirement_id": "OA-DIS-001",
+      "file": "dissimilar/dis-thread/src/oaf.rs",
+      "test_name": "a_frame_round_trips_in_any_chunking"
+    },
+    {
+      "requirement_id": "OA-DIS-001",
+      "file": "dissimilar/dis-thread/src/oaf.rs",
+      "test_name": "bad_headers_are_not_frames"
+    },
+    {
+      "requirement_id": "OA-DIS-001",
+      "file": "dissimilar/dis-thread/src/oaf.rs",
+      "test_name": "crc_check_value"
+    },
+    {
+      "requirement_id": "OA-DIS-002",
+      "file": "dissimilar/dis-thread/src/oaf.rs",
+      "test_name": "absent_values_are_none"
+    },
+    {
+      "requirement_id": "OA-DIS-002",
+      "file": "dissimilar/dis-thread/src/oaf.rs",
+      "test_name": "payload_refusals_are_counted"
+    },
+    {
+      "requirement_id": "OA-DIS-003",
+      "file": "dissimilar/dis-thread/src/fixed.rs",
+      "test_name": "degree_lengths_match_the_ellipsoid"
+    },
+    {
+      "requirement_id": "OA-DIS-003",
+      "file": "dissimilar/dis-thread/src/fixed.rs",
+      "test_name": "displace_and_offset_round_trip"
+    },
+    {
+      "requirement_id": "OA-DIS-003",
+      "file": "dissimilar/dis-thread/src/fixed.rs",
+      "test_name": "interpolation_is_within_four_parts_in_ten_million"
+    },
+    {
+      "requirement_id": "OA-DIS-003",
+      "file": "dissimilar/dis-thread/src/fixed.rs",
+      "test_name": "the_integer_table_matches_the_library_sine"
+    },
+    {
+      "requirement_id": "OA-DIS-003",
+      "file": "dissimilar/dis-thread/src/fixed.rs",
+      "test_name": "velocity_components"
+    },
+    {
+      "requirement_id": "OA-DIS-004",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "a_clock_fault_is_refused_then_followed"
+    },
+    {
+      "requirement_id": "OA-DIS-004",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "refusals_are_counted_by_reason"
+    },
+    {
+      "requirement_id": "OA-DIS-005",
+      "file": "dissimilar/dis-thread/tests/process.rs",
+      "test_name": "a_quiet_input_still_gets_a_heartbeat"
+    },
+    {
+      "requirement_id": "OA-DIS-005",
+      "file": "dissimilar/dis-thread/tests/process.rs",
+      "test_name": "frames_that_give_no_cycle_still_get_a_heartbeat"
+    },
+    {
+      "requirement_id": "OA-DIS-006",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "a_challenger_replaces_the_track_after_two_reports"
+    },
+    {
+      "requirement_id": "OA-DIS-006",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "a_report_outside_the_interval_does_not_confirm"
+    },
+    {
+      "requirement_id": "OA-DIS-006",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "a_stray_report_is_forgotten"
+    },
+    {
+      "requirement_id": "OA-DIS-006",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "the_gate_edge_is_the_sum_of_the_intervals"
+    },
+    {
+      "requirement_id": "OA-DIS-006",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "two_agreeing_reports_confirm"
+    },
+    {
+      "requirement_id": "OA-DIS-007",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "drop_edges"
+    },
+    {
+      "requirement_id": "OA-DIS-007",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "ground_reports_do_not_create_tracks"
+    },
+    {
+      "requirement_id": "OA-DIS-007",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "remembered_quality_expires"
+    },
+    {
+      "requirement_id": "OA-DIS-007",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "the_table_is_bounded"
+    },
+    {
+      "requirement_id": "OA-DIS-007",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "velocity_from_positions_when_none_is_reported"
+    },
+    {
+      "requirement_id": "OA-DIS-008",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "a_missing_altitude_never_hides_a_conflict"
+    },
+    {
+      "requirement_id": "OA-DIS-008",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "a_pair_across_a_cell_edge_is_found"
+    },
+    {
+      "requirement_id": "OA-DIS-008",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "a_vertical_closure_alerts"
+    },
+    {
+      "requirement_id": "OA-DIS-008",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "only_confirmed_airborne_tracks_are_tested"
+    },
+    {
+      "requirement_id": "OA-DIS-008",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "the_horizon_edge_of_a_head_on_pair"
+    },
+    {
+      "requirement_id": "OA-DIS-008",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "the_horizontal_minimum_is_strict"
+    },
+    {
+      "requirement_id": "OA-DIS-008",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "the_vertical_minimum_is_strict"
+    },
+    {
+      "requirement_id": "OA-DIS-009",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "the_hold_edge_and_continuation"
+    },
+    {
+      "requirement_id": "OA-DIS-010",
+      "file": "dissimilar/dis-thread/src/engine.rs",
+      "test_name": "a_report_on_the_boundary_is_in_that_cycle"
+    },
+    {
+      "requirement_id": "OA-DIS-010",
+      "file": "dissimilar/dis-thread/src/engine.rs",
+      "test_name": "a_silent_input_keeps_publishing_coasting_tracks"
+    },
+    {
+      "requirement_id": "OA-DIS-010",
+      "file": "dissimilar/dis-thread/src/engine.rs",
+      "test_name": "cycles_fall_on_whole_seconds_and_hold_reports_up_to_them"
+    },
+    {
+      "requirement_id": "OA-DIS-010",
+      "file": "dissimilar/dis-thread/src/engine.rs",
+      "test_name": "the_output_does_not_depend_on_how_the_input_is_cut"
+    },
+    {
+      "requirement_id": "OA-DIS-010",
+      "file": "dissimilar/dis-thread/src/record.rs",
+      "test_name": "a_block_has_its_lines_in_order"
+    },
+    {
+      "requirement_id": "OA-DIS-010",
+      "file": "dissimilar/dis-thread/tests/process.rs",
+      "test_name": "a_pipe_in_gives_a_record_stream_out"
+    },
+    {
+      "requirement_id": "OA-DIS-011",
+      "file": "dissimilar/dis-thread/tests/process.rs",
+      "test_name": "a_clock_a_day_ahead_does_not_hold_the_thread_there"
+    },
+    {
+      "requirement_id": "OA-DIS-011",
+      "file": "dissimilar/dis-thread/tests/process.rs",
+      "test_name": "damaged_input_is_counted_and_skipped"
+    },
+    {
+      "requirement_id": "OA-DIS-012",
+      "file": "dissimilar/dis-thread/tests/vectors.rs",
+      "test_name": "every_vector_gets_its_expected_result"
+    },
+    {
+      "requirement_id": "OA-DIS-012",
+      "file": "dissimilar/dis-thread/tests/vectors.rs",
+      "test_name": "the_file_holds_the_vectors_it_names"
+    },
+    {
+      "requirement_id": "OA-DIS-012",
+      "file": "dissimilar/dis-thread/tests/vectors.rs",
+      "test_name": "the_test_sha256_is_sha256"
+    },
+    {
+      "requirement_id": "OA-DIS-012",
+      "file": "dissimilar/dis-thread/tests/vectors.rs",
+      "test_name": "the_vector_file_is_the_frozen_one"
+    }
+  ],
+  "proof_refs": []
+}

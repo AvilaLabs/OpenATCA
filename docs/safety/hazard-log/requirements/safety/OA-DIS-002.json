@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-002",
+  "function": "surveillance_tracking_and_conflict_alert_common_mode",
+  "hazard_id": "HZ-DISSIMILAR-001",
+  "rationale": "Engineering safety candidate: this register clause constrains the second, simple tracker and conflict alert; its failure can contribute to the stated hazard. Register clause: The ADS1, ADS2 and ADS3 payloads are read by the thread's own parser; a payload with a wrong length, an unknown version or a record out of range is refused and counted under one named reason, and an absent value (altitude, velocity, quality) is absent, never zero."
+}

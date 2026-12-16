@@ -1,0 +1,27 @@
+[package]
+name = "oa-dis-compare"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+# F1: the workspace links below add no external packages. The dissimilar thread itself (`dissimilar/`)
+# is linked to nothing: this tool reads its output as text, by the format of `dissimilar/FORMAT.md`.
+[dependencies]
+# Inflate the session's track files while they are being written; import site: main_tail.rs.
+oa-zip = { path = "../../crates/oa-zip" }
+# Read the session's record files through the guard; import sites: main_tail.rs, simple_tail.rs.
+oa-sealed = { path = "../../crates/oa-sealed" }
+
+[dev-dependencies]
+# Write track files in tests as the session does.
+oa-deflate = { path = "../../crates/oa-deflate" }
+
+[package.metadata.openatca]
+class = "shell"
+# role: the measurement of the dissimilar thread against the session (row w5-01).
+role = "measurement"

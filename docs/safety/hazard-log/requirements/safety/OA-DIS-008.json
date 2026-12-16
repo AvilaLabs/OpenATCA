@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-008",
+  "function": "surveillance_tracking_and_conflict_alert_common_mode",
+  "hazard_id": "HZ-DISSIMILAR-001",
+  "rationale": "Engineering safety candidate: this register clause constrains the second, simple tracker and conflict alert; its failure can contribute to the stated hazard. Register clause: The conflict alert opens a pair of confirmed airborne tracks when the reachable boxes of the two (relative-motion hulls over 2 s segments of the 120 s horizon, widened by the position intervals) are closer than 5 NM horizontally and 1,000 ft vertically, both strictly; with an altitude missing on either track only the horizontal test applies, so a missing altitude never hides a conflict; a pair across a grid cell edge is found."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-013",
+  "function": "dissimilar_thread_comparison_and_drill_tooling",
+  "rationale": "This is offline or beside-the-session measurement tooling (comparator, drill, isolation check, a session option off by default); it feeds no alert or display.",
+  "register_clause": "The comparator reads the simple thread's stream as it grows: a partial line waits, a block is read as one cycle, heartbeats and unknown lines are tolerated, and blocks that disagree with their end line or a stream that is not the format are refused."
+}

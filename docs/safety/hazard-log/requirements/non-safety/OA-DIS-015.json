@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-015",
+  "function": "dissimilar_thread_comparison_and_drill_tooling",
+  "rationale": "This is offline or beside-the-session measurement tooling (comparator, drill, isolation check, a session option off by default); it feeds no alert or display.",
+  "register_clause": "Track agreement is classed by address (both and within the gate, both and beyond it, only in the session, only in the simple thread), pair agreement is classed (open in both, only in the session, only in the simple thread) with an explanation of each by separation or by a missing track, and the first-alert time difference is taken by matching episodes. Every disagreement is counted by class. Agreement is descriptive and is not truth."
+}

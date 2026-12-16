@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-007",
+  "function": "surveillance_tracking_and_conflict_alert_common_mode",
+  "hazard_id": "HZ-DISSIMILAR-001",
+  "rationale": "Engineering safety candidate: this register clause constrains the second, simple tracker and conflict alert; its failure can contribute to the stated hazard. Register clause: A track coasts after 5 s without a report and is dropped after 60 s; a report on the ground never creates a track; velocity is taken from two positions when none is reported; quality values are carried for 120 s and then forgotten; the table holds at most 8,192 tracks."
+}

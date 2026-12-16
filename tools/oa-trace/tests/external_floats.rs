@@ -6,6 +6,11 @@ use std::path::Path;
 
 const ALLOW: &[Allow] = &[
     Allow {
+        file: "tools/oa-dis-compare/src/args.rs",
+        needle: "t.trim().parse::<f64>().ok())",
+        reason: "the one float read of a command-line number: the next line gives NaN for a value that is not finite, and the programs refuse NaN",
+    },
+    Allow {
         file: "tools/oa-ppb/src/card.rs",
         needle: "let v: f64 = s.trim().parse().ok()?;",
         reason: "reads back a figure this tool printed; the next line refuses a value that is not finite",

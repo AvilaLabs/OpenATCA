@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-018",
+  "function": "dissimilar_thread_comparison_and_drill_tooling",
+  "rationale": "This is offline or beside-the-session measurement tooling (comparator, drill, isolation check, a session option off by default); it feeds no alert or display.",
+  "register_clause": "The selector marks the simple thread as the source, once, when the session's output has been stale for the limit and the simple thread's own cycles are healthy, and states the age, the last input time of the session and the tracks and open pairs of each; it does not mark an unhealthy simple thread. The display side of a switch is the buyer's (the interface of row w2-73)."
+}

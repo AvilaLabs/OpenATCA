@@ -621,3 +621,30 @@ id = "HZ-SURV-IDENT-001"
   basis = "ours"
   why = "OA-TRK-448 defines the claims and sets no rate; the real hour of 17 Nov 2026 gave 2 address claims and 9 callsign changes back, which is one hour and not service traffic."
   next = "Set the figures from the first quarter of reports."
+
+[[hazard]]
+id = "HZ-DISSIMILAR-001"
+  [[hazard.indicator]]
+  means = "Bytes the simple thread discarded as not frames, and frames it could not read: damaged or poisoned input reaching the second tracker."
+  names = ["bytes_discarded", "payloads_refused"]
+  kind = "field"
+  file = "dissimilar/dis-thread/src/oaf.rs"
+  target = "Both counts are in every cycle's health line of the DIS1 stream; a rise is read against the same input of the main thread."
+  basis = "requirement"
+  source = "OA-DIS-001"
+  [[hazard.indicator]]
+  means = "Reports refused for a clock more than 300 s ahead or behind, and clock rebases: a source clock fault seen by the second tracker."
+  names = ["refused_clock_ahead", "refused_clock_behind", "clock_rebases"]
+  kind = "field"
+  file = "dissimilar/dis-thread/src/track.rs"
+  target = "Counted in every health line; any rebase is an alarm, as the picture is dropped when it happens."
+  basis = "requirement"
+  source = "OA-DIS-004"
+  [[hazard.indicator]]
+  means = "Cycles in which the second conflict alert did not test every pair because its budget was spent."
+  names = ["incomplete"]
+  kind = "field"
+  file = "dissimilar/dis-thread/src/ca.rs"
+  target = "ca_incomplete is 0 or 1 in every health line and the cycle's status is degraded when it is 1."
+  basis = "requirement"
+  source = "OA-DIS-008"

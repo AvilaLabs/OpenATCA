@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-004",
+  "function": "surveillance_tracking_and_conflict_alert_common_mode",
+  "hazard_id": "HZ-DISSIMILAR-001",
+  "rationale": "Engineering safety candidate: this register clause constrains the second, simple tracker and conflict alert; its failure can contribute to the stated hazard. Register clause: A report refused for a reason of its own (a non-ICAO address, a source other than ADS-B, a stale flag, an older time or a repeated time for the aircraft, a time more than 300 s ahead of or behind the thread's clock) is counted under that reason and changes no track; 50 clock-fault reports in a row, on one side and agreeing with each other, move the thread's clock to them (the tracks are dropped and the rebase is counted), and 49 do not, so a clock a day ahead for a few frames does not hold the thread there."
+}

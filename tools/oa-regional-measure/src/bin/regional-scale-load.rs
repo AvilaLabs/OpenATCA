@@ -25,7 +25,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -97,6 +97,7 @@ struct Args {
     command_seed: u64,
     safety_digest: bool,
     grade_files: bool,
+    open_alerts: bool,
     /// `--receive-window START,END` (UTC epoch seconds): the half-open interval the whole-NAS run reads of the clip and of the SFDPS.
     receive_window: Option<(i64, i64)>,
     memory_series: bool,
@@ -141,6 +142,7 @@ fn check_options(out: &Args) -> Result<(), String> {
         commands: out.commands.is_some(),
         safety_digest: out.safety_digest,
         grade_files: out.grade_files,
+        open_alerts: out.open_alerts,
         memory_series: out.memory_series,
     })
 }
@@ -191,6 +193,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         safety_digest: false,
         memory_series: false,
         grade_files: false,
+        open_alerts: false,
         receive_window: None,
         source_interval_ms: oa_regional_session::route::LIVE_ADSB_INTERVAL_MS,
     };
@@ -264,6 +267,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--command-seed" => out.command_seed = number(args.next())?,
             "--safety-digest" => out.safety_digest = true,
             "--grade-files" => out.grade_files = true,
+            "--open-alerts" => out.open_alerts = true,
             "--receive-window" => out.receive_window = Some(receive_window(args.next())?),
             "--memory-series" => out.memory_series = true,
             "--source-interval-ms" => out.source_interval_ms = number(args.next())?,
@@ -544,6 +548,7 @@ fn whole_nas(args: &Args) -> ExitCode {
         }),
         safety_digest: args.safety_digest,
         grade_files: args.grade_files,
+        open_alerts: args.open_alerts,
         memory_series: args.memory_series,
         source_interval_ms: args.source_interval_ms,
         hour_updates: oa_regional_measure::whole_nas_pace::HOUR_UPDATES,

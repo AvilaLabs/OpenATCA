@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-016",
+  "function": "dissimilar_thread_comparison_and_drill_tooling",
+  "rationale": "This is offline or beside-the-session measurement tooling (comparator, drill, isolation check, a session option off by default); it feeds no alert or display.",
+  "register_clause": "The drill cuts the window from a clip whole, builds the poisoned copy (4 KiB of bytes that are not frames, five frames with a failed CRC, one with latitudes off the globe, three with a clock a day ahead), feeds the same bytes to the thread paced by the input time, and reads detection time, continuity and the alerts open at the switch from the comparator's report."
+}

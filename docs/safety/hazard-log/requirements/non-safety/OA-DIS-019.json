@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-019",
+  "function": "dissimilar_thread_comparison_and_drill_tooling",
+  "rationale": "This is offline or beside-the-session measurement tooling (comparator, drill, isolation check, a session option off by default); it feeds no alert or display.",
+  "register_clause": "Nothing under `dissimilar/` names a crate of the main workspace or an outside crate: no dependency of any kind, no path, a lock file with the thread's own package only, and no `use` outside std, core, alloc and its own paths. This is checked by a test in the main workspace and by `.github/scripts/check_dissimilar_isolation.py` in CI."
+}
