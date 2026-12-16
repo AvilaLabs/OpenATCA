@@ -490,7 +490,11 @@ pub fn entry_preview_text(
     }
 }
 
-fn reverse_intent(record: &UndoRecord, view: &SharedFlightView) -> Result<Intent, &'static str> {
+fn reverse_intent(
+    record: &UndoRecord,
+    view: &SharedFlightView,
+    book: &PointOutBook,
+) -> Result<Intent, &'static str> {
     let messages = &ENTRY_MESSAGES;
     if matches!(
         record.intent,
@@ -501,9 +505,8 @@ fn reverse_intent(record: &UndoRecord, view: &SharedFlightView) -> Result<Intent
     if record.intent == Intent::UndoLast {
         return Err(messages.undo_nothing);
     }
-    // A point-out is answered, cancelled or expires; it is not reversed by the entry that made it.
     if is_pointout(record.intent) {
-        return Err(messages.undo_cannot_restore);
+        return reverse_pointout(record, view, book);
     }
     if evidence_for(view, record.intent) != record.evidence {
         return Err(messages.undo_changed);
@@ -527,11 +530,48 @@ fn reverse_intent(record: &UndoRecord, view: &SharedFlightView) -> Result<Intent
     }
 }
 
+/// The reverse of a point-out entry. A request is undone by cancelling it, while it is still open;
+/// a cancel is undone by asking again, as a cancelled handoff is offered again, and the request
+/// then waits its time afresh. An answer is not undone: the book cannot reopen a point-out, and
+/// the answering controller is not the one who asked. A request that has been answered, has ended
+/// or has expired since, or a cancel followed by another request, has changed since the entry.
+fn reverse_pointout(
+    record: &UndoRecord,
+    view: &SharedFlightView,
+    book: &PointOutBook,
+) -> Result<Intent, &'static str> {
+    let messages = &ENTRY_MESSAGES;
+    let subject = PoSubject {
+        gufi: view.gufi,
+        address: view.address,
+        centre: view.centre,
+        plan_id: view.plan_id,
+    };
+    let (Ok(from), Some(to)) = (
+        unit(record.actor_unit),
+        match record.intent {
+            Intent::RequestPointOut(to) | Intent::CancelPointOut(to) => unit(to).ok(),
+            _ => None,
+        },
+    ) else {
+        return Err(messages.undo_cannot_restore);
+    };
+    let open = oa_flight::po_open(book)
+        .any(|open| open.subject == subject && open.from == from && open.to == to);
+    match (record.intent, open) {
+        (Intent::RequestPointOut(to), true) => Ok(Intent::CancelPointOut(to)),
+        (Intent::CancelPointOut(to), false) => Ok(Intent::RequestPointOut(to)),
+        (Intent::RequestPointOut(_) | Intent::CancelPointOut(_), _) => Err(messages.undo_changed),
+        _ => Err(messages.undo_cannot_restore),
+    }
+}
+
 /// The reverse typed intent for the actor's last accepted entry, or the named reason it cannot be
 /// undone. The reverse then goes through the same authority check as any entry.
 fn undo_intent(
     interaction: &ui::InteractionState,
     view: &SharedFlightView,
+    book: &PointOutBook,
     key: &FlightIdentity,
     actor_unit: u32,
     now_micros: u64,
@@ -552,7 +592,7 @@ fn undo_intent(
     {
         return Err(messages.undo_too_late);
     }
-    reverse_intent(&record, view)
+    reverse_intent(&record, view, book)
 }
 
 const NO_AUTHORITY: &str = "operator unit has no authority for this request";
@@ -1061,7 +1101,8 @@ fn apply(
     trace.preview = entry_preview_for_view(view, request.intent).unwrap_or_default();
     // An undo is the reverse typed intent, held to the same authority as any other entry.
     let effective = if request.intent == Intent::UndoLast {
-        match undo_intent(interaction, view, &key, request.actor_unit, time) {
+        let book = flight::flight_pointouts(driver);
+        match undo_intent(interaction, view, book, &key, request.actor_unit, time) {
             Ok(reverse) => reverse,
             Err(message) => return queued_refusal(interaction, message.into(), false),
         }
@@ -1616,7 +1657,8 @@ mod tests {
     #[test]
     fn the_reverse_of_an_entry_restores_the_prior_value() {
         let flight = view();
-        let undo = |intent, prior| reverse_intent(&record(&flight, intent, prior), &flight);
+        let book = oa_flight::po_new();
+        let undo = |intent, prior| reverse_intent(&record(&flight, intent, prior), &flight, &book);
         let set = Intent::SetAssignedAltitude(31_000);
         assert_eq!(
             undo(set, Prior::Altitude(24_000)),
@@ -1659,12 +1701,20 @@ mod tests {
         let flight = view();
         for intent in [Intent::AcceptHandoff(2), Intent::TakeHandoff(2)] {
             assert_eq!(
-                reverse_intent(&record(&flight, intent, Prior::Unit(1)), &flight),
+                reverse_intent(
+                    &record(&flight, intent, Prior::Unit(1)),
+                    &flight,
+                    &oa_flight::po_new()
+                ),
                 Err(ENTRY_MESSAGES.undo_handoff_back)
             );
         }
         assert_eq!(
-            reverse_intent(&record(&flight, Intent::UndoLast, Prior::None), &flight),
+            reverse_intent(
+                &record(&flight, Intent::UndoLast, Prior::None),
+                &flight,
+                &oa_flight::po_new()
+            ),
             Err(ENTRY_MESSAGES.undo_nothing)
         );
         let mut stale = record(
@@ -1674,8 +1724,85 @@ mod tests {
         );
         stale.evidence ^= 1;
         assert_eq!(
-            reverse_intent(&stale, &flight),
+            reverse_intent(&stale, &flight, &oa_flight::po_new()),
             Err(ENTRY_MESSAGES.undo_changed)
+        );
+    }
+
+    // A request is undone by cancelling it while it is open, a cancel by asking again; an answer is
+    // not undone, and a point-out that is no longer as the entry left it has changed since.
+    // REQ: OA-FLT-068, OA-UI-024
+    #[test]
+    fn a_point_out_request_and_a_cancel_are_reversed_and_an_answer_is_not() {
+        let asked = po_view(ONE, oa_flight::HO_NONE);
+        let open = po_book(&asked);
+        let empty = oa_flight::po_new();
+        let none_prior = Prior::None;
+        let request = record(&asked, Intent::RequestPointOut(2), none_prior);
+        // Open: the request is cancelled; gone: it has changed since.
+        assert_eq!(
+            reverse_intent(&request, &asked, &open),
+            Ok(Intent::CancelPointOut(2))
+        );
+        assert_eq!(
+            reverse_intent(&request, &asked, &empty),
+            Err(ENTRY_MESSAGES.undo_changed)
+        );
+        // Open to another position than the entry asked, from another position, or for another
+        // plan or address, it is not the one the entry made.
+        let other_position = record(&asked, Intent::RequestPointOut(1), none_prior);
+        assert_eq!(
+            reverse_intent(&other_position, &asked, &open),
+            Err(ENTRY_MESSAGES.undo_changed)
+        );
+        let mut from_two = request;
+        from_two.actor_unit = 2;
+        assert_eq!(
+            reverse_intent(&from_two, &asked, &open),
+            Err(ENTRY_MESSAGES.undo_changed)
+        );
+        let mut other_plan = asked;
+        other_plan.plan_id = *b"PLAN00000002";
+        assert_eq!(
+            reverse_intent(&request, &other_plan, &open),
+            Err(ENTRY_MESSAGES.undo_changed)
+        );
+        let mut other_address = asked;
+        other_address.address = ADDRESS + 1;
+        assert_eq!(
+            reverse_intent(&request, &other_address, &open),
+            Err(ENTRY_MESSAGES.undo_changed)
+        );
+        // A cancel is undone by asking again, unless one is open again by then.
+        let cancel = record(&asked, Intent::CancelPointOut(2), Prior::Unit(2));
+        assert_eq!(
+            reverse_intent(&cancel, &asked, &empty),
+            Ok(Intent::RequestPointOut(2))
+        );
+        assert_eq!(
+            reverse_intent(&cancel, &asked, &open),
+            Err(ENTRY_MESSAGES.undo_changed)
+        );
+        // An answer is not reversed, open or not; a unit that is none is not guessed at.
+        for answer in [Intent::ApprovePointOut(2), Intent::RefusePointOut(2)] {
+            let answered = record(&asked, answer, Prior::Unit(1));
+            for book in [&open, &empty] {
+                assert_eq!(
+                    reverse_intent(&answered, &asked, book),
+                    Err(ENTRY_MESSAGES.undo_cannot_restore)
+                );
+            }
+        }
+        let mut nobody = request;
+        nobody.actor_unit = 0;
+        assert_eq!(
+            reverse_intent(&nobody, &asked, &open),
+            Err(ENTRY_MESSAGES.undo_cannot_restore)
+        );
+        let to_nobody = record(&asked, Intent::RequestPointOut(0), none_prior);
+        assert_eq!(
+            reverse_intent(&to_nobody, &asked, &open),
+            Err(ENTRY_MESSAGES.undo_cannot_restore)
         );
     }
 

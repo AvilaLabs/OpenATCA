@@ -380,6 +380,12 @@ It does not give a time limit, a refusal, a cancel or any wording, and it adds d
 transferring controller obtains approval before later changes, the receiving controller issues restrictions and is
 responsible for separation, interfacility automated point-outs may be restricted by letter of agreement). So the 60 s
 limit, the refusal and cancel, the one-open-per-position rule, the 64-record book and every message are ours.
+Searched for them (row w4-29): the NAS-IC-21009205 Rev G ICD leaves point-out procedures to bilateral agreements
+(Part II B.1.8: "point out automation procedures must be defined in bilateral ATS agreements" and automated
+negotiation "will not be supported"), and gives no answer time; the only 60 s in the ICD is the LAM and LRM response time
+of 6.1, which is the logical response to a flight-planning message and a different quantity. JO 7210.3, ICAO Doc 4444 and
+Doc 10037 were not available locally and were not consulted, so nothing in them is claimed either way. The 60 s and the
+wording therefore stay ours, and a source found in one of those documents replaces them.
 
 - **OA-FLT-068** `oa_flight::pointout` is a pure core with no input, output or clock: the caller supplies the
   time. A request opens one point-out of one flight, named in full (GUFI, address, centre and plan ID), from the
@@ -450,10 +456,15 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
   position missing or repeated, a time before the epoch, a free slot with leftovers, or two open for one flight
   and position.
   - **Tests.** `crates/oa-flight/tests/pointout.rs` and the unit test in `crates/oa-flight/src/pointout.rs`.
-  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries POINT-OUT-OURS, POINT-OUT-UNDO). Only the
-    request, approval and radio-stays-with-the-owner behaviours rest on JO 7110.65BB 5-4-7; the 60 s limit, the
-    refusal and cancel and the wording are ours, and the duties after approval are not modelled; a
-    point-out cannot be undone (`UNDO` says `UNDO REFUSED: CANNOT RESTORE`), it is cancelled by its owner.
+  - **Undo.** `UNDO` of a request cancels it, while it is still open and the entry was the actor's last in the 10 s
+    window; `UNDO` of a cancel asks again, to the same position, and the request waits its 60 s afresh from the undo.
+    An approval or a refusal is not undone (`UNDO REFUSED: CANNOT RESTORE`): the book cannot reopen a point-out, and
+    the answer is the other position's. A request that has been answered, has ended or has expired since, or a cancel
+    followed by another request for the pair, is `UNDO REFUSED: CHANGED SINCE`. The undo is the same cancel or request
+    the controller could type, taken through the same checks and recorded on the same chain.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry POINT-OUT-OURS). Only the request, approval and
+    radio-stays-with-the-owner behaviours rest on JO 7110.65BB 5-4-7; the 60 s limit, the refusal and cancel and the
+    wording are ours (see the search above), and the duties after approval are not modelled.
 - **OA-FLT-073** A filed NAS route string (`agreed/route@nasRouteText` of an SFDPS flight message, row w2-51) is resolved to
   the identity-qualified route steps of OA-NAM-038 against the snapshot, by `oa_airspace::shell::nas_route`, on the resolver
   that OA-NAM-038 names (no second route model, no second step grammar). All or nothing: a route with one element that does not

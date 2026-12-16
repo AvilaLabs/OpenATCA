@@ -32,6 +32,19 @@ pub enum NamHandoffError {
     InvalidSequence,
     SessionNotAdmitted,
     SequenceGapCountOverflow,
+    /// A response, TOC or AOC for a handoff or transfer the runtime does not hold.
+    UnknownHandoff,
+    /// The runtime holds as many open handoffs and transfers as it can.
+    TableFull,
+    /// A TOC or AOC without the aircraft identification, departure or destination that names the
+    /// flight (Fields 07, 13 and 16).
+    MissingIdentification,
+    /// A TOC for a flight with no held plan, or with a cancelled one.
+    UnknownPlan,
+    /// A handoff message whose capture context is not a valid one.
+    InvalidContext,
+    /// The flight table refused the operation the message maps to.
+    FlightRefused,
 }
 
 /// The only frame-to-message ingress. The NAM session owns the framed bytes' header admission,
@@ -51,6 +64,9 @@ pub enum NamAdmission {
     CorrelatedRtiResponse,
     /// A PLA the session correlated to the outstanding POI it answers.
     CorrelatedPoiResponse,
+    /// A message this centre sent to the peer over the active session, given to the runtime so
+    /// that a handoff or transfer completes from either side. It carries no delivery number.
+    Sent,
 }
 
 /// Opaque token proving a complete frame was parsed and admitted by `oa-nam::session::step`.
@@ -67,6 +83,11 @@ pub const fn accepted_answers_poi(accepted: &SessionAcceptedMessage) -> bool {
     matches!(accepted.admission, NamAdmission::CorrelatedPoiResponse)
 }
 
+/// Whether the token is a message this centre sent (see [`nam_session_ingress_sent`]).
+pub const fn accepted_is_sent(accepted: &SessionAcceptedMessage) -> bool {
+    matches!(accepted.admission, NamAdmission::Sent)
+}
+
 pub const fn accepted_message(accepted: &SessionAcceptedMessage) -> &Message {
     &accepted.message
 }
@@ -76,8 +97,33 @@ pub const fn accepted_message(accepted: &SessionAcceptedMessage) -> &Message {
 pub const fn accepted_delivery_seq(accepted: &SessionAcceptedMessage) -> Option<session::Seq> {
     match accepted.admission {
         NamAdmission::Deliver(seq) => Some(seq),
-        NamAdmission::CorrelatedRtiResponse | NamAdmission::CorrelatedPoiResponse => None,
+        NamAdmission::CorrelatedRtiResponse
+        | NamAdmission::CorrelatedPoiResponse
+        | NamAdmission::Sent => None,
     }
+}
+
+/// The token for a message this centre sends to the peer: one framed message from the local
+/// facility to the peer, sent while the session is active. It is the counterpart of
+/// [`nam_session_ingress_receive`] for the other direction, so a TOC, an AOC, an RLA, an RTA or
+/// an RTI that this centre sends reaches the same handoff table as the peer's. It does not move
+/// the session, and the runtime moves no inbound cursor for it.
+pub fn nam_session_ingress_sent(
+    ingress: &NamSessionIngress,
+    bytes: &[u8],
+) -> Result<SessionAcceptedMessage, NamHandoffError> {
+    let message = parse_one_frame(bytes)?;
+    let id = message.header.id;
+    if id.sender != ingress.config.local || id.receiver != ingress.config.peer {
+        return Err(NamHandoffError::WrongPeer);
+    }
+    if ingress.state.state != session::State::Active {
+        return Err(NamHandoffError::SessionNotAdmitted);
+    }
+    Ok(SessionAcceptedMessage {
+        message,
+        admission: NamAdmission::Sent,
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -194,10 +240,6 @@ pub struct RtiBinding {
 pub struct HandoffState {
     binding: RtiBinding,
     phase: HandoffPhase,
-    /// Whether the handoff closed because the target accepted it (an RTA from the target).
-    accepted: bool,
-    /// Whether the control state has been given out: it is given out once.
-    control_given: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,36 +255,16 @@ impl HandoffState {
         self.binding.rti_id
     }
 
-    /// The control-transfer state that follows this handoff, only when the target accepted it. A
-    /// handoff that failed, was retracted or is still open has none, so a TOC or AOC for it has
-    /// nowhere to go.
-    pub fn control(&mut self) -> Option<ControlState> {
-        if self.accepted && !self.control_given {
-            self.control_given = true;
-            Some(ControlState {
-                binding: self.binding,
-                phase: ControlPhase::AwaitingToc,
-            })
-        } else {
-            None
-        }
+    /// The full flight key the handoff was bound to.
+    pub const fn key(&self) -> FlightKey {
+        self.binding.key
     }
-}
 
-/// The transfer of control that follows an accepted handoff: a TOC from the origin, then an AOC
-/// from the target. The order and the reference to the RTI are assumed from the message tables
-/// (Rev G Part II 3.8 gives the fields); the procedure text has not been checked.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ControlState {
-    binding: RtiBinding,
-    phase: ControlPhase,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ControlPhase {
-    AwaitingToc,
-    AwaitingAoc,
-    Done,
+    /// Whether the handoff has ended (an RTA, accepted or retracted, or an LRM): nothing more is
+    /// taken for it.
+    pub fn is_closed(&self) -> bool {
+        self.phase == HandoffPhase::Closed
+    }
 }
 
 /// Caller-supplied exact target and unit mapping for a newly received RTI. The caller must
@@ -351,6 +373,7 @@ pub fn receive_rti(
         NamAdmission::Deliver(session::Seq::Duplicate) => {
             return Err(NamHandoffError::SessionNotAdmitted)
         }
+        NamAdmission::Sent => {}
         NamAdmission::CorrelatedRtiResponse | NamAdmission::CorrelatedPoiResponse => {
             return Err(NamHandoffError::SessionNotAdmitted)
         }
@@ -389,8 +412,6 @@ pub fn receive_rti(
         HandoffState {
             binding,
             phase: HandoffPhase::AwaitingResponse,
-            accepted: false,
-            control_given: false,
         },
         output,
     ))
@@ -414,6 +435,7 @@ pub fn receive_response(
     let message = &accepted.message;
     match (message.header.kind, accepted.admission) {
         (Kind::Rla | Kind::Lrm, NamAdmission::CorrelatedRtiResponse) => {}
+        (Kind::Rla | Kind::Lrm | Kind::Rta | Kind::Rtu, NamAdmission::Sent) => {}
         (
             Kind::Rta | Kind::Rtu,
             NamAdmission::Deliver(
@@ -502,85 +524,209 @@ pub fn receive_response(
         state.phase = HandoffPhase::Routed;
     }
     if matches!(message.header.kind, Kind::Rta | Kind::Lrm) {
-        state.accepted = operation == Some(HandoffOperation::Accept);
         state.phase = HandoffPhase::Closed;
     }
     Ok(translated)
 }
 
-/// Translate a TOC or AOC for an accepted handoff. A TOC from the origin to the target is checked
-/// and moves the state on; the flight table has no state between accepted and taken, so it maps to
-/// no operation. An AOC from the target to the origin, after the TOC, is the take: the target's
-/// unit becomes the owner. Both must reference the handoff's RTI, come from a session-admitted
-/// delivery, and name the peers the handoff names; Field 13's time is not applied, because NAM
-/// carries no absolute time and the supplied capture times are the only clock.
-pub fn receive_control(
-    accepted: &SessionAcceptedMessage,
-    state: &mut ControlState,
-    source_ns: i64,
-    receipt_ns: i64,
-    sequence: u64,
-) -> Result<Option<NormalizedEvent>, NamHandoffError> {
-    let binding = state.binding;
-    let message = &accepted.message;
+/// The flight a TOC or AOC names by its Fields 07, 13 and 16 (the aircraft identification, the
+/// departure aerodrome and the destination aerodrome), which every message of a flight repeats
+/// (NAS-IC-21009205 Rev G, Part II 3.8.1 Table 26 and 3.8.2 Table 27, Appendix B B.1.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlightNaming {
+    pub acid: String,
+    pub departure: [u8; 4],
+    pub destination: [u8; 4],
+}
+
+/// The flight a TOC or AOC names, or why it names none.
+pub fn flight_naming(message: &Message) -> Result<FlightNaming, NamHandoffError> {
+    let acid = match message.f07.as_ref().map(|field| &field.ident) {
+        Some(oa_nam::model::Ident::Acid(text)) => text.clone(),
+        _ => return Err(NamHandoffError::MissingIdentification),
+    };
+    let departure = message
+        .f13
+        .map(|field| field.aerodrome.0)
+        .ok_or(NamHandoffError::MissingIdentification)?;
+    let destination = message
+        .f16
+        .as_ref()
+        .map(|field| field.aerodrome.0)
+        .ok_or(NamHandoffError::MissingIdentification)?;
+    Ok(FlightNaming {
+        acid,
+        departure,
+        destination,
+    })
+}
+
+/// The procedural transfer of control (a TOC and the AOC that answers it), which the ICD gives as
+/// an alternative to the radar handoff for procedural operations, not a step after one
+/// (NAS-IC-21009205 Rev G, Part II 3.8 and Appendix B B.1.3 and the note to Table B-1). A TOC
+/// from the origin proposes the transfer; an AOC from the receiving unit, in response to it,
+/// indicates acceptance of control. Both carry in Field 03(c) the number of the first message
+/// sent for the flight, and name the flight by Fields 07, 13 and 16.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcedureState {
+    binding: ProcedureBinding,
+    phase: ProcedurePhase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProcedureBinding {
+    key: FlightKey,
+    /// The first message sent for the flight, the reference both messages carry.
+    first: MsgId,
+    origin: [u8; 4],
+    destination: [u8; 4],
+    origin_unit: [u8; 8],
+    destination_unit: [u8; 8],
+    naming: FlightNaming,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcedurePhase {
+    AwaitingAoc,
+    Done,
+}
+
+impl ProcedureState {
+    /// The first message sent for the flight, which the TOC and the AOC both reference.
+    pub const fn first_message(&self) -> MsgId {
+        self.binding.first
+    }
+
+    /// The full flight key the transfer was bound to.
+    pub const fn key(&self) -> FlightKey {
+        self.binding.key
+    }
+
+    /// The flight the TOC named.
+    pub const fn naming(&self) -> &FlightNaming {
+        &self.binding.naming
+    }
+
+    /// Whether the AOC has been taken: nothing more is taken for it.
+    pub fn is_done(&self) -> bool {
+        self.phase == ProcedurePhase::Done
+    }
+}
+
+/// Caller-supplied exact flight and unit mapping for a TOC, as for an RTI: the caller obtains
+/// `key` from its existing flight identity binding, never from the callsign.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TocTarget {
+    pub key: FlightKey,
+    pub origin_unit: [u8; 8],
+    pub destination_unit: [u8; 8],
+}
+
+fn deliverable(accepted: &SessionAcceptedMessage) -> Result<(), NamHandoffError> {
     match accepted.admission {
         NamAdmission::Deliver(
             session::Seq::First | session::Seq::InOrder | session::Seq::Gap(_),
-        ) => {}
-        _ => return Err(NamHandoffError::SessionNotAdmitted),
+        )
+        | NamAdmission::Sent => Ok(()),
+        _ => Err(NamHandoffError::SessionNotAdmitted),
     }
-    if state.phase == ControlPhase::Done {
+}
+
+/// Translate a session-admitted TOC: the origin proposes the transfer of control to the target.
+/// It maps to the offer of the flight table, from the origin's unit to the target's, the same
+/// state a radar handoff offer leaves; the flight is then the origin's until the target's AOC.
+pub fn receive_toc(
+    accepted: &SessionAcceptedMessage,
+    target: TocTarget,
+    source_ns: i64,
+    receipt_ns: i64,
+    sequence: u64,
+) -> Result<(ProcedureState, NormalizedEvent), NamHandoffError> {
+    deliverable(accepted)?;
+    let message = &accepted.message;
+    if message.header.kind != Kind::Toc {
+        return Err(NamHandoffError::UnexpectedKind);
+    }
+    let first = message
+        .header
+        .reference
+        .ok_or(NamHandoffError::ReferenceMismatch)?;
+    let id = message.header.id;
+    if id.sender.0 == id.receiver.0 {
+        return Err(NamHandoffError::IdentityMismatch);
+    }
+    let naming = flight_naming(message)?;
+    let output = event(
+        message,
+        target.key,
+        HandoffOperation::Offer,
+        target.origin_unit,
+        target.destination_unit,
+        NamEventTime {
+            source_ns,
+            receipt_ns,
+            sequence,
+        },
+    )?;
+    Ok((
+        ProcedureState {
+            binding: ProcedureBinding {
+                key: target.key,
+                first,
+                origin: id.sender.0,
+                destination: id.receiver.0,
+                origin_unit: target.origin_unit,
+                destination_unit: target.destination_unit,
+                naming,
+            },
+            phase: ProcedurePhase::AwaitingAoc,
+        },
+        output,
+    ))
+}
+
+/// Translate a session-admitted AOC, in response to the TOC the state was made from: the target
+/// accepts control, which is the take of the flight table, the target's unit becoming the owner.
+/// It must come from the target to the origin, carry the TOC's reference and name the flight the
+/// TOC named. Anything else is refused with the state as it was.
+pub fn receive_aoc(
+    accepted: &SessionAcceptedMessage,
+    state: &mut ProcedureState,
+    source_ns: i64,
+    receipt_ns: i64,
+    sequence: u64,
+) -> Result<NormalizedEvent, NamHandoffError> {
+    deliverable(accepted)?;
+    if state.phase == ProcedurePhase::Done {
         return Err(NamHandoffError::ClosedHandoff);
     }
-    if message.header.reference != Some(binding.rti_id) {
+    let binding = &state.binding;
+    let message = &accepted.message;
+    if message.header.kind != Kind::Aoc {
+        return Err(NamHandoffError::UnexpectedKind);
+    }
+    if message.header.reference != Some(binding.first) {
         return Err(NamHandoffError::ReferenceMismatch);
     }
     let id = message.header.id;
-    let (expected_sender, expected_receiver, wanted, next) = match message.header.kind {
-        Kind::Toc => (
-            binding.origin,
-            binding.destination,
-            ControlPhase::AwaitingToc,
-            ControlPhase::AwaitingAoc,
-        ),
-        Kind::Aoc => (
-            binding.destination,
-            binding.origin,
-            ControlPhase::AwaitingAoc,
-            ControlPhase::Done,
-        ),
-        _ => return Err(NamHandoffError::UnexpectedKind),
-    };
-    if id.sender.0 != expected_sender || id.receiver.0 != expected_receiver {
+    if id.sender.0 != binding.destination || id.receiver.0 != binding.origin {
         return Err(NamHandoffError::WrongPeer);
     }
-    if state.phase != wanted {
-        return Err(NamHandoffError::InvalidTransition);
+    if flight_naming(message)? != binding.naming {
+        return Err(NamHandoffError::IdentityMismatch);
     }
-    let translated = if message.header.kind == Kind::Aoc {
-        Some(event(
-            message,
-            binding.key,
-            HandoffOperation::Take,
-            binding.origin_unit,
-            binding.destination_unit,
-            NamEventTime {
-                source_ns,
-                receipt_ns,
-                sequence,
-            },
-        )?)
-    } else {
-        check_time(
-            message,
-            NamEventTime {
-                source_ns,
-                receipt_ns,
-                sequence,
-            },
-        )?;
-        None
-    };
-    state.phase = next;
-    Ok(translated)
+    let output = event(
+        message,
+        binding.key,
+        HandoffOperation::Take,
+        binding.origin_unit,
+        binding.destination_unit,
+        NamEventTime {
+            source_ns,
+            receipt_ns,
+            sequence,
+        },
+    )?;
+    state.phase = ProcedurePhase::Done;
+    Ok(output)
 }

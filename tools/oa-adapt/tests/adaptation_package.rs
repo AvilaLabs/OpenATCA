@@ -13,14 +13,22 @@ use oa_airspace::model::{empty_model, Meta, Model};
 use oa_airspace::snapshot::encode;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// A root no other test of this process uses: tests run in parallel and two can read the same clock
+/// nanosecond, so a per-process counter keeps the names apart.
 fn fresh_root() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("test clock after epoch")
         .as_nanos();
-    std::env::temp_dir().join(format!("oa-adapt-g2-{}-{nonce}", std::process::id()))
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "oa-adapt-g2-{}-{nonce}-{serial}",
+        std::process::id()
+    ))
 }
 
 fn synthetic_model() -> Model {

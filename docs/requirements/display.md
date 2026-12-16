@@ -2054,14 +2054,13 @@ frame of their feed has been fed (as the ADS-B table is).
   it was asked about, is the `NO POINT-OUT` one; an owner in doubt is `OWNER IN DOUBT`.
   An entry is tried on a copy of the book, its record is appended to the chain before the book takes it, and an
   entry whose record cannot be appended changes nothing (OA-UI-026). Every entry is accepted or refused on the
-  chain with its intent; the prior and new values are the position asked and the unit that answers. A point-out is not
-  undone: it becomes the last accepted entry of its actor, so `UNDO` is refused as `UNDO REFUSED: CANNOT RESTORE` and
-  the entry before it (an altitude, say) can no longer be undone either; the owner cancels the point-out with
-  `PO_CANCEL`.
+  chain with its intent; the prior and new values are the position asked and the unit that answers. `UNDO` of a request
+  cancels it while it is open, and `UNDO` of a cancel asks again, for the 10 s the undo window gives (OA-UI-024; OA-FLT-070
+  has the rules); an approval or a refusal is not undone and says `UNDO REFUSED: CANNOT RESTORE`, and a request that is no
+  longer open says `UNDO REFUSED: CHANGED SINCE`. The undo is recorded on the chain as the cancel or the request it is.
   - **Tests.** `tools/oa-regional-session/tests/point_out.rs`, `tools/oa-regional-session/tests/operator_point_out.rs`
     and `crates/oa-display/tests/pointout_tag.rs`.
-  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries POINT-OUT-NAM-RUNTIME and
-    POINT-OUT-UNDO). The ICD carries a
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry POINT-OUT-NAM-RUNTIME). The ICD carries a
     point-out between facilities (POI, PLA, POA and POJ, NAS-IC-21009205 Rev G 3.7.1 to 3.7.4, in `oa-nam`). An adapter
     (OA-A7-010) applies those messages to these entries, but the session does not call it yet, so it takes
     point-outs between its own positions only.

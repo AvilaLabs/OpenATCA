@@ -16,14 +16,18 @@
 //!   it and frees its slot; the ending is returned as a [`PoTransition`] for the caller to audit,
 //!   and every transition, including a refused entry's cause, has one.
 //! * The time limit is [`PO_TIMEOUT_MS`]. It is ours, not a figure from any controller
-//!   procedure. A request is expired when `now - requested >= PO_TIMEOUT_MS`: the limit itself is
+//!   procedure: NAS-IC-21009205 Rev G (3.7, B.1.8) leaves point-out procedures to bilateral
+//!   agreements and gives no answer time (its only 60 s is the LAM and LRM response time of 6.1),
+//!   and JO 7110.65BB 5-4-7 gives none; JO 7210.3 and ICAO Docs 4444 and 10037 were not
+//!   consulted. A request is expired when `now - requested >= PO_TIMEOUT_MS`: the limit itself is
 //!   expired, one millisecond before it is open.
 //! * Memory is fixed: [`PO_CAPACITY`] slots. A full book refuses a request and drops nothing.
 //!
 //! No function allocates, none panics, and the same calls in the same order give the same book.
 
-/// How long a request waits for an answer, milliseconds. OpenATCA's own value (60 s); the
-/// controller handbook gives no time limit for a point-out that this repository quotes.
+/// How long a request waits for an answer, milliseconds. OpenATCA's own value (60 s); neither
+/// the ICD nor the controller handbook this repository cites gives a point-out answer time (see
+/// the module notes).
 pub const PO_TIMEOUT_MS: i64 = 60_000;
 
 /// Open point-outs a book holds.

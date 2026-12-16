@@ -757,6 +757,21 @@
       "requirement_id": "OA-UI-041",
       "file": "crates/oa-demo-engine/tests/toolbar.rs",
       "test_name": "a_log_with_toolbar_entries_replays_to_the_same_frames_and_they_are_in_them"
+    },
+    {
+      "requirement_id": "OA-UI-028",
+      "file": "tools/oa-regional-session/tests/point_out.rs",
+      "test_name": "undo_cancels_the_open_request_and_spends_the_entry_once"
+    },
+    {
+      "requirement_id": "OA-FLT-068",
+      "file": "tools/oa-regional-session/tests/point_out.rs",
+      "test_name": "undo_of_a_cancel_asks_again_and_the_request_waits_its_time_afresh"
+    },
+    {
+      "requirement_id": "OA-UI-024",
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "test_name": "a_point_out_request_and_a_cancel_are_reversed_and_an_answer_is_not"
     }
   ],
   "proof_refs": []

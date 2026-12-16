@@ -304,6 +304,27 @@ id = "HZ-FLIGHTDATA-001"
   next = "Set the figures from the first quarter of reports."
 
 [[hazard]]
+id = "HZ-FLIGHTDATA-002"
+  [[hazard.indicator]]
+  means = "ABI messages refused because the flight's transfer of control had begun."
+  names = ["nam_flight_abi_refused_after_transfer"]
+  kind = "fn"
+  file = "tools/oa-regional-session/src/nam_flight/transfer.rs"
+  target = "The count is published on the session frame; no rate is alarmed yet."
+  basis = "ours"
+  why = "No in-service baseline exists; the system has not run in service."
+  next = "Record the first quarter of reports, then set the figures."
+  [[hazard.indicator]]
+  means = "MIS notices dropped from the list of 32 for a newer one."
+  names = ["nam_flight_notices_overwritten"]
+  kind = "fn"
+  file = "tools/oa-regional-session/src/nam_flight/inbox.rs"
+  target = "The count is published on the session frame beside the list; no rate is alarmed yet."
+  basis = "ours"
+  why = "No in-service baseline exists; the system has not run in service."
+  next = "Record the first quarter of reports, then set the figures."
+
+[[hazard]]
 id = "HZ-FLIGHTOPS-001"
   [[hazard.indicator]]
   means = "Flight updates refused, conflicting, or applied unchanged, and handoffs implicit or retracted."

@@ -2,5 +2,5 @@
   "id": "OA-UI-028",
   "function": "controller_entry_binding",
   "hazard_id": "HZ-ENTRY-001",
-  "rationale": "A point-out entry that is accepted without the identity checks, applied before its record is on the chain, or undone as if it were an ordinary edit would let a coordination be made by or attributed to someone who did not make it."
+  "rationale": "A point-out entry that is accepted without the identity checks, applied before its record is on the chain, or undone without the checks of a new entry would let a coordination be made by or attributed to someone who did not make it. An undo of a request cancels it, and an undo of a cancel asks again, only while the point-out is as the entry left it, within the undo window and by the actor who made it, through the same checks and the same chain record; an answer is not undone."
 }

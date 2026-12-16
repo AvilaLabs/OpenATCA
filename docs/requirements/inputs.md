@@ -1485,18 +1485,27 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   and capacity refusals as the flight-plan messages of OA-NAM-039, and through the same Item 15 resolver and route
   revision, with no second route parser. A CPL for a plan that is not held, or is cancelled, files it as an FPL does
   (the CPL's Fields 13 and 16 give its airports and Field 15 its route; a CPL has no departure time); a CPL for a
-  held plan, and a MOD, amend it as a CHG does, and must name the plan's own departure and destination airports. A
-  MOD replaces the route only when its Field 22 amendments hold one Field 15, and a MOD for a plan that is unknown
-  is `UnknownPlan` and for one that is cancelled `CancelledPlan`. A route that does not resolve is refused with the
-  Item 15 LRM for the received kind and is never repaired; every refusal is a correlated LRM that changes no flight,
-  route or plan. Accepted deliveries give a correlated LAM, and the same messages give the same replies, plans and
-  route revisions. When a CPL or MOD replaces the route of a held plan, the plan's boundary estimate (OA-NAM-040) is
-  dropped, because it is then stale; a MOD that changes no route keeps it.
+  held plan, and a MOD, amend it as a CHG does. A CPL, MOD or ABI for a held plan must name the plan's own callsign
+  (Field 07) and its departure (Field 13) and destination (Field 16) airports, checked in that order. A different
+  callsign is `CallsignMismatch` (LRM code 6, Field 07), a different departure `AirportMismatch(Departure)` (code 18,
+  Field 13) and a different destination `AirportMismatch(Destination)` (code 19, Field 16), each a correlated LRM that
+  changes nothing; a DLA that names other airports than the plan is refused the same way, and its callsign is not
+  compared. Table A-1 has no code for a mismatch with the plan held: the choice of these three codes is ours, being
+  the codes whose text names the field that differs. The aircraft data of a CPL, MOD or ABI (rules, aircraft type and
+  wake category, equipment, other information: Fields 08, 09, 10 and 18) is kept per plan beside the callsign and,
+  when it differs from what is held, replaces it field by field (Rev G Part II B.1.1 and B.1.3: a later message
+  completely replaces the earlier data), reported as `aircraft_changed`; a difference is not a refusal. The aircraft
+  type is not copied to the flight table, which uses it for wake cues. A MOD replaces the route only when its Field 22
+  amendments hold one Field 15, and a MOD for a plan that is unknown is `UnknownPlan` and for one that is cancelled
+  `CancelledPlan`. A route that does not resolve is refused with the Item 15 LRM for the received kind and is never
+  repaired; every refusal is a correlated LRM that changes no flight, route or plan. Accepted deliveries give a
+  correlated LAM, and the same messages give the same replies, plans and route revisions. When a CPL or MOD replaces
+  the route of a held plan, the plan's boundary estimate (OA-NAM-040) is dropped, because it is then stale; a MOD that
+  changes no route keeps it.
   - **Tests.** `tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs`, `crates/oa-nam/tests/icao_item15.rs`.
-  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries NAM-CPL-ESTIMATE-NOT-KEPT,
-    NAM-CPL-AIRCRAFT-DATA-NOT-APPLIED and NAM-CPL-AIRPORT-MISMATCH-CODE). The Field 14 estimate of a CPL is not kept,
-    the aircraft data of a CPL and the non-route amendments of a MOD are not applied, and a plan identity conflict
-    is refused with the manual-coordination code.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry NAM-CPL-ESTIMATE-NOT-KEPT). The Field 14
+    estimate of a CPL is not kept, and a plan identity conflict other than the three above is refused with the
+    manual-coordination code.
 
 - **OA-NAM-040** The regional shell applies an admitted EST or ABI the same way as the flight-plan messages of
   OA-NAM-039: only from an opaque session-admitted delivery, only to the held, uncancelled plan that the supplied
@@ -1506,18 +1515,49 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   the kind and number of the message. A plan has at most one: a later EST or ABI replaces it, and a cancel of the plan
   ends it. A point that is empty or longer than 16 bytes, or a message with no Field 14, is refused as malformed. An
   accepted delivery gives a correlated LAM. An estimate changes no flight, route revision or filed plan, and is copied
-  with the runtime at a checkpoint; the same messages give the same estimate and the same replies. The estimate is read
-  through `nam_flight_estimate`; nothing on the scope shows it yet. A CHG that amends Field 15 (the route and its
-  level) or Field 14 drops the plan's estimate, because it is then stale and the next EST refreshes it; a CHG that
-  amends neither keeps it. Two plans with different keys and plan IDs keep their own estimates, and a replace or a
-  cancel of one leaves the other's as it was.
-  - **Tests.** `tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs`.
-  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries NAM-ESTIMATE-NOT-SHOWN,
-    NAM-ABI-AMENDMENTS-NOT-APPLIED and NAM-MIS-NOT-CONSUMED). The estimate is not read by any display or probe, the
-    Field 22 amendments of an ABI are not applied, and a MIS is refused like any kind the adapter does not take. Two
-    further holes (`revisit: true`, NAM-ABI-AFTER-HANDOVER-STORED and NAM-ESTIMATE-NO-DATE) record that an ABI is
-    stored after the flight has been handed over, because the runtime holds no handover state yet, and that the
-    estimate time is an hour and minute with no date or midnight context.
+  with the runtime at a checkpoint; the same messages give the same estimate and the same replies. A CHG that amends
+  Field 15 (the route and its level) or Field 14 drops the plan's estimate, because it is then stale and the next EST
+  refreshes it; a CHG that amends neither keeps it. Two plans with different keys and plan IDs keep their own
+  estimates, and a replace or a cancel of one leaves the other's as it was.
+  - **Tests.** `tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs`. The estimate's date, its publication
+    and the ABI's Field 22 are OA-NAM-043.
+
+- **OA-NAM-043** The estimate of OA-NAM-040 carries a date, the session publishes it, and an ABI is applied to the plan it
+  names and refused once control of the flight has begun to pass.
+  - **Date.** The estimate carries a calendar date. Field 14 gives only hours and minutes; the date is the UTC day on
+    which that time falls nearest the message's receipt time, within twelve hours behind it up to and including twelve
+    hours ahead of it, so an estimate of 0005 read at 2358 is the next day's and one of 2358 read at 0005 is the day
+    before's. The window is ours: the ICD gives no date rule, and one day holds exactly one occurrence of any time of
+    day, so nearest-occurrence is the smallest rule that makes the time unambiguous. The date and the time are kept
+    as an instant (`at_ms`) with the receipt time, and are read through `nam_flight_estimate`.
+  - **Shown.** The session publishes the estimates on its frame (`flight_estimates`, one entry for each flight row of
+    `flight_data`, `None` when the plan has none), so the operator surface and any probe read what the session holds.
+    The frame's evidence text does not include them.
+  - **ABI.** An ABI applies like an EST and also its Field 22 (Rev G Part II 3.2.3, Table 9): the callsign of Field 07,
+    the aircraft data of Fields 08, 09, 10 and 18 and the route of its Field 15 (Table 9 requires it, and an ABI
+    without one cannot be encoded) are applied, the route through the one Item 15 pipeline and a route revision as a
+    CHG does. An ABI
+    is refused as `AbiAfterTransfer` (a correlated LRM, code 62, MESSAGE REJECTED) once a transfer of control of the
+    flight has begun in the runtime, whether a radar handoff or a TOC, because Rev G Part II B.1.3 says an amendment
+    from the sending centre is typically not accepted once transfer has begun and B.1.8.1 allows an RTA, RTU or MIS
+    after an RTI; the refusal changes nothing and is counted (`abi_refused_after_transfer`). Rev G says "an ABI is not
+    transmitted after a CPL", which the shell does not enforce.
+  - **Tests.** `tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs`,
+    `tools/oa-regional-session/src/nam_flight/tests/abi_tests.rs`.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry NAM-ABI-TRANSFER-VIA-FEED). A transfer that
+    completed through the SFDPS feed alone, not through NAM, leaves no transfer mark once its handoff is closed, so an
+    ABI after it is not refused; and the rule that no flight message follows an RTI except RTA, RTU and MIS (Rev G
+    B.1.8.1) is applied to the ABI only.
+
+- **OA-NAM-042** The regional shell accepts a session-admitted MIS (Rev G Part II 3.3.1, Table 10), a free-text
+  message to a functional position or to the position responsible for a flight, without a plan: only the capture times
+  and the response number are checked, since a MIS names no held plan, and the callsign it carries joins nothing. The
+  text of its RMK item and the sender, number, receipt time and addressee are kept in a list of the 32 newest notices
+  (the cap is ours); when it is full the oldest is overwritten and counted (`notices_overwritten`). A MIS with no text
+  is refused as malformed (`MalformedMessage`, LRM code 57). An accepted MIS gives a correlated LAM and changes no
+  flight, route or plan. The notices and their overwrite count are published on the session frame (`nam_notices`,
+  `nam_notices_overwritten`) and are copied with the runtime at a checkpoint.
+  - **Tests.** `tools/oa-regional-session/src/nam_flight/tests/inbox_tests.rs`.
 
 ## ACC-to-ACC framed-byte peer fixture (A7)
 - **OA-A7-001** Two active facility sessions exchange Rev G RTI, RLA, RTA and LAM messages through
@@ -1557,18 +1597,43 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   ingress gap counter; they are not silently discarded. Wrong-peer, discarded, unmatched-LRM and
   unmatched-response actions produce no flight operation. The adapter keeps no second
   message-number cursor and does not replace NAM timeout or acknowledgement behavior.
-- **OA-A7-009** The handoff adapter gives a control state once, and only to a handoff the target accepted (an RTA
-  from the target); an open, failed or retracted handoff has none, and a second request for it gives nothing. A TOC
-  from the origin to the target that references the handoff's RTI, from a session-admitted delivery, moves the state
-  on and maps to no flight operation. An AOC from the target to the origin after the TOC maps to the take: the
-  target's unit becomes the owner. A message out of order, from the wrong peer (sender or receiver), for another
-  RTI, of another kind, with a capture time or sequence that any other handoff event would refuse, or after the AOC
-  is refused and leaves the state as it was. Field 13's time is not applied and no timeout is synthesized.
+- **OA-A7-009** The procedural transfer of control, a TOC and its AOC (Rev G Part II 3.8, Tables 26 and 27), is a
+  procedural-environment exchange apart from the radar handoff (the note to Table B-1 says it is not used where radar
+  handoffs are). It does not depend on an RTI. A TOC from the origin to the target, from a session-admitted delivery,
+  proposes the transfer: it names the flight by Fields 07, 13 and 16 (the aircraft, the departure aerodrome and the
+  destination), and its 03(c) reference is the first message sent for that flight, not an RTI. It maps to an offer of
+  the handoff to the target's unit. An AOC from the target to the origin that carries the same reference and names the
+  same flight is the target's acceptance of procedural control and maps to the take: the target's unit becomes the
+  owner. A message out of order, from the wrong peer (sender or receiver), for another reference or another flight, of
+  another kind, with a capture time or sequence that any other handoff event would refuse, or after the AOC is
+  refused and leaves the state as it was. Field 13 is the departure aerodrome and time, not a time of transfer, and is
+  not applied; no timeout is synthesized. The old chain RTI, RTA, TOC and AOC was assumed from the field tables and is
+  gone.
+  - **Source.** Rev G Part II 3.8 and Tables 26 and 27 (TOC "is sent to propose the transfer of control", AOC "in
+    response to a received TOC"), Table B-1 (the application response of TOC is AOC; LAM and LRM within 60 s as for
+    flight-planning messages, 6.1).
   - **Tests.** `tools/oa-regional-session/tests/nam_handoff_adapter.rs`.
-  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries NAM-TOC-NO-FLIGHT-STATE,
-    NAM-CONTROL-ICD-REFERENCE-ASSUMED, NAM-CONTROL-TIME-NOT-APPLIED, NAM-CONTROL-NO-TIMEOUT and
-    NAM-HANDOFF-NOT-IN-RUNTIME). A TOC changes no flight state, the reference and order are assumed from the field
-    tables, the stated time and any timeout are not used, and the regional runtime does not call the adapter.
+- **OA-A7-011** The regional runtime calls the handoff adapters. `regional_receive_nam_handoff` takes one framed
+  message with the caller's context and unit map, admits it through the same session ingress as every NAM message, and
+  applies it to a table of open radar handoffs (RTI, then RLA, RTA, RTU or LRM) and open procedural transfers (TOC,
+  then AOC) held in the NAM flight runtime, and the resulting handoff operation to the flight table, through the same
+  path as a flight-data message. The table holds at most 64 open transfers (the cap is ours); one more is refused, and
+  so is a second open transfer for a flight that has one (`InvalidTransition`). A TOC needs a held, uncancelled plan
+  whose callsign (when it has one) and airports its Fields 07, 13 and 16 match, else `IdentityMismatch`. The
+  delivery number of a handoff message advances the cursor of the flight-plan messages for an in-order or first
+  delivery only, so a flight-plan message after a handoff stays in order. A transfer opened marks the plan, and a retract
+  or a failure clears it; an ABI for a marked plan is refused (OA-NAM-040). The reply is a LAM for an accepted RTA, TOC
+  or AOC and an LRM (code 62) for a refused RTI, RTA, TOC or AOC; an RLA, LRM or RTU is not answered, and an RTI is
+  answered by the controller's RLA, not by the runtime. The messages this centre sends reach the same table through
+  `regional_send_nam_handoff`: a TOC, AOC, RLA, RTA, RTU or RTI from the local facility to the peer on an active session is
+  taken as sent (it moves no session state and no inbound cursor, and is answered by the peer, not by us), so a transfer
+  completes from either side: a TOC the peer sends on our AOC, and a TOC we send on the peer's AOC. Every handoff message,
+  received or sent, is a replayable input of the log (record tag 39, with a flag for the direction, its frame, time,
+  context and map), and replays to the same plans, transfers and flight table. The input log's NamLocal record carries
+  only a session event, not a message body, so it could not carry these.
+  - **Tests.** `tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs`,
+    `tools/oa-regional-session/src/input_log_tests.rs`.
+
 - **OA-A7-010** The point-out adapter, beside the handoff adapter, applies the NAM point-out messages to the
   point-out book of OA-FLT-068 to OA-FLT-071 for the exact flight subject and units the caller names; it infers
   nothing from Field 07's SSR code or the callsign. A session-admitted POI whose header facility agrees with its
@@ -1578,8 +1643,10 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   answer for another POI, from or to another facility, of another kind, out of order, after the close, or with a
   capture time or sequence the handoff adapter would refuse is refused, and so is a book refusal (already open, no
   free slot, no such point-out, timed out), each leaving the book and the state as they were. The ICD gives a
-  point-out no cancel and no timeout: none is mapped, and the book's 60 s expiry ends an unanswered one. The
-  runtime does not yet call the adapter.
+  point-out no cancel and no answer time (Rev G Part II 3.7 and B.1.8: point-out procedures are left to bilateral
+  agreements and automated negotiation is not supported; the only 60 s in the ICD is the LAM and LRM response time of
+  6.1): none is mapped, and the book's 60 s expiry, which is ours, ends an unanswered one. The runtime does not yet
+  call the adapter.
   - **Tests.** `tools/oa-regional-session/tests/nam_pointout_adapter.rs`.
   - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries POINT-OUT-NAM-RUNTIME,
     NAM-POINTOUT-NOT-LOGGED, NAM-POINTOUT-LRM-NOT-MAPPED, NAM-POINTOUT-PLA-NO-RETARGET and NAM-POINTOUT-NO-CANCEL).

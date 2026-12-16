@@ -1462,6 +1462,17 @@ pub struct RegionalFrame {
     /// Per-field as-of state aligned by index with `flight_data`; ages are observations, not
     /// expiry/freshness classifications.
     pub flight_data_as_of: Vec<flight::SharedFlightAsOf>,
+    /// The boundary estimate (OA-NAM-040) each row of `flight_data` holds from an admitted EST
+    /// or ABI, aligned by index with `flight_data`; `None` for a flight with none. It carries
+    /// the date its time was resolved to. Not part of the evidence text, so the digests over it
+    /// are those of a frame without it.
+    pub flight_estimates: Vec<Option<nam_flight::BoundaryEstimate>>,
+    /// The MIS messages the runtime holds (OA-NAM-042), oldest first, and how many have been
+    /// dropped from the list for a newer one. Not part of the evidence text.
+    pub nam_notices: Vec<nam_flight::MisNotice>,
+    pub nam_notices_overwritten: u64,
+    /// The ABI messages refused because their flight's transfer of control had begun.
+    pub nam_abi_refused_after_transfer: u64,
     /// Known keys without a current view for this centre; never silently folded into the list.
     pub flight_data_unavailable: u32,
     /// Bounded address-join counts for the exact rendered frame; unavailable other-centre keys
@@ -1526,8 +1537,13 @@ impl core::fmt::Debug for RegionalFrame {
             final_monitor,
             sua_expired,
             // The probe's aircraft list is published beside the evidence text, not in it, so
-            // the text and the digests over it stay those of a frame without a probe cycle.
+            // the text and the digests over it stay those of a frame without a probe cycle. The
+            // estimates and the MIS notices are published the same way.
             conflict_probe: _,
+            flight_estimates: _,
+            nam_notices: _,
+            nam_notices_overwritten: _,
+            nam_abi_refused_after_transfer: _,
         } = self;
         let mut out = f.debug_struct("RegionalFrame");
         out.field("sequence", sequence)
@@ -3920,6 +3936,60 @@ pub fn regional_receive_nam_flight(
     )
 }
 
+/// Applies one handoff message this centre sends (a TOC, an AOC, an RLA, an RTA, an RTU or an
+/// RTI) to the same table and flight table as `regional_receive_nam_handoff`, so a transfer
+/// completes from either side. The frame must be from the local facility to the peer on an active
+/// session; the session is not moved.
+pub fn regional_send_nam_handoff(
+    runtime: &mut RegionalRuntime,
+    ingress: &crate::nam_handoff::NamSessionIngress,
+    framed_bytes: &[u8],
+    request: nam_flight::NamHandoffRequest,
+) -> Result<nam_flight::NamHandoffResult, crate::nam_handoff::NamHandoffError> {
+    let sent = crate::nam_handoff::nam_session_ingress_sent(ingress, framed_bytes)?;
+    Ok(nam_flight::nam_handoff_apply(
+        &mut runtime.nam_flights,
+        &mut runtime.flights,
+        &sent,
+        request,
+    ))
+}
+
+/// How many handoffs and transfers of control the session holds open from NAM messages.
+pub fn regional_nam_transfer_count(runtime: &RegionalRuntime) -> usize {
+    nam_flight::nam_flight_transfer_count(&runtime.nam_flights)
+}
+
+/// Apply one framed NAM handoff message (an RTI, RLA, RTA, RTU, LRM, TOC or AOC) through the
+/// admitted peer session to the composed runtime's flight table and its open handoffs. The caller
+/// supplies the exact flight, the capture time and the unit mapping, as for a flight-plan
+/// message; nothing is joined from the callsign. A frame the session does not admit gives no
+/// result, and every refusal leaves the flight table and the open handoffs as they were.
+pub fn regional_receive_nam_handoff(
+    runtime: &mut RegionalRuntime,
+    ingress: &mut crate::nam_handoff::NamSessionIngress,
+    framed_bytes: &[u8],
+    now_ms: u64,
+    request: nam_flight::NamHandoffRequest,
+) -> Result<
+    (
+        crate::nam_handoff::NamIngressResult,
+        Option<nam_flight::NamHandoffResult>,
+    ),
+    crate::nam_handoff::NamHandoffError,
+> {
+    let result = crate::nam_handoff::nam_session_ingress_receive(ingress, framed_bytes, now_ms)?;
+    let applied = result.accepted.as_ref().map(|accepted| {
+        nam_flight::nam_handoff_apply(
+            &mut runtime.nam_flights,
+            &mut runtime.flights,
+            accepted,
+            request,
+        )
+    });
+    Ok((result, applied))
+}
+
 fn regional_new_with_profile_and_namespace(
     model: Model,
     snapshot_sha256: [u8; 32],
@@ -5222,6 +5292,7 @@ fn execute(
     }
     let mut flight_data = Vec::with_capacity(runtime.known_flights.len());
     let mut flight_data_as_of = Vec::with_capacity(runtime.known_flights.len());
+    let mut flight_estimates = Vec::with_capacity(runtime.known_flights.len());
     let mut flight_data_unavailable = 0u32;
     for known in &runtime.known_flights {
         match flight::flight_view_for_key(
@@ -5233,6 +5304,11 @@ fn execute(
             Ok(view) => {
                 let as_of = flight::flight_view_as_of(&view, flight_cutoff_ms)
                     .map_err(|_| "flight-data as-of interpretation rejected the frame cutoff")?;
+                flight_estimates.push(nam_flight::nam_flight_estimate(
+                    &runtime.nam_flights,
+                    known.key,
+                    view.plan_id,
+                ));
                 flight_data.push(view);
                 flight_data_as_of.push(as_of);
             }
@@ -5353,6 +5429,12 @@ fn execute(
         vertical_profiles,
         flight_data,
         flight_data_as_of,
+        flight_estimates,
+        nam_notices: nam_flight::nam_flight_notices(&runtime.nam_flights).to_vec(),
+        nam_notices_overwritten: nam_flight::nam_flight_notices_overwritten(&runtime.nam_flights),
+        nam_abi_refused_after_transfer: nam_flight::nam_flight_abi_refused_after_transfer(
+            &runtime.nam_flights,
+        ),
         flight_data_unavailable,
         flight_correlation,
         conflict_probe,

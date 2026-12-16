@@ -182,14 +182,25 @@ fn a_cpl_naming_other_airports_than_the_held_plan_is_refused_and_changes_nothing
     let mut rig = Rig::new();
     assert!(rig.send(Kind::Fpl).applied);
     let plans = rig.runtime.plans.clone();
-    for (departure, destination) in [(*b"KCCC", *b"KBBB"), (*b"KAAA", *b"KCCC")] {
+    // Each airport has its own refusal and its own Table A-1 code: 18 INVALID DEPARTURE
+    // AERODROME (Field 13) and 19 INVALID DESTINATION AERODROME (Field 16); the departure is
+    // checked first.
+    for (departure, destination, field, code) in [
+        (*b"KCCC", *b"KBBB", MismatchField::Departure, 18),
+        (*b"KAAA", *b"KCCC", MismatchField::Destination, 19),
+        (*b"KCCC", *b"KDDD", MismatchField::Departure, 18),
+    ] {
         let mut other = message(Kind::Cpl, 2);
         other.f13.as_mut().expect("Field 13").aerodrome = Aerodrome(departure);
         other.f16.as_mut().expect("Field 16").aerodrome = Aerodrome(destination);
         let result = rig.send_message(other);
         assert!(!result.applied);
-        assert_eq!(result.rejection, Some(NamFlightReject::UnknownPlan));
+        assert_eq!(
+            result.rejection,
+            Some(NamFlightReject::AirportMismatch(field))
+        );
         assert_eq!(result.reply.header.kind, Kind::Lrm);
+        assert_eq!(lrm_code(&result), code);
         assert!(rig.unchanged_since(&plans, 1, 1));
     }
 }
@@ -213,7 +224,7 @@ fn a_mod_amends_the_route_of_the_held_plan() {
 fn a_mod_without_item_15_changes_no_route() {
     let mut rig = Rig::new();
     assert!(rig.send(Kind::Fpl).applied);
-    let mut callsign = parse(b"(MODKZMP/CZWG776KZMP/CZWG603-AAL72-KAAA-KBBB-07/AAL73)")
+    let mut callsign = parse(b"(MODKZMP/CZWG776KZMP/CZWG603-N12345-KAAA-KBBB-07/AAL73)")
         .expect("MOD of the callsign parses");
     callsign.header.id = message(Kind::Mod, 1).header.id;
     let result = rig.send_message(callsign);
@@ -236,11 +247,17 @@ fn a_mod_for_an_unknown_or_cancelled_plan_or_other_airports_is_refused_and_chang
     let mut other = message(Kind::Mod, 3);
     other.f16.as_mut().expect("Field 16").aerodrome = Aerodrome(*b"KCCC");
     let wrong = rig.send_message(other);
-    assert_eq!(wrong.rejection, Some(NamFlightReject::UnknownPlan));
+    assert_eq!(
+        wrong.rejection,
+        Some(NamFlightReject::AirportMismatch(MismatchField::Destination))
+    );
     let mut other = message(Kind::Mod, 4);
     other.f13.as_mut().expect("Field 13").aerodrome = Aerodrome(*b"KCCC");
     let wrong = rig.send_message(other);
-    assert_eq!(wrong.rejection, Some(NamFlightReject::UnknownPlan));
+    assert_eq!(
+        wrong.rejection,
+        Some(NamFlightReject::AirportMismatch(MismatchField::Departure))
+    );
     assert!(rig.unchanged_since(&plans, 1, 1));
     assert!(rig.send(Kind::Cnl).applied);
     let late = rig.send(Kind::Mod);
@@ -309,7 +326,7 @@ fn the_same_cpl_and_mod_messages_give_the_same_replies_plans_and_routes() {
 #[test]
 fn a_cpl_or_mod_that_replaces_the_route_drops_the_held_estimate_and_another_mod_keeps_it() {
     let amend_callsign = || {
-        let mut chg = parse(b"(MODKZMP/CZWG776KZMP/CZWG603-AAL72-KAAA-KBBB-07/AAL73)")
+        let mut chg = parse(b"(MODKZMP/CZWG776KZMP/CZWG603-N12345-KAAA-KBBB-07/AAL73)")
             .expect("MOD of the callsign parses");
         chg.header.id = message(Kind::Mod, 1).header.id;
         chg

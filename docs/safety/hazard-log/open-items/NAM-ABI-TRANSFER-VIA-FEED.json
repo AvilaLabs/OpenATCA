@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "NAM-ABI-TRANSFER-VIA-FEED",
+  "revisit": true,
+  "detail": "An ABI is refused and counted once a transfer of control has begun through NAM (OA-NAM-040) or a handoff is open in the flight table. A transfer that completed through the SFDPS feed alone leaves no mark on the plan once its handoff is closed, so an ABI after it is applied; and the rule of Rev G Part II B.1.8.1 that only an RTA, RTU or MIS follow an RTI is applied to the ABI and to no other flight message. Revisit after 0.1.0: mark the plan from the feed's completed handoff and decide the rule for the other kinds from a source. Mitigates HZ-FLIGHTDATA-001 when closed."
+}

@@ -1,0 +1,71 @@
+{
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Incorrect flight/coordination state can contribute to a misleading picture; likelihood and independent barriers are not assessed.",
+  "proof_refs": [],
+  "id": "HZ-FLIGHTDATA-002",
+  "cause": "A boundary estimate is read at the wrong date, an ABI is applied to the wrong plan or after control of the flight has begun to pass, or a MIS free-text notice is joined to a flight, lost without a trace or moves flight state.",
+  "effect": "A controller may be shown a crossing time on the wrong day, a plan the receiving centre now works may be changed by the sending centre, or a coordination message may be lost or attributed to the wrong flight.",
+  "mitigation_requirement_ids": [
+    "OA-NAM-042",
+    "OA-NAM-043"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-NAM-042"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-NAM-043"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-NAM-043",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "a_time_just_after_midnight_in_a_message_just_before_it_is_the_next_day_and_the_reverse"
+    },
+    {
+      "requirement_id": "OA-NAM-043",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+      "test_name": "twelve_hours_ahead_is_ahead_and_twelve_hours_behind_is_the_day_after"
+    },
+    {
+      "requirement_id": "OA-NAM-043",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/abi_tests.rs",
+      "test_name": "an_abi_applies_its_field_22_route_aircraft_data_and_estimate_in_one_step"
+    },
+    {
+      "requirement_id": "OA-NAM-043",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/abi_tests.rs",
+      "test_name": "an_abi_after_a_transfer_has_begun_is_refused_counted_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-NAM-043",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/abi_tests.rs",
+      "test_name": "an_abi_for_a_flight_with_a_handoff_open_in_the_flight_table_is_refused_and_counted"
+    },
+    {
+      "requirement_id": "OA-NAM-043",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/abi_tests.rs",
+      "test_name": "an_abi_naming_another_callsign_or_airport_is_refused_with_its_own_code_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-NAM-042",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/inbox_tests.rs",
+      "test_name": "a_mis_is_held_with_its_sender_number_time_addressee_and_text_and_answers_with_an_lam"
+    },
+    {
+      "requirement_id": "OA-NAM-042",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/inbox_tests.rs",
+      "test_name": "a_mis_moves_no_plan_route_flight_or_estimate_even_for_a_callsign_that_is_held"
+    },
+    {
+      "requirement_id": "OA-NAM-042",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/inbox_tests.rs",
+      "test_name": "the_newest_32_are_held_and_each_one_dropped_for_a_newer_is_counted"
+    }
+  ]
+}

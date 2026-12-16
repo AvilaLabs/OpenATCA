@@ -1,0 +1,6 @@
+{
+  "id": "OA-A7-011",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Engineering safety candidate: a handoff or transfer of control that the runtime applied to the wrong flight, applied twice, kept open without bound, or applied from a message the session had not admitted could move flight ownership to the wrong unit or fill the table until real handoffs were refused. The runtime applies a handoff message only from a session-admitted delivery and the caller's exact flight and units, holds at most 64 open transfers (the bound is ours), refuses a second one for a flight, marks the plan so an ABI after it is refused, advances the message cursor only for in-order deliveries, completes a transfer from either side by taking the messages this centre sends as well as those it receives, and records every message as a replayable input. Tests are synthetic; this does not establish live transport, a timeout, or operational approval."
+}

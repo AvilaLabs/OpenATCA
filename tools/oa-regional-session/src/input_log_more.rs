@@ -8,11 +8,12 @@ use crate::input_log_codec::{
     decode_identity, decode_intent, decode_key, encode_identity, encode_intent, encode_key,
     CodecError, Dec, Enc,
 };
-use crate::nam_flight::NamFlightContext;
-use crate::nam_handoff::nam_session_ingress_local_event;
+use crate::nam_flight::{NamFlightContext, NamHandoffMap, NamHandoffRequest};
+use crate::nam_handoff::{nam_session_ingress_local_event, RlaRoute};
 use crate::runtime::{
     regional_acknowledge_quarantine_before_commit, regional_receive_nam_flight,
-    regional_record_entry, QuarantineMaintenanceRequest, RegionalRuntime,
+    regional_receive_nam_handoff, regional_record_entry, QuarantineMaintenanceRequest,
+    RegionalRuntime,
 };
 use oa_airspace::core::route::{FixIdentity, Label};
 use oa_airspace::shell::route_parse::MagneticVariationSource;
@@ -73,6 +74,19 @@ pub struct NamReceive {
     pub context: NamFlightContext,
     pub variations: Vec<MagneticVariationSource>,
     pub profile: Profile,
+}
+
+/// One framed NAM handoff message (an RTI, RLA, RTA, RTU, LRM, TOC or AOC) as the runtime
+/// consumes it, with the capture context and the unit mapping beside it.
+// A7.2: cold struct, size guard waived; one per message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamHandoffReceive {
+    pub frame: Vec<u8>,
+    pub now_ms: u64,
+    /// Whether this centre sent the message (to the peer) and the runtime is given it, as against
+    /// one received from the peer.
+    pub sent: bool,
+    pub request: NamHandoffRequest,
 }
 
 /// A manual quarantine handoff: the principal's acknowledgment of the front item of a source.
@@ -431,6 +445,100 @@ pub fn decode_nam_receive(dec: &mut Dec<'_>) -> Result<NamReceive, CodecError> {
     })
 }
 
+fn put_map(enc: &mut Enc, map: &NamHandoffMap) {
+    match map.expected_destination_sector {
+        Some(sector) => {
+            enc.u8(1);
+            enc.raw(&sector);
+        }
+        None => {
+            enc.u8(0);
+            enc.raw(&[0; 2]);
+        }
+    }
+    enc.raw(&map.origin_unit);
+    enc.raw(&map.destination_unit);
+    match map.rla_route {
+        Some(route) => {
+            enc.u8(1);
+            enc.raw(&route.facility);
+            match route.sector {
+                Some(sector) => {
+                    enc.u8(1);
+                    enc.raw(&sector);
+                }
+                None => {
+                    enc.u8(0);
+                    enc.raw(&[0; 2]);
+                }
+            }
+            enc.raw(&route.unit);
+        }
+        None => enc.u8(0),
+    }
+}
+
+fn get_sector(dec: &mut Dec<'_>) -> Result<Option<[u8; 2]>, CodecError> {
+    let present = dec.bool()?;
+    let sector = dec.arr::<2>()?;
+    if !present && sector != [0; 2] {
+        return Err(bad("sector"));
+    }
+    Ok(present.then_some(sector))
+}
+
+fn get_map(dec: &mut Dec<'_>) -> Result<NamHandoffMap, CodecError> {
+    let expected_destination_sector = get_sector(dec)?;
+    let origin_unit = dec.arr()?;
+    let destination_unit = dec.arr()?;
+    let rla_route = if dec.bool()? {
+        Some(RlaRoute {
+            facility: dec.arr()?,
+            sector: get_sector(dec)?,
+            unit: dec.arr()?,
+        })
+    } else {
+        None
+    };
+    Ok(NamHandoffMap {
+        expected_destination_sector,
+        origin_unit,
+        destination_unit,
+        rla_route,
+    })
+}
+
+pub fn encode_nam_handoff(enc: &mut Enc, message: &NamHandoffReceive) -> Result<(), CodecError> {
+    if message.frame.len() > MAX_NAM_FRAME_BYTES {
+        return Err(bad("NAM message size"));
+    }
+    enc.u32(u32::try_from(message.frame.len()).map_err(|_| bad("NAM frame"))?);
+    enc.raw(&message.frame);
+    enc.u64(message.now_ms);
+    enc.bool(message.sent);
+    put_context(enc, &message.request.context);
+    put_map(enc, &message.request.map);
+    Ok(())
+}
+
+pub fn decode_nam_handoff(dec: &mut Dec<'_>) -> Result<NamHandoffReceive, CodecError> {
+    let len = usize::try_from(dec.u32()?).map_err(|_| bad("NAM frame"))?;
+    if len > MAX_NAM_FRAME_BYTES {
+        return Err(bad("NAM frame"));
+    }
+    let frame = dec.rest(len)?.to_vec();
+    let now_ms = dec.u64()?;
+    let sent = dec.bool()?;
+    let context = get_context(dec)?;
+    let map = get_map(dec)?;
+    Ok(NamHandoffReceive {
+        frame,
+        now_ms,
+        sent,
+        request: NamHandoffRequest { context, map },
+    })
+}
+
 fn source_tag(source: InputSource) -> u8 {
     match source {
         InputSource::FlightData => 1,
@@ -587,6 +695,49 @@ pub fn apply_nam_receive(
             applied(Evidence::Done(text), outcome)
         }
         Err(error) => refused(format!("nam message refused: {error:?}")),
+    }
+}
+
+pub fn apply_nam_handoff(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    message: &NamHandoffReceive,
+) -> Applied {
+    let Some(ingress) = side.nam_ingress.as_mut() else {
+        return refused("no NAM peer was configured".into());
+    };
+    if message.sent {
+        return match crate::runtime::regional_send_nam_handoff(
+            runtime,
+            ingress,
+            &message.frame,
+            message.request,
+        ) {
+            Ok(handoff) => {
+                let text = format!("nam handoff sent result={}", digest_text(&handoff));
+                let outcome = Outcome::NamHandoffSent(Box::new(handoff));
+                applied(Evidence::Done(text), outcome)
+            }
+            Err(error) => refused(format!("nam handoff send refused: {error:?}")),
+        };
+    }
+    match regional_receive_nam_handoff(
+        runtime,
+        ingress,
+        &message.frame,
+        message.now_ms,
+        message.request,
+    ) {
+        Ok((ingress_result, handoff)) => {
+            let text = format!(
+                "nam handoff gaps={} result={}",
+                ingress_result.sequence_gap_count,
+                digest_text(&handoff)
+            );
+            let outcome = Outcome::NamHandoff(Box::new((ingress_result, handoff)));
+            applied(Evidence::Done(text), outcome)
+        }
+        Err(error) => refused(format!("nam handoff refused: {error:?}")),
     }
 }
 

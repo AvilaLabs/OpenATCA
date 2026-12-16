@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-043",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-002",
+  "rationale": "Engineering safety candidate: a boundary estimate whose time cannot be told from the same time on another day, an ABI that applied its amendments to another aircraft's plan, or one taken after control of the flight had begun to pass could present a wrong crossing time or change a plan the receiving centre now works. The runtime gives every estimate a calendar date resolved against the receipt time (the 12-hour window is ours) and publishes it on the session frame, applies the ABI's route, callsign and aircraft data in one step to the plan it names by callsign and airports, and refuses and counts an ABI once a transfer of control has begun. Tests are synthetic; this does not establish live transport, operational use of the estimate, facility qualification, or operational approval."
+}

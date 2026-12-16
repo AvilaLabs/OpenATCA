@@ -56,7 +56,8 @@
     "OA-FLT-051",
     "OA-FLT-052",
     "OA-FLT-053",
-    "OA-FLT-063"
+    "OA-FLT-063",
+    "OA-A7-011"
   ],
   "source_refs": [
     {
@@ -132,31 +133,6 @@
       "requirement_id": "OA-A7-008",
       "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
       "test_name": "encoded_session_sequence_and_response_correlation_gate_flight_mapping"
-    },
-    {
-      "requirement_id": "OA-A7-009",
-      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
-      "test_name": "a_toc_then_an_aoc_after_an_accepted_handoff_take_control_for_the_target_unit"
-    },
-    {
-      "requirement_id": "OA-A7-009",
-      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
-      "test_name": "only_a_handoff_the_target_accepted_has_a_control_state"
-    },
-    {
-      "requirement_id": "OA-A7-009",
-      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
-      "test_name": "control_messages_out_of_order_from_the_wrong_peer_or_for_another_handoff_are_refused_unchanged"
-    },
-    {
-      "requirement_id": "OA-A7-009",
-      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
-      "test_name": "a_control_message_with_only_the_sender_or_only_the_receiver_wrong_is_refused"
-    },
-    {
-      "requirement_id": "OA-A7-009",
-      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
-      "test_name": "a_toc_is_checked_for_time_and_sequence_as_an_aoc_is"
     },
     {
       "requirement_id": "OA-A7-010",
@@ -512,6 +488,86 @@
       "requirement_id": "OA-FLT-063",
       "file": "tools/oa-regional-session/tests/sector_failures.rs",
       "test_name": "a_failing_log_write_stops_the_log_and_not_the_session"
+    },
+    {
+      "requirement_id": "OA-A7-009",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "a_toc_offers_the_flight_and_its_aoc_takes_it_for_the_target_unit_with_no_radar_handoff"
+    },
+    {
+      "requirement_id": "OA-A7-009",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "a_toc_is_refused_unless_it_is_an_admitted_delivery_of_the_right_kind_naming_the_flight"
+    },
+    {
+      "requirement_id": "OA-A7-009",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "an_aoc_from_the_wrong_peer_for_another_reference_or_another_flight_is_refused_unchanged"
+    },
+    {
+      "requirement_id": "OA-A7-009",
+      "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+      "test_name": "a_message_names_its_flight_by_the_aircraft_the_departure_and_the_destination"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs",
+      "test_name": "a_toc_opens_a_transfer_and_its_aoc_takes_the_flight_for_the_target_unit"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs",
+      "test_name": "a_toc_is_refused_with_an_lrm_unless_it_names_a_held_plan_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs",
+      "test_name": "a_second_transfer_for_a_flight_that_has_one_open_is_refused_and_the_first_is_kept"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs",
+      "test_name": "the_table_holds_64_open_transfers_and_refuses_the_65th_and_frees_a_row_when_one_is_taken"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs",
+      "test_name": "a_handoff_message_leaves_the_flight_plan_messages_after_it_in_order"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs",
+      "test_name": "an_rti_opens_a_radar_handoff_and_the_origins_rta_retracts_it_and_clears_the_mark"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/input_log_tests.rs",
+      "test_name": "a_nam_handoff_message_is_applied_live_and_replays_to_the_same_transfer"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs",
+      "test_name": "a_toc_we_send_completes_on_the_peers_aoc"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs",
+      "test_name": "a_toc_the_peer_sends_completes_on_our_aoc"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs",
+      "test_name": "an_rla_we_send_for_the_peers_rti_is_applied_and_leaves_the_handoff_open"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/nam_flight/tests/transfer_tests.rs",
+      "test_name": "two_hundred_completed_transfers_in_either_direction_never_fill_the_table"
+    },
+    {
+      "requirement_id": "OA-A7-011",
+      "file": "tools/oa-regional-session/src/input_log_tests.rs",
+      "test_name": "a_nam_handoff_we_send_completes_the_transfer_live_and_on_replay"
     }
   ],
   "proof_refs": []

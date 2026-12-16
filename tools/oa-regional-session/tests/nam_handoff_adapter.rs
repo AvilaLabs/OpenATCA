@@ -7,10 +7,11 @@ use oa_regional_session::flight::{
     flight_apply_event, flight_driver_new, flight_driver_report, FlightDriverConfig,
 };
 use oa_regional_session::nam_handoff::{
-    accepted_delivery_seq, accepted_message, nam_session_ingress_local_event,
+    accepted_delivery_seq, accepted_message, flight_naming, nam_session_ingress_local_event,
     nam_session_ingress_new, nam_session_ingress_receive, nam_session_ingress_sequence_gap_count,
-    nam_session_ingress_state, receive_control, receive_response, receive_rti, ControlState,
-    NamHandoffError, NamSessionIngress, RlaRoute, RtiTarget, SessionAcceptedMessage,
+    nam_session_ingress_state, receive_aoc, receive_response, receive_rti, receive_toc,
+    NamHandoffError, NamSessionIngress, ProcedureState, RlaRoute, RtiTarget,
+    SessionAcceptedMessage, TocTarget,
 };
 use oa_regional_session::{
     EventKind, FlightOperation, HandoffOperation, Identity, NormalizedEvent, SourceKind,
@@ -532,60 +533,12 @@ fn changed_target_rti_does_not_silently_recoordinate_an_existing_offer() {
         .any(|count| *count > 0));
 }
 
-/// An accepted handoff: RTI, RLA, then the target's RTA, with the flight table at the accepted state.
-fn accepted_handoff() -> (
-    oa_regional_session::flight::FlightDriver,
-    oa_flight::FlightKey,
-    oa_regional_session::nam_handoff::HandoffState,
-) {
-    let (mut table, key, mut state) = accepted_offer();
-    let (mut ingress, _) = pending_rti_ingress(KZMP, CZWG);
-    let rla = response(
-        RLA,
-        Kind::Rla,
-        CZWG,
-        KZMP,
-        20,
-        state.rti_id(),
-        Some(Field31 {
-            facility: CZWG,
-            sector: Some(*b"1A"),
-            text: None,
-        }),
-    );
-    let route = RlaRoute {
-        facility: *b"CZWG",
-        sector: Some(*b"1A"),
-        unit: *b"CZWG1A00",
-    };
-    let accepted_rla = admit(&mut ingress, &rla, 4);
-    let routed = receive_response(
-        &accepted_rla,
-        &mut state,
-        Some(route),
-        4_000_000_000,
-        4_000_000_000,
-        4,
-    )
-    .expect("RLA")
-    .expect("update");
-    flight_apply_event(&mut table, &routed).expect("RLA applies");
-    let rta = response(RTA, Kind::Rta, CZWG, KZMP, 21, state.rti_id(), None);
-    let accepted_rta = admit(&mut ingress, &rta, 5);
-    let accepted = receive_response(
-        &accepted_rta,
-        &mut state,
-        None,
-        5_000_000_000,
-        5_000_000_000,
-        5,
-    )
-    .expect("RTA")
-    .expect("accept");
-    flight_apply_event(&mut table, &accepted).expect("RTA applies");
-    assert_eq!(flight_driver_report(&table).applied, 4);
-    (table, key, state)
-}
+/// The first message sent for the flight: the reference a TOC and its AOC carry.
+const FIRST: MsgId = MsgId {
+    sender: KZMP,
+    receiver: CZWG,
+    number: 801,
+};
 
 fn toc(reference: MsgId, number: u16) -> Vec<u8> {
     response(TOC, Kind::Toc, KZMP, CZWG, number, reference, None)
@@ -604,24 +557,47 @@ fn admit_aoc(bytes: &[u8]) -> SessionAcceptedMessage {
     admit(&mut active_ingress(KZMP, CZWG), bytes, 7)
 }
 
+fn toc_target(key: oa_flight::FlightKey) -> TocTarget {
+    TocTarget {
+        key,
+        origin_unit: *b"KZMP4200",
+        destination_unit: *b"CZWG1A00",
+    }
+}
+
+/// A transfer of control opened by a TOC that the flight table took as an offer.
+fn opened_transfer() -> (
+    oa_regional_session::flight::FlightDriver,
+    oa_flight::FlightKey,
+    ProcedureState,
+) {
+    let (mut table, key) = driver();
+    let accepted = admit_toc(&toc(FIRST, 40));
+    let (state, offer) = receive_toc(&accepted, toc_target(key), 6_000_000_000, 6_000_000_000, 6)
+        .expect("a session-admitted TOC maps");
+    flight_apply_event(&mut table, &offer).expect("the offer applies");
+    assert_eq!(flight_driver_report(&table).applied, 3);
+    (table, key, state)
+}
+
 // REQ: OA-A7-009
 #[test]
-fn a_toc_then_an_aoc_after_an_accepted_handoff_take_control_for_the_target_unit() {
-    let (mut table, key, mut state) = accepted_handoff();
-    let mut control = state
-        .control()
-        .expect("an accepted handoff has a control state");
-    let toc = admit_toc(&toc(state.rti_id(), 40));
+fn a_toc_offers_the_flight_and_its_aoc_takes_it_for_the_target_unit_with_no_radar_handoff() {
+    let (mut table, key, mut state) = opened_transfer();
+    assert_eq!(state.first_message(), FIRST);
+    assert_eq!(state.key(), key);
+    assert_eq!(state.naming().acid, "DLH499");
+    assert_eq!(state.naming().departure, *b"KMSP");
+    assert_eq!(state.naming().destination, *b"CYOW");
+    assert!(!state.is_done());
+    // The flight is the origin's, offered to the target, until the AOC.
     assert_eq!(
-        receive_control(&toc, &mut control, 6_000_000_000, 6_000_000_000, 6),
-        Ok(None),
-        "a TOC maps to no flight operation"
+        oa_regional_session::flight::flight_open_handoff(&table, &key),
+        Some(*b"CZWG1A00")
     );
-    assert_eq!(flight_driver_report(&table).applied, 4);
-    let taken = admit_aoc(&aoc(state.rti_id(), 41));
-    let take = receive_control(&taken, &mut control, 7_000_000_000, 7_000_000_000, 7)
-        .expect("AOC")
-        .expect("an AOC is the take");
+    let accepted = admit_aoc(&aoc(FIRST, 41));
+    let take = receive_aoc(&accepted, &mut state, 7_000_000_000, 7_000_000_000, 7)
+        .expect("the AOC is the take");
     assert_eq!(take.source_ns, 7_000_000_000);
     assert_eq!(take.sequence, 7);
     assert_eq!(take.centre, *b"CZWG");
@@ -640,253 +616,184 @@ fn a_toc_then_an_aoc_after_an_accepted_handoff_take_control_for_the_target_unit(
         other => panic!("not a take by key: {other:?}"),
     }
     flight_apply_event(&mut table, &take).expect("the take applies");
-    assert_eq!(flight_driver_report(&table).applied, 5);
-    // A third control message is refused and applies nothing.
-    let again = admit_aoc(&aoc(state.rti_id(), 42));
+    assert_eq!(flight_driver_report(&table).applied, 4);
     assert_eq!(
-        receive_control(&again, &mut control, 8_000_000_000, 8_000_000_000, 8),
+        oa_regional_session::flight::flight_open_handoff(&table, &key),
+        None
+    );
+    assert!(state.is_done());
+    // A third message is refused and applies nothing.
+    let again = admit_aoc(&aoc(FIRST, 42));
+    assert_eq!(
+        receive_aoc(&again, &mut state, 8_000_000_000, 8_000_000_000, 8),
         Err(NamHandoffError::ClosedHandoff)
     );
 }
 
 // REQ: OA-A7-009
 #[test]
-fn only_a_handoff_the_target_accepted_has_a_control_state() {
-    // Still open after the offer.
-    let (_, _, mut offered) = accepted_offer();
-    assert_eq!(offered.control(), None);
-    // Failed by the target's LRM.
-    let (_, _, mut failed) = accepted_offer();
-    let lrm = response(LRM, Kind::Lrm, CZWG, KZMP, 30, failed.rti_id(), None);
-    let (mut ingress, _) = pending_rti_ingress(KZMP, CZWG);
-    let accepted = admit(&mut ingress, &lrm, 4);
-    receive_response(
-        &accepted,
-        &mut failed,
-        None,
-        4_000_000_000,
-        4_000_000_000,
-        4,
-    )
-    .expect("LRM");
-    assert_eq!(failed.control(), None);
-    // Retracted by the origin's RTA.
-    let (_, _, mut retracted) = accepted_offer();
-    let rta = response(
-        RTA,
-        Kind::Rta,
-        KZMP,
-        CZWG,
-        31,
-        retracted.rti_id(),
-        Some(Field31 {
-            facility: KZMP,
-            sector: Some(*b"42"),
-            text: None,
-        }),
-    );
-    let accepted = admit(&mut active_ingress(CZWG, KZMP), &rta, 4);
-    receive_response(
-        &accepted,
-        &mut retracted,
-        None,
-        4_000_000_000,
-        4_000_000_000,
-        4,
-    )
-    .expect("RTA");
-    assert_eq!(retracted.control(), None);
-    // Accepted.
-    let (_, _, mut accepted_state) = accepted_handoff();
-    assert!(accepted_state.control().is_some());
-    // It is given out once: a second call gives nothing, so one handoff cannot take twice.
-    assert_eq!(accepted_state.control(), None);
-    assert_eq!(accepted_state.control(), None);
-}
-
-// REQ: OA-A7-009
-#[test]
-fn control_messages_out_of_order_from_the_wrong_peer_or_for_another_handoff_are_refused_unchanged()
-{
-    let (_, _, mut state) = accepted_handoff();
-    let fresh = state.control().expect("control state");
-    let mut control = fresh.clone();
-    let t = |source: i64, receipt: i64, sequence: u64| (source, receipt, sequence);
-    let apply =
-        |accepted: &SessionAcceptedMessage, control: &mut ControlState, when: (i64, i64, u64)| {
-            receive_control(accepted, control, when.0, when.1, when.2)
-        };
-    // The AOC cannot come before the TOC.
-    let early = admit_aoc(&aoc(state.rti_id(), 40));
-    assert_eq!(
-        apply(&early, &mut control, t(6_000_000_000, 6_000_000_000, 6)),
-        Err(NamHandoffError::InvalidTransition)
-    );
-    assert_eq!(control, fresh);
-    // A TOC from the target (the wrong peer) is refused.
-    let wrong_way = admit(
-        &mut active_ingress(KZMP, CZWG),
-        &response(TOC, Kind::Toc, CZWG, KZMP, 41, state.rti_id(), None),
-        6,
-    );
-    assert_eq!(
-        apply(&wrong_way, &mut control, t(6_000_000_000, 6_000_000_000, 6)),
-        Err(NamHandoffError::WrongPeer)
-    );
-    assert_eq!(control, fresh);
-    // A TOC that references another message is refused.
-    let other = MsgId {
-        sender: KZMP,
-        receiver: CZWG,
-        number: state.rti_id().number.wrapping_add(1) % 1000,
-    };
-    let stray = admit_toc(&toc(other, 42));
-    assert_eq!(
-        apply(&stray, &mut control, t(6_000_000_000, 6_000_000_000, 6)),
-        Err(NamHandoffError::ReferenceMismatch)
-    );
-    assert_eq!(control, fresh);
-    // Another kind that references the handoff is not a control message.
+fn a_toc_is_refused_unless_it_is_an_admitted_delivery_of_the_right_kind_naming_the_flight() {
+    let (_, key) = driver();
+    let target = toc_target(key);
+    // Another kind.
     let rtu = admit(
         &mut active_ingress(CZWG, KZMP),
-        &response(RTU, Kind::Rtu, KZMP, CZWG, 43, state.rti_id(), None),
+        &response(RTU, Kind::Rtu, KZMP, CZWG, 43, FIRST, None),
         6,
     );
     assert_eq!(
-        apply(&rtu, &mut control, t(6_000_000_000, 6_000_000_000, 6)),
+        receive_toc(&rtu, target, 6_000_000_000, 6_000_000_000, 6).map(|(_, e)| e.sequence),
         Err(NamHandoffError::UnexpectedKind)
     );
-    assert_eq!(control, fresh);
-    // A TOC with a bad capture time or sequence is refused and the state stays.
-    let good = admit_toc(&toc(state.rti_id(), 44));
+    // The receiver is the sender.
+    let loop_back = admit(
+        &mut active_ingress(KZMP, KZMP),
+        &response(TOC, Kind::Toc, KZMP, KZMP, 44, FIRST, None),
+        6,
+    );
     assert_eq!(
-        apply(&good, &mut control, t(6_000_000_000, 5_999_999_999, 6)),
+        receive_toc(&loop_back, target, 6_000_000_000, 6_000_000_000, 6).map(|(_, e)| e.sequence),
+        Err(NamHandoffError::IdentityMismatch)
+    );
+    // A bad capture time or sequence maps nothing.
+    let good = admit_toc(&toc(FIRST, 45));
+    assert_eq!(
+        receive_toc(&good, target, 6_000_000_000, 5_999_999_999, 6).map(|(_, e)| e.sequence),
         Err(NamHandoffError::InvalidTime)
     );
     assert_eq!(
-        apply(&good, &mut control, t(6_000_000_000, 6_000_000_000, 0)),
+        receive_toc(&good, target, 6_000_000_000, 6_000_000_000, 0).map(|(_, e)| e.sequence),
         Err(NamHandoffError::InvalidSequence)
     );
-    assert_eq!(control, fresh);
-    // The TOC, then a second TOC is out of order.
+    // A duplicate delivery is not a TOC.
+    let mut peer = active_ingress(CZWG, KZMP);
+    let bytes = toc(FIRST, 46);
+    let _first = admit(&mut peer, &bytes, 6);
+    let repeated = admit(&mut peer, &bytes, 7);
     assert_eq!(
-        apply(&good, &mut control, t(6_000_000_000, 6_000_000_000, 6)),
-        Ok(None)
+        receive_toc(&repeated, target, 7_000_000_000, 7_000_000_000, 7).map(|(_, e)| e.sequence),
+        Err(NamHandoffError::SessionNotAdmitted)
     );
-    let second = admit_toc(&toc(state.rti_id(), 45));
-    assert_eq!(
-        apply(&second, &mut control, t(6_000_000_000, 6_000_000_000, 6)),
-        Err(NamHandoffError::InvalidTransition)
-    );
-    // An AOC with a bad sequence leaves the state waiting for it.
-    let waiting = control.clone();
-    let last = admit_aoc(&aoc(state.rti_id(), 46));
-    assert_eq!(
-        apply(&last, &mut control, t(7_000_000_000, 7_000_000_000, 0)),
-        Err(NamHandoffError::InvalidSequence)
-    );
-    assert_eq!(control, waiting);
-}
-
-/// An ingress between `local` and `peer`, admitting a framed message sent by `peer`.
-fn admit_between(local: Facility, peer: Facility, bytes: &[u8]) -> SessionAcceptedMessage {
-    admit(&mut active_ingress(local, peer), bytes, 6)
 }
 
 // REQ: OA-A7-009
 #[test]
-fn a_control_message_with_only_the_sender_or_only_the_receiver_wrong_is_refused() {
-    let (_, _, mut state) = accepted_handoff();
-    let fresh = state.control().expect("control state");
-    let other = Facility(*b"KZBW");
-    let when = (6_000_000_000, 6_000_000_000, 6);
-    let go = |accepted: &SessionAcceptedMessage, control: &mut ControlState| {
-        receive_control(accepted, control, when.0, when.1, when.2)
+fn an_aoc_from_the_wrong_peer_for_another_reference_or_another_flight_is_refused_unchanged() {
+    let (_, _, mut state) = opened_transfer();
+    let fresh = state.clone();
+    let t = |source, receipt, sequence| (source, receipt, sequence);
+    let apply =
+        |accepted: &SessionAcceptedMessage, state: &mut ProcedureState, when: (i64, i64, u64)| {
+            receive_aoc(accepted, state, when.0, when.1, when.2).map(|e| e.sequence)
+        };
+    // From the origin instead of the target.
+    let wrong_way = admit(
+        &mut active_ingress(CZWG, KZMP),
+        &response(AOC, Kind::Aoc, KZMP, CZWG, 41, FIRST, None),
+        6,
+    );
+    assert_eq!(
+        apply(&wrong_way, &mut state, t(7_000_000_000, 7_000_000_000, 7)),
+        Err(NamHandoffError::WrongPeer)
+    );
+    assert_eq!(state, fresh);
+    // With only the receiver wrong: from the target, to another facility.
+    let other = Facility(*b"KZNY");
+    let wrong_receiver = admit(
+        &mut active_ingress(other, CZWG),
+        &response(AOC, Kind::Aoc, CZWG, other, 42, FIRST, None),
+        6,
+    );
+    assert_eq!(
+        apply(
+            &wrong_receiver,
+            &mut state,
+            t(7_000_000_000, 7_000_000_000, 7)
+        ),
+        Err(NamHandoffError::WrongPeer)
+    );
+    assert_eq!(state, fresh);
+    // For another first message.
+    let stray_id = MsgId {
+        sender: KZMP,
+        receiver: CZWG,
+        number: 802,
     };
-    let rti = state.rti_id();
-    // A TOC belongs from the origin to the target.
-    let toc_from_other = admit_between(
-        CZWG,
-        other,
-        &response(TOC, Kind::Toc, other, CZWG, 50, rti, None),
+    let stray = admit_aoc(&aoc(stray_id, 43));
+    assert_eq!(
+        apply(&stray, &mut state, t(7_000_000_000, 7_000_000_000, 7)),
+        Err(NamHandoffError::ReferenceMismatch)
     );
-    let toc_to_other = admit_between(
-        other,
-        KZMP,
-        &response(TOC, Kind::Toc, KZMP, other, 51, rti, None),
+    assert_eq!(state, fresh);
+    // For another flight: the aircraft identification differs from the TOC's.
+    let mut other_flight = parse(AOC.as_bytes()).expect("source fixture parses");
+    other_flight.header = header(Kind::Aoc, CZWG, KZMP, 44, Some(FIRST));
+    other_flight.f07 = parse(RTU.as_bytes()).expect("fixture").f07;
+    other_flight.f07 = other_flight.f07.map(|mut field| {
+        field.ident = oa_nam::Ident::Acid("DLH500".into());
+        field
+    });
+    let renamed = admit_aoc(&frame(&encode(&other_flight).expect("encodes")).expect("frames"));
+    assert_eq!(
+        apply(&renamed, &mut state, t(7_000_000_000, 7_000_000_000, 7)),
+        Err(NamHandoffError::IdentityMismatch)
     );
-    // An AOC belongs from the target to the origin; reach the point where one is wanted first.
-    let mut control = fresh.clone();
-    for bad in [&toc_from_other, &toc_to_other] {
-        assert_eq!(go(bad, &mut control), Err(NamHandoffError::WrongPeer));
-        assert_eq!(control, fresh);
-    }
-    assert_eq!(go(&admit_toc(&toc(rti, 52)), &mut control), Ok(None));
-    let waiting = control.clone();
-    let aoc_from_other = admit_between(
-        KZMP,
-        other,
-        &response(AOC, Kind::Aoc, other, KZMP, 53, rti, None),
+    assert_eq!(state, fresh);
+    // A TOC is not an AOC.
+    let again = admit_toc(&toc(FIRST, 45));
+    assert_eq!(
+        apply(&again, &mut state, t(7_000_000_000, 7_000_000_000, 7)),
+        Err(NamHandoffError::UnexpectedKind)
     );
-    let aoc_to_other = admit_between(
-        other,
-        CZWG,
-        &response(AOC, Kind::Aoc, CZWG, other, 54, rti, None),
+    assert_eq!(state, fresh);
+    // A bad capture time or sequence leaves the transfer waiting for its AOC.
+    let last = admit_aoc(&aoc(FIRST, 46));
+    assert_eq!(
+        apply(&last, &mut state, t(7_000_000_000, 6_999_999_999, 7)),
+        Err(NamHandoffError::InvalidTime)
     );
-    for bad in [&aoc_from_other, &aoc_to_other] {
-        assert_eq!(go(bad, &mut control), Err(NamHandoffError::WrongPeer));
-        assert_eq!(control, waiting);
-    }
+    assert_eq!(
+        apply(&last, &mut state, t(7_000_000_000, 7_000_000_000, 0)),
+        Err(NamHandoffError::InvalidSequence)
+    );
+    assert_eq!(state, fresh);
+    assert!(!state.is_done());
 }
 
 // REQ: OA-A7-009
 #[test]
-fn a_toc_is_checked_for_time_and_sequence_as_an_aoc_is() {
-    let (_, _, mut state) = accepted_handoff();
-    let fresh = state.control().expect("control state");
-    let rti = state.rti_id();
-    let toc_msg = admit_toc(&toc(rti, 60));
-    let mut control = fresh.clone();
-    let cases: [((i64, i64, u64), NamHandoffError); 5] = [
-        (
-            (6_000_000_000, 6_000_000_000, 0),
-            NamHandoffError::InvalidSequence,
-        ),
-        ((-1_000_000, 6_000_000_000, 6), NamHandoffError::InvalidTime),
-        (
-            (6_000_000_000, 5_000_000_000, 6),
-            NamHandoffError::InvalidTime,
-        ),
-        (
-            (6_000_000_001, 6_000_000_001, 6),
-            NamHandoffError::InvalidTime,
-        ),
-        (
-            (6_000_000_000, 6_000_000_001, 6),
-            NamHandoffError::InvalidTime,
-        ),
-    ];
-    for (when, error) in cases {
-        assert_eq!(
-            receive_control(&toc_msg, &mut control, when.0, when.1, when.2),
-            Err(error),
-            "{when:?}"
-        );
-        assert_eq!(control, fresh);
-    }
-    // The same rules hold for the AOC, so the two agree.
+fn a_message_names_its_flight_by_the_aircraft_the_departure_and_the_destination() {
+    let named = parse(TOC.as_bytes()).expect("source fixture parses");
+    let naming = flight_naming(&named).expect("Fields 07, 13 and 16 name the flight");
+    assert_eq!(naming.acid, "DLH499");
+    assert_eq!(naming.departure, *b"KMSP");
+    assert_eq!(naming.destination, *b"CYOW");
+    // A functional address names no aircraft, and each missing field names no flight.
+    let mut functional = named.clone();
+    functional.f07 = Some(oa_nam::Field07 {
+        ident: oa_nam::Ident::Functional("S1".into()),
+        ssr: None,
+    });
     assert_eq!(
-        receive_control(&toc_msg, &mut control, 6_000_000_000, 6_000_000_000, 6),
-        Ok(None)
+        flight_naming(&functional),
+        Err(NamHandoffError::MissingIdentification)
     );
-    let aoc_msg = admit_aoc(&aoc(rti, 61));
-    let waiting = control.clone();
-    for (when, error) in cases {
-        assert_eq!(
-            receive_control(&aoc_msg, &mut control, when.0, when.1, when.2),
-            Err(error),
-            "{when:?}"
-        );
-        assert_eq!(control, waiting);
-    }
+    let mut no_aircraft = named.clone();
+    no_aircraft.f07 = None;
+    assert_eq!(
+        flight_naming(&no_aircraft),
+        Err(NamHandoffError::MissingIdentification)
+    );
+    let mut no_departure = named.clone();
+    no_departure.f13 = None;
+    assert_eq!(
+        flight_naming(&no_departure),
+        Err(NamHandoffError::MissingIdentification)
+    );
+    let mut no_destination = named;
+    no_destination.f16 = None;
+    assert_eq!(
+        flight_naming(&no_destination),
+        Err(NamHandoffError::MissingIdentification)
+    );
 }

@@ -190,19 +190,19 @@ fn an_estimate_without_a_field_14_or_with_a_point_too_long_is_refused_and_one_th
     let base = message(Kind::Est, 2);
     let mut fits = base.clone();
     fits.f14.as_mut().expect("EST Field 14").point = "A".repeat(MAX_POINT_TEXT);
-    let kept = BoundaryEstimate::from_message(&fits).expect("a point of the limit fits");
+    let kept = BoundaryEstimate::from_message(&fits, 0).expect("a point of the limit fits");
     assert_eq!(kept.point_text(), "A".repeat(MAX_POINT_TEXT));
     let mut long = base.clone();
     long.f14.as_mut().expect("EST Field 14").point = "A".repeat(MAX_POINT_TEXT + 1);
-    assert_eq!(BoundaryEstimate::from_message(&long), None);
+    assert_eq!(BoundaryEstimate::from_message(&long, 0), None);
     let mut empty = base.clone();
     empty.f14.as_mut().expect("EST Field 14").point = String::new();
-    assert_eq!(BoundaryEstimate::from_message(&empty), None);
+    assert_eq!(BoundaryEstimate::from_message(&empty, 0), None);
     let mut missing = base;
     missing.f14 = None;
-    assert_eq!(BoundaryEstimate::from_message(&missing), None);
+    assert_eq!(BoundaryEstimate::from_message(&missing, 0), None);
     assert_eq!(
-        BoundaryEstimate::from_message(&message(Kind::Est, 2))
+        BoundaryEstimate::from_message(&message(Kind::Est, 2), 0)
             .expect("the fixture")
             .point_text(),
         "HML"
@@ -550,4 +550,142 @@ fn a_refused_chg_leaves_the_estimate_in_place() {
     assert!(!result.applied);
     assert_eq!(result.reply.header.kind, Kind::Lrm);
     assert_eq!(rig.estimate(), held, "a refused change keeps the estimate");
+}
+
+const DAY_2026_12_15_MS: i64 = 1_797_292_800_000;
+const HOUR_MS: i64 = 3_600_000;
+const MINUTE_MS: i64 = 60_000;
+
+fn date(year: i32, month: u8, day: u8) -> CivilDate {
+    CivilDate { year, month, day }
+}
+
+// REQ: OA-NAM-043
+#[test]
+fn a_time_just_after_midnight_in_a_message_just_before_it_is_the_next_day_and_the_reverse() {
+    let before_midnight = DAY_2026_12_15_MS + 23 * HOUR_MS + 58 * MINUTE_MS;
+    let after_midnight = DAY_2026_12_15_MS + 2 * MINUTE_MS;
+    assert_eq!(
+        resolve_date(before_midnight, hhmm(0, 5)),
+        date(2026, 12, 16)
+    );
+    assert_eq!(
+        resolve_date(before_midnight, hhmm(23, 59)),
+        date(2026, 12, 15)
+    );
+    assert_eq!(
+        resolve_date(after_midnight, hhmm(23, 58)),
+        date(2026, 12, 14)
+    );
+    assert_eq!(resolve_date(after_midnight, hhmm(0, 5)), date(2026, 12, 15));
+    // A 23:59 and a 00:01 estimate, read at 23:59 and at 00:01, are two minutes apart in both.
+    let at = |received: i64, time: Hhmm| {
+        let date = resolve_date(received, time);
+        crate::nam_flight::BoundaryEstimate {
+            point: [0; 16],
+            time,
+            date,
+            received_ms: received,
+            cleared: model::Cleared::Level(model::Level::FlightLevel(350)),
+            crossing: None,
+            kind: Kind::Est,
+            number: 1,
+        }
+        .at_ms()
+    };
+    let late = DAY_2026_12_15_MS + 23 * HOUR_MS + 59 * MINUTE_MS;
+    let early = DAY_2026_12_15_MS + 24 * HOUR_MS + MINUTE_MS;
+    assert_eq!(at(late, hhmm(0, 1)) - at(late, hhmm(23, 59)), 2 * MINUTE_MS);
+    assert_eq!(
+        at(early, hhmm(0, 1)) - at(early, hhmm(23, 59)),
+        2 * MINUTE_MS
+    );
+    assert_eq!(at(late, hhmm(23, 59)), late);
+    assert_eq!(at(early, hhmm(0, 1)), early);
+}
+
+// REQ: OA-NAM-043
+#[test]
+fn twelve_hours_ahead_is_ahead_and_twelve_hours_behind_is_the_day_after() {
+    // Received at 06:00: 18:00 is exactly 12 h ahead, the same day; 18:01 is 12 h 1 min ahead
+    // and so is 11 h 59 min behind, the day before.
+    let at_six = DAY_2026_12_15_MS + 6 * HOUR_MS;
+    assert_eq!(resolve_date(at_six, hhmm(18, 0)), date(2026, 12, 15));
+    assert_eq!(resolve_date(at_six, hhmm(17, 59)), date(2026, 12, 15));
+    assert_eq!(resolve_date(at_six, hhmm(18, 1)), date(2026, 12, 14));
+    // Received at 18:00: 06:00 is exactly 12 h behind, which is ahead: the next day; 06:01 is
+    // 11 h 59 min behind, the same day.
+    let at_eighteen = DAY_2026_12_15_MS + 18 * HOUR_MS;
+    assert_eq!(resolve_date(at_eighteen, hhmm(6, 0)), date(2026, 12, 16));
+    assert_eq!(resolve_date(at_eighteen, hhmm(6, 1)), date(2026, 12, 15));
+    // To the millisecond: 100 ms later is 12 h and 100 ms behind, the day after; 100 ms earlier
+    // is 11 h 59 min 59.9 s behind, the same day.
+    assert_eq!(
+        resolve_date(at_eighteen + 100, hhmm(6, 0)),
+        date(2026, 12, 16)
+    );
+    assert_eq!(
+        resolve_date(at_eighteen - 100, hhmm(6, 0)),
+        date(2026, 12, 15)
+    );
+}
+
+// REQ: OA-NAM-043
+#[test]
+fn the_date_is_right_across_month_and_year_ends_leap_days_and_before_1970() {
+    let ms =
+        |days: i64, hour: i64, minute: i64| days * 86_400_000 + hour * HOUR_MS + minute * MINUTE_MS;
+    // 2024-02-28 23:59 is day 19_781 of the epoch; 2024 is a leap year.
+    assert_eq!(
+        resolve_date(ms(19_781, 23, 59), hhmm(0, 10)),
+        date(2024, 2, 29)
+    );
+    assert_eq!(
+        resolve_date(ms(19_782, 23, 59), hhmm(0, 10)),
+        date(2024, 3, 1)
+    );
+    // 2025-02-28 had no 29th.
+    assert_eq!(
+        resolve_date(ms(20_147, 23, 59), hhmm(0, 10)),
+        date(2025, 3, 1)
+    );
+    // 2024-12-31 23:58 reads 00:05 as 2025-01-01.
+    assert_eq!(
+        resolve_date(1_735_689_480_000, hhmm(0, 5)),
+        date(2025, 1, 1)
+    );
+    // The epoch itself, and just before it.
+    assert_eq!(resolve_date(0, hhmm(0, 0)), date(1970, 1, 1));
+    assert_eq!(resolve_date(-1, hhmm(23, 59)), date(1969, 12, 31));
+    assert_eq!(resolve_date(-1, hhmm(0, 5)), date(1970, 1, 1));
+    // 2000-02-29 and 1900 (not a leap year; before 1970, and the days are still right).
+    assert_eq!(resolve_date(951_782_400_000, hhmm(0, 0)), date(2000, 2, 29));
+    assert_eq!(
+        resolve_date(-2_203_891_200_000, hhmm(0, 0)),
+        date(1900, 3, 1)
+    );
+}
+
+// REQ: OA-NAM-043
+#[test]
+fn an_estimate_kept_near_midnight_carries_its_date_and_its_time_in_milliseconds() {
+    let mut rig = Rig::new();
+    let received = DAY_2026_12_15_MS + 23 * HOUR_MS + 58 * MINUTE_MS;
+    let result = rig.send_for(Kind::Fpl, context(received - 5, 100));
+    assert!(result.applied, "{:?}", result.rejection);
+    let mut est = Rig::est_with(
+        "HML",
+        hhmm(0, 5),
+        model::Cleared::Level(model::Level::FlightLevel(350)),
+    );
+    est.header.id.number = 2;
+    let result = rig.send_message(est, context(received, 101));
+    assert!(result.applied, "{:?}", result.rejection);
+    let kept = rig.estimate().expect("kept");
+    assert_eq!(kept.date, date(2026, 12, 16));
+    assert_eq!(kept.received_ms, received);
+    assert_eq!(
+        kept.at_ms(),
+        DAY_2026_12_15_MS + 24 * HOUR_MS + 5 * MINUTE_MS
+    );
 }

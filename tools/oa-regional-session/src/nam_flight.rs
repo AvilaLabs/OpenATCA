@@ -19,8 +19,21 @@ use oa_flight::{FlightKey, Outcome, KEY_GUFI, ST_ACTIVE, ST_CANCELLED, ST_PROPOS
 use oa_nam::item15::{catalogue_lrm_reply, filed_change, lrm_reply, FiledChange, Item15Reject};
 use oa_nam::{model, Kind, Message, MsgId, Profile};
 
+mod aircraft;
 mod estimate;
-pub use estimate::{nam_flight_estimate, nam_flight_estimate_count, BoundaryEstimate};
+mod inbox;
+mod transfer;
+pub use aircraft::{nam_flight_aircraft, nam_flight_callsign, AircraftData};
+pub use estimate::{
+    nam_flight_estimate, nam_flight_estimate_count, resolve_date, BoundaryEstimate, CivilDate,
+};
+pub use inbox::{
+    nam_flight_notices, nam_flight_notices_overwritten, MisAddressee, MisNotice, MAX_MIS_HELD,
+};
+pub use transfer::{
+    nam_flight_abi_refused_after_transfer, nam_flight_transfer_begun, nam_flight_transfer_count,
+    nam_handoff_apply, NamHandoffMap, NamHandoffRequest, NamHandoffResult, MAX_NAM_TRANSFERS,
+};
 
 /// Maximum active plus still-retained terminal plans in one regional NAM runtime. The explicit
 /// replay profile reuses a slot only after the one-day as-of watermark; when all 8,192 are still
@@ -51,6 +64,9 @@ pub struct NamFlightResult {
     pub reply: Message,
     pub applied: bool,
     pub rejection: Option<NamFlightReject>,
+    /// Whether the message replaced aircraft data the plan held (a CPL, MOD, CHG or ABI whose
+    /// Fields 08, 09, 10 or 18 differ from the plan's).
+    pub aircraft_changed: bool,
     /// Advisory result from the exact verified NASR PFR source. It never controls ACK/REJ.
     pub preferred_route: PreferredRouteAssessment,
 }
@@ -125,6 +141,21 @@ pub enum NamFlightReject {
     HistoryExpired,
     FlightRuntimeRefusal,
     Route(Item15Reject),
+    /// A CPL, MOD or ABI whose Field 07 is not the callsign of the plan it is for.
+    CallsignMismatch,
+    /// A CPL, MOD, ABI or DLA that names other airports than the plan it is for.
+    AirportMismatch(MismatchField),
+    /// An ABI for a flight whose transfer of control has begun or is done.
+    AbiAfterTransfer,
+    /// A MIS with no usable Field 07 or remark.
+    MalformedMessage,
+}
+
+/// Which airport of a message differs from the plan's: the departure is checked first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MismatchField {
+    Departure,
+    Destination,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,7 +165,12 @@ struct FiledPlan {
     status: u8,
     departure_airport: [u8; 4],
     destination_airport: [u8; 4],
+    /// The callsign of Field 07, zero padded; all zero when the plan has none.
+    callsign: [u8; 8],
     departure_time: Option<model::Hhmm>,
+    /// Whether a transfer of control of the flight has begun through NAM and is not ended
+    /// without being accepted: an RTI or a TOC opened it, and a retraction or an LRM clears it.
+    transfer: bool,
     cancelled: bool,
     preferred_route: PreferredRouteAssessment,
     cancelled_at_ms: Option<i64>,
@@ -147,6 +183,16 @@ pub struct NamFlightRuntime {
     plans: Vec<FiledPlan>,
     /// Boundary estimates, at most one per held plan, grown as they arrive.
     estimates: Vec<estimate::EstimateRow>,
+    /// Aircraft data of the held plans, grown as it arrives.
+    aircraft: Vec<aircraft::AircraftRow>,
+    /// The MIS messages received, at most [`MAX_MIS_HELD`], oldest first.
+    notices: Vec<MisNotice>,
+    /// MIS messages dropped from `notices` because a newer one needed the room.
+    notices_overwritten: u64,
+    /// The open handoffs and transfers of control, at most [`MAX_NAM_TRANSFERS`].
+    transfers: Vec<transfer::TransferRow>,
+    /// ABI messages refused because the flight's transfer of control had begun.
+    abi_refused_after_transfer: u64,
     capacity: usize,
     last_applied_number: Option<u16>,
 }
@@ -163,6 +209,11 @@ pub(crate) fn checkpoint_clone(runtime: &NamFlightRuntime) -> Result<NamFlightRu
     Ok(NamFlightRuntime {
         plans: crate::checkpoint::clone_vec(&runtime.plans, runtime.plans.capacity())?,
         estimates: crate::checkpoint::clone_vec(&runtime.estimates, runtime.estimates.capacity())?,
+        aircraft: crate::checkpoint::clone_vec(&runtime.aircraft, runtime.aircraft.capacity())?,
+        notices: crate::checkpoint::clone_vec(&runtime.notices, runtime.notices.capacity())?,
+        notices_overwritten: runtime.notices_overwritten,
+        transfers: crate::checkpoint::clone_vec(&runtime.transfers, runtime.transfers.capacity())?,
+        abi_refused_after_transfer: runtime.abi_refused_after_transfer,
         capacity: runtime.capacity,
         last_applied_number: runtime.last_applied_number,
     })
@@ -180,6 +231,11 @@ pub fn nam_flight_runtime_new(capacity: usize) -> Option<NamFlightRuntime> {
     Some(NamFlightRuntime {
         plans: Vec::with_capacity(capacity),
         estimates: Vec::new(),
+        aircraft: Vec::new(),
+        notices: Vec::new(),
+        notices_overwritten: 0,
+        transfers: Vec::new(),
+        abi_refused_after_transfer: 0,
         capacity,
         last_applied_number: None,
     })
@@ -241,6 +297,10 @@ pub fn nam_flight_apply(
         return fail(reason);
     }
     runtime.last_applied_number = Some(number);
+    // A MIS is addressed to a position, not to a plan, so it needs only the capture times.
+    if message.header.kind == Kind::Mis {
+        return apply_notice(runtime, message, context, model);
+    }
     if !valid_context(context) {
         return fail(NamFlightReject::MissingOrInvalidContext);
     }
@@ -308,20 +368,30 @@ pub fn nam_flight_apply(
         return fail(NamFlightReject::CancelledPlan);
     }
 
-    // A CPL for a plan already held and a MOD name its airports: they must be the plan's own.
-    if matches!(message.header.kind, Kind::Cpl | Kind::Mod)
-        && kind == Kind::Chg
-        && existing.is_none_or(|plan| {
-            message
-                .f13
-                .is_none_or(|field| field.aerodrome.0 != plan.departure_airport)
-                || message
-                    .f16
-                    .as_ref()
-                    .is_none_or(|field| field.aerodrome.0 != plan.destination_airport)
-        })
+    // An ABI after the transfer of control of its flight has begun is refused: the receiving
+    // system should accept only an RTA, RTU or MIS for a flight once an RTI is accepted, and an
+    // amendment from the sending ACC typically is not accepted once transfer of control has been
+    // initiated (NAS-IC-21009205 Rev G, Appendix B B.1.8.1 and B.1.3).
+    if kind == Kind::Abi
+        && (existing.is_some_and(|plan| plan.transfer)
+            || crate::flight::flight_open_handoff(flights, &context.key).is_some())
     {
-        return fail(NamFlightReject::UnknownPlan);
+        runtime.abi_refused_after_transfer = runtime.abi_refused_after_transfer.saturating_add(1);
+        return fail(NamFlightReject::AbiAfterTransfer);
+    }
+
+    // A CPL for a plan already held, a MOD and an ABI name the flight by Fields 07, 13 and 16,
+    // which must be the plan's own (Rev G, Appendix B B.1.3: every message after the first has
+    // the same aircraft identification, departure and destination).
+    if matches!(message.header.kind, Kind::Cpl | Kind::Mod | Kind::Abi)
+        && matches!(kind, Kind::Chg | Kind::Abi)
+    {
+        let Some(plan) = existing else {
+            return fail(NamFlightReject::UnknownPlan);
+        };
+        if let Some(reason) = identity_mismatch(plan, message) {
+            return fail(reason);
+        }
     }
 
     let staged_route = match filed_change(message) {
@@ -364,11 +434,15 @@ pub fn nam_flight_apply(
             departure,
             destination,
         }) => {
-            if existing.is_none_or(|plan| {
-                plan.departure_airport != departure.aerodrome.0
-                    || plan.destination_airport != destination.aerodrome.0
-            }) {
+            let Some(plan) = existing else {
                 return fail(NamFlightReject::UnknownPlan);
+            };
+            if let Some(field) = airport_mismatch(
+                plan,
+                Some(departure.aerodrome.0),
+                Some(destination.aerodrome.0),
+            ) {
+                return fail(NamFlightReject::AirportMismatch(field));
             }
             if departure.time.is_none() {
                 return fail(NamFlightReject::Route(Item15Reject::MalformedGroup));
@@ -377,6 +451,17 @@ pub fn nam_flight_apply(
         }
         Ok(FiledChange::Cancel | FiledChange::NoRouteChange) => None,
         Err(reason) => return fail(NamFlightReject::Route(reason)),
+    };
+
+    // An EST or an ABI keeps its Field 14 as the plan's boundary estimate; one that cannot be
+    // kept is refused before anything moves.
+    let staged_estimate = if matches!(kind, Kind::Est | Kind::Abi) {
+        match estimate::BoundaryEstimate::from_message(message, now_ms) {
+            Some(estimate) => Some(estimate),
+            None => return fail(NamFlightReject::Route(Item15Reject::MalformedGroup)),
+        }
+    } else {
+        None
     };
 
     let staged_revision = if let Some((resolved, _, _, _)) = staged_route.as_ref() {
@@ -427,11 +512,6 @@ pub fn nam_flight_apply(
             plan_id: context.plan_id,
             status: context.plan_status,
         },
-        Kind::Chg => FlightOperation::SetPlanByKey {
-            key: context.key,
-            plan_id: context.plan_id,
-            status: existing_status,
-        },
         Kind::Cnl => FlightOperation::CancelPlanByKey {
             key: context.key,
             plan_id: context.plan_id,
@@ -452,19 +532,33 @@ pub fn nam_flight_apply(
                 );
             return accepted_reply(message, context.response_number, preferred_route);
         }
-        Kind::Est | Kind::Abi => {
-            // An estimate changes no flight state: it is kept beside the filed plan.
-            let Some(estimate) = estimate::BoundaryEstimate::from_message(message) else {
-                return fail(NamFlightReject::Route(Item15Reject::MalformedGroup));
+        Kind::Est | Kind::Abi if staged_route.is_none() => {
+            // An estimate changes no flight state: it is kept beside the filed plan. An ABI's
+            // Field 22 amendments (8, 9, 10 and 18; its Field 15 is the route above) replace
+            // the plan's aircraft data in the same step.
+            let Some(estimate) = staged_estimate else {
+                return fail(NamFlightReject::MalformedMessage);
             };
             let preferred_route = existing.map_or_else(
                 || model_pfr_assessment(model, PreferredRouteStatus::NotAssessed, None),
                 |plan| plan.preferred_route,
             );
+            let aircraft_changed = if kind == Kind::Abi {
+                runtime.apply_amendments(context.key, context.plan_id, message)
+            } else {
+                false
+            };
             runtime.commit_estimate(context.key, context.plan_id, estimate);
             route::advance_route_history_watermark(routes, now_ms);
-            return accepted_reply(message, context.response_number, preferred_route);
+            let mut result = accepted_reply(message, context.response_number, preferred_route);
+            result.aircraft_changed = aircraft_changed;
+            return result;
         }
+        Kind::Chg | Kind::Abi => FlightOperation::SetPlanByKey {
+            key: context.key,
+            plan_id: context.plan_id,
+            status: existing_status,
+        },
         _ => return fail(NamFlightReject::WrongMessageKind),
     };
     let event = NormalizedEvent {
@@ -523,6 +617,7 @@ pub fn nam_flight_apply(
         return fail(NamFlightReject::FlightRuntimeRefusal);
     }
     route::advance_route_history_watermark(routes, now_ms);
+    let mut aircraft_changed = false;
     match kind {
         Kind::Fpl => {
             let Some((_, departure_airport, destination_airport, preferred_route)) = staged_route
@@ -535,7 +630,9 @@ pub fn nam_flight_apply(
                 status: context.plan_status,
                 departure_airport,
                 destination_airport,
+                callsign: aircraft::message_callsign(message).unwrap_or([0; 8]),
                 departure_time: message.f13.and_then(|field| field.time),
+                transfer: false,
                 cancelled: false,
                 preferred_route,
                 cancelled_at_ms: None,
@@ -549,8 +646,14 @@ pub fn nam_flight_apply(
             } else {
                 runtime.plans.push(filed);
             }
+            // The plan's aircraft data are those of the message that filed it.
+            runtime.set_aircraft(
+                context.key,
+                context.plan_id,
+                aircraft::AircraftData::from_fields(message),
+            );
         }
-        Kind::Chg => {
+        Kind::Chg | Kind::Abi => {
             if let Some(index) = plan_index {
                 if let Some(plan) = runtime.plans.get_mut(index) {
                     plan.status = existing_status;
@@ -559,8 +662,14 @@ pub fn nam_flight_apply(
                     }
                 }
             }
-            if staged_route.is_some() || estimate::change_makes_stale(message) {
-                runtime.drop_estimate(context.key, context.plan_id);
+            aircraft_changed = runtime.apply_amendments(context.key, context.plan_id, message);
+            match staged_estimate {
+                // An ABI that carries a route gives its estimate in the same step.
+                Some(estimate) => runtime.commit_estimate(context.key, context.plan_id, estimate),
+                None if staged_route.is_some() || estimate::change_makes_stale(message) => {
+                    runtime.drop_estimate(context.key, context.plan_id);
+                }
+                None => {}
             }
         }
         Kind::Cnl => {
@@ -572,6 +681,7 @@ pub fn nam_flight_apply(
                 }
             }
             runtime.drop_estimate(context.key, context.plan_id);
+            runtime.drop_aircraft(context.key, context.plan_id);
             if let Some(stage) = staged_retirement {
                 route::route_commit_stage(routes, stage);
             }
@@ -588,7 +698,97 @@ pub fn nam_flight_apply(
             || model_pfr_assessment(model, PreferredRouteStatus::NotAssessed, None),
             |plan| plan.preferred_route,
         );
-    accepted_reply(message, context.response_number, preferred_route)
+    let mut result = accepted_reply(message, context.response_number, preferred_route);
+    result.aircraft_changed = aircraft_changed;
+    result
+}
+
+/// Whether `message` names other airports than `plan`: the departure is checked first, and an
+/// airport the message does not name counts as a different one.
+fn airport_mismatch(
+    plan: &FiledPlan,
+    departure: Option<[u8; 4]>,
+    destination: Option<[u8; 4]>,
+) -> Option<MismatchField> {
+    if departure != Some(plan.departure_airport) {
+        Some(MismatchField::Departure)
+    } else if destination != Some(plan.destination_airport) {
+        Some(MismatchField::Destination)
+    } else {
+        None
+    }
+}
+
+/// Why a CPL, MOD or ABI does not name the plan it is for, in field order (07, 13, 16). A plan
+/// held with no callsign has none to compare, and a message with no aircraft identification
+/// names no flight.
+fn identity_mismatch(plan: &FiledPlan, message: &Message) -> Option<NamFlightReject> {
+    if plan.callsign != [0; 8] && aircraft::message_callsign(message) != Some(plan.callsign) {
+        return Some(NamFlightReject::CallsignMismatch);
+    }
+    airport_mismatch(
+        plan,
+        message.f13.map(|field| field.aerodrome.0),
+        message.f16.as_ref().map(|field| field.aerodrome.0),
+    )
+    .map(NamFlightReject::AirportMismatch)
+}
+
+/// A MIS is kept as the newest notice and answered with an LAM. It changes no plan, flight or
+/// route; the callsign it may carry joins nothing.
+fn apply_notice(
+    runtime: &mut NamFlightRuntime,
+    message: &Message,
+    context: NamFlightContext,
+    model: &Model,
+) -> NamFlightResult {
+    if context.source_ns < 0
+        || context.source_ns != context.receipt_ns
+        || context.response_number > 999
+    {
+        return rejected(
+            message,
+            context.response_number,
+            Profile::Core,
+            NamFlightReject::MissingOrInvalidContext,
+        );
+    }
+    let Some(notice) = MisNotice::from_message(message, context.receipt_ns / 1_000_000) else {
+        return rejected(
+            message,
+            context.response_number,
+            Profile::Core,
+            NamFlightReject::MalformedMessage,
+        );
+    };
+    runtime.commit_notice(notice);
+    accepted_reply(
+        message,
+        context.response_number,
+        model_pfr_assessment(model, PreferredRouteStatus::NotAssessed, None),
+    )
+}
+
+impl NamFlightRuntime {
+    /// Applies the Field 22 amendments of a message to the plan: a callsign amendment replaces
+    /// the plan's callsign, and Fields 08, 09, 10 and 18 replace the aircraft data they carry (a
+    /// CPL carries them as its own fields). Says whether any aircraft data then differs.
+    fn apply_amendments(&mut self, key: FlightKey, plan_id: [u8; 12], message: &Message) -> bool {
+        let update = if message.header.kind == Kind::Cpl {
+            aircraft::AircraftData::from_fields(message)
+        } else {
+            if let (Some(callsign), Some(index)) = (
+                aircraft::amended_callsign(message),
+                self.plan_index(key, plan_id),
+            ) {
+                if let Some(plan) = self.plans.get_mut(index) {
+                    plan.callsign = callsign;
+                }
+            }
+            aircraft::AircraftData::from_amendments(message)
+        };
+        self.amend_aircraft(key, plan_id, update)
+    }
 }
 
 impl NamFlightRuntime {
@@ -846,6 +1046,7 @@ fn accepted_reply(
         reply,
         applied: true,
         rejection: None,
+        aircraft_changed: false,
         preferred_route,
     }
 }
@@ -891,6 +1092,18 @@ fn rejected(
         NamFlightReject::Route(route_reason) => {
             lrm_reply(message, profile, response_number, route_reason)
         }
+        // The codes are Table A-1's: 6 INVALID ACID (field 07), 18 INVALID DEPARTURE AERODROME
+        // (13), 19 INVALID DESTINATION AERODROME (16) and 57 INVALID MESSAGE. The table has no
+        // code for a message that does not match the plan, so which of these a mismatch is sent
+        // with is ours; any other refusal is the manual-coordination code.
+        NamFlightReject::CallsignMismatch => catalogue_lrm_reply(message, response_number, 6, 7),
+        NamFlightReject::AirportMismatch(MismatchField::Departure) => {
+            catalogue_lrm_reply(message, response_number, 18, 13)
+        }
+        NamFlightReject::AirportMismatch(MismatchField::Destination) => {
+            catalogue_lrm_reply(message, response_number, 19, 16)
+        }
+        NamFlightReject::MalformedMessage => catalogue_lrm_reply(message, response_number, 57, 0),
         _ => catalogue_lrm_reply(message, response_number, MANUAL_COORDINATION_CODE, 0),
     }
     .or_else(|_| catalogue_lrm_reply(message, response_number, MANUAL_COORDINATION_CODE, 0))
@@ -909,6 +1122,7 @@ fn rejected(
         reply,
         applied: false,
         rejection: Some(reason),
+        aircraft_changed: false,
         preferred_route: no_pfr_assessment(PreferredRouteStatus::NotAssessed),
     }
 }
@@ -1116,6 +1330,13 @@ mod tests {
             receiver: LOCAL,
             number,
         };
+        // A CPL, a MOD and an ABI name the plan the FPL filed, by its callsign.
+        if matches!(kind, Kind::Cpl | Kind::Mod | Kind::Abi) {
+            result.f07 = Some(model::Field07 {
+                ident: model::Ident::Acid("N12345".into()),
+                ssr: None,
+            });
+        }
         match kind {
             Kind::Fpl => {
                 result.f13 = Some(Field13 {
@@ -1148,6 +1369,26 @@ mod tests {
                 });
                 let field = result.f15.as_mut().expect("CPL Field 15");
                 field.route = vec!["FIXA".into(), "FIXB".into()];
+            }
+            Kind::Abi => {
+                result.f13 = Some(Field13 {
+                    aerodrome: Aerodrome(*b"KAAA"),
+                    time: None,
+                });
+                result.f16 = Some(Field16 {
+                    aerodrome: Aerodrome(*b"KBBB"),
+                    eet: None,
+                    alternates: Vec::new(),
+                });
+                let field = result
+                    .f22
+                    .iter_mut()
+                    .find_map(|amendment| match &mut amendment.data {
+                        AmendData::F15(field) => Some(field),
+                        _ => None,
+                    })
+                    .expect("ABI Field 15");
+                field.route = vec!["FIXA".into(), "FIXC".into()];
             }
             Kind::Mod => {
                 result.f13 = Some(Field13 {
@@ -2157,6 +2398,9 @@ mod tests {
         }
     }
 
+    mod abi_tests;
     mod cpl_mod_tests;
     mod estimate_tests;
+    mod inbox_tests;
+    mod transfer_tests;
 }

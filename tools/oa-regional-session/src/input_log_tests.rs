@@ -547,6 +547,8 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
     all.extend(expired_take());
     all.extend(nam_messages());
     all.push(nam_with_variations());
+    all.push(nam_toc_inputs().pop().unwrap());
+    all.push(nam_toc_and_our_aoc_inputs().pop().unwrap());
     all.push(quarantined_route(23));
     all.extend([
         LogInput::Select {
@@ -854,4 +856,210 @@ fn a_log_without_the_wake_record_is_refused_by_a_session_given_a_config() {
     let replayed = replay_log_with(&mut wake_runtime(), &mut InputSide::none(), &with).unwrap();
     assert_eq!(replayed.len(), 2);
     assert!(matches!(&replayed[0], Evidence::Done(text) if text.starts_with("wake config ")));
+}
+
+/// The flight the NAM FPL of `nam_messages` filed, given an owner by the flight feed, then a TOC
+/// for it from the peer: the handoff message the runtime applies and the log carries.
+fn nam_toc_inputs() -> Vec<LogInput> {
+    use oa_nam::frame::frame;
+    let mut inputs = nam_messages();
+    let LogInput::NamReceive(fpl) = inputs.last().cloned().unwrap() else {
+        unreachable!("the last NAM input is a received message")
+    };
+    let gufi = 0x1020_3040_5060_7080_90a0_b0c0_d0e0_f001_u128;
+    let t = 21 * S;
+    let mut events = vec![row(
+        t,
+        1,
+        "FLIGHT",
+        gufi,
+        0x123456,
+        "FLIGHT\tOWNER\tKZMP4200",
+    )];
+    events.push(report(t, 1));
+    inputs.push(LogInput::Step {
+        batch: ReceiptBatch {
+            route_text: crate::test_texts::compact(&mut events),
+            receipt_ns: t,
+            source_clock_regressions: 0,
+            events,
+        },
+        stamp: stamp(21),
+    });
+    let mut toc =
+        oa_nam::parse(b"(TOCKZMP/CZWG802KZMP/CZWG801-N12345-KAAA1500-KBBB)").expect("TOC parses");
+    toc.header.id = oa_nam::model::MsgId {
+        sender: oa_nam::Facility(*b"KZMP"),
+        receiver: oa_nam::Facility(*b"CZWG"),
+        number: 2,
+    };
+    toc.header.reference = Some(oa_nam::model::MsgId {
+        sender: oa_nam::Facility(*b"KZMP"),
+        receiver: oa_nam::Facility(*b"CZWG"),
+        number: 1,
+    });
+    let mut context = fpl.context;
+    context.source_ns = 22 * S;
+    context.receipt_ns = 22 * S;
+    context.response_number = 102;
+    inputs.push(LogInput::NamHandoff(Box::new(
+        crate::input_log_more::NamHandoffReceive {
+            frame: frame(&oa_nam::encode(&toc).unwrap()).unwrap(),
+            now_ms: 22_000,
+            sent: false,
+            request: crate::nam_flight::NamHandoffRequest {
+                context,
+                map: crate::nam_flight::NamHandoffMap {
+                    expected_destination_sector: Some(*b"1A"),
+                    origin_unit: *b"KZMP4200",
+                    destination_unit: *b"CZWG1A00",
+                    rla_route: Some(crate::nam_handoff::RlaRoute {
+                        facility: *b"CZWG",
+                        sector: Some(*b"1A"),
+                        unit: *b"CZWG1A00",
+                    }),
+                },
+            },
+        },
+    )));
+    inputs
+}
+
+// REQ: OA-A7-011, OA-REG-077
+#[test]
+fn a_nam_handoff_message_is_applied_live_and_replays_to_the_same_transfer() {
+    let live_dir = temp_dir("handoff-live");
+    let mut live = LoggedSession::new(runtime(), Vec::new(), 10_000, 1 << 28).unwrap();
+    *live.side_mut() = InputSide::in_dir(&live_dir);
+    let mut evidence = Vec::new();
+    let mut last = None;
+    for input in nam_toc_inputs() {
+        let applied = live.apply(&input).unwrap();
+        evidence.push(applied.evidence);
+        last = Some(applied.outcome);
+    }
+    let Some(Outcome::NamHandoff(result)) = last else {
+        unreachable!(
+            "the handoff message gives its own outcome: {:?}",
+            evidence.last()
+        )
+    };
+    let handoff = result.1.expect("the session admits the TOC");
+    assert!(handoff.applied, "{:?}", handoff.refusal);
+    assert!(handoff.flight_operation);
+    assert_eq!(handoff.reply.unwrap().header.kind, oa_nam::Kind::Lam);
+    assert_eq!(
+        crate::runtime::regional_nam_transfer_count(&live.runtime),
+        1
+    );
+    let bytes = live.into_log().into_inner();
+
+    let replay_dir = temp_dir("handoff-replay");
+    let mut side = InputSide::in_dir(&replay_dir);
+    let mut fresh = runtime();
+    let replayed = replay_log_with(&mut fresh, &mut side, &bytes).unwrap();
+    assert_eq!(replayed, evidence);
+    assert_eq!(crate::runtime::regional_nam_transfer_count(&fresh), 1);
+    let _ = std::fs::remove_dir_all(&live_dir);
+    let _ = std::fs::remove_dir_all(&replay_dir);
+}
+
+// REQ: OA-A7-011
+#[test]
+fn a_nam_handoff_record_is_tag_39_and_decodes_to_what_was_encoded() {
+    for record in [nam_toc_inputs().pop().unwrap(), {
+        let LogInput::NamHandoff(mut message) = nam_toc_inputs().pop().unwrap() else {
+            unreachable!("the last input is a handoff")
+        };
+        // No sector and no RLA route.
+        message.request.map.expected_destination_sector = None;
+        message.request.map.rla_route = None;
+        LogInput::NamHandoff(message)
+    }] {
+        let (tag, body) = crate::input_log::encode_input(&record).unwrap();
+        assert_eq!(tag, 39);
+        assert_eq!(crate::input_log::decode_input(tag, &body).unwrap(), record);
+        // Every shorter body is refused, and so is one with a byte after the end.
+        for cut in 0..body.len() {
+            assert!(
+                crate::input_log::decode_input(tag, &body[..cut]).is_err(),
+                "{cut}"
+            );
+        }
+        let mut longer = body.clone();
+        longer.push(0);
+        assert!(crate::input_log::decode_input(tag, &longer).is_err());
+    }
+}
+
+/// The TOC of `nam_toc_inputs`, then the AOC this centre sends for it, as a handoff record.
+fn nam_toc_and_our_aoc_inputs() -> Vec<LogInput> {
+    use oa_nam::frame::frame;
+    let mut inputs = nam_toc_inputs();
+    let LogInput::NamHandoff(toc) = inputs.last().cloned().unwrap() else {
+        unreachable!("the last input is a handoff")
+    };
+    let mut aoc =
+        oa_nam::parse(b"(AOCCZWG/KZMP803CZWG/KZMP802-N12345-KAAA1500-KBBB)").expect("AOC parses");
+    aoc.header.id = oa_nam::model::MsgId {
+        sender: oa_nam::Facility(*b"CZWG"),
+        receiver: oa_nam::Facility(*b"KZMP"),
+        number: 1,
+    };
+    aoc.header.reference = Some(oa_nam::model::MsgId {
+        sender: oa_nam::Facility(*b"KZMP"),
+        receiver: oa_nam::Facility(*b"CZWG"),
+        number: 1,
+    });
+    let mut request = toc.request;
+    request.context.source_ns = 23 * S;
+    request.context.receipt_ns = 23 * S;
+    request.context.response_number = 103;
+    request.map.rla_route = None;
+    inputs.push(LogInput::NamHandoff(Box::new(
+        crate::input_log_more::NamHandoffReceive {
+            frame: frame(&oa_nam::encode(&aoc).unwrap()).unwrap(),
+            now_ms: 23_000,
+            sent: true,
+            request,
+        },
+    )));
+    inputs
+}
+
+// REQ: OA-A7-011, OA-REG-077
+#[test]
+fn a_nam_handoff_we_send_completes_the_transfer_live_and_on_replay() {
+    let live_dir = temp_dir("handoff-sent-live");
+    let mut live = LoggedSession::new(runtime(), Vec::new(), 10_000, 1 << 28).unwrap();
+    *live.side_mut() = InputSide::in_dir(&live_dir);
+    let mut evidence = Vec::new();
+    let mut last = None;
+    let mut counts = Vec::new();
+    for input in nam_toc_and_our_aoc_inputs() {
+        let applied = live.apply(&input).unwrap();
+        evidence.push(applied.evidence);
+        last = Some(applied.outcome);
+        counts.push(crate::runtime::regional_nam_transfer_count(&live.runtime));
+    }
+    let Some(Outcome::NamHandoffSent(result)) = last else {
+        unreachable!(
+            "the sent message gives its own outcome: {:?}",
+            evidence.last()
+        )
+    };
+    assert!(result.applied, "{:?}", result.refusal);
+    assert_eq!(result.reply, None);
+    let tail = &counts[counts.len() - 2..];
+    assert_eq!(tail, [1, 0], "the TOC opens a row and our AOC frees it");
+    let bytes = live.into_log().into_inner();
+
+    let replay_dir = temp_dir("handoff-sent-replay");
+    let mut side = InputSide::in_dir(&replay_dir);
+    let mut fresh = runtime();
+    let replayed = replay_log_with(&mut fresh, &mut side, &bytes).unwrap();
+    assert_eq!(replayed, evidence);
+    assert_eq!(crate::runtime::regional_nam_transfer_count(&fresh), 0);
+    let _ = std::fs::remove_dir_all(&live_dir);
+    let _ = std::fs::remove_dir_all(&replay_dir);
 }

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NAM-042",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-002",
+  "rationale": "Engineering safety candidate: a MIS free-text notice that was joined to a flight by its callsign, that silently displaced an earlier notice, or that moved flight, route or plan state could mislead the controller about a flight or hide a coordination message. The runtime holds a MIS only from a session-admitted delivery, as text with its sender, number, receipt time and addressee, joins it to nothing, keeps the 32 newest and counts every one it drops for a newer, publishes the list and the count on the session frame, and answers it with an LAM. The bound is ours. Tests are synthetic; this does not establish live transport, display of the notices, or operational approval."
+}

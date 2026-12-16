@@ -29,10 +29,11 @@ use crate::input_log_codec_ext::{
     encode_sector_command, encode_signin_command, encode_sua_command, encode_view_command,
 };
 use crate::input_log_more::{
-    apply_ack, apply_entry, apply_nam_local, apply_nam_peer, apply_nam_receive, decode_ack,
-    decode_entry, decode_nam_config, decode_nam_local, decode_nam_receive, encode_ack,
-    encode_entry, encode_nam_config, encode_nam_local, encode_nam_receive, EntryLog, NamLocalEvent,
-    NamReceive, QuarantineAck,
+    apply_ack, apply_entry, apply_nam_handoff, apply_nam_local, apply_nam_peer, apply_nam_receive,
+    decode_ack, decode_entry, decode_nam_config, decode_nam_handoff, decode_nam_local,
+    decode_nam_receive, encode_ack, encode_entry, encode_nam_config, encode_nam_handoff,
+    encode_nam_local, encode_nam_receive, EntryLog, NamHandoffReceive, NamLocalEvent, NamReceive,
+    QuarantineAck,
 };
 use crate::input_log_state::{debug_sha256, state_digest};
 use crate::liveview::{ViewCommand, ViewReceipt, ViewRefusal};
@@ -157,6 +158,9 @@ pub enum LogInput {
     },
     /// One framed NAM message as the flight runtime consumes it.
     NamReceive(Box<NamReceive>),
+    /// One framed NAM handoff message (tag 39): an RTI, RLA, RTA, RTU, LRM, TOC or AOC, applied
+    /// to the open handoffs and the flight table.
+    NamHandoff(Box<NamHandoffReceive>),
     /// A manual quarantine handoff by a named principal.
     QuarantineAck(Box<QuarantineAck>),
     /// The position profile of the run (tag 25): pixel pitch, viewing distance and brightness.
@@ -344,6 +348,10 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_ack(enc, ack)?;
             22
         }
+        LogInput::NamHandoff(message) => {
+            encode_nam_handoff(enc, message)?;
+            39
+        }
         LogInput::SetPosition {
             pitch_um,
             distance_mm,
@@ -520,6 +528,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         }
         21 => LogInput::NamReceive(Box::new(decode_nam_receive(dec)?)),
         22 => LogInput::QuarantineAck(Box::new(decode_ack(dec)?)),
+        39 => LogInput::NamHandoff(Box::new(decode_nam_handoff(dec)?)),
         25 => {
             let (pitch_um, distance_mm) = (dec.u16()?, dec.u16()?);
             let has_brightness = dec.bool()?;
@@ -1070,6 +1079,15 @@ pub enum Outcome {
     Cancel(bool),
     /// What the NAM peer session and the flight runtime made of one message.
     Nam(Box<(NamIngressResult, Option<NamFlightResult>)>),
+    /// A NAM handoff message this centre sent, which the runtime applied.
+    NamHandoffSent(Box<crate::nam_flight::NamHandoffResult>),
+    /// A NAM handoff message the runtime applied.
+    NamHandoff(
+        Box<(
+            NamIngressResult,
+            Option<crate::nam_flight::NamHandoffResult>,
+        )>,
+    ),
     /// The audited quarantine handoff.
     Ack(QuarantineMaintenanceReceipt),
     /// The receipt or the refusal of a console alert control.
@@ -1285,6 +1303,7 @@ pub fn apply_with(
         LogInput::NamPeer(config) => apply_nam_peer(side, config),
         LogInput::NamLocal { event, now_ms } => apply_nam_local(side, event, *now_ms),
         LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
+        LogInput::NamHandoff(message) => apply_nam_handoff(runtime, side, message),
         LogInput::QuarantineAck(ack) => apply_ack(runtime, side, ack),
         LogInput::SetPosition {
             pitch_um,

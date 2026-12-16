@@ -123,6 +123,26 @@ fn filed_change_classifies_cpl_and_mod_route_effects() {
     );
 }
 
+// REQ: OA-NAM-040
+#[test]
+fn filed_change_of_an_abi_replaces_the_route_of_its_field_22_and_refuses_two() {
+    let abi = parse(b"(ABIKZWY/CZQM005-IBE6175/A2537-LEMD-41N040W/0700F330-CYUL-9/B744/H-15/M084F350 41N030W 41N040W 41N050W 40N060W 38N065W DANER A699 MAPLE DCT GOALL)").unwrap();
+    assert_eq!(abi.header.kind, Kind::Abi);
+    assert!(matches!(filed_change(&abi), Ok(FiledChange::Replace(_))));
+    let mut only_aircraft = abi.clone();
+    only_aircraft
+        .f22
+        .retain(|amendment| !matches!(amendment.data, AmendData::F15(_)));
+    assert_eq!(filed_change(&only_aircraft), Ok(FiledChange::NoRouteChange));
+    let mut duplicate = abi.clone();
+    let again = duplicate.f22.clone();
+    duplicate.f22.extend(again);
+    assert_eq!(
+        filed_change(&duplicate),
+        Err(Item15Reject::DuplicateItem15Amendment)
+    );
+}
+
 // REQ: OA-NAM-037
 #[test]
 fn dla_uses_public_appendix3_fields_and_carries_no_route_update() {

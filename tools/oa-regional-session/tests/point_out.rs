@@ -513,23 +513,135 @@ fn a_chain_that_cannot_be_appended_to_opens_no_point_out() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-// REQ: OA-UI-028
+// REQ: OA-UI-028, OA-FLT-068
 #[test]
-fn a_point_out_takes_the_undo_of_the_entry_before_it_and_cannot_be_undone_itself() {
+fn undo_cancels_the_open_request_and_spends_the_entry_once() {
+    let (mut engine, frame) = ready(true);
+    let frame = enter(&mut engine, &frame, 3, 1, "PO_REQUEST", Some("2"));
+    assert_eq!(pointouts(&engine).len(), 1);
+    let frame = enter(&mut engine, &frame, 5, 1, "UNDO", None);
+    assert_eq!(result_of(&frame), "UNDONE");
+    assert!(pointouts(&engine).is_empty(), "the request is cancelled");
+    // The flight is what it was and the pair is free again.
+    assert_eq!(owner(&frame), *b"SECTOR1\0");
+    assert_eq!(view_of(&frame).handoff_state, oa_flight::HO_NONE);
+    // An entry is undone once.
+    let frame = enter(&mut engine, &frame, 6, 1, "UNDO", None);
+    assert_eq!(result_of(&frame), "UNDO REFUSED: NOTHING TO UNDO");
+    let frame = enter(&mut engine, &frame, 7, 1, "PO_REQUEST", Some("2"));
+    assert_eq!(result_of(&frame), "ACCEPTED");
+    assert_eq!(pointouts(&engine).len(), 1);
+}
+
+// REQ: OA-UI-028, OA-UI-024
+#[test]
+fn undo_of_a_request_is_held_to_the_window_the_actor_and_the_entry_before_it_is_not_reached() {
+    // The undo window is 10 s: at 10 s it is allowed and past it is too late; the point-out stays.
     let (mut engine, frame) = ready(true);
     let frame = enter(&mut engine, &frame, 3, 1, "ASSIGNED", Some("31000"));
     assert_eq!(result_of(&frame), "ACCEPTED");
-    let frame = enter(&mut engine, &frame, 4, 1, "PO_REQUEST", Some("2"));
-    assert_eq!(result_of(&frame), "ACCEPTED");
-    // The last accepted entry is the point-out: UNDO is refused, and so the assigned altitude
-    // before it can no longer be undone either (it is not restored, and not lost).
-    let frame = enter(&mut engine, &frame, 5, 1, "UNDO", None);
+    let _ = enter(&mut engine, &frame, 4, 1, "PO_REQUEST", Some("2"));
+    let frame = tick(&mut engine, 5, 15);
+    let late = enter(&mut engine, &frame, 15, 1, "UNDO", None);
+    assert_eq!(result_of(&late), "UNDO REFUSED: TOO LATE - ENTER A NEW ONE");
+    assert_eq!(pointouts(&engine).len(), 1);
+    // The entry before the request is not undone by that refusal and not lost either: it is
+    // still the altitude the flight holds.
+    assert_eq!(view_of(&late).assigned.a_ft, 31_000);
+    let (mut engine, frame) = ready(true);
+    let _ = enter(&mut engine, &frame, 4, 1, "PO_REQUEST", Some("2"));
+    let frame = tick(&mut engine, 5, 14);
+    let frame = enter(&mut engine, &frame, 14, 1, "UNDO", None);
     assert_eq!(
         result_of(&frame),
-        "UNDO REFUSED: CANNOT RESTORE - ENTER A NEW ONE"
+        "UNDONE",
+        "10 s after the entry is in time"
+    );
+    assert!(pointouts(&engine).is_empty());
+    // Another position's undo is refused and the request stays.
+    let (mut engine, frame) = ready(true);
+    let frame = enter(&mut engine, &frame, 4, 1, "PO_REQUEST", Some("2"));
+    let frame = enter(&mut engine, &frame, 5, 2, "UNDO", None);
+    assert_eq!(
+        result_of(&frame),
+        "UNDO REFUSED: NOT YOUR ENTRY - ENTER A NEW ONE"
     );
     assert_eq!(pointouts(&engine).len(), 1);
-    assert_eq!(view_of(&frame).assigned.a_ft, 31_000);
+}
+
+// REQ: OA-UI-028, OA-FLT-068
+#[test]
+fn undo_of_a_cancel_asks_again_and_the_request_waits_its_time_afresh() {
+    let (mut engine, frame) = ready(true);
+    let frame = enter(&mut engine, &frame, 3, 1, "PO_REQUEST", Some("2"));
+    let frame = enter(&mut engine, &frame, 5, 1, "PO_CANCEL", Some("2"));
+    assert!(pointouts(&engine).is_empty());
+    let frame = enter(&mut engine, &frame, 7, 1, "UNDO", None);
+    assert_eq!(result_of(&frame), "UNDONE");
+    let open = pointouts(&engine);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].from, *b"SECTOR1\0");
+    assert_eq!(open[0].to, *b"SECTOR2\0");
+    assert_eq!(
+        open[0].requested_ms, 7_000,
+        "asked again, not as first asked"
+    );
+}
+
+// REQ: OA-UI-028, OA-UI-024
+#[test]
+fn an_answer_is_not_undone() {
+    for (op, value) in [("PO_APPROVE", "2"), ("PO_REFUSE", "2")] {
+        let (mut engine, frame) = ready(true);
+        let frame = enter(&mut engine, &frame, 3, 1, "PO_REQUEST", Some("2"));
+        let frame = enter(&mut engine, &frame, 4, 2, op, Some(value));
+        assert!(pointouts(&engine).is_empty());
+        let frame = enter(&mut engine, &frame, 5, 2, "UNDO", None);
+        assert_eq!(
+            result_of(&frame),
+            "UNDO REFUSED: CANNOT RESTORE - ENTER A NEW ONE",
+            "{op}"
+        );
+        assert!(pointouts(&engine).is_empty(), "{op} stays answered");
+    }
+}
+
+// REQ: OA-UI-028, OA-UI-026
+#[test]
+fn an_undone_point_out_is_an_undone_record_on_the_chain_before_the_book_takes_it() {
+    let (mut engine, frame, dir) = audited("po-undo");
+    let frame = enter(&mut engine, &frame, 3, 1, "PO_REQUEST", Some("2"));
+    let frame = enter(&mut engine, &frame, 5, 1, "UNDO", None);
+    assert_eq!(result_of(&frame), "UNDONE");
+    let records = chain(&engine, &dir);
+    let texts: Vec<String> = records.iter().map(details).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("result\tACCEPTED"), "{}", texts[0]);
+    assert!(texts[1].contains("result\tUNDONE"), "{}", texts[1]);
+    // The undo's prior is the position the request asked and its new value is none.
+    assert!(
+        texts[1].contains("prior\tUNIT 2\nnew\tNONE\n"),
+        "{}",
+        texts[1]
+    );
+    // A chain that cannot take the record leaves the request open.
+    let (mut engine, frame, dir) = audited("po-undo-broken");
+    let frame = enter(&mut engine, &frame, 3, 1, "PO_REQUEST", Some("2"));
+    let mut broken = AlertControlAudit {
+        audit_log: dir.join("missing-directory").join("entry-audit.log"),
+        checkpoint: regional_entry_checkpoint(&engine).expect("chain"),
+        registry: oa_regional_session::entry_audit::local_unit_registry().expect("registry"),
+    };
+    broken.checkpoint = regional_entry_checkpoint(&engine).expect("chain");
+    regional_set_entry_audit(&mut engine, broken);
+    let frame = enter(&mut engine, &frame, 5, 1, "UNDO", None);
+    assert!(
+        result_of(&frame).starts_with("REFUSED: "),
+        "{}",
+        result_of(&frame)
+    );
+    assert_eq!(pointouts(&engine).len(), 1, "no record, no undo");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 // REQ: OA-UI-028
