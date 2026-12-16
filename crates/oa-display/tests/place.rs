@@ -7,7 +7,7 @@
     clippy::indexing_slicing
 )]
 
-use oa_display::place::{targets_place, PlaceStats};
+use oa_display::place::{target_place, targets_place, targets_place_seal, PlaceStats};
 use oa_display::project::{projection_new, Projection};
 use oa_display::traffic::*;
 
@@ -90,6 +90,32 @@ fn a_target_the_set_has_no_room_for_is_counted_by_the_set_and_not_as_placed() {
     assert_eq!((st.added, st.off_map), (2, 0));
     assert_eq!(targets_columns(&set).addr, [1, 2]);
     assert_eq!(targets_refused(&set), 1);
+}
+
+// REQ: OA-DIF-007
+#[test]
+fn targets_made_one_at_a_time_are_placed_as_the_table_of_them_is() {
+    let proj = proj();
+    let targets = [
+        at(1, ORD.0, ORD.1),
+        at(2, ORD.0 + 20_000_000, ORD.1),
+        at(3, ORD.0 + 1_000_000, ORD.1 + 1_000_000),
+        at(4, 950_000_000, 0),
+        at(5, ORD.0 + 100_000, ORD.1),
+    ];
+    // A set with room for two: the third placeable target is refused by the set, as before.
+    let mut table = targets_new(2).unwrap();
+    let mut each = targets_new(2).unwrap();
+    let from_table = targets_place(&mut table, &proj, &targets);
+    let mut from_each = PlaceStats::default();
+    for t in &targets {
+        target_place(&mut each, &proj, t, &mut from_each);
+    }
+    targets_place_seal(&mut each, &proj);
+    assert_eq!(from_each, from_table);
+    assert_eq!(targets_columns(&each).addr, targets_columns(&table).addr);
+    assert_eq!(targets_refused(&each), targets_refused(&table));
+    assert_eq!(targets_screen(&each, &proj), targets_screen(&table, &proj));
 }
 
 // REQ: OA-DIF-006

@@ -28,6 +28,55 @@ fn a_decode_into_a_used_frame_leaves_nothing_of_the_one_before() {
     assert_eq!(into, other);
 }
 
+// REQ: OA-DIF-007
+#[test]
+fn a_decode_of_bytes_just_encoded_gives_the_frame_the_full_decode_gives() {
+    let mut into = random_frame(3);
+    for seed in 1..=60u64 {
+        let frame = random_frame(seed);
+        let mut bytes = Vec::new();
+        let digest = encode(&frame, &mut bytes).unwrap();
+        let info = decode_into_encoded(&bytes, &mut into, &digest).unwrap();
+        let (full, full_info) = decode(&bytes).unwrap();
+        assert_eq!(into, full, "seed {seed}");
+        assert_eq!(into, frame, "seed {seed}");
+        assert_eq!(info, full_info, "seed {seed}");
+    }
+}
+
+// REQ: OA-DIF-007
+#[test]
+fn a_decode_of_bytes_just_encoded_refuses_a_digest_that_is_not_theirs_and_every_other_malformation()
+{
+    let frame = random_frame(8);
+    let mut bytes = Vec::new();
+    let digest = encode(&frame, &mut bytes).unwrap();
+    let mut into = PresentationFrame::default();
+    let mut other = digest;
+    other[0] ^= 1;
+    assert_eq!(
+        decode_into_encoded(&bytes, &mut into, &other).unwrap_err(),
+        DecodeError::DigestMismatch
+    );
+    // A length that is not the bytes', and a frame cut short, are refused as before.
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert_eq!(
+        decode_into_encoded(&longer, &mut into, &digest).unwrap_err(),
+        DecodeError::LengthMismatch
+    );
+    assert_eq!(
+        decode_into_encoded(&bytes[..100], &mut into, &digest).unwrap_err(),
+        DecodeError::TooShort
+    );
+    let mut magic = bytes.clone();
+    magic[0] ^= 1;
+    assert_eq!(
+        decode_into_encoded(&magic, &mut into, &digest).unwrap_err(),
+        DecodeError::BadMagic
+    );
+}
+
 // REQ: OA-DIF-001
 #[test]
 fn the_encoded_length_is_within_the_capacity_bound() {

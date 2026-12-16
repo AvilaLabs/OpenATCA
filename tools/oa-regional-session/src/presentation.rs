@@ -217,6 +217,9 @@ impl StartBook {
 /// The presentation frame of the last update, its bytes and what the assembler counts.
 // A7.2: cold, one per runtime, reserved at start.
 pub(crate) struct Presentation {
+    /// The frame: assembled here, encoded, then read back from its own bytes into this same
+    /// buffer, so that what the display draws from is what the wire carries and no second copy
+    /// of the frame is held.
     frame: PresentationFrame,
     bytes: Vec<u8>,
     digest: [u8; 32],
@@ -226,8 +229,6 @@ pub(crate) struct Presentation {
     marks: crate::block_marks::SceneMarks,
     /// The conflict pairs in list order, for a frame that did not draw the list.
     pairs: Vec<(oa_ca::Alert, CaPairState)>,
-    /// The frame as the display has it: the bytes of the last assembled frame, decoded.
-    decoded: PresentationFrame,
     /// The tracks' held codes, sorted by track key, and the addresses held to the radius cap.
     codes: Vec<crate::plan_join::TrackCode>,
     clamped: Vec<u32>,
@@ -278,7 +279,6 @@ impl Presentation {
             messages: MessageTable::parse(MESSAGES),
             marks: crate::block_marks::SceneMarks::default(),
             pairs: Vec::with_capacity(64),
-            decoded: PresentationFrame::with_capacity(capacity),
             codes: Vec::with_capacity(max_tracks),
             clamped: Vec::with_capacity(max_tracks),
             terrain: Vec::with_capacity(64),
@@ -293,64 +293,13 @@ impl Presentation {
 
     /// The last assembled frame as the display has it: its bytes, decoded.
     pub(super) fn decoded_frame(&self) -> &PresentationFrame {
-        &self.decoded
+        &self.frame
     }
 
     /// The buffers, for the memory report.
     pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
         use crate::scale_memory::RUNTIME;
         rows.vec(RUNTIME, "presentation: encoded frame", &self.bytes);
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded tracks",
-            &self.decoded.tracks,
-        );
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded trail points",
-            &self.decoded.trail_points,
-        );
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded flights",
-            &self.decoded.flights,
-        );
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded alerts",
-            &self.decoded.alerts,
-        );
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded statuses",
-            &self.decoded.statuses,
-        );
-        rows.vec(RUNTIME, "presentation: decoded lists", &self.decoded.lists);
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded entries",
-            &self.decoded.entries,
-        );
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded routes",
-            &self.decoded.routes,
-        );
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded route points",
-            &self.decoded.route_points,
-        );
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded inhibits",
-            &self.decoded.inhibits,
-        );
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded inhibit points",
-            &self.decoded.inhibit_points,
-        );
         rows.vec(
             RUNTIME,
             "presentation: trail points",
@@ -367,16 +316,6 @@ impl Presentation {
             RUNTIME,
             "presentation: overlay points",
             &self.frame.overlay_points,
-        );
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded overlays",
-            &self.decoded.overlays,
-        );
-        rows.vec(
-            RUNTIME,
-            "presentation: decoded overlay points",
-            &self.decoded.overlay_points,
         );
         rows.vec(RUNTIME, "presentation: tracks", &self.frame.tracks);
         rows.vec(RUNTIME, "presentation: flights", &self.frame.flights);
@@ -475,7 +414,7 @@ impl RegionalRuntime {
                 .map(|digest| p.digest = digest)
                 .map_err(|e| e.reason().to_owned())
                 .and_then(|()| {
-                    dif::decode_into(&p.bytes, &mut p.decoded)
+                    dif::decode_into_encoded(&p.bytes, &mut p.frame, &p.digest)
                         .map(|_| ())
                         .map_err(|e| e.reason().to_owned())
                 })
@@ -578,7 +517,8 @@ fn assemble(
     final_monitor_overlays(p, rt);
     publish_overlays_done(p, &rt.surveillance);
     p.digest = dif::encode(&p.frame, &mut p.bytes).map_err(|e| e.reason().to_owned())?;
-    dif::decode_into(&p.bytes, &mut p.decoded).map_err(|e| e.reason().to_owned())?;
+    dif::decode_into_encoded(&p.bytes, &mut p.frame, &p.digest)
+        .map_err(|e| e.reason().to_owned())?;
     Ok(())
 }
 
@@ -646,7 +586,8 @@ impl StandalonePresentation {
             );
         }
         p.digest = dif::encode(&p.frame, &mut p.bytes).map_err(|e| e.reason().to_owned())?;
-        dif::decode_into(&p.bytes, &mut p.decoded).map_err(|e| e.reason().to_owned())?;
+        dif::decode_into_encoded(&p.bytes, &mut p.frame, &p.digest)
+            .map_err(|e| e.reason().to_owned())?;
         Ok(())
     }
 
@@ -675,13 +616,14 @@ impl StandalonePresentation {
         }
         publish_overlays_done(p, s);
         p.digest = dif::encode(&p.frame, &mut p.bytes).map_err(|e| e.reason().to_owned())?;
-        dif::decode_into(&p.bytes, &mut p.decoded).map_err(|e| e.reason().to_owned())?;
+        dif::decode_into_encoded(&p.bytes, &mut p.frame, &p.digest)
+            .map_err(|e| e.reason().to_owned())?;
         Ok(())
     }
 
     /// The frame as the display has it.
     pub(crate) fn decoded(&self) -> &PresentationFrame {
-        &self.p.decoded
+        &self.p.frame
     }
 }
 
@@ -755,19 +697,17 @@ fn tracks(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
         let mut scope = None;
         if drawn {
             // The scope's own target of the track, as it draws it, and its flags.
-            if let Ok(at) = targets.binary_search_by_key(&track.address, |t| t.addr) {
-                if let Some(target) = targets.get(at) {
-                    doubt |= u32::from(target.flags) & SCOPE_BITS;
-                    let policy = policies
-                        .binary_search_by_key(&track.address, |p| p.address)
-                        .ok()
-                        .and_then(|at| policies.get(at));
-                    let mut columns = scope_target(&mut p.frame.trail_points, target, policy);
-                    if surv::ring_eligible(s, track.address) {
-                        columns.ring = dif::RING_ELIGIBLE;
-                    }
-                    scope = Some(columns);
+            if let Some(target) = targets.find(track.address) {
+                doubt |= u32::from(target.flags) & SCOPE_BITS;
+                let policy = policies
+                    .binary_search_by_key(&track.address, |p| p.address)
+                    .ok()
+                    .and_then(|at| policies.get(at));
+                let mut columns = scope_target(&mut p.frame.trail_points, &target, policy);
+                if surv::ring_eligible(s, track.address) {
+                    columns.ring = dif::RING_ELIGIBLE;
                 }
+                scope = Some(columns);
             }
         } else {
             doubt |= dif::DOUBT_SCOPE_BITS_NOT_PROVIDED;
@@ -868,7 +808,7 @@ fn tracks(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
 /// columns of a bare symbol, and nothing else the engine does not hold.
 fn raw_tracks(
     p: &mut Presentation,
-    targets: &[oa_display::core::traffic::Target],
+    targets: surv::PublishedTargets<'_>,
     policies: &[oa_display::core::traffic::TrafficBlockPolicy],
 ) {
     use oa_track_core::RADAR_KEY_BASE;
@@ -878,7 +818,7 @@ fn raw_tracks(
             .binary_search_by_key(&target.addr, |p| p.address)
             .ok()
             .and_then(|at| policies.get(at));
-        let scope = scope_target(&mut p.frame.trail_points, target, policy);
+        let scope = scope_target(&mut p.frame.trail_points, &target, policy);
         p.frame.tracks.push(dif::TrackRecord {
             key: target.addr,
             key_kind: if target.addr >= RADAR_KEY_BASE {

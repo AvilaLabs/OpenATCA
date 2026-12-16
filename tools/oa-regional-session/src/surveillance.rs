@@ -709,6 +709,11 @@ fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
     );
     rows.vec(RUNTIME, "frame coast list (published)", &s.published.coast);
     rows.vec(RUNTIME, "frame targets (published)", &s.published.targets);
+    rows.vec(
+        RUNTIME,
+        "frame target history dots (published)",
+        &s.published.trail,
+    );
     {
         use crate::scale_memory::RUNTIME;
         let d = &s.display_scratch;
@@ -717,7 +722,6 @@ fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
         rows.vec(RUNTIME, "display: inhibit vertices", &d.vertices);
         rows.vec(RUNTIME, "display: conflict pairs", &d.pairs);
         rows.vec(RUNTIME, "display: marked targets", &d.marked);
-        rows.vec(RUNTIME, "display: frame targets", &d.targets);
         rows.vec(RUNTIME, "display: outline vertices", &d.outline);
         rows.vec(RUNTIME, "display: final monitor markers", &d.final_markers);
         rows.vec(RUNTIME, "display: held sectors", &d.held);
@@ -1807,9 +1811,116 @@ struct Published {
     coast: Vec<oa_display::core::coast_list::CoastEntry>,
     coast_omitted: u32,
     /// The targets of the frame before any map is looked at, in address order, each with every
-    /// flag the engine sets, and what the conversion left out.
-    targets: Vec<oa_display::core::traffic::Target>,
+    /// flag the engine sets, and what the conversion left out. The history dots of all of them
+    /// are in `trail`, so that a target with none holds none.
+    targets: Vec<PublishedTarget>,
+    trail: Vec<(i32, i32)>,
     convert: oa_scope_replay::rows::ConvertStats,
+}
+
+/// A target of the frame as the engine holds it for the presentation: every column of
+/// [`oa_display::core::traffic::Target`] but the history dots, which are `trail_len` of
+/// `Published::trail` from `first_trail`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PublishedTarget {
+    lat_e7: i32,
+    lon_e7: i32,
+    alt_ft: i32,
+    addr: u32,
+    ident_age_s: u32,
+    first_trail: u32,
+    r95_m: f32,
+    callsign: [u8; 8],
+    track_ddeg: u16,
+    gs_dkt: u16,
+    reacq_age_s: u16,
+    ident: u16,
+    flags: u16,
+    vrate_fpm: i16,
+    meas_age_s: u16,
+    trail_len: u8,
+    ident_state: u8,
+}
+
+// Held in quantity: 52 bytes against the 176 of the target, whose 128 bytes of history are the rest.
+const _: () = assert!(core::mem::size_of::<PublishedTarget>() == 52);
+
+impl PublishedTarget {
+    /// The target `t`, its history dots put at the end of `trail`.
+    fn of(t: &oa_display::core::traffic::Target, trail: &mut Vec<(i32, i32)>) -> Self {
+        let first_trail = u32::try_from(trail.len()).unwrap_or(u32::MAX);
+        let len = usize::from(t.trail_len).min(t.trail.len());
+        trail.extend(t.trail.iter().take(len).copied());
+        Self {
+            lat_e7: t.lat_e7,
+            lon_e7: t.lon_e7,
+            alt_ft: t.alt_ft,
+            addr: t.addr,
+            ident_age_s: t.ident_age_s,
+            first_trail,
+            r95_m: t.r95_m,
+            callsign: t.callsign,
+            track_ddeg: t.track_ddeg,
+            gs_dkt: t.gs_dkt,
+            reacq_age_s: t.reacq_age_s,
+            ident: t.ident,
+            flags: t.flags,
+            vrate_fpm: t.vrate_fpm,
+            meas_age_s: t.meas_age_s,
+            trail_len: u8::try_from(len).unwrap_or(u8::MAX),
+            ident_state: t.ident_state,
+        }
+    }
+
+    /// The target, its dots read from `trail`.
+    fn target(&self, trail: &[(i32, i32)]) -> oa_display::core::traffic::Target {
+        let mut dots = [(0, 0); oa_display::core::traffic::MAX_TRAIL];
+        let first = self.first_trail as usize;
+        let len = usize::from(self.trail_len).min(dots.len());
+        if let (Some(from), Some(to)) = (trail.get(first..first + len), dots.get_mut(..len)) {
+            to.copy_from_slice(from);
+        }
+        oa_display::core::traffic::Target {
+            lat_e7: self.lat_e7,
+            lon_e7: self.lon_e7,
+            alt_ft: self.alt_ft,
+            addr: self.addr,
+            ident_age_s: self.ident_age_s,
+            r95_m: self.r95_m,
+            trail: dots,
+            callsign: self.callsign,
+            track_ddeg: self.track_ddeg,
+            gs_dkt: self.gs_dkt,
+            reacq_age_s: self.reacq_age_s,
+            ident: self.ident,
+            flags: self.flags,
+            vrate_fpm: self.vrate_fpm,
+            trail_len: self.trail_len,
+            ident_state: self.ident_state,
+            meas_age_s: self.meas_age_s,
+        }
+    }
+}
+
+/// The targets the engine published for the frame, in address order.
+// A7.2: cold struct, two borrows.
+#[derive(Clone, Copy)]
+pub(crate) struct PublishedTargets<'a> {
+    rows: &'a [PublishedTarget],
+    trail: &'a [(i32, i32)],
+}
+
+impl PublishedTargets<'_> {
+    /// The target of `addr`, if the frame has one.
+    pub(crate) fn find(&self, addr: u32) -> Option<oa_display::core::traffic::Target> {
+        let at = self.rows.binary_search_by_key(&addr, |t| t.addr).ok()?;
+        self.rows.get(at).map(|t| t.target(self.trail))
+    }
+
+    /// Every target, in address order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = oa_display::core::traffic::Target> + '_ {
+        self.rows.iter().map(|t| t.target(self.trail))
+    }
 }
 
 impl Published {
@@ -1821,6 +1932,7 @@ impl Published {
             coast: Vec::with_capacity(room),
             coast_omitted: 0,
             targets: Vec::with_capacity(room),
+            trail: Vec::with_capacity(room.saturating_mul(oa_display::core::traffic::MAX_TRAIL)),
             convert: oa_scope_replay::rows::ConvertStats::default(),
         }
     }
@@ -1833,6 +1945,7 @@ impl Published {
             coast: Vec::with_capacity(self.coast.capacity()),
             coast_omitted: 0,
             targets: Vec::with_capacity(self.targets.capacity()),
+            trail: Vec::with_capacity(self.trail.capacity()),
             convert: oa_scope_replay::rows::ConvertStats::default(),
         }
     }
@@ -2847,7 +2960,7 @@ pub fn surveillance_new_with_profile_and_ca(
         scene_scratch: SceneMarks::default(),
         published: Published::new(profile.max_tracks, profile.render_scope),
         standalone: None,
-        display_scratch: DisplayScratch::new(profile.max_tracks, profile.render_scope),
+        display_scratch: published_policy_scratch(profile),
         defer_published_draw: false,
         overlay_base: None,
         presentation: crate::redraw_window::RedrawWindow::new(),
@@ -6629,6 +6742,14 @@ fn fill_scope_rows(store: &mut RowStore, context: &ScopeRenderContext<'_>) -> Re
     Ok(())
 }
 
+/// The display's tables for a profile, its policy table left empty: it is the engine's published
+/// one for the length of a draw ([`surveillance_draw_published`]), one buffer, not two.
+fn published_policy_scratch(profile: SurveillanceProfile) -> DisplayScratch {
+    let mut scratch = DisplayScratch::new(profile.max_tracks, profile.render_scope);
+    scratch.policies = Vec::new();
+    scratch
+}
+
 /// The engine's half of a frame's scope: the rows the targets are made from, the targets before
 /// any map is looked at (with every flag the engine sets), the tracks coasting, the block policy and
 /// the conflict pairs a controller suppressed. What the engine publishes in the presentation frame
@@ -6648,13 +6769,23 @@ fn prepare_published(s: &mut Surveillance, context: &ScopeRenderContext<'_>) -> 
     let prepare_mark = stage_clock::enter(Stage::ScopePrepare);
     let time_ns = context.time_ns;
     let published = &mut s.published;
-    published.convert = oa_scope_replay::rows::targets_unplaced_at(
+    published.targets.clear();
+    published.trail.clear();
+    let mut convert = oa_scope_replay::rows::ConvertStats::default();
+    let mut after = None;
+    while let Some(t) = oa_scope_replay::rows::target_unplaced_next(
         &store,
         &s.scope_callsigns,
         time_ns,
         &s.scope.cfg.convert,
-        &mut published.targets,
-    );
+        &mut after,
+        &mut convert,
+    ) {
+        published
+            .targets
+            .push(PublishedTarget::of(&t, &mut published.trail));
+    }
+    published.convert = convert;
     published.coast_omitted = if s.scope.furniture {
         oa_scope_replay::rows::coast_entries_at(
             &store,
@@ -6720,28 +6851,33 @@ fn publish_raw_targets(s: &mut Surveillance, time_ns: i64) -> Result<(), String>
     let columns = targets_columns(&s.scope.set);
     let published = &mut s.published;
     published.targets.clear();
+    published.trail.clear();
+    let mut none = Vec::new();
     published
         .targets
         .extend((0..columns.addr.len()).filter_map(|at| {
-            Some(Target {
-                lat_e7: *columns.lat_e7.get(at)?,
-                lon_e7: *columns.lon_e7.get(at)?,
-                alt_ft: *columns.alt_ft.get(at)?,
-                addr: *columns.addr.get(at)?,
-                ident: oa_display::core::traffic::NO_IDENT,
-                ident_age_s: u32::MAX,
-                ident_state: IDENT_UNKNOWN,
-                r95_m: f32::NAN,
-                trail: [(0, 0); oa_display::core::traffic::MAX_TRAIL],
-                callsign: [0; 8],
-                track_ddeg: *columns.track_ddeg.get(at)?,
-                gs_dkt: *columns.gs_dkt.get(at)?,
-                reacq_age_s: NO_REACQ,
-                meas_age_s: 0,
-                flags: 0,
-                vrate_fpm: NO_VRATE,
-                trail_len: 0,
-            })
+            Some(PublishedTarget::of(
+                &Target {
+                    lat_e7: *columns.lat_e7.get(at)?,
+                    lon_e7: *columns.lon_e7.get(at)?,
+                    alt_ft: *columns.alt_ft.get(at)?,
+                    addr: *columns.addr.get(at)?,
+                    ident: oa_display::core::traffic::NO_IDENT,
+                    ident_age_s: u32::MAX,
+                    ident_state: IDENT_UNKNOWN,
+                    r95_m: f32::NAN,
+                    trail: [(0, 0); oa_display::core::traffic::MAX_TRAIL],
+                    callsign: [0; 8],
+                    track_ddeg: *columns.track_ddeg.get(at)?,
+                    gs_dkt: *columns.gs_dkt.get(at)?,
+                    reacq_age_s: NO_REACQ,
+                    meas_age_s: 0,
+                    flags: 0,
+                    vrate_fpm: NO_VRATE,
+                    trail_len: 0,
+                },
+                &mut none,
+            ))
         }));
     published.policies.clear();
     published.policies.extend_from_slice(&s.raw.policies);
@@ -6750,7 +6886,7 @@ fn publish_raw_targets(s: &mut Surveillance, time_ns: i64) -> Result<(), String>
 }
 
 /// Sets `flag` on the target of each address of `addrs`; `targets` are in address order.
-fn mark_targets(targets: &mut [oa_display::core::traffic::Target], addrs: &[u32], flag: u16) {
+fn mark_targets(targets: &mut [PublishedTarget], addrs: &[u32], flag: u16) {
     for address in addrs {
         if let Ok(at) = targets.binary_search_by_key(address, |t| t.addr) {
             if let Some(target) = targets.get_mut(at) {
@@ -6809,6 +6945,10 @@ fn surveillance_draw_published(
     frame: &oa_display_interface::PresentationFrame,
 ) -> Result<ScopeRenderOutput, String> {
     let build_mark = stage_clock::enter(Stage::ScopeBuild);
+    // The engine's published policy table is not read again until the next update rebuilds it, and
+    // the display refills its own from the frame, so the display draws in the same buffer (the
+    // swap is undone before the draw's result is looked at).
+    std::mem::swap(&mut s.display_scratch.policies, &mut s.published.policies);
     let drawn = scope_display::draw_base(
         scope_display::DisplayParts {
             scope: &mut s.scope,
@@ -6829,6 +6969,7 @@ fn surveillance_draw_published(
         },
         frame,
     );
+    std::mem::swap(&mut s.display_scratch.policies, &mut s.published.policies);
     stage_clock::leave(build_mark);
     let drawn = drawn?;
     let digest = raster_and_digest_unless_deferred(s)?;
@@ -6953,10 +7094,11 @@ pub(crate) fn surveillance_ca_names<'a>(
 /// The targets of the frame before any map is looked at, in address order, each with every flag
 /// the engine sets, and what the conversion left out. Nothing for a profile that draws no scope or
 /// a frame drawn as the raw picture.
-pub(crate) fn surveillance_published_targets(
-    s: &Surveillance,
-) -> &[oa_display::core::traffic::Target] {
-    &s.published.targets
+pub(crate) fn surveillance_published_targets(s: &Surveillance) -> PublishedTargets<'_> {
+    PublishedTargets {
+        rows: &s.published.targets,
+        trail: &s.published.trail,
+    }
 }
 
 /// The block policy of each track of the frame, strictly increasing by address.

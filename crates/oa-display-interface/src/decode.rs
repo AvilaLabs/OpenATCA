@@ -182,6 +182,25 @@ pub fn decode(bytes: &[u8]) -> Result<(PresentationFrame, DecodeInfo), DecodeErr
 /// Decodes `bytes` into `frame`, emptying its sections first and keeping their room. On an error
 /// the frame holds what was read before it.
 pub fn decode_into(bytes: &[u8], frame: &mut PresentationFrame) -> Result<DecodeInfo, DecodeError> {
+    decode_into_checked(bytes, frame, None)
+}
+
+/// [`decode_into`] for bytes the caller has just encoded and holds the digest of (the one
+/// `encode` returned): the digest field of the header must be that digest and the length must be
+/// the length it states, and the bytes are not hashed again. Every other check is made.
+pub fn decode_into_encoded(
+    bytes: &[u8],
+    frame: &mut PresentationFrame,
+    digest: &[u8; 32],
+) -> Result<DecodeInfo, DecodeError> {
+    decode_into_checked(bytes, frame, Some(digest))
+}
+
+fn decode_into_checked(
+    bytes: &[u8],
+    frame: &mut PresentationFrame,
+    known: Option<&[u8; 32]>,
+) -> Result<DecodeInfo, DecodeError> {
     frame.clear();
     let mut r = Reader::new(bytes);
     if bytes.len() < HEADER_LEN {
@@ -210,7 +229,11 @@ pub fn decode_into(bytes: &[u8], frame: &mut PresentationFrame) -> Result<Decode
     if usize::try_from(length).ok() != Some(bytes.len()) {
         return Err(DecodeError::LengthMismatch);
     }
-    if frame_digest(bytes) != Some(digest) {
+    let sound = match known {
+        Some(known) => *known == digest,
+        None => frame_digest(bytes) == Some(digest),
+    };
+    if !sound {
         return Err(DecodeError::DigestMismatch);
     }
     let mut info = DecodeInfo {

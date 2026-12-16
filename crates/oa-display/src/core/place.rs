@@ -27,25 +27,37 @@ pub struct PlaceStats {
 pub fn targets_place(set: &mut TargetSet, proj: &Projection, targets: &[Target]) -> PlaceStats {
     let mut st = PlaceStats::default();
     for t in targets {
-        let screen = match map_position(proj, t.lat_e7, t.lon_e7) {
-            MapPos::On(point) => point,
-            MapPos::Off => {
-                st.off_map += 1;
-                continue;
-            }
-            MapPos::Invalid => {
-                st.invalid_position += 1;
-                continue;
-            }
-            MapPos::Unprojectable => {
-                st.unprojectable += 1;
-                continue;
-            }
-        };
-        if targets_push_at(set, t, screen).is_ok() {
-            st.added += 1;
-        }
+        target_place(set, proj, t, &mut st);
     }
     targets_seal_screen(set, proj);
     st
+}
+
+/// One step of [`targets_place`], for a display that makes its targets one at a time and holds no
+/// table of them: places `t` if it is on the map and counts what it is not, into `st`. The caller
+/// has cleared `set` and calls [`targets_place_seal`] after the last target.
+pub fn target_place(set: &mut TargetSet, proj: &Projection, t: &Target, st: &mut PlaceStats) {
+    let screen = match map_position(proj, t.lat_e7, t.lon_e7) {
+        MapPos::On(point) => point,
+        MapPos::Off => {
+            st.off_map += 1;
+            return;
+        }
+        MapPos::Invalid => {
+            st.invalid_position += 1;
+            return;
+        }
+        MapPos::Unprojectable => {
+            st.unprojectable += 1;
+            return;
+        }
+    };
+    if targets_push_at(set, t, screen).is_ok() {
+        st.added += 1;
+    }
+}
+
+/// The last step of placing targets one at a time: seals the set to the projection.
+pub fn targets_place_seal(set: &mut TargetSet, proj: &Projection) {
+    targets_seal_screen(set, proj);
 }

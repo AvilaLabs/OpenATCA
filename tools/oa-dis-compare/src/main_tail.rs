@@ -291,11 +291,17 @@ mod tests {
         d
     }
 
+    // Once per process: the tests run in parallel, and a second write of the marker truncates it
+    // while another test's sealed check reads it, which reads as a data root that does not resolve.
     fn setup_root() {
-        let root = std::env::temp_dir().join(format!("oa-dis-compare-root-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join(".openatca-data-root"), b"openatca-data-root-v1\n").unwrap();
-        std::env::set_var("OPENATCA_DATA", &root);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let root =
+                std::env::temp_dir().join(format!("oa-dis-compare-root-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(".openatca-data-root"), b"openatca-data-root-v1\n").unwrap();
+            std::env::set_var("OPENATCA_DATA", &root);
+        });
     }
 
     // Derivation: a track file written as the session writes it (one sync flush per update, no

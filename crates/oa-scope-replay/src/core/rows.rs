@@ -665,7 +665,29 @@ pub fn targets_unplaced_at(
 ) -> ConvertStats {
     out.clear();
     let mut st = ConvertStats::default();
-    for (&addr, v) in &store.by_addr {
+    let mut after = None;
+    while let Some(t) = target_unplaced_next(store, calls, t_ns, cfg, &mut after, &mut st) {
+        out.push(t);
+    }
+    st
+}
+
+/// One step of [`targets_unplaced_at`], for a caller that keeps less of each target than the whole
+/// and so makes no table of them: the next target in address order after the address in `after`
+/// (`None` to start), which is moved to it; `None` when there is none, with every row passed over
+/// counted into `st`.
+pub fn target_unplaced_next(
+    store: &RowStore,
+    calls: &Callsigns,
+    t_ns: i64,
+    cfg: &ConvertConfig,
+    after: &mut Option<u32>,
+    st: &mut ConvertStats,
+) -> Option<Target> {
+    use core::ops::Bound::{Excluded, Unbounded};
+    let from = after.map_or(Unbounded, Excluded);
+    for (&addr, v) in store.by_addr.range((from, Unbounded)) {
+        *after = Some(addr);
         let Some(i) = newest(v, t_ns) else {
             continue;
         };
@@ -684,9 +706,9 @@ pub fn targets_unplaced_at(
             st.invalid_position += 1;
             continue;
         }
-        out.push(target_of(v, &row, addr, calls, t_ns, cfg, &mut st));
+        return Some(target_of(v, &row, addr, calls, t_ns, cfg, st));
     }
-    st
+    None
 }
 
 /// The coast list at `t_ns`: every track shown as coasting (the tracker's newest row for it, not

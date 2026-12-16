@@ -21,7 +21,9 @@ mod frame;
 mod text;
 mod wire;
 
-pub use decode::{decode, decode_into, DecodeError, DecodeInfo, VersionReason};
+pub use decode::{
+    decode, decode_into, decode_into_encoded, DecodeError, DecodeInfo, VersionReason,
+};
 pub use encode::{encode, frame_digest, EncodeError};
 pub use frame::*;
 pub use text::{Text, TEXT_MAX};

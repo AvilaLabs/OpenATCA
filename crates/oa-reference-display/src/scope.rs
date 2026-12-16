@@ -65,8 +65,6 @@ pub struct DisplayScratch {
     /// The addresses of the tracks that carry one of the marks the display itself sets on a
     /// target (a target is not pushed with them).
     pub marked: Vec<u32>,
-    /// The targets of the frame before they are placed on the map.
-    pub targets: Vec<Target>,
     /// The vertices of the outline being drawn.
     pub outline: Vec<(i32, i32)>,
     /// The final monitor's markers of the frame.
@@ -92,7 +90,6 @@ impl DisplayScratch {
             }),
             pairs: Vec::with_capacity(if scope { 64 } else { 0 }),
             marked: Vec::with_capacity(room),
-            targets: Vec::with_capacity(room),
             outline: Vec::with_capacity(if scope { 64 } else { 0 }),
             final_markers: Vec::with_capacity(if scope { 64 } else { 0 }),
             held: Vec::with_capacity(if scope { 16 } else { 0 }),
@@ -110,7 +107,6 @@ impl DisplayScratch {
             vertices: Vec::with_capacity(self.vertices.capacity()),
             pairs: Vec::with_capacity(self.pairs.capacity()),
             marked: Vec::with_capacity(self.marked.capacity()),
-            targets: Vec::with_capacity(self.targets.capacity()),
             outline: Vec::with_capacity(self.outline.capacity()),
             final_markers: Vec::with_capacity(self.final_markers.capacity()),
             held: Vec::with_capacity(self.held.capacity()),
@@ -364,16 +360,21 @@ fn place_targets(
 
     // Places the targets on this display's map.
     targets_clear(&mut scope.set);
-    scratch.targets.clear();
-    scratch.targets.extend(
-        scratch
-            .order
-            .iter()
-            .filter_map(|&at| frame.tracks.get(at as usize))
-            .filter_map(|t| target_of(frame, t)),
-    );
-    let placed =
-        oa_display::core::place::targets_place(&mut scope.set, &scope.view.proj, &scratch.targets);
+    let mut placed = oa_display::core::place::PlaceStats::default();
+    for target in scratch
+        .order
+        .iter()
+        .filter_map(|&at| frame.tracks.get(at as usize))
+        .filter_map(|t| target_of(frame, t))
+    {
+        oa_display::core::place::target_place(
+            &mut scope.set,
+            &scope.view.proj,
+            &target,
+            &mut placed,
+        );
+    }
+    oa_display::core::place::targets_place_seal(&mut scope.set, &scope.view.proj);
     for flag in [T_CA_INHIBITED, T_R95_CLAMPED] {
         scratch.marked.clear();
         scratch.marked.extend(
