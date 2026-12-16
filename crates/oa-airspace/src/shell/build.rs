@@ -15,7 +15,8 @@
 //!    Position rule: CIFP when both sources have the object; both positions are kept to report
 //!    every pair that differs by more than [`DISAGREE_M`] (OA-ASP-003).
 //! 2. **Selection area** (OA-ASP-002): the ARTCC's HIGH and LOW polygons plus the buffer.
-//!    Points in the area are selected; so is every procedure of every airport inside a polygon,
+//!    Points in the area are selected; so is every procedure of every airport inside a polygon
+//!    (a route reference also takes every SID and STAR of the CIFP, whatever the airport),
 //!    every airway with a point in the area, and every point those reference.
 //! 3. **Boundaries and MORA**: the ARTCC's own boundaries and every NASR or CIFP boundary that
 //!    touches the area; MORA cells that overlap it.
@@ -1925,7 +1926,8 @@ pub enum Scope {
     Area,
     /// As `Area`, and also every NASR fix, navaid and airport and every NASR airway of the
     /// country, for resolving a filed route text that names points of other centres
-    /// (OA-FLT-073). Procedures, boundaries and volumes stay those of the area.
+    /// (OA-FLT-073), and every SID and STAR of the CIFP (OA-RTE-014). Approaches, boundaries
+    /// and volumes stay those of the area.
     RouteReference,
 }
 
@@ -2115,7 +2117,10 @@ pub fn build_model_scoped(
         let Some(ai) = apt_cifp(&maps, &p.airport_ident, &p.airport_region) else {
             continue;
         };
-        if !reg.cands.get(ai).is_some_and(|c| c.inside) {
+        // The route reference also takes every SID and STAR of every airport of the CIFP, which
+        // a filed route names wherever it starts or ends (OA-RTE-014).
+        let every = scope == Scope::RouteReference && p.kind != c424::ProcedureKind::Approach;
+        if !every && !reg.cands.get(ai).is_some_and(|c| c.inside) {
             continue;
         }
         let kind = match p.kind {

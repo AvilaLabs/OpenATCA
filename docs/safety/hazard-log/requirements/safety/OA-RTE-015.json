@@ -1,0 +1,6 @@
+{
+  "id": "OA-RTE-015",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: A CIFP leg becomes a point of a converted route only where it ends at a fix of the data; a heading, course, vector or intercept leg makes no point and the route has no position for it; only a TF or DF leg after a leg that has a position is joined to the point before it, and the first point after a leg with no position is not joined, which a trajectory reads as a vectors gap. No position is invented."
+}

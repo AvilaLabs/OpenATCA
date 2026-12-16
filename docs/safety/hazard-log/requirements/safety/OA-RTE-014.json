@@ -1,0 +1,6 @@
+{
+  "id": "OA-RTE-014",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: A SID or STAR named in a filed route is expanded from the CIFP's own routes of that procedure at the departure or destination airport, and nothing else: the common route and the enroute transition the filed element names (a SID's transition after it, a STAR's before it), the runway transition only when the runway is known, an element that is a fix of none of its routes being no part of it. A revision of a procedure the cycle does not hold is refused by name and never mapped to another revision; a procedure whose routes are not uniquely resolved is refused; a filed fix that ends several procedures chooses none. The snapshot holds the procedure set, so a log is refused under another."
+}

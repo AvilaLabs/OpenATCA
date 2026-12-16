@@ -92,6 +92,7 @@ fn token(text: &str) -> Result<RouteStep, ParseReason> {
             ident: label(field(&fields, 4)?, false)?,
             route_type: one(field(&fields, 5)?)?,
             transition: label(field(&fields, 6)?, true)?,
+            cut: label("", true)?,
         }),
         ("FIX" | "DCT" | "AWY" | "PROC", _) => Err(ParseReason::FieldCount),
         _ => Err(ParseReason::UnknownToken),
@@ -986,25 +987,145 @@ fn airport_candidates(
     }
 }
 
-fn procedure_candidate(
+/// The part a CIFP route plays in a SID or STAR, from its route type (ARINC 424 section 5.7;
+/// the same table for the conventional, RNAV and FMS forms, OA-RTE-014). A route type that is
+/// none of these (an engine-out SID, `0`) is no part of an expansion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouteRole {
+    /// Leaves or joins at a runway: used only when the runway is known.
+    Runway,
+    /// The part every flight of the procedure flies.
+    Common,
+    /// Joins the common route to the airway system, named by its first or last fix.
+    Enroute,
+}
+
+pub(crate) fn route_role(kind: u8, route_type: u8) -> Option<RouteRole> {
+    use RouteRole::{Common, Enroute, Runway};
+    match (kind, route_type) {
+        (model::proc_kind::SID, b'1' | b'4' | b'F' | b'T') => Some(Runway),
+        (model::proc_kind::SID, b'2' | b'5' | b'M') => Some(Common),
+        (model::proc_kind::SID, b'3' | b'6' | b'S' | b'V') => Some(Enroute),
+        (model::proc_kind::STAR, b'1' | b'4' | b'7' | b'F') => Some(Enroute),
+        (model::proc_kind::STAR, b'2' | b'5' | b'8' | b'M') => Some(Common),
+        (model::proc_kind::STAR, b'3' | b'6' | b'9' | b'S') => Some(Runway),
+        _ => None,
+    }
+}
+
+/// A SID or STAR as the routes of the CIFP give it, in the order flown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProcedureExpansion {
+    steps: Vec<RouteStep>,
+    /// The filed element beside the name is a fix of the procedure's routes that the expansion
+    /// ends or starts at, so it is part of the expansion and not a point of its own.
+    names_fix: bool,
+}
+
+/// One route of a procedure, read from the model.
+struct RouteView<'a> {
+    route_type: u8,
+    name: &'a str,
+    role: Option<RouteRole>,
+    /// The idents of the legs that end at a point, in order.
+    fixes: Vec<&'a str>,
+}
+
+impl RouteView<'_> {
+    fn position(&self, fix: &str) -> Option<usize> {
+        self.fixes.iter().position(|ident| *ident == fix)
+    }
+}
+
+/// The routes of the procedure at a row of the model, each with its role and the idents of its
+/// legs that end at a point, in the order the model holds them.
+fn procedure_views<'a>(
+    m: &'a model::Model,
+    kind: u8,
+    row: usize,
+    work: &mut usize,
+) -> Result<Vec<RouteView<'a>>, Item15Reject> {
+    let span = *m.procs.routes.get(row).ok_or(Item15Reject::Model)?;
+    let start = usize::try_from(span.start.get()).map_err(|_| Item15Reject::Model)?;
+    let end = start
+        .checked_add(usize::try_from(span.len).map_err(|_| Item15Reject::Model)?)
+        .ok_or(Item15Reject::Model)?;
+    if end > m.routes.route_type.len()
+        || end > m.routes.transition.len()
+        || end > m.routes.legs.len()
+    {
+        return Err(Item15Reject::Model);
+    }
+    let mut views = Vec::new();
+    for route_row in start..end {
+        let route_type = *m
+            .routes
+            .route_type
+            .get(route_row)
+            .ok_or(Item15Reject::Model)?;
+        let name = route_string(
+            m,
+            *m.routes
+                .transition
+                .get(route_row)
+                .ok_or(Item15Reject::Model)?,
+        )?;
+        let legs = *m.routes.legs.get(route_row).ok_or(Item15Reject::Model)?;
+        let first = usize::try_from(legs.start.get()).map_err(|_| Item15Reject::Model)?;
+        let count = usize::try_from(legs.len).map_err(|_| Item15Reject::Model)?;
+        charge_work(work, count.saturating_add(1), MAX_RESOLVE_WORK)?;
+        let mut fixes = Vec::new();
+        for leg in first..first.checked_add(count).ok_or(Item15Reject::Model)? {
+            let term = *m.legs.path_term.get(leg).ok_or(Item15Reject::Model)?;
+            let fix = *m.legs.fix.get(leg).ok_or(Item15Reject::Model)?;
+            if route::leg_has_point(term) && fix != model::PointIx::NONE {
+                let ident_ix = *m.points.ident.get(fix.row()).ok_or(Item15Reject::Model)?;
+                fixes.push(route_string(m, ident_ix)?);
+            }
+        }
+        views.push(RouteView {
+            route_type,
+            name,
+            role: route_role(kind, route_type),
+            fixes,
+        });
+    }
+    Ok(views)
+}
+
+/// The routes of the named SID or STAR of an airport that a filed route flies, in the order
+/// flown (OA-RTE-014; ours, with the CIFP's own routes and route types):
+///
+/// - a SID: its runway transition when the runway is known, its common route, then the
+///   enroute transition the next filed element names (by its identifier, else as a fix the
+///   transition passes, the transition then flown to that fix);
+/// - a STAR: the enroute transition the previous filed element names (by its identifier, else
+///   as a fix the transition passes, the transition then flown from that fix), its common
+///   route, then its runway transition when the runway is known.
+///
+/// An element beside the name that is a fix of no route of the procedure is no part of it. A
+/// fix that several transitions pass is taken only when each gives the same fixes from it (or
+/// to it, for a SID); otherwise the procedure is refused as not uniquely resolved.
+fn procedure_expansion(
     m: &model::Model,
     airport: &str,
     kind: u8,
     ident: &str,
-    transition: Option<&str>,
-) -> Result<RouteStep, Item15Reject> {
+    neighbour: Option<&str>,
+    runway: Option<&str>,
+) -> Result<ProcedureExpansion, Item15Reject> {
     let airports = airport_candidates(m, airport)?;
-    let mut accepted = Vec::new();
-    let mut work = bounded_candidate_work(&[airports
-        .len()
-        .checked_mul(m.procs.kind.len())
-        .ok_or(Item15Reject::Capacity)?])?;
     if m.procs.airport.len() != m.procs.kind.len()
         || m.procs.ident.len() != m.procs.kind.len()
         || m.procs.routes.len() != m.procs.kind.len()
     {
         return Err(Item15Reject::Model);
     }
+    let mut work = bounded_candidate_work(&[airports
+        .len()
+        .checked_mul(m.procs.kind.len())
+        .ok_or(Item15Reject::Capacity)?])?;
+    let mut found = None;
     for (airport_ix, airport_ident, airport_region) in airports {
         for row in 0..m.procs.kind.len() {
             if *m.procs.kind.get(row).ok_or(Item15Reject::Model)? != kind
@@ -1014,68 +1135,167 @@ fn procedure_candidate(
             {
                 continue;
             }
-            let span = *m.procs.routes.get(row).ok_or(Item15Reject::Model)?;
-            let start = usize::try_from(span.start.get()).map_err(|_| Item15Reject::Model)?;
-            let end = start
-                .checked_add(usize::try_from(span.len).map_err(|_| Item15Reject::Model)?)
-                .ok_or(Item15Reject::Model)?;
-            if end > m.routes.route_type.len() || end > m.routes.transition.len() {
-                return Err(Item15Reject::Model);
+            if found.is_some() {
+                return Err(Item15Reject::AmbiguousPoint);
             }
-            for route_row in start..end {
-                let route_type = *m
-                    .routes
-                    .route_type
-                    .get(route_row)
-                    .ok_or(Item15Reject::Model)?;
-                let transition_name = route_string(
-                    m,
-                    *m.routes
-                        .transition
-                        .get(route_row)
-                        .ok_or(Item15Reject::Model)?,
-                )?;
-                if route_type == 0 || transition.is_some_and(|hint| hint != transition_name) {
-                    continue;
-                }
-                let step = RouteStep::Procedure {
-                    airport_ident,
-                    airport_region,
-                    kind,
-                    ident: route_label(ident, false)?,
-                    route_type,
-                    transition: route_label(transition_name, true)?,
+            found = Some((row, airport_ident, airport_region));
+        }
+    }
+    let (row, airport_ident, airport_region) = found.ok_or(Item15Reject::UnsupportedProcedure)?;
+    let views = procedure_views(m, kind, row, &mut work)?;
+    let step_of = |view: &RouteView<'_>, cut: &str| -> Result<RouteStep, Item15Reject> {
+        Ok(RouteStep::Procedure {
+            airport_ident,
+            airport_region,
+            kind,
+            ident: route_label(ident, false)?,
+            route_type: view.route_type,
+            transition: route_label(view.name, true)?,
+            cut: route_label(cut, true)?,
+        })
+    };
+    let with_role = |role: RouteRole| views.iter().filter(move |v| v.role == Some(role));
+    let mut commons = with_role(RouteRole::Common);
+    let common = commons.next();
+    if commons.next().is_some() {
+        return Err(Item15Reject::UnsupportedProcedure);
+    }
+    let sid = kind == model::proc_kind::SID;
+    // The routes that join the common route to the airway system, with the fix to cut at.
+    let mut joining: Option<(&RouteView<'_>, &str)> = None;
+    let mut common_cut: Option<&str> = None;
+    let mut names_fix = false;
+    if let Some(fix) = neighbour {
+        let named = with_role(RouteRole::Enroute)
+            .filter(|v| v.name == fix)
+            .collect::<Vec<_>>();
+        let ends_common = common.is_some_and(|c| {
+            if sid {
+                c.fixes.last() == Some(&fix)
+            } else {
+                c.fixes.first() == Some(&fix)
+            }
+        });
+        if named.len() > 1 {
+            return Err(Item15Reject::UnsupportedProcedure);
+        } else if let Some(view) = named.first() {
+            joining = Some((view, ""));
+            names_fix = true;
+        } else if ends_common {
+            names_fix = true;
+        } else {
+            // Transitions that pass the fix, taken only when they agree on the route from it.
+            let passing = with_role(RouteRole::Enroute)
+                .filter(|v| v.position(fix).is_some())
+                .collect::<Vec<_>>();
+            let side = |v: &RouteView<'_>| -> Vec<String> {
+                let at = v.position(fix).unwrap_or(0);
+                let part = if sid {
+                    v.fixes.get(..=at)
+                } else {
+                    v.fixes.get(at..)
                 };
-                let leg_span = *m.routes.legs.get(route_row).ok_or(Item15Reject::Model)?;
-                let leg_count = usize::try_from(leg_span.len).map_err(|_| Item15Reject::Model)?;
-                let per_candidate = bounded_candidate_work(&[
-                    m.points
-                        .kind
-                        .len()
-                        .checked_mul(leg_count.saturating_add(1))
-                        .ok_or(Item15Reject::Capacity)?,
-                    m.procs.kind.len(),
-                    m.routes.route_type.len(),
-                    m.legs.fix.len(),
-                    route::MAX_ROUTE_POINTS,
-                ])?;
-                charge_work(&mut work, per_candidate, MAX_RESOLVE_WORK)?;
-                match route_once(m, step) {
-                    Ok(_) => unique_step(&mut accepted, step)?,
-                    Err(route::RouteFailure::MalformedModel) => return Err(Item15Reject::Model),
-                    Err(route::RouteFailure::WorkLimit | route::RouteFailure::PointLimit) => {
-                        return Err(Item15Reject::Capacity);
-                    }
-                    Err(_) => {}
+                part.unwrap_or(&[])
+                    .iter()
+                    .map(|f| (*f).to_owned())
+                    .collect()
+            };
+            if let Some(first) = passing.first() {
+                if passing.iter().any(|v| side(v) != side(first)) {
+                    return Err(Item15Reject::UnsupportedProcedure);
+                }
+                joining = Some((first, fix));
+                names_fix = true;
+            } else if common.is_some_and(|c| c.position(fix).is_some()) {
+                common_cut = Some(fix);
+                names_fix = true;
+            }
+        }
+    }
+    let mut steps = Vec::new();
+    let runway_route = runway.map(|r| {
+        with_role(RouteRole::Runway)
+            .filter(|v| runway_matches(r, v.name))
+            .collect::<Vec<_>>()
+    });
+    let runway_step = match runway_route.as_deref() {
+        Some([view]) => Some(step_of(view, "")?),
+        Some([]) | None => None,
+        Some(_) => return Err(Item15Reject::UnsupportedProcedure),
+    };
+    let common_step = common
+        .map(|c| step_of(c, common_cut.unwrap_or("")))
+        .transpose()?;
+    let joining_step = joining.map(|(v, cut)| step_of(v, cut)).transpose()?;
+    if sid {
+        steps.extend(runway_step);
+        steps.extend(common_step);
+        steps.extend(joining_step);
+    } else {
+        steps.extend(joining_step);
+        steps.extend(common_step);
+        steps.extend(runway_step);
+    }
+    Ok(ProcedureExpansion { steps, names_fix })
+}
+
+/// Whether a CIFP runway transition identifier (`RW07B`, `RW25`) is for the runway `RW25L`,
+/// `25L` or `25`. A trailing `B` of the transition names both runways of a parallel pair.
+fn runway_matches(runway: &str, transition: &str) -> bool {
+    let runway = runway.strip_prefix("RW").unwrap_or(runway);
+    let Some(name) = transition.strip_prefix("RW") else {
+        return false;
+    };
+    let pair = name.strip_suffix('B').filter(|number| {
+        runway.len() == name.len()
+            && runway.get(..number.len()) == Some(*number)
+            && runway.ends_with(['L', 'R', 'C'])
+    });
+    name == runway || pair.is_some()
+}
+
+/// Whether the airport has a SID or STAR of this kind that is the same procedure under another
+/// revision: the name without its revision digits is the same and the digits are not. Such a
+/// name is refused and never mapped to the revision the cycle does hold (OA-RTE-014).
+fn procedure_other_revision_exists(
+    m: &model::Model,
+    airport: &str,
+    kind: u8,
+    ident: &str,
+) -> Result<bool, Item15Reject> {
+    let base = |name: &str| {
+        name.trim_end_matches(|c: char| c.is_ascii_digit())
+            .to_owned()
+    };
+    let wanted = base(ident);
+    // A revision is one or two digits after the name; a name ending in more is a radial and
+    // distance (`REFER090010`) and no procedure.
+    let digits = ident.len() - wanted.len();
+    if wanted.len() < 2 || !(1..=2).contains(&digits) {
+        return Ok(false);
+    }
+    let airports = match airport_candidates(m, airport) {
+        Ok(values) => values,
+        Err(Item15Reject::UnknownPoint) => return Ok(false),
+        Err(other) => return Err(other),
+    };
+    bounded_candidate_work(&[airports
+        .len()
+        .checked_mul(m.procs.kind.len())
+        .ok_or(Item15Reject::Capacity)?])?;
+    for (airport_ix, _, _) in airports {
+        for row in 0..m.procs.kind.len() {
+            if *m.procs.kind.get(row).ok_or(Item15Reject::Model)? == kind
+                && *m.procs.airport.get(row).ok_or(Item15Reject::Model)? == airport_ix
+            {
+                let other = route_string(m, *m.procs.ident.get(row).ok_or(Item15Reject::Model)?)?;
+                if other != ident && base(other) == wanted {
+                    return Ok(true);
                 }
             }
         }
     }
-    match accepted.as_slice() {
-        [step] => Ok(*step),
-        [] => Err(Item15Reject::UnsupportedProcedure),
-        _ => Err(Item15Reject::AmbiguousPoint),
-    }
+    Ok(false)
 }
 
 fn procedure_name_exists(
@@ -1164,20 +1384,39 @@ fn procedure_for_edge_point(
                 if route_type == 0 {
                     continue;
                 }
+                // The route's edge is its last (SID) or first (STAR) leg that ends at a point; the
+                // legs are read here and only a route that names the filed point is converted.
                 let leg_span = *m.routes.legs.get(route_row).ok_or(Item15Reject::Model)?;
-                let leg_count = usize::try_from(leg_span.len).map_err(|_| Item15Reject::Model)?;
-                let per_candidate = bounded_candidate_work(&[
-                    m.points
-                        .kind
-                        .len()
-                        .checked_mul(leg_count.saturating_add(1))
-                        .ok_or(Item15Reject::Capacity)?,
-                    m.procs.kind.len(),
-                    m.routes.route_type.len(),
-                    m.legs.fix.len(),
-                    route::MAX_ROUTE_POINTS,
-                ])?;
-                charge_work(&mut work, per_candidate, MAX_RESOLVE_WORK)?;
+                let first =
+                    usize::try_from(leg_span.start.get()).map_err(|_| Item15Reject::Model)?;
+                let count = usize::try_from(leg_span.len).map_err(|_| Item15Reject::Model)?;
+                charge_work(&mut work, count.saturating_add(1), MAX_RESOLVE_WORK)?;
+                let legs = first..first.checked_add(count).ok_or(Item15Reject::Model)?;
+                let ends_at_point = |leg: &usize| {
+                    m.legs
+                        .path_term
+                        .get(*leg)
+                        .is_some_and(|term| route::leg_has_point(*term))
+                };
+                let edge_leg = if match_terminal {
+                    legs.rev().find(ends_at_point)
+                } else {
+                    legs.clone().find(ends_at_point)
+                };
+                let Some(edge_leg) = edge_leg else {
+                    continue;
+                };
+                let fix = *m.legs.fix.get(edge_leg).ok_or(Item15Reject::Model)?;
+                if fix == model::PointIx::NONE {
+                    continue;
+                }
+                let edge = point_identity(m, fix.row())?;
+                if !filed_candidates
+                    .iter()
+                    .any(|filed| identity_eq(*filed, edge))
+                {
+                    continue;
+                }
                 let step = RouteStep::Procedure {
                     airport_ident,
                     airport_region,
@@ -1185,28 +1424,11 @@ fn procedure_for_edge_point(
                     ident: route_label(ident, false)?,
                     route_type,
                     transition: route_label(transition, true)?,
+                    cut: route_label("", true)?,
                 };
+                charge_work(&mut work, m.procs.kind.len(), MAX_RESOLVE_WORK)?;
                 match route_once(m, step) {
-                    Ok(converted) => {
-                        let edge_row = if match_terminal {
-                            usize::from(converted.len).checked_sub(1)
-                        } else {
-                            Some(0)
-                        }
-                        .ok_or(Item15Reject::Model)?;
-                        let edge = FixIdentity {
-                            ident: *converted.ident.get(edge_row).ok_or(Item15Reject::Model)?,
-                            region: *converted.region.get(edge_row).ok_or(Item15Reject::Model)?,
-                            scope: *converted.scope.get(edge_row).ok_or(Item15Reject::Model)?,
-                            class: *converted.class.get(edge_row).ok_or(Item15Reject::Model)?,
-                        };
-                        if filed_candidates
-                            .iter()
-                            .any(|filed| identity_eq(*filed, edge))
-                        {
-                            unique_step(&mut accepted, step)?;
-                        }
-                    }
+                    Ok(_) => unique_step(&mut accepted, step)?,
                     Err(route::RouteFailure::MalformedModel) => return Err(Item15Reject::Model),
                     Err(route::RouteFailure::WorkLimit | route::RouteFailure::PointLimit) => {
                         return Err(Item15Reject::Capacity);
@@ -1218,8 +1440,9 @@ fn procedure_for_edge_point(
     }
     match accepted.as_slice() {
         [step] => Ok(Some(*step)),
-        [] => Ok(None),
-        _ => Err(Item15Reject::AmbiguousPoint),
+        // None, or several procedures end at the filed point: it is the point it names, and no
+        // procedure is chosen among them.
+        _ => Ok(None),
     }
 }
 
@@ -1367,6 +1590,48 @@ pub fn resolve_item15_with(
     variations: &[MagneticVariationSource],
     policy: AmbiguityPolicy,
 ) -> Result<ResolvedItem15, Item15Reject> {
+    resolve_item15_with_runways(
+        m,
+        elements,
+        level_ft,
+        departure,
+        destination,
+        variations,
+        Choices {
+            policy,
+            runways: Runways::default(),
+        },
+    )
+}
+
+/// The runways a flight is known to use, by CIFP designator (`RW07`, `07`, `25L`). A SID's
+/// runway transition is flown only when the departure runway is known, a STAR's only when the
+/// arrival runway is (OA-RTE-014).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Runways<'a> {
+    pub departure: Option<&'a str>,
+    pub arrival: Option<&'a str>,
+}
+
+/// What a caller chooses for a resolution: how a name that stays ambiguous is settled and the
+/// runways the flight uses, where they are known.
+#[derive(Clone, Copy, Debug)]
+pub struct Choices<'a> {
+    pub policy: AmbiguityPolicy,
+    pub runways: Runways<'a>,
+}
+
+/// [`resolve_item15_with`] with the runways the flight uses, where they are known.
+pub fn resolve_item15_with_runways(
+    m: &model::Model,
+    elements: &[String],
+    level_ft: Option<i32>,
+    departure: &str,
+    destination: &str,
+    variations: &[MagneticVariationSource],
+    choices: Choices<'_>,
+) -> Result<ResolvedItem15, Item15Reject> {
+    let Choices { policy, runways } = choices;
     let _memo = MemoScope::enter();
     if elements.is_empty() || elements.len() > MAX_ROUTE_STEPS {
         return Err(Item15Reject::Capacity);
@@ -1409,6 +1674,8 @@ pub fn resolve_item15_with(
     let mut i = 0usize;
     // Whether the element just taken was an airway, whose last point an airway next to it starts from.
     let mut after_airway = false;
+    // Whether a SID or STAR was taken from the text, though it gave no point.
+    let mut procedure_seen = false;
     while i < atoms.len() {
         let chained = std::mem::take(&mut after_airway);
         match *atoms.get(i).ok_or(Item15Reject::MalformedGroup)? {
@@ -1459,6 +1726,8 @@ pub fn resolve_item15_with(
                                     scope: *converted.scope.get(last).ok_or(Item15Reject::Model)?,
                                     class: *converted.class.get(last).ok_or(Item15Reject::Model)?,
                                 });
+                                // An airway named next starts where the procedure ended.
+                                after_airway = true;
                                 i += 1;
                                 continue;
                             }
@@ -1466,35 +1735,58 @@ pub fn resolve_item15_with(
                             Err(other) => return Err(other),
                         }
                     }
-                    let hint = atoms.get(i + 1).and_then(|a| match a {
+                    // The element beside the name that may be one of the procedure's transitions:
+                    // after a SID, before a STAR.
+                    let neighbour = if at_departure {
+                        atoms.get(i + 1)
+                    } else {
+                        i.checked_sub(1).and_then(|before| atoms.get(before))
+                    };
+                    let hint = neighbour.and_then(|a| match a {
                         FiledAtom::Point { name, .. } => Some(*name),
                         _ => None,
                     });
-                    let proc = procedure_candidate(m, apt, kind, name, hint);
-                    match proc {
-                        Ok(step) => {
-                            steps.push(step);
-                            let converted =
-                                route_once(m, step).map_err(|failure| match failure {
-                                    route::RouteFailure::MalformedModel => Item15Reject::Model,
-                                    route::RouteFailure::WorkLimit
-                                    | route::RouteFailure::PointLimit => Item15Reject::Capacity,
-                                    _ => Item15Reject::UnsupportedProcedure,
-                                })?;
-                            let last = usize::from(converted.len)
-                                .checked_sub(1)
-                                .ok_or(Item15Reject::Model)?;
-                            previous = Some(FixIdentity {
-                                ident: *converted.ident.get(last).ok_or(Item15Reject::Model)?,
-                                region: *converted.region.get(last).ok_or(Item15Reject::Model)?,
-                                scope: *converted.scope.get(last).ok_or(Item15Reject::Model)?,
-                                class: *converted.class.get(last).ok_or(Item15Reject::Model)?,
-                            });
-                            i += 1;
+                    let runway = if at_departure {
+                        runways.departure
+                    } else {
+                        runways.arrival
+                    };
+                    match procedure_expansion(m, apt, kind, name, hint, runway) {
+                        Ok(expansion) => {
+                            let mut end_point = None;
+                            for step in &expansion.steps {
+                                steps.push(*step);
+                                let converted =
+                                    route_once(m, *step).map_err(|failure| match failure {
+                                        route::RouteFailure::MalformedModel => Item15Reject::Model,
+                                        route::RouteFailure::WorkLimit
+                                        | route::RouteFailure::PointLimit => Item15Reject::Capacity,
+                                        _ => Item15Reject::UnsupportedProcedure,
+                                    })?;
+                                if converted.len > 0 {
+                                    end_point = Some(last_point(&converted)?);
+                                }
+                            }
+                            if steps.len() > MAX_ROUTE_STEPS {
+                                return Err(Item15Reject::Capacity);
+                            }
+                            procedure_seen = true;
+                            if end_point.is_some() {
+                                previous = end_point;
+                            }
+                            // A SID's last fix named after it is the procedure's own, and is not
+                            // taken again as a point.
+                            i += if at_departure && expansion.names_fix {
+                                2
+                            } else {
+                                1
+                            };
+                            after_airway = end_point.is_some();
                             continue;
                         }
                         Err(Item15Reject::UnsupportedProcedure)
-                            if procedure_name_exists(m, apt, kind, name)? =>
+                            if procedure_name_exists(m, apt, kind, name)?
+                                || procedure_other_revision_exists(m, apt, kind, name)? =>
                         {
                             return Err(Item15Reject::UnsupportedProcedure);
                         }
@@ -1637,6 +1929,11 @@ pub fn resolve_item15_with(
                 i += 1;
             }
         }
+    }
+    if steps.is_empty() && procedure_seen {
+        // The procedure gave no point (only runway routes, the runway not known) and the text
+        // names none: there is no route to resolve.
+        return Err(Item15Reject::UnsupportedProcedure);
     }
     if steps.is_empty() || steps.len() > MAX_ROUTE_STEPS {
         return Err(Item15Reject::Capacity);

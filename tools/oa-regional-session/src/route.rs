@@ -32,6 +32,7 @@ const ROUTE_HASH_HEADER_BYTES: usize = 91;
 const ROUTE_HASH_POINT_BYTES: usize = 125;
 const MAX_CURSOR_COMPARISONS: usize = MAX_ROUTE_REVISIONS * (MAX_ROUTE_REVISIONS - 1) / 2;
 const PATH_DF: u8 = 7;
+#[cfg(test)]
 const PATH_IF: u8 = 15;
 const PATH_TF: u8 = 18;
 
@@ -1315,8 +1316,11 @@ pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, &
         if source_is_direct_connector && path_term != PATH_DF {
             return Err("explicit direct connector requires its converted DF path term");
         }
-        if source_is_procedure && !matches!(path_term, PATH_IF | PATH_DF | PATH_TF) {
-            return Err("procedure path term is unsupported by trajectory geometry");
+        // A procedure point of any leg kind is a position of the data; the kinds whose path in
+        // is no great-circle or direct leg (course, arc, hold, manual) are never `connected`, so
+        // the geometry below is a gap for them (OA-RTE-015).
+        if source_is_procedure && path_term == model::path_term::NONE {
+            return Err("procedure point has no path term");
         }
         let gps_mea = value(&route.gps_mea_ft, i)?;
         let gps_mea_dir = value(&route.gps_mea_dir, i)?;
@@ -1383,8 +1387,8 @@ pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, &
         } else if source_is_procedure && path_term == PATH_DF {
             t::PathGeometry::DirectTo
         } else if source_is_procedure {
-            // Only IF remains: the checks above admit procedure points with IF, DF or TF alone.
-            return Err("IF procedure leg cannot claim a connected incoming path");
+            // Only a leg that is neither TF nor DF remains, and a converted route never joins one.
+            return Err("procedure leg of this kind cannot claim a connected incoming path");
         } else {
             return Err("connected route source/path-term has unsupported geometry");
         };
@@ -2760,7 +2764,27 @@ mod static_refusal_fence_tests {
         );
         assert_eq!(
             geometry(RouteSource::Procedure, PATH_IF),
-            Err("IF procedure leg cannot claim a connected incoming path")
+            Err("procedure leg of this kind cannot claim a connected incoming path")
+        );
+    }
+
+    // REQ: OA-RTE-015
+    #[test]
+    fn a_procedure_point_of_a_leg_that_is_no_direct_or_track_leg_is_a_gap_not_a_refusal() {
+        // Derivation: a course to fix (CF, code 4), a hold to manual termination (HM, 14) and an
+        // arc (RF, 17) end at a fix of the data but are joined to nothing before it, so the
+        // converted route marks them not connected and the trajectory reads a vectors gap.
+        let gap = |term: u8| {
+            let route = two_point_route(RouteSource::Procedure as u8, term, 0);
+            trajectory_points(&route).map(|points| points.get(1).map(|point| point.geometry))
+        };
+        for term in [4, 14, 17] {
+            assert_eq!(gap(term), Ok(Some(t::PathGeometry::VectorsGap)), "{term}");
+        }
+        let none = oa_airspace::core::model::path_term::NONE;
+        assert_eq!(
+            trajectory_points(&two_point_route(RouteSource::Procedure as u8, none, 0)).err(),
+            Some("procedure point has no path term")
         );
     }
 }

@@ -468,7 +468,10 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
   - **Airways** are expanded from the entry fix to the exit fix over the airway legs of the snapshot in their NASR order, with
     the flight's level checked against the legs' minimum enroute altitude (a flight with no level is refused for an airway);
     **SIDs and STARs** are the CIFP procedures of the departure or destination airport with their transitions, chosen by the
-    name or by the filed last or first point of the procedure (OA-NAM-038).
+    name or by the filed last or first point of the procedure (OA-NAM-038), and expanded as OA-RTE-014 and OA-RTE-015 say: the
+    common route and the transition the neighbouring filed element names, the runway transition only when the runway is known,
+    a revision of a procedure the cycle does not hold refused by name, and a leg that ends at no fix of the data making no point
+    and leaving the next point not joined. A filed first or last fix that ends several procedures is that fix and chooses none.
   - **A name with several candidates and no route context** takes the candidate nearest the previous resolved point (the
     departure airport for the first) by geodesic distance (WGS84, `oa-geo`), and the choice, its token, candidate count and
     distance are returned as evidence; two candidates whose distances differ by under 1 NM (1,852 m) refuse the route as
@@ -490,8 +493,9 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
     no snapshot point at it, where it refused it before: a position that names no row is a position, not a lookup failure.
   - **The national route reference** is the snapshot built with `oa-adapt build --route-reference`: every NASR
     fix, navaid and airport with its position, every airway as its ordered fix list with its minimum enroute altitudes, and the
-    procedures of the cycle's CIFP for the area's airports. It is for resolving route text only, and is the NASR cycle
-    effective 29 October 2026 (CIFP 2610 of the same date); it is 8.7 MB. The resolved route keeps every point of the text;
+    every SID and STAR of the cycle's CIFP, whatever the airport (the approaches are those of the area's airports). It is
+    for resolving route text only, and is the NASR cycle effective 29 October 2026 (CIFP 2611 of the same date); it is
+    11.2 MB. The resolved route keeps every point of the text;
     route conformance and the conflict probe use the part of it they need. Ours: the scope name, and the rules of the
     next three bullets for an airway read against its coded order, a dogleg flag and an airway after an airway.
   - **An airway flown against its coded order (ours, from the NASR data; row w2-51).** The airway legs of the reference are in

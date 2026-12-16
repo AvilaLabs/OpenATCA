@@ -90,6 +90,8 @@
     "OA-RTE-005",
     "OA-RTE-010",
     "OA-RTE-011",
+    "OA-RTE-014",
+    "OA-RTE-015",
     "OA-ADAPT-004",
     "OA-DEMO-001",
     "OA-ASP-079",
@@ -509,6 +511,16 @@
       "requirement_id": "OA-RTE-011",
       "file": "tools/oa-adapt/tests/route_cli.rs",
       "test_name": "parser_refusal_accounts_for_the_unexamined_suffix_and_byte_cap_is_unknown"
+    },
+    {
+      "requirement_id": "OA-RTE-014",
+      "file": "crates/oa-airspace/tests/nas_procedures.rs",
+      "test_name": "a_sid_with_a_named_transition_is_its_common_route_and_that_transition_in_order"
+    },
+    {
+      "requirement_id": "OA-RTE-015",
+      "file": "crates/oa-airspace/tests/nas_procedures.rs",
+      "test_name": "a_vector_leg_makes_no_fix_and_leaves_the_next_point_unjoined"
     },
     {
       "requirement_id": "OA-ADAPT-004",

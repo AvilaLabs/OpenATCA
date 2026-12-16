@@ -18,7 +18,45 @@ pub const REGION_BYTES: usize = 4;
 pub const SCOPE_BYTES: usize = 12;
 const PATH_IF: u8 = 15;
 const PATH_DF: u8 = 7;
-const PATH_TF: u8 = 18;
+
+/// What a CIFP leg becomes in a converted route, by its path terminator (ARINC 424 section 5.21;
+/// which legs end at a position of the data is ARINC's, the reading of each into the route is
+/// ours, OA-RTE-015).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LegShape {
+    /// The leg's fix is a point of the route. A leg that is flown by a heading, a course or a
+    /// vector to an altitude, a distance, an intercept or manual termination names no position
+    /// it ends at, so it has no point and none is made.
+    point: bool,
+    /// The path into the point is a great-circle or direct leg from the point before (TF, DF).
+    joined: bool,
+    /// Where the leg ends is not a position of the data (from a fix to an altitude, a distance
+    /// or manual termination, a hold to manual termination, or no point at all), so the next
+    /// point is not joined to anything before it.
+    open: bool,
+}
+
+/// Whether a leg of this path terminator ends at a point of the route (its fix is one).
+pub fn leg_has_point(term: u8) -> bool {
+    leg_shape(term).is_some_and(|shape| shape.point)
+}
+
+fn leg_shape(term: u8) -> Option<LegShape> {
+    let shape = |point, joined, open| {
+        Some(LegShape {
+            point,
+            joined,
+            open,
+        })
+    };
+    match model::path_term::name(term) {
+        "IF" | "CF" | "AF" | "RF" | "HA" | "HF" | "PI" => shape(true, false, false),
+        "TF" | "DF" => shape(true, true, false),
+        "FA" | "FC" | "FD" | "FM" | "HM" => shape(true, false, true),
+        "CA" | "CD" | "CI" | "CR" | "VA" | "VD" | "VI" | "VM" | "VR" => shape(false, false, true),
+        _ => None,
+    }
+}
 
 /// Fixed label component. Bytes after `len` must be zero; labels are UTF-8, exact and never
 /// truncated. A7.2: cold input value, size guard waived.
@@ -60,6 +98,10 @@ pub enum RouteStep {
         ident: Label<IDENT_BYTES>,
         route_type: u8,
         transition: Label<SCOPE_BYTES>,
+        /// A fix of the route that cuts it, or empty for the whole route: a SID is flown to
+        /// that fix and no further, a STAR from that fix on (the filed route joins or leaves
+        /// the route at a fix between its ends, OA-RTE-014).
+        cut: Label<IDENT_BYTES>,
     },
     /// A point that is no row of the model: a filed latitude and longitude, or a filed
     /// fix-radial-distance computed from its navaid. `ident` is the filed text; the point is
@@ -478,6 +520,21 @@ fn annotate_procedure(
     Ok(())
 }
 
+/// Whether `point` is the position and identity of the last point of `out`.
+fn at_last_point(out: &ConvertedRoute, m: &Model, point: PointIx) -> Result<bool, RouteFailure> {
+    let Some(last) = usize::from(out.len).checked_sub(1) else {
+        return Ok(false);
+    };
+    let p = point.row();
+    let lat = *m.points.lat.get(p).ok_or(RouteFailure::MalformedModel)?;
+    let lon = *m.points.lon.get(p).ok_or(RouteFailure::MalformedModel)?;
+    let ident = *m.points.ident.get(p).ok_or(RouteFailure::MalformedModel)?;
+    let ident = label_from::<IDENT_BYTES>(text_or_empty(&m.strings, ident)?)?;
+    Ok(out.lat_e7.get(last) == Some(&lat)
+        && out.lon_e7.get(last) == Some(&lon)
+        && out.ident.get(last) == Some(&ident))
+}
+
 /// Converts a normalized bounded route atomically. On any failure `route.len` is zero; callers
 /// retain their prior good route separately and must not forecast from a partial result.
 pub fn convert_route(m: &Model, plan: &RoutePlan, out: &mut ConvertedRoute) -> RouteReport {
@@ -499,7 +556,12 @@ pub fn convert_route(m: &Model, plan: &RoutePlan, out: &mut ConvertedRoute) -> R
         return report;
     }
     let mut work = 0u32;
+    // Whether the route so far ends where a procedure leg ends at no position of the data, so
+    // the next point has nothing before it to be joined to.
+    let mut pending_gap = false;
     for n in 0..usize::from(plan.len) {
+        let before = usize::from(out.len);
+        let mut ends_open = false;
         if let Err(reason) = charge(&mut work) {
             report.failure = reason;
             report.refused = 1;
@@ -553,6 +615,7 @@ pub fn convert_route(m: &Model, plan: &RoutePlan, out: &mut ConvertedRoute) -> R
                 ident,
                 route_type,
                 transition,
+                cut,
             } => convert_procedure(
                 m,
                 airport_ident,
@@ -561,9 +624,11 @@ pub fn convert_route(m: &Model, plan: &RoutePlan, out: &mut ConvertedRoute) -> R
                 ident,
                 route_type,
                 transition,
+                cut,
                 out,
                 &mut work,
-            ),
+            )
+            .map(|open| ends_open = open),
         };
         report.work_used = work;
         if let Err(reason) = result {
@@ -581,6 +646,15 @@ pub fn convert_route(m: &Model, plan: &RoutePlan, out: &mut ConvertedRoute) -> R
             *out = empty_converted_route();
             break;
         }
+        if usize::from(out.len) > before {
+            if pending_gap {
+                if let Some(joined) = out.connected.get_mut(before) {
+                    *joined = 0;
+                }
+            }
+            pending_gap = false;
+        }
+        pending_gap |= ends_open;
         report.resolved += 1;
     }
     report
@@ -1003,13 +1077,15 @@ fn convert_procedure(
     ident: Label<IDENT_BYTES>,
     route_type: u8,
     transition: Label<SCOPE_BYTES>,
+    cut: Label<IDENT_BYTES>,
     out: &mut ConvertedRoute,
     work: &mut u32,
-) -> Result<(), RouteFailure> {
+) -> Result<bool, RouteFailure> {
     if !valid_label(airport_ident, false)
         || !valid_label(airport_region, false)
         || !valid_label(ident, false)
         || !valid_label(transition, true)
+        || !valid_label(cut, true)
         || kind == 0
         || route_type == 0
     {
@@ -1098,38 +1174,53 @@ fn convert_procedure(
     }
     let route_span = value(&r.legs, route_row.ok_or(RouteFailure::NotFound)?)?;
     let (ls, le) = span_bounds(route_span, route_span.start.get(), nl)?;
+    // Whether the legs so far leave the next point with nothing before it to be joined to.
+    let mut open = false;
+    // A cut names a fix of the route: a SID ends there, a STAR begins there.
+    let cutting = cut.len > 0;
+    let mut cut_found = false;
     for row in ls..le {
         charge(work)?;
         let term = value(&lg.path_term, row)?;
-        if !matches!(term, PATH_IF | PATH_TF | PATH_DF) {
-            return Err(RouteFailure::UnsupportedPath);
+        let shape = leg_shape(term).ok_or(RouteFailure::UnsupportedPath)?;
+        let at_cut = cutting
+            && shape.point
+            && match value(&lg.fix, row)? {
+                PointIx::NONE => false,
+                fix => {
+                    let ident_ix = value(&m.points.ident, fix.row())?;
+                    text_or_empty(&m.strings, ident_ix)?.as_bytes()
+                        == cut.bytes.get(..usize::from(cut.len)).unwrap_or(&[])
+                }
+            };
+        // The route is joined at the cut fix of a STAR: nothing before it is flown, and the
+        // leg there starts the route as an initial fix does.
+        let mut joins_here = false;
+        if kind == model::proc_kind::STAR && cutting && !cut_found {
+            if !at_cut {
+                continue;
+            }
+            cut_found = true;
+            joins_here = true;
+            open = false;
         }
-        let ad = value(&lg.alt_desc, row)?;
-        if !matches!(
-            ad,
-            model::alt_desc::NONE | model::alt_desc::AT_OR_ABOVE | model::alt_desc::BETWEEN
-        ) {
-            return Err(RouteFailure::UnsupportedConstraint);
-        }
+        let mut ad = value(&lg.alt_desc, row)?;
         let alt1 = value(&lg.alt1_ft, row)?;
         let alt2 = value(&lg.alt2_ft, row)?;
-        if (ad == model::alt_desc::AT_OR_ABOVE && alt1 == model::ALT_NONE)
-            || (ad == model::alt_desc::BETWEEN
-                && (alt1 == model::ALT_NONE || alt2 == model::ALT_NONE || alt1 < alt2))
-        {
-            return Err(RouteFailure::MalformedModel);
-        }
-        // A populated altitude without a decoded description has no established meaning.
-        if (ad == model::alt_desc::NONE && (alt1 != model::ALT_NONE || alt2 != model::ALT_NONE))
-            || (ad == model::alt_desc::AT_OR_ABOVE && alt2 != model::ALT_NONE)
-        {
-            return Err(RouteFailure::UnsupportedConstraint);
-        }
-        if model::bit_get(&lg.dist_is_time, row)
-            || value(&lg.dist_or_time, row)? != model::NONE_U32
-            || value(&lg.course_mag_cdeg, row)? != model::NONE_U16
-        {
-            return Err(RouteFailure::UnsupportedConstraint);
+        // An altitude description the model does not decode, one that lacks the altitudes it
+        // needs and an altitude with no description have no established meaning (UK-002): they
+        // are carried as unverified: no constraint is invented from them, and the trajectory
+        // reads the point as an unsupported constraint and degrades its profile.
+        let unclear = match ad {
+            model::alt_desc::NONE => alt1 != model::ALT_NONE || alt2 != model::ALT_NONE,
+            model::alt_desc::AT_OR_ABOVE => alt1 == model::ALT_NONE || alt2 != model::ALT_NONE,
+            model::alt_desc::BETWEEN => {
+                alt1 == model::ALT_NONE || alt2 == model::ALT_NONE || alt1 < alt2
+            }
+            _ => true,
+        };
+        if unclear {
+            ad = model::alt_desc::UNVERIFIED;
         }
         let turn = value(&lg.turn, row)?;
         if !matches!(
@@ -1138,40 +1229,59 @@ fn convert_procedure(
         ) {
             return Err(RouteFailure::UnsupportedConstraint);
         }
-        if value(&lg.center, row)? != PointIx::NONE {
-            return Err(RouteFailure::UnsupportedConstraint);
+        // The course, the distance or time and the centre of an arc stay in the model; the
+        // converted route keeps the fixes and the leg's terminator only.
+        let mut repeats = false;
+        if shape.point {
+            let point = value(&lg.fix, row)?;
+            if point == PointIx::NONE {
+                return Err(RouteFailure::UnsupportedUnresolved);
+            }
+            // A leg that names the point the route is already at (the common route starting at
+            // the transition's last fix, a hold or a manual leg at the fix just reached) adds
+            // no second point: the earlier one stays, as it was joined.
+            repeats = out.len > 0 && at_last_point(out, m, point)?;
+            if !repeats {
+                let connected = out.len > 0 && shape.joined && !open && !joins_here;
+                append_point(
+                    out,
+                    m,
+                    point,
+                    RouteSource::Procedure,
+                    term,
+                    ad,
+                    alt1,
+                    alt2,
+                    value(&lg.speed_kt, row)?,
+                    turn,
+                    model::ALT_NONE,
+                    model::ALT_NONE,
+                    model::compass::NONE,
+                    model::compass::NONE,
+                    connected,
+                )?;
+                annotate_procedure(
+                    out,
+                    airport_ident,
+                    airport_region,
+                    kind,
+                    ident,
+                    route_type,
+                    transition,
+                )?;
+            }
         }
-        let point = value(&lg.fix, row)?;
-        if point == PointIx::NONE {
-            return Err(RouteFailure::UnsupportedUnresolved);
+        // A repeated initial fix changes nothing about how the route stands.
+        if !(repeats && term == PATH_IF) {
+            open = shape.open;
         }
-        let connected = out.len > 0 && matches!(term, PATH_TF | PATH_DF);
-        append_point(
-            out,
-            m,
-            point,
-            RouteSource::Procedure,
-            term,
-            ad,
-            alt1,
-            alt2,
-            value(&lg.speed_kt, row)?,
-            turn,
-            model::ALT_NONE,
-            model::ALT_NONE,
-            model::compass::NONE,
-            model::compass::NONE,
-            connected,
-        )?;
-        annotate_procedure(
-            out,
-            airport_ident,
-            airport_region,
-            kind,
-            ident,
-            route_type,
-            transition,
-        )?;
+        if kind == model::proc_kind::SID && at_cut {
+            cut_found = true;
+            break;
+        }
     }
-    Ok(())
+    if cutting && !cut_found {
+        return Err(RouteFailure::NotFound);
+    }
+    Ok(open && !(cutting && kind == model::proc_kind::SID))
 }

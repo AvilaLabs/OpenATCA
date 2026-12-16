@@ -90,6 +90,9 @@ pub struct NasRoute {
     /// SID or STAR names dropped from either end because the snapshot has no such procedure
     /// (the route is then the part of the filed route between them).
     pub dropped_procedures: Vec<String>,
+    /// What each SID or STAR of the route was expanded to, and what was left out of it and why
+    /// (OA-RTE-014): one line for each procedure.
+    pub procedure_notes: Vec<String>,
 }
 
 /// A resolved NAS route with what was taken from the text.
@@ -140,6 +143,7 @@ pub fn split_nas_route(text: &str) -> Result<NasRoute, NasRouteRefusal> {
         elements: tokens,
         time_hhmm,
         dropped_procedures: Vec::new(),
+        procedure_notes: Vec::new(),
     })
 }
 
@@ -219,13 +223,16 @@ pub fn resolve_nas_route(
             other => break other,
         }
     };
-    let route = NasRoute {
+    let mut route = NasRoute {
         elements: elements.clone(),
         dropped_procedures: dropped,
         ..route
     };
     match result {
-        Ok(resolved) => Ok(ResolvedNasRoute { resolved, route }),
+        Ok(resolved) => {
+            route.procedure_notes = procedure_notes(&resolved.route);
+            Ok(ResolvedNasRoute { resolved, route })
+        }
         Err(reject) => {
             // The first prefix that fails the same way names the element. A first or last name
             // ending in a digit is a procedure the snapshot may lack: it fails alone as a prefix
@@ -251,6 +258,109 @@ pub fn resolve_nas_route(
             })
         }
     }
+}
+
+/// A SID or STAR a converted route flew and the routes of it that were flown, as (route type, transition).
+struct FlownProcedure {
+    kind: u8,
+    airport: String,
+    ident: String,
+    routes: Vec<(u8, String)>,
+}
+
+/// One line for each SID or STAR the converted route flew: which of its routes were flown, and,
+/// when no runway transition was among them, that the runway was not known (OA-RTE-014).
+fn procedure_notes(route: &crate::core::route::ConvertedRoute) -> Vec<String> {
+    use crate::core::model::proc_kind;
+    use crate::shell::route_parse::{route_role, RouteRole};
+    let text = |bytes: &[u8], len: u8| {
+        String::from_utf8_lossy(bytes.get(..usize::from(len)).unwrap_or(&[])).into_owned()
+    };
+    // For each procedure in order of first use: its routes in order of use.
+    let mut found: Vec<FlownProcedure> = Vec::new();
+    for i in 0..usize::from(route.len) {
+        let (
+            Some(source),
+            Some(kind),
+            Some(airport),
+            Some(ident),
+            Some(transition),
+            Some(route_type),
+        ) = (
+            route.source.get(i),
+            route.procedure_kind.get(i),
+            route.procedure_airport_ident.get(i),
+            route.procedure_ident.get(i),
+            route.procedure_transition.get(i),
+            route.procedure_route_type.get(i),
+        )
+        else {
+            continue;
+        };
+        if *source != crate::core::route::RouteSource::Procedure as u8 {
+            continue;
+        }
+        let airport = text(&airport.bytes, airport.len);
+        let ident = text(&ident.bytes, ident.len);
+        let used = (*route_type, text(&transition.bytes, transition.len));
+        match found
+            .iter_mut()
+            .find(|f| f.kind == *kind && f.airport == airport && f.ident == ident)
+        {
+            Some(f) => {
+                if !f.routes.contains(&used) {
+                    f.routes.push(used);
+                }
+            }
+            None => found.push(FlownProcedure {
+                kind: *kind,
+                airport,
+                ident,
+                routes: vec![used],
+            }),
+        }
+    }
+    found
+        .into_iter()
+        .map(
+            |FlownProcedure {
+                 kind,
+                 airport,
+                 ident,
+                 routes,
+             }| {
+                let mut parts = Vec::new();
+                let mut runway = false;
+                for (route_type, transition) in &routes {
+                    match route_role(kind, *route_type) {
+                        Some(RouteRole::Common) => parts.push("common route".to_owned()),
+                        Some(RouteRole::Enroute) => {
+                            parts.push(format!("enroute transition {transition}"));
+                        }
+                        Some(RouteRole::Runway) => {
+                            runway = true;
+                            parts.push(format!("runway transition {transition}"));
+                        }
+                        None => {}
+                    }
+                }
+                let name = if kind == proc_kind::SID {
+                    "SID"
+                } else {
+                    "STAR"
+                };
+                let left_out = if runway {
+                    ""
+                } else {
+                    "; runway transition left out, the runway is not known"
+                };
+                format!(
+                    "{name} {ident} at {airport}: {}{left_out}",
+                    parts.join(", ")
+                )
+            },
+        )
+        .collect()
 }
 
 /// The magnetic variation of each navaid of the model, from the navaid's own NASR `NAV_BASE`

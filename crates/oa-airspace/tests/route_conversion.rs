@@ -478,6 +478,7 @@ fn cifp_if_tf_transition_preserves_constraints_and_identity() {
         ident: label("TEST1"),
         route_type: b'4',
         transition: label("TRANS"),
+        cut: label(""),
     };
     let result = convert(&m, &plan(step));
     assert_eq!(result.report.failure, RouteFailure::None);
@@ -496,27 +497,44 @@ fn cifp_if_tf_transition_preserves_constraints_and_identity() {
         RouteFailure::MalformedModel
     );
     m.points.kind[apt.row()] = model::point_kind::AIRPORT;
-    m.legs.alt1_ft[0] = model::ALT_NONE;
-    assert_eq!(
-        convert(&m, &plan(step)).report.failure,
-        RouteFailure::MalformedModel
-    );
-    m.legs.alt1_ft[0] = 5_000;
-    m.legs.alt_desc[0] = model::alt_desc::BETWEEN;
-    m.legs.alt2_ft[0] = 6_000;
-    assert_eq!(
-        convert(&m, &plan(step)).report.failure,
-        RouteFailure::MalformedModel
-    );
-    m.legs.alt_desc[0] = model::alt_desc::NONE;
-    m.legs.alt2_ft[0] = model::ALT_NONE;
-    assert_eq!(
-        convert(&m, &plan(step)).report.failure,
-        RouteFailure::UnsupportedConstraint
-    );
+    // An altitude the CIFP gives with no description it carries, one that lacks the altitudes it
+    // needs and an altitude pair the wrong way up have no established meaning (UK-002): the
+    // route converts and the leg is marked unverified, with nothing read from it.
+    for (desc, alt1, alt2) in [
+        (
+            model::alt_desc::AT_OR_ABOVE,
+            model::ALT_NONE,
+            model::ALT_NONE,
+        ),
+        (model::alt_desc::BETWEEN, 5_000, 6_000),
+        (model::alt_desc::NONE, 5_000, model::ALT_NONE),
+        (model::alt_desc::UNVERIFIED, 5_000, model::ALT_NONE),
+    ] {
+        m.legs.alt_desc[0] = desc;
+        m.legs.alt1_ft[0] = alt1;
+        m.legs.alt2_ft[0] = alt2;
+        let unclear = convert(&m, &plan(step));
+        assert_eq!(unclear.report.failure, RouteFailure::None, "{desc}");
+        assert_eq!(unclear.route.alt_desc[0], model::alt_desc::UNVERIFIED);
+    }
     m.legs.alt_desc[0] = model::alt_desc::AT_OR_ABOVE;
+    m.legs.alt1_ft[0] = 5_000;
+    m.legs.alt2_ft[0] = model::ALT_NONE;
 
+    // A leg that is no direct or track leg keeps its fix and is not joined to the point before.
     m.legs.path_term[1] = 4;
+    let course = convert(&m, &plan(step));
+    assert_eq!(course.report.failure, RouteFailure::None);
+    assert_eq!(course.route.len, 2);
+    assert_eq!(course.route.path_term[1], 4);
+    assert_eq!(course.route.connected[1], 0);
+    // A leg that ends at no fix makes no point, and a code the model does not know is refused.
+    m.legs.path_term[1] = 19;
+    m.legs.fix[1] = PointIx::NONE;
+    let vector = convert(&m, &plan(step));
+    assert_eq!(vector.report.failure, RouteFailure::None);
+    assert_eq!(vector.route.len, 1);
+    m.legs.path_term[1] = 99;
     let unsupported = convert(&m, &plan(step));
     assert_eq!(unsupported.report.failure, RouteFailure::UnsupportedPath);
     assert_eq!(unsupported.route.len, 0);

@@ -244,6 +244,7 @@ fn fixture_plan() -> Result<RoutePlan, &'static str> {
             ident: label("SID1")?,
             route_type: b'4',
             transition: label("TRN1")?,
+            cut: label("")?,
         },
         RouteStep::Fix(fix_a),
         RouteStep::Fix(fix_a),
@@ -314,12 +315,14 @@ fn fixture_labels_match(route: &ConvertedRoute) -> Result<bool, &'static str> {
 pub fn route_converter_window(inject: bool) -> Result<RouteEvidence, &'static str> {
     let model = fixture_model()?;
     let plan = fixture_plan()?;
+    // A path terminator code past the ARINC 424 set: every coded leg kind now converts
+    // (OA-RTE-015), so only an unknown code is still refused.
     let mut unsupported_model = fixture_model()?;
     *unsupported_model
         .legs
         .path_term
         .get_mut(1)
-        .ok_or("route fixture path terminator missing")? = 4;
+        .ok_or("route fixture path terminator missing")? = model::path_term::MAX + 1;
     let unsupported_plan = fixture_plan()?;
     let mut output = empty_converted_route();
 

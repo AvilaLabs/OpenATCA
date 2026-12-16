@@ -101,6 +101,8 @@ mod plan_join_tests;
 pub mod probe_cycle;
 mod probe_grid;
 mod probe_segments;
+#[cfg(test)]
+mod procedure_set_tests;
 pub mod processor_inventory;
 pub mod radar_fusion;
 pub mod radar_input;
