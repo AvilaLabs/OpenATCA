@@ -95,7 +95,7 @@ Offsets are from the start of the record, after its two-byte length. A text fiel
 | 9 | 4 | lon_e7 | i32 |
 | 13 | 4 | altitude_ft | i32; i32 minimum (not provided) when altitude_kind is 0 |
 | 17 | 1 | altitude_kind | 0 unknown, 1 reported. An assigned level is never put here: it is in the flight record only |
-| 18 | 4 | east_mmps | i32; i32 minimum when not provided (first report) |
+| 18 | 4 | east_mmps | i32; i32 minimum when not provided (first report, or a track with no velocity report and fewer than four position reports spanning ten seconds: OA-TRK-453) |
 | 22 | 4 | north_mmps | i32; same |
 | 26 | 4 | vertical_rate_fpm | i32; i32 minimum when not provided |
 | 30 | 8 | callsign | ASCII, space padded; all spaces if none |
@@ -400,6 +400,8 @@ These are marked in the frame as not provided; none is sent as a default.
 - `source_mix` of a track: 0xFF. The tracker keeps no per-track set of sources.
 - Velocity, vertical rate and radius of a first report: i32 minimum, and 0xFFFFFFFF.
 - Vertical rate of a track with no altitude: i32 minimum.
+- East and north velocity of a track that has had no velocity report and has fewer than four position
+  reports spanning ten seconds (OA-TRK-453): i32 minimum.
 - Doubt bits 0 to 14 when the profile draws no scope: bit 31.
 - The coast list when the profile draws no scope: one row, state 0xFF.
 - Quarantined items after the oldest of each input: not readable from the engine, not sent; the

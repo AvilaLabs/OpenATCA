@@ -780,6 +780,8 @@ fn tracks(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
         }
         let age_ms = input.time_ns.saturating_sub(track.newest_source_ns) / 1_000_000;
         let reported = flags & O_HAS_ALT != 0 && track.altitude_ft != NONE_I32;
+        let velocity =
+            oa_track_core::published_velocity_mmps(flags, track.east_mmps, track.north_mmps);
         p.frame.tracks.push(dif::TrackRecord {
             key: track.address,
             key_kind: if track.address >= RADAR_KEY_BASE {
@@ -799,8 +801,10 @@ fn tracks(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
             } else {
                 dif::ALT_UNKNOWN
             },
-            east_mmps: track.east_mmps,
-            north_mmps: track.north_mmps,
+            // A track with no velocity report and too few reports to have measured one has no speed
+            // to give (OA-TRK-453): not provided, never the filter's start value.
+            east_mmps: velocity.0,
+            north_mmps: velocity.1,
             vertical_rate_fpm: if reported {
                 track.vertical_rate_fpm
             } else {

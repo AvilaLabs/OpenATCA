@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-454",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "An aircraft that has landed but whose airborne track goes on at its last speed leaves a ghost that moves for up to a minute after the aircraft has stopped, and a net may read it as traffic. A track whose address reports on the ground is held where it was, at no speed, and ends by the normal drop rule when the reports stop."
+}

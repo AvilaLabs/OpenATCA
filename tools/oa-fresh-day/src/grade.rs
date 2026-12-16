@@ -20,6 +20,10 @@ pub const TRACK_DEG: f64 = 15.0;
 pub const TRACK_MIN_KT: f64 = 50.0;
 pub const FL180_FT: i32 = 18_000;
 pub const MMPS_PER_KT: f64 = 514.444;
+/// What the track file holds for a speed the tracker did not publish as known (`i32::MIN`, the
+/// presentation frame's not-provided value; OA-TRK-453): the track has no speed to set against a
+/// record's.
+pub const SPEED_NOT_PROVIDED: i32 = i32::MIN;
 
 /// One of our tracks at one update. A7.2: cold struct.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,13 +56,21 @@ pub fn interpolate(prev: &Own, next: &Own, t_ns: i64) -> Own {
     }
     let f = (t_ns - prev.time_ns) as f64 / span as f64;
     let mix = |a: i32, b: i32| (f64::from(a) + (f64::from(b) - f64::from(a)) * f).round() as i32;
+    // A speed one end does not provide is not provided between them (OA-TRK-453).
+    let mix_speed = |a: i32, b: i32| {
+        if a == SPEED_NOT_PROVIDED || b == SPEED_NOT_PROVIDED {
+            SPEED_NOT_PROVIDED
+        } else {
+            mix(a, b)
+        }
+    };
     Own {
         time_ns: t_ns,
         lat_e7: mix(prev.lat_e7, next.lat_e7),
         lon_e7: mix(prev.lon_e7, next.lon_e7),
         alt_ft: mix(prev.alt_ft, next.alt_ft),
-        east_mmps: mix(prev.east_mmps, next.east_mmps),
-        north_mmps: mix(prev.north_mmps, next.north_mmps),
+        east_mmps: mix_speed(prev.east_mmps, next.east_mmps),
+        north_mmps: mix_speed(prev.north_mmps, next.north_mmps),
     }
 }
 
@@ -87,6 +99,9 @@ pub struct Diff {
 /// The ground speeds, reference then ours, in knots; none when the record has no velocity.
 pub fn speeds_kt(r: &Track, own: &Own) -> Option<(f64, f64)> {
     let (x, y) = (r.vx_e2?, r.vy_e2?);
+    if own.east_mmps == SPEED_NOT_PROVIDED || own.north_mmps == SPEED_NOT_PROVIDED {
+        return None;
+    }
     let theirs = speed_track(f64::from(x) * 0.01, f64::from(y) * 0.01).0;
     let ours = speed_track(
         f64::from(own.east_mmps) / MMPS_PER_KT,
@@ -104,7 +119,11 @@ pub fn compare(r: &Track, own: &Own) -> Diff {
         f64::from(own.north_mmps) / MMPS_PER_KT,
     );
     let theirs = match (r.vx_e2, r.vy_e2) {
-        (Some(x), Some(y)) => Some(speed_track(f64::from(x) * 0.01, f64::from(y) * 0.01)),
+        (Some(x), Some(y))
+            if own.east_mmps != SPEED_NOT_PROVIDED && own.north_mmps != SPEED_NOT_PROVIDED =>
+        {
+            Some(speed_track(f64::from(x) * 0.01, f64::from(y) * 0.01))
+        }
         _ => None,
     };
     let (speed_kt, track_deg) = match theirs {
@@ -417,6 +436,26 @@ mod tests {
         assert!((s - 100.0).abs() < 1e-9 && t.abs() < 1e-9);
         let (_, t) = speed_track(-100.0, 0.0);
         assert!((t - 270.0).abs() < 1e-9);
+    }
+
+    // REQ: OA-TRK-453
+    #[test]
+    fn a_speed_the_track_does_not_provide_is_not_compared_and_stays_unprovided_between_updates() {
+        let r = rec(0, 300_000_000, -800_000_000, Some(1), false);
+        let mut o = own(0, 300_000_000, -800_000_000, 400.0);
+        o.east_mmps = SPEED_NOT_PROVIDED;
+        o.north_mmps = SPEED_NOT_PROVIDED;
+        let d = compare(&r, &o);
+        assert_eq!((d.speed_kt, d.track_deg), (None, None));
+        assert!(!gross(&d));
+        let known = own(1_000_000_000, 300_000_000, -800_000_000, 400.0);
+        let mid = interpolate(&o, &known, 500_000_000);
+        assert_eq!(
+            (mid.east_mmps, mid.north_mmps),
+            (SPEED_NOT_PROVIDED, SPEED_NOT_PROVIDED)
+        );
+        let both = interpolate(&known, &known, 500_000_000);
+        assert_eq!(both.east_mmps, known.east_mmps);
     }
 
     // REQ: OA-REG-097

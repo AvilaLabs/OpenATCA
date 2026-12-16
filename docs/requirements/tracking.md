@@ -1584,3 +1584,33 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   - **Not computed.** R1 (a chosen parameter, not a measurement), R8 and R9 (data age, which a row does not carry), R12
     (a row has no emergency or SPI indication), R19 (the period over which false reports are counted is not stated
     in section 4.2.15) and R21 (verified by design, section 4.2.17).
+
+- **OA-TRK-453** A track's speed and heading are published as known only when it has them. A track has a
+  velocity once one of its reports since it began (or began again after a resync) carried a velocity, or once it has
+  four or more position reports that span at least ten seconds. The same holds after a reacquire: when a report comes after a
+  gap longer than the track's coast rule, the reports before the gap no longer count, so the track's speed is not
+  provided again until a report since the gap carries a velocity or four of them span ten seconds (the filter is
+  unchanged: one tight position after a gap can still set a speed the track did not have, as ADD7D2 did, 275 kt at a
+  standard deviation of 7 kt for a 110 kt aircraft, and the row now says that speed is not measured). Before then its rows carry `O_VELOCITY_UNKNOWN`, and every
+  consumer that records or shows a speed shows it as not provided: the presentation frame's track record carries
+  `NOT_PROVIDED_I32` (`i32::MIN`) for both velocity components, and the recorded tracks file of a replay writes
+  `i32::MIN`; the grader of OA-REG-097 compares no speed or track angle for such a row. The filter's own velocity, its
+  covariance and the output digest are untouched (the flag is above the low byte), so conflict alert and every
+  other net still read the filter's state.
+  - **Ours (four reports, ten seconds).** Chosen on the recorded 24 November hour: of 1,708,829 tick rows with the
+    aircraft's own ground speed within 5 s, four reports and ten seconds hold back 672 rows (0.04 %), 217 of which
+    were 60 kt or more wrong (32 %, the best share of the pairs tried: three reports 28 %, six 27 %, eight reports
+    and twenty seconds 28 %). With the reacquire rule the same hour holds back 8,124 rows (0.48 %), 418 of them 60 kt or more wrong
+    (5 %), and the rows 60 kt or more wrong that remain published fall from 336 to 135. A report with a velocity sets it at once: an unknown start is only for position-only
+    feeds, where the first reports leave the speed at the filter's prior.
+  - **Tests.** `oa-track` `velocity_publication.rs` (a birth, a gap with a large miss, a gap with a velocity report); `oa-fresh-day` `grade.rs`.
+- **OA-TRK-454** A confirmed track whose address reports on the ground is held where the report finds it:
+  `tracker_hold_on_ground` predicts its filter to the report's time and leaves it still (velocity zero to one m/s, no
+  turn), so its rows do not go on at the speed it had in the air. It changes nothing else of the track (its updates,
+  ring and drop clock), so with no further report it is dropped by the normal rule. The session calls it for each
+  accepted ground report (OA-DSP-088). The ground report carries no position, so the position held is the forecast
+  one; a position and speed from the ground report itself would need the report to carry them (not done). The held
+  track's speed is therefore published as not provided (OA-TRK-453), not as the zero it is held at: an aircraft on its
+  landing or take-off roll reports on the ground at 50 to 100 kt.
+  - **Tests.** `oa-track` `ground_hold.rs`; `oa-regional-session` `surveillance.rs`
+    (`a_ground_report_holds_the_airborne_track_of_its_address_still`).

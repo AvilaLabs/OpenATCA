@@ -861,7 +861,11 @@ frame of their feed has been fed (as the ADS-B table is).
   shows `GND?` once that report expires, after a ground report and a position at one source time,
   and after a contradicted ground report (OA-REG-022). `GND?` stays until a later airborne
   position clears it or a later ground report shows `GND`; it does not expire. Ground state from
-  the session replaces only the target's two ground bits.
+  the session replaces only the target's two ground bits. A fresh ground report for an address with
+  a live airborne track also stops that track's airborne extrapolation (OA-TRK-454): the track
+  stays where the report found it, at no speed, with the ground state above, for as long as ground
+  reports keep coming, and ends by the drop rule when they stop. A ground report of an address
+  with no airborne track starts none (no surface tracking).
 - **OA-DSP-089** Banner rows are real conditions only, ordered unavailable, then degraded, then
   the rest. Area proximity and approach path, which this build does not provide, take no row while
   they have never reported and are named once on `NOT PROVIDED: AREA PROXIMITY, APPROACH PATH`; one

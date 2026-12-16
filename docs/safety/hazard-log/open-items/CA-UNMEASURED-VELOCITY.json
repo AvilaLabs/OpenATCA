@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "CA-UNMEASURED-VELOCITY",
+  "revisit": true,
+  "detail": "OA-TRK-453: conflict alert reads the filter velocity of a track whose velocity is not yet measured (a birth from position-only reports, or a track that came back after a coast), and CaTrack carries no velocity covariance, so the alert cannot weight it. The speed is published as not provided to the display and the recorded tracks (OA-TRK-453), but the alert still uses the start value or the absorbed one: ADD7D2 of 12 Dec 2026 is 275 kt at a standard deviation of 7 kt for a 110 kt aircraft after one tight position that followed a 7 s gap, and a position-only birth has a velocity standard deviation of 190 to 290 kt. Next step: pass the velocity covariance, or the O_VELOCITY_UNKNOWN state, into CaTrack and decide how the alert treats an unmeasured velocity (wider interval, or position-only); measure on the 24 Nov and 12 Dec hours; this is work for row w2-53 (uncertainty-based safety nets), not done in the tracker-speed lane. Mitigates HZ-CA-001 when closed."
+}

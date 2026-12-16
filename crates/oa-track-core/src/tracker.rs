@@ -63,8 +63,8 @@ use oa_adsb_model::{
 
 use crate::confirm::{confirm_window_ns, move_is_large, resolve_decide, Resolve, Seen, NO_VOTE_NS};
 use crate::filter::{
-    filter_altitude_forecast, filter_apply, filter_association_output_checked, filter_init,
-    filter_miss_m, filter_out_of_reach, filter_output, filter_output_checked,
+    filter_altitude_forecast, filter_apply, filter_association_output_checked, filter_hold,
+    filter_init, filter_miss_m, filter_out_of_reach, filter_output, filter_output_checked,
     filter_plausible_after_last, filter_replay, filter_restart, filter_row_distance_m, Applied,
     Filter,
 };
@@ -72,7 +72,7 @@ use crate::flood::{FloodState, POOL_DIVISOR, POOL_FLOOR, RESERVE, RESERVE_FROM, 
 use crate::hfilter::{h_combine, HFilter};
 use crate::params::{
     CHI2_2_95, FAIL_CLOSED_R95_M, NS_PER_S, PLAUSIBLE_SLACK_M, RESYNC_AFTER, RING_DEPTH,
-    SHADOW_RADIUS_M,
+    SHADOW_RADIUS_M, VELOCITY_KNOWN_REPORTS, VELOCITY_KNOWN_SPAN_NS,
 };
 use crate::time_gate::{
     gate_decide, gate_new, gate_note_applied, gate_run_restarted, GateCfg, GateState, Verdict,
@@ -84,8 +84,8 @@ use crate::types::{
     END_FLUSHED, END_TENTATIVE, M_CORROBORATED, M_HAS_VEL, M_LOW_QUALITY, M_RADAR_PLOT, NONE_I32,
     NO_ADDR, NO_IDENT, NO_IDENT_NS, O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED,
     O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK,
-    O_UNCERTAIN, RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION,
-    REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
+    O_UNCERTAIN, O_VELOCITY_UNKNOWN, RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS,
+    REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -1332,6 +1332,9 @@ fn emit_kind(
         row.ident_conflict = col(&t.ident_conflict, slot, 0);
     }
     row.flags |= flags;
+    if !velocity_known(t, slot) {
+        row.flags |= O_VELOCITY_UNKNOWN;
+    }
     let r95_own = r95;
     if move_active(t, slot) {
         let old = old_path_row(t, slot, at_ns);
@@ -1391,6 +1394,52 @@ fn emit_kind(
     // 0 when it has none. A time later than the row's is read as unknown by the consumer.
     let meas_ns = col(&t.last_ns, slot, 0);
     output_push_meas(out, &row, meas_ns);
+}
+
+/// Whether the track's speed and heading are published as known (OA-TRK-453): one of its reports
+/// since it began, or began again, or last came back after a gap longer than the coast rule,
+/// carried a velocity, or there are [`VELOCITY_KNOWN_REPORTS`] of those reports and they span
+/// [`VELOCITY_KNOWN_SPAN_NS`] (as far back as the ring holds). Read from the ring of the newest reports, which a restart empties;
+/// the filter's own velocity is not touched by it.
+fn velocity_known(t: &Tracker, slot: usize) -> bool {
+    let n = ring_len(t, slot);
+    let at = |k: usize| col(&t.ring_m, ring_ix(t, slot, k), blank_measurement());
+    let own = col(&t.expected_ns, slot, 0);
+    let limit = t.cfg.coast_after_intervals.saturating_mul(if own > 0 {
+        own
+    } else {
+        t.cfg.expected_interval_ns
+    });
+    // The reports of the run since the last gap past the coast rule.
+    let from = (1..n)
+        .rev()
+        .find(|&k| at(k).toa_ns.saturating_sub(at(k - 1).toa_ns) > limit)
+        .unwrap_or(0);
+    if (from..n).any(|k| at(k).flags & M_HAS_VEL != 0) {
+        return true;
+    }
+    n - from >= VELOCITY_KNOWN_REPORTS
+        && at(n - 1).toa_ns.saturating_sub(at(from).toa_ns) >= VELOCITY_KNOWN_SPAN_NS
+}
+
+/// Holds the track of `key` on the ground at `at_ns` (OA-TRK-454): its filter is predicted to that
+/// time and left still, so its rows no longer carry on at the speed it landed at, and a track
+/// whose address keeps reporting on the ground stays where it was. Nothing else changes: the
+/// track's updates, ring and drop are as they were, so it ends by the drop rule when the reports
+/// stop. Returns whether there is such a confirmed track and its filter could be held.
+pub fn tracker_hold_on_ground(t: &mut Tracker, key: u32, at_ns: i64) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    if col(&t.state, slot, FREE) != CONFIRMED {
+        return false;
+    }
+    let mut f = col(&t.cur, slot, blank_filter());
+    if !filter_hold(&mut f, at_ns) {
+        return false;
+    }
+    put(&mut t.cur, slot, f);
+    true
 }
 
 fn set_reacq(t: &mut Tracker, slot: usize, reacq: u8) {

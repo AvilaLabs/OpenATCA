@@ -48,6 +48,7 @@ use oa_track::{
     tracker_newest_update_ns, tracker_stats, tracker_update, Measurement, OutRow, TrackOutput,
     Tracker, TrackerStats, DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL, M_LOW_QUALITY, NONE_I32,
     NO_IDENT, NO_IDENT_NS, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
+    O_VELOCITY_UNKNOWN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
@@ -4525,6 +4526,12 @@ fn apply_ground_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(
         return Ok(());
     }
     s.ground_transitions_applied = s.ground_transitions_applied.saturating_add(1);
+    // An airborne track whose address reports on the ground stops where the report finds it
+    // instead of carrying on at the speed it landed at (OA-TRK-454). With the radar fusion the
+    // session's tracks are the fusion's and this stub tracker holds none of them.
+    if s.fusion.is_none() {
+        oa_track::tracker_hold_on_ground(&mut s.tracker, address, event.source_ns);
+    }
     Ok(())
 }
 
@@ -5475,9 +5482,13 @@ fn append_current_track_row(
         north_mmps: fixed_i32(f64::from(row.vel_north_mps) * 1000.0)?,
         r95_mm: radius_mm as u32,
     });
-    prepared
-        .flags
-        .push(coasting_label(s, address, time_ns, row.flags));
+    // A track held on the ground has no speed of its own to give: the ground report carries none
+    // (OA-TRK-454), so its speed is published as not provided, not as the zero it is held at.
+    let mut label = coasting_label(s, address, time_ns, row.flags);
+    if ground_state_for_track(&s.ground_transitions, address, time_ns) == oa_ca::ON_GROUND {
+        label |= O_VELOCITY_UNKNOWN;
+    }
+    prepared.flags.push(label);
     let mut ca_flags = 0;
     if !tracker_is_backed(s.trk(), address) {
         ca_flags |= oa_ca::F_UNBACKED;
@@ -12531,6 +12542,46 @@ mod tests {
             surveillance_begin_refusal(&s, 71 * SECOND_NS).unwrap_err(),
             "frame gap must be positive and at most 60 seconds"
         );
+        Ok(())
+    }
+
+    // An airborne track whose address reports on the ground stops where it was, while a track
+    // beside it that reports no ground state keeps its speed.
+    // REQ: OA-DSP-088, OA-TRK-454
+    #[test]
+    fn a_ground_report_holds_the_airborne_track_of_its_address_still() -> Result<(), String> {
+        let mut s = new_surveillance();
+        let addresses = [0x123456, 0x123457];
+        let [addr_a, addr_b] = addresses;
+        let speed_of = |frame: &SurveillanceFrame, address: u32| {
+            frame
+                .tracks
+                .iter()
+                .find(|track| track.address == address)
+                .map(|track| i64::from(track.east_mmps).abs())
+        };
+        let seeded = seed_confirmed_tracks(&mut s, &addresses)?;
+        assert!(speed_of(&seeded, addr_a).ok_or("no track")? > 5_000);
+        let receipt_ns = 3 * SECOND_NS;
+        surveillance_begin(&mut s, receipt_ns)?;
+        surveillance_event(&mut s, &ground(receipt_ns, receipt_ns, addr_a, 5))?;
+        let mut other = position(receipt_ns, receipt_ns, addr_b, 6);
+        other.identity.flight_gufi = u128::from(addr_b);
+        surveillance_event(&mut s, &other)?;
+        let frame = surveillance_finish(&mut s, None)?;
+        assert!(speed_of(&frame, addr_a).ok_or("no track")? < 1_000);
+        assert!(speed_of(&frame, addr_b).ok_or("no track")? > 5_000);
+        // Held at no speed, but the ground report has none to give: the speed is not provided.
+        let unknown = |address: u32| {
+            frame
+                .tracks
+                .iter()
+                .position(|track| track.address == address)
+                .and_then(|at| frame.flags.get(at))
+                .map(|flags| flags & O_VELOCITY_UNKNOWN != 0)
+        };
+        assert_eq!(unknown(addr_a), Some(true));
+        assert_eq!(unknown(addr_b), Some(false));
         Ok(())
     }
 

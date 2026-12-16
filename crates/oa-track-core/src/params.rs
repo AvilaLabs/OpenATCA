@@ -286,6 +286,18 @@ pub const COAST_AFTER_INTERVALS: i64 = 3;
 /// elapsed time (`TrackerConfig::max_speed_mps`); a fast aircraft that really flies above it is
 /// then given its displacement speed, which is what the reports show.
 pub const MAX_TRACK_SPEED_MPS: f64 = oa_adsb_model::CAP_ORDINARY_KT * 0.514_444_444_444;
+/// Reports a track needs before its speed and heading are published as known when none of them
+/// carried a velocity: the newest [`VELOCITY_KNOWN_REPORTS`] reports must also span
+/// [`VELOCITY_KNOWN_SPAN_NS`]. Ours, chosen on the 2026-11-24 ZJX hour (a replay of the clip through the
+/// live ADS-B adapter, each tracker row set against the aircraft's own reported ground speed within
+/// 5 s): of the rows 60 kt or more from it, 4 reports and 10 s hold back 672 rows of 1.7 million
+/// (0.04 %), 217 of them wrong by that much (32 %, the best share of the pairs tried: 3 reports
+/// 28 %, 6 reports 27 %, 8 reports 28 %), and each later step held back more good rows than bad.
+pub const VELOCITY_KNOWN_REPORTS: usize = 4;
+/// See [`VELOCITY_KNOWN_REPORTS`].
+pub const VELOCITY_KNOWN_SPAN_NS: i64 = 10 * NS_PER_S;
+/// Velocity standard deviation of a track held on the ground, m/s (a held track is still).
+pub const GROUND_HOLD_VEL_STD: f64 = 1.0;
 /// A track with no update for this long is dropped, ns. Set per airspace from the recorded gap
 /// distribution (en route, terminal).
 pub const DROP_AFTER_NS: i64 = 60 * NS_PER_S;

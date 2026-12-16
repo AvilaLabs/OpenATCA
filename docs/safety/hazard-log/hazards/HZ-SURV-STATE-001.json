@@ -55,7 +55,9 @@
     "OA-DSP-146",
     "OA-REG-098",
     "OA-DSP-144",
-    "OA-REG-100"
+    "OA-REG-100",
+    "OA-TRK-453",
+    "OA-TRK-454"
   ],
   "source_refs": [
     {
@@ -693,6 +695,51 @@
       "requirement_id": "OA-REG-100",
       "file": "tools/oa-regional-session/src/ca_onset.rs",
       "test_name": "two_entries_of_one_pair_are_joined_with_the_worst_of_both"
+    },
+    {
+      "requirement_id": "OA-TRK-453",
+      "file": "crates/oa-track/tests/velocity_publication.rs",
+      "test_name": "a_track_of_position_only_reports_has_no_speed_until_four_reports_span_ten_seconds"
+    },
+    {
+      "requirement_id": "OA-TRK-453",
+      "file": "crates/oa-track/tests/velocity_publication.rs",
+      "test_name": "a_report_with_a_velocity_gives_the_speed_at_once_and_the_filter_state_is_the_same"
+    },
+    {
+      "requirement_id": "OA-TRK-453",
+      "file": "crates/oa-track/tests/velocity_publication.rs",
+      "test_name": "a_row_with_an_unknown_speed_publishes_the_not_provided_value_for_both_components"
+    },
+    {
+      "requirement_id": "OA-TRK-453",
+      "file": "tools/oa-fresh-day/src/grade.rs",
+      "test_name": "a_speed_the_track_does_not_provide_is_not_compared_and_stays_unprovided_between_updates"
+    },
+    {
+      "requirement_id": "OA-TRK-454",
+      "file": "crates/oa-track/tests/ground_hold.rs",
+      "test_name": "a_track_held_on_the_ground_stops_where_it_was_instead_of_flying_on"
+    },
+    {
+      "requirement_id": "OA-TRK-454",
+      "file": "crates/oa-track/tests/ground_hold.rs",
+      "test_name": "only_a_confirmed_track_can_be_held_and_a_time_before_the_filters_holds_it_where_it_is"
+    },
+    {
+      "requirement_id": "OA-TRK-454",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_ground_report_holds_the_airborne_track_of_its_address_still"
+    },
+    {
+      "requirement_id": "OA-TRK-453",
+      "file": "crates/oa-track/tests/velocity_publication.rs",
+      "test_name": "a_track_that_comes_back_after_a_gap_has_no_speed_until_measured_again"
+    },
+    {
+      "requirement_id": "OA-TRK-453",
+      "file": "crates/oa-track/tests/velocity_publication.rs",
+      "test_name": "a_gap_under_the_coast_rule_or_a_velocity_report_after_it_keeps_the_speed"
     }
   ],
   "proof_refs": [

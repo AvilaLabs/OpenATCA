@@ -990,6 +990,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // Re-recorded (15 Dec 2026, OA-CA-078): the excerpt is bare ADS-B tracks with no flight plans, so the conflict alert leaves out
 // the pairs of two aircraft on code 1200 (297 of the 300 frames count one or more), and the 300th frame draws what remains:
 // its pixel hash is now 4c9e449f...0303 (was ede7be02...680a), and the output digest c82238a5...1159 (was ebbd9542...ab60e).
+// Re-recorded (16 Dec 2026, OA-TRK-453): the frames' debug text, which the digest covers, now holds the flag a track carries
+// while its speed is not known (the first reports of a position-only track). The 300th frame's hash is unchanged, and the
+// digest is now 20b2c3b9...ae31 (was c82238a5...1159). The excerpt's ground reports also set the flag on the track they hold (OA-TRK-454), and a track that comes back after a gap carries it until measured again (OA-TRK-453).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -1001,6 +1004,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "c82238a5dc86c1548ed38d31bc4b3d455046277b740f72f60809f32eb9ee1159"
+        "20b2c3b98774f57874bd47085726f101784a5d342d4c5def41bd31b5710dae31"
     );
 }

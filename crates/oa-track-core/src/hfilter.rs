@@ -748,6 +748,23 @@ pub(crate) fn h_combine(h: &HFilter) -> (V5, M5) {
     (x, symmetrise(&p))
 }
 
+/// The filter of a track held on the ground: the straight model alone, still (velocity and turn
+/// rate zero, the velocity known to `vel_std` m/s per axis), at the position of the mean.
+pub(crate) fn h_hold(h: &HFilter, vel_std: f64) -> HFilter {
+    let (x, p) = h_combine(h);
+    let mut model = HModel {
+        x: [x[0], x[1], 0.0, 0.0, 0.0],
+        p: ZERO,
+    };
+    set_block(&mut model.p, 0, 1, p[0][0], p[0][1], p[1][1]);
+    set(&mut model.p, 2, 2, vel_std * vel_std);
+    set(&mut model.p, 3, 3, vel_std * vel_std);
+    HFilter {
+        m: [model, model],
+        mu: [1.0, 0.0],
+    }
+}
+
 /// The predicted position and its covariance `[ee, en, nn]` of the combined estimate.
 pub(crate) fn h_pos_moments(h: &HFilter) -> ([f64; 2], [f64; 3]) {
     let (x, p) = h_combine(h);

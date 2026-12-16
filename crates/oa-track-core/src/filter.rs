@@ -30,8 +30,9 @@ use oa_geo::aeqd::{
 
 use crate::confirm::move_is_large;
 use crate::hfilter::{
-    dwell_decay, h_change_frame, h_combine, h_gate_d2, h_init, h_pos_moments, h_pos_nis, h_predict,
-    h_predict_pos_moments, h_predict_with, h_reach_m, h_update, h_vel_gate_d2, HFilter, VelMeas,
+    dwell_decay, h_change_frame, h_combine, h_gate_d2, h_hold, h_init, h_pos_moments, h_pos_nis,
+    h_predict, h_predict_pos_moments, h_predict_with, h_reach_m, h_update, h_vel_gate_d2, HFilter,
+    VelMeas,
 };
 use crate::params::{
     ACCEL_CAP_MPS2, ACCEL_MAX_GAP_S, ACCEL_NIS_CHI2, ALT_BASE_SIGMA_FT, ALT_GATE_SIGMAS, GATE_CHI2,
@@ -838,6 +839,23 @@ fn apply(
     f.rej_v = rej_v;
     f.has_alt = has_alt;
     Applied::Yes
+}
+
+/// Holds the filter on the ground at `at_ns`: the state predicted to that time, then still, with the
+/// velocity known to [`crate::params::GROUND_HOLD_VEL_STD`]. A time not after the filter's own
+/// holds it where it is. False, nothing changed, if the prediction fails.
+pub(crate) fn filter_hold(f: &mut Filter, at_ns: i64) -> bool {
+    let dt = i64::max(at_ns - f.t_ns, 0) as f64 / NS_PER_S as f64;
+    let u = dwell_decay(dt);
+    let Some(pred) = h_predict(&f.h, dt, u, f.h_mode) else {
+        return false;
+    };
+    f.h = h_hold(&pred, crate::params::GROUND_HOLD_VEL_STD);
+    if f.has_alt != 0 {
+        f.v = v_predict(&f.v, dt, u);
+    }
+    f.t_ns = i64::max(at_ns, f.t_ns);
+    true
 }
 
 /// The track's state at `t_ns >= f.t_ns` as an output row (without address, kind and coast

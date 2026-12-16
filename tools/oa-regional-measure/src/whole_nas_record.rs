@@ -5,7 +5,7 @@
 //!   update a block of a 16-byte header (update number u32, the frame's time in Unix ns i64,
 //!   track count u32, all little-endian) and then one 28-byte record per live track: address u32,
 //!   latitude and longitude (1e-7 degree) i32, altitude (feet) i32, east and north velocity
-//!   (millimetres a second) i32, the track's flags u16 (`O_*` of the tracker) and two zero bytes.
+//!   (millimetres a second) i32, both `i32::MIN` (not provided) when the track's `O_VELOCITY_UNKNOWN` is set (OA-TRK-453), the track's flags u16 (`O_*` of the tracker) and two zero bytes.
 //! * `alerts.tsv`, a line for every conflict-alert episode the session closed (and, at the end of
 //!   the run, those still open): the two addresses, the start, the end and the peak time in Unix
 //!   ns, the first and peak time to loss in seconds, the horizontal separation at the peak and
@@ -332,13 +332,17 @@ impl DayRecorder {
         );
         for (i, t) in s.tracks.iter().enumerate() {
             let flags = s.flags.get(i).copied().unwrap_or(0);
+            // A speed the tracker does not publish as known is written as the interface's
+            // not-provided value (`i32::MIN`), never the filter's start value (OA-TRK-453).
+            let (east, north) =
+                oa_track_core::published_velocity_mmps(flags, t.east_mmps, t.north_mmps);
             for v in [
                 t.address as i32,
                 t.lat_e7,
                 t.lon_e7,
                 t.altitude_ft,
-                t.east_mmps,
-                t.north_mmps,
+                east,
+                north,
             ] {
                 self.block.extend_from_slice(&v.to_le_bytes());
             }

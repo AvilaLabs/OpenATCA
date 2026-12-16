@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-453",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A track whose first reports carry no velocity has a speed that is only the filter's start value, and showing or recording it as a measured speed could mislead a reader of the picture and a grader of the track. The speed is published as not provided until the track has a velocity report or four position reports spanning ten seconds; the filter state, which conflict alert reads, is not changed."
+}

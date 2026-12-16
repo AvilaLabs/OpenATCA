@@ -454,6 +454,25 @@ pub const O_CODE_CONFLICT: u16 = 512;
 /// changes; a display must show it. Above the low byte like [`O_CODE_CONFLICT`].
 pub const O_RADARS_SPLIT: u16 = 1024;
 
+/// The track's speed and heading are not published as known: it has had no report with a velocity
+/// and fewer than [`crate::params::VELOCITY_KNOWN_REPORTS`] reports spanning
+/// [`crate::params::VELOCITY_KNOWN_SPAN_NS`] (a first report, or a track just started again). The
+/// filter's own velocity and its covariance are in the row as ever; a consumer that shows or
+/// records a speed shows it as not provided. Above the low byte like [`O_LOW_QUALITY`], so the
+/// output digest does not hold it.
+pub const O_VELOCITY_UNKNOWN: u16 = 2048;
+
+/// The east and north velocity a consumer publishes for a track row with these `flags`: the
+/// row's own, or `i32::MIN` for both (the interface's not-provided value) when the row says its
+/// speed is not known ([`O_VELOCITY_UNKNOWN`]).
+pub const fn published_velocity_mmps(flags: u16, east: i32, north: i32) -> (i32, i32) {
+    if flags & O_VELOCITY_UNKNOWN != 0 {
+        (i32::MIN, i32::MIN)
+    } else {
+        (east, north)
+    }
+}
+
 /// Output rows, struct-of-arrays (A3), bounded: a push past the capacity is counted in
 /// `overflow` and the row is lost (C2). The consumer calls [`crate::output_clear`] after reading.
 ///

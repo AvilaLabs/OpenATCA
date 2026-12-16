@@ -379,6 +379,12 @@ at 596 kt where it reports 322. They are the tracker's speed at a track birth, a
 not trace which. Per the review the tracker is not changed in this row; this is the list for the separate tracker lane,
 whose changes get their own review.
 
+The tracker lane traced them (`wip/tracker-speed`): a track birth from position-only reports, a coast through a gap in a
+turn, a reacquire after a gap, a landing whose airborne track went on extrapolating, and three MLAT-only addresses.
+MLAT ground speed is not a sound arbiter: the three MLAT-only addresses (AE67CD, AE749F, AE68B4, source 5) hold about 240
+of the 60 kt population in the 24 Nov hour, and their own MLAT speed jumps and lags, so a speed difference against an MLAT
+speed does not show which side is wrong.
+
 ## Remaining unexplained, and why
 
 * Track-angle differences of the independent set (1,809 after the 7 classed): the aircraft's own track mostly favours ours,
