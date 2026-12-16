@@ -24,6 +24,8 @@ pub const SECTION_ROUTES: u16 = 7;
 pub const SECTION_INHIBITS: u16 = 8;
 /// Minor 1: the facts of the picture that no record carries.
 pub const SECTION_FACTS: u16 = 9;
+/// Minor 1: the marks, outlines and notices the picture draws that no other section carries.
+pub const SECTION_OVERLAYS: u16 = 10;
 
 /// Whether this version marks the section `tag` required: a display that does not know a required
 /// section refuses the frame. Tracks, alerts, status and entry results are required; flight data,
@@ -125,6 +127,8 @@ pub const DOUBT_REACQUIRED: u32 = 1 << 16;
 pub const DOUBT_RADARS_SPLIT: u32 = 1 << 17;
 /// The record is a first report: an aircraft the tracker has not yet confirmed.
 pub const DOUBT_FIRST_REPORT: u32 = 1 << 18;
+/// The position check holds the aircraft's reported position suspect (the scope's `POS?`).
+pub const DOUBT_POSITION: u32 = 1 << 19;
 /// The bits of 7, 8, 9, 12 and 13 (ground, flight plan, CA inhibited, duplicate code) and 2 (callsign
 /// conflict) are the scope's, which a profile that draws no scope does not make: the engine did
 /// not state them for this track.
@@ -234,7 +238,13 @@ pub struct ScopeTarget {
     pub assigned_ft: i32,
     pub interim_ft: i32,
     pub owner: [u8; 8],
+    /// `RING_*` bits: what the engine states of the aircraft's 3 NM ring.
+    pub ring: u8,
 }
+
+/// `ScopeTarget::ring`: 3 NM separation applies to the aircraft (inside a 3 NM area and eligible),
+/// so a ring may be drawn at it.
+pub const RING_ELIGIBLE: u8 = 1;
 
 /// `ScopeTarget::alt_ft` when the engine states no altitude.
 pub const SCOPE_NO_ALT: i32 = i32::MIN;
@@ -528,6 +538,82 @@ pub struct PictureFacts {
     pub terrain_refused_warning: u32,
 }
 
+/// `Overlay::kind`: one ring of an active special use area. `id` the area's identifier, `e` its
+/// index; the vertices are the ring's.
+pub const OVERLAY_SUA_RING: u8 = 1;
+/// One GPS interference area the position check lists: `state` its kind, `e` the most aircraft
+/// inside one window; the four vertices are the corners of its cell, south-west first.
+pub const OVERLAY_INTERFERENCE: u8 = 2;
+/// One wake cue: `a`, `b` the trailing aircraft's latitude and longitude, `c`, `d` the point ahead
+/// of it at the required distance; `state` bits 0 to 6 the cue's state and bit 7 set when the alert
+/// is from the predicted gap alone; `e` the gap now in tenths of a nautical mile in its low 16
+/// bits and the required gap in its high 16 bits.
+pub const OVERLAY_WAKE_CUE: u8 = 3;
+/// One converging runway ghost: `a`, `b` latitude and longitude, `e` the aircraft's address.
+pub const OVERLAY_GHOST: u8 = 4;
+/// One final monitor marker: `a`, `b` latitude and longitude, `e` the aircraft's address, `state`
+/// the marker's severity as the engine numbers it.
+pub const OVERLAY_FINAL_MARKER: u8 = 5;
+/// The final monitor's state, when one is configured (the record is absent when none is): `state`
+/// 1 when it is degraded, `a`, `b`, `c` the aircraft it did not evaluate because their prediction
+/// is stale, their uncertainty too high, and the segment held too many.
+pub const OVERLAY_FINAL_STATE: u8 = 6;
+/// The ownership line of the flight the controller follows, none or one: `state` 0 for a flight
+/// held, 1 for one no longer held; `id` the callsign, `other` the owner unit; `a` how the owner
+/// reads (0 stated, 1 in doubt with the unit, 2 in doubt with none, 3 not stated); `b` how the
+/// hand-off reads (0 in doubt, 1 none, 2 offered, 3 accepted, 4 offer refused as stale); the text
+/// the unit the hand-off names, when it names one.
+pub const OVERLAY_OWNERSHIP: u8 = 7;
+/// One piece of the strip's track-loss row: `state` which (`STRIP_*`), the text its words, `a`
+/// the count for the one that has one.
+pub const OVERLAY_STRIP: u8 = 8;
+/// One sector the position of this scope holds, `id` the unit.
+pub const OVERLAY_HELD_SECTOR: u8 = 9;
+/// Present when the sectors the position holds are known (the position may hold none): the picture
+/// then counts as owned by those sectors and not by the profile's unit.
+pub const OVERLAY_SECTORS_KNOWN: u8 = 10;
+/// The ownership status line of a picture finished with one, drawn with the base of the picture:
+/// the fields are those of [`OVERLAY_OWNERSHIP`], `a` always 0 (the owner stated) and `b` 1, 2, 3
+/// or 4 (the phase of its hand-off).
+pub const OVERLAY_BASE_OWNERSHIP: u8 = 11;
+
+/// `OVERLAY_STRIP` pieces. One record each, except the names, which are one record a name, in the
+/// order the engine ranks them.
+pub const STRIP_ALT_NAME: u8 = 1;
+pub const STRIP_ROUTE_RAISED_NAME: u8 = 2;
+pub const STRIP_ROUTE_CHANGED_NAME: u8 = 3;
+/// `a` is the count of flights the route check put off.
+pub const STRIP_ROUTE_PUT_OFF: u8 = 4;
+pub const STRIP_HOLDS: u8 = 5;
+pub const STRIP_NO_CODE: u8 = 6;
+pub const STRIP_CRDA: u8 = 7;
+pub const STRIP_WAKE: u8 = 8;
+/// The alert controls in force, for the right of the mode row.
+pub const STRIP_CONTROLS: u8 = 9;
+
+/// Most vertices an overlay holds.
+pub const OVERLAY_POINTS_MAX: usize = 4096;
+
+/// One mark, outline or notice of the picture. Section 10 (minor 1). What `state`, `a` to `e`, `id`,
+/// `other` and the text mean depends on `kind`; the specification gives each. The vertices are in
+/// [`PresentationFrame::overlay_points`], `point_count` of them from `first_point`; on the wire they
+/// follow the record's fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Overlay {
+    pub kind: u8,
+    pub state: u8,
+    pub a: i32,
+    pub b: i32,
+    pub c: i32,
+    pub d: i32,
+    pub e: u32,
+    pub id: [u8; 8],
+    pub other: [u8; 8],
+    pub first_point: u32,
+    pub point_count: u16,
+    pub text: Text,
+}
+
 /// One presentation frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PresentationFrame {
@@ -545,6 +631,8 @@ pub struct PresentationFrame {
     pub inhibits: Vec<InhibitArea>,
     pub inhibit_points: Vec<TrailPoint>,
     pub facts: Option<PictureFacts>,
+    pub overlays: Vec<Overlay>,
+    pub overlay_points: Vec<TrailPoint>,
 }
 
 impl PresentationFrame {
@@ -565,6 +653,8 @@ impl PresentationFrame {
             inhibits: Vec::with_capacity(c.inhibits),
             inhibit_points: Vec::with_capacity(c.inhibits.saturating_mul(INHIBIT_VERTICES_MAX)),
             facts: None,
+            overlays: Vec::with_capacity(c.overlays),
+            overlay_points: Vec::with_capacity(c.overlay_points),
         }
     }
 
@@ -582,6 +672,8 @@ impl PresentationFrame {
         self.inhibits.clear();
         self.inhibit_points.clear();
         self.facts = None;
+        self.overlays.clear();
+        self.overlay_points.clear();
     }
 }
 
@@ -598,13 +690,15 @@ pub struct Capacity {
     pub route_points: usize,
     pub trail_points: usize,
     pub inhibits: usize,
+    pub overlays: usize,
+    pub overlay_points: usize,
 }
 
 impl Capacity {
     /// The most bytes a frame within these counts encodes to: every record at its longest.
     pub const fn max_encoded_len(&self) -> usize {
         crate::wire::HEADER_LEN
-            + 9 * (crate::wire::SECTION_HEADER_LEN + 4)
+            + 10 * (crate::wire::SECTION_HEADER_LEN + 4)
             + self.tracks * crate::wire::TRACK_MAX
             + self.flights * crate::wire::FLIGHT_MAX
             + self.alerts * crate::wire::ALERT_MAX
@@ -616,5 +710,7 @@ impl Capacity {
             + self.trail_points * crate::wire::TRAIL_POINT_LEN
             + self.inhibits * crate::wire::INHIBIT_MAX
             + crate::wire::FACTS_MAX
+            + self.overlays * crate::wire::OVERLAY_MAX
+            + self.overlay_points * crate::wire::TRAIL_POINT_LEN
     }
 }

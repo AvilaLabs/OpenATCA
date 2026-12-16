@@ -44,6 +44,8 @@ fn the_encoded_length_is_within_the_capacity_bound() {
             route_points: f.route_points.len(),
             trail_points: f.trail_points.len(),
             inhibits: f.inhibits.len(),
+            overlays: f.overlays.len(),
+            overlay_points: f.overlay_points.len(),
         };
         assert!(encoded(&f).len() <= c.max_encoded_len(), "seed {seed}");
     }
@@ -64,6 +66,8 @@ fn a_buffer_reserved_to_the_bound_is_not_grown_by_encoding() {
         route_points: 16,
         trail_points: 320,
         inhibits: 3,
+        overlays: 6,
+        overlay_points: 24,
     };
     let mut out = Vec::with_capacity(c.max_encoded_len());
     let at = out.as_ptr();
@@ -304,7 +308,7 @@ fn a_text_with_a_control_byte_or_over_the_limit_is_refused() {
     let mut f = f;
     f.alerts[0].text = Text::from_str_clipped(&"A".repeat(TEXT_MAX)).0;
     let mut b = encoded(&f);
-    let len_at = b.len() - 6 * 12 - 3 - TEXT_MAX - 1;
+    let len_at = b.len() - 7 * 12 - 3 - TEXT_MAX - 1;
     assert_eq!(b[len_at] as usize, TEXT_MAX);
     b[len_at] += 1;
     b.insert(len_at + 1, b'A');
@@ -334,9 +338,9 @@ fn a_grade_above_the_most_urgent_is_refused() {
     let mut b = encoded(&f);
     let tail = b.len();
     // grade is byte 17 of the alert's fields; the alert is the last record of section 3, before
-    // the empty sections 4 to 9 (12 bytes each: header 8 and count 4), and the alert's three bytes
+    // the empty sections 4 to 10 (12 bytes each: header 8 and count 4), and the alert's three bytes
     // of minor 1 follow its text.
-    let alert_end = tail - 6 * 12 - 3;
+    let alert_end = tail - 7 * 12 - 3;
     let alert_start = alert_end - (40 + 2);
     b[alert_start + 17] = 4;
     redigest(&mut b);
@@ -376,9 +380,9 @@ fn a_route_that_names_more_points_than_it_has_is_refused() {
     });
     let mut b = encoded(&f);
     assert_eq!(decode(&b).unwrap().0, f);
-    // The route is the last record of the routes section, which the two empty sections of minor 1
+    // The route is the last record of the routes section, which the three empty sections of minor 1
     // follow: a length (2), 41 bytes of fields and two points of 16. total_points is at 37.
-    let at = b.len() - 24 - (2 + 41 + 32) + 2 + 37;
+    let at = b.len() - 36 - (2 + 41 + 32) + 2 + 37;
     b[at..at + 2].copy_from_slice(&1u16.to_le_bytes());
     redigest(&mut b);
     assert_eq!(

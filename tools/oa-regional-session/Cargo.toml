@@ -32,6 +32,8 @@ oa-ca = { path = "../../crates/oa-ca" }
 oa-safety = { path = "../../crates/oa-safety" }
 # The presentation frame the session publishes with each update: its types and encoder (row w2-73).
 oa-display-interface = { path = "../../crates/oa-display-interface" }
+# The drawing of the scope from the decoded presentation frame, which names no engine crate (OA-DIF-007).
+oa-reference-display = { path = "../../crates/oa-reference-display" }
 # Plain scope inputs, ownership display and raster fingerprints.
 oa-display = { path = "../../crates/oa-display" }
 # Existing tracker-to-scope construction and deterministic rendering.
@@ -133,6 +135,8 @@ name = "oa-regional-console"
 path = "src/bin/regional-console.rs"
 
 [dev-dependencies]
+# The drawing's test helpers the session's own tests read.
+oa-reference-display = { path = "../../crates/oa-reference-display", features = ["test-support"] }
 # The recording fixtures the runtime tests here share with the input crate's own tests.
 oa-regional-input = { path = "../oa-regional-input", features = ["test-support"] }
 # The unskipped probe path, the reference the skipping probe is compared with on generated pairs.

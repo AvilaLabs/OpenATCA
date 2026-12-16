@@ -65,7 +65,7 @@ bytes after them (a later minor version may add fields at the end). A record sho
 fields of its version is refused.
 
 Sections come in strictly ascending tag order, one of each tag, so a frame from this version has
-all seven, in this order. Counts of zero are written as a section with count 0.
+all ten, in this order. Counts of zero are written as a section with count 0.
 
 | Tag | Section | Required |
 |---|---|---|
@@ -76,6 +76,9 @@ all seven, in this order. Counts of zero are written as a section with count 0.
 | 5 | lists | no |
 | 6 | entry results | yes |
 | 7 | routes | no |
+| 8 | inhibit areas (minor 1) | no |
+| 9 | picture facts (minor 1) | no |
+| 10 | overlays (minor 1) | no |
 
 ## 3. Records
 
@@ -108,7 +111,8 @@ uncertain, 2 callsign conflict, 3 radar disagrees, 4 move unconfirmed, 5 identit
 low quality, 7 on the ground, 8 ground state unknown, 9 flight plan doubt, 10 measurement old, 11
 measurement age unknown, 12 conflict alert inhibited, 13 duplicate code, 14 two aircraft
 possible. Then 15 RCAP (the position radius is held to its cap), 16 reacquired, 17 radars split,
-18 first report. Bit 31 says bits 0 to 14 were not made for this frame (a profile that draws no
+18 first report, 19 position doubt (the position check holds the reported position suspect: the scope's
+`POS?`). Bit 31 says bits 0 to 14 were not made for this frame (a profile that draws no
 scope); the other bits are then the tracker's own. A set bit says the engine doubts that fact; a
 display shows doubt and does not clear it.
 
@@ -215,7 +219,7 @@ messages of the table (msg 0).
 
 Kinds: 1 picture frozen, 2 time inconsistent, 3 record incomplete, 4 net unavailable, 5 net also
 unavailable, 6 probe degraded, 7 probe SUA, 8 feed, 9 surveillance lost, 10 raw fallback, 11 log
-stopped, 12 log behind, 13 inhibit in force, 14 capacity notice, 15 not provided, 16 alert end
+stopped, 12 log behind, 13 inhibit in force, 14 capacity notice (subject 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost), 15 not provided, 16 alert end
 not audited, 17 point-out not recorded, 18 mode, 19 count of tracks not eligible for reduced
 separation (not required). Statuses appear in rank order; a display draws them in that order and
 may not drop a required one. A frozen status means the picture is not being updated: a display
@@ -282,17 +286,19 @@ total_points; a decoder refuses point_count over total_points.
 
 ### 3.8 Scope columns (minor 1, in section 1)
 
-A track record of minor 1 has, after its 54 bytes, 64 bytes of the columns the scope draws a target
+A track record of minor 1 has, after its 54 bytes, 65 bytes of the columns the scope draws a target
 from, then `trail_len` trail positions of 8 bytes each (latitude then longitude, 1e-7 degree,
 newest first, at most 16). A frame of minor 0, or a record without them, has none and a display
-draws no scope target for it. The 64 bytes: `alt_ft` i32 (`i32::MIN` none), `ident_age_s` u32,
+draws no scope target for it. The 65 bytes: `alt_ft` i32 (`i32::MIN` none), `ident_age_s` u32,
 `r95_m` f32 bits u32, `callsign` 8, `track_ddeg` u16, `gs_dkt` u16, `reacq_age_s` u16, `ident` u16,
 `flags` u16 (the scope's target flags), `vrate_fpm` i16, `ident_state` u8, `meas_age_s` u16,
 `trail_len` u8, `detail` u8 (0 full, 1 altitude only, 2 symbol only), `ground` u8 (0 not reported,
 1 airborne, 2 on ground, 3 unknown), `claims` u8 (bit 0 address, 1 callsign, 2 callsign changed),
 `held` u8 (bit 0 callsign, 1 assigned altitude, 2 interim altitude, 3 owner, 4 plan in doubt),
-`flight_callsign` 8, `assigned_ft` i32, `interim_ft` i32, `owner` 8. A trail longer than 16 is
-refused.
+`flight_callsign` 8, `assigned_ft` i32, `interim_ft` i32, `owner` 8, `ring` u8 (bit 0: 3 NM separation applies
+to the aircraft, inside a 3 NM area and eligible, so a ring may be drawn at it). A trail longer than 16 is
+refused. The `claims` byte carries the position doubt too (bit 3); a display reads that doubt from bit 19 of
+the track's doubt word.
 
 ### 3.9 Alert tail (minor 1)
 
@@ -311,6 +317,35 @@ most 32), the vertices (8 bytes each, as a trail position), then the label as te
 None or one record of 28 bytes: `newest_track_ns` i64 (`i64::MIN` none), `frozen_limit_ns` i64,
 `flags` u32 (bit 0 the raw picture is drawn, 1 the surveillance picture is drawn, 2 first reports
 are drawn, 3 the scope is drawn, 4 the terrain net runs, with or without open alerts), `terrain_refused_caution` u32, `terrain_refused_warning` u32.
+
+When bit 0 is set (tracking has failed), the tracks are the bare raw positions: each has scope columns
+with no flag and the symbol-only detail, and the two statuses of kind 10 (subject 0 the notice, subject 1
+the age of the newest report and how many positions are not shown) stand at the top of the map.
+
+### 3.12 Overlays (section 10, optional, minor 1)
+
+One record for each mark, outline or notice the picture draws that no other section carries. A record
+is `kind` u8, `state` u8, `a`, `b`, `c`, `d` i32, `e` u32, `id` 8 bytes, `other` 8 bytes, `point_count` u16, then
+`point_count` vertices of 8 bytes (latitude then longitude, 1e-7 degree; at most 4,096), then a text. What the
+fields mean depends on `kind`; one the kind does not use is 0. The engine states what is there; where it stands
+on a display and whether it fits are the display's.
+
+| Kind | What | Fields |
+|---|---|---|
+| 1 | one ring of an active special use area | `e` the ring's number; the vertices are the ring's |
+| 2 | one GPS interference area | `state` its kind (0 disagreement, 1 integrity), `e` the most aircraft inside one window; four vertices, the corners of its cell, south-west first |
+| 3 | one wake cue | `a`, `b` the trailing aircraft's latitude and longitude, `c`, `d` the point ahead of it at the required distance; `state` bits 0 to 6 the cue's state (0 normal, 1 caution, 2 alert), bit 7 set when the alert is from the predicted gap alone; `e` the gap in tenths of a nautical mile in its low 16 bits and the required gap in its high 16 bits |
+| 4 | one converging runway ghost | `a`, `b` latitude and longitude, `e` the aircraft's address |
+| 5 | one final monitor marker | `a`, `b` latitude and longitude (both i32 minimum when the position is not known), `e` the aircraft's address, `state` its severity as the engine numbers it |
+| 6 | the final monitor's state, present only when one is configured | `state` 1 when it is degraded; `a`, `b`, `c` the aircraft it did not evaluate because their prediction is stale, their uncertainty too high, or the segment held too many |
+| 7 | the ownership line of the flight the controller follows, none or one | `state` 0 for a flight held, 1 for one no longer held; `id` the callsign, `other` the owner unit; `a` how the owner reads (0 stated, 1 in doubt with the unit, 2 in doubt with none, 3 not stated); `b` how the hand-off reads (0 in doubt, 1 none pending, 2 offered, 3 accepted, 4 offer refused as stale); the text the unit a hand-off names |
+| 8 | one piece of the strip's track-loss row | `state` which: 1 an aircraft with a level bust alert, 2 an aircraft with a route alert raised, 3 an aircraft whose route alert ended on a route change, 4 the flights the route check put off (`a` their number), 5 the holds notice, 6 the flights without a code, 7 the converging runway status, 8 the wake cue status, 9 the alert controls in force (drawn at the right of the mode row); the text its words. The names are one record each, in the order the engine ranks them |
+| 9 | one sector the position of this scope holds | `id` the unit |
+| 10 | the sectors the position holds are known (the position may hold none): the picture then counts as owned by those sectors and not by the display's own unit | none |
+| 11 | the ownership status line of a picture finished with one, drawn with the base of the picture | as kind 7, with `a` 0 and `b` 1 to 4 |
+
+The log, alert-end and point-out lines of the strip, the count of tracks held at 5 NM (ISR) and the
+capacity notices are statuses (section 4), not overlays. A profile that draws no scope has no overlays.
 
 ## 4. Message numbers
 
@@ -352,7 +387,7 @@ use airspace alert texts, and the engine's own list lines (holds, sectors, speci
 
 | Vector | What it checks |
 |---|---|
-| `empty` | the seven sections with no records |
+| `empty` | the ten sections with no records |
 | `one_track_one_flight` | a track, a flight and a route with two points |
 | `alerts_status_lists_entries` | one record in each of the other sections, with texts |
 | `unknown_optional_section` | a section with an unknown tag and flags 0: skip it |

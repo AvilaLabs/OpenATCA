@@ -27,7 +27,7 @@ fn header(sequence: u64) -> Header {
 }
 
 /// The vectors: name, what it shows, the frame.
-/// The frame of minor 1: scope columns and a trail, an alert tail, an inhibit area and facts.
+/// The frame of minor 1: scope columns and a trail, an alert tail, an inhibit area, facts and overlays.
 fn scope_vector() -> PresentationFrame {
     PresentationFrame {
         header: header(4),
@@ -71,6 +71,7 @@ fn scope_vector() -> PresentationFrame {
                 assigned_ft: 11_000,
                 interim_ft: 0,
                 owner: *b"ZAU12\0\0\0",
+                ring: RING_ELIGIBLE,
             }),
         }],
         trail_points: vec![
@@ -126,8 +127,68 @@ fn scope_vector() -> PresentationFrame {
             terrain_refused_caution: 0,
             terrain_refused_warning: 2,
         }),
+        overlays: overlay_records(),
+        overlay_points: overlay_trail(),
         ..PresentationFrame::default()
     }
+}
+
+fn overlay_records() -> Vec<Overlay> {
+    vec![
+        Overlay {
+            kind: OVERLAY_SUA_RING,
+            id: *b"R-5301\0\0",
+            e: 3,
+            first_point: 0,
+            point_count: 3,
+            ..Overlay::default()
+        },
+        Overlay {
+            kind: OVERLAY_WAKE_CUE,
+            first_point: 3,
+            state: 0x81,
+            a: 413_000_000,
+            b: -879_000_000,
+            c: 413_050_000,
+            d: -879_050_000,
+            e: (35 << 16) | 22,
+            ..Overlay::default()
+        },
+        Overlay {
+            kind: OVERLAY_OWNERSHIP,
+            first_point: 3,
+            id: *b"UAL123\0\0",
+            other: *b"ZAU12\0\0\0",
+            a: 0,
+            b: 2,
+            text: text("ZAU14"),
+            ..Overlay::default()
+        },
+        Overlay {
+            kind: OVERLAY_STRIP,
+            first_point: 3,
+            state: STRIP_HOLDS,
+            text: text("HOLDS 2"),
+            ..Overlay::default()
+        },
+    ]
+}
+
+fn overlay_trail() -> Vec<TrailPoint> {
+    vec![
+        TrailPoint {
+            lat_e7: 413_200_000,
+            lon_e7: -879_200_000,
+        },
+        TrailPoint {
+            lat_e7: 413_300_000,
+            lon_e7: -879_200_000,
+        },
+        TrailPoint {
+            lat_e7: 413_300_000,
+            lon_e7: -879_100_000,
+        },
+    ]
 }
 
 fn vectors() -> Vec<(&'static str, PresentationFrame)> {

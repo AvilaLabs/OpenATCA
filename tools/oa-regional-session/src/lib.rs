@@ -11,8 +11,8 @@
 mod active_leg;
 pub mod adsb_check;
 pub mod alert_control;
-mod block_grid;
 mod block_marks;
+pub(crate) use oa_reference_display::block_grid;
 pub mod bundle;
 pub mod bundle_program;
 pub mod bundle_signature;
@@ -134,9 +134,10 @@ pub mod signin;
 #[cfg(test)]
 mod signin_tests;
 pub mod spare_rebuild;
-pub mod stage_clock;
+pub use oa_reference_display::stage_clock;
 pub mod step_io;
-mod strip_row;
+#[cfg(test)]
+pub(crate) use oa_reference_display::strip_row;
 pub mod sua;
 #[cfg(test)]
 mod sua_tests;

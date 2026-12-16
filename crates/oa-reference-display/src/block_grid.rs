@@ -11,7 +11,7 @@
 //! by a candidate that reaches it. The storage is sized once, from the session's track capacity,
 //! and cleared for each pass; a pass that needs more is an error, not a skipped test.
 
-use crate::surveillance::overlap_area;
+use crate::declutter::overlap_area;
 use oa_display::core::font::TextBounds;
 
 /// Side of a grid cell, in canvas pixels.
@@ -28,7 +28,7 @@ use oa_display::core::font::TextBounds;
 /// scale-test scope the frame took 1.74 s at 16 px, 1.56 s at 24 px, 1.61 s at 32 px, 1.79 s at
 /// 64 px and 2.45 s at 128 px. Correctness does not depend on this size: a wider block (a long
 /// tag line is 504 px) simply lists in more cells, which the capacity below allows for.
-pub(crate) const BLOCK_GRID_CELL_PX: i32 = 32;
+pub const BLOCK_GRID_CELL_PX: i32 = 32;
 const CELL_PX_U32: u32 = 32;
 const _: () = assert!(BLOCK_GRID_CELL_PX as u32 == CELL_PX_U32);
 
@@ -44,17 +44,17 @@ const LEADER_ENTRIES: usize = 49;
 /// Entries for the warning text and the map labels, whose count the targets do not bound. A scope
 /// carries at most [`MAX_TEXT_ROWS`] text rows; a row lists in one to a few cells, so this holds
 /// that many at 2.6 cells each. A scope that needs more fails its frame with the capacity error.
-pub(crate) const BLOCK_GRID_TEXT_ENTRIES: usize = 262_144;
+pub const BLOCK_GRID_TEXT_ENTRIES: usize = 262_144;
 const MAX_TEXT_ROWS: usize = 100_000;
 const _: () = assert!(BLOCK_GRID_TEXT_ENTRIES > MAX_TEXT_ROWS);
 
 /// The five lists of obstacles a pass keeps.
-pub(crate) const BLOCK_KIND_PRIORITY: usize = 0;
-pub(crate) const BLOCK_KIND_PLACED: usize = 1;
-pub(crate) const BLOCK_KIND_SYMBOL: usize = 2;
-pub(crate) const BLOCK_KIND_LABEL: usize = 3;
+pub const BLOCK_KIND_PRIORITY: usize = 0;
+pub const BLOCK_KIND_PLACED: usize = 1;
+pub const BLOCK_KIND_SYMBOL: usize = 2;
+pub const BLOCK_KIND_LABEL: usize = 3;
 /// The leader lines of the blocks placed so far, listed by the box of each line.
-pub(crate) const BLOCK_KIND_LEADER: usize = 4;
+pub const BLOCK_KIND_LEADER: usize = 4;
 const KINDS: usize = 5;
 
 const NIL: u32 = u32::MAX;
@@ -70,15 +70,15 @@ struct Entry {
 /// The places of one block that the view or a symbol takes: one bit for each candidate place, and
 /// the size of the block the bits were made for (a block of another size has other places).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PlaceMask {
-    pub(crate) taken: u64,
-    pub(crate) width: i32,
-    pub(crate) height: i32,
+pub struct PlaceMask {
+    pub taken: u64,
+    pub width: i32,
+    pub height: i32,
 }
 
 impl PlaceMask {
     /// The record of a block's places (`None`: not known this pass, which no block matches).
-    pub(crate) fn of(taken: Option<u64>, (width, height): (i32, i32)) -> Self {
+    pub fn of(taken: Option<u64>, (width, height): (i32, i32)) -> Self {
         Self {
             taken: taken.unwrap_or(0),
             width: if taken.is_some() { width } else { -1 },
@@ -87,7 +87,7 @@ impl PlaceMask {
     }
 }
 
-pub(crate) struct BlockGrid {
+pub struct BlockGrid {
     heads: Vec<u32>,
     /// The summed-area table of the symbol boxes (see [`BlockGrid::add_symbol`]); empty when the
     /// grid was made for no targets.
@@ -122,53 +122,53 @@ pub(crate) struct BlockGrid {
     cols: usize,
     rows: usize,
     /// Tests: lay blocks out with the exhaustive placement instead of the index.
-    #[cfg(test)]
-    pub(crate) exhaustive: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub exhaustive: bool,
     /// Tests: build the table whatever the symbols' density, as the older tests expect.
-    #[cfg(test)]
-    pub(crate) always_table: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub always_table: bool,
     /// The blocks the last finished pass placed, in order, and the list that pass's successor
     /// fills; grown on first use, never beyond the pass's group count.
-    pub(crate) prev_placed: Vec<TextBounds>,
+    pub prev_placed: Vec<TextBounds>,
     /// The place each block had in the last frame's last pass (the aircraft's address and the
-    /// place, as [`crate::surveillance`] numbers them), by address, and the list the pass fills;
+    /// place, as [`crate::declutter`] numbers them), by address, and the list the pass fills;
     /// a block keeps its place while that is clear.
-    pub(crate) prev_places: Vec<(u32, u8)>,
-    pub(crate) spare_places: Vec<(u32, u8)>,
+    pub prev_places: Vec<(u32, u8)>,
+    pub spare_places: Vec<(u32, u8)>,
     /// The leader lines of the blocks the pass has placed, 1/16 pixel, by the id they are listed
     /// under, and the list of the pass before.
-    pub(crate) leaders: Vec<((i32, i32), (i32, i32))>,
-    pub(crate) spare_placed: Vec<TextBounds>,
+    pub leaders: Vec<((i32, i32), (i32, i32))>,
+    pub spare_placed: Vec<TextBounds>,
     /// The places of each block (in the pass's block order) taken by the view or a symbol, as the
     /// last finished pass knew them, and the list that pass's successor fills; kept for a pass
     /// with the same symbols and view (the table was kept).
-    pub(crate) prev_masks: Vec<PlaceMask>,
-    pub(crate) spare_masks: Vec<PlaceMask>,
+    pub prev_masks: Vec<PlaceMask>,
+    pub spare_masks: Vec<PlaceMask>,
     /// The symbols of the unplaced blocks that held a tag, as the pass left them; the next pass
     /// refills the same buffer.
-    pub(crate) spare_marks: Vec<(i32, i32)>,
+    pub spare_marks: Vec<(i32, i32)>,
     /// The symbol boxes of the last pass, kept so the next pass fills the same buffer.
-    pub(crate) spare_symbols: Vec<TextBounds>,
+    pub spare_symbols: Vec<TextBounds>,
     /// The leader line rows of the last pass, kept so the next pass fills the same buffer.
-    pub(crate) spare_leaders: Vec<(u32, u32)>,
+    pub spare_leaders: Vec<(u32, u32)>,
     /// The leader lines the passes of this frame drew for blocks that had none (the first text row
     /// of the block, the line row), for the pass that follows.
-    pub(crate) pushed_leaders: Vec<(u32, u32)>,
+    pub pushed_leaders: Vec<(u32, u32)>,
     /// The map text rows the last pass read, kept so the next pass fills the same buffer.
-    pub(crate) spare_map_rows: Vec<(usize, TextBounds)>,
+    pub spare_map_rows: Vec<(usize, TextBounds)>,
     /// Tests: place every block as if no block were known to have a symbol on all its candidate
     /// places.
-    #[cfg(test)]
-    pub(crate) no_dead_skip: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub no_dead_skip: bool,
     /// Tests: how many blocks had that flag taken from an earlier pass.
-    #[cfg(test)]
-    pub(crate) dead_skipped: usize,
+    #[cfg(any(test, feature = "test-support"))]
+    pub dead_skipped: usize,
 }
 
 /// A 64-bit check over the four edges of every box, in order: each edge is mixed in with a
 /// multiply by the golden-ratio constant and a fold of the high half into the low, so a moved box
 /// or a swapped pair changes it.
-pub(crate) fn boxes_check(boxes: &[TextBounds]) -> u64 {
+pub fn boxes_check(boxes: &[TextBounds]) -> u64 {
     let mut h = 0x9E37_79B9_7F4A_7C15u64;
     for b in boxes {
         for edge in [b.x0, b.y0, b.x1, b.y1] {
@@ -192,7 +192,12 @@ const SAT_PAD_PX: i32 = 16;
 const SYMBOL_AREA: usize = 19 * 19;
 // A cell of the table sums at most every symbol's whole area: 12,288 * 361 = 4,435,968, far inside
 // `i32` (2,147,483,647), so the additions of a pass cannot overflow with a bounded target count.
-const _: () = assert!(crate::surveillance::MAX_OFFLINE_TRACKS * SYMBOL_AREA <= 2_147_483_647);
+/// Largest simultaneous-track capacity of any offline profile (CAP gate J1c asks for 10,000; this is
+/// 1.23 times that, so a full 10,000 leaves room for tentative tracks and a late drop).
+///
+/// The display's tables are sized for it.
+pub const MAX_OFFLINE_TRACKS: usize = 12_288;
+const _: () = assert!(MAX_OFFLINE_TRACKS * SYMBOL_AREA <= 2_147_483_647);
 
 /// Entries of a table for a `width` by `height` frame, and its width: one more than the frame and
 /// its margins, so the end of a box has a cell.
@@ -260,7 +265,7 @@ fn sweep_row(row: &mut [i32], count: &mut [i32], previous: &[i32]) -> i32 {
 impl BlockGrid {
     /// An index for a scope `width` by `height` pixels and up to `max_tracks` targets, with room
     /// for `text_entries` listings of warning text and map labels.
-    pub(crate) fn new(
+    pub fn new(
         max_tracks: usize,
         width: u32,
         height: u32,
@@ -320,33 +325,33 @@ impl BlockGrid {
             spare_leaders: Vec::new(),
             pushed_leaders: Vec::new(),
             spare_map_rows: Vec::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             exhaustive: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             always_table: true,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             no_dead_skip: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             dead_skipped: 0,
         })
     }
 
     /// A fresh index sized as this one (a checkpoint copy keeps no pass state).
-    pub(crate) fn empty_like(&self) -> Result<Self, String> {
+    pub fn empty_like(&self) -> Result<Self, String> {
         Self::new(self.max_tracks, self.width, self.height, self.text_entries)
     }
 
     /// Starts a pass over a scope `width` by `height` pixels: nothing is listed, and the symbol
     /// table is emptied.
-    #[cfg(test)]
-    pub(crate) fn begin(&mut self, width: u32, height: u32) -> Result<(), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn begin(&mut self, width: u32, height: u32) -> Result<(), String> {
         self.begin_pass(width, height)?;
         self.clear_table()
     }
 
     /// Starts a pass as [`BlockGrid::begin`] does but leaves the symbol table as the last pass
     /// finished it, for [`BlockGrid::list_symbols`] to reuse when the boxes are the same.
-    pub(crate) fn begin_keeping_symbols(&mut self, width: u32, height: u32) -> Result<(), String> {
+    pub fn begin_keeping_symbols(&mut self, width: u32, height: u32) -> Result<(), String> {
         self.begin_pass(width, height)
     }
 
@@ -404,11 +409,7 @@ impl BlockGrid {
     /// 64 bits over the boxes, so a rebuild is skipped wrongly only on a collision of two
     /// different box sets of the same count and frame size, about 2^-64 for sets that are not
     /// chosen against the check. Says whether the table was kept.
-    pub(crate) fn list_symbols(
-        &mut self,
-        boxes: &[TextBounds],
-        view_top: u32,
-    ) -> Result<bool, String> {
+    pub fn list_symbols(&mut self, boxes: &[TextBounds], view_top: u32) -> Result<bool, String> {
         let key = (
             self.frame.0,
             self.frame.1,
@@ -424,9 +425,9 @@ impl BlockGrid {
             }
             return Ok(true);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let force_table = self.always_table;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let force_table = false;
         if !force_table && !table_is_worth_building(boxes, self.sat_w * self.sat_h) {
             // Few symbols for the frame's pixels: every one goes through the grid, which sums the
@@ -486,7 +487,7 @@ impl BlockGrid {
     /// the pass: that pixel is in the box and in `query`, so they overlap. Only a yes is
     /// meaningful; no says nothing (the table and the listed symbols decide). It reads a few
     /// counts of a small array, where the table's four reads miss the cache.
-    pub(crate) fn symbol_in_whole_cell(&self, query: TextBounds) -> bool {
+    pub fn symbol_in_whole_cell(&self, query: TextBounds) -> bool {
         if self.middles.is_empty() || query.x1 <= query.x0 || query.y1 <= query.y0 {
             return false;
         }
@@ -534,7 +535,7 @@ impl BlockGrid {
     /// (true); any other is left for the caller to list in the grid (false), so every symbol is
     /// counted exactly once and none is clipped. The table holds a difference array until
     /// [`BlockGrid::finish_symbols`].
-    pub(crate) fn add_symbol(&mut self, bounds: TextBounds) -> Result<bool, String> {
+    pub fn add_symbol(&mut self, bounds: TextBounds) -> Result<bool, String> {
         self.sat_key = None;
         let Some((x0, x1, y0, y1)) = self.symbol_span(bounds) else {
             return Ok(false);
@@ -555,7 +556,7 @@ impl BlockGrid {
     /// Turns the difference array into the summed-area table: a 2D running sum gives the number of
     /// symbols covering each pixel, a second gives the sum of those counts over every rectangle
     /// from the corner, which [`BlockGrid::symbol_sum`] reads four cells of.
-    pub(crate) fn finish_symbols(&mut self) -> Result<(), String> {
+    pub fn finish_symbols(&mut self) -> Result<(), String> {
         let (w, h) = (self.sat_w, self.sat_h);
         if w == 0 {
             return Ok(());
@@ -600,7 +601,7 @@ impl BlockGrid {
     /// The sum of the overlap areas of `query` with the symbols in the table: the sum over the
     /// pixels of `query` of the number of symbols covering each, from four cells. Pixels outside
     /// the table are covered by no table symbol.
-    pub(crate) fn symbol_sum(&self, query: TextBounds) -> i64 {
+    pub fn symbol_sum(&self, query: TextBounds) -> i64 {
         if self.sat_w == 0 {
             return 0;
         }
@@ -643,12 +644,7 @@ impl BlockGrid {
 
     /// Lists obstacle `id` of `kind` in every cell `bounds` covers. Running out of entries is an
     /// error: a test that cannot be made is never left out.
-    pub(crate) fn insert(
-        &mut self,
-        kind: usize,
-        id: usize,
-        bounds: TextBounds,
-    ) -> Result<(), String> {
+    pub fn insert(&mut self, kind: usize, id: usize, bounds: TextBounds) -> Result<(), String> {
         let Some((first_col, last_col, first_row, last_row)) = self.span(bounds) else {
             return Ok(());
         };
@@ -723,7 +719,7 @@ impl BlockGrid {
     /// The sum of the overlap areas of `query` with the obstacles of `kind` (`items`, each
     /// measured by `bounds`). An obstacle listed in several cells is counted once: in the cell
     /// holding the top left corner of its overlap with `query`.
-    pub(crate) fn overlap_sum<T>(
+    pub fn overlap_sum<T>(
         &self,
         kind: usize,
         query: TextBounds,
@@ -748,7 +744,7 @@ impl BlockGrid {
 
     /// Whether `hit` says yes of the id of any obstacle of `kind` listed in a cell `query` covers
     /// (the caller makes the exact test); stops at the first yes.
-    pub(crate) fn any_listed(
+    pub fn any_listed(
         &self,
         kind: usize,
         query: TextBounds,
@@ -758,7 +754,7 @@ impl BlockGrid {
     }
 
     /// Whether any obstacle of `kind` overlaps `query`.
-    pub(crate) fn any_overlap<T>(
+    pub fn any_overlap<T>(
         &self,
         kind: usize,
         query: TextBounds,

@@ -2518,16 +2518,12 @@ fn draw_published_base(
     runtime: &mut RegionalRuntime,
     frame: &mut RegionalFrame,
 ) -> Result<(), String> {
-    if surveillance::surveillance_raw_drawn(&runtime.surveillance) {
-        return Ok(());
-    }
     let Some(decoded) = runtime.presentation.take() else {
         return Err("presentation missing".into());
     };
     let drawn = surveillance::surveillance_draw_frame(
         &mut runtime.surveillance,
         decoded.decoded_frame(),
-        None,
         &mut frame.surveillance,
     );
     runtime.presentation = Some(decoded);
@@ -2536,45 +2532,34 @@ fn draw_published_base(
 
 fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
     set_runtime_presentation_inputs(runtime);
+    // What the selection or an entry changed since the frame was published (the followed flight's
+    // ownership line, the status of a special use area) is published again before it is drawn.
+    runtime.refresh_presentation()?;
     let mode = automation_status_label(runtime.last_automation);
     let console = runtime.console_text.as_str();
-    let presented = if runtime.final_monitor.is_configured() {
-        let degraded = matches!(
-            runtime.final_monitor_display.status,
-            crate::final_monitor::FinalMonitorStatus::Degraded(_)
-        );
-        let not_monitored = runtime.final_monitor_display.not_monitored();
-        runtime
-            .final_monitor_display
-            .markers()
-            .and_then(|markers| {
-                surveillance::surveillance_present_controls_with_final_monitor_budget(
-                    &mut runtime.surveillance,
-                    &runtime.interaction,
-                    mode,
-                    console,
-                    surveillance::FinalMonitorFrame {
-                        markers: &markers,
-                        degraded,
-                        not_monitored,
-                        marker_budget: runtime.final_monitor.marker_budget(),
-                    },
-                )
-            })
-            .map(|(digest, stats)| {
-                runtime.final_monitor_display.display_stats = Some(stats);
-                digest
-            })
-    } else {
-        surveillance::surveillance_present_controls_with_mode(
-            &mut runtime.surveillance,
-            &runtime.interaction,
-            mode,
-            console,
-        )
+    let budget = runtime
+        .final_monitor
+        .is_configured()
+        .then(|| runtime.final_monitor.marker_budget());
+    let Some(decoded) = runtime.presentation.take() else {
+        return Err("presentation missing".into());
     };
+    let presented = surveillance::surveillance_present_controls_over_frame(
+        &mut runtime.surveillance,
+        &runtime.interaction,
+        (mode, console),
+        decoded.decoded_frame(),
+        budget,
+    );
+    runtime.presentation = Some(decoded);
     match presented {
-        Ok(digest) => Ok(digest),
+        Ok((digest, stats)) => {
+            if budget.is_some() {
+                runtime.final_monitor_display.display_stats =
+                    Some(stats.ok_or("final-monitor presentation statistics are unavailable")?);
+            }
+            Ok(digest)
+        }
         Err(reason) => {
             runtime.failed = true;
             Err(reason)

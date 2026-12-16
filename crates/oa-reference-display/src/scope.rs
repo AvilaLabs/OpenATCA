@@ -9,32 +9,28 @@
 //! banner, the status lines and the inhibition outlines, the data age, the coast list, and the
 //! first reports.
 //!
-//! Not yet drawn from the frame (row w2-73, step 1b, slice 2), each still read from the engine's
-//! own tables by the control pass or by the caller of [`draw_base`]:
-//! - the strip notice parts (the data-block, track-loss, log and point-out lines),
-//! - the special use airspace rings,
-//! - the wake and converging runway marks,
-//! - the final monitor markers,
-//! - the ownership line (`LegacyInputs::ownership`),
-//! - whether the 3 NM ring is eligible,
-//! - the sectors the position holds (`LegacyInputs::held_sectors`),
-//! - the raw picture of a frame whose tracking failed.
+//! Also drawn from the frame: the sectors the position holds, the status line of the ownership the
+//! picture is finished with, and the position doubt of a block. What the control pass adds over the
+//! base is in `controls.rs`.
+//!
+//! The raw picture of a frame whose tracking failed is drawn the same way: the engine publishes the
+//! bare positions as tracks with no flag and a symbol-only policy, and the notice as a status.
 //!
 //! Class: shell. Nothing here names the surveillance session: the display's own state comes in as
 //! [`DisplayParts`] and the frame as data. A test reads this file and refuses any such name.
 
-use super::{
+use crate::block_grid::BlockGrid;
+use crate::block_marks::{flash_clock_ns, held_ownership_marks_into, scene_marks_from, SceneMarks};
+use crate::declutter::{
     alert_list_band_top, alert_list_pitch, append_first_reports_at, append_unplaced_marks,
     blockless_targets, capture_overlay_base, checked_scope_info, declutter_blocks, err, keep_marks,
     push_status_band_into, render_ca_pairs, yield_map_labels_against_appended_text, BlockCounts,
-    BlockGrid, BlockGroup, BlockPass, CaOverlayStats, CaPairDraw, CaPairState, OverlayBase,
+    BlockGroup, BlockPass, CaOverlayStats, CaPairDraw, CaPairState, OverlayBase,
     CA_DASHED_CONNECTORS, CA_LABEL_LAYER, CA_LIST_MARGIN_PX, CA_LIST_ROWS, MSAW_LIST_ROWS,
 };
-use crate::block_marks::{flash_clock_ns, held_ownership_marks_into, scene_marks_from, SceneMarks};
 use oa_display::core::alert_markers::{
     marker_on_map, AlertMarker, MarkerState, MarkerStats, NO_POSITION_E7,
 };
-use oa_display::core::ownership::OwnershipStatus;
 use oa_display::core::profile::TextSizes;
 use oa_display::core::project::project;
 use oa_display::core::safety::{
@@ -42,8 +38,8 @@ use oa_display::core::safety::{
 };
 use oa_display::core::traffic::{
     flash_at, targets_clear, targets_columns, AlertState, BlockAlertMark, BlockPointOut, Target,
-    TrafficBlockDetail, TrafficBlockPolicy, TrafficGround, TrafficStats, T_CA_INHIBITED,
-    T_R95_CLAMPED,
+    TrafficBlockDetail, TrafficBlockPolicy, TrafficGround, TrafficStats, MARK_POSITION_DOUBT,
+    T_CA_INHIBITED, T_R95_CLAMPED,
 };
 use oa_display_interface as dif;
 use oa_scope_replay::frame::{replay_build_published, PictureInputs, Replay};
@@ -55,26 +51,36 @@ const STAMP: &str = "REGIONAL RESEARCH";
 /// The display's own buffers for one frame, reserved when the session starts.
 // A7.2: cold struct, one per session.
 #[derive(Debug, Default)]
-pub(super) struct DisplayScratch {
+pub struct DisplayScratch {
     /// The indexes (into the frame's tracks) of the tracks that carry a scope target, in address
     /// order.
-    order: Vec<u32>,
+    pub order: Vec<u32>,
     /// The block policy of each of those, in the same order.
-    policies: Vec<TrafficBlockPolicy>,
+    pub policies: Vec<TrafficBlockPolicy>,
     /// The vertices of the inhibition areas, in the frame's order.
-    vertices: Vec<(i32, i32)>,
+    pub vertices: Vec<(i32, i32)>,
     /// The conflict pairs in the frame's order, as indexes of the frame's alerts, and what became
     /// of each on this display.
-    pairs: Vec<(u32, CaPairState)>,
+    pub pairs: Vec<(u32, CaPairState)>,
     /// The addresses of the tracks that carry one of the marks the display itself sets on a
     /// target (a target is not pushed with them).
-    marked: Vec<u32>,
+    pub marked: Vec<u32>,
     /// The targets of the frame before they are placed on the map.
-    targets: Vec<Target>,
+    pub targets: Vec<Target>,
+    /// The vertices of the outline being drawn.
+    pub outline: Vec<(i32, i32)>,
+    /// The final monitor's markers of the frame.
+    pub final_markers: Vec<oa_display::core::alert_markers::FinalMonitorMarker>,
+    /// The sectors the position holds, as the frame states them, and whether it states any.
+    pub held: Vec<[u8; 8]>,
+    pub held_known: bool,
+    /// What the last draw made of the converging runway and wake rows of the strip.
+    pub crda_notice: Option<String>,
+    pub wake_notice: Option<String>,
 }
 
 impl DisplayScratch {
-    pub(super) fn new(max_tracks: usize, scope: bool) -> Self {
+    pub fn new(max_tracks: usize, scope: bool) -> Self {
         let room = if scope { max_tracks } else { 0 };
         Self {
             order: Vec::with_capacity(room),
@@ -87,11 +93,17 @@ impl DisplayScratch {
             pairs: Vec::with_capacity(if scope { 64 } else { 0 }),
             marked: Vec::with_capacity(room),
             targets: Vec::with_capacity(room),
+            outline: Vec::with_capacity(if scope { 64 } else { 0 }),
+            final_markers: Vec::with_capacity(if scope { 64 } else { 0 }),
+            held: Vec::with_capacity(if scope { 16 } else { 0 }),
+            held_known: false,
+            crda_notice: None,
+            wake_notice: None,
         }
     }
 
     /// Empty tables with the room of `self`'s, for a checkpoint.
-    pub(super) fn empty_like(&self) -> Self {
+    pub fn empty_like(&self) -> Self {
         Self {
             order: Vec::with_capacity(self.order.capacity()),
             policies: Vec::with_capacity(self.policies.capacity()),
@@ -99,25 +111,20 @@ impl DisplayScratch {
             pairs: Vec::with_capacity(self.pairs.capacity()),
             marked: Vec::with_capacity(self.marked.capacity()),
             targets: Vec::with_capacity(self.targets.capacity()),
+            outline: Vec::with_capacity(self.outline.capacity()),
+            final_markers: Vec::with_capacity(self.final_markers.capacity()),
+            held: Vec::with_capacity(self.held.capacity()),
+            held_known: false,
+            crda_notice: None,
+            wake_notice: None,
         }
-    }
-
-    /// The tables, for the memory report.
-    pub(super) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
-        use crate::scale_memory::RUNTIME;
-        rows.vec(RUNTIME, "display: target order", &self.order);
-        rows.vec(RUNTIME, "display: block policies", &self.policies);
-        rows.vec(RUNTIME, "display: inhibit vertices", &self.vertices);
-        rows.vec(RUNTIME, "display: conflict pairs", &self.pairs);
-        rows.vec(RUNTIME, "display: marked targets", &self.marked);
-        rows.vec(RUNTIME, "display: frame targets", &self.targets);
     }
 }
 
 /// What the display draws with that is its own: the replay (the list, the target set, the data
 /// block places), the declutter tables, the marks of the blocks and its settings.
 // A7.2: cold struct, one per frame, borrows only.
-pub(super) struct DisplayParts<'a> {
+pub struct DisplayParts<'a> {
     pub scope: &'a mut Replay,
     pub traffic_blocks: &'a mut Vec<BlockGroup>,
     pub symbol_only_targets: &'a mut Vec<u32>,
@@ -137,18 +144,9 @@ pub(super) struct DisplayParts<'a> {
     pub msaw_marker_budget: usize,
 }
 
-/// What the display still reads from the engine's own tables, until the family it belongs to is
-/// drawn from the frame: see the list at the top of this file.
-// A7.2: cold struct, one per frame.
-#[derive(Clone, Copy)]
-pub(super) struct LegacyInputs<'a> {
-    pub ownership: Option<&'a OwnershipStatus>,
-    pub held_sectors: Option<&'a [[u8; 8]]>,
-}
-
 /// What drawing the base found, for the frame's accounting.
 // A7.2: cold struct, one per frame.
-pub(super) struct Drawn {
+pub struct Drawn {
     pub ca_overlay: Option<CaOverlayStats>,
     pub safety_stats: SafetyStats,
     pub msaw_markers: Option<MarkerStats>,
@@ -217,7 +215,13 @@ fn policy_of(track: &dif::TrackRecord, scope: &dif::ScopeTarget) -> TrafficBlock
             _ => TrafficGround::NotReported,
         },
         flight_plan_in_doubt: scope.held & dif::HELD_PLAN_DOUBT != 0,
-        identity_claims: scope.claims,
+        // The position doubt is the frame's doubt bit; the claims byte carries the other marks.
+        identity_claims: (scope.claims & !MARK_POSITION_DOUBT)
+            | if track.doubt & dif::DOUBT_POSITION != 0 {
+                MARK_POSITION_DOUBT
+            } else {
+                0
+            },
         assigned_ft: (scope.held & dif::HELD_ASSIGNED != 0).then_some(scope.assigned_ft),
         interim_ft: (scope.held & dif::HELD_INTERIM != 0).then_some(scope.interim_ft),
         owner_unit: (scope.held & dif::HELD_OWNER != 0).then_some(scope.owner),
@@ -233,12 +237,13 @@ fn marker_state(state: u8) -> MarkerState {
     }
 }
 
-/// The grade the engine states for a conflict alert; a grade it does not state is the least.
-fn grade_of(rank: u8) -> oa_ca::grade::Grade {
-    match rank {
-        3 => oa_ca::grade::Grade::Warning,
-        2 => oa_ca::grade::Grade::Caution,
-        _ => oa_ca::grade::Grade::Advisory,
+/// The tag drawn at the connector of a conflict alert of the grade the engine states: `CA`, `CA!`
+/// or `CA!!`; a grade it does not state is the least.
+fn tag_of(grade: u8) -> &'static str {
+    match grade {
+        3 => "CA!!",
+        2 => "CA!",
+        _ => "CA",
     }
 }
 
@@ -488,11 +493,7 @@ fn declutter_pass(
 /// the conflict connectors and lists, the terrain markers and list, the safety layer, the data age,
 /// the coast list and the first reports; leaves the list as the controls pass starts from it.
 /// An `Err` is an alarm, as for the safety layer.
-pub(super) fn draw_base(
-    parts: DisplayParts<'_>,
-    legacy: LegacyInputs<'_>,
-    frame: &dif::PresentationFrame,
-) -> Result<Drawn, String> {
+pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Result<Drawn, String> {
     let DisplayParts {
         scope,
         traffic_blocks,
@@ -516,15 +517,26 @@ pub(super) fn draw_base(
 
     let (policies_given, convert) = place_targets(scope, scratch, frame);
 
-    // The marks the blocks carry.
-    scene_from(
-        scene,
-        scratch,
-        frame,
-        include_surveillance,
-        scope_unit,
-        legacy.held_sectors,
+    // The sectors this position holds, as the frame states them, and the status line of the
+    // ownership the picture is finished with.
+    scratch.crda_notice = None;
+    scratch.wake_notice = None;
+    scratch.held.clear();
+    scratch.held_known = frame
+        .overlays
+        .iter()
+        .any(|o| o.kind == dif::OVERLAY_SECTORS_KNOWN);
+    scratch.held.extend(
+        frame
+            .overlays
+            .iter()
+            .filter(|o| o.kind == dif::OVERLAY_HELD_SECTOR)
+            .map(|o| o.id),
     );
+    let ownership = crate::controls::base_ownership(frame);
+
+    // The marks the blocks carry.
+    scene_from(scene, scratch, frame, include_surveillance, scope_unit);
     let marks = marks_of(scene, time_ns);
 
     // The safety layer the engine published: the banner lines in its ranking and the areas.
@@ -535,11 +547,17 @@ pub(super) fn draw_base(
         not_provided,
         inhibits: areas.get(..area_count).unwrap_or(&[]),
         policy: policies_given.then_some(&scratch.policies[..]),
-        ownership: legacy.ownership,
+        ownership: ownership.as_ref(),
     };
     let info = replay_build_published(scope, &convert, time_ns, STAMP, &inputs, marks.as_ref())
         .map_err(err)?;
-    let safety_stats = checked_scope_info(&info, false)?;
+    // Tracking has failed (OA-DSP-146): the targets are the raw reports, bare, and the notice and
+    // the age of the newest report, which the engine states, stand at the top of the map.
+    let raw_picture = facts.flags & dif::FACT_RAW_PICTURE != 0;
+    if raw_picture {
+        raw_failure_notice(scope, frame)?;
+    }
+    let safety_stats = checked_scope_info(&info, raw_picture)?;
     let displayed = targets_columns(&scope.set);
     symbol_only_targets.clear();
     symbol_only_targets.extend(blockless_targets(
@@ -610,6 +628,17 @@ pub(super) fn draw_base(
     // After the base is taken: the present-controls pass cuts back to it and marks again.
     append_unplaced_marks(&mut scope.list, &counts)?;
     keep_marks(&mut counts, block_grid);
+    // The strip's notices, after the base is taken: the controls redraw writes them again.
+    crate::controls::append_strip_notices(
+        scope,
+        scratch,
+        sizes,
+        frame,
+        crate::controls::BlockNotices {
+            not_placed: counts.not_placed,
+            decluttered: counts.decluttered,
+        },
+    )?;
     crate::stage_clock::leave(scope_tail_mark);
     Ok(Drawn {
         ca_overlay,
@@ -619,6 +648,21 @@ pub(super) fn draw_base(
         displayed: info.convert.added,
         off_map: info.convert.off_map,
     })
+}
+
+/// The two lines of the tracking-failure notice, from the statuses the engine published for it.
+fn raw_failure_notice(scope: &mut Replay, frame: &dif::PresentationFrame) -> Result<(), String> {
+    let line = |subject: u8| {
+        frame
+            .statuses
+            .iter()
+            .find(|s| s.kind == dif::STATUS_RAW_FALLBACK && s.subject == subject)
+            .map(|s| s.text.as_str())
+    };
+    let (Some(banner), Some(age)) = (line(0), line(1)) else {
+        return Err("the raw picture has no notice in the frame".into());
+    };
+    oa_scope_replay::frame::replay_raw_failure_banner(scope, banner, age).map_err(err)
 }
 
 /// Fills the coast list of the replay from the rows the engine published (list 7); returns the
@@ -652,8 +696,8 @@ fn scene_from(
     frame: &dif::PresentationFrame,
     include_surveillance: bool,
     scope_unit: Option<[u8; 8]>,
-    held: Option<&[[u8; 8]]>,
 ) {
+    let held = scratch.held_known.then_some(scratch.held.as_slice());
     if !include_surveillance {
         scene.alerts.clear();
         scene.assigned.clear();
@@ -736,7 +780,7 @@ fn draw_conflicts(
             addr_a: a.key_a,
             addr_b: a.key_b,
             doubt: a.doubt != 0,
-            grade: grade_of(a.grade),
+            tag: tag_of(a.grade),
         });
     let count = alerts_of(frame, dif::NET_CONFLICT_ALERT)
         .filter(|(_, a)| a.ack != dif::ACK_SUPPRESSED)

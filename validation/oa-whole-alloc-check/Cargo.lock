@@ -275,6 +275,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-reference-display"
+version = "0.0.1"
+dependencies = [
+ "oa-display",
+ "oa-display-interface",
+ "oa-math",
+ "oa-scope-replay",
+]
+
+[[package]]
 name = "oa-regional-input"
 version = "0.0.1"
 dependencies = [
@@ -353,6 +363,7 @@ dependencies = [
  "oa-mva",
  "oa-nam",
  "oa-quarantine",
+ "oa-reference-display",
  "oa-regional-input",
  "oa-relief",
  "oa-route-conform",

@@ -75,6 +75,7 @@ fn random_scope(r: &mut Rng, f: &mut PresentationFrame) -> Option<ScopeTarget> {
         assigned_ft: r.word() as i32,
         interim_ft: r.word() as i32,
         owner: r.bytes(),
+        ring: r.below(2) as u8,
     })
 }
 
@@ -95,6 +96,30 @@ fn random_picture(r: &mut Rng, f: &mut PresentationFrame) {
             first_vertex,
             vertex_count: count,
             label: r.text(),
+        });
+    }
+    for _ in 0..r.below(6) {
+        let count = r.below(5) as u16;
+        let first_point = f.overlay_points.len() as u32;
+        for _ in 0..count {
+            f.overlay_points.push(TrailPoint {
+                lat_e7: r.word() as i32,
+                lon_e7: r.word() as i32,
+            });
+        }
+        f.overlays.push(Overlay {
+            kind: r.below(12) as u8,
+            state: r.word() as u8,
+            a: r.word() as i32,
+            b: r.word() as i32,
+            c: r.word() as i32,
+            d: r.word() as i32,
+            e: r.word() as u32,
+            id: r.bytes(),
+            other: r.bytes(),
+            first_point,
+            point_count: count,
+            text: r.text(),
         });
     }
     if r.below(4) != 0 {

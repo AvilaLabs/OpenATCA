@@ -814,14 +814,7 @@ pub(crate) fn unrecorded_pointouts(
     stale
 }
 
-/// A point-out that is open, as the scope draws it: the aircraft and the two positions.
-// A7.2: cold shell value, one per open point-out per frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PendingPointOut {
-    pub address: u32,
-    pub from: [u8; 8],
-    pub to: [u8; 8],
-}
+pub(crate) use oa_reference_display::block_marks::PendingPointOut;
 
 /// The open point-outs, for the scope's marks.
 ///

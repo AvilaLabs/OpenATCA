@@ -19,6 +19,7 @@
 
 use super::{RegionalFrame, RegionalRuntime};
 use crate::surveillance::{self as surv, CaPairState, ObservedTrack, Surveillance};
+use oa_display::core::ownership::{OwnershipLine, OwnershipStatus};
 use oa_display::core::safety::{BannerKind, StatusLines};
 use oa_display_interface as dif;
 use oa_display_interface::{Capacity, PresentationFrame, Text};
@@ -35,6 +36,9 @@ const ENTRY_ROOM: usize = 64;
 const ROUTE_POINT_ROOM: usize = 8192;
 /// Alerts whose start time the engine does not hold, remembered between frames.
 const START_ROOM: usize = 1024;
+/// Overlays a frame is given room for: the wake cues and converging runway ghosts at their most,
+/// the interference areas, and the rings, sectors and strip pieces of a profile.
+const OVERLAY_ROOM: usize = 256;
 
 /// The numbered texts of `messages.toml`. The texts are one string and the rows its spans, two
 /// buffers.
@@ -236,10 +240,19 @@ pub(crate) struct Presentation {
     console_entries: Vec<dif::EntryResult>,
     /// Texts cut to the limit of the wire, over the run.
     clipped_texts: u64,
+    /// What the overlays were last published from, that a selection or an entry can change between
+    /// two updates: the ownership line, and the status of the special use areas.
+    published_ownership: Option<oa_display::core::ownership::OwnershipLine>,
+    published_sua: u64,
 }
 
 impl Presentation {
-    pub(crate) fn new(max_tracks: usize, max_flights: usize, adaptation: [u8; 32]) -> Self {
+    pub(crate) fn new(
+        max_tracks: usize,
+        max_flights: usize,
+        overlay_points: usize,
+        adaptation: [u8; 32],
+    ) -> Self {
         let capacity = Capacity {
             // Confirmed tracks and the first reports of aircraft not yet confirmed.
             tracks: max_tracks.saturating_mul(2),
@@ -253,6 +266,8 @@ impl Presentation {
             // The history dots of each track, and the areas of the inhibitions in force.
             trail_points: max_tracks.saturating_mul(oa_display::core::traffic::MAX_TRAIL),
             inhibits: dif::INHIBIT_AREAS_MAX,
+            overlays: OVERLAY_ROOM,
+            overlay_points,
         };
         Self {
             frame: PresentationFrame::with_capacity(capacity),
@@ -271,6 +286,8 @@ impl Presentation {
             last_entry: None,
             console_entries: Vec::with_capacity(ENTRY_ROOM),
             clipped_texts: 0,
+            published_ownership: None,
+            published_sua: 0,
         }
     }
 
@@ -345,6 +362,22 @@ impl Presentation {
             "presentation: inhibit points",
             &self.frame.inhibit_points,
         );
+        rows.vec(RUNTIME, "presentation: overlays", &self.frame.overlays);
+        rows.vec(
+            RUNTIME,
+            "presentation: overlay points",
+            &self.frame.overlay_points,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded overlays",
+            &self.decoded.overlays,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded overlay points",
+            &self.decoded.overlay_points,
+        );
         rows.vec(RUNTIME, "presentation: tracks", &self.frame.tracks);
         rows.vec(RUNTIME, "presentation: flights", &self.frame.flights);
         rows.vec(RUNTIME, "presentation: alerts", &self.frame.alerts);
@@ -404,8 +437,9 @@ impl RegionalRuntime {
             self.profile.max_flights,
             self.adaptation_sha256,
         );
+        let points = surv::surveillance_overlay_point_room(&self.surveillance);
         self.presentation
-            .get_or_insert_with(|| Box::new(Presentation::new(tracks, flights, adaptation)))
+            .get_or_insert_with(|| Box::new(Presentation::new(tracks, flights, points, adaptation)))
     }
 
     /// Makes the presentation frame of `frame`, the update just made. An error means the frame
@@ -416,6 +450,36 @@ impl RegionalRuntime {
             return Err("presentation missing".into());
         };
         let result = assemble(&mut p, self, frame);
+        self.presentation = Some(p);
+        result
+    }
+
+    /// Publishes the overlays again, with the frame's other sections as they were, when the
+    /// followed flight's ownership line or the status of a special use area is not what the frame
+    /// was made from. Nothing is encoded when neither changed.
+    pub(crate) fn refresh_presentation(&mut self) -> Result<(), String> {
+        let Some(mut p) = self.presentation.take() else {
+            return Ok(());
+        };
+        let ownership = surv::surveillance_ownership(&self.surveillance);
+        let sua = surv::surveillance_sua_fingerprint(&self.surveillance);
+        let result = if p.published_ownership == ownership && p.published_sua == sua {
+            Ok(())
+        } else {
+            p.frame.overlays.clear();
+            p.frame.overlay_points.clear();
+            scope_overlays(&mut p, &self.surveillance);
+            final_monitor_overlays(&mut p, self);
+            publish_overlays_done(&mut p, &self.surveillance);
+            dif::encode(&p.frame, &mut p.bytes)
+                .map(|digest| p.digest = digest)
+                .map_err(|e| e.reason().to_owned())
+                .and_then(|()| {
+                    dif::decode_into(&p.bytes, &mut p.decoded)
+                        .map(|_| ())
+                        .map_err(|e| e.reason().to_owned())
+                })
+        };
         self.presentation = Some(p);
         result
     }
@@ -510,6 +574,9 @@ fn assemble(
     lists(p, rt, frame);
     entries(p, rt, frame);
     scope_facts(p, &rt.surveillance, &input);
+    scope_overlays(p, &rt.surveillance);
+    final_monitor_overlays(p, rt);
+    publish_overlays_done(p, &rt.surveillance);
     p.digest = dif::encode(&p.frame, &mut p.bytes).map_err(|e| e.reason().to_owned())?;
     dif::decode_into(&p.bytes, &mut p.decoded).map_err(|e| e.reason().to_owned())?;
     Ok(())
@@ -527,7 +594,12 @@ impl StandalonePresentation {
     pub(crate) fn new(s: &Surveillance) -> Result<Box<Self>, String> {
         let max_tracks = surv::surveillance_max_tracks(s);
         Ok(Box::new(Self {
-            p: Presentation::new(max_tracks, 0, [0; 32]),
+            p: Presentation::new(
+                max_tracks,
+                0,
+                surv::surveillance_overlay_point_room(s),
+                [0; 32],
+            ),
             sequence: 0,
         }))
     }
@@ -537,6 +609,7 @@ impl StandalonePresentation {
         &mut self,
         s: &mut Surveillance,
         input: &ScopeIn<'_>,
+        base_ownership: Option<&OwnershipStatus>,
     ) -> Result<(), String> {
         let p = &mut self.p;
         self.sequence += 1;
@@ -564,6 +637,43 @@ impl StandalonePresentation {
         );
         scope_lists(p, s);
         scope_facts(p, s, input);
+        scope_overlays(p, s);
+        if let Some(status) = base_ownership {
+            surv::ownership_piece(
+                &mut overlay_out(p),
+                dif::OVERLAY_BASE_OWNERSHIP,
+                &OwnershipLine::from(*status),
+            );
+        }
+        p.digest = dif::encode(&p.frame, &mut p.bytes).map_err(|e| e.reason().to_owned())?;
+        dif::decode_into(&p.bytes, &mut p.decoded).map_err(|e| e.reason().to_owned())?;
+        Ok(())
+    }
+
+    /// Publishes the overlays again, keeping the base's own, when the followed flight's ownership
+    /// line or the status of a special use area is not what the frame was made from.
+    pub(crate) fn refresh(&mut self, s: &Surveillance) -> Result<(), String> {
+        let p = &mut self.p;
+        if p.published_ownership == surv::surveillance_ownership(s)
+            && p.published_sua == surv::surveillance_sua_fingerprint(s)
+        {
+            return Ok(());
+        }
+        let kept: Vec<dif::Overlay> = p
+            .frame
+            .overlays
+            .iter()
+            .filter(|o| o.kind == dif::OVERLAY_BASE_OWNERSHIP)
+            .copied()
+            .collect();
+        p.frame.overlays.clear();
+        p.frame.overlay_points.clear();
+        scope_overlays(p, s);
+        for mut o in kept {
+            o.first_point = u32::try_from(p.frame.overlay_points.len()).unwrap_or(u32::MAX);
+            p.frame.overlays.push(o);
+        }
+        publish_overlays_done(p, s);
         p.digest = dif::encode(&p.frame, &mut p.bytes).map_err(|e| e.reason().to_owned())?;
         dif::decode_into(&p.bytes, &mut p.decoded).map_err(|e| e.reason().to_owned())?;
         Ok(())
@@ -619,7 +729,13 @@ fn tracks(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
     p.codes.sort_unstable_by_key(|c| c.key);
     p.clamped.clear();
     p.clamped.extend(surv::surveillance_clamped(s));
-    for (track, &flags) in input.tracks.iter().zip(input.flags) {
+    // The raw picture (tracking failed) publishes the bare positions and none of the tracker's.
+    let raw = surv::surveillance_raw_drawn(s);
+    if raw {
+        raw_tracks(p, targets, policies);
+    }
+    let tracker_tracks = if raw { 0 } else { usize::MAX };
+    for (track, &flags) in input.tracks.iter().zip(input.flags).take(tracker_tracks) {
         let (beacon_code, beacon_state) = p
             .codes
             .binary_search_by_key(&track.address, |c| c.key)
@@ -646,7 +762,11 @@ fn tracks(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
                         .binary_search_by_key(&track.address, |p| p.address)
                         .ok()
                         .and_then(|at| policies.get(at));
-                    scope = Some(scope_target(&mut p.frame.trail_points, target, policy));
+                    let mut columns = scope_target(&mut p.frame.trail_points, target, policy);
+                    if surv::ring_eligible(s, track.address) {
+                        columns.ring = dif::RING_ELIGIBLE;
+                    }
+                    scope = Some(columns);
                 }
             }
         } else {
@@ -654,6 +774,9 @@ fn tracks(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
         }
         if p.clamped.binary_search(&track.address).is_ok() {
             doubt |= dif::DOUBT_RCAP;
+        }
+        if surv::position_doubtful(s, track.address) {
+            doubt |= dif::DOUBT_POSITION;
         }
         let age_ms = input.time_ns.saturating_sub(track.newest_source_ns) / 1_000_000;
         let reported = flags & O_HAS_ALT != 0 && track.altitude_ft != NONE_I32;
@@ -733,6 +856,47 @@ fn tracks(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
             r95_mm: dif::R95_NOT_PROVIDED,
             meas_age_ms: u32::try_from(age_ms).unwrap_or(dif::AGE_UNKNOWN),
             scope: None,
+        });
+    }
+}
+
+/// The raw positions of a frame whose tracking failed, as tracks that state a position and the
+/// columns of a bare symbol, and nothing else the engine does not hold.
+fn raw_tracks(
+    p: &mut Presentation,
+    targets: &[oa_display::core::traffic::Target],
+    policies: &[oa_display::core::traffic::TrafficBlockPolicy],
+) {
+    use oa_track_core::RADAR_KEY_BASE;
+    let room = p.frame.tracks.capacity();
+    for target in targets.iter().take(room) {
+        let policy = policies
+            .binary_search_by_key(&target.addr, |p| p.address)
+            .ok()
+            .and_then(|at| policies.get(at));
+        let scope = scope_target(&mut p.frame.trail_points, target, policy);
+        p.frame.tracks.push(dif::TrackRecord {
+            key: target.addr,
+            key_kind: if target.addr >= RADAR_KEY_BASE {
+                dif::KEY_RADAR_HANDLE
+            } else {
+                dif::KEY_ADDRESS
+            },
+            lat_e7: target.lat_e7,
+            lon_e7: target.lon_e7,
+            altitude_ft: dif::NO_ALTITUDE,
+            altitude_kind: dif::ALT_UNKNOWN,
+            east_mmps: dif::NOT_PROVIDED_I32,
+            north_mmps: dif::NOT_PROVIDED_I32,
+            vertical_rate_fpm: dif::NOT_PROVIDED_I32,
+            callsign: [b' '; 8],
+            beacon_code: dif::NO_BEACON_CODE,
+            beacon_state: dif::BEACON_NONE,
+            source_mix: dif::SOURCE_MIX_NOT_PROVIDED,
+            doubt: 0,
+            r95_mm: dif::R95_NOT_PROVIDED,
+            meas_age_ms: dif::AGE_UNKNOWN,
+            scope: Some(scope),
         });
     }
 }
@@ -1453,9 +1617,8 @@ fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &
     // The notices the engine itself raises. How many data blocks this display could not place, or
     // shortened, is the display's own count and is not published.
     if surv::surveillance_has_strip_notices(s) {
-        for (at, text) in surv::surveillance_strip_notices(s).iter().enumerate() {
-            let subject = u8::try_from(at + 1).unwrap_or(u8::MAX);
-            push_status(p, dif::STATUS_CAPACITY, subject, required, text);
+        for (subject, text) in &surv::surveillance_strip_notices(s) {
+            push_status(p, dif::STATUS_CAPACITY, *subject, required, text);
         }
     }
     if facts.isr > 0 {
@@ -1619,6 +1782,58 @@ fn coast_lists(p: &mut Presentation, s: &Surveillance) {
 }
 
 // ---- the scope's inhibit areas and facts ----
+
+/// The overlay tables of the frame being assembled.
+fn overlay_out(p: &mut Presentation) -> surv::OverlayOut<'_> {
+    surv::OverlayOut {
+        overlays: &mut p.frame.overlays,
+        points: &mut p.frame.overlay_points,
+        clipped: &mut p.clipped_texts,
+    }
+}
+
+/// The marks, outlines and notices of the picture that no record carries (section 10).
+fn scope_overlays(p: &mut Presentation, s: &Surveillance) {
+    surv::publish_overlays(s, &mut overlay_out(p));
+}
+
+/// Notes what the overlays were published from.
+fn publish_overlays_done(p: &mut Presentation, s: &Surveillance) {
+    p.published_ownership = surv::surveillance_ownership(s);
+    p.published_sua = surv::surveillance_sua_fingerprint(s);
+}
+
+/// The final monitor's markers and state, when one is configured.
+fn final_monitor_overlays(p: &mut Presentation, rt: &RegionalRuntime) {
+    if !rt.final_monitor.is_configured() || !rt.profile.surveillance.render_scope {
+        return;
+    }
+    let display = &rt.final_monitor_display;
+    let not_monitored = display.not_monitored();
+    p.frame.overlays.push(dif::Overlay {
+        kind: dif::OVERLAY_FINAL_STATE,
+        state: u8::from(matches!(
+            display.status,
+            crate::final_monitor::FinalMonitorStatus::Degraded(_)
+        )),
+        a: i32::from(not_monitored.stale),
+        b: i32::from(not_monitored.uncertain),
+        c: i32::from(not_monitored.capacity),
+        first_point: u32::try_from(p.frame.overlay_points.len()).unwrap_or(u32::MAX),
+        ..dif::Overlay::default()
+    });
+    for marker in display.markers().unwrap_or_default() {
+        p.frame.overlays.push(dif::Overlay {
+            kind: dif::OVERLAY_FINAL_MARKER,
+            state: marker.severity,
+            a: marker.lat_e7,
+            b: marker.lon_e7,
+            e: marker.address,
+            first_point: u32::try_from(p.frame.overlay_points.len()).unwrap_or(u32::MAX),
+            ..dif::Overlay::default()
+        });
+    }
+}
 
 /// The areas of the inhibitions in force, and what the picture needs that no record carries.
 fn scope_facts(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {

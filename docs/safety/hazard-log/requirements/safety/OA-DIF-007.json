@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-007",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the display drew from engine state the frame does not carry, a second reading of the engine's tables could disagree with the frame the display reports it presented, and a picture could show an alert, a mark or a notice that the published frame never stated."
+}

@@ -3,7 +3,7 @@
 use crate::frame::{
     section_required, PresentationFrame, ScopeTarget, TrackRecord, TrailPoint, SECTION_ALERTS,
     SECTION_ENTRIES, SECTION_FACTS, SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS,
-    SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS,
+    SECTION_OVERLAYS, SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS,
 };
 use crate::text::Text;
 use crate::wire::{DIGEST_AT, HEADER_LEN, MAGIC};
@@ -151,6 +151,7 @@ fn put_scope(out: &mut Vec<u8>, s: &ScopeTarget, trail_points: &[TrailPoint]) {
     put_i32(out, s.assigned_ft);
     put_i32(out, s.interim_ft);
     out.extend_from_slice(&s.owner);
+    out.push(s.ring);
     let first = usize::try_from(s.first_trail).unwrap_or(usize::MAX);
     let last = first.saturating_add(usize::from(s.trail_len));
     for p in trail_points.get(first..last).unwrap_or(&[]) {
@@ -159,7 +160,7 @@ fn put_scope(out: &mut Vec<u8>, s: &ScopeTarget, trail_points: &[TrailPoint]) {
     }
 }
 
-/// The inhibit areas and the picture facts, sections 8 and 9.
+/// The inhibit areas, the picture facts and the overlays, sections 8, 9 and 10.
 fn put_picture_sections(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<(), EncodeError> {
     section(out, SECTION_INHIBITS, frame.inhibits.len(), |out| {
         frame.inhibits.iter().try_for_each(|a| {
@@ -192,6 +193,31 @@ fn put_picture_sections(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<
             })
         })
     })?;
+    section(out, SECTION_OVERLAYS, frame.overlays.len(), |out| {
+        frame.overlays.iter().try_for_each(|o| {
+            record(out, |out| {
+                out.push(o.kind);
+                out.push(o.state);
+                put_i32(out, o.a);
+                put_i32(out, o.b);
+                put_i32(out, o.c);
+                put_i32(out, o.d);
+                put_u32(out, o.e);
+                out.extend_from_slice(&o.id);
+                out.extend_from_slice(&o.other);
+                let first = usize::try_from(o.first_point).unwrap_or(usize::MAX);
+                let last = first.saturating_add(usize::from(o.point_count));
+                let points = frame.overlay_points.get(first..last).unwrap_or(&[]);
+                // A record that names vertices the frame does not hold carries none.
+                put_u16(out, u16::try_from(points.len()).unwrap_or(0));
+                for p in points {
+                    put_i32(out, p.lat_e7);
+                    put_i32(out, p.lon_e7);
+                }
+                put_text(out, &o.text);
+            })
+        })
+    })?;
     Ok(())
 }
 
@@ -205,7 +231,7 @@ pub fn encode(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<[u8; 32], 
     put_u16(out, h.major);
     put_u16(out, h.minor);
     put_u32(out, 0);
-    put_u32(out, 9);
+    put_u32(out, 10);
     put_u64(out, h.sequence);
     put_i64(out, h.engine_time_ns);
     out.extend_from_slice(&h.build_id);

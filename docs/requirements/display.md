@@ -2437,3 +2437,12 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   points, estimate, probe and special use airspace alerts, quarantine and coast lists and the states of console entries
   are filled from the engine. An alert of a net that keeps no start has the engine time of the first update that
   published it. The list of not-provided fields is in section 7 of `docs/interface/PRESENTATION_FRAME.md`.
+- **OA-DIF-007** The reference display draws the scope from the decoded presentation frame, the adaptation and its own
+  state, and from nothing else the engine holds. What it draws is the engine's statement: the targets and blocks, the
+  alert marks, lists and banner, the position doubt of an aircraft (`POS?`), the outlines of the special use and
+  interference areas, the wake cue and converging runway marks, the 3 NM ring of an aircraft the engine states eligible,
+  the ownership line of the followed flight, the sectors the position holds, the final monitor's markers and the
+  pieces of the strip's track-loss row. What the frame does not state, the display decides for itself: where a mark
+  stands on its map, whether it fits, what it leaves out and how many data blocks it could not place. The drawing is
+  in a crate that depends on no engine crate, so the compiler refuses a drawing that reads engine state, and a change
+  of engine state that the frame does not carry moves no pixel.

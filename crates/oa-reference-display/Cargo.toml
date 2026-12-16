@@ -1,0 +1,36 @@
+[package]
+name = "oa-reference-display"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The reference display's drawing of the scope from the decoded presentation frame (OA-DIF-007)"
+
+[package.metadata.openatca]
+class = "shell"
+# role: linked into oa-regional-session.
+role = "product"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Test helpers of the drawing that the session's own tests read.
+test-support = []
+
+[lints]
+workspace = true
+
+# The drawing takes the decoded presentation frame, the adaptation and the display's own state, and
+# names no engine crate: no oa-ca, oa-safety, oa-track, oa-airspace or session type is a direct
+# dependency, and a test refuses one (OA-DIF-007).
+[dependencies]
+# The decoded presentation frame the display draws from.
+oa-display-interface = { path = "../oa-display-interface" }
+# Plain scope inputs, the display list and the raster fingerprints.
+oa-display = { path = "../oa-display" }
+# The scope's placement and build of a picture from published inputs.
+oa-scope-replay = { path = "../oa-scope-replay" }
+# The distance of a data block from the text it was moved past.
+oa-math = { path = "../oa-math" }

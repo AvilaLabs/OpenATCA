@@ -22,7 +22,7 @@ pub const LIST_FIELDS: usize = 32;
 pub const ENTRY_FIELDS: usize = 13;
 pub const ROUTE_FIELDS: usize = 41;
 /// The fields a minor 1 track record adds after the 54 of minor 0, without the trail.
-pub const TRACK_SCOPE_FIELDS: usize = 64;
+pub const TRACK_SCOPE_FIELDS: usize = 65;
 /// Most trail positions a track has.
 pub const TRAIL_MAX: usize = 16;
 /// The fields a minor 1 alert record adds after its text.
@@ -31,6 +31,8 @@ pub const ALERT_TAIL_FIELDS: usize = 3;
 pub const INHIBIT_FIELDS: usize = 1 + 8 + 8 + 1;
 /// The fields of the one facts record.
 pub const FACTS_FIELDS: usize = 8 + 8 + 4 + 4 + 4;
+/// The fields of an overlay before its vertices and its text.
+pub const OVERLAY_FIELDS: usize = 1 + 1 + 4 * 4 + 4 + 8 + 8 + 2;
 /// One route point on the wire.
 pub const ROUTE_POINT_LEN: usize = 16;
 /// One trail or inhibit vertex on the wire.
@@ -49,3 +51,5 @@ pub const INHIBIT_MAX: usize =
     RECORD_PREFIX_LEN + INHIBIT_FIELDS + 1 + TEXT_MAX + 32 * TRAIL_POINT_LEN;
 /// The facts record with its prefix.
 pub const FACTS_MAX: usize = RECORD_PREFIX_LEN + FACTS_FIELDS;
+/// An overlay at its longest, less its vertices (a frame is given room for those by count).
+pub const OVERLAY_MAX: usize = RECORD_PREFIX_LEN + OVERLAY_FIELDS + 1 + TEXT_MAX;

@@ -1,0 +1,610 @@
+//! The reference display's drawing of what the controls redraw adds over the base of the scope
+//! (row w2-73, step 1b): the special use area and interference outlines, the converging runway
+//! ghosts and wake cues, the 3 NM ring of the selected aircraft, the ownership line, the final
+//! monitor's markers and the strip's track-loss row. Each is drawn from the decoded presentation
+//! frame (`docs/interface/PRESENTATION_FRAME.md`, section 10) and from what the display holds of
+//! its own: where it stands on this map, what did not fit, and the counts of data blocks it could
+//! not place.
+//!
+//! Class: shell. Nothing here names the surveillance session or any engine crate: the source is
+//! read by a test that refuses such names (OA-DIF-007).
+
+use crate::declutter::{err, ghost_identity};
+use crate::scope::DisplayScratch;
+use crate::strip_row::{fit_row, RowParts};
+use oa_display::core::alert_markers::{
+    FinalMonitorMarker, FinalNotMonitored, MarkerStats, NO_POSITION_E7,
+};
+use oa_display::core::crda_ghosts::{append_crda_ghosts, GhostMark, MAX_GHOSTS};
+use oa_display::core::ownership::{
+    build_ownership_line_with, ownership_line_fits_with, HandoffField, OwnerField, OwnershipLine,
+    OwnershipPhase,
+};
+use oa_display::core::profile::TextSizes;
+use oa_display::core::status_strip::StatusStripRow;
+use oa_display::core::traffic::targets_columns;
+use oa_display::core::wake_cue::{append_wake_cues, CueMark, CueState, MAX_CUES};
+use oa_display_interface as dif;
+use oa_scope_replay::frame::Replay;
+
+/// The radius of the selected aircraft's 3 NM ring, tenths of a nautical mile.
+const RING_TENTHS_NM: u16 = 30;
+
+/// The overlays of one kind, in the frame's order.
+fn overlays_of(
+    frame: &dif::PresentationFrame,
+    kind: u8,
+) -> impl Iterator<Item = &dif::Overlay> + '_ {
+    frame.overlays.iter().filter(move |o| o.kind == kind)
+}
+
+/// The vertices of an overlay, as the frame's pool holds them.
+fn vertices_of<'a>(
+    frame: &'a dif::PresentationFrame,
+    overlay: &dif::Overlay,
+) -> &'a [dif::TrailPoint] {
+    let first = usize::try_from(overlay.first_point).unwrap_or(usize::MAX);
+    first
+        .checked_add(usize::from(overlay.point_count))
+        .and_then(|end| frame.overlay_points.get(first..end))
+        .unwrap_or(&[])
+}
+
+/// The text of an overlay's strip piece of `piece`, when the frame has one.
+fn strip_text(frame: &dif::PresentationFrame, piece: u8) -> Option<&str> {
+    overlays_of(frame, dif::OVERLAY_STRIP)
+        .find(|o| o.state == piece)
+        .map(|o| o.text.as_str())
+}
+
+/// The names of a strip piece, in the engine's order.
+fn strip_names(frame: &dif::PresentationFrame, piece: u8) -> Vec<String> {
+    overlays_of(frame, dif::OVERLAY_STRIP)
+        .filter(|o| o.state == piece)
+        .map(|o| o.text.as_str().to_owned())
+        .collect()
+}
+
+/// The outlines of the active special use areas and of the interference areas the position check
+/// lists, under the traffic. A frame with none draws none.
+pub fn append_outlines(
+    scope: &mut Replay,
+    scratch: &mut DisplayScratch,
+    frame: &dif::PresentationFrame,
+) -> Result<(), String> {
+    for overlay in overlays_of(frame, dif::OVERLAY_SUA_RING) {
+        scratch.outline.clear();
+        scratch.outline.extend(
+            vertices_of(frame, overlay)
+                .iter()
+                .map(|p| (p.lat_e7, p.lon_e7)),
+        );
+        oa_display::core::sua_outline::append_sua_outline(
+            &mut scope.list,
+            &scope.view.proj,
+            &scratch.outline,
+        )
+        .map_err(err)?;
+    }
+    for overlay in overlays_of(frame, dif::OVERLAY_INTERFERENCE) {
+        scratch.outline.clear();
+        scratch.outline.extend(
+            vertices_of(frame, overlay)
+                .iter()
+                .map(|p| (p.lat_e7, p.lon_e7)),
+        );
+        oa_display::core::sua_outline::append_interference_outline(
+            &mut scope.list,
+            &scope.view.proj,
+            &scratch.outline,
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+/// The converging runway ghosts, labelled from the target each aircraft draws, and the row's text
+/// with the count outside the picture.
+pub fn append_ghosts(
+    scope: &mut Replay,
+    scratch: &mut DisplayScratch,
+    frame: &dif::PresentationFrame,
+) -> Result<(), String> {
+    let status = strip_text(frame, dif::STRIP_CRDA);
+    scratch.crda_notice = None;
+    let ghosts = overlays_of(frame, dif::OVERLAY_GHOST).count();
+    if ghosts == 0 {
+        scratch.crda_notice = status.map(str::to_owned);
+        return Ok(());
+    }
+    let mut marks = [GhostMark {
+        lat_e7: 0,
+        lon_e7: 0,
+        label: "",
+    }; MAX_GHOSTS];
+    let targets = targets_columns(&scope.set);
+    let mut labels = [oa_display::core::text::text_new(); MAX_GHOSTS];
+    for (label, overlay) in labels
+        .iter_mut()
+        .zip(overlays_of(frame, dif::OVERLAY_GHOST))
+    {
+        *label = ghost_identity(&targets, overlay.e);
+    }
+    for ((slot, label), overlay) in marks
+        .iter_mut()
+        .zip(&labels)
+        .zip(overlays_of(frame, dif::OVERLAY_GHOST))
+    {
+        *slot = GhostMark {
+            lat_e7: overlay.a,
+            lon_e7: overlay.b,
+            label: oa_display::core::text::text_str(label),
+        };
+    }
+    let stats = append_crda_ghosts(
+        &mut scope.list,
+        &scope.view.proj,
+        marks.get(..ghosts).unwrap_or(&marks),
+    )
+    .map_err(err)?;
+    scratch.crda_notice = match (status, stats.off_picture) {
+        (Some(text), 0) => Some(text.to_owned()),
+        (Some(text), n) => Some(format!("{text} OFF PICTURE {n}")),
+        (None, 0) => None,
+        (None, n) => Some(format!("CRDA {ghosts} GHOSTS, 0 NOT DRAWN OFF PICTURE {n}")),
+    };
+    Ok(())
+}
+
+/// The state of a wake cue as the frame states it.
+fn cue_state(state: u8) -> CueState {
+    match state & 0x7F {
+        0 => CueState::Normal,
+        1 => CueState::Caution,
+        _ => CueState::Alert,
+    }
+}
+
+/// The wake cues, and the row's text: the status of the frame, or the count of cues with none not
+/// drawn when the frame had nothing to say, then the cues off the picture and the cues drawn
+/// without figures.
+pub fn append_wake(
+    scope: &mut Replay,
+    scratch: &mut DisplayScratch,
+    frame: &dif::PresentationFrame,
+) -> Result<(), String> {
+    let status = strip_text(frame, dif::STRIP_WAKE);
+    scratch.wake_notice = None;
+    let cues = overlays_of(frame, dif::OVERLAY_WAKE_CUE).count();
+    if cues == 0 {
+        scratch.wake_notice = status.map(str::to_owned);
+        return Ok(());
+    }
+    let mut marks = [CueMark {
+        from_lat_e7: 0,
+        from_lon_e7: 0,
+        to_lat_e7: 0,
+        to_lon_e7: 0,
+        state: CueState::Normal,
+        predicted: false,
+        gap_tenths_nm: 0,
+        required_tenths_nm: 0,
+    }; MAX_CUES];
+    for (slot, overlay) in marks
+        .iter_mut()
+        .zip(overlays_of(frame, dif::OVERLAY_WAKE_CUE))
+    {
+        *slot = CueMark {
+            from_lat_e7: overlay.a,
+            from_lon_e7: overlay.b,
+            to_lat_e7: overlay.c,
+            to_lon_e7: overlay.d,
+            state: cue_state(overlay.state),
+            predicted: overlay.state & 0x80 != 0,
+            gap_tenths_nm: (overlay.e & 0xFFFF) as u16,
+            required_tenths_nm: (overlay.e >> 16) as u16,
+        };
+    }
+    // The cues past the room are counted by the drawing, not here.
+    let stats = append_wake_cues(
+        &mut scope.list,
+        &scope.view.proj,
+        marks.get(..cues).unwrap_or(&marks),
+    )
+    .map_err(err)?;
+    let said = status.is_some() || stats.off_picture > 0 || stats.figures_not_placed > 0;
+    scratch.wake_notice = said.then(|| {
+        let mut text =
+            status.map_or_else(|| format!("WAKE {cues} CUES, 0 NOT DRAWN"), str::to_owned);
+        if stats.off_picture > 0 {
+            text.push_str(&format!(" OFF PICTURE {}", stats.off_picture));
+        }
+        if stats.figures_not_placed > 0 {
+            text.push_str(&format!(" FIGURES NOT PLACED {}", stats.figures_not_placed));
+        }
+        text
+    });
+    Ok(())
+}
+
+/// The 3 NM ring of the selected aircraft, only where the engine states 3 NM separation applies to
+/// it: inside a 3 NM area and eligible (OA-DSP-140). An aircraft marked ISR has no ring.
+pub fn append_selected_ring(
+    scope: &mut Replay,
+    frame: &dif::PresentationFrame,
+    selected: Option<u32>,
+) -> Result<(), String> {
+    let Some(address) = selected else {
+        return Ok(());
+    };
+    let eligible = frame
+        .tracks
+        .iter()
+        .find(|t| t.key == address)
+        .and_then(|t| t.scope.as_ref())
+        .is_some_and(|s| s.ring & dif::RING_ELIGIBLE != 0);
+    if eligible {
+        oa_display::core::ctl_tools::append_halo(
+            &mut scope.list,
+            &scope.view.proj,
+            &targets_columns(&scope.set),
+            address,
+            RING_TENTHS_NM,
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+/// The ownership line the frame states for the flight the controller follows.
+fn ownership_line(overlay: &dif::Overlay) -> OwnershipLine {
+    if overlay.state == 1 {
+        return OwnershipLine::NotInView {
+            callsign: overlay.id,
+        };
+    }
+    let mut unit = [0u8; 8];
+    for (slot, byte) in unit.iter_mut().zip(overlay.text.as_str().bytes()) {
+        *slot = byte;
+    }
+    let owner = match overlay.a {
+        0 => OwnerField::Stated(overlay.other),
+        1 => OwnerField::Doubtful(Some(overlay.other)),
+        2 => OwnerField::Doubtful(None),
+        _ => OwnerField::Unstated,
+    };
+    let handoff = match overlay.b {
+        0 => HandoffField::Doubtful,
+        2 => HandoffField::Phase(OwnershipPhase::Offered { to: unit }),
+        3 => HandoffField::Phase(OwnershipPhase::Accepted { by: unit }),
+        4 => HandoffField::Phase(OwnershipPhase::StaleOffer { to: unit }),
+        _ => HandoffField::Phase(OwnershipPhase::Current),
+    };
+    OwnershipLine::Flight {
+        callsign: overlay.id,
+        owner,
+        handoff,
+    }
+}
+
+/// The status of the ownership line a picture is finished with, drawn with the base.
+pub fn base_ownership(
+    frame: &dif::PresentationFrame,
+) -> Option<oa_display::core::ownership::OwnershipStatus> {
+    let overlay = overlays_of(frame, dif::OVERLAY_BASE_OWNERSHIP).next()?;
+    match ownership_line(overlay) {
+        OwnershipLine::Flight {
+            callsign,
+            owner: OwnerField::Stated(current_owner),
+            handoff: HandoffField::Phase(phase),
+        } => Some(oa_display::core::ownership::OwnershipStatus {
+            callsign,
+            current_owner,
+            phase,
+        }),
+        _ => None,
+    }
+}
+
+/// The selected flight's ownership line. A line that does not fit, or whose identifiers the
+/// display cannot draw, is left out and counted in `clipped`, never an error.
+pub fn draw_ownership(
+    scope: &mut Replay,
+    sizes: &TextSizes,
+    frame: &dif::PresentationFrame,
+    clipped: &mut bool,
+) -> Result<(), String> {
+    *clipped = false;
+    let Some(overlay) = overlays_of(frame, dif::OVERLAY_OWNERSHIP).next() else {
+        return Ok(());
+    };
+    let line = ownership_line(overlay);
+    match ownership_line_fits_with(&scope.view.proj, &line, sizes) {
+        Ok(true) => {
+            build_ownership_line_with(&mut scope.list, &scope.view.proj, &line, sizes)
+                .map_err(err)?;
+        }
+        Ok(false) => *clipped = true,
+        Err(_) => {}
+    }
+    Ok(())
+}
+
+/// The final monitor's heading, markers and labels, when the frame carries its state. `budget` is
+/// the most markers the display's list rows are reserved for.
+pub fn append_final_monitor(
+    scope: &mut Replay,
+    scratch: &mut DisplayScratch,
+    sizes: &TextSizes,
+    frame: &dif::PresentationFrame,
+    budget: usize,
+) -> Result<Option<MarkerStats>, String> {
+    let Some(state) = overlays_of(frame, dif::OVERLAY_FINAL_STATE).next() else {
+        return Ok(None);
+    };
+    scratch.final_markers.clear();
+    scratch
+        .final_markers
+        .extend(
+            overlays_of(frame, dif::OVERLAY_FINAL_MARKER).map(|o| FinalMonitorMarker {
+                address: o.e,
+                lat_e7: o.a,
+                lon_e7: o.b,
+                severity: o.state,
+                position_known: u8::from(o.a != NO_POSITION_E7),
+                reserved: [0; 2],
+            }),
+        );
+    let count = |value: i32| u16::try_from(value).unwrap_or(u16::MAX);
+    oa_display::core::alert_markers::append_final_monitor_frame_counted_with(
+        &mut scope.list,
+        &scope.view.proj,
+        &scratch.final_markers,
+        state.state == 1,
+        FinalNotMonitored {
+            stale: count(state.a),
+            uncertain: count(state.b),
+            capacity: count(state.c),
+        },
+        budget,
+        sizes,
+    )
+    .map(Some)
+    .map_err(err)
+}
+
+// ---- the strip ----
+
+/// Draws `text` on the strip row `row`, within the rendered frame.
+fn push_strip_notice(
+    scope: &mut Replay,
+    sizes: &TextSizes,
+    row: StatusStripRow,
+    text: &str,
+) -> Result<(), String> {
+    let placement = oa_display::core::status_strip::regional_status_plan_with(sizes)
+        .map_err(err)?
+        .row(row)
+        .ok_or("status notice row is unavailable")?;
+    let bounds = placement.bounds_for(text).map_err(err)?;
+    let right = u32::try_from(bounds.x1).map_err(|_| "status notice right edge")?;
+    let bottom = u32::try_from(bounds.y1).map_err(|_| "status notice bottom edge")?;
+    if bounds.x0 < 0 || bounds.y0 < 0 || right > scope.spec.width || bottom > scope.spec.height {
+        return Err("status notice exceeds the rendered frame bounds".into());
+    }
+    oa_display::core::list::push_text(
+        &mut scope.list,
+        (placement.x_px() * 16, placement.y_px() * 16),
+        placement.size(),
+        oa_display::core::list::ALIGN_LEFT,
+        placement.colour(),
+        placement.layer(),
+        text,
+    )
+    .map_err(err)
+}
+
+/// The controls in force, drawn right-aligned on the strip's mode row, in the alert colour: the
+/// mode label is at most 77 characters from the left margin and the notice at most 40 from the
+/// right, so the two never meet at the 962 px minimum width (checked by the strip test).
+fn push_alert_controls_notice(
+    scope: &mut Replay,
+    sizes: &TextSizes,
+    frame: &dif::PresentationFrame,
+) -> Result<(), String> {
+    let Some(text) = strip_text(frame, dif::STRIP_CONTROLS) else {
+        return Ok(());
+    };
+    let placement = oa_display::core::status_strip::regional_status_plan_with(sizes)
+        .map_err(err)?
+        .row(StatusStripRow::Mode)
+        .ok_or("status notice row is unavailable")?;
+    let width = i32::try_from(scope.spec.width).map_err(|_| "frame width")?;
+    let right = width.checked_sub(8).ok_or("frame width")?;
+    oa_display::core::list::push_text(
+        &mut scope.list,
+        (right * 16, placement.y_px() * 16),
+        placement.size(),
+        oa_display::core::list::ALIGN_RIGHT,
+        oa_display::core::palette::ALERT,
+        placement.layer(),
+        text,
+    )
+    .map_err(err)
+}
+
+/// The statuses of kind `kind` of the frame, in its ranking.
+fn statuses_of(
+    frame: &dif::PresentationFrame,
+    kind: u8,
+) -> impl Iterator<Item = &dif::StatusRecord> + '_ {
+    frame.statuses.iter().filter(move |s| s.kind == kind)
+}
+
+/// The lines that lead the track-loss row, each only when it applies: the stopped input log, the
+/// log behind, the alert ends not on the chain, and the point-out ends not on the chain.
+fn lead_lines(frame: &dif::PresentationFrame) -> Vec<String> {
+    [
+        dif::STATUS_LOG_STOPPED,
+        dif::STATUS_LOG_BEHIND,
+        dif::STATUS_ALERT_END_NOT_AUDITED,
+        dif::STATUS_POINTOUT_NOT_RECORDED,
+    ]
+    .iter()
+    .flat_map(|&kind| statuses_of(frame, kind))
+    .map(|s| s.text.as_str().to_owned())
+    .collect()
+}
+
+/// The track-loss row's text with the log-stopped line and the alert-end line in it, each only
+/// when it applies. The alert-track-lost line and these lines are never dropped; when the row is
+/// full the other notices give way, last first. If it is still too long, the alert-track-lost line
+/// goes first and the cut falls on the log lines, never on a lost alert before them.
+pub fn loss_row_with_lead_lines(
+    lead: &[String],
+    isr: Option<&str>,
+    lost: Option<&str>,
+    loss: &[String],
+    max: usize,
+) -> String {
+    let keep_first = |text: &str| lost == Some(text);
+    let mut parts: Vec<&str> = loss.iter().map(String::as_str).collect();
+    let joined = |parts: &[&str]| {
+        let mut all: Vec<&str> = lead.iter().map(String::as_str).collect();
+        all.extend(isr);
+        all.extend_from_slice(parts);
+        all.join(" | ")
+    };
+    while joined(&parts).len() > max {
+        match parts.iter().rposition(|part| !keep_first(part)) {
+            Some(index) => {
+                parts.remove(index);
+            }
+            None => break,
+        }
+    }
+    let mut text = joined(&parts);
+    if text.len() > max {
+        parts.extend(isr);
+        parts.extend(lead.iter().map(String::as_str));
+        text = parts.join(" | ");
+        text.truncate(max);
+    }
+    text
+}
+
+/// What the display counted of its own this draw: the data blocks it could not place and the
+/// ones it shortened.
+// A7.2: cold struct, one per frame.
+#[derive(Clone, Copy)]
+pub struct BlockNotices {
+    pub not_placed: usize,
+    pub decluttered: usize,
+}
+
+/// The strip's notices: the data-block row, the controls on the mode row and the track-loss row,
+/// from the pieces the frame states and the counts the display made.
+pub fn append_strip_notices(
+    scope: &mut Replay,
+    scratch: &DisplayScratch,
+    sizes: &TextSizes,
+    frame: &dif::PresentationFrame,
+    blocks: BlockNotices,
+) -> Result<(), String> {
+    push_alert_controls_notice(scope, sizes, frame)?;
+    let data_block = if blocks.not_placed > 0 {
+        let notice = oa_display::core::status_strip::data_block_notice_text(blocks.not_placed)
+            .map_err(err)?;
+        Some(oa_display::core::text::text_str(&notice).to_owned())
+    } else {
+        None
+    };
+    let mut loss = Vec::new();
+    let mut lost: Option<&str> = None;
+    for status in statuses_of(frame, dif::STATUS_CAPACITY) {
+        loss.push(status.text.as_str().to_owned());
+        if status.subject == 3 {
+            lost = Some(status.text.as_str());
+        }
+    }
+    if blocks.decluttered > 0 {
+        let notice = oa_display::core::status_strip::declutter_notice_text(blocks.decluttered)
+            .map_err(err)?;
+        loss.push(oa_display::core::text::text_str(&notice).to_owned());
+    }
+    if let Some(text) = data_block {
+        push_strip_notice(scope, sizes, StatusStripRow::DataBlockOmitted, &text)?;
+    }
+    let max = oa_display::core::status_strip::regional_status_plan_with(sizes)
+        .map_err(err)?
+        .row(StatusStripRow::TrackLoss)
+        .ok_or("track-loss notice row is unavailable")?
+        .max_chars();
+    let route = crate::route_status::RouteStatus {
+        raised: strip_names(frame, dif::STRIP_ROUTE_RAISED_NAME),
+        changed: strip_names(frame, dif::STRIP_ROUTE_CHANGED_NAME),
+        put_off: overlays_of(frame, dif::OVERLAY_STRIP)
+            .find(|o| o.state == dif::STRIP_ROUTE_PUT_OFF)
+            .map_or(0, |o| u32::try_from(o.a).unwrap_or(0)),
+    };
+    let alt = strip_names(frame, dif::STRIP_ALT_NAME);
+    // After the stop lines and before every other notice, and never dropped or cut by the row's
+    // fit: a track held at 5 NM must stay on screen.
+    let isr = statuses_of(frame, dif::STATUS_ISR)
+        .next()
+        .map(|s| s.text.as_str());
+    let crda_text = scratch.crda_notice.as_deref();
+    let wake_text = scratch.wake_notice.as_deref();
+    let codes_text = strip_text(frame, dif::STRIP_NO_CODE);
+    let hold = strip_text(frame, dif::STRIP_HOLDS);
+    let lead = lead_lines(frame);
+    // A raised ALT or RTE line or the holds notice: one rule fits the whole row (strip_row.rs).
+    if !alt.is_empty()
+        || !route.raised.is_empty()
+        || hold.is_some()
+        || crda_text.is_some()
+        || wake_text.is_some()
+        || codes_text.is_some()
+    {
+        let text = fit_row(
+            &RowParts {
+                lead,
+                isr,
+                alt: &alt,
+                route: &route,
+                hold,
+                // The ghosts' status and then the flights without a code are the last parts and may
+                // always give way.
+                rest: loss
+                    .iter()
+                    .map(|part| (part.clone(), lost == Some(part.as_str())))
+                    .chain(crda_text.map(|text| (text.to_owned(), false)))
+                    .chain(wake_text.map(|text| (text.to_owned(), false)))
+                    .chain(codes_text.map(|text| (text.to_owned(), false)))
+                    .collect(),
+            },
+            max,
+        );
+        return push_strip_notice(scope, sizes, StatusStripRow::TrackLoss, &text);
+    }
+    // The route lines that may give way (ended, put off) lead the row, fitted to what the lead
+    // lines leave.
+    let lead_len: usize = lead.iter().map(|line| line.len() + 3).sum::<usize>()
+        + isr.map_or(0, |text| text.len() + 3);
+    let route_lines = route.lines(max.saturating_sub(lead_len));
+    let routed = !route_lines.is_empty();
+    loss.splice(0..0, route_lines);
+    if !lead.is_empty() || isr.is_some() {
+        let text = loss_row_with_lead_lines(&lead, isr, lost, &loss, max);
+        push_strip_notice(scope, sizes, StatusStripRow::TrackLoss, &text)?;
+    } else if !loss.is_empty() {
+        let mut text = loss.join(" | ");
+        if statuses_of(frame, dif::STATUS_CAPACITY).any(|s| s.subject == 1) || routed {
+            // The refused-input line leads the row and the row is cut to its width, so a refusal
+            // can never push the frame past its bounds.
+            text.truncate(max);
+        }
+        push_strip_notice(scope, sizes, StatusStripRow::TrackLoss, &text)?;
+    }
+    Ok(())
+}

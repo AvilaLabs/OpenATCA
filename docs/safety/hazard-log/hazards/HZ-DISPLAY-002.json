@@ -121,7 +121,7 @@
     },
     {
       "requirement_id": "OA-DSP-128",
-      "file": "tools/oa-regional-session/src/block_marks.rs",
+      "file": "crates/oa-reference-display/src/block_marks.rs",
       "test_name": "the_marks_of_a_position_follow_the_sectors_it_holds"
     },
     {

@@ -3,18 +3,18 @@
 
 use crate::encode::frame_digest;
 use crate::frame::{
-    AlertRecord, EntryResult, FlightRecord, InhibitArea, ListRow, PictureFacts, PresentationFrame,
-    RoutePoint, RouteRecord, ScopeTarget, StatusRecord, TrackRecord, TrailPoint, ALT_REPORTED,
-    INTERFACE_MAJOR, KEY_RADAR_HANDLE, SECTION_ALERTS, SECTION_ENTRIES, SECTION_FACTS,
-    SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS, SECTION_ROUTES, SECTION_STATUS,
-    SECTION_TRACKS,
+    AlertRecord, EntryResult, FlightRecord, InhibitArea, ListRow, Overlay, PictureFacts,
+    PresentationFrame, RoutePoint, RouteRecord, ScopeTarget, StatusRecord, TrackRecord, TrailPoint,
+    ALT_REPORTED, INTERFACE_MAJOR, KEY_RADAR_HANDLE, SECTION_ALERTS, SECTION_ENTRIES,
+    SECTION_FACTS, SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS, SECTION_OVERLAYS,
+    SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS,
 };
 use crate::text::Text;
 use crate::wire::{
     ALERT_FIELDS, ALERT_TAIL_FIELDS, DIGEST_AT, ENTRY_FIELDS, FACTS_FIELDS, FLIGHT_FIELDS,
-    HEADER_LEN, INHIBIT_FIELDS, LIST_FIELDS, MAGIC, RECORD_PREFIX_LEN, ROUTE_FIELDS,
-    ROUTE_POINT_LEN, SECTION_HEADER_LEN, STATUS_FIELDS, TRACK_FIELDS, TRACK_SCOPE_FIELDS,
-    TRAIL_MAX, TRAIL_POINT_LEN,
+    HEADER_LEN, INHIBIT_FIELDS, LIST_FIELDS, MAGIC, OVERLAY_FIELDS, RECORD_PREFIX_LEN,
+    ROUTE_FIELDS, ROUTE_POINT_LEN, SECTION_HEADER_LEN, STATUS_FIELDS, TRACK_FIELDS,
+    TRACK_SCOPE_FIELDS, TRAIL_MAX, TRAIL_POINT_LEN,
 };
 
 /// Why a display cannot take the frame as written by an engine of this interface.
@@ -246,6 +246,7 @@ pub fn decode_into(bytes: &[u8], frame: &mut PresentationFrame) -> Result<Decode
             SECTION_ROUTES => routes(tag, &mut body, frame)?,
             SECTION_INHIBITS => inhibits(tag, &mut body, frame)?,
             SECTION_FACTS => facts(tag, &mut body, frame)?,
+            SECTION_OVERLAYS => overlays(tag, &mut body, frame)?,
             _ if flags & 1 == 1 => {
                 return Err(DecodeError::InterfaceVersionNotSupported(
                     VersionReason::UnknownRequiredSection { tag },
@@ -334,6 +335,7 @@ fn tracks(
                 assigned_ft: r.i32().ok_or(short(tag))?,
                 interim_ft: r.i32().ok_or(short(tag))?,
                 owner: r.array().ok_or(short(tag))?,
+                ring: r.u8().ok_or(short(tag))?,
                 first_trail: 0,
             };
             if usize::from(s.trail_len) > TRAIL_MAX {
@@ -447,6 +449,66 @@ fn inhibits(
         }
         area.label = r.text().map_err(|f| text_error(tag, f))?;
         frame.inhibits.push(area);
+    }
+    if body.left() > 0 {
+        return Err(DecodeError::SectionTrailingBytes { tag });
+    }
+    Ok(())
+}
+
+/// Reads the overlays section: each record's fields, its vertices (which go to the frame's pool)
+/// and its text.
+fn overlays(
+    tag: u16,
+    body: &mut Reader<'_>,
+    frame: &mut PresentationFrame,
+) -> Result<(), DecodeError> {
+    let count = body.u32().ok_or(DecodeError::RecordTooShort { tag })?;
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    if count > body.left() / RECORD_PREFIX_LEN {
+        return Err(DecodeError::CountExceedsBody { tag });
+    }
+    for _ in 0..count {
+        let len = body.u16().ok_or(DecodeError::RecordOverrun { tag })?;
+        let rec = body
+            .take(usize::from(len))
+            .ok_or(DecodeError::RecordOverrun { tag })?;
+        let mut r = Reader::new(rec);
+        if r.left() < OVERLAY_FIELDS + 1 {
+            return Err(short(tag));
+        }
+        let mut o = Overlay {
+            kind: r.u8().ok_or(short(tag))?,
+            state: r.u8().ok_or(short(tag))?,
+            a: r.i32().ok_or(short(tag))?,
+            b: r.i32().ok_or(short(tag))?,
+            c: r.i32().ok_or(short(tag))?,
+            d: r.i32().ok_or(short(tag))?,
+            e: r.u32().ok_or(short(tag))?,
+            id: r.array().ok_or(short(tag))?,
+            other: r.array().ok_or(short(tag))?,
+            first_point: 0,
+            point_count: r.u16().ok_or(short(tag))?,
+            text: crate::text::Text::EMPTY,
+        };
+        if usize::from(o.point_count) > crate::frame::OVERLAY_POINTS_MAX {
+            return Err(DecodeError::ValueOutOfRange {
+                tag,
+                field: "point_count",
+            });
+        }
+        if usize::from(o.point_count) > r.left() / TRAIL_POINT_LEN {
+            return Err(short(tag));
+        }
+        o.first_point = u32::try_from(frame.overlay_points.len()).unwrap_or(u32::MAX);
+        for _ in 0..o.point_count {
+            frame.overlay_points.push(TrailPoint {
+                lat_e7: r.i32().ok_or(short(tag))?,
+                lon_e7: r.i32().ok_or(short(tag))?,
+            });
+        }
+        o.text = r.text().map_err(|f| text_error(tag, f))?;
+        frame.overlays.push(o);
     }
     if body.left() > 0 {
         return Err(DecodeError::SectionTrailingBytes { tag });

@@ -39,7 +39,8 @@
     "OA-DIF-003",
     "OA-DIF-004",
     "OA-DIF-005",
-    "OA-DIF-006"
+    "OA-DIF-006",
+    "OA-DIF-007"
   ],
   "source_refs": [
     {
@@ -574,6 +575,41 @@
       "requirement_id": "OA-DIF-001",
       "file": "crates/oa-display-interface/tests/codec.rs",
       "test_name": "a_route_that_names_more_points_than_it_has_is_refused"
+    },
+    {
+      "requirement_id": "OA-DIF-007",
+      "file": "tools/oa-regional-session/src/surveillance/tests/frame_boundary_tests.rs",
+      "test_name": "a_change_of_engine_state_the_frame_does_not_carry_moves_no_pixel"
+    },
+    {
+      "requirement_id": "OA-DIF-007",
+      "file": "tools/oa-regional-session/src/surveillance/tests/frame_boundary_tests.rs",
+      "test_name": "a_change_of_a_frame_field_the_display_draws_moves_pixels"
+    },
+    {
+      "requirement_id": "OA-DIF-006",
+      "file": "crates/oa-reference-display/tests/boundary.rs",
+      "test_name": "the_drawing_depends_on_no_engine_crate"
+    },
+    {
+      "requirement_id": "OA-DIF-006",
+      "file": "crates/oa-reference-display/tests/boundary.rs",
+      "test_name": "the_drawing_source_names_nothing_of_the_engine"
+    },
+    {
+      "requirement_id": "OA-DIF-007",
+      "file": "crates/oa-reference-display/tests/boundary.rs",
+      "test_name": "the_drawing_depends_on_no_engine_crate"
+    },
+    {
+      "requirement_id": "OA-DIF-007",
+      "file": "crates/oa-reference-display/tests/boundary.rs",
+      "test_name": "the_drawing_source_names_nothing_of_the_engine"
+    },
+    {
+      "requirement_id": "OA-DIF-007",
+      "file": "crates/oa-reference-display/tests/boundary.rs",
+      "test_name": "the_base_and_the_controls_are_drawn_from_the_decoded_frame"
     }
   ],
   "proof_refs": []

@@ -29,7 +29,9 @@ Message numbers (MSG-nnn) live only in docs/operations/messages.toml. A display 
 text, so the text is the only key it has.
 
 The subsystem pictures (Mode C intruder, converging runways, wake cue, holds, sectors, sign-in,
-special use airspace, point-outs, raw fallback) are separate accessors, not part of the frame.
+special use airspace, point-outs, raw fallback) reach the frame as overlays (section 10), strip
+statuses and, for the raw picture, bare tracks; the reference display reads them there and nowhere
+else (OA-DIF-007).
 
 ## The rule
 

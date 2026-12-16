@@ -14,7 +14,7 @@
 //! 4. the lost-alert line, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order,
 //!    cut at the row's end, so the cut falls on the log lines first.
 
-use crate::route_conform::{names_line, RouteStatus, NAMES_SHOWN};
+use crate::route_status::{names_line, RouteStatus, NAMES_SHOWN};
 
 /// One text of the row and whether it may be dropped.
 struct Part<'a> {
@@ -23,7 +23,7 @@ struct Part<'a> {
 }
 
 /// What the row is made of.
-pub(crate) struct RowParts<'a> {
+pub struct RowParts<'a> {
     /// The log-stopped and alert-end-not-audited lines.
     pub lead: Vec<String>,
     /// The ISR count (OA-DSP-140): directly after the lead lines, never dropped or cut by the fit.
@@ -39,7 +39,7 @@ pub(crate) struct RowParts<'a> {
 }
 
 /// The row's text, at most `max` characters.
-pub(crate) fn fit_row(parts: &RowParts<'_>, max: usize) -> String {
+pub fn fit_row(parts: &RowParts<'_>, max: usize) -> String {
     let (mut alt_shown, mut rte_shown) = (
         parts.alt.len().min(NAMES_SHOWN),
         parts.route.raised.len().min(NAMES_SHOWN),
