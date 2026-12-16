@@ -4,9 +4,8 @@ name: mutation follow-up
 # around alerts first. The crates whose survivors do block are in ci.yml's mutation jobs, and
 # .github/scripts/mutants_run.sh holds both lists.
 # A manual run takes the full commit SHA to compare with.
+# Mutation tests and proofs wait until the rows are done (Connor, 16 Dec 2026); manual runs stay.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       base:
