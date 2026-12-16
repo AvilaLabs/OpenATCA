@@ -625,24 +625,48 @@ fn digits(text: &str, max_len: usize) -> Option<u16> {
 /// A positive full hexadecimal aircraft address (24 bits and the non-ICAO flag).
 pub fn parse_address(text: &str, verb: &str) -> Result<u32, String> {
     let text = text.strip_prefix("0x").unwrap_or(text);
-    match u32::from_str_radix(text, 16) {
-        Ok(a) if a != 0 && a <= 0x01ff_ffff => Ok(a),
-        _ => Err(format!(
+    check_address(u32::from_str_radix(text, 16).unwrap_or(0), verb)
+}
+
+/// The rule for an aircraft address, whether read from typed text or carried in a request: positive
+/// and within 24 bits and the non-ICAO flag.
+pub fn check_address(address: u32, verb: &str) -> Result<u32, String> {
+    if address != 0 && address <= 0x01ff_ffff {
+        Ok(address)
+    } else {
+        Err(format!(
             "{verb} requires a positive full hexadecimal address"
-        )),
+        ))
     }
 }
+
+/// The largest latitude and longitude of a fixed point, in whole degrees.
+pub const POINT_LAT_LIMIT_DEG: i32 = 90;
+pub const POINT_LON_LIMIT_DEG: i32 = 180;
+
+/// The rule for a fixed point in 1e-7 degrees, whether read from typed text or carried in a request.
+pub fn point_in_range(lat_e7: i32, lon_e7: i32) -> bool {
+    lat_e7.unsigned_abs() <= POINT_LAT_LIMIT_DEG.unsigned_abs() * 10_000_000
+        && lon_e7.unsigned_abs() <= POINT_LON_LIMIT_DEG.unsigned_abs() * 10_000_000
+}
+
+/// The refusal for a fixed point that is not decimal degrees within range.
+pub const RBL_POINT_TEXT: &str = "RBL point must be lat,lon in decimal degrees";
 
 /// A target address, or a fixed point as `lat,lon` in decimal degrees.
 fn parse_anchor(text: &str) -> Result<Anchor, String> {
     let Some((lat, lon)) = text.split_once(',') else {
         return Ok(Anchor::Target(parse_address(text, "RBL")?));
     };
-    let bad = || "RBL point must be lat,lon in decimal degrees".to_owned();
+    let bad = || RBL_POINT_TEXT.to_owned();
+    // Read to the widest an i32 of 1e-7 degrees holds; the range of a point is `point_in_range`.
     let (lat_e7, lon_e7) = (
-        parse_degrees_e7(lat, 90).ok_or_else(bad)?,
-        parse_degrees_e7(lon, 180).ok_or_else(bad)?,
+        parse_degrees_e7(lat, 214).ok_or_else(bad)?,
+        parse_degrees_e7(lon, 214).ok_or_else(bad)?,
     );
+    if !point_in_range(lat_e7, lon_e7) {
+        return Err(bad());
+    }
     Ok(Anchor::Point { lat_e7, lon_e7 })
 }
 
@@ -708,13 +732,16 @@ fn parse_unit_name(text: &str) -> Result<[u8; 8], String> {
 }
 
 fn parse_unit(text: &str) -> Result<u32, String> {
-    let unit = text
-        .parse::<u32>()
-        .map_err(|_| "handoff unit must be 1 or 2")?;
-    if !(1..=2).contains(&unit) {
-        return Err("handoff unit must be 1 or 2".into());
+    check_unit(text.parse::<u32>().unwrap_or(0))
+}
+
+/// The rule for a handoff unit, whether read from typed text or carried in a request.
+pub fn check_unit(unit: u32) -> Result<u32, String> {
+    if (1..=2).contains(&unit) {
+        Ok(unit)
+    } else {
+        Err("handoff unit must be 1 or 2".into())
     }
-    Ok(unit)
 }
 
 #[cfg(test)]

@@ -1,0 +1,22 @@
+ASSIGNED 24000, display sequence 8
+EntryRequest {
+    display_seq: 8,
+    kind: 4,
+    flags: 0,
+    position: 1,
+    principal: [
+        65,
+        76,
+        73,
+        67,
+        69,
+        0,
+        0,
+        0,
+    ],
+    args: [
+        I32(
+            24000,
+        ),
+    ],
+}

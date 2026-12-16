@@ -348,7 +348,8 @@ const ALLOW: &str = "seal-allow:";
 // Input log: one reviewed create-new, write-only output after the sealed-path refusal; it
 // reads no input.
 // Shadow comparison (w5-03): two reviewed reads, the run record's own flights.tsv and alerts.tsv, +2.
-const ALLOW_COUNT: usize = 165;
+// Entry request tests (w2-73): three reads of the synthetic session and the log a test wrote, +3.
+const ALLOW_COUNT: usize = 168;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

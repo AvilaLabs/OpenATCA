@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-012",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-002",
+  "rationale": "If the console grammar and the entry point each held their own copy of a value rule, the two could drift apart, and an entry from a display could be accepted with a value the typed entry refuses, or the reverse, so that what a controller entered at one display would not be what another display's entry does."
+}

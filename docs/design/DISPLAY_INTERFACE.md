@@ -94,7 +94,11 @@ A display sends entries as structured requests, not keystrokes: the request kind
 display sequence. The engine answers in the next frame's entry results. The console grammar in
 oa-display stays as the reference display's own parser of typed text; a display with flyouts and
 a trackball builds the same requests. The input log, audit chain and acknowledgement rules are
-unchanged: an audited entry is accepted only once its record is on disk.
+unchanged: an audited entry is accepted only once its record is on disk. The request is written byte by
+byte in `docs/interface/ENTRY_REQUEST.md` (OA-DIF-008 to OA-DIF-011): the session takes every entry through
+one point that checks the claimed position and principal against the sign-in and the values by the grammar's
+own rules, the reference console reads typed text into a request and submits it there, each request is on the
+input log as its own record, and the result in the next frame carries the display sequence of the request.
 
 ### Presentation report
 

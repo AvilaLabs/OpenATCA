@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-011",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "If a result did not carry the sequence of the request it answers, a display could show the result of one entry against another and the controller could believe an entry was accepted that was refused, or the reverse."
+}

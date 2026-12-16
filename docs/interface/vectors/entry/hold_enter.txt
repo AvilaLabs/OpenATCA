@@ -1,0 +1,58 @@
+HOLD at fix ABC, course 270, right turns, 4 minute legs, 11000 ft, EFC 14:30
+EntryRequest {
+    display_seq: 12,
+    kind: 70,
+    flags: 0,
+    position: 1,
+    principal: [
+        65,
+        76,
+        73,
+        67,
+        69,
+        0,
+        0,
+        0,
+    ],
+    args: [
+        Name(
+            [
+                65,
+                66,
+                67,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+        ),
+        U32(
+            270,
+        ),
+        U8(
+            0,
+        ),
+        U8(
+            0,
+        ),
+        U32(
+            240,
+        ),
+        U8(
+            1,
+        ),
+        I32(
+            11000,
+        ),
+        U8(
+            1,
+        ),
+        U8(
+            14,
+        ),
+        U8(
+            30,
+        ),
+    ],
+}

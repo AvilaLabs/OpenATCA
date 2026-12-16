@@ -683,6 +683,28 @@ pub fn parse_signin(fields: &[&str]) -> Option<Result<SignInAction, String>> {
     parse_signin_for(fields, POSITIONS)
 }
 
+/// The rule for a unit in a session of `positions` positions, whether read from typed text or
+/// carried in a request; `verb` is the word the refusal starts with (`ACCEPT` and `CANCEL` for the
+/// two relief entries that name a unit).
+pub fn check_unit(unit: u32, verb: &str, positions: usize) -> Result<u32, String> {
+    if usize::try_from(unit).is_ok_and(|n| (1..=positions).contains(&n)) {
+        Ok(unit)
+    } else if positions == POSITIONS {
+        Err(format!("{verb} takes unit 1 or 2"))
+    } else {
+        Err(format!("{verb} takes unit 1 to {positions}"))
+    }
+}
+
+/// The rule for a page of the relief brief, whether read from typed text or carried in a request.
+pub fn check_page(page: usize) -> Result<usize, String> {
+    if page >= 1 {
+        Ok(page)
+    } else {
+        Err("BRIEF takes a page number from 1".to_owned())
+    }
+}
+
 /// [`parse_signin`] for a session of `positions` positions: the unit is 1 to `positions`.
 pub fn parse_signin_for(fields: &[&str], positions: usize) -> Option<Result<SignInAction, String>> {
     let verb = *fields.first()?;
@@ -695,15 +717,7 @@ pub fn parse_signin_for(fields: &[&str], positions: usize) -> Option<Result<Sign
     } else {
         verb
     };
-    let unit = |text: &str| -> Result<u32, String> {
-        match text.parse::<u32>() {
-            Ok(unit) if usize::try_from(unit).is_ok_and(|n| (1..=positions).contains(&n)) => {
-                Ok(unit)
-            }
-            _ if positions == POSITIONS => Err(format!("{verb} takes unit 1 or 2")),
-            _ => Err(format!("{verb} takes unit 1 to {positions}")),
-        }
-    };
+    let unit = |text: &str| check_unit(text.parse::<u32>().unwrap_or(0), verb, positions);
     Some(match fields {
         ["SIGNIN", u, name] => unit(u).and_then(|unit| {
             parse_name(name)
@@ -730,11 +744,8 @@ pub fn parse_signin_for(fields: &[&str], positions: usize) -> Option<Result<Sign
         }),
         ["CANCEL", "RELIEF", u] => unit(u).map(|unit| SignInAction::ReliefCancel { unit }),
         ["BRIEF", u, page] => unit(u).and_then(|unit| {
-            page.parse::<usize>()
-                .ok()
-                .filter(|page| *page >= 1)
+            check_page(page.parse::<usize>().unwrap_or(0))
                 .map(|page| SignInAction::ReliefBrief { unit, page })
-                .ok_or_else(|| "BRIEF takes a page number from 1".to_owned())
         }),
         _ => Err(
             "SIGNIN unit NAME, SIGNOUT unit, RELIEF unit NAME, ACCEPT RELIEF unit NAME, CANCEL RELIEF unit, BRIEF unit page"

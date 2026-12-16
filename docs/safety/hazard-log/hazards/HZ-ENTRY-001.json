@@ -44,7 +44,11 @@
     "OA-UI-035",
     "OA-UI-036",
     "OA-UI-037",
-    "OA-UI-041"
+    "OA-UI-041",
+    "OA-DIF-008",
+    "OA-DIF-009",
+    "OA-DIF-010",
+    "OA-DIF-011"
   ],
   "source_refs": [
     {
@@ -772,6 +776,86 @@
       "requirement_id": "OA-UI-024",
       "file": "tools/oa-regional-session/src/commands.rs",
       "test_name": "a_point_out_request_and_a_cancel_are_reversed_and_an_answer_is_not"
+    },
+    {
+      "requirement_id": "OA-DIF-008",
+      "file": "crates/oa-display-interface/tests/entry.rs",
+      "test_name": "decode_of_encode_is_the_request_and_encode_of_decode_is_the_bytes"
+    },
+    {
+      "requirement_id": "OA-DIF-008",
+      "file": "crates/oa-display-interface/tests/entry.rs",
+      "test_name": "a_malformed_request_is_refused_by_its_named_reason"
+    },
+    {
+      "requirement_id": "OA-DIF-008",
+      "file": "crates/oa-display-interface/tests/entry.rs",
+      "test_name": "a_higher_minor_version_is_read_and_its_extra_bytes_are_skipped"
+    },
+    {
+      "requirement_id": "OA-DIF-008",
+      "file": "crates/oa-display-interface/tests/entry.rs",
+      "test_name": "the_golden_vectors_are_the_bytes_the_encoder_writes_and_decode_back"
+    },
+    {
+      "requirement_id": "OA-DIF-008",
+      "file": "crates/oa-display-interface/tests/entry.rs",
+      "test_name": "the_refusal_vectors_are_refused_by_the_reason_their_names_give"
+    },
+    {
+      "requirement_id": "OA-DIF-009",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "every_entry_of_the_grammar_reads_into_a_request_and_back_to_the_same_action"
+    },
+    {
+      "requirement_id": "OA-DIF-009",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "a_request_with_a_value_the_grammar_refuses_is_refused_by_the_grammars_own_text"
+    },
+    {
+      "requirement_id": "OA-DIF-009",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "a_claim_is_checked_against_the_actor_and_the_sign_in"
+    },
+    {
+      "requirement_id": "OA-DIF-009",
+      "file": "tools/oa-regional-session/src/operator_entry_tests.rs",
+      "test_name": "a_typed_entry_and_the_same_request_from_a_display_leave_the_same_session"
+    },
+    {
+      "requirement_id": "OA-DIF-009",
+      "file": "tools/oa-regional-session/src/operator_entry_tests.rs",
+      "test_name": "a_claim_that_does_not_hold_refuses_the_entry_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-DIF-010",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "the_request_record_is_logged_replays_and_changes_no_state"
+    },
+    {
+      "requirement_id": "OA-DIF-010",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "a_log_written_before_the_request_record_replays_to_the_same_state"
+    },
+    {
+      "requirement_id": "OA-DIF-010",
+      "file": "tools/oa-regional-session/src/operator_entry_tests.rs",
+      "test_name": "each_entry_is_on_the_input_log_as_its_request_and_the_log_replays"
+    },
+    {
+      "requirement_id": "OA-DIF-011",
+      "file": "tools/oa-regional-session/src/operator_entry_tests.rs",
+      "test_name": "a_result_is_published_under_the_display_sequence_of_its_request"
+    },
+    {
+      "requirement_id": "OA-DIF-009",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "every_boundary_value_of_an_aircraft_entry_is_accepted_or_refused_alike_typed_and_as_a_request"
+    },
+    {
+      "requirement_id": "OA-DIF-010",
+      "file": "tools/oa-regional-session/tests/old_log_replay.rs",
+      "test_name": "a_console_log_main_wrote_replays_here_to_the_evidence_main_recorded"
     }
   ],
   "proof_refs": []

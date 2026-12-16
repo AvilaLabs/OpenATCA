@@ -223,6 +223,11 @@ pub enum LogInput {
     /// The radar rows of one cutoff, as the sensor sent them (OA-REG-065 form), logged before the
     /// step that consumes them.
     Radar(Vec<crate::radar_input::RadarRow>),
+    /// One controller entry as the request a display made of the engine (OA-DIF-010): the bytes of
+    /// the request of `docs/interface/ENTRY_REQUEST.md`, logged before what the entry does, so a
+    /// replay reads the entry without the console grammar. It changes no state: the effects of
+    /// the entry are the records that follow it.
+    EntryRequest(Vec<u8>),
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -446,6 +451,13 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.raw(sha256);
             38
         }
+        LogInput::EntryRequest(bytes) => {
+            if bytes.len() > oa_display_interface::REQUEST_MAX_LEN {
+                return Err(CodecError::BadValue("entry request length"));
+            }
+            enc.raw(bytes);
+            40
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -594,6 +606,13 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         }),
         37 => LogInput::LogBehind { lag: dec.u32()? },
         38 => LogInput::TerrainVolumes { sha256: dec.arr()? },
+        40 => {
+            let len = dec.remaining();
+            if len > oa_display_interface::REQUEST_MAX_LEN {
+                return Err(CodecError::BadValue("entry request length"));
+            }
+            LogInput::EntryRequest(dec.rest(len)?.to_vec())
+        }
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
 }
@@ -1329,6 +1348,11 @@ pub fn apply_with(
                 .map(|()| format!("sua file {}", oa_sha256::to_hex(sha256))),
         ),
         LogInput::Sua(command) => apply_sua(runtime, command),
+        LogInput::EntryRequest(bytes) => done_evidence(
+            oa_display_interface::decode_request(bytes)
+                .map(|r| format!("entry request {} kind {}", r.display_seq, r.kind))
+                .map_err(|e| format!("entry request refused: {}", e.reason())),
+        ),
         LogInput::TerrainVolumes { sha256 } => done_evidence(
             crate::runtime::regional_check_terrain_volumes(runtime, sha256)
                 .map(|()| format!("terrain volumes {}", oa_sha256::to_hex(sha256))),

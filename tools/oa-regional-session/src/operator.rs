@@ -19,6 +19,7 @@ use oa_display::core::ctl_tools::CtlCommand;
 use oa_display::interaction::{
     FlightIdentity, Intent, PendingTake, TakeConfirm, TargetView, ENTRY_MESSAGES,
 };
+use oa_display_interface::EntryRequest;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1711,11 +1712,36 @@ impl SessionRunner {
         writeln!(std::io::stdout(), "REFUSED: {text}").map_err(|e| e.to_string())
     }
 
-    /// One console entry. What it writes to the journal and how many redraws it makes are
-    /// measured, so the room the gate leaves is never less than the largest entry seen.
+    /// The claim a console entry makes: the unit it acts for and the controller signed in there.
+    fn console_claim(&self) -> (u32, [u8; 8]) {
+        let position = self.actor.unwrap_or(0);
+        let holder = self
+            .signin
+            .as_ref()
+            .and_then(|_| crate::runtime::regional_signin_holder(&self.runtime, position))
+            .unwrap_or([0; 8]);
+        (position, holder)
+    }
+
+    /// One entry the grammar has read, made as the request it is: the console's own claim and the
+    /// next number as its display sequence.
     fn action(&mut self, action: Action, stamp: ClockStamp) -> Result<bool, String> {
+        let (position, principal) = self.console_claim();
+        let request = crate::entry_request::request_for(
+            &action,
+            self.next_action.saturating_add(1),
+            position,
+            principal,
+        );
+        self.request(&request, stamp)
+    }
+
+    /// The one entry point of the engine: one request from a display, typed text or any other. What
+    /// it writes to the journal and how many redraws it makes are measured, so the room the gate
+    /// leaves is never less than the largest entry seen.
+    fn request(&mut self, request: &EntryRequest, stamp: ClockStamp) -> Result<bool, String> {
         let before = (self.journal.end(), self.console_redraws.used());
-        let quit = self.entry(action, stamp)?;
+        let quit = self.entry(request, stamp)?;
         let used = (
             self.journal.end().saturating_sub(before.0),
             self.console_redraws.used().saturating_sub(before.1),
@@ -1724,15 +1750,31 @@ impl SessionRunner {
         Ok(quit)
     }
 
-    fn entry(&mut self, action: Action, stamp: ClockStamp) -> Result<bool, String> {
-        if let Some(limit) = self.entry_limit(matches!(action, Action::Quit)) {
+    /// The claim and values of `request` checked, as the session's action or the reason it is
+    /// refused.
+    fn validate(&self, request: &EntryRequest) -> Result<Action, String> {
+        crate::entry_request::check_claim(request, self.actor, self.signin.is_some(), |unit| {
+            crate::runtime::regional_signin_holder(&self.runtime, unit)
+        })?;
+        crate::entry_request::action_for(request)
+    }
+
+    fn entry(&mut self, request: &EntryRequest, stamp: ClockStamp) -> Result<bool, String> {
+        let validated = self.validate(request);
+        let quit = matches!(validated, Ok(Action::Quit));
+        if let Some(limit) = self.entry_limit(quit) {
+            // The refusal is shown under the number the display gave this request.
+            self.runtime
+                .bind_display_seq(self.next_action, request.display_seq);
             self.refuse_at_limit(limit)?;
             return Ok(false);
         }
         // With the journal at its close room a QUIT that cannot end the session is refused
         // without a row of its own, so repeated tries cannot use up the room the real QUIT needs.
-        if matches!(action, Action::Quit) && self.journal_closing() {
+        if quit && self.journal_closing() {
             if let Some(reason) = self.quit_blocker() {
+                self.runtime
+                    .bind_display_seq(self.next_action, request.display_seq);
                 self.journal_event(format!("REFUSAL\t{}\t{reason}\n", self.next_action))?;
                 self.refusal_row_noted(reason, self.next_action)?;
                 return Ok(false);
@@ -1743,10 +1785,30 @@ impl SessionRunner {
             .checked_add(1)
             .ok_or("operator action ordinal overflow; REPORT TO TECHNICIAN")?;
         let ordinal = self.next_action;
+        self.runtime.bind_display_seq(ordinal, request.display_seq);
         let cutoff = self
             .current_frame
             .as_ref()
             .map_or(0, |frame| frame.surveillance.time_ns);
+        // The request goes on the input log as the entry that was made, before anything it does.
+        let mut bytes = Vec::new();
+        oa_display_interface::encode_request(request, &mut bytes)
+            .map_err(|e| format!("entry request not encodable: {}", e.reason()))?;
+        self.input(&LogInput::EntryRequest(bytes))?;
+        let action = match validated {
+            Ok(action) => action,
+            Err(reason) => {
+                operator_journal_push(
+                    &mut self.journal,
+                    format!(
+                        "ACTION\t{ordinal}\t{}\t{}\t{cutoff}\t{request:?}\n",
+                        stamp.wall_ms, stamp.monotonic_ns
+                    ),
+                )?;
+                self.refusal(ordinal, &reason)?;
+                return Ok(false);
+            }
+        };
         operator_journal_push(
             &mut self.journal,
             format!(
@@ -4383,20 +4445,28 @@ fn submit_line(
     stamp: ClockStamp,
 ) -> Result<bool, String> {
     let command = core::mem::take(line);
-    // An empty line is the bare Enter key: the second entry that confirms a pending take.
+    // The reference console reads the typed line with the grammar into a request and makes that
+    // request; an empty line is the bare Enter key, the second entry that confirms a pending take.
+    let (position, principal) = runner.console_claim();
+    let display_seq = runner.next_action.saturating_add(1);
     let parsed = if command.trim().is_empty() {
-        Ok(Action::Enter)
+        Ok(crate::entry_request::request_for(
+            &Action::Enter,
+            display_seq,
+            position,
+            principal,
+        ))
     } else {
-        parse_action(&command)
+        crate::entry_request::parse_request(&command, display_seq, position, principal)
     };
-    let action = match parsed {
-        Ok(action) => action,
+    let request = match parsed {
+        Ok(request) => request,
         Err(reason) => {
             runner.reject_input(&reason, stamp)?;
             return Ok(false);
         }
     };
-    runner.action(action, stamp)
+    runner.request(&request, stamp)
 }
 
 /// Native single-thread owner loop. Use only from a dedicated process that exits on every
@@ -5223,6 +5293,10 @@ mod log_limit_tests;
 #[cfg(test)]
 #[path = "operator_defer_tests.rs"]
 mod defer_tests;
+
+#[cfg(test)]
+#[path = "operator_entry_tests.rs"]
+mod entry_request_runner_tests;
 
 #[cfg(test)]
 mod entry_console_tests {

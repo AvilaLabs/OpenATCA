@@ -154,6 +154,7 @@ fn control_lines() -> Vec<(&'static str, String, String)> {
 // the five cutoffs), and does not stop, and the
 // replay equals the live evidence. The stock facility policy refuses all three verbs with its reason;
 // a refused command is logged exactly as an accepted one (the record is made before the decision).
+// Each entry also has its request on the log, one record before what it does (OA-DIF-010).
 // REQ: OA-REG-078
 #[test]
 fn a_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_the_same_evidence() {
@@ -177,7 +178,9 @@ fn a_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_the_same_ev
     let summary = runner.log.take().unwrap().finish();
     assert_eq!(summary.stop, None, "the log did not stop");
     assert_eq!(summary.unlogged, 0);
-    assert_eq!(summary.records, 54);
+    // 54 before the request record: the 14 more are the request of each of the 9 control lines and of
+    // the 5 NEXT that advance the session first.
+    assert_eq!(summary.records, 68);
     let replayed = replay_input_log(
         &log,
         &crate::cli::ModelSource::Synthetic,

@@ -107,25 +107,59 @@ pub fn parse_fix(text: &str) -> Result<FixId, String> {
 }
 
 fn parse_hhmm(text: &str) -> Result<HhMm, String> {
-    let bad = || "a time is four digits HHMM, 0000 to 2359".to_owned();
     let bytes = text.as_bytes();
     if bytes.len() != 4 || !bytes.iter().all(u8::is_ascii_digit) {
-        return Err(bad());
+        return Err(HHMM_TEXT.to_owned());
     }
     let digit = |i: usize| bytes.get(i).map_or(0, |b| b - b'0');
-    let hour = digit(0) * 10 + digit(1);
-    let minute = digit(2) * 10 + digit(3);
+    check_hhmm(digit(0) * 10 + digit(1), digit(2) * 10 + digit(3))
+}
+
+/// The refusal for a time that is not four digits HHMM.
+const HHMM_TEXT: &str = "a time is four digits HHMM, 0000 to 2359";
+
+/// The rule for a time of day, whether read from typed text or carried in a request.
+pub(crate) fn check_hhmm(hour: u8, minute: u8) -> Result<HhMm, String> {
     if hour > 23 || minute > 59 {
-        return Err(bad());
+        return Err(HHMM_TEXT.to_owned());
     }
     Ok(HhMm { hour, minute })
 }
 
+/// The rule for a course, whether read from typed text or carried in a request.
+pub(crate) fn check_course(degrees: u32) -> Result<u16, String> {
+    u16::try_from(degrees)
+        .ok()
+        .filter(|c| (1..=360).contains(c))
+        .ok_or_else(|| "CRS is a whole number of degrees, 1 to 360".to_owned())
+}
+
+/// The turn a code names (0 right, 1 left; the letters R and L read to the same codes).
+pub(crate) fn turn_from_code(code: u8) -> Result<Turn, String> {
+    match code {
+        0 => Ok(Turn::Right),
+        1 => Ok(Turn::Left),
+        _ => Err("TURN is R or L".into()),
+    }
+}
+
+/// The leg a kind code (0 seconds, 1 tenths of a mile) and value name.
+pub(crate) fn leg_from_code(kind: u8, value: u16) -> Result<Leg, String> {
+    match kind {
+        0 => Ok(Leg::TimeS(value)),
+        1 => Ok(Leg::DistanceTenthNm(value)),
+        _ => Err(LEG_TEXT.into()),
+    }
+}
+
+/// The refusal for a leg that is not whole seconds or miles to a tenth.
+const LEG_TEXT: &str = "LEG is whole seconds like 60S or miles like 2.5NM";
+
 fn parse_leg(text: &str) -> Result<Leg, String> {
-    let bad = || "LEG is whole seconds like 60S or miles like 2.5NM".to_owned();
+    let bad = || LEG_TEXT.to_owned();
     if let Some(seconds) = text.strip_suffix('S') {
         let value = seconds.parse::<u16>().map_err(|_| bad())?;
-        return Ok(Leg::TimeS(value));
+        return leg_from_code(0, value);
     }
     let miles = text.strip_suffix("NM").ok_or_else(bad)?;
     let (whole, tenth) = match miles.split_once('.') {
@@ -142,7 +176,7 @@ fn parse_leg(text: &str) -> Result<Leg, String> {
         .and_then(|w| w.checked_mul(10))
         .and_then(|w| w.checked_add(u16::from(tenth.bytes().next()?.checked_sub(b'0')?)))
         .ok_or_else(bad)?;
-    Ok(Leg::DistanceTenthNm(tenths))
+    leg_from_code(1, tenths)
 }
 
 /// The `KEY=value` words of an entry. Each of FIX, CRS, TURN and LEG is required once; ALT and EFC
@@ -158,20 +192,15 @@ fn parse_entry(words: &[&str]) -> Result<ConsoleFields, String> {
         match key {
             "FIX" if fix.is_none() => fix = Some(parse_fix(value)?),
             "CRS" if course.is_none() => {
-                course = Some(
-                    value
-                        .parse::<u16>()
-                        .ok()
-                        .filter(|c| (1..=360).contains(c))
-                        .ok_or("CRS is a whole number of degrees, 1 to 360")?,
-                )
+                // Text that is no number is read as 0, which the rule refuses by the same text.
+                course = Some(check_course(value.parse::<u32>().unwrap_or(0))?)
             }
             "TURN" if turn.is_none() => {
-                turn = Some(match value {
-                    "R" => Turn::Right,
-                    "L" => Turn::Left,
-                    _ => return Err("TURN is R or L".into()),
-                })
+                turn = Some(turn_from_code(match value {
+                    "R" => 0,
+                    "L" => 1,
+                    _ => u8::MAX,
+                })?)
             }
             "LEG" if leg.is_none() => leg = Some(parse_leg(value)?),
             "ALT" if altitude.is_none() => {

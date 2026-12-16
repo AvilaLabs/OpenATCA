@@ -656,6 +656,16 @@ impl Console<'_> {
             Ok(action) => action,
             Err(reason) => return self.row(&reason),
         };
+        // The entry is made as the request it is, through the one entry point of the console: the
+        // request is written, read back and checked, and goes on the input log before what it does
+        // (OA-DIF-009, OA-DIF-010). Its cost is part of the response measured.
+        let bytes = crate::entry_request::checked_request_bytes(
+            &action,
+            u64::try_from(self.time_ns).unwrap_or(0),
+        )?;
+        if let Evidence::Refused(reason) = self.input(&LogInput::EntryRequest(bytes)).evidence {
+            return Err(format!("entry request refused: {reason}"));
+        }
         match action {
             Action::Hold(crate::hold_console::HoldAction::List) => {
                 let list = regional_hold_list(self.runtime, self.time_ns)?

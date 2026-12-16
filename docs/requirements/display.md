@@ -2450,3 +2450,29 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   stands on its map, whether it fits, what it leaves out and how many data blocks it could not place. The drawing is
   in a crate that depends on no engine crate, so the compiler refuses a drawing that reads engine state, and a change
   of engine state that the frame does not carry moves no pixel.
+- **OA-DIF-008** A display sends an entry as one versioned binary request, written in `docs/interface/ENTRY_REQUEST.md` byte
+  by byte: a magic, the major and minor version, little-endian, its length, a display sequence, the kind, the position and
+  principal it claims, and the arguments of the kind in a fixed order and type. There is one kind for each action the
+  console grammar and the session grammar can express. A request of another major version is refused with the version
+  reason; a request of a higher minor is read and its extra bytes skipped. A request is refused by a named reason for a
+  bad magic, a length that is not the bytes given, a kind or an argument tag the version does not define, arguments that
+  are not those of the kind, a bad text or name, bytes after the arguments in minor 0, or a flag the kind does not take.
+  The codec is in the crate that names no file, clock or socket; golden vectors are checked in.
+- **OA-DIF-009** The session takes every entry through one entry point: a request. The position and principal it claims
+  are checked against the sign-in (a claim that does not hold is refused, one that states none passes), its values by
+  the rules and with the refusal texts the console grammar has always held, and its aircraft by the flight data's own
+  checks against the current frame. The reference console reads typed text with its grammar into a request and submits
+  that request through the same point, so a typed entry and the same entry from any display take one path and leave the
+  same session.
+- **OA-DIF-010** Each request the session takes is written to the input log as the request's own bytes, as a record of
+  its own, before anything the entry does, so a replay reads the entry without the console grammar. A replay refuses a
+  request record that is not a request, by the decoder's reason. A log written before the record existed, with its
+  console records, replays to the same state.
+- **OA-DIF-011** The result of an entry request is published in the entry results of a frame under the display sequence
+  of the request it answers, in each state it passes through (recording, then accepted, recording late or not recorded;
+  or refused), so a display matches its request to its result.
+- **OA-DIF-012** Each value rule an entry meets (an address, a unit, a point, a hold course, turn, leg or time, a control's
+  seconds, reason, members, vertices, volume or role, a sign-in unit or page, a profile size, a status, the sectors of a
+  move) is one function that the console grammar calls on what it has read from typed text and the entry point calls on
+  what a request carries, with the refusal texts and message numbers unchanged, so the two cannot drift apart. A test
+  feeds each boundary value through both and requires the same action or the same refusal text.

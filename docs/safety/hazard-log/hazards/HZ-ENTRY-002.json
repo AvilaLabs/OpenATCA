@@ -1,0 +1,36 @@
+{
+  "id": "HZ-ENTRY-002",
+  "function": "controller_entry_binding",
+  "cause": "A controller entry made through a request from a display, rather than typed at the reference console, takes a different path from the typed entry: its value is accepted where the console grammar refuses it (or refused where the grammar accepts it), so a hold, sector move, sign-in, view, control entry or other entry takes effect with a value the console's own rules do not allow, or does not take effect when the controller was told it would.",
+  "effect": "A wrong flight data change, hold, sector assignment or alert control takes effect, or a needed one does not, while the controller believes the entry succeeded.",
+  "severity_class": "Hazardous",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "As HZ-ENTRY-001: an entry with a wrong value misleads coordination and separation decisions; severity is judged by the aircraft effect, not by controller workload. Held down by one function for each value rule, called by both the console grammar and the single entry point, and a test that feeds each boundary value through both.",
+  "mitigation_requirement_ids": [
+    "OA-DIF-012"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-012"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-DIF-012",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "every_boundary_value_of_a_hold_or_sector_entry_is_accepted_or_refused_alike_typed_and_as_a_request"
+    },
+    {
+      "requirement_id": "OA-DIF-012",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "every_boundary_value_of_a_sign_in_or_view_entry_is_accepted_or_refused_alike_typed_and_as_a_request"
+    },
+    {
+      "requirement_id": "OA-DIF-012",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "every_boundary_value_of_a_control_entry_is_accepted_or_refused_alike_typed_and_as_a_request"
+    }
+  ],
+  "proof_refs": []
+}

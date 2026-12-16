@@ -17,6 +17,7 @@ extern crate alloc;
 
 mod decode;
 mod encode;
+mod entry;
 mod frame;
 mod text;
 mod wire;
@@ -25,6 +26,12 @@ pub use decode::{
     decode, decode_into, decode_into_encoded, DecodeError, DecodeInfo, VersionReason,
 };
 pub use encode::{encode, frame_digest, EncodeError};
+pub use entry::{
+    check as check_request, decode_request, encode_request, kind as request_kind, previewable,
+    schema as request_schema, Arg, ArgKind, EntryDecodeError, EntryEncodeError, EntryRequest,
+    Schema, FLAG_PREVIEW, REQUEST_HEADER_LEN, REQUEST_MAGIC, REQUEST_MAJOR, REQUEST_MAX_ARGS,
+    REQUEST_MAX_LEN, REQUEST_MINOR, REQUEST_TEXT_MAX,
+};
 pub use frame::*;
 pub use text::{Text, TEXT_MAX};
 pub use wire::{HEADER_LEN, MAGIC, SECTION_HEADER_LEN};

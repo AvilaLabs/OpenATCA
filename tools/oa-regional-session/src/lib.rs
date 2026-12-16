@@ -31,6 +31,9 @@ pub mod crda_session;
 mod crda_session_tests;
 pub mod durable_sync;
 pub mod entry_audit;
+pub mod entry_request;
+#[cfg(test)]
+mod entry_request_tests;
 pub mod feed_interval;
 pub mod fill_monitor;
 pub mod final_monitor;

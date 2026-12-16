@@ -32,6 +32,9 @@ const ALERT_ROOM: usize = 512;
 const STATUS_ROOM: usize = 160;
 const LIST_ROOM: usize = 256;
 const ENTRY_ROOM: usize = 64;
+/// Entries whose display sequence is kept until their result is published: the recordings that
+/// can be waiting on the disk at once are far fewer.
+const DISPLAY_SEQ_ROOM: usize = 256;
 /// Route points the frame holds in all; a route past the room is cut and says how long it was.
 const ROUTE_POINT_ROOM: usize = 8192;
 /// Alerts whose start time the engine does not hold, remembered between frames.
@@ -239,6 +242,10 @@ pub(crate) struct Presentation {
     last_entry: Option<(u64, u8)>,
     /// Entry results the operator console made since the last frame.
     console_entries: Vec<dif::EntryResult>,
+    /// The display sequence of the newest entries by the console's number of them, written round a
+    /// fixed ring: a result is published under the sequence of the request it answers (OA-DIF-011).
+    display_seqs: [(u64, u64); DISPLAY_SEQ_ROOM],
+    display_seq_at: usize,
     /// Texts cut to the limit of the wire, over the run.
     clipped_texts: u64,
     /// What the overlays were last published from, that a selection or an entry can change between
@@ -285,6 +292,8 @@ impl Presentation {
             starts: StartBook::new(),
             last_entry: None,
             console_entries: Vec::with_capacity(ENTRY_ROOM),
+            display_seqs: [(0, 0); DISPLAY_SEQ_ROOM],
+            display_seq_at: 0,
             clipped_texts: 0,
             published_ownership: None,
             published_sua: 0,
@@ -423,18 +432,39 @@ impl RegionalRuntime {
         result
     }
 
+    /// Binds the console's number of an entry to the display sequence of its request, so the
+    /// result of the entry is published under the sequence the display gave it.
+    pub(crate) fn bind_display_seq(&mut self, ordinal: u64, display_seq: u64) {
+        let p = self.presentation_mut();
+        if let Some(slot) = p.display_seqs.get_mut(p.display_seq_at) {
+            *slot = (ordinal, display_seq);
+        }
+        p.display_seq_at = (p.display_seq_at + 1) % DISPLAY_SEQ_ROOM;
+    }
+
     /// Records what became of an entry made on the operator console, for the next frame:
     /// `ordinal` is the console's number of the command and `state` one of `ENTRY_*`. A text that
     /// does not fit the wire is cut and counted. Entries past the room of a frame are dropped and
     /// counted as cut texts: the console makes far fewer between two updates.
     pub(crate) fn note_console_entry(&mut self, ordinal: u64, state: u8, text: &str) {
         let p = self.presentation_mut();
+        // The result carries the display sequence of the request it answers; an entry made without
+        // one is numbered by the console's own number.
+        let mut newest_first = p
+            .display_seqs
+            .iter()
+            .skip(p.display_seq_at)
+            .chain(p.display_seqs.iter().take(p.display_seq_at))
+            .rev();
+        let entry_seq = newest_first
+            .find(|(o, _)| *o == ordinal && ordinal != 0)
+            .map_or(ordinal, |(_, d)| *d);
         if p.console_entries.len() >= ENTRY_ROOM {
             p.clipped_texts = p.clipped_texts.saturating_add(1);
             return;
         }
         let mut entry = dif::EntryResult {
-            entry_seq: ordinal,
+            entry_seq,
             channel: dif::ENTRY_CHANNEL_CONSOLE,
             state,
             msg: p.messages.number(text),

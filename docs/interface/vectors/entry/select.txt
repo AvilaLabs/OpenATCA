@@ -1,0 +1,22 @@
+SELECT A1B2C3 at position 1 by ALICE, display sequence 7
+EntryRequest {
+    display_seq: 7,
+    kind: 2,
+    flags: 0,
+    position: 1,
+    principal: [
+        65,
+        76,
+        73,
+        67,
+        69,
+        0,
+        0,
+        0,
+    ],
+    args: [
+        U32(
+            10597059,
+        ),
+    ],
+}

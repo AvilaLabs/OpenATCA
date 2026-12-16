@@ -1,0 +1,37 @@
+CA_GROUP by principal 51, two members, display sequence 11, no position claimed
+EntryRequest {
+    display_seq: 11,
+    kind: 50,
+    flags: 0,
+    position: 0,
+    principal: [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ],
+    args: [
+        U64(
+            51,
+        ),
+        U8(
+            2,
+        ),
+        Text(
+            "SPECIAL OP",
+        ),
+        U32(
+            30,
+        ),
+        U32(
+            11272193,
+        ),
+        U32(
+            11272194,
+        ),
+    ],
+}

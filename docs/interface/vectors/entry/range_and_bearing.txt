@@ -1,0 +1,26 @@
+RBL from a target to a fixed point, display sequence 10
+EntryRequest {
+    display_seq: 10,
+    kind: 30,
+    flags: 0,
+    position: 1,
+    principal: [
+        65,
+        76,
+        73,
+        67,
+        69,
+        0,
+        0,
+        0,
+    ],
+    args: [
+        U32(
+            10597059,
+        ),
+        Point {
+            lat_e7: 413000000,
+            lon_e7: -879000000,
+        },
+    ],
+}

@@ -24,21 +24,23 @@ OUT = ROOT / "docs/safety/generated"
 # references on one hazard (MAX_VERIFICATION_REFS_PER_HAZARD), and proof references
 # are allowed 16 per hazard, so the register limit follows from MAX_HAZARDS and
 # never needs raising by hand as lanes add test links. The work formula below is
-# 30,496 units at all collection caps (28 hazards, from 24 when the register reached 24 hazards
-# with HZ-SURV-IDENT-001 on 9 Dec 2026); a 31k ceiling leaves a small explicit margin. Output is
+# 33,344 units at all collection caps (32 hazards: from 24 when the register reached 24 hazards
+# with HZ-SURV-IDENT-001 on 9 Dec 2026, to 28, then to 32 on 16 Dec 2026 when HZ-ENTRY-002 was
+# the 29th; a hazard full at 160 references is split, never trimmed, so the register grows with
+# the references); a 34k ceiling leaves a small explicit margin. Output is
 # conservatively estimated before rendering and capped at 2 MiB.
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_JSON_DEPTH = 16
 MAX_JSON_NODES = 40_000
 MAX_TEXT_CELL_BYTES = 16 * 1024
 MAX_TOTAL_TEXT_BYTES = 1_792 * 1024
-MAX_HAZARDS = 28
+MAX_HAZARDS = 32
 MAX_REQUIREMENTS = 1_320
 MAX_VERIFICATION_REFS_PER_HAZARD = 160
 MAX_PROOF_REFS_PER_HAZARD = 16
 MAX_REFERENCES = MAX_HAZARDS * (MAX_VERIFICATION_REFS_PER_HAZARD + MAX_PROOF_REFS_PER_HAZARD)
 MAX_MITIGATIONS = 1_320
-MAX_WORK_UNITS = 31_000
+MAX_WORK_UNITS = 34_000
 # The output limit follows from the collection caps, like the reference limit above,
 # so it never needs raising by hand as requirements are added. On 7 Dec 2026, with
 # 22 hazards and 1,166 requirement rows, the conservative estimate (worst-case CSV

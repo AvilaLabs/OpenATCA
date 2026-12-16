@@ -7329,6 +7329,45 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-561"
+text = "TERRAIN_INHIBIT requires an adapted volume number"
+condition = "a terrain inhibit names volume 0 or no number"
+next_action = "the text says to give the number of an adapted volume"
+source = "tools/oa-regional-session/src/ca_console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-562"
+text = "BRIEF takes a page number from 1"
+condition = "a relief brief is asked for page 0 or a page that is no number"
+next_action = "the text says to give a page from 1"
+source = "crates/oa-relief/src/core/signin.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-563"
+text = "TERRAIN_INHIBIT_AIRCRAFT takes VFR, IFR_CANCELLED or BELOW_MIN_KNOWN"
+condition = "a terrain inhibit for one aircraft names a case that is none of the three"
+next_action = "the text gives the cases"
+source = "tools/oa-regional-session/src/ca_console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "crates/oa-display/src/core/interaction.rs"
 text = "NOT SENDABLE: "
@@ -7822,6 +7861,45 @@ next_action = "none: not a failure"
 source = "tools/oa-regional-session/src/sua.rs"
 failure = false
 in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-558"
+text = "entry claims a position that is not the actor; enter ACTOR first"
+condition = "an entry request from a display claims a position that is not the unit the console acts for"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/entry_request.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-559"
+text = "entry claims a controller who is not signed in at its position; SIGNIN first"
+condition = "an entry request from a display claims a controller who is not the one signed in at its position, or claims one where no controller registry was given"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/entry_request.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-560"
+text = "entry argument is outside what the entry takes; check the entry"
+condition = "an entry request from a display holds a value no console word states, such as a role or a flag outside what the entry takes"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/entry_request.rs"
+failure = true
+in_text = true
 changed = false
 no_action = false
 held = false

@@ -24,6 +24,26 @@ pub struct SectorNames {
 }
 
 impl SectorNames {
+    /// Adds `name` as the next sector of a move, or refuses when the move names more than the
+    /// library registers.
+    pub(crate) fn push(&mut self, name: SectorId) -> Result<(), String> {
+        let slot = self
+            .names
+            .get_mut(self.len)
+            .ok_or_else(|| format!("MOVE names more than {MAX_SECTORS} sectors"))?;
+        *slot = name;
+        self.len = self.len.saturating_add(1);
+        Ok(())
+    }
+
+    /// A list of no names.
+    pub(crate) const fn empty() -> Self {
+        Self {
+            len: 0,
+            names: [[0; 8]; MAX_SECTORS],
+        }
+    }
+
     /// The names, in the order typed.
     pub fn as_slice(&self) -> &[SectorId] {
         self.names.get(..self.len).unwrap_or(&[])
@@ -77,17 +97,9 @@ fn parse_move(words: &[&str]) -> Result<(SectorNames, PositionId), String> {
     let [list, "TO", position] = words else {
         return Err("MOVE is MOVE sector,sector TO position".into());
     };
-    let mut sectors = SectorNames {
-        len: 0,
-        names: [[0; 8]; MAX_SECTORS],
-    };
+    let mut sectors = SectorNames::empty();
     for name in list.split(',') {
-        let slot = sectors
-            .names
-            .get_mut(sectors.len)
-            .ok_or_else(|| format!("MOVE names more than {MAX_SECTORS} sectors"))?;
-        *slot = parse_name(name)?;
-        sectors.len = sectors.len.saturating_add(1);
+        sectors.push(parse_name(name)?)?;
     }
     Ok((sectors, parse_name(position)?))
 }

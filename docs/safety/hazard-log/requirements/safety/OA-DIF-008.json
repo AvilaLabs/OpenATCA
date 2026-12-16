@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-008",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "If a request were read by a loose format, a request of a later version, a kind this version does not know or arguments of another type than the kind takes could be taken as another entry, and a controller's entry could act on another flight or value than the controller made it for."
+}

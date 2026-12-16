@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-556 texts, 507 of them failures or refusals: 138 already named a next action, 359 changed to name one (202 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+562 texts, 513 of them failures or refusals: 144 already named a next action, 359 changed to name one (202 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -554,6 +554,9 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-555 | `WARN {first}/{second}` | a conflict alert row of the list: the grade word, the two aircraft, a ? when any doubt is set and a tag when the pair is not drawn | none: not a failure | `crates/oa-ca/src/grade.rs` |
 | MSG-556 | `{aircraft} CAUTION{tail?}` | a terrain alert row of the list: the aircraft, this state word, a ? when any doubt is set and a tag when the alert cannot be marked | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |
 | MSG-557 | `{aircraft} WARNING{tail?}` | a terrain alert row of the list: the aircraft, this state word, a ? when any doubt is set and a tag when the alert cannot be marked | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |
+| MSG-561 | `TERRAIN_INHIBIT requires an adapted volume number` | a terrain inhibit names volume 0 or no number | the text says to give the number of an adapted volume | `tools/oa-regional-session/src/ca_console.rs` |
+| MSG-562 | `BRIEF takes a page number from 1` | a relief brief is asked for page 0 or a page that is no number | the text says to give a page from 1 | `crates/oa-relief/src/core/signin.rs` |
+| MSG-563 | `TERRAIN_INHIBIT_AIRCRAFT takes VFR, IFR_CANCELLED or BELOW_MIN_KNOWN` | a terrain inhibit for one aircraft names a case that is none of the three | the text gives the cases | `tools/oa-regional-session/src/ca_console.rs` |
 | MSG-532 | `audit chain stopped; a failed write could not be rolled back; REPORT TO TECHNICIAN` | an append after one whose rollback failed: the log could not be cut back to its last whole record, so it holds a partial or extra record and no later entry is taken; each refused entry is counted as lost | REPORT TO TECHNICIAN | `crates/oa-audit-log/src/shell/mod.rs` |
 | MSG-533 | `audit chain bookkeeping is full; REPORT TO TECHNICIAN` | the session writes more audit files than its loss bookkeeping can hold and every one has entries lost that are not yet on its chain; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
 | MSG-534 | `audit chain path is relative or holds .. where nothing exists yet; REPORT TO TECHNICIAN` | the audit file's path is relative or has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
@@ -565,3 +568,6 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-540 | `SUA file line {n}: SCHEDULE is HHMM-HHMM in UTC, two different times from 0000 to 2359` | a SCHEDULE line in the SUA file is not two different UTC times | the text gives the form | `tools/oa-regional-session/src/sua.rs` |
 | MSG-541 | `SUA {id} INACTIVE EXPIRED, NOW {}; ENTER SUA {id} ACTIVE OR INACTIVE` | an INACTIVE set on an area reached its expiry (the end of the area's schedule window or the file's EXPIRE) and the area went back to its schedule's state or unknown | none: not a failure | `tools/oa-regional-session/src/sua.rs` |
 | MSG-542 | `SUA {} is part-time with no schedule and no EXPIRE: an INACTIVE set on it never expires` | at the start, a part-time area the SUA file gives neither a schedule nor an EXPIRE | none: not a failure | `tools/oa-regional-session/src/sua.rs` |
+| MSG-558 | `entry claims a position that is not the actor; enter ACTOR first` | an entry request from a display claims a position that is not the unit the console acts for | the text says what to enter | `tools/oa-regional-session/src/entry_request.rs` |
+| MSG-559 | `entry claims a controller who is not signed in at its position; SIGNIN first` | an entry request from a display claims a controller who is not the one signed in at its position, or claims one where no controller registry was given | the text says what to enter | `tools/oa-regional-session/src/entry_request.rs` |
+| MSG-560 | `entry argument is outside what the entry takes; check the entry` | an entry request from a display holds a value no console word states, such as a role or a flag outside what the entry takes | the text says what to enter | `tools/oa-regional-session/src/entry_request.rs` |

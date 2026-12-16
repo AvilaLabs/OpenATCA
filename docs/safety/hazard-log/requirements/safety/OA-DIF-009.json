@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-009",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "If a display's entry bypassed the checks a typed entry has, or the console took a different path from another display, a request could take effect for a position or controller that is not signed in, on a flight not on the current frame, or with a value the rules refuse, and what a controller entered at one display would not be what another display's entry does."
+}

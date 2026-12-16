@@ -1,0 +1,22 @@
+PREVIEW HO_OFFER 2, display sequence 9
+EntryRequest {
+    display_seq: 9,
+    kind: 8,
+    flags: 1,
+    position: 1,
+    principal: [
+        65,
+        76,
+        73,
+        67,
+        69,
+        0,
+        0,
+        0,
+    ],
+    args: [
+        U32(
+            2,
+        ),
+    ],
+}

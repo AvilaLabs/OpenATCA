@@ -233,6 +233,18 @@ id = "HZ-ENTRY-001"
   next = "Set the figures from the first quarter of reports."
 
 [[hazard]]
+id = "HZ-ENTRY-002"
+  [[hazard.indicator]]
+  means = "Every controller entry accepted, refused, expired or undone, in the durable audit chain; an entry from a display is in it as a typed entry is."
+  names = ["Refused", "Expired", "Undone"]
+  kind = "variant"
+  file = "tools/oa-regional-session/src/entry_audit.rs"
+  target = "Refusals per shift of entries made through a request, read against those typed at the reference console; no figure yet."
+  basis = "ours"
+  why = "No display yet sends requests in service, so there is no baseline; a difference between the two would be a value rule held in two places."
+  next = "When the first display sends requests, compare the refusals of its entries with the console's over the first quarter and set the figure."
+
+[[hazard]]
 id = "HZ-EVIDENCE-001"
   [[hazard.indicator]]
   means = "Telemetry a processor lost, and the digests of the release, firmware, running image and adaptation it reports."

@@ -97,6 +97,10 @@ impl<'a> Dec<'a> {
     pub fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
     }
+    /// Bytes not yet read.
+    pub fn remaining(&self) -> usize {
+        self.buf.len().saturating_sub(self.pos)
+    }
     pub fn finish(&self) -> Result<(), CodecError> {
         if self.pos == self.buf.len() {
             Ok(())

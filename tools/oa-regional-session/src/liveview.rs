@@ -100,6 +100,16 @@ fn refuse(reason: impl Into<String>) -> ViewRefusal {
     }
 }
 
+/// The rule for a profile pitch, whether read from typed text or carried in a request.
+pub fn check_pitch(pitch_um: i64) -> Result<u16, String> {
+    u16::try_from(pitch_um).map_err(|_| "pitch is outside 1 to 65535 um".to_owned())
+}
+
+/// The rule for a profile distance, whether read from typed text or carried in a request.
+pub fn check_distance(distance_mm: i64) -> Result<u16, String> {
+    u16::try_from(distance_mm).map_err(|_| "distance is outside 1 to 65535 mm".to_owned())
+}
+
 /// The next range in [`RANGE_STEPS`] in or out of `range_nm`, or why there is none.
 pub fn step_range(range_nm: f64, inward: bool) -> Result<i32, String> {
     let next = if inward {
@@ -396,12 +406,10 @@ pub fn parse_view(fields: &[&str]) -> Option<Result<ViewAction, String>> {
             coordinate(lon, "longitude").map(|lon_e7| ViewRequest::Centre { lat_e7, lon_e7 })
         }),
         ["PROFILE", pitch, distance] => number(pitch, "pitch")
-            .and_then(|p| u16::try_from(p).map_err(|_| "pitch is outside 1 to 65535 um".to_owned()))
+            .and_then(|p| check_pitch(i64::from(p)))
             .and_then(|pitch_um| {
                 number(distance, "distance")
-                    .and_then(|d| {
-                        u16::try_from(d).map_err(|_| "distance is outside 1 to 65535 mm".to_owned())
-                    })
+                    .and_then(|d| check_distance(i64::from(d)))
                     .map(|distance_mm| ViewRequest::Profile {
                         pitch_um,
                         distance_mm,

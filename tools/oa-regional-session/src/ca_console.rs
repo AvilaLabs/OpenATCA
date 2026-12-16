@@ -142,26 +142,47 @@ fn seconds_ns(seconds: u32) -> i64 {
 }
 
 fn parse_role(text: &str) -> Result<Role, String> {
-    match text {
-        "monitor" => Ok(Role::Monitor),
-        "operate" => Ok(Role::Operate),
-        "configure" => Ok(Role::Configure),
+    role_from_code(match text {
+        "monitor" => 1,
+        "operate" => 2,
+        "configure" => 3,
+        _ => 0,
+    })
+}
+
+/// The role a code names (1 monitor, 2 operate, 3 configure), whether the code is read from typed
+/// words or carried in a request.
+pub(crate) fn role_from_code(code: u8) -> Result<Role, String> {
+    match code {
+        1 => Ok(Role::Monitor),
+        2 => Ok(Role::Operate),
+        3 => Ok(Role::Configure),
         _ => Err("role must be monitor, operate or configure".into()),
     }
 }
 
 fn parse_seconds(text: &str, verb: &str) -> Result<u32, String> {
-    match text.parse::<u32>() {
-        Ok(s) if s > 0 => Ok(s),
-        _ => Err(format!(
+    check_seconds(text.parse::<u32>().unwrap_or(0), verb)
+}
+
+/// The rule for a duration in whole seconds: positive.
+pub(crate) fn check_seconds(seconds: u32, verb: &str) -> Result<u32, String> {
+    if seconds > 0 {
+        Ok(seconds)
+    } else {
+        Err(format!(
             "{verb} requires a positive whole number of seconds"
-        )),
+        ))
     }
 }
 
 fn parse_reason(words: &[&str], verb: &str) -> Result<([u8; REASON_BYTES], u8), String> {
-    let text = words.join(" ");
-    let bytes = text.as_bytes();
+    check_reason(words.join(" ").as_bytes(), verb)
+}
+
+/// The rule for the reason of a control entry, whether typed or carried in a request: 1 to
+/// `REASON_BYTES` bytes, returned zero filled with its length.
+pub(crate) fn check_reason(bytes: &[u8], verb: &str) -> Result<([u8; REASON_BYTES], u8), String> {
     let bad = || format!("{verb} requires a reason of 1 to {REASON_BYTES} characters");
     if bytes.is_empty() || bytes.len() > REASON_BYTES {
         return Err(bad());
@@ -174,20 +195,64 @@ fn parse_reason(words: &[&str], verb: &str) -> Result<([u8; REASON_BYTES], u8), 
     Ok((reason, len))
 }
 
+/// Puts `address` (already read by the address rule) as the next member of a group, or refuses
+/// when the group is full.
+pub(crate) fn push_member(
+    members: &mut [u32; GROUP_TRACK_CAP],
+    count: &mut usize,
+    address: u32,
+) -> Result<(), String> {
+    let Some(slot) = members.get_mut(*count) else {
+        return Err(format!("CA_GROUP takes at most {GROUP_TRACK_CAP} tracks"));
+    };
+    *slot = address;
+    *count += 1;
+    Ok(())
+}
+
 fn parse_members(text: &str) -> Result<([u32; GROUP_TRACK_CAP], u8), String> {
     let mut members = [0u32; GROUP_TRACK_CAP];
     let mut count = 0usize;
     for part in text.split(',') {
-        let address = parse_address(part, "CA_GROUP")?;
-        let Some(slot) = members.get_mut(count) else {
-            return Err(format!("CA_GROUP takes at most {GROUP_TRACK_CAP} tracks"));
-        };
-        *slot = address;
-        count += 1;
+        push_member(&mut members, &mut count, parse_address(part, "CA_GROUP")?)?;
     }
     let count = u8::try_from(count).map_err(|_| "CA_GROUP track count".to_owned())?;
     Ok((members, count))
 }
+
+/// Puts the point as the next vertex of an area, or refuses when it is out of range or the area
+/// is full; the count is the vertices given so far.
+pub(crate) fn push_vertex(
+    vertices: &mut [Vertex; MAX_VERTICES],
+    count: &mut usize,
+    (lat, lon): Vertex,
+    verb: &str,
+) -> Result<(), String> {
+    let bad = || format!("{verb} area must be lat,lon points joined by /, at most {MAX_VERTICES}");
+    if !oa_display::console::point_in_range(lat, lon) {
+        return Err(bad());
+    }
+    *vertices.get_mut(*count).ok_or_else(bad)? = (lat, lon);
+    *count += 1;
+    Ok(())
+}
+
+/// The rule for the number of an adapted terrain volume: positive.
+pub(crate) fn check_volume(volume: u32) -> Result<u32, String> {
+    if volume > 0 {
+        Ok(volume)
+    } else {
+        Err("TERRAIN_INHIBIT requires an adapted volume number".to_owned())
+    }
+}
+
+/// The refusal for a track case that is none of the three.
+pub(crate) const CASE_TEXT: &str =
+    "TERRAIN_INHIBIT_AIRCRAFT takes VFR, IFR_CANCELLED or BELOW_MIN_KNOWN";
+
+/// The refusal for a kind of control that is none of the six.
+pub(crate) const REMOVE_KIND_TEXT: &str =
+    "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft or terrain-all";
 
 fn parse_polygon(text: &str, verb: &str) -> Result<([Vertex; MAX_VERTICES], u8), String> {
     let bad = || format!("{verb} area must be lat,lon points joined by /, at most {MAX_VERTICES}");
@@ -195,11 +260,10 @@ fn parse_polygon(text: &str, verb: &str) -> Result<([Vertex; MAX_VERTICES], u8),
     let mut count = 0usize;
     for point in text.split('/') {
         let (lat, lon) = point.split_once(',').ok_or_else(bad)?;
-        let lat = parse_degrees_e7(lat, 90).ok_or_else(bad)?;
-        let lon = parse_degrees_e7(lon, 180).ok_or_else(bad)?;
-        let slot = vertices.get_mut(count).ok_or_else(bad)?;
-        *slot = (lat, lon);
-        count += 1;
+        // Read to the widest an i32 of 1e-7 degrees holds; the range is `point_in_range`.
+        let lat = parse_degrees_e7(lat, 214).ok_or_else(bad)?;
+        let lon = parse_degrees_e7(lon, 214).ok_or_else(bad)?;
+        push_vertex(&mut vertices, &mut count, (lat, lon), verb)?;
     }
     let count = u8::try_from(count).map_err(|_| bad())?;
     Ok((vertices, count))
@@ -263,18 +327,12 @@ fn parse_control_fields(verb: &'static str, rest: &[&str]) -> Result<ControlEntr
             )
         }
         ("TERRAIN_INHIBIT", [volume, words @ ..]) => {
-            let volume = volume
-                .parse::<u32>()
-                .ok()
-                .filter(|volume| *volume > 0)
-                .ok_or_else(|| "TERRAIN_INHIBIT requires an adapted volume number".to_owned())?;
+            let volume = check_volume(volume.parse::<u32>().unwrap_or(0))?;
             (ControlWhat::TerrainVolume { volume }, words)
         }
         ("TERRAIN_INHIBIT_AIRCRAFT", [addr, case, words @ ..]) => {
             let addr = parse_address(addr, verb)?;
-            let case = TrackCase::parse(case).ok_or_else(|| {
-                "TERRAIN_INHIBIT_AIRCRAFT takes VFR, IFR_CANCELLED or BELOW_MIN_KNOWN".to_owned()
-            })?;
+            let case = TrackCase::parse(case).ok_or_else(|| CASE_TEXT.to_owned())?;
             (ControlWhat::TerrainAircraft { addr, case }, words)
         }
         ("TERRAIN_INHIBIT_ALL", words) => (ControlWhat::TerrainAll, words),
@@ -286,10 +344,7 @@ fn parse_control_fields(verb: &'static str, rest: &[&str]) -> Result<ControlEntr
                 "terrain" => AlertControlKind::Terrain,
                 "terrain-aircraft" => AlertControlKind::TerrainAircraft,
                 "terrain-all" => AlertControlKind::TerrainAll,
-                _ => return Err(
-                    "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft or terrain-all"
-                        .into(),
-                ),
+                _ => return Err(REMOVE_KIND_TEXT.into()),
             };
             let id = id
                 .parse::<u32>()

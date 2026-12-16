@@ -932,6 +932,18 @@ pub struct SuaAction {
     pub request: SuaRequest,
 }
 
+/// The refusal for a status that is neither ACTIVE nor INACTIVE.
+const STATUS_TEXT: &str = "SUA area ACTIVE or SUA area INACTIVE";
+
+/// The status a code names (0 active, 1 inactive; the words read to the same codes).
+pub(crate) fn status_from_code(code: u8) -> Result<SuaStatus, String> {
+    match code {
+        0 => Ok(SuaStatus::Active),
+        1 => Ok(SuaStatus::Inactive),
+        _ => Err(STATUS_TEXT.to_owned()),
+    }
+}
+
 /// Reads `SUA id ACTIVE` and `SUA id INACTIVE`; `None` when the first word is not `SUA`. An area
 /// the run does not carry is not a parse error: it is refused, and audited, when taken.
 pub fn parse_sua(fields: &[&str]) -> Option<Result<SuaAction, String>> {
@@ -939,16 +951,14 @@ pub fn parse_sua(fields: &[&str]) -> Option<Result<SuaAction, String>> {
         return None;
     }
     Some(match fields {
-        ["SUA", id, word @ ("ACTIVE" | "INACTIVE")] => parse_id(id).map(|id| SuaAction {
-            request: SuaRequest {
-                id,
-                status: if *word == "ACTIVE" {
-                    SuaStatus::Active
-                } else {
-                    SuaStatus::Inactive
+        ["SUA", id, word @ ("ACTIVE" | "INACTIVE")] => parse_id(id).and_then(|id| {
+            Ok(SuaAction {
+                request: SuaRequest {
+                    id,
+                    status: status_from_code(u8::from(*word == "INACTIVE"))?,
                 },
-            },
+            })
         }),
-        _ => Err("SUA area ACTIVE or SUA area INACTIVE".to_owned()),
+        _ => Err(STATUS_TEXT.to_owned()),
     })
 }

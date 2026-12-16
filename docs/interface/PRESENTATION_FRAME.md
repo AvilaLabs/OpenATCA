@@ -256,8 +256,8 @@ When the profile draws no scope there is no coast list, and the frame holds one 
 
 | Off | Size | Field | Meaning |
 |---|---|---|---|
-| 0 | 8 | entry_seq | the entry's sequence number, within its channel |
-| 8 | 1 | channel | 0 scope entry, 1 operator console entry: the two number their entries separately |
+| 0 | 8 | entry_seq | the entry's sequence number, within its channel. On channel 1 it is the `display_seq` of the entry request this result answers (`ENTRY_REQUEST.md`), so a display matches its request to its result |
+| 8 | 1 | channel | 0 scope entry, 1 entry request from a display (the operator console is one): the two number their entries separately |
 | 9 | 1 | state | 0 recording, 1 accepted, 2 refused, 3 expired, 4 undone, 5 recording late, 6 not recorded |
 | 10 | 1 | next_step | 0 none, 1 report to the technician |
 | 11 | 2 | msg | message number of the text; 0 when none |
