@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-104",
+  "function": "session_input_log",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A session that cannot be rebuilt from its log in a process of its own, or that is rebuilt to digests nobody compared, leaves a spare node and a new build without a basis for trusting them. The spare rebuild reads the log a live session is writing to its last whole record, compares every record's evidence with the live session's, ends at the first record that differs and names the digest, refuses a torn record in a finished log, a record that does not verify and a log from another adaptation by name; the two-builds check runs two separate builds on one log and fails on any disagreement."
+}

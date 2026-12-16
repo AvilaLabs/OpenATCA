@@ -42,6 +42,7 @@
     "OA-REG-091",
     "OA-REG-092",
     "OA-REG-093",
+    "OA-REG-104",
     "OA-AUDIT-013",
     "OA-SHA-005"
   ],
@@ -516,6 +517,71 @@
       "requirement_id": "OA-REG-093",
       "file": "tools/oa-regional-session/src/bundle_tests.rs",
       "test_name": "a_replay_that_differs_names_the_first_differing_record"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-session/src/spare_rebuild_tests.rs",
+      "test_name": "a_finished_log_rebuilds_with_every_record_verified"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-session/src/spare_rebuild_tests.rs",
+      "test_name": "a_log_cut_mid_record_rebuilds_to_the_last_whole_record_when_live_and_is_refused_when_finished"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-session/src/spare_rebuild_tests.rs",
+      "test_name": "the_log_and_the_evidence_may_each_run_ahead_of_the_other_when_live"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-session/src/spare_rebuild_tests.rs",
+      "test_name": "a_flipped_byte_in_the_log_is_refused_at_its_record"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-session/src/spare_rebuild_tests.rs",
+      "test_name": "a_digest_that_differs_is_named_with_its_record"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-session/src/spare_rebuild_tests.rs",
+      "test_name": "a_line_that_is_not_a_frame_differs_by_its_text"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-session/src/spare_rebuild_tests.rs",
+      "test_name": "a_log_from_another_adaptation_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-session/src/spare_rebuild_tests.rs",
+      "test_name": "the_record_lines_are_the_live_evidence_and_two_rebuilds_write_the_same"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-measure/tests/spare_rebuild_cli.rs",
+      "test_name": "a_fresh_process_rebuilds_a_finished_log_and_reports_the_digests"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-measure/tests/spare_rebuild_cli.rs",
+      "test_name": "a_log_cut_mid_record_is_rebuilt_to_its_last_whole_record_only_when_live"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-measure/tests/spare_rebuild_cli.rs",
+      "test_name": "a_digest_that_differs_exits_one_naming_the_record_and_the_digest"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-measure/tests/spare_rebuild_cli.rs",
+      "test_name": "a_log_from_another_adaptation_and_a_flipped_byte_are_refused"
+    },
+    {
+      "requirement_id": "OA-REG-104",
+      "file": "tools/oa-regional-measure/tests/spare_rebuild_cli.rs",
+      "test_name": "a_log_being_written_by_another_process_rebuilds_to_its_last_whole_record"
     },
     {
       "requirement_id": "OA-REG-076",

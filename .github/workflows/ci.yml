@@ -177,6 +177,7 @@ jobs:
         run: |
           python3 .github/scripts/test_check_workflow_pins.py
           python3 .github/scripts/test_check_portability.py
+          python3 .github/scripts/test_check_two_builds.py
           python3 .github/scripts/test_before_after.py
           python3 .github/scripts/test_check_frame_p99.py
           python3 .github/scripts/test_vbound_compare.py

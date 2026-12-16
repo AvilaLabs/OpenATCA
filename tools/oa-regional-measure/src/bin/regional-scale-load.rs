@@ -25,7 +25,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -49,6 +49,12 @@ struct Args {
     keep: bool,
     /// The replay child of `--recovery`: replays this log and prints its result.
     recovery_replay: Option<PathBuf>,
+    /// The spare node (OA-REG-104): rebuild from this log, which may still be being written.
+    spare_rebuild: Option<PathBuf>,
+    /// The log of `--spare-rebuild` is still being written: its torn last record is cut.
+    live: bool,
+    /// A new file for `--spare-rebuild`: one line per record applied.
+    lines: Option<PathBuf>,
     /// Measure the time from a command to its pixels, logging into this new directory.
     input_response: Option<PathBuf>,
     /// The hold limits the console takes, in whole seconds; the caller gives both.
@@ -158,6 +164,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         recovery: None,
         keep: false,
         recovery_replay: None,
+        spare_rebuild: None,
+        live: false,
+        lines: None,
         input_response: None,
         hold_warn_s: None,
         hold_ahead_s: None,
@@ -210,6 +219,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--recovery-replay" => {
                 out.recovery_replay =
                     Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
+            }
+            "--spare-rebuild" => {
+                out.spare_rebuild =
+                    Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
+            }
+            "--live" => out.live = true,
+            "--lines" => {
+                out.lines = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
             }
             "--input-response" => {
                 out.input_response =
@@ -281,6 +298,40 @@ fn replay_child(variant: LoadVariant, render: bool, log: &Path) -> ExitCode {
     let report = scale_recovery::replay_child_with(variant, render, log);
     println!("{}", scale_recovery::child_line(&report));
     ExitCode::from(u8::from(!report.matched))
+}
+
+/// `--spare-rebuild LOG`: the spare node (OA-REG-104). Rebuilds the session from the log to its last
+/// whole record and prints the digests; a difference names its record and digest and exits 1. The
+/// time is from the start of `main`, so it covers the runtime's setup and the whole replay.
+fn spare_rebuild(args: &Args, log: &Path, started: std::time::Instant) -> ExitCode {
+    use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
+    use oa_regional_session::spare_rebuild::{rebuild, Mode};
+    let variant = args.variants.first().copied().unwrap_or(LoadVariant::Conus);
+    let mode = if args.live {
+        Mode::Live
+    } else {
+        Mode::Finished
+    };
+    let evidence = oa_regional_session::input_log_file::evidence_path(log);
+    let built = new_runtime(centre_for(variant), profile_for(args.render), false)
+        .and_then(|runtime| rebuild(runtime, log, &evidence, mode, args.lines.as_deref()));
+    match built {
+        Ok(rebuilt) => {
+            println!("{}", rebuilt.text());
+            println!(
+                "rebuild_wall_s\t{}\t(process start to the digests matching)",
+                scale_recovery::seconds_text(
+                    u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)
+                )
+            );
+            println!("result\tmatch: every record's evidence equals the live session's");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("spare rebuild MISMATCH: {reason}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// `--recovery DIR`: the logged live run, then the replay of its log from the file, on a new runtime.
@@ -564,6 +615,24 @@ fn whole_nas(args: &Args) -> ExitCode {
     ExitCode::from(u8::from(args.gate && !failures(&run, &limits).is_empty()))
 }
 
+/// The modes about the input log, each of which runs alone: the replay child, the spare node, the
+/// recovery measurement and the input-response measurement.
+fn recovery_modes(args: &Args, started: std::time::Instant) -> Option<ExitCode> {
+    if let Some(log) = &args.recovery_replay {
+        let variant = args.variants.first().copied().unwrap_or(LoadVariant::Conus);
+        return Some(replay_child(variant, args.render, log));
+    }
+    if let Some(log) = &args.spare_rebuild {
+        return Some(spare_rebuild(args, log, started));
+    }
+    if let Some(dir) = &args.recovery {
+        return Some(recovery(args, dir));
+    }
+    args.input_response
+        .as_ref()
+        .map(|dir| input_response(args, dir))
+}
+
 fn main() -> ExitCode {
     let process_started = std::time::Instant::now();
     let args = match parse_args(std::env::args().skip(1)) {
@@ -588,18 +657,8 @@ fn main() -> ExitCode {
         oa_regional_session::scale_run::set_check_redraws(true);
         println!("redraw check\ton: every redraw is compared with the whole draw");
     }
-    if let Some(log) = &args.recovery_replay {
-        return replay_child(
-            args.variants.first().copied().unwrap_or(LoadVariant::Conus),
-            args.render,
-            log,
-        );
-    }
-    if let Some(dir) = &args.recovery {
-        return recovery(&args, dir);
-    }
-    if let Some(dir) = &args.input_response {
-        return input_response(&args, dir);
+    if let Some(code) = recovery_modes(&args, process_started) {
+        return code;
     }
     if args.whole_nas {
         return whole_nas(&args);

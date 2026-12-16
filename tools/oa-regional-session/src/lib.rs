@@ -131,6 +131,7 @@ pub mod separation_mode;
 pub mod signin;
 #[cfg(test)]
 mod signin_tests;
+pub mod spare_rebuild;
 pub mod stage_clock;
 pub mod step_io;
 mod strip_row;

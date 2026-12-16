@@ -467,7 +467,48 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   thousandths and prints truncated to milliseconds; a replay of 0 ns prints its speed as unknown with that
   reason. The file was just written, so the operating system's page cache is warm unless the caller drops it.
   No checkpoint is used and no time limit is enforced: the tool reports a number. Recovery is also measured at 5,000 and 10,000 synthetic aircraft, in release tests run
-  on GitHub runners.
+  on GitHub runners. The rebuild in a process of its own, from a log that may still be written, is OA-REG-104.
+- **OA-REG-104** The spare node: `regional-scale-load --spare-rebuild LOG [--live] [--lines FILE] [--render]
+  [--variant conus|dense]` is a separate program invocation that rebuilds a session from the input log at LOG and
+  its evidence file beside it (`LOG.evidence`), to the log's last whole record, with the session's own replay
+  (OA-REG-077): the hash chain, the sequence numbers and the adaptation are checked as in any replay. For every
+  record it compares the evidence line the replay gives with the line the live session wrote, which for a frame
+  holds the frame, pixel, state, open-alert (safety) and entry-chain digests (the state digest is the digest of
+  the whole frame, so it covers the terrain warnings the frame carries; the digest of the terrain volume file the
+  session was given is printed as well, or `none`). It prints the records applied and verified, the chain digest
+  of the evidence lines compared, the last verified frame's digests, the terrain file digest, the wall time from
+  the start of the process to the digests matching, and `result match`, and exits 0. Without `--live` the log is
+  finished: a torn last record, a record that does not verify, a live evidence file that ends before the log or
+  has lines after it (other than the stop marks of a stopped log) are refused. With `--live` the log is one a
+  live session is writing: a last record the writer has not finished is cut, as the log's crash recovery
+  (`input_log_recover`) cuts it, and the rebuild ends at the record before it, naming the bytes cut; the evidence
+  file may be ahead of the log (those lines are counted, not compared) or behind it (the records past its last
+  complete line are applied and counted as not verified, with the last verified frame reported). A whole record
+  that does not verify (a flipped byte) is a fault in either mode and is never taken for a torn end. Any
+  difference ends the rebuild at the first record that differs, prints `spare rebuild MISMATCH:` and the record
+  and the digest that differ (`record 3: the state digest of the frame differs`, with both values), or the
+  log's fault (`log refused at record N: ...`), on the error stream and exits 1; a log written for another
+  adaptation is refused at record 0 by the words `different adaptation` with the log's adaptation digest and the
+  session's. `--lines FILE` writes a new file of `record<TAB>evidence line` for every record applied. Limits: the
+  evidence file is the live session's own claim, so a rebuild proves the log reproduces what the session wrote and
+  not that the session was right; in live mode a flipped byte in a record's length that makes the record look
+  longer than the file is read as a torn end and cuts the log there (the evidence lines beyond it are counted as
+  ahead of the log, which is the only sign of it); a log that rolls into chunks is not read.
+  Two builds, one log: the `two-builds-one-log` job of `.github/workflows/after-land.yml` (every landing and
+  nightly, and by dispatch on a branch) builds `regional-scale-load` twice, from this checkout and from a second
+  clone at another path into a second target directory, writes one log with the first build (500 synthetic
+  aircraft, 10 s of warm-up, 60 s measured, the scope drawn: 70 records) and rebuilds it with each build in a
+  process of its own. `.github/scripts/check_two_builds.py` fails unless both reports are matches with 70
+  records applied and verified, every record's line is the same in both builds and in the live evidence file, and
+  the evidence, frame, pixel, state, alert and entry digests are equal and the pixel digest is not zero; a
+  disagreement names the first record and the digest. The drill uses synthetic data only. Measured on the laptop (Intel Core i3-N305, release build, CPU shared with a 72-hour run and two builders, load
+  average 12 to 16, SHA extensions, the log's page cache warm because it was just written; not a cold disk), the synthetic CONUS load with the scope drawn, 10 s of warm-up and 60 s measured, one
+  logged cutoff a second (70 records), a fresh process each time, process start to the digests matching and the
+  process exit: 5,000 aircraft, a 16.9 MB log, 8.12 s (8.16 s wall at exit); 10,000 aircraft, a 33.7 MB log,
+  16.76 s and 15.70 s on two runs (16.79 s and 15.74 s at exit), which is 70 session seconds rebuilt in about 4.2 to
+  4.5 session seconds per wall second at 10,000. No limit is set; the figures are reported. Not done: the new
+  version running live beside the old one and switching only when their outputs agree (row w2-52's title); the
+  next step builds on this rebuild and its record-by-record comparison and needs a live pair of processes.
 - **OA-REG-080** `regional-scale-load --input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N
   [--period-ms N] [--keep]` measures the time from a command being delivered to the pixels that show it. It runs
   the synthetic scale load (no recording, no FAA data) through the real runtime with the scope drawn, a

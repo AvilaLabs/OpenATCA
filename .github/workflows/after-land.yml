@@ -574,6 +574,59 @@ jobs:
           [ "${{ needs.portability-export.result }}" = success ] || { echo "::error::x86-24.04 (export): ${{ needs.portability-export.result }}"; exit 1; }
           [ "${{ needs.portability-replay.result }}" = success ] || { echo "::error::arm and x86-22.04 (replay): ${{ needs.portability-replay.result }}"; exit 1; }
           echo "x86-24.04, arm and x86-22.04 replays matched the export"
+  # Row w2-52: two builds, one log (OA-REG-104). Two separate builds of the scale-load program (build A from this
+  # checkout into one target directory, build B from a second clone at another path into another) each rebuild the
+  # session from one input log, which build A wrote from the synthetic load in this job, in a process of its own
+  # (`--spare-rebuild`, the spare node). Each rebuild compares every record with the live run's evidence and writes
+  # its record lines; the checker fails unless both builds, and the live evidence, agree on every record and on the
+  # evidence, frame, pixel, state and alert digests, and names the first record and digest that differ. A change
+  # that could make the session depend on the build can run it before landing by dispatching this workflow on its
+  # ref. Synthetic data only: no FAA data goes to CI.
+  two-builds-one-log:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/build-a
+            ${{ runner.temp }}/build-b
+          key: ${{ runner.os }}-1.89.0-two-builds-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build A, from this checkout
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/build-a" cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
+      - name: Build B, from a second clone into another target directory
+        run: |
+          set -euo pipefail
+          git clone -q --no-hardlinks "$GITHUB_WORKSPACE" "$RUNNER_TEMP/src-b"
+          cd "$RUNNER_TEMP/src-b"
+          test "$(git rev-parse HEAD)" = "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/build-b" cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
+      - name: Write one log with build A, then rebuild it with each build in a process of its own
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/two-builds"
+          mkdir -p "$out"
+          a="$RUNNER_TEMP/build-a/release/regional-scale-load"
+          b="$RUNNER_TEMP/build-b/release/regional-scale-load"
+          cmp -s "$a" "$b" && echo "the two binaries are byte-identical" || echo "the two binaries differ in bytes (this check compares what they compute)"
+          "$a" --variant conus --aircraft 500 --warmup 10 --seconds 60 --render --recovery "$out/run" --keep > "$out/load.txt"
+          log="$out/run/session.oalog"
+          before="$(sha256sum "$log" | cut -d' ' -f1)"
+          "$a" --spare-rebuild "$log" --render --lines "$out/a.lines" > "$out/a.txt"
+          "$b" --spare-rebuild "$log" --render --lines "$out/b.lines" > "$out/b.txt"
+          test "$before" = "$(sha256sum "$log" | cut -d' ' -f1)"
+          { echo "### two builds, one log"; echo '```'; cat "$out/a.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/check_two_builds.py --records 70 --evidence "$log.evidence" \
+            "a=$out/a.txt:$out/a.lines" "b=$out/b.txt:$out/b.lines" | tee -a "$GITHUB_STEP_SUMMARY"
   # The requirements register (docs/requirements/) promises results are the same bits on every IEEE-754 machine (oa-math). The
   # golden-digest tests run here on a second architecture (aarch64) to prove it.
   arm:
