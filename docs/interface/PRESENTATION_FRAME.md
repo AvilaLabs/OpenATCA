@@ -38,7 +38,7 @@ A frame is a 128-byte header followed by sections.
 |---|---|---|---|
 | 0 | 4 | magic | the bytes `OADF` |
 | 4 | 2 | major | interface major version, 1 |
-| 6 | 2 | minor | interface minor version, 0 |
+| 6 | 2 | minor | interface minor version, 1 |
 | 8 | 4 | frame_len | length of the whole frame in bytes, header included |
 | 12 | 4 | section_count | number of sections that follow |
 | 16 | 8 | sequence | the engine's update number; one more each frame |
@@ -194,8 +194,10 @@ metres of separation over the required value (negative when short). Other nets l
 minimum.
 
 Text: the conflict alert net carries the conflict list row (grade word, the two identities, `?`
-when any doubt is set, and `OFF MAP`, `NO POSITION` or `SUPPRESSED`); terrain carries the terrain
-list row of the scope; the final monitor and special use airspace nets carry the text stated
+when any doubt is set, and `SUPPRESSED` for a pair a controller suppressed); the row does not say
+`OFF MAP` or `NO POSITION`, which depend on the map of the display and which the display adds to the
+row it draws; terrain carries the terrain list row of the scope, in the engine's order, without the
+place on the map; the final monitor and special use airspace nets carry the text stated
 above. Other alerts carry an empty text. These rows state aircraft identities and so are not
 messages of the table (msg 0).
 
@@ -205,7 +207,7 @@ messages of the table (msg 0).
 |---|---|---|---|
 | 0 | 2 | rank | place in the engine's ranking of the standing statuses, 0 first |
 | 2 | 1 | kind | below |
-| 3 | 1 | subject | which net, feed or notice of the kind; 0 when none |
+| 3 | 1 | subject | which net, feed or notice of the kind; 0 when none; for kind 15 the set of functions named, a bit for each net by its index |
 | 4 | 1 | flags | bit 0 required |
 | 5 | 1 | next_step | 0 none, 1 report to the technician |
 | 6 | 2 | msg | message number of the text; 0 when none |
@@ -277,6 +279,38 @@ decided; or as accepted or refused at once.
 then point_count points of 16 bytes: lat_e7 (i32), lon_e7 (i32), ident (8 bytes, zero padded),
 the route as it is drawn. A route cut to the frame's room says so by point_count under
 total_points; a decoder refuses point_count over total_points.
+
+### 3.8 Scope columns (minor 1, in section 1)
+
+A track record of minor 1 has, after its 54 bytes, 64 bytes of the columns the scope draws a target
+from, then `trail_len` trail positions of 8 bytes each (latitude then longitude, 1e-7 degree,
+newest first, at most 16). A frame of minor 0, or a record without them, has none and a display
+draws no scope target for it. The 64 bytes: `alt_ft` i32 (`i32::MIN` none), `ident_age_s` u32,
+`r95_m` f32 bits u32, `callsign` 8, `track_ddeg` u16, `gs_dkt` u16, `reacq_age_s` u16, `ident` u16,
+`flags` u16 (the scope's target flags), `vrate_fpm` i16, `ident_state` u8, `meas_age_s` u16,
+`trail_len` u8, `detail` u8 (0 full, 1 altitude only, 2 symbol only), `ground` u8 (0 not reported,
+1 airborne, 2 on ground, 3 unknown), `claims` u8 (bit 0 address, 1 callsign, 2 callsign changed),
+`held` u8 (bit 0 callsign, 1 assigned altitude, 2 interim altitude, 3 owner, 4 plan in doubt),
+`flight_callsign` 8, `assigned_ft` i32, `interim_ft` i32, `owner` 8. A trail longer than 16 is
+refused.
+
+### 3.9 Alert tail (minor 1)
+
+After its text an alert record of minor 1 has 3 bytes: `doubt` (1 when the pair or marker is in
+doubt), `tie` (1 when the alert ties with the one before it in the engine's order, so that a display
+may put the pairs it cannot draw first within the tie) and `state` (the mark the alert gives its
+aircraft: 0 none, 1 caution, 2 warning, 3 protection lost).
+
+### 3.10 Inhibit areas (section 8, optional, minor 1)
+
+One record for each area in force: `net` u8, `start_ns` i64, `end_ns` i64, `vertex_count` u8 (at
+most 32), the vertices (8 bytes each, as a trail position), then the label as text.
+
+### 3.11 Picture facts (section 9, optional, minor 1)
+
+None or one record of 28 bytes: `newest_track_ns` i64 (`i64::MIN` none), `frozen_limit_ns` i64,
+`flags` u32 (bit 0 the raw picture is drawn, 1 the surveillance picture is drawn, 2 first reports
+are drawn, 3 the scope is drawn, 4 the terrain net runs, with or without open alerts), `terrain_refused_caution` u32, `terrain_refused_warning` u32.
 
 ## 4. Message numbers
 

@@ -650,6 +650,45 @@ fn target_of(
     }
 }
 
+/// The targets shown at `t_ns` before any map is looked at, into `out` (emptied first), in address
+/// order: what the engine states of each track for a display to place (`targets_at` is this and the
+/// placing). A row whose position is not on the globe is counted as `invalid_position` and left out
+/// here, as the placing leaves it out; a row of a track that ended is counted as `ended`. A target
+/// off a map, one that does not project and one the display's set has no room for are the display's
+/// to count. Allocates only to grow `out`.
+pub fn targets_unplaced_at(
+    store: &RowStore,
+    calls: &Callsigns,
+    t_ns: i64,
+    cfg: &ConvertConfig,
+    out: &mut Vec<Target>,
+) -> ConvertStats {
+    out.clear();
+    let mut st = ConvertStats::default();
+    for (&addr, v) in &store.by_addr {
+        let Some(i) = newest(v, t_ns) else {
+            continue;
+        };
+        let Some(row) = row_at(v, i) else {
+            st.columns_inconsistent += 1;
+            continue;
+        };
+        if t_ns
+            .checked_sub(row.t_ns)
+            .is_none_or(|age| age > cfg.stale_ns)
+        {
+            st.ended += 1;
+            continue;
+        }
+        if !position_valid(row.lat_e7, row.lon_e7) {
+            st.invalid_position += 1;
+            continue;
+        }
+        out.push(target_of(v, &row, addr, calls, t_ns, cfg, &mut st));
+    }
+    st
+}
+
 /// The coast list at `t_ns`: every track shown as coasting (the tracker's newest row for it, not
 /// ended, carries the coast flag), with the whole seconds since its newest measurement. The age is
 /// that of the measurement, never of the predicted state, as for the `OLD` tag; it is `None` when

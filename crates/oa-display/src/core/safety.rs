@@ -1916,6 +1916,197 @@ pub fn build_safety_with(
     build_safety_with_header_placement(l, proj, s, view)
 }
 
+/// What a line of a published picture's banner is, for the counts the build keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureLineKind {
+    Frozen,
+    TimeInconsistent,
+    Record,
+    Net,
+    NetAlso,
+    ProbeDegraded,
+    ProbeSua,
+    Feed,
+}
+
+/// One standing-status line of the banner as the engine published it.
+// A7.2: cold struct, size guard waived (at most the banner's lines per frame).
+#[derive(Clone, Copy, Debug)]
+pub struct PictureLine<'a> {
+    pub text: &'a str,
+    pub kind: PictureLineKind,
+}
+
+/// One inhibition area in force as the engine published it: its vertices (latitude and longitude,
+/// 1e-7 degree) and the label to write at it.
+// A7.2: cold struct, size guard waived (at most the inhibition cap per frame).
+#[derive(Clone, Copy, Debug)]
+pub struct PictureInhibit<'a> {
+    pub vertices: &'a [(i32, i32)],
+    pub label: &'a str,
+}
+
+/// Everything the safety indications read when a display draws a published picture: the engine's
+/// banner lines in its ranking, the `NOT PROVIDED` line, the inhibition areas in force and the
+/// targets drawn. No state table and no inhibition table: the engine has decided what stands.
+// A7.2: cold struct, size guard waived (one per frame).
+#[derive(Clone, Copy, Debug)]
+pub struct PictureSafety<'a> {
+    pub lines: &'a [PictureLine<'a>],
+    /// The text of the `NOT PROVIDED` status and how many functions it names; none when none.
+    pub not_provided: Option<(&'a str, u32)>,
+    pub inhibits: &'a [PictureInhibit<'a>],
+    /// The targets drawn: those under the opaque banner are counted on it. Required.
+    pub targets: &'a TargetSet,
+}
+
+fn picture_banner(b: &mut Banner, tb: &mut TextBuf, s: &PictureSafety<'_>, st: &mut SafetyStats) {
+    for line in s.lines {
+        text_clear(tb);
+        text_push_str(tb, line.text);
+        banner_add(b, tb, BannerKind::Layout, st);
+        match line.kind {
+            PictureLineKind::Frozen => st.frozen = true,
+            PictureLineKind::TimeInconsistent => st.time_inconsistent = true,
+            PictureLineKind::Record => st.record_incomplete = true,
+            PictureLineKind::Net => st.nets_shown += 1,
+            PictureLineKind::NetAlso => {}
+            PictureLineKind::ProbeDegraded | PictureLineKind::ProbeSua => st.probe_lines += 1,
+            PictureLineKind::Feed => st.feeds_shown += 1,
+        }
+    }
+}
+
+fn picture_inner(
+    l: &mut DisplayList,
+    proj: &Projection,
+    s: &PictureSafety<'_>,
+    stats: &mut SafetyStats,
+    view: View<'_>,
+) -> Result<(), DisplayError> {
+    if proj.top_inset < regional_status_plan_with(view.sizes)?.top_inset_px() {
+        return Err(DisplayError::BadView(
+            "reserved status header band is too short",
+        ));
+    }
+    let mut tb = text_new();
+    for area in s.inhibits {
+        let n = area.vertices.len().min(MAX_VERTICES);
+        let mut pts = [(0i32, 0i32); MAX_VERTICES];
+        let mut placed = n > 0;
+        for (slot, &(la, lo)) in pts.iter_mut().zip(area.vertices).take(n) {
+            match project(proj, la, lo) {
+                Some(p) => *slot = p,
+                None => placed = false,
+            }
+        }
+        if !placed {
+            stats.inhibitions_unplaced += 1;
+            continue;
+        }
+        begin_polyline_w(l, palette::ALERT, LAYER_INHIBIT, 1)?;
+        for &(x, y) in pts.iter().take(n) {
+            push_vertex(l, x, y)?;
+        }
+        if let Some(&(x, y)) = pts.first() {
+            push_vertex(l, x, y)?;
+        }
+        // The label at the highest vertex (smallest y, then smallest x).
+        let top = pts
+            .iter()
+            .take(n)
+            .min_by_key(|&&(x, y)| (y, x))
+            .copied()
+            .unwrap_or((0, 0));
+        text_clear(&mut tb);
+        text_push_str(&mut tb, area.label);
+        if text_clipped(&tb) {
+            stats.text_clipped += 1;
+        }
+        push_text(
+            l,
+            (top.0.saturating_add(px(4)), top.1.saturating_add(px(4))),
+            view.sizes.safety_label,
+            ALIGN_LEFT,
+            palette::ALERT,
+            LAYER_INHIBITION_CAPTION,
+            text_str(&tb),
+        )?;
+        stats.inhibitions_drawn += 1;
+    }
+    let mut b = Banner::new();
+    picture_banner(&mut b, &mut tb, s, stats);
+    if stats.inhibitions_unplaced > 0 {
+        inhibition_areas_line(&mut tb, stats.inhibitions_unplaced);
+        banner_add(&mut b, &tb, BannerKind::InhibitionAreas, stats);
+    }
+    if let Some((text, count)) = s.not_provided {
+        text_clear(&mut tb);
+        text_push_str(&mut tb, text);
+        stats.not_provided = count;
+        let (at, size) = if view.reserved_header {
+            (
+                (strip_not_provided_x(view.sizes)?, strip_note_y(view.sizes)?),
+                view.sizes.strip_note,
+            )
+        } else {
+            (
+                (px(NOTE_X), note_y(proj, NOT_PROVIDED_ROW, view.sizes.note)?),
+                view.sizes.note,
+            )
+        };
+        push_text(
+            l,
+            at,
+            size,
+            ALIGN_LEFT,
+            palette::TEXT,
+            LAYER_STATUS_NOTE,
+            text_str(&tb),
+        )?;
+    }
+    banner_draw(l, proj, &mut b, &mut tb, s.targets, stats, view)
+}
+
+/// Appends the safety indications of a published picture to `l`, in the strip's reserved header:
+/// the inhibition areas in force and the banner, drawn as [`build_safety_in_reserved_header_with`]
+/// draws them from the engine's own tables. The areas the picture could not place are said on the
+/// banner and the lines the banner has no room for are counted on it, as there; those are facts of
+/// this display. An `Err` is an alarm, as there.
+pub fn build_picture_safety_in_reserved_header_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    s: &PictureSafety<'_>,
+    sizes: &TextSizes,
+) -> Result<SafetyStats, DisplayError> {
+    if proj.top_inset < regional_status_plan_with(sizes)?.top_inset_px() {
+        return Err(DisplayError::BadView(
+            "reserved status header band is too short",
+        ));
+    }
+    let view = View {
+        reserved_header: true,
+        sizes,
+    };
+    let mut stats = SafetyStats::default();
+    match picture_inner(l, proj, s, &mut stats, view) {
+        Ok(()) => Ok(stats),
+        Err(e) => {
+            if !l.faulted {
+                let mut st = SafetyStats::default();
+                let mut tb = text_new();
+                let mut b = Banner::new();
+                picture_banner(&mut b, &mut tb, s, &mut st);
+                safety_display_error_line(&mut tb, &e);
+                banner_insert(&mut b, 0, &tb, BannerKind::Layout, &mut st);
+                // Best effort: a failure here leaves the list faulted, which the caller sees.
+                let _ = banner_draw(l, proj, &mut b, &mut tb, s.targets, &mut st, view);
+            }
+            Err(e)
+        }
+    }
+}
+
 /// The layer and text size of the conflict-alert status line.
 pub const CA_STATUS_SIZE: u8 = 12;
 

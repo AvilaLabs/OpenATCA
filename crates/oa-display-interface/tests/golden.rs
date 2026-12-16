@@ -27,6 +27,109 @@ fn header(sequence: u64) -> Header {
 }
 
 /// The vectors: name, what it shows, the frame.
+/// The frame of minor 1: scope columns and a trail, an alert tail, an inhibit area and facts.
+fn scope_vector() -> PresentationFrame {
+    PresentationFrame {
+        header: header(4),
+        tracks: vec![TrackRecord {
+            key: 0xA1B2C3,
+            key_kind: KEY_ADDRESS,
+            lat_e7: 413_000_000,
+            lon_e7: -879_000_000,
+            altitude_ft: 11_000,
+            altitude_kind: ALT_REPORTED,
+            east_mmps: 120_000,
+            north_mmps: -45_000,
+            vertical_rate_fpm: -500,
+            callsign: *b"UAL123  ",
+            beacon_code: 0o1234,
+            beacon_state: BEACON_CURRENT,
+            source_mix: SOURCE_MIX_NOT_PROVIDED,
+            doubt: DOUBT_COAST,
+            r95_mm: 92_600,
+            meas_age_ms: 4_200,
+            scope: Some(ScopeTarget {
+                alt_ft: 11_000,
+                ident_age_s: 3,
+                r95_m_bits: 92.6f32.to_bits(),
+                callsign: *b"UAL123\0\0",
+                track_ddeg: 1_120,
+                gs_dkt: 2_400,
+                reacq_age_s: u16::MAX,
+                ident: 0o1234,
+                flags: 1,
+                vrate_fpm: -500,
+                ident_state: 1,
+                meas_age_s: 4,
+                trail_len: 2,
+                first_trail: 0,
+                detail: DETAIL_FULL,
+                ground: GROUND_AIRBORNE,
+                claims: 0,
+                held: HELD_CALLSIGN | HELD_ASSIGNED | HELD_OWNER,
+                flight_callsign: *b"UAL123\0\0",
+                assigned_ft: 11_000,
+                interim_ft: 0,
+                owner: *b"ZAU12\0\0\0",
+            }),
+        }],
+        trail_points: vec![
+            TrailPoint {
+                lat_e7: 412_900_000,
+                lon_e7: -879_100_000,
+            },
+            TrailPoint {
+                lat_e7: 412_800_000,
+                lon_e7: -879_200_000,
+            },
+        ],
+        alerts: vec![AlertRecord {
+            net: NET_TERRAIN,
+            key_a: 0xA1B2C3,
+            start_ns: 1_799_999_995_000_000_000,
+            grade: 3,
+            flags: FLAG_REQUIRED,
+            mark_a: 0xA1B2C3,
+            margin: -1_200,
+            text: text("UAL123 WARNING?"),
+            doubt: 1,
+            tie: 1,
+            state: MARK_WARNING,
+            ..AlertRecord::default()
+        }],
+        inhibits: vec![InhibitArea {
+            net: 0,
+            start_ns: 1_799_999_000_000_000_000,
+            end_ns: i64::MAX,
+            first_vertex: 0,
+            vertex_count: 3,
+            label: text("CA INH ZAU12 TEST"),
+        }],
+        inhibit_points: vec![
+            TrailPoint {
+                lat_e7: 413_000_000,
+                lon_e7: -879_000_000,
+            },
+            TrailPoint {
+                lat_e7: 413_100_000,
+                lon_e7: -879_000_000,
+            },
+            TrailPoint {
+                lat_e7: 413_100_000,
+                lon_e7: -878_900_000,
+            },
+        ],
+        facts: Some(PictureFacts {
+            newest_track_ns: 1_799_999_999_000_000_000,
+            frozen_limit_ns: 5_000_000_000,
+            flags: FACT_SURVEILLANCE | FACT_SCOPE,
+            terrain_refused_caution: 0,
+            terrain_refused_warning: 2,
+        }),
+        ..PresentationFrame::default()
+    }
+}
+
 fn vectors() -> Vec<(&'static str, PresentationFrame)> {
     let empty = PresentationFrame {
         header: header(1),
@@ -51,6 +154,7 @@ fn vectors() -> Vec<(&'static str, PresentationFrame)> {
             doubt: DOUBT_COAST | DOUBT_UNCERTAIN,
             r95_mm: 92_600,
             meas_age_ms: 4_200,
+            scope: None,
         }],
         flights: vec![FlightRecord {
             key: 0xA1B2C3,
@@ -112,6 +216,9 @@ fn vectors() -> Vec<(&'static str, PresentationFrame)> {
                 msg: 0,
                 key_c: 0,
                 text: text("WARN UAL123/DAL45"),
+                doubt: 0,
+                tie: 0,
+                state: 0,
             },
             AlertRecord {
                 net: NET_TERRAIN,
@@ -128,6 +235,9 @@ fn vectors() -> Vec<(&'static str, PresentationFrame)> {
                 msg: 0,
                 key_c: 0,
                 text: text(""),
+                doubt: 1,
+                tie: 0,
+                state: MARK_WARNING,
             },
         ],
         statuses: vec![StatusRecord {
@@ -159,10 +269,12 @@ fn vectors() -> Vec<(&'static str, PresentationFrame)> {
         }],
         ..PresentationFrame::default()
     };
+    let scope = scope_vector();
     vec![
         ("empty", empty),
         ("one_track_one_flight", one_track),
         ("alerts_status_lists_entries", alerts),
+        ("scope_picture", scope),
     ]
 }
 
@@ -204,6 +316,31 @@ fn the_golden_vectors_are_the_bytes_and_digest_the_encoder_writes() {
         assert_eq!(back, frame, "{name}: decoded");
         assert_eq!(info.digest, digest);
         assert_eq!(info.skipped_sections, 0);
+    }
+}
+
+// REQ: OA-DIF-002
+#[test]
+fn a_frame_of_minor_0_is_read_with_nothing_of_minor_1_in_it() {
+    for name in [
+        "minor_0_one_track_one_flight",
+        "minor_0_alerts_status_lists_entries",
+    ] {
+        let bytes = read_hex(&dir().join(format!("{name}.hex")));
+        let digest = std::fs::read_to_string(dir().join(format!("{name}.digest"))).unwrap();
+        let (frame, info) = decode(&bytes).unwrap();
+        assert_eq!(hex(&info.digest), digest.trim(), "{name}");
+        assert_eq!(frame.header.minor, 0, "{name}");
+        assert!(frame.tracks.iter().all(|t| t.scope.is_none()), "{name}");
+        assert!(
+            frame.trail_points.is_empty() && frame.inhibits.is_empty(),
+            "{name}"
+        );
+        assert!(frame.facts.is_none(), "{name}");
+        assert!(frame
+            .alerts
+            .iter()
+            .all(|a| a.doubt == 0 && a.tie == 0 && a.state == 0));
     }
 }
 

@@ -18,7 +18,7 @@
 //! tables.
 
 use super::{RegionalFrame, RegionalRuntime};
-use crate::surveillance::{self as surv, CaPairState};
+use crate::surveillance::{self as surv, CaPairState, ObservedTrack, Surveillance};
 use oa_display::core::safety::{BannerKind, StatusLines};
 use oa_display_interface as dif;
 use oa_display_interface::{Capacity, PresentationFrame, Text};
@@ -222,6 +222,8 @@ pub(crate) struct Presentation {
     marks: crate::block_marks::SceneMarks,
     /// The conflict pairs in list order, for a frame that did not draw the list.
     pairs: Vec<(oa_ca::Alert, CaPairState)>,
+    /// The frame as the display has it: the bytes of the last assembled frame, decoded.
+    decoded: PresentationFrame,
     /// The tracks' held codes, sorted by track key, and the addresses held to the radius cap.
     codes: Vec<crate::plan_join::TrackCode>,
     clamped: Vec<u32>,
@@ -248,6 +250,9 @@ impl Presentation {
             entries: ENTRY_ROOM,
             routes: max_flights,
             route_points: ROUTE_POINT_ROOM,
+            // The history dots of each track, and the areas of the inhibitions in force.
+            trail_points: max_tracks.saturating_mul(oa_display::core::traffic::MAX_TRAIL),
+            inhibits: dif::INHIBIT_AREAS_MAX,
         };
         Self {
             frame: PresentationFrame::with_capacity(capacity),
@@ -258,6 +263,7 @@ impl Presentation {
             messages: MessageTable::parse(MESSAGES),
             marks: crate::block_marks::SceneMarks::default(),
             pairs: Vec::with_capacity(64),
+            decoded: PresentationFrame::with_capacity(capacity),
             codes: Vec::with_capacity(max_tracks),
             clamped: Vec::with_capacity(max_tracks),
             terrain: Vec::with_capacity(64),
@@ -268,10 +274,77 @@ impl Presentation {
         }
     }
 
+    /// The last assembled frame as the display has it: its bytes, decoded.
+    pub(super) fn decoded_frame(&self) -> &PresentationFrame {
+        &self.decoded
+    }
+
     /// The buffers, for the memory report.
     pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
         use crate::scale_memory::RUNTIME;
         rows.vec(RUNTIME, "presentation: encoded frame", &self.bytes);
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded tracks",
+            &self.decoded.tracks,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded trail points",
+            &self.decoded.trail_points,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded flights",
+            &self.decoded.flights,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded alerts",
+            &self.decoded.alerts,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded statuses",
+            &self.decoded.statuses,
+        );
+        rows.vec(RUNTIME, "presentation: decoded lists", &self.decoded.lists);
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded entries",
+            &self.decoded.entries,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded routes",
+            &self.decoded.routes,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded route points",
+            &self.decoded.route_points,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded inhibits",
+            &self.decoded.inhibits,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: decoded inhibit points",
+            &self.decoded.inhibit_points,
+        );
+        rows.vec(
+            RUNTIME,
+            "presentation: trail points",
+            &self.frame.trail_points,
+        );
+        rows.vec(RUNTIME, "presentation: inhibits", &self.frame.inhibits);
+        rows.vec(
+            RUNTIME,
+            "presentation: inhibit points",
+            &self.frame.inhibit_points,
+        );
         rows.vec(RUNTIME, "presentation: tracks", &self.frame.tracks);
         rows.vec(RUNTIME, "presentation: flights", &self.frame.flights);
         rows.vec(RUNTIME, "presentation: alerts", &self.frame.alerts);
@@ -378,11 +451,42 @@ fn next_step(text: &str) -> u8 {
     }
 }
 
+/// What the scope's part of the frame is made from: the update's tracks and open alerts, whether
+/// they are from the frame that has surveillance, and the terrain net's frame.
+// A7.2: cold struct, one per frame, borrows only.
+pub(crate) struct ScopeIn<'a> {
+    pub time_ns: i64,
+    pub include_surveillance: bool,
+    pub tracks: &'a [ObservedTrack],
+    /// The tracker's flags of each of `tracks`.
+    pub flags: &'a [u16],
+    /// The conflict pairs the frame shows.
+    pub ca_open: &'a [oa_ca::Alert],
+    pub msaw: Option<&'a crate::msaw_bridge::RegionalMsawFrame>,
+    pub feeds: &'a [oa_display::core::safety::FeedStatus],
+}
+
+impl<'a> ScopeIn<'a> {
+    fn of(frame: &'a RegionalFrame) -> Self {
+        let sf = &frame.surveillance;
+        Self {
+            time_ns: sf.time_ns,
+            include_surveillance: !sf.surveillance_withheld,
+            tracks: &sf.tracks,
+            flags: &sf.flags,
+            ca_open: &sf.ca_open,
+            msaw: sf.msaw.as_ref(),
+            feeds: &sf.feeds,
+        }
+    }
+}
+
 fn assemble(
     p: &mut Presentation,
     rt: &mut RegionalRuntime,
     frame: &RegionalFrame,
 ) -> Result<(), String> {
+    let input = ScopeIn::of(frame);
     p.frame.clear();
     p.frame.header = dif::Header {
         build_id: p.build_id,
@@ -394,14 +498,81 @@ fn assemble(
     p.starts.begin();
     flights(p, rt, frame);
     routes(p, rt, frame);
-    tracks(p, rt, frame);
-    alerts(p, rt, frame);
+    tracks(p, &rt.surveillance, &input);
+    alerts(p, rt, frame, &input);
     p.starts.finish();
-    statuses(p, rt, frame);
+    statuses(
+        p,
+        &rt.surveillance,
+        &input,
+        super::automation_status_label(frame.automation),
+    );
     lists(p, rt, frame);
     entries(p, rt, frame);
+    scope_facts(p, &rt.surveillance, &input);
     p.digest = dif::encode(&p.frame, &mut p.bytes).map_err(|e| e.reason().to_owned())?;
+    dif::decode_into(&p.bytes, &mut p.decoded).map_err(|e| e.reason().to_owned())?;
     Ok(())
+}
+
+/// The presentation of a session with no runtime around it (a test, a tool): the picture of its
+/// scope alone, published and decoded for the display to draw. The runtime assembles the whole
+/// frame; this is the same code for the parts the scope draws.
+pub(crate) struct StandalonePresentation {
+    p: Presentation,
+    sequence: u64,
+}
+
+impl StandalonePresentation {
+    pub(crate) fn new(s: &Surveillance) -> Result<Box<Self>, String> {
+        let max_tracks = surv::surveillance_max_tracks(s);
+        Ok(Box::new(Self {
+            p: Presentation::new(max_tracks, 0, [0; 32]),
+            sequence: 0,
+        }))
+    }
+
+    /// Publishes the scope's picture of the frame just prepared and decodes it.
+    pub(crate) fn publish(
+        &mut self,
+        s: &mut Surveillance,
+        input: &ScopeIn<'_>,
+    ) -> Result<(), String> {
+        let p = &mut self.p;
+        self.sequence += 1;
+        p.frame.clear();
+        p.frame.header = dif::Header {
+            build_id: p.build_id,
+            adaptation: p.adaptation,
+            sequence: self.sequence,
+            engine_time_ns: input.time_ns,
+            ..dif::Header::default()
+        };
+        p.starts.begin();
+        tracks(p, s, input);
+        scope_alerts_before_other_nets(p, s, input);
+        scope_alerts_after_other_nets(p, s, input);
+        rank_alerts(p);
+        p.starts.finish();
+        statuses(
+            p,
+            s,
+            input,
+            oa_display::core::status_strip::regional_operator_mode_label(
+                oa_display::core::status_strip::RegionalOperatorMode::Surveillance,
+            ),
+        );
+        scope_lists(p, s);
+        scope_facts(p, s, input);
+        p.digest = dif::encode(&p.frame, &mut p.bytes).map_err(|e| e.reason().to_owned())?;
+        dif::decode_into(&p.bytes, &mut p.decoded).map_err(|e| e.reason().to_owned())?;
+        Ok(())
+    }
+
+    /// The frame as the display has it.
+    pub(crate) fn decoded(&self) -> &PresentationFrame {
+        &self.p.decoded
+    }
 }
 
 fn set_text(clipped: &mut u64, out: &mut Text, text: &str) {
@@ -438,23 +609,17 @@ fn tracker_doubt(flags: u16) -> u32 {
 /// The scope's own target flags (`T_*`), which the interface's low 16 doubt bits are, bit for bit.
 const SCOPE_BITS: u32 = 0xFFFF;
 
-fn tracks(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
+fn tracks(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
     use oa_track_core::{NONE_I32, O_HAS_ALT, RADAR_KEY_BASE};
-    let s = &rt.surveillance;
-    let sf = &frame.surveillance;
-    let cols = surv::surveillance_target_columns(s);
     let drawn = surv::surveillance_coast(s).is_some();
-    let sorted = cols
-        .addr
-        .iter()
-        .zip(cols.addr.iter().skip(1))
-        .all(|(a, b)| a <= b);
+    let targets = surv::surveillance_published_targets(s);
+    let policies = surv::surveillance_published_policies(s);
     // The held code of each track does not come from the scope: it is the tracker's.
-    surv::surveillance_track_codes(s, sf.time_ns, &mut p.codes);
+    surv::surveillance_track_codes(s, input.time_ns, &mut p.codes);
     p.codes.sort_unstable_by_key(|c| c.key);
     p.clamped.clear();
     p.clamped.extend(surv::surveillance_clamped(s));
-    for (track, &flags) in sf.tracks.iter().zip(&sf.flags) {
+    for (track, &flags) in input.tracks.iter().zip(input.flags) {
         let (beacon_code, beacon_state) = p
             .codes
             .binary_search_by_key(&track.address, |c| c.key)
@@ -471,15 +636,18 @@ fn tracks(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
                 }
             });
         let mut doubt = tracker_doubt(flags);
-        if drawn && sorted {
-            // The scope's own flags for the track, as it draws them.
-            if let Some(&scope) = cols
-                .addr
-                .binary_search(&track.address)
-                .ok()
-                .and_then(|at| cols.flags.get(at))
-            {
-                doubt |= u32::from(scope) & SCOPE_BITS;
+        let mut scope = None;
+        if drawn {
+            // The scope's own target of the track, as it draws it, and its flags.
+            if let Ok(at) = targets.binary_search_by_key(&track.address, |t| t.addr) {
+                if let Some(target) = targets.get(at) {
+                    doubt |= u32::from(target.flags) & SCOPE_BITS;
+                    let policy = policies
+                        .binary_search_by_key(&track.address, |p| p.address)
+                        .ok()
+                        .and_then(|at| policies.get(at));
+                    scope = Some(scope_target(&mut p.frame.trail_points, target, policy));
+                }
             }
         } else {
             doubt |= dif::DOUBT_SCOPE_BITS_NOT_PROVIDED;
@@ -487,7 +655,7 @@ fn tracks(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
         if p.clamped.binary_search(&track.address).is_ok() {
             doubt |= dif::DOUBT_RCAP;
         }
-        let age_ms = sf.time_ns.saturating_sub(track.newest_source_ns) / 1_000_000;
+        let age_ms = input.time_ns.saturating_sub(track.newest_source_ns) / 1_000_000;
         let reported = flags & O_HAS_ALT != 0 && track.altitude_ft != NONE_I32;
         p.frame.tracks.push(dif::TrackRecord {
             key: track.address,
@@ -523,6 +691,7 @@ fn tracks(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
             doubt,
             r95_mm: track.r95_mm,
             meas_age_ms: u32::try_from(age_ms).unwrap_or(dif::AGE_UNKNOWN),
+            scope,
         });
     }
     // An aircraft the tracker has not confirmed is published as the first report the scope draws
@@ -541,7 +710,7 @@ fn tracks(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
         if known {
             continue;
         }
-        let age_ms = sf.time_ns.saturating_sub(source_ns) / 1_000_000;
+        let age_ms = input.time_ns.saturating_sub(source_ns) / 1_000_000;
         p.frame.tracks.push(dif::TrackRecord {
             key: address,
             key_kind: if address >= RADAR_KEY_BASE {
@@ -563,8 +732,79 @@ fn tracks(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
             doubt: dif::DOUBT_FIRST_REPORT,
             r95_mm: dif::R95_NOT_PROVIDED,
             meas_age_ms: u32::try_from(age_ms).unwrap_or(dif::AGE_UNKNOWN),
+            scope: None,
         });
     }
+}
+
+/// What the scope draws of one track as the interface carries it: the columns of its target, its
+/// history dots (put in `trail`, newest first) and the block policy the engine chose for it.
+fn scope_target(
+    trail: &mut Vec<dif::TrailPoint>,
+    target: &oa_display::core::traffic::Target,
+    policy: Option<&oa_display::core::traffic::TrafficBlockPolicy>,
+) -> dif::ScopeTarget {
+    use oa_display::core::traffic::{TrafficBlockDetail, TrafficGround};
+    let first_trail = u32::try_from(trail.len()).unwrap_or(u32::MAX);
+    let len = usize::from(target.trail_len).min(target.trail.len());
+    trail.extend(
+        target
+            .trail
+            .iter()
+            .take(len)
+            .map(|&(lat_e7, lon_e7)| dif::TrailPoint { lat_e7, lon_e7 }),
+    );
+    let mut scope = dif::ScopeTarget {
+        alt_ft: target.alt_ft,
+        ident_age_s: target.ident_age_s,
+        r95_m_bits: target.r95_m.to_bits(),
+        callsign: target.callsign,
+        track_ddeg: target.track_ddeg,
+        gs_dkt: target.gs_dkt,
+        reacq_age_s: target.reacq_age_s,
+        ident: target.ident,
+        flags: target.flags,
+        vrate_fpm: target.vrate_fpm,
+        ident_state: target.ident_state,
+        meas_age_s: target.meas_age_s,
+        trail_len: u8::try_from(len).unwrap_or(u8::MAX),
+        first_trail,
+        ..dif::ScopeTarget::default()
+    };
+    if let Some(policy) = policy {
+        scope.detail = match policy.detail {
+            TrafficBlockDetail::Full => dif::DETAIL_FULL,
+            TrafficBlockDetail::AltitudeOnly => dif::DETAIL_ALTITUDE_ONLY,
+            TrafficBlockDetail::SymbolOnly => dif::DETAIL_SYMBOL_ONLY,
+        };
+        scope.ground = match policy.ground {
+            TrafficGround::NotReported => dif::GROUND_NOT_REPORTED,
+            TrafficGround::Airborne => dif::GROUND_AIRBORNE,
+            TrafficGround::OnGround => dif::GROUND_ON,
+            TrafficGround::Unknown => dif::GROUND_UNKNOWN,
+        };
+        scope.claims = policy.identity_claims;
+        if let Some(callsign) = policy.flight_callsign {
+            scope.held |= dif::HELD_CALLSIGN;
+            scope.flight_callsign = callsign;
+        }
+        if let Some(feet) = policy.assigned_ft {
+            scope.held |= dif::HELD_ASSIGNED;
+            scope.assigned_ft = feet;
+        }
+        if let Some(feet) = policy.interim_ft {
+            scope.held |= dif::HELD_INTERIM;
+            scope.interim_ft = feet;
+        }
+        if let Some(owner) = policy.owner_unit {
+            scope.held |= dif::HELD_OWNER;
+            scope.owner = owner;
+        }
+        if policy.flight_plan_in_doubt {
+            scope.held |= dif::HELD_PLAN_DOUBT;
+        }
+    }
+    scope
 }
 
 /// A callsign as the interface carries it: eight bytes padded with spaces.
@@ -781,22 +1021,14 @@ fn ttl_tenths(alert: &oa_ca::Alert) -> i32 {
     }
 }
 
-fn alerts(p: &mut Presentation, rt: &mut RegionalRuntime, frame: &RegionalFrame) {
-    let sf = &frame.surveillance;
-    let now = sf.time_ns;
-    let msaw = sf.msaw.as_ref();
-    // The aircraft each alert marks: the scene marks the scope build makes, from the same inputs.
-    crate::block_marks::scene_marks_into(
-        &mut p.marks,
-        &sf.ca_open,
-        msaw.into_iter()
-            .flat_map(|m| m.open.iter().map(|alert| alert.addr)),
-        surv::surveillance_altitude_marks(&rt.surveillance),
-        &[],
-        None,
-    );
-    ca_alerts(p, rt, frame);
-    terrain_alerts(p, rt, frame);
+fn alerts(
+    p: &mut Presentation,
+    rt: &mut RegionalRuntime,
+    frame: &RegionalFrame,
+    input: &ScopeIn<'_>,
+) {
+    let now = input.time_ns;
+    scope_alerts_before_other_nets(p, &mut rt.surveillance, input);
     let first = p.frame.alerts.len();
     for row in &frame.final_monitor.alerts {
         let id = row.pair_id;
@@ -835,26 +1067,7 @@ fn alerts(p: &mut Presentation, rt: &mut RegionalRuntime, frame: &RegionalFrame)
         }
     }
     sort_net(p, first, |a| (0, a.key_a));
-    let marks = std::mem::take(&mut p.marks.alerts);
-    for entry in &marks {
-        if entry.altitude != oa_display::core::traffic::AlertState::None {
-            let mut a = alert(dif::NET_LEVEL_BUST, entry.address, 0, 0);
-            a.start_ns = p.starts.start(a.net, a.key_a, 0, 0, now);
-            a.ack = ack_of(entry.altitude);
-            a.mark_a = entry.address;
-            p.frame.alerts.push(a);
-        }
-    }
-    for entry in &marks {
-        if entry.route != oa_display::core::traffic::AlertState::None {
-            let mut a = alert(dif::NET_ROUTE_CONFORMANCE, entry.address, 0, 0);
-            a.start_ns = p.starts.start(a.net, a.key_a, 0, 0, now);
-            a.ack = ack_of(entry.route);
-            a.mark_a = entry.address;
-            p.frame.alerts.push(a);
-        }
-    }
-    p.marks.alerts = marks;
+    scope_alerts_after_other_nets(p, &rt.surveillance, input);
     let first = p.frame.alerts.len();
     if let Some(wake) = rt.wake.as_deref() {
         for cue in &wake.frame().cues {
@@ -890,8 +1103,56 @@ fn alerts(p: &mut Presentation, rt: &mut RegionalRuntime, frame: &RegionalFrame)
     }
     sort_net(p, first, |a| (0, a.key_a));
     probe_alerts(p, frame, now);
-    // The rank of an alert is its place among the alerts of its own net. The engine imposes no
-    // order across nets.
+    rank_alerts(p);
+}
+
+/// The alerts of the conflict alert and terrain nets: the first the scope has. The marks the scope
+/// puts on the blocks are made first, as the alerts name the aircraft they mark from them.
+fn scope_alerts_before_other_nets(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<'_>) {
+    // The aircraft each alert marks: the scene marks the scope build makes, from the same inputs.
+    crate::block_marks::scene_marks_into(
+        &mut p.marks,
+        input.ca_open,
+        input
+            .msaw
+            .into_iter()
+            .flat_map(|m| m.open.iter().map(|alert| alert.addr)),
+        surv::surveillance_altitude_marks(s),
+        &[],
+        None,
+    );
+    ca_alerts(p, s, input);
+    terrain_alerts(p, s, input);
+}
+
+/// The level bust and route conformance alerts, which the scope marks on the blocks.
+fn scope_alerts_after_other_nets(p: &mut Presentation, _s: &Surveillance, input: &ScopeIn<'_>) {
+    let now = input.time_ns;
+    let marks = std::mem::take(&mut p.marks.alerts);
+    for entry in &marks {
+        if entry.altitude != oa_display::core::traffic::AlertState::None {
+            let mut a = alert(dif::NET_LEVEL_BUST, entry.address, 0, 0);
+            a.start_ns = p.starts.start(a.net, a.key_a, 0, 0, now);
+            a.ack = ack_of(entry.altitude);
+            a.mark_a = entry.address;
+            p.frame.alerts.push(a);
+        }
+    }
+    for entry in &marks {
+        if entry.route != oa_display::core::traffic::AlertState::None {
+            let mut a = alert(dif::NET_ROUTE_CONFORMANCE, entry.address, 0, 0);
+            a.start_ns = p.starts.start(a.net, a.key_a, 0, 0, now);
+            a.ack = ack_of(entry.route);
+            a.mark_a = entry.address;
+            p.frame.alerts.push(a);
+        }
+    }
+    p.marks.alerts = marks;
+}
+
+/// The rank of an alert is its place among the alerts of its own net. The engine imposes no order
+/// across nets.
+fn rank_alerts(p: &mut Presentation) {
     let mut next = [0u16; 16];
     for a in &mut p.frame.alerts {
         if let Some(n) = next.get_mut(usize::from(a.net)) {
@@ -908,19 +1169,18 @@ fn sort_net(p: &mut Presentation, first: usize, key: impl Fn(&dif::AlertRecord) 
     }
 }
 
-/// Conflict alerts, in the order of the list the scope draws: the pairs of the frame that drew it,
-/// or, for a frame that did not, the same pairs in the same order by the same function.
-fn ca_alerts(p: &mut Presentation, rt: &mut RegionalRuntime, frame: &RegionalFrame) {
-    let sf = &frame.surveillance;
-    p.pairs.clear();
-    match surv::surveillance_ca_listed(&rt.surveillance, sf.time_ns) {
-        Some(listed) => p.pairs.extend_from_slice(listed),
-        None => surv::surveillance_ca_pairs_into(&rt.surveillance, sf.time_ns, &mut p.pairs),
-    }
+/// Conflict alerts, in the order of the engine's list: grade, sooner time to loss, longer open. A
+/// pair that ties with the one before it in all three is marked, so that a display that cannot draw
+/// a pair may list it first among the pairs it ties with and the order is otherwise the engine's.
+/// The row of a pair is the engine's text; what a display could not draw of it is the display's to
+/// add.
+fn ca_alerts(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<'_>) {
+    surv::surveillance_ca_pairs_into(s, input.ca_open, &mut p.pairs);
     if p.pairs.is_empty() {
         return;
     }
-    let names = surv::surveillance_ca_names(&mut rt.surveillance, &sf.tracks);
+    let names = surv::surveillance_ca_names(s, input.tracks);
+    let mut before: Option<&oa_ca::Alert> = None;
     for (alert_row, state) in &p.pairs {
         let mut a = alert(
             dif::NET_CONFLICT_ALERT,
@@ -930,6 +1190,11 @@ fn ca_alerts(p: &mut Presentation, rt: &mut RegionalRuntime, frame: &RegionalFra
         );
         a.grade = oa_ca::grade::grade_now(alert_row).rank();
         a.margin = ttl_tenths(alert_row);
+        a.doubt = u8::from(surv::ca_doubt(alert_row.flags));
+        a.tie = u8::from(before.is_some_and(|b| {
+            oa_ca::grade::list_order_cmp(b, alert_row) == core::cmp::Ordering::Equal
+        }));
+        before = Some(alert_row);
         if *state == CaPairState::Suppressed {
             a.ack = dif::ACK_SUPPRESSED;
         } else {
@@ -950,17 +1215,18 @@ fn ca_alerts(p: &mut Presentation, rt: &mut RegionalRuntime, frame: &RegionalFra
     }
 }
 
-/// Terrain alerts, in the order of the MSAW list the scope draws.
-fn terrain_alerts(p: &mut Presentation, rt: &mut RegionalRuntime, frame: &RegionalFrame) {
-    let sf = &frame.surveillance;
-    let Some(msaw) = sf.msaw.as_ref() else {
+/// Terrain alerts, in the order of the terrain list: warnings and protection losses before
+/// cautions, then by aircraft address. Where a marker stands is the display's to say, and so
+/// whether the alert comes first on its list.
+fn terrain_alerts(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<'_>) {
+    let Some(msaw) = input.msaw else {
         return;
     };
-    surv::surveillance_terrain_rows(&rt.surveillance, msaw, &sf.tracks, &mut p.terrain);
+    surv::surveillance_terrain_rows(msaw, &mut p.terrain);
     if p.terrain.is_empty() {
         return;
     }
-    let names = surv::surveillance_ca_names(&mut rt.surveillance, &sf.tracks);
+    let names = surv::surveillance_ca_names(s, input.tracks);
     for entry in &p.terrain {
         let Some(open) = msaw.open.iter().find(|open| open.addr == entry.address) else {
             continue;
@@ -972,6 +1238,14 @@ fn terrain_alerts(p: &mut Presentation, rt: &mut RegionalRuntime, frame: &Region
             oa_msaw::Grade::Caution => 2,
             oa_msaw::Grade::Warning => 3,
         };
+        a.state = match entry.state {
+            oa_display::core::alert_markers::MarkerState::Caution => dif::MARK_CAUTION,
+            oa_display::core::alert_markers::MarkerState::Warning => dif::MARK_WARNING,
+            oa_display::core::alert_markers::MarkerState::ProtectionLost => {
+                dif::MARK_PROTECTION_LOST
+            }
+        };
+        a.doubt = u8::from(entry.doubt);
         let (mark, ack) = marked(&p.marks, open.addr, |e| e.terrain);
         a.mark_a = mark;
         a.ack = ack;
@@ -1084,19 +1358,16 @@ fn status_kind(kind: BannerKind) -> Option<(u8, u8)> {
     })
 }
 
-fn statuses(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
+fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &str) {
     use oa_display::core::status_strip::{regional_operator_mode_label, RegionalOperatorMode};
-    let s = &rt.surveillance;
-    let sf = &frame.surveillance;
     let required = dif::FLAG_REQUIRED;
     // The mode: only a mode that is not plain surveillance is a standing status.
-    let mode = super::automation_status_label(frame.automation);
     if mode == regional_operator_mode_label(RegionalOperatorMode::SurveillanceLost) {
         push_status(p, dif::STATUS_SURVEILLANCE_LOST, 0, required, mode);
     } else if mode != regional_operator_mode_label(RegionalOperatorMode::Surveillance) {
         push_status(p, dif::STATUS_MODE, 0, required, mode);
     }
-    if let Some(age) = surv::surveillance_raw_notice(s, sf.time_ns) {
+    if let Some(age) = surv::surveillance_raw_notice(s, input.time_ns) {
         push_status(
             p,
             dif::STATUS_RAW_FALLBACK,
@@ -1107,7 +1378,7 @@ fn statuses(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
         push_status(p, dif::STATUS_RAW_FALLBACK, 1, required, &age);
     }
     // The banner's lines: the order is the engine's ranking of the standing statuses.
-    let lines: StatusLines = surv::surveillance_status_lines(s, sf);
+    let lines: StatusLines = surv::surveillance_status_lines(s, input.time_ns, input.feeds);
     for at in 0..lines.len() {
         let Some((text, kind)) = lines.line(at) else {
             continue;
@@ -1118,10 +1389,11 @@ fn statuses(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
     }
     let missing = oa_display::core::safety::not_provided_text(lines.not_provided);
     if lines.not_provided != 0 {
+        // The subject is the set of functions the status names, a bit for each net by its index.
         push_status(
             p,
             dif::STATUS_NOT_PROVIDED,
-            0,
+            lines.not_provided,
             required,
             oa_display::core::text::text_str(&missing),
         );
@@ -1129,7 +1401,7 @@ fn statuses(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
     // The inhibitions in force, each with its net, end, author and reason.
     let mut label = oa_display::core::text::text_new();
     for inhibit in oa_safety::inhibit::inhibits_slice(surv::surveillance_inhibits(s)) {
-        if oa_safety::inhibit::in_force(inhibit.start_ns, inhibit.end_ns, sf.time_ns) {
+        if oa_safety::inhibit::in_force(inhibit.start_ns, inhibit.end_ns, input.time_ns) {
             oa_display::core::safety::inhibit_label(&mut label, inhibit);
             let net = u8::try_from(oa_safety::net::net_index(inhibit.net)).unwrap_or(u8::MAX);
             push_status(
@@ -1178,15 +1450,12 @@ fn statuses(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
             &surv::pointout_not_recorded_text(facts.pointouts_unrecorded),
         );
     }
+    // The notices the engine itself raises. How many data blocks this display could not place, or
+    // shortened, is the display's own count and is not published.
     if surv::surveillance_has_strip_notices(s) {
-        if let Ok((data_block, loss)) = surv::surveillance_strip_notices(s) {
-            if let Some(text) = data_block {
-                push_status(p, dif::STATUS_CAPACITY, 0, required, &text);
-            }
-            for (at, text) in loss.iter().enumerate() {
-                let subject = u8::try_from(at + 1).unwrap_or(u8::MAX);
-                push_status(p, dif::STATUS_CAPACITY, subject, required, text);
-            }
+        for (at, text) in surv::surveillance_strip_notices(s).iter().enumerate() {
+            let subject = u8::try_from(at + 1).unwrap_or(u8::MAX);
+            push_status(p, dif::STATUS_CAPACITY, subject, required, text);
         }
     }
     if facts.isr > 0 {
@@ -1229,12 +1498,7 @@ fn push_list(
 fn lists(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
     use oa_quarantine::InputSource;
     let now_ns = frame.surveillance.time_ns;
-    for open in surv::surveillance_pointouts(&rt.surveillance) {
-        let at = push_list(p, dif::LIST_POINTOUT, 1, open.from, open.to, "");
-        if let Some(row) = p.frame.lists.get_mut(at) {
-            row.number = i32::try_from(open.address).unwrap_or(i32::MAX);
-        }
-    }
+    pointout_lists(p, &rt.surveillance);
     for unit in [1u32, 2] {
         if let Some(holder) = super::regional_signin_holder(rt, unit) {
             let at = push_list(p, dif::LIST_SIGN_IN, 1, holder, [0; 8], "");
@@ -1300,8 +1564,28 @@ fn lists(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
             row.number = i32::try_from(waiting).unwrap_or(i32::MAX);
         }
     }
+    coast_lists(p, &rt.surveillance);
+}
+
+/// The point-outs open, as the scope marks them.
+fn pointout_lists(p: &mut Presentation, s: &Surveillance) {
+    for open in surv::surveillance_pointouts(s) {
+        let at = push_list(p, dif::LIST_POINTOUT, 1, open.from, open.to, "");
+        if let Some(row) = p.frame.lists.get_mut(at) {
+            row.number = i32::try_from(open.address).unwrap_or(i32::MAX);
+        }
+    }
+}
+
+/// The lists of the scope: the point-outs and the coast list.
+fn scope_lists(p: &mut Presentation, s: &Surveillance) {
+    pointout_lists(p, s);
+    coast_lists(p, s);
+}
+
+fn coast_lists(p: &mut Presentation, s: &Surveillance) {
     // The coast list is the scope's: without one there is none to publish, and the frame says so.
-    match surv::surveillance_coast(&rt.surveillance) {
+    match surv::surveillance_coast(s) {
         None => {
             push_list(
                 p,
@@ -1332,6 +1616,50 @@ fn lists(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
             }
         }
     }
+}
+
+// ---- the scope's inhibit areas and facts ----
+
+/// The areas of the inhibitions in force, and what the picture needs that no record carries.
+fn scope_facts(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
+    let mut label = oa_display::core::text::text_new();
+    for inhibit in oa_safety::inhibit::inhibits_slice(surv::surveillance_inhibits(s)) {
+        if !oa_safety::inhibit::in_force(inhibit.start_ns, inhibit.end_ns, input.time_ns) {
+            continue;
+        }
+        let first_vertex = u32::try_from(p.frame.inhibit_points.len()).unwrap_or(u32::MAX);
+        let n = usize::from(inhibit.area.n).min(dif::INHIBIT_VERTICES_MAX);
+        for (lat, lon) in inhibit.area.lat_e7.iter().zip(&inhibit.area.lon_e7).take(n) {
+            p.frame.inhibit_points.push(dif::TrailPoint {
+                lat_e7: *lat,
+                lon_e7: *lon,
+            });
+        }
+        oa_display::core::safety::inhibit_label(&mut label, inhibit);
+        let mut area = dif::InhibitArea {
+            net: u8::try_from(oa_safety::net::net_index(inhibit.net)).unwrap_or(u8::MAX),
+            start_ns: inhibit.start_ns,
+            end_ns: inhibit.end_ns,
+            first_vertex,
+            vertex_count: u8::try_from(n).unwrap_or(u8::MAX),
+            ..dif::InhibitArea::default()
+        };
+        set_text(
+            &mut p.clipped_texts,
+            &mut area.label,
+            oa_display::core::text::text_str(&label),
+        );
+        p.frame.inhibits.push(area);
+    }
+    let mut facts =
+        surv::surveillance_picture_facts(s, input.include_surveillance, input.msaw.is_some());
+    if let Some(msaw) = input.msaw {
+        facts.terrain_refused_caution =
+            u32::try_from(msaw.open_table_refused_caution).unwrap_or(u32::MAX);
+        facts.terrain_refused_warning =
+            u32::try_from(msaw.open_table_refused_warning).unwrap_or(u32::MAX);
+    }
+    p.frame.facts = Some(facts);
 }
 
 // ---- entry results ----

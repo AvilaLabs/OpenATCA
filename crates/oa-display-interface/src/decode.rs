@@ -3,16 +3,18 @@
 
 use crate::encode::frame_digest;
 use crate::frame::{
-    AlertRecord, EntryResult, FlightRecord, ListRow, PresentationFrame, RoutePoint, RouteRecord,
-    StatusRecord, TrackRecord, ALT_REPORTED, INTERFACE_MAJOR, KEY_RADAR_HANDLE, SECTION_ALERTS,
-    SECTION_ENTRIES, SECTION_FLIGHTS, SECTION_LISTS, SECTION_ROUTES, SECTION_STATUS,
+    AlertRecord, EntryResult, FlightRecord, InhibitArea, ListRow, PictureFacts, PresentationFrame,
+    RoutePoint, RouteRecord, ScopeTarget, StatusRecord, TrackRecord, TrailPoint, ALT_REPORTED,
+    INTERFACE_MAJOR, KEY_RADAR_HANDLE, SECTION_ALERTS, SECTION_ENTRIES, SECTION_FACTS,
+    SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS, SECTION_ROUTES, SECTION_STATUS,
     SECTION_TRACKS,
 };
 use crate::text::Text;
 use crate::wire::{
-    ALERT_FIELDS, DIGEST_AT, ENTRY_FIELDS, FLIGHT_FIELDS, HEADER_LEN, LIST_FIELDS, MAGIC,
-    RECORD_PREFIX_LEN, ROUTE_FIELDS, ROUTE_POINT_LEN, SECTION_HEADER_LEN, STATUS_FIELDS,
-    TRACK_FIELDS,
+    ALERT_FIELDS, ALERT_TAIL_FIELDS, DIGEST_AT, ENTRY_FIELDS, FACTS_FIELDS, FLIGHT_FIELDS,
+    HEADER_LEN, INHIBIT_FIELDS, LIST_FIELDS, MAGIC, RECORD_PREFIX_LEN, ROUTE_FIELDS,
+    ROUTE_POINT_LEN, SECTION_HEADER_LEN, STATUS_FIELDS, TRACK_FIELDS, TRACK_SCOPE_FIELDS,
+    TRAIL_MAX, TRAIL_POINT_LEN,
 };
 
 /// Why a display cannot take the frame as written by an engine of this interface.
@@ -235,13 +237,15 @@ pub fn decode_into(bytes: &[u8], frame: &mut PresentationFrame) -> Result<Decode
             .ok_or(DecodeError::SectionOverrun { tag })?;
         let mut body = Reader::new(body);
         match tag {
-            SECTION_TRACKS => records(tag, &mut body, &mut frame.tracks, track)?,
+            SECTION_TRACKS => tracks(tag, &mut body, frame)?,
             SECTION_FLIGHTS => records(tag, &mut body, &mut frame.flights, flight)?,
             SECTION_ALERTS => records(tag, &mut body, &mut frame.alerts, alert)?,
             SECTION_STATUS => records(tag, &mut body, &mut frame.statuses, status)?,
             SECTION_LISTS => records(tag, &mut body, &mut frame.lists, list_row)?,
             SECTION_ENTRIES => records(tag, &mut body, &mut frame.entries, entry)?,
             SECTION_ROUTES => routes(tag, &mut body, frame)?,
+            SECTION_INHIBITS => inhibits(tag, &mut body, frame)?,
+            SECTION_FACTS => facts(tag, &mut body, frame)?,
             _ if flags & 1 == 1 => {
                 return Err(DecodeError::InterfaceVersionNotSupported(
                     VersionReason::UnknownRequiredSection { tag },
@@ -288,6 +292,76 @@ fn short(tag: u16) -> DecodeError {
     DecodeError::RecordTooShort { tag }
 }
 
+/// Reads the tracks section: each record's fields, the scope's columns when the record has them,
+/// and the trail, whose positions go to the frame's pool.
+fn tracks(
+    tag: u16,
+    body: &mut Reader<'_>,
+    frame: &mut PresentationFrame,
+) -> Result<(), DecodeError> {
+    let count = body.u32().ok_or(DecodeError::RecordTooShort { tag })?;
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    if count > body.left() / RECORD_PREFIX_LEN {
+        return Err(DecodeError::CountExceedsBody { tag });
+    }
+    for _ in 0..count {
+        let len = body.u16().ok_or(DecodeError::RecordOverrun { tag })?;
+        let rec = body
+            .take(usize::from(len))
+            .ok_or(DecodeError::RecordOverrun { tag })?;
+        let mut r = Reader::new(rec);
+        let mut t = track(tag, &mut r)?;
+        if r.left() >= TRACK_SCOPE_FIELDS {
+            let mut s = ScopeTarget {
+                alt_ft: r.i32().ok_or(short(tag))?,
+                ident_age_s: r.u32().ok_or(short(tag))?,
+                r95_m_bits: r.u32().ok_or(short(tag))?,
+                callsign: r.array().ok_or(short(tag))?,
+                track_ddeg: r.u16().ok_or(short(tag))?,
+                gs_dkt: r.u16().ok_or(short(tag))?,
+                reacq_age_s: r.u16().ok_or(short(tag))?,
+                ident: r.u16().ok_or(short(tag))?,
+                flags: r.u16().ok_or(short(tag))?,
+                vrate_fpm: i16::from_le_bytes(r.array().ok_or(short(tag))?),
+                ident_state: r.u8().ok_or(short(tag))?,
+                meas_age_s: r.u16().ok_or(short(tag))?,
+                trail_len: r.u8().ok_or(short(tag))?,
+                detail: r.u8().ok_or(short(tag))?,
+                ground: r.u8().ok_or(short(tag))?,
+                claims: r.u8().ok_or(short(tag))?,
+                held: r.u8().ok_or(short(tag))?,
+                flight_callsign: r.array().ok_or(short(tag))?,
+                assigned_ft: r.i32().ok_or(short(tag))?,
+                interim_ft: r.i32().ok_or(short(tag))?,
+                owner: r.array().ok_or(short(tag))?,
+                first_trail: 0,
+            };
+            if usize::from(s.trail_len) > TRAIL_MAX {
+                return Err(DecodeError::ValueOutOfRange {
+                    tag,
+                    field: "trail_len",
+                });
+            }
+            if usize::from(s.trail_len) > r.left() / TRAIL_POINT_LEN {
+                return Err(short(tag));
+            }
+            s.first_trail = u32::try_from(frame.trail_points.len()).unwrap_or(u32::MAX);
+            for _ in 0..s.trail_len {
+                frame.trail_points.push(TrailPoint {
+                    lat_e7: r.i32().ok_or(short(tag))?,
+                    lon_e7: r.i32().ok_or(short(tag))?,
+                });
+            }
+            t.scope = Some(s);
+        }
+        frame.tracks.push(t);
+    }
+    if body.left() > 0 {
+        return Err(DecodeError::SectionTrailingBytes { tag });
+    }
+    Ok(())
+}
+
 fn track(tag: u16, r: &mut Reader<'_>) -> Result<TrackRecord, DecodeError> {
     if r.left() < TRACK_FIELDS {
         return Err(short(tag));
@@ -309,6 +383,7 @@ fn track(tag: u16, r: &mut Reader<'_>) -> Result<TrackRecord, DecodeError> {
         doubt: r.u32().ok_or(short(tag))?,
         r95_mm: r.u32().ok_or(short(tag))?,
         meas_age_ms: r.u32().ok_or(short(tag))?,
+        scope: None,
     };
     if t.key_kind > KEY_RADAR_HANDLE {
         return Err(DecodeError::ValueOutOfRange {
@@ -323,6 +398,96 @@ fn track(tag: u16, r: &mut Reader<'_>) -> Result<TrackRecord, DecodeError> {
         });
     }
     Ok(t)
+}
+
+/// Reads the inhibit areas: each record's fields, its vertices (which go to the frame's pool) and
+/// its label.
+fn inhibits(
+    tag: u16,
+    body: &mut Reader<'_>,
+    frame: &mut PresentationFrame,
+) -> Result<(), DecodeError> {
+    let count = body.u32().ok_or(DecodeError::RecordTooShort { tag })?;
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    if count > body.left() / RECORD_PREFIX_LEN {
+        return Err(DecodeError::CountExceedsBody { tag });
+    }
+    for _ in 0..count {
+        let len = body.u16().ok_or(DecodeError::RecordOverrun { tag })?;
+        let rec = body
+            .take(usize::from(len))
+            .ok_or(DecodeError::RecordOverrun { tag })?;
+        let mut r = Reader::new(rec);
+        if r.left() < INHIBIT_FIELDS + 1 {
+            return Err(short(tag));
+        }
+        let mut area = InhibitArea {
+            net: r.u8().ok_or(short(tag))?,
+            start_ns: r.i64().ok_or(short(tag))?,
+            end_ns: r.i64().ok_or(short(tag))?,
+            first_vertex: 0,
+            vertex_count: r.u8().ok_or(short(tag))?,
+            label: crate::text::Text::EMPTY,
+        };
+        if usize::from(area.vertex_count) > crate::frame::INHIBIT_VERTICES_MAX {
+            return Err(DecodeError::ValueOutOfRange {
+                tag,
+                field: "vertex_count",
+            });
+        }
+        if usize::from(area.vertex_count) > r.left() / TRAIL_POINT_LEN {
+            return Err(short(tag));
+        }
+        area.first_vertex = u32::try_from(frame.inhibit_points.len()).unwrap_or(u32::MAX);
+        for _ in 0..area.vertex_count {
+            frame.inhibit_points.push(TrailPoint {
+                lat_e7: r.i32().ok_or(short(tag))?,
+                lon_e7: r.i32().ok_or(short(tag))?,
+            });
+        }
+        area.label = r.text().map_err(|f| text_error(tag, f))?;
+        frame.inhibits.push(area);
+    }
+    if body.left() > 0 {
+        return Err(DecodeError::SectionTrailingBytes { tag });
+    }
+    Ok(())
+}
+
+/// Reads the facts section: none, or one record.
+fn facts(
+    tag: u16,
+    body: &mut Reader<'_>,
+    frame: &mut PresentationFrame,
+) -> Result<(), DecodeError> {
+    let count = body.u32().ok_or(DecodeError::RecordTooShort { tag })?;
+    if count > 1 {
+        return Err(DecodeError::ValueOutOfRange {
+            tag,
+            field: "count",
+        });
+    }
+    if count == 1 {
+        let len = body.u16().ok_or(DecodeError::RecordOverrun { tag })?;
+        let rec = body
+            .take(usize::from(len))
+            .ok_or(DecodeError::RecordOverrun { tag })?;
+        let mut r = Reader::new(rec);
+        if r.left() < FACTS_FIELDS {
+            return Err(short(tag));
+        }
+        frame.facts = Some(PictureFacts {
+            newest_track_ns: r.i64().ok_or(short(tag))?,
+            frozen_limit_ns: r.i64().ok_or(short(tag))?,
+            flags: r.u32().ok_or(short(tag))?,
+            terrain_refused_caution: r.u32().ok_or(short(tag))?,
+            terrain_refused_warning: r.u32().ok_or(short(tag))?,
+        });
+    }
+    if body.left() > 0 {
+        return Err(DecodeError::SectionTrailingBytes { tag });
+    }
+    Ok(())
 }
 
 fn flight(tag: u16, r: &mut Reader<'_>) -> Result<FlightRecord, DecodeError> {
@@ -368,7 +533,16 @@ fn alert(tag: u16, r: &mut Reader<'_>) -> Result<AlertRecord, DecodeError> {
         msg: r.u16().ok_or(short(tag))?,
         key_c: r.u32().ok_or(short(tag))?,
         text: r.text().map_err(|f| text_error(tag, f))?,
+        doubt: 0,
+        tie: 0,
+        state: 0,
     };
+    let mut a = a;
+    if r.left() >= ALERT_TAIL_FIELDS {
+        a.doubt = r.u8().ok_or(short(tag))?;
+        a.tie = r.u8().ok_or(short(tag))?;
+        a.state = r.u8().ok_or(short(tag))?;
+    }
     if a.grade > 3 {
         return Err(DecodeError::ValueOutOfRange {
             tag,

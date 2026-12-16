@@ -59,6 +59,8 @@ use std::collections::BTreeMap;
 
 mod key_rename;
 pub use key_rename::KeyRename;
+mod scope_display;
+use scope_display::DisplayScratch;
 pub mod tag_audit;
 
 /// The largest aircraft key: 24 address bits plus the non-ICAO bit 24 (`oa_adsb::NON_ICAO`). An
@@ -460,6 +462,19 @@ pub struct Surveillance {
     altitude_marks_last: Vec<BlockAlertMark>,
     /// The frame's block tags, assigned altitudes and ownership, refilled each frame in place.
     scene_scratch: SceneMarks,
+    /// What the engine decided for the scope's picture and publishes in the presentation frame,
+    /// kept from the frame's finish to the frame's assembly: the conflict pairs a controller
+    /// suppressed that are still open, the block policy of each track (empty when the frame has
+    /// none) and the tracks coasting with the count the list had no room for.
+    published: Published,
+    /// The presentation of a session with no runtime around it (a test, a tool), made when its
+    /// frame is first drawn; the runtime keeps its own and draws the frame it assembles.
+    standalone: Option<Box<crate::runtime::StandalonePresentation>>,
+    /// The display's own buffers for the frame it draws from the presentation frame.
+    display_scratch: DisplayScratch,
+    /// Set by the runtime around a frame finish: the finish only prepares what the engine
+    /// publishes, and the runtime has the display draw the frame it assembled from it.
+    defer_published_draw: bool,
     overlay_base: Option<OverlayBase>,
     /// Console redraws in the last frames; the profile's limit is on this window, never on the
     /// session (OA-REG-082).
@@ -686,6 +701,19 @@ fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
         "frame conflict list order (ca_listed)",
         &s.ca_listed,
     );
+    rows.vec(
+        RUNTIME,
+        "frame suppressed conflicts (published)",
+        &s.published.ca_suppressed_open,
+    );
+    rows.vec(
+        RUNTIME,
+        "frame block policies (published)",
+        &s.published.policies,
+    );
+    rows.vec(RUNTIME, "frame coast list (published)", &s.published.coast);
+    rows.vec(RUNTIME, "frame targets (published)", &s.published.targets);
+    s.display_scratch.memory_rows(rows);
     rows.vec(
         RUNTIME,
         "frame deviation tags (altitude_marks_last)",
@@ -1153,6 +1181,10 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         ca_listed_ns: None,
         altitude_marks_last: Vec::with_capacity(source.altitude_marks_last.capacity()),
         scene_scratch: SceneMarks::default(),
+        published: source.published.empty_like(),
+        standalone: None,
+        display_scratch: source.display_scratch.empty_like(),
+        defer_published_draw: false,
         overlay_base: source.overlay_base,
         presentation: source.presentation.clone(),
         presentation_drawn: source.presentation_drawn,
@@ -1368,11 +1400,26 @@ fn append_first_reports(
     projection: &Projection,
     reports: &BTreeMap<u32, FirstReport>,
 ) -> Result<u32, String> {
+    append_first_reports_at(
+        list,
+        projection,
+        reports
+            .values()
+            .map(|report| (report.lat_e7, report.lon_e7)),
+    )
+}
+
+/// [`append_first_reports`] for the positions (latitude and longitude, 1e-7 degree) of the reports.
+pub(crate) fn append_first_reports_at(
+    list: &mut DisplayList,
+    projection: &Projection,
+    reports: impl Iterator<Item = (i32, i32)>,
+) -> Result<u32, String> {
     let rect = scope_rect(projection).ok_or("invalid scope bounds for first reports")?;
     let half = FIRST_REPORT_HALF_PX * 16;
     let mut shown = 0u32;
-    for report in reports.values() {
-        let Some((x, y)) = project(projection, report.lat_e7, report.lon_e7) else {
+    for (lat_e7, lon_e7) in reports {
+        let Some((x, y)) = project(projection, lat_e7, lon_e7) else {
             continue;
         };
         if !on_scope(rect, (x, y)) {
@@ -1818,12 +1865,59 @@ struct ProductCycleOutput {
     ca_input_short: u64,
 }
 
+/// What the engine decides for the scope's picture and publishes in the presentation frame, kept
+/// from the finish of the frame to its assembly (OA-DIF-006).
+// A7.2: cold struct, one per session.
+#[derive(Debug)]
+struct Published {
+    /// The conflict pairs a controller suppressed that are still open: listed, never drawn.
+    ca_suppressed_open: Vec<oa_ca::Alert>,
+    /// The block policy of each track of the frame, strictly increasing by address; empty when the
+    /// frame has none, which draws every block in full.
+    policies: Vec<oa_display::core::traffic::TrafficBlockPolicy>,
+    /// The tracks coasting, as the coast list has them, and the count it had no room for.
+    coast: Vec<oa_display::core::coast_list::CoastEntry>,
+    coast_omitted: u32,
+    /// The targets of the frame before any map is looked at, in address order, each with every
+    /// flag the engine sets, and what the conversion left out.
+    targets: Vec<oa_display::core::traffic::Target>,
+    convert: oa_scope_replay::rows::ConvertStats,
+}
+
+impl Published {
+    fn new(max_tracks: usize, scope: bool) -> Self {
+        let room = if scope { max_tracks } else { 0 };
+        Self {
+            ca_suppressed_open: reserved_vec(CA_LISTED_RESERVE),
+            policies: Vec::with_capacity(room),
+            coast: Vec::with_capacity(room),
+            coast_omitted: 0,
+            targets: Vec::with_capacity(room),
+            convert: oa_scope_replay::rows::ConvertStats::default(),
+        }
+    }
+
+    /// Empty tables with the room of `self`'s, for a checkpoint.
+    fn empty_like(&self) -> Self {
+        Self {
+            ca_suppressed_open: Vec::with_capacity(self.ca_suppressed_open.capacity()),
+            policies: Vec::with_capacity(self.policies.capacity()),
+            coast: Vec::with_capacity(self.coast.capacity()),
+            coast_omitted: 0,
+            targets: Vec::with_capacity(self.targets.capacity()),
+            convert: oa_scope_replay::rows::ConvertStats::default(),
+        }
+    }
+}
+
 struct ScopeRenderContext<'a> {
     time_ns: i64,
     include_surveillance: bool,
     ownership: Option<&'a OwnershipStatus>,
     snapshot: &'a TrackOutput,
     tracks: &'a [ObservedTrack],
+    /// The tracker's flags of each track of `tracks`.
+    flags: &'a [u16],
     ca_presented: &'a [oa_ca::Alert],
     ca_suppressed_open: &'a [oa_ca::Alert],
     ca_clamped: &'a [u32],
@@ -1831,6 +1925,22 @@ struct ScopeRenderContext<'a> {
     traffic_block_policies: Option<&'a [oa_display::core::traffic::TrafficBlockPolicy]>,
     altitude_marks: &'a [BlockAlertMark],
     msaw: Option<&'a crate::msaw_bridge::RegionalMsawFrame>,
+}
+
+impl ScopeRenderOutput {
+    /// What a frame carries before it is drawn: nothing the draw finds.
+    fn undrawn() -> Self {
+        Self {
+            ca_overlay: None,
+            safety_stats: SafetyStats::default(),
+            msaw_markers: None,
+            traffic_stats: oa_display::core::traffic::TrafficStats::default(),
+            digest: [0; 32],
+            displayed: 0,
+            off_map: 0,
+            warnings: Vec::new(),
+        }
+    }
 }
 
 struct ScopeRenderOutput {
@@ -2851,6 +2961,10 @@ pub fn surveillance_new_with_profile_and_ca(
         ca_listed_ns: None,
         altitude_marks_last: reserved_vec(CA_LISTED_RESERVE),
         scene_scratch: SceneMarks::default(),
+        published: Published::new(profile.max_tracks, profile.render_scope),
+        standalone: None,
+        display_scratch: DisplayScratch::new(profile.max_tracks, profile.render_scope),
+        defer_published_draw: false,
         overlay_base: None,
         presentation: crate::redraw_window::RedrawWindow::new(),
         presentation_drawn: false,
@@ -4996,7 +5110,7 @@ pub(crate) enum CaPairState {
 }
 
 /// True when any doubt flag of a conflict-alert pair is set (see [`CA_DOUBT_FLAGS`]).
-fn ca_doubt(flags: u16) -> bool {
+pub(crate) fn ca_doubt(flags: u16) -> bool {
     flags & CA_DOUBT_FLAGS != 0
 }
 
@@ -5131,15 +5245,9 @@ fn render_ca_overlay_with(
     states: &mut Vec<CaPairState>,
     sizes: &TextSizes,
 ) -> Result<CaOverlayStats, String> {
-    let mut stats = CaOverlayStats {
-        pairs_examined: u32::try_from(alerts.len()).map_err(|_| "CA alert count overflow")?,
-        ..CaOverlayStats::default()
-    };
     if alerts.is_empty() {
-        return Ok(stats);
+        return Ok(CaOverlayStats::default());
     }
-    let rect = scope_rect(projection).ok_or("invalid scope bounds for CA overlay")?;
-    let mut dashed_connectors = 0usize;
     let mut positions = Vec::with_capacity(tracks.len());
     for track in tracks {
         positions.push((
@@ -5148,15 +5256,60 @@ fn render_ca_overlay_with(
         ));
     }
     positions.sort_unstable_by_key(|(address, _)| *address);
-    for alert in alerts {
-        let locate = |address| {
-            positions
-                .binary_search_by_key(&address, |(key, _)| *key)
-                .ok()
-                .and_then(|index| positions.get(index))
-                .and_then(|(_, point)| *point)
-        };
-        let (Some(point_a), Some(point_b)) = (locate(alert.addr_a), locate(alert.addr_b)) else {
+    let locate = |address| {
+        positions
+            .binary_search_by_key(&address, |(key, _)| *key)
+            .ok()
+            .and_then(|index| positions.get(index))
+            .and_then(|(_, point)| *point)
+    };
+    render_ca_pairs(
+        list,
+        projection,
+        alerts.iter().map(|alert| CaPairDraw {
+            addr_a: alert.addr_a,
+            addr_b: alert.addr_b,
+            doubt: ca_doubt(alert.flags),
+            grade: oa_ca::grade::grade_now(alert),
+        }),
+        locate,
+        states,
+        sizes,
+    )
+}
+
+/// What the connector and the label of one conflict pair are drawn from.
+// A7.2: cold struct, size guard waived (one per open pair).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CaPairDraw {
+    pub(crate) addr_a: u32,
+    pub(crate) addr_b: u32,
+    pub(crate) doubt: bool,
+    pub(crate) grade: oa_ca::grade::Grade,
+}
+
+/// The connectors and labels of `pairs`, in the order given: where each pair is drawn, or why it is
+/// not (`states` gets one entry for each). `locate` gives the scope position (1/16 pixel) of an
+/// aircraft, or none when it has no position on the scope.
+pub(crate) fn render_ca_pairs(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    pairs: impl ExactSizeIterator<Item = CaPairDraw>,
+    locate: impl Fn(u32) -> Option<(i32, i32)>,
+    states: &mut Vec<CaPairState>,
+    sizes: &TextSizes,
+) -> Result<CaOverlayStats, String> {
+    let mut stats = CaOverlayStats {
+        pairs_examined: u32::try_from(pairs.len()).map_err(|_| "CA alert count overflow")?,
+        ..CaOverlayStats::default()
+    };
+    if pairs.len() == 0 {
+        return Ok(stats);
+    }
+    let rect = scope_rect(projection).ok_or("invalid scope bounds for CA overlay")?;
+    let mut dashed_connectors = 0usize;
+    for pair in pairs {
+        let (Some(point_a), Some(point_b)) = (locate(pair.addr_a), locate(pair.addr_b)) else {
             increment_ca_overlay(&mut stats.pairs_unlocated)?;
             states.push(CaPairState::NoPosition);
             continue;
@@ -5166,7 +5319,7 @@ fn render_ca_overlay_with(
             states.push(CaPairState::OffMap);
             continue;
         }
-        let dashed = ca_doubt(alert.flags) && dashed_connectors < CA_DASHED_CONNECTORS;
+        let dashed = pair.doubt && dashed_connectors < CA_DASHED_CONNECTORS;
         if dashed {
             dashed_connectors += 1;
         }
@@ -5179,7 +5332,6 @@ fn render_ca_overlay_with(
             (point_a, point_b)
         };
         push_ca_connector(list, from, to, dashed)?;
-        let grade = oa_ca::grade::grade_now(alert);
         let mid_x = ((i64::from(point_a.0) + i64::from(point_b.0)) / 2) as i32;
         let mid_y = ((i64::from(point_a.1) + i64::from(point_b.1)) / 2) as i32;
         let label_x = mid_x.clamp(rect.0, rect.2);
@@ -5193,7 +5345,7 @@ fn render_ca_overlay_with(
             oa_display::core::list::ALIGN_CENTRE,
             oa_display::core::palette::ALERT,
             CA_LABEL_LAYER,
-            grade.tag(),
+            pair.grade.tag(),
         )
         .map_err(err)?;
         increment_ca_overlay(&mut stats.pairs_drawn)?;
@@ -7137,7 +7289,211 @@ fn checked_scope_info(
     Ok(safety_stats)
 }
 
+/// The engine's half of a frame's scope: the rows the targets are made from, the targets before
+/// any map is looked at (with every flag the engine sets), the tracks coasting, the block policy and
+/// the conflict pairs a controller suppressed. What the engine publishes in the presentation frame
+/// is read from these; nothing here draws.
+fn prepare_published(s: &mut Surveillance, context: &ScopeRenderContext<'_>) -> Result<(), String> {
+    let build_mark = stage_clock::enter(Stage::ScopeBuild);
+    let mut store = std::mem::take(&mut s.scope_rows);
+    store_reset(&mut store);
+    let rows_mark = stage_clock::enter(Stage::ScopeRows);
+    if let Err(e) = fill_scope_rows(&mut store, context) {
+        s.scope_rows = store;
+        return Err(e);
+    }
+    // The addresses of earlier frames that have no row now go, with their room.
+    store_drop_unused(&mut store);
+    stage_clock::leave(rows_mark);
+    let prepare_mark = stage_clock::enter(Stage::ScopePrepare);
+    let time_ns = context.time_ns;
+    let published = &mut s.published;
+    published.convert = oa_scope_replay::rows::targets_unplaced_at(
+        &store,
+        &s.scope_callsigns,
+        time_ns,
+        &s.scope.cfg.convert,
+        &mut published.targets,
+    );
+    published.coast_omitted = if s.scope.furniture {
+        oa_scope_replay::rows::coast_entries_at(
+            &store,
+            &s.scope_callsigns,
+            time_ns,
+            &s.scope.cfg.convert,
+            s.scope.cfg.max_targets,
+            &mut published.coast,
+        )
+    } else {
+        published.coast.clear();
+        0
+    };
+    s.scope_rows = store;
+    let ca_inhibited =
+        crate::alert_control::inhibited_addresses(&s.inhibits, context.ca_suppressed_open, time_ns);
+    let published = &mut s.published;
+    mark_targets(
+        &mut published.targets,
+        &ca_inhibited,
+        oa_display::core::traffic::T_CA_INHIBITED,
+    );
+    if context.include_surveillance {
+        mark_targets(
+            &mut published.targets,
+            context.ca_clamped,
+            oa_display::core::traffic::T_R95_CLAMPED,
+        );
+    }
+    published.policies.clear();
+    published
+        .policies
+        .extend_from_slice(context.traffic_block_policies.unwrap_or_default());
+    published.ca_suppressed_open.clear();
+    published
+        .ca_suppressed_open
+        .extend_from_slice(context.ca_suppressed_open);
+    stage_clock::leave(prepare_mark);
+    stage_clock::leave(build_mark);
+    // The same refusals as the build of the scope makes of a conversion that lost a position.
+    let convert = s.published.convert;
+    if convert.invalid_position != 0 || convert.columns_inconsistent != 0 {
+        return Err("scope lost or could not represent current evidence".into());
+    }
+    Ok(())
+}
+
+/// Sets `flag` on the target of each address of `addrs`; `targets` are in address order.
+fn mark_targets(targets: &mut [oa_display::core::traffic::Target], addrs: &[u32], flag: u16) {
+    for address in addrs {
+        if let Ok(at) = targets.binary_search_by_key(address, |t| t.addr) {
+            if let Some(target) = targets.get_mut(at) {
+                target.flags |= flag;
+            }
+        }
+    }
+}
+
 fn render_scope_frame(
+    s: &mut Surveillance,
+    context: ScopeRenderContext<'_>,
+) -> Result<ScopeRenderOutput, String> {
+    // The raw picture is still drawn from the engine's own tables.
+    if s.raw.is_active() {
+        return render_raw_scope_frame(s, context);
+    }
+    prepare_published(s, &context)?;
+    if s.defer_published_draw {
+        return Ok(ScopeRenderOutput::undrawn());
+    }
+    // A session with no runtime around it publishes the picture of its scope alone and draws that.
+    let input = crate::runtime::ScopeIn {
+        time_ns: context.time_ns,
+        include_surveillance: context.include_surveillance,
+        tracks: context.tracks,
+        flags: context.flags,
+        ca_open: context.ca_presented,
+        msaw: context.msaw,
+        feeds: context.feeds,
+    };
+    let mut standalone = s
+        .standalone
+        .take()
+        .map_or_else(|| crate::runtime::StandalonePresentation::new(s), Ok)?;
+    let drawn = standalone
+        .publish(s, &input)
+        .and_then(|()| surveillance_draw_published(s, standalone.decoded(), context.ownership));
+    s.standalone = Some(standalone);
+    drawn
+}
+
+/// Whether a finish leaves the drawing of its frame to the runtime, which draws the presentation
+/// frame it assembles ([`surveillance_draw_published`]).
+pub(crate) fn surveillance_defer_published_draw(s: &mut Surveillance, defer: bool) {
+    s.defer_published_draw = defer;
+}
+
+/// Whether the frame just finished was drawn as the raw picture (tracking failed), whose targets
+/// are not in the presentation frame.
+pub(crate) fn surveillance_raw_drawn(s: &Surveillance) -> bool {
+    s.raw.is_active()
+}
+
+/// Draws the base of the scope from `frame`, the decoded presentation frame of the update just
+/// finished (OA-DIF-006), and rasters it unless the controls redraw is to. Returns what the draw
+/// found, for the frame's accounting.
+fn surveillance_draw_published(
+    s: &mut Surveillance,
+    frame: &oa_display_interface::PresentationFrame,
+    ownership: Option<&OwnershipStatus>,
+) -> Result<ScopeRenderOutput, String> {
+    let build_mark = stage_clock::enter(Stage::ScopeBuild);
+    let drawn = scope_display::draw_base(
+        scope_display::DisplayParts {
+            scope: &mut s.scope,
+            traffic_blocks: &mut s.traffic_blocks,
+            symbol_only_targets: &mut s.symbol_only_targets,
+            block_grid: &mut s.block_grid,
+            overlay_base: &mut s.overlay_base,
+            priority_text_start: &mut s.priority_text_start,
+            map_labels_yielded: &mut s.map_labels_yielded,
+            data_blocks_not_placed: &mut s.data_blocks_not_placed,
+            data_blocks_decluttered: &mut s.data_blocks_decluttered,
+            first_reports_shown: &mut s.first_reports_shown,
+            scene: &mut s.scene_scratch,
+            scratch: &mut s.display_scratch,
+            sizes: &s.sizes,
+            scope_unit: s.profile.scope_unit,
+            msaw_marker_budget: s.msaw_marker_budget,
+        },
+        scope_display::LegacyInputs {
+            ownership,
+            held_sectors: s.scope_sectors.as_deref(),
+        },
+        frame,
+    );
+    stage_clock::leave(build_mark);
+    let drawn = drawn?;
+    let scope_tail_mark = stage_clock::enter(Stage::ScopeTail);
+    append_data_block_notice(s)?;
+    stage_clock::leave(scope_tail_mark);
+    let digest = raster_and_digest_unless_deferred(s)?;
+    let warnings = surveillance_current_warnings(s)?;
+    Ok(ScopeRenderOutput {
+        ca_overlay: drawn.ca_overlay,
+        safety_stats: drawn.safety_stats,
+        msaw_markers: drawn.msaw_markers,
+        traffic_stats: drawn.traffic_stats,
+        digest,
+        displayed: drawn.displayed,
+        off_map: drawn.off_map,
+        warnings,
+    })
+}
+
+/// Draws the frame the runtime has just assembled (`frame`, decoded) and gives the frame of the
+/// update what the draw found.
+pub(crate) fn surveillance_draw_frame(
+    s: &mut Surveillance,
+    published: &oa_display_interface::PresentationFrame,
+    ownership: Option<&OwnershipStatus>,
+    out: &mut SurveillanceFrame,
+) -> Result<(), String> {
+    let drawn = surveillance_draw_published(s, published, ownership)?;
+    out.ca_overlay = drawn.ca_overlay;
+    out.safety_stats = Some(drawn.safety_stats);
+    out.msaw_markers = drawn.msaw_markers;
+    out.traffic_stats = Some(drawn.traffic_stats);
+    out.frame_sha256 = drawn.digest;
+    out.displayed = drawn.displayed;
+    out.off_map = drawn.off_map;
+    out.warnings = drawn.warnings;
+    out.first_reports = first_report_stats(s);
+    Ok(())
+}
+
+/// The raw picture of a frame: the targets are the raw positions, drawn from the engine's own raw
+/// tables, and the banner says tracking failed (OA-DSP-146).
+fn render_raw_scope_frame(
     s: &mut Surveillance,
     context: ScopeRenderContext<'_>,
 ) -> Result<ScopeRenderOutput, String> {
@@ -7299,16 +7655,25 @@ pub(crate) fn current_callsign(s: &Surveillance, track: &ObservedTrack) -> Optio
 }
 
 fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
-    let inset = regional_status_plan_for(&s.sizes)?.top_inset_px();
+    push_status_band_into(&mut s.scope.list, &s.scope.view.proj, &s.sizes)
+}
+
+/// The opaque band under the legend strip the status lines stand on, and the rule under it.
+pub(crate) fn push_status_band_into(
+    list: &mut DisplayList,
+    proj: &Projection,
+    sizes: &TextSizes,
+) -> Result<(), String> {
+    let inset = regional_status_plan_for(sizes)?.top_inset_px();
     let inset_i32 = i32::try_from(inset).map_err(|_| "status strip inset")?;
     oa_display::list::push_rect(
-        &mut s.scope.list,
+        list,
         (
             0,
             i32::try_from(LEGEND_STRIP_PX).map_err(|_| "legend strip height")? * 16,
         ),
         (
-            i32::try_from(s.scope.view.proj.width).map_err(|_| "panel width")? * 16,
+            i32::try_from(proj.width).map_err(|_| "panel width")? * 16,
             inset_i32 * 16,
         ),
         oa_display::palette::BACKGROUND,
@@ -7316,10 +7681,10 @@ fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
     )
     .map_err(err)?;
     oa_display::list::push_line(
-        &mut s.scope.list,
+        list,
         (0, inset_i32.saturating_sub(1) * 16),
         (
-            i32::try_from(s.scope.view.proj.width).map_err(|_| "panel width")? * 16,
+            i32::try_from(proj.width).map_err(|_| "panel width")? * 16,
             inset_i32.saturating_sub(1) * 16,
         ),
         oa_display::palette::DIM_TEXT,
@@ -7334,15 +7699,16 @@ fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
 /// The standing-status lines of a frame, from the code the drawn banner is built with.
 pub(crate) fn surveillance_status_lines(
     s: &Surveillance,
-    frame: &SurveillanceFrame,
+    time_ns: i64,
+    feeds: &[FeedStatus],
 ) -> oa_display::core::safety::StatusLines {
     let newest = tracker_newest_update_ns(s.trk());
     oa_display::core::safety::status_lines(
         &oa_display::core::safety::BannerInputs {
             states: &s.states,
             inhibits: &s.inhibits,
-            now_ns: frame.time_ns,
-            feeds: &frame.feeds,
+            now_ns: time_ns,
+            feeds,
             newest_track_ns: (newest != i64::MIN).then_some(newest),
             frozen_limit_ns: s.profile.frozen_limit_ns,
             probe: s.probe_banner,
@@ -7354,40 +7720,27 @@ pub(crate) fn surveillance_status_lines(
     )
 }
 
-/// The conflict pairs of the frame in the order the list shows them, with what became of each on
-/// the scope; `None` unless this frame drew the list.
-pub(crate) fn surveillance_ca_listed(
-    s: &Surveillance,
-    time_ns: i64,
-) -> Option<&[(oa_ca::Alert, CaPairState)]> {
-    (s.ca_listed_ns == Some(time_ns)).then_some(s.ca_listed.as_slice())
-}
-
-/// The conflict pairs of the frame in list order for a frame that did not draw the list: those
-/// shown, the suppressed ones marked so, by the filter and the order the list uses.
+/// The conflict pairs of the frame in the order of the engine's list: `presented` (the pairs the
+/// frame shows) and the open pairs a controller suppressed, in [`oa_ca::grade::list_order_cmp`]
+/// order, grade first, then sooner time to loss, then longer open. Each is [`CaPairState::Drawn`]
+/// or [`CaPairState::Suppressed`]: whether a display can draw a pair is the display's to say.
 pub(crate) fn surveillance_ca_pairs_into(
     s: &Surveillance,
-    time_ns: i64,
+    presented: &[oa_ca::Alert],
     out: &mut Vec<(oa_ca::Alert, CaPairState)>,
 ) {
     out.clear();
     if s.raw.is_active() {
         return;
     }
+    out.extend(presented.iter().map(|alert| (*alert, CaPairState::Drawn)));
     out.extend(
-        ca_open(&s.ca)
+        s.published
+            .ca_suppressed_open
             .iter()
-            .filter(|alert| ca_alert_shown(alert, time_ns))
-            .map(|alert| {
-                let state = if alert.flags & oa_ca::AF_SUPPRESSED != 0 {
-                    CaPairState::Suppressed
-                } else {
-                    CaPairState::Drawn
-                };
-                (*alert, state)
-            }),
+            .map(|alert| (*alert, CaPairState::Suppressed)),
     );
-    ca_pairs_sort(out);
+    out.sort_by(|(a, _), (b, _)| oa_ca::grade::list_order_cmp(a, b));
 }
 
 /// The names of the frame's tracks, as the CA list reads them.
@@ -7401,11 +7754,24 @@ pub(crate) fn surveillance_ca_names<'a>(
     &s.names_scratch
 }
 
-/// The columns of the targets the scope shows.
-pub(crate) fn surveillance_target_columns(
+/// The targets of the frame before any map is looked at, in address order, each with every flag
+/// the engine sets, and what the conversion left out. Nothing for a profile that draws no scope or
+/// a frame drawn as the raw picture.
+pub(crate) fn surveillance_published_targets(
     s: &Surveillance,
-) -> oa_display::core::traffic::TargetColumns<'_> {
-    targets_columns(&s.scope.set)
+) -> &[oa_display::core::traffic::Target] {
+    if s.raw.is_active() {
+        &[]
+    } else {
+        &s.published.targets
+    }
+}
+
+/// The block policy of each track of the frame, strictly increasing by address.
+pub(crate) fn surveillance_published_policies(
+    s: &Surveillance,
+) -> &[oa_display::core::traffic::TrafficBlockPolicy] {
+    &s.published.policies
 }
 
 /// The first reports the scope holds for aircraft the tracker has not confirmed: address, position
@@ -7417,6 +7783,11 @@ pub(crate) fn surveillance_first_reports(
         .iter()
         .filter(|_| s.first_reports_enabled)
         .map(|(address, report)| (*address, report.lat_e7, report.lon_e7, report.source_ns))
+}
+
+/// Tracks the session is sized for.
+pub(crate) fn surveillance_max_tracks(s: &Surveillance) -> usize {
+    s.profile.max_tracks
 }
 
 /// The addresses, in address order, the conflict alert held to its radius cap in its last cycle.
@@ -7431,7 +7802,44 @@ pub(crate) fn surveillance_coast(
 ) -> Option<(&[oa_display::core::coast_list::CoastEntry], u32)> {
     s.profile
         .render_scope
-        .then_some((s.scope.coast.as_slice(), s.scope.coast_omitted))
+        .then_some((s.published.coast.as_slice(), s.published.coast_omitted))
+}
+
+/// What the display needs of the picture that no record carries.
+pub(crate) fn surveillance_picture_facts(
+    s: &Surveillance,
+    include_surveillance: bool,
+    terrain: bool,
+) -> oa_display_interface::PictureFacts {
+    use oa_display_interface as dif;
+    let newest = tracker_newest_update_ns(s.trk());
+    let mut flags = 0;
+    if s.raw.is_active() {
+        flags |= dif::FACT_RAW_PICTURE;
+    }
+    if include_surveillance {
+        flags |= dif::FACT_SURVEILLANCE;
+    }
+    if s.first_reports_enabled {
+        flags |= dif::FACT_FIRST_REPORTS;
+    }
+    if s.profile.render_scope {
+        flags |= dif::FACT_SCOPE;
+    }
+    if terrain {
+        flags |= dif::FACT_TERRAIN;
+    }
+    dif::PictureFacts {
+        newest_track_ns: if newest == i64::MIN {
+            dif::NO_TRACK_TIME
+        } else {
+            newest
+        },
+        frozen_limit_ns: s.profile.frozen_limit_ns,
+        flags,
+        terrain_refused_caution: 0,
+        terrain_refused_warning: 0,
+    }
 }
 
 /// The altitude and route deviation tags of the frame.
@@ -7471,21 +7879,32 @@ pub(crate) fn surveillance_strip_facts(s: &Surveillance) -> StripFacts {
     }
 }
 
-/// True when the strip carries a capacity or loss notice this frame, so that [`strip_notice_parts`]
-/// is worth asking.
+/// True when the engine raises a capacity or loss notice this frame (the inputs set aside, the
+/// tracks not shown, the tracks lost), so that [`surveillance_strip_notices`] has something to say.
 pub(crate) fn surveillance_has_strip_notices(s: &Surveillance) -> bool {
-    s.data_blocks_not_placed > 0
-        || s.data_blocks_decluttered > 0
-        || s.notice_refused_inputs.is_some()
+    s.notice_refused_inputs.is_some()
         || s.notice_tracks_not_shown > 0
         || !s.notice_lost_tracks.is_empty()
 }
 
-/// The data-block notice and the track-loss notices of the strip, each as it is drawn.
-pub(crate) fn surveillance_strip_notices(
-    s: &Surveillance,
-) -> Result<(Option<String>, Vec<String>), String> {
-    strip_notice_parts(s)
+/// The track-loss notices the engine raises, each as the strip draws it. The count of data blocks a
+/// display could not place or shortened is the display's own and is not among them.
+pub(crate) fn surveillance_strip_notices(s: &Surveillance) -> Vec<String> {
+    let mut loss = Vec::with_capacity(3);
+    if let Some(text) = &s.notice_refused_inputs {
+        loss.push(text.clone());
+    }
+    if s.notice_tracks_not_shown > 0 {
+        loss.push(tracks_not_shown_breakdown_text(
+            s.notice_tracks_not_shown,
+            s.notice_flood.0,
+            s.notice_flood.1,
+        ));
+    }
+    if let Some(text) = alert_track_lost_text(&s.notice_lost_tracks) {
+        loss.push(text);
+    }
+    loss
 }
 
 /// The raw picture's two lines when the frame is drawn as it: the notice and the age line.
@@ -8214,6 +8633,25 @@ fn msaw_list_entry(
     alert: &oa_msaw::Alert,
     position: Option<&ObservedTrack>,
 ) -> MsawListEntry {
+    let mut entry = msaw_entry_unplaced(frame, alert);
+    entry.place = match position {
+        None => MsawPlace::NoPosition,
+        Some(track)
+            if oa_display::core::alert_markers::marker_on_map(proj, track.lat_e7, track.lon_e7) =>
+        {
+            MsawPlace::OnMap
+        }
+        Some(_) => MsawPlace::OffMap,
+    };
+    entry
+}
+
+/// What the engine states of one open MSAW alert: the marker state and the doubt. Where the marker
+/// stands is for a display to say: the place is left on the map.
+fn msaw_entry_unplaced(
+    frame: &crate::msaw_bridge::RegionalMsawFrame,
+    alert: &oa_msaw::Alert,
+) -> MsawListEntry {
     use oa_display::core::alert_markers::MarkerState;
     let state = if frame.stats.is_none() || alert.end_reason != oa_msaw::END_CLEAR {
         MarkerState::ProtectionLost
@@ -8227,19 +8665,7 @@ fn msaw_list_entry(
         address: alert.addr,
         state,
         doubt: msaw_doubt(alert.flags),
-        place: match position {
-            None => MsawPlace::NoPosition,
-            Some(track)
-                if oa_display::core::alert_markers::marker_on_map(
-                    proj,
-                    track.lat_e7,
-                    track.lon_e7,
-                ) =>
-            {
-                MsawPlace::OnMap
-            }
-            Some(_) => MsawPlace::OffMap,
-        },
+        place: MsawPlace::OnMap,
     }
 }
 
@@ -8289,17 +8715,17 @@ pub(crate) fn msaw_list_row_into(
     )
 }
 
-/// The open terrain alerts of `frame` as the list has them, in the list's order, into `out`.
+/// The open terrain alerts of `frame` in the order the engine publishes them, into `out`: the
+/// marker state and doubt of each, in address order and then warnings and protection losses before
+/// cautions. Where a marker stands, and so whether it comes first in a display's list, is the
+/// display's to say.
 pub(crate) fn surveillance_terrain_rows(
-    s: &Surveillance,
     frame: &crate::msaw_bridge::RegionalMsawFrame,
-    tracks: &[ObservedTrack],
     out: &mut Vec<MsawListEntry>,
 ) {
     out.clear();
     for alert in &frame.open {
-        let position = tracks.iter().find(|track| track.address == alert.addr);
-        out.push(msaw_list_entry(&s.scope.view.proj, frame, alert, position));
+        out.push(msaw_entry_unplaced(frame, alert));
     }
     out.sort_by_key(|entry| entry.address);
     out.sort_by_key(msaw_list_key);
@@ -8677,6 +9103,7 @@ fn surveillance_finish_with_policy(
             ownership,
             snapshot: &snapshot,
             tracks: &tracks,
+            flags: &flags,
             ca_presented: &ca_presented,
             ca_suppressed_open: &ca_suppressed_open,
             ca_clamped: &ca_clamped,
@@ -12333,6 +12760,7 @@ mod tests {
     mod pointout_tests;
     mod radar_fusion_tests;
     mod raw_fallback_tests;
+    mod scope_display_boundary_tests;
     mod seventh_a_tests;
     mod untracked_tests;
 
@@ -24945,6 +25373,7 @@ mod tests {
                 ownership: None,
                 snapshot: &snapshot,
                 tracks: &tracks,
+                flags: &snapshot.flags,
                 ca_presented: &[],
                 ca_suppressed_open: &[],
                 ca_clamped: &[],
@@ -25042,6 +25471,7 @@ mod tests {
                 ownership: None,
                 snapshot: &snapshot,
                 tracks: &tracks,
+                flags: &snapshot.flags,
                 ca_presented: &[],
                 ca_suppressed_open: &[],
                 ca_clamped: &[],

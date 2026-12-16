@@ -40,6 +40,74 @@ impl Rng {
     }
 }
 
+fn random_scope(r: &mut Rng, f: &mut PresentationFrame) -> Option<ScopeTarget> {
+    if r.below(3) == 0 {
+        return None;
+    }
+    let trail_len = r.below(17) as u8;
+    let first_trail = f.trail_points.len() as u32;
+    for _ in 0..trail_len {
+        f.trail_points.push(TrailPoint {
+            lat_e7: r.word() as i32,
+            lon_e7: r.word() as i32,
+        });
+    }
+    Some(ScopeTarget {
+        alt_ft: r.word() as i32,
+        ident_age_s: r.word() as u32,
+        r95_m_bits: r.word() as u32,
+        callsign: r.bytes(),
+        track_ddeg: r.word() as u16,
+        gs_dkt: r.word() as u16,
+        reacq_age_s: r.word() as u16,
+        ident: r.word() as u16,
+        flags: r.word() as u16,
+        vrate_fpm: r.word() as i16,
+        ident_state: r.word() as u8,
+        meas_age_s: r.word() as u16,
+        trail_len,
+        first_trail,
+        detail: r.below(3) as u8,
+        ground: r.below(4) as u8,
+        claims: r.below(8) as u8,
+        held: r.below(32) as u8,
+        flight_callsign: r.bytes(),
+        assigned_ft: r.word() as i32,
+        interim_ft: r.word() as i32,
+        owner: r.bytes(),
+    })
+}
+
+fn random_picture(r: &mut Rng, f: &mut PresentationFrame) {
+    for _ in 0..r.below(4) {
+        let count = r.below(INHIBIT_VERTICES_MAX as u64 + 1) as u8;
+        let first_vertex = f.inhibit_points.len() as u32;
+        for _ in 0..count {
+            f.inhibit_points.push(TrailPoint {
+                lat_e7: r.word() as i32,
+                lon_e7: r.word() as i32,
+            });
+        }
+        f.inhibits.push(InhibitArea {
+            net: r.below(8) as u8,
+            start_ns: r.word() as i64,
+            end_ns: r.word() as i64,
+            first_vertex,
+            vertex_count: count,
+            label: r.text(),
+        });
+    }
+    if r.below(4) != 0 {
+        f.facts = Some(PictureFacts {
+            newest_track_ns: r.word() as i64,
+            frozen_limit_ns: r.word() as i64,
+            flags: r.word() as u32,
+            terrain_refused_caution: r.word() as u32,
+            terrain_refused_warning: r.word() as u32,
+        });
+    }
+}
+
 pub fn random_frame(seed: u64) -> PresentationFrame {
     let mut r = Rng(seed | 1);
     let mut f = PresentationFrame::default();
@@ -49,6 +117,7 @@ pub fn random_frame(seed: u64) -> PresentationFrame {
     f.header.sequence = r.word();
     f.header.engine_time_ns = r.word() as i64;
     for _ in 0..r.below(20) {
+        let scope = random_scope(&mut r, &mut f);
         f.tracks.push(TrackRecord {
             key: r.word() as u32,
             key_kind: r.below(2) as u8,
@@ -66,6 +135,7 @@ pub fn random_frame(seed: u64) -> PresentationFrame {
             doubt: r.word() as u32,
             r95_mm: r.word() as u32,
             meas_age_ms: r.word() as u32,
+            scope,
         });
     }
     for _ in 0..r.below(10) {
@@ -104,6 +174,9 @@ pub fn random_frame(seed: u64) -> PresentationFrame {
             msg: r.word() as u16,
             key_c: r.word() as u32,
             text: r.text(),
+            doubt: r.below(2) as u8,
+            tie: r.below(2) as u8,
+            state: r.below(4) as u8,
         });
     }
     for _ in 0..r.below(12) {
@@ -160,6 +233,7 @@ pub fn random_frame(seed: u64) -> PresentationFrame {
             point_count: count,
         });
     }
+    random_picture(&mut r, &mut f);
     f
 }
 

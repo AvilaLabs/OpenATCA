@@ -1038,6 +1038,119 @@ pub fn replay_build_prepared(
     })
 }
 
+/// What a published picture is drawn from, beside the targets the replay holds: the engine's banner
+/// lines, the `NOT PROVIDED` line, the inhibition areas in force, the data-block policies and the
+/// ownership line.
+#[derive(Clone, Copy, Debug)]
+pub struct PictureInputs<'a> {
+    pub lines: &'a [oa_display::core::safety::PictureLine<'a>],
+    pub not_provided: Option<(&'a str, u32)>,
+    pub inhibits: &'a [oa_display::core::safety::PictureInhibit<'a>],
+    pub policy: Option<&'a [TrafficBlockPolicy]>,
+    pub ownership: Option<&'a OwnershipStatus>,
+}
+
+/// The second half of a frame drawn from a published picture: [`replay_build_prepared`] with the
+/// safety layer taken from what the engine published ([`PictureInputs`]) and not from its tables.
+/// The targets in `r.set` carry every flag the engine set, so none is marked here. The safety layer
+/// is always drawn, in the strip's reserved header.
+pub fn replay_build_published(
+    r: &mut Replay,
+    convert: &ConvertStats,
+    t_ns: i64,
+    stamp: &str,
+    banner: &PictureInputs<'_>,
+    marks: Option<&BlockMarks<'_>>,
+) -> Result<FrameInfo, ReplayError> {
+    let convert = *convert;
+    let scene = build_scene_with(
+        &mut r.list,
+        &r.model,
+        &r.index,
+        &r.view,
+        &mut r.scratch,
+        &r.sizes,
+    )?;
+    let marks = BlockMarks {
+        policy: banner.policy,
+        notice_px: Some(r.sizes.traffic_notice),
+        ..marks.copied().unwrap_or_default()
+    };
+    let traffic = build_traffic_marked(
+        &mut r.list,
+        &r.view.proj,
+        &r.ell,
+        &r.set,
+        &r.cfg.style,
+        &mut r.spans,
+        &marks,
+    )?;
+    let safety = oa_display::core::safety::PictureSafety {
+        lines: banner.lines,
+        not_provided: banner.not_provided,
+        inhibits: banner.inhibits,
+        targets: &r.set,
+    };
+    let safety_stats = Some(
+        oa_display::core::safety::build_picture_safety_in_reserved_header_with(
+            &mut r.list,
+            &r.view.proj,
+            &safety,
+            &r.sizes,
+        )?,
+    );
+    let coast = draw_furniture(r, t_ns, safety_stats.as_ref(), &traffic)?;
+    let ownership_clipped = if let Some(status) = banner.ownership {
+        if ownership_status_fits_with(&r.view.proj, status, &r.sizes)? {
+            build_ownership_status_with(&mut r.list, &r.view.proj, status, &r.sizes)?;
+            false
+        } else {
+            true
+        }
+    } else {
+        false
+    };
+    let current_positions = u64::from(convert.added)
+        + u64::from(convert.off_map)
+        + u64::from(convert.unprojectable)
+        + u64::from(targets_refused(&r.set))
+        + u64::from(targets_malformed(&r.set));
+    let mut tb = text_new();
+    text_push_str(&mut tb, stamp);
+    text_push_str(&mut tb, "  CURRENT POSITIONS ");
+    text_push_dec(&mut tb, current_positions, 0);
+    text_push_str(&mut tb, " / DRAWN ");
+    text_push_dec(&mut tb, u64::from(traffic.drawn), 0);
+    let y = i32::try_from(r.cfg.height)
+        .unwrap_or(i32::MAX)
+        .saturating_sub(STAMP_FROM_BOTTOM_PX)
+        .saturating_mul(16);
+    let x = i32::try_from(r.cfg.width)
+        .unwrap_or(i32::MAX)
+        .saturating_sub(STAMP_RIGHT_PX)
+        .saturating_mul(16);
+    push_text(
+        &mut r.list,
+        (x, y),
+        STAMP_SIZE,
+        ALIGN_RIGHT,
+        palette::TEXT,
+        LAYER_BLOCK,
+        text_str(&tb),
+    )?;
+    Ok(FrameInfo {
+        scene,
+        traffic,
+        convert,
+        refused: targets_refused(&r.set),
+        malformed: targets_malformed(&r.set),
+        stamp_clipped: text_clipped(&tb),
+        ownership_clipped,
+        safety_stats,
+        coast,
+    })
+}
+
 /// Draws the list into `r.buf`: the static map layers from the cached background while the view,
 /// the model and those layers are as they were, the rest over it. The pixels are exactly those of
 /// drawing the whole list ([`oa_display::raster::rasterize`]).

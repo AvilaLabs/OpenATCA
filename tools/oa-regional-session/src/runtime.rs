@@ -37,6 +37,7 @@ use crate::stage_clock::{self, Stage};
 // The presentation frame the runtime publishes with each update (row w2-73).
 #[path = "presentation.rs"]
 mod presentation;
+pub(crate) use presentation::{ScopeIn, StandalonePresentation};
 
 const DEFAULT_SESSION_NAMESPACE: u16 = 1;
 const QUARANTINE_CLOCK_DOMAIN_ID: u32 = 1;
@@ -2490,7 +2491,9 @@ fn selected_ownership(runtime: &mut RegionalRuntime) -> Option<OwnershipLine> {
     }
 }
 
-fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
+/// What the engine states about the selected flight and the probe before the frame is drawn: the
+/// ownership line and the probe's banner state.
+fn set_runtime_presentation_inputs(runtime: &mut RegionalRuntime) {
     let ownership = selected_ownership(runtime);
     let sua_inactive =
         surveillance::surveillance_sua(&runtime.surveillance).map_or(0, |set| set.counts().1);
@@ -2506,6 +2509,33 @@ fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], S
             sua_inactive,
         },
     );
+}
+
+/// Has the display draw the base of the scope from the frame just assembled, unless the frame is
+/// the raw picture of a failed tracker (drawn from the engine's own tables). The frame of the
+/// update takes what the draw found.
+fn draw_published_base(
+    runtime: &mut RegionalRuntime,
+    frame: &mut RegionalFrame,
+) -> Result<(), String> {
+    if surveillance::surveillance_raw_drawn(&runtime.surveillance) {
+        return Ok(());
+    }
+    let Some(decoded) = runtime.presentation.take() else {
+        return Err("presentation missing".into());
+    };
+    let drawn = surveillance::surveillance_draw_frame(
+        &mut runtime.surveillance,
+        decoded.decoded_frame(),
+        None,
+        &mut frame.surveillance,
+    );
+    runtime.presentation = Some(decoded);
+    drawn.inspect_err(|_| runtime.failed = true)
+}
+
+fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
+    set_runtime_presentation_inputs(runtime);
     let mode = automation_status_label(runtime.last_automation);
     let console = runtime.console_text.as_str();
     let presented = if runtime.final_monitor.is_configured() {
@@ -4876,7 +4906,7 @@ fn execute(
     buffers
         .confirm
         .begin(buffers.join.code_joins(), buffers.join.refused_picks());
-    let (mut surveillance, current_flight_views, corroborated_views, views, matched_gufis) = {
+    let (surveillance, current_flight_views, corroborated_views, views, matched_gufis) = {
         let mut views = std::mem::take(&mut buffers.flight_views);
         let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
         let corroborated_views = std::cell::RefCell::new(std::mem::take(&mut buffers.corroborated));
@@ -5065,6 +5095,9 @@ fn execute(
             &mut runtime.surveillance,
             runtime.profile.surveillance.render_scope,
         );
+        // The finish prepares what the engine publishes; the display draws the frame once it is
+        // assembled.
+        surveillance::surveillance_defer_published_draw(&mut runtime.surveillance, true);
         let surveillance = surveillance::surveillance_finish_with_route_conform(
             &mut runtime.surveillance,
             None,
@@ -5078,7 +5111,10 @@ fn execute(
                 plan_joined: Some(&plan_joined),
             },
         );
-        surveillance::surveillance_defer_raster_to_controls(&mut runtime.surveillance, false);
+        surveillance::surveillance_defer_published_draw(&mut runtime.surveillance, false);
+        if surveillance.is_err() {
+            surveillance::surveillance_defer_raster_to_controls(&mut runtime.surveillance, false);
+        }
         stage_clock::leave(finish_mark);
         buffers.claimed = claimed;
         let surveillance = surveillance?;
@@ -5425,17 +5461,10 @@ fn execute(
             ProbeState::Degraded { shortfall } => shortfall,
         };
     }
-    let present_mark = stage_clock::enter(Stage::PresentControls);
-    if runtime.profile.surveillance.render_scope {
-        let digest = present_runtime_controls(runtime);
-        stage_clock::leave(present_mark);
-        surveillance.frame_sha256 = digest?;
-        surveillance.warnings = surveillance::surveillance_current_warnings(&runtime.surveillance)?;
-    } else {
-        stage_clock::leave(present_mark);
-    }
+    // What the banner says of the probe is the engine's to state before the frame is assembled.
+    set_runtime_presentation_inputs(runtime);
     let assembly_mark = stage_clock::enter(Stage::FrameAssembly);
-    let frame = RegionalFrame {
+    let mut frame = RegionalFrame {
         sequence: runtime.frame_sequence,
         input,
         phase_candidates_dropped: 0,
@@ -5475,7 +5504,29 @@ fn execute(
         sua_expired,
         adsb_check: surveillance::surveillance_adsb_check(&runtime.surveillance),
     };
+    // The engine publishes the update, the display decodes it and draws the base of the scope from
+    // that and nothing else, and the controls are drawn over it (OA-DIF-006).
+    runtime.assemble_presentation(&frame)?;
     stage_clock::leave(assembly_mark);
+    let present_mark = stage_clock::enter(Stage::PresentControls);
+    if runtime.profile.surveillance.render_scope {
+        let drawn = draw_published_base(runtime, &mut frame);
+        surveillance::surveillance_defer_raster_to_controls(&mut runtime.surveillance, false);
+        if let Err(reason) = drawn {
+            stage_clock::leave(present_mark);
+            return Err(reason);
+        }
+        let digest = present_runtime_controls(runtime);
+        stage_clock::leave(present_mark);
+        frame.surveillance.frame_sha256 = digest?;
+        frame.surveillance.warnings =
+            surveillance::surveillance_current_warnings(&runtime.surveillance)?;
+        // What the controls redraw found of the final monitor's markers.
+        frame.final_monitor.display_stats = runtime.final_monitor_display.display_stats;
+    } else {
+        stage_clock::leave(present_mark);
+        surveillance::surveillance_defer_raster_to_controls(&mut runtime.surveillance, false);
+    }
     Ok(ExecutedCutoff {
         frame: Some(frame),
         audit,
@@ -5740,7 +5791,6 @@ fn apply_cutoff(
             );
             frame.phase_candidates_dropped = totals.dropped;
             frame.cutoff_audit = executed.audit;
-            runtime.assemble_presentation(&frame)?;
             Ok(Some(frame))
         }
         None => Ok(None),

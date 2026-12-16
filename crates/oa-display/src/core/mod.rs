@@ -19,6 +19,7 @@ pub mod interaction;
 pub mod list;
 pub mod ownership;
 pub mod palette;
+pub mod place;
 pub mod profile;
 pub mod project;
 pub mod raster;

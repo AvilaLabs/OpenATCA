@@ -1,8 +1,9 @@
 //! The encoder: a [`PresentationFrame`] to the bytes of the specification.
 
 use crate::frame::{
-    section_required, PresentationFrame, SECTION_ALERTS, SECTION_ENTRIES, SECTION_FLIGHTS,
-    SECTION_LISTS, SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS,
+    section_required, PresentationFrame, ScopeTarget, TrackRecord, TrailPoint, SECTION_ALERTS,
+    SECTION_ENTRIES, SECTION_FACTS, SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS,
+    SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS,
 };
 use crate::text::Text;
 use crate::wire::{DIGEST_AT, HEADER_LEN, MAGIC};
@@ -104,6 +105,96 @@ pub fn frame_digest(bytes: &[u8]) -> Option<[u8; 32]> {
     Some(hash.finalize())
 }
 
+/// A track record's fields, its scope columns when it has them, and its trail.
+fn put_track(out: &mut Vec<u8>, t: &TrackRecord, trail_points: &[TrailPoint]) {
+    put_u32(out, t.key);
+    out.push(t.key_kind);
+    put_i32(out, t.lat_e7);
+    put_i32(out, t.lon_e7);
+    put_i32(out, t.altitude_ft);
+    out.push(t.altitude_kind);
+    put_i32(out, t.east_mmps);
+    put_i32(out, t.north_mmps);
+    put_i32(out, t.vertical_rate_fpm);
+    out.extend_from_slice(&t.callsign);
+    put_u16(out, t.beacon_code);
+    out.push(t.beacon_state);
+    out.push(t.source_mix);
+    put_u32(out, t.doubt);
+    put_u32(out, t.r95_mm);
+    put_u32(out, t.meas_age_ms);
+    if let Some(s) = &t.scope {
+        put_scope(out, s, trail_points);
+    }
+}
+
+/// A track's scope columns and its trail positions, which are in the frame's pool.
+fn put_scope(out: &mut Vec<u8>, s: &ScopeTarget, trail_points: &[TrailPoint]) {
+    put_i32(out, s.alt_ft);
+    put_u32(out, s.ident_age_s);
+    put_u32(out, s.r95_m_bits);
+    out.extend_from_slice(&s.callsign);
+    put_u16(out, s.track_ddeg);
+    put_u16(out, s.gs_dkt);
+    put_u16(out, s.reacq_age_s);
+    put_u16(out, s.ident);
+    put_u16(out, s.flags);
+    out.extend_from_slice(&s.vrate_fpm.to_le_bytes());
+    out.push(s.ident_state);
+    put_u16(out, s.meas_age_s);
+    out.push(s.trail_len);
+    out.push(s.detail);
+    out.push(s.ground);
+    out.push(s.claims);
+    out.push(s.held);
+    out.extend_from_slice(&s.flight_callsign);
+    put_i32(out, s.assigned_ft);
+    put_i32(out, s.interim_ft);
+    out.extend_from_slice(&s.owner);
+    let first = usize::try_from(s.first_trail).unwrap_or(usize::MAX);
+    let last = first.saturating_add(usize::from(s.trail_len));
+    for p in trail_points.get(first..last).unwrap_or(&[]) {
+        put_i32(out, p.lat_e7);
+        put_i32(out, p.lon_e7);
+    }
+}
+
+/// The inhibit areas and the picture facts, sections 8 and 9.
+fn put_picture_sections(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    section(out, SECTION_INHIBITS, frame.inhibits.len(), |out| {
+        frame.inhibits.iter().try_for_each(|a| {
+            record(out, |out| {
+                out.push(a.net);
+                put_i64(out, a.start_ns);
+                put_i64(out, a.end_ns);
+                let first = usize::try_from(a.first_vertex).unwrap_or(usize::MAX);
+                let last = first.saturating_add(usize::from(a.vertex_count));
+                let points = frame.inhibit_points.get(first..last).unwrap_or(&[]);
+                // A record that names vertices the frame does not hold carries none.
+                out.push(u8::try_from(points.len()).unwrap_or(0));
+                for p in points {
+                    put_i32(out, p.lat_e7);
+                    put_i32(out, p.lon_e7);
+                }
+                put_text(out, &a.label);
+            })
+        })
+    })?;
+    let facts = frame.facts.iter();
+    section(out, SECTION_FACTS, facts.len(), |out| {
+        facts.into_iter().try_for_each(|f| {
+            record(out, |out| {
+                put_i64(out, f.newest_track_ns);
+                put_i64(out, f.frozen_limit_ns);
+                put_u32(out, f.flags);
+                put_u32(out, f.terrain_refused_caution);
+                put_u32(out, f.terrain_refused_warning);
+            })
+        })
+    })?;
+    Ok(())
+}
+
 /// Encodes `frame` into `out` (emptied first). `out` is grown only when it is too small, so a
 /// buffer reserved to [`crate::Capacity::max_encoded_len`] is never grown. Returns the frame's
 /// digest, which is also written into the header.
@@ -114,33 +205,17 @@ pub fn encode(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<[u8; 32], 
     put_u16(out, h.major);
     put_u16(out, h.minor);
     put_u32(out, 0);
-    put_u32(out, 7);
+    put_u32(out, 9);
     put_u64(out, h.sequence);
     put_i64(out, h.engine_time_ns);
     out.extend_from_slice(&h.build_id);
     out.extend_from_slice(&h.adaptation);
     out.extend_from_slice(&[0u8; 32]);
     section(out, SECTION_TRACKS, frame.tracks.len(), |out| {
-        frame.tracks.iter().try_for_each(|t| {
-            record(out, |out| {
-                put_u32(out, t.key);
-                out.push(t.key_kind);
-                put_i32(out, t.lat_e7);
-                put_i32(out, t.lon_e7);
-                put_i32(out, t.altitude_ft);
-                out.push(t.altitude_kind);
-                put_i32(out, t.east_mmps);
-                put_i32(out, t.north_mmps);
-                put_i32(out, t.vertical_rate_fpm);
-                out.extend_from_slice(&t.callsign);
-                put_u16(out, t.beacon_code);
-                out.push(t.beacon_state);
-                out.push(t.source_mix);
-                put_u32(out, t.doubt);
-                put_u32(out, t.r95_mm);
-                put_u32(out, t.meas_age_ms);
-            })
-        })
+        frame
+            .tracks
+            .iter()
+            .try_for_each(|t| record(out, |out| put_track(out, t, &frame.trail_points)))
     })?;
     section(out, SECTION_FLIGHTS, frame.flights.len(), |out| {
         frame.flights.iter().try_for_each(|f| {
@@ -181,6 +256,9 @@ pub fn encode(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<[u8; 32], 
                 put_u16(out, a.msg);
                 put_u32(out, a.key_c);
                 put_text(out, &a.text);
+                out.push(a.doubt);
+                out.push(a.tie);
+                out.push(a.state);
             })
         })
     })?;
@@ -245,6 +323,7 @@ pub fn encode(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<[u8; 32], 
             })
         })
     })?;
+    put_picture_sections(frame, out)?;
     let total = u32::try_from(out.len()).map_err(|_| EncodeError::FrameTooLarge)?;
     patch(out, 8, &total.to_le_bytes());
     let digest = frame_digest(out).ok_or(EncodeError::FrameTooLarge)?;

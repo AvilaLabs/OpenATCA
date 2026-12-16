@@ -1,0 +1,1007 @@
+//! The reference display's drawing of the scope (row w2-73, step 1b): the base of the picture is
+//! drawn from the decoded presentation frame (`docs/interface/PRESENTATION_FRAME.md`) and from
+//! nothing the engine holds. The engine decided what is alerted, against which aircraft, at what
+//! grade, in what order and which statuses stand; this module decides where on this display's map
+//! it goes, and what became of it there (off the map, no position, no room for a block).
+//!
+//! Drawn from the frame here: the targets and their data blocks, the block policy, the alert
+//! marks on the blocks, the conflict connectors and list, the terrain markers and list, the
+//! banner, the status lines and the inhibition outlines, the data age, the coast list, and the
+//! first reports.
+//!
+//! Not yet drawn from the frame (row w2-73, step 1b, slice 2), each still read from the engine's
+//! own tables by the control pass or by the caller of [`draw_base`]:
+//! - the strip notice parts (the data-block, track-loss, log and point-out lines),
+//! - the special use airspace rings,
+//! - the wake and converging runway marks,
+//! - the final monitor markers,
+//! - the ownership line (`LegacyInputs::ownership`),
+//! - whether the 3 NM ring is eligible,
+//! - the sectors the position holds (`LegacyInputs::held_sectors`),
+//! - the raw picture of a frame whose tracking failed.
+//!
+//! Class: shell. Nothing here names the surveillance session: the display's own state comes in as
+//! [`DisplayParts`] and the frame as data. A test reads this file and refuses any such name.
+
+use super::{
+    alert_list_band_top, alert_list_pitch, append_first_reports_at, append_unplaced_marks,
+    blockless_targets, capture_overlay_base, checked_scope_info, declutter_blocks, err, keep_marks,
+    push_status_band_into, render_ca_pairs, yield_map_labels_against_appended_text, BlockCounts,
+    BlockGrid, BlockGroup, BlockPass, CaOverlayStats, CaPairDraw, CaPairState, OverlayBase,
+    CA_DASHED_CONNECTORS, CA_LABEL_LAYER, CA_LIST_MARGIN_PX, CA_LIST_ROWS, MSAW_LIST_ROWS,
+};
+use crate::block_marks::{flash_clock_ns, held_ownership_marks_into, scene_marks_from, SceneMarks};
+use oa_display::core::alert_markers::{
+    marker_on_map, AlertMarker, MarkerState, MarkerStats, NO_POSITION_E7,
+};
+use oa_display::core::ownership::OwnershipStatus;
+use oa_display::core::profile::TextSizes;
+use oa_display::core::project::project;
+use oa_display::core::safety::{
+    PictureInhibit, PictureLine, PictureLineKind, SafetyStats, MAX_BANNER_LINES,
+};
+use oa_display::core::traffic::{
+    flash_at, targets_clear, targets_columns, AlertState, BlockAlertMark, BlockPointOut, Target,
+    TrafficBlockDetail, TrafficBlockPolicy, TrafficGround, TrafficStats, T_CA_INHIBITED,
+    T_R95_CLAMPED,
+};
+use oa_display_interface as dif;
+use oa_scope_replay::frame::{replay_build_published, PictureInputs, Replay};
+use oa_scope_replay::rows::ConvertStats;
+
+/// The label every conflict and terrain list row is drawn at, and the stamp of the frame.
+const STAMP: &str = "REGIONAL RESEARCH";
+
+/// The display's own buffers for one frame, reserved when the session starts.
+// A7.2: cold struct, one per session.
+#[derive(Debug, Default)]
+pub(super) struct DisplayScratch {
+    /// The indexes (into the frame's tracks) of the tracks that carry a scope target, in address
+    /// order.
+    order: Vec<u32>,
+    /// The block policy of each of those, in the same order.
+    policies: Vec<TrafficBlockPolicy>,
+    /// The vertices of the inhibition areas, in the frame's order.
+    vertices: Vec<(i32, i32)>,
+    /// The conflict pairs in the frame's order, as indexes of the frame's alerts, and what became
+    /// of each on this display.
+    pairs: Vec<(u32, CaPairState)>,
+    /// The addresses of the tracks that carry one of the marks the display itself sets on a
+    /// target (a target is not pushed with them).
+    marked: Vec<u32>,
+    /// The targets of the frame before they are placed on the map.
+    targets: Vec<Target>,
+}
+
+impl DisplayScratch {
+    pub(super) fn new(max_tracks: usize, scope: bool) -> Self {
+        let room = if scope { max_tracks } else { 0 };
+        Self {
+            order: Vec::with_capacity(room),
+            policies: Vec::with_capacity(room),
+            vertices: Vec::with_capacity(if scope {
+                dif::INHIBIT_AREAS_MAX * (dif::INHIBIT_VERTICES_MAX + 1)
+            } else {
+                0
+            }),
+            pairs: Vec::with_capacity(if scope { 64 } else { 0 }),
+            marked: Vec::with_capacity(room),
+            targets: Vec::with_capacity(room),
+        }
+    }
+
+    /// Empty tables with the room of `self`'s, for a checkpoint.
+    pub(super) fn empty_like(&self) -> Self {
+        Self {
+            order: Vec::with_capacity(self.order.capacity()),
+            policies: Vec::with_capacity(self.policies.capacity()),
+            vertices: Vec::with_capacity(self.vertices.capacity()),
+            pairs: Vec::with_capacity(self.pairs.capacity()),
+            marked: Vec::with_capacity(self.marked.capacity()),
+            targets: Vec::with_capacity(self.targets.capacity()),
+        }
+    }
+
+    /// The tables, for the memory report.
+    pub(super) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
+        use crate::scale_memory::RUNTIME;
+        rows.vec(RUNTIME, "display: target order", &self.order);
+        rows.vec(RUNTIME, "display: block policies", &self.policies);
+        rows.vec(RUNTIME, "display: inhibit vertices", &self.vertices);
+        rows.vec(RUNTIME, "display: conflict pairs", &self.pairs);
+        rows.vec(RUNTIME, "display: marked targets", &self.marked);
+        rows.vec(RUNTIME, "display: frame targets", &self.targets);
+    }
+}
+
+/// What the display draws with that is its own: the replay (the list, the target set, the data
+/// block places), the declutter tables, the marks of the blocks and its settings.
+// A7.2: cold struct, one per frame, borrows only.
+pub(super) struct DisplayParts<'a> {
+    pub scope: &'a mut Replay,
+    pub traffic_blocks: &'a mut Vec<BlockGroup>,
+    pub symbol_only_targets: &'a mut Vec<u32>,
+    pub block_grid: &'a mut BlockGrid,
+    pub overlay_base: &'a mut Option<OverlayBase>,
+    pub priority_text_start: &'a mut Option<usize>,
+    pub map_labels_yielded: &'a mut usize,
+    pub data_blocks_not_placed: &'a mut usize,
+    pub data_blocks_decluttered: &'a mut usize,
+    pub first_reports_shown: &'a mut u32,
+    pub scene: &'a mut SceneMarks,
+    pub scratch: &'a mut DisplayScratch,
+    pub sizes: &'a TextSizes,
+    /// The position this scope is, for the ownership marks of its blocks.
+    pub scope_unit: Option<[u8; 8]>,
+    /// The most terrain markers the display draws.
+    pub msaw_marker_budget: usize,
+}
+
+/// What the display still reads from the engine's own tables, until the family it belongs to is
+/// drawn from the frame: see the list at the top of this file.
+// A7.2: cold struct, one per frame.
+#[derive(Clone, Copy)]
+pub(super) struct LegacyInputs<'a> {
+    pub ownership: Option<&'a OwnershipStatus>,
+    pub held_sectors: Option<&'a [[u8; 8]]>,
+}
+
+/// What drawing the base found, for the frame's accounting.
+// A7.2: cold struct, one per frame.
+pub(super) struct Drawn {
+    pub ca_overlay: Option<CaOverlayStats>,
+    pub safety_stats: SafetyStats,
+    pub msaw_markers: Option<MarkerStats>,
+    pub traffic_stats: TrafficStats,
+    /// Targets drawn, and targets the engine published that are off this display's map.
+    pub displayed: u32,
+    pub off_map: u32,
+}
+
+// ---- from the frame ----
+
+fn scope_of(track: &dif::TrackRecord) -> Option<&dif::ScopeTarget> {
+    track.scope.as_ref()
+}
+
+/// The target the scope draws for a track: the columns the engine stated.
+fn target_of(frame: &dif::PresentationFrame, track: &dif::TrackRecord) -> Option<Target> {
+    let scope = scope_of(track)?;
+    let mut trail = [(0i32, 0i32); oa_display::core::traffic::MAX_TRAIL];
+    let first = usize::try_from(scope.first_trail).ok()?;
+    let len = usize::from(scope.trail_len).min(trail.len());
+    for (slot, point) in trail
+        .iter_mut()
+        .zip(frame.trail_points.get(first..first.checked_add(len)?)?)
+    {
+        *slot = (point.lat_e7, point.lon_e7);
+    }
+    Some(Target {
+        lat_e7: track.lat_e7,
+        lon_e7: track.lon_e7,
+        alt_ft: scope.alt_ft,
+        addr: track.key,
+        ident: scope.ident,
+        ident_age_s: scope.ident_age_s,
+        ident_state: scope.ident_state,
+        r95_m: f32::from_bits(scope.r95_m_bits),
+        trail,
+        callsign: scope.callsign,
+        track_ddeg: scope.track_ddeg,
+        gs_dkt: scope.gs_dkt,
+        reacq_age_s: scope.reacq_age_s,
+        flags: scope.flags & !SHELL_FLAGS,
+        vrate_fpm: scope.vrate_fpm,
+        trail_len: u8::try_from(len).ok()?,
+        meas_age_s: scope.meas_age_s,
+    })
+}
+
+/// The marks of a target that are set on it once it is in the set, not pushed with it.
+const SHELL_FLAGS: u16 = T_CA_INHIBITED | T_R95_CLAMPED;
+
+/// The block policy the engine chose for a track.
+fn policy_of(track: &dif::TrackRecord, scope: &dif::ScopeTarget) -> TrafficBlockPolicy {
+    TrafficBlockPolicy {
+        address: track.key,
+        detail: match scope.detail {
+            dif::DETAIL_ALTITUDE_ONLY => TrafficBlockDetail::AltitudeOnly,
+            dif::DETAIL_SYMBOL_ONLY => TrafficBlockDetail::SymbolOnly,
+            _ => TrafficBlockDetail::Full,
+        },
+        flight_callsign: (scope.held & dif::HELD_CALLSIGN != 0).then_some(scope.flight_callsign),
+        ground: match scope.ground {
+            dif::GROUND_AIRBORNE => TrafficGround::Airborne,
+            dif::GROUND_ON => TrafficGround::OnGround,
+            dif::GROUND_UNKNOWN => TrafficGround::Unknown,
+            _ => TrafficGround::NotReported,
+        },
+        flight_plan_in_doubt: scope.held & dif::HELD_PLAN_DOUBT != 0,
+        identity_claims: scope.claims,
+        assigned_ft: (scope.held & dif::HELD_ASSIGNED != 0).then_some(scope.assigned_ft),
+        interim_ft: (scope.held & dif::HELD_INTERIM != 0).then_some(scope.interim_ft),
+        owner_unit: (scope.held & dif::HELD_OWNER != 0).then_some(scope.owner),
+    }
+}
+
+/// The marker state of a terrain alert, from the mark the engine states for its aircraft.
+fn marker_state(state: u8) -> MarkerState {
+    match state {
+        dif::MARK_CAUTION => MarkerState::Caution,
+        dif::MARK_WARNING => MarkerState::Warning,
+        _ => MarkerState::ProtectionLost,
+    }
+}
+
+/// The grade the engine states for a conflict alert; a grade it does not state is the least.
+fn grade_of(rank: u8) -> oa_ca::grade::Grade {
+    match rank {
+        3 => oa_ca::grade::Grade::Warning,
+        2 => oa_ca::grade::Grade::Caution,
+        _ => oa_ca::grade::Grade::Advisory,
+    }
+}
+
+/// The position of a track of the frame, as latitude and longitude. The first reports of aircraft
+/// the tracker has not confirmed are not tracks.
+fn position_of(frame: &dif::PresentationFrame, key: u32) -> Option<(i32, i32)> {
+    frame
+        .tracks
+        .iter()
+        .find(|t| t.key == key && t.doubt & dif::DOUBT_FIRST_REPORT == 0)
+        .map(|t| (t.lat_e7, t.lon_e7))
+}
+
+fn alerts_of<'a>(
+    frame: &'a dif::PresentationFrame,
+    net: u8,
+) -> impl Iterator<Item = (usize, &'a dif::AlertRecord)> + 'a {
+    frame
+        .alerts
+        .iter()
+        .enumerate()
+        .filter(move |(_, a)| a.net == net)
+}
+
+// ---- the base ----
+
+/// The banner lines the engine published, in its ranking, how many there are, and the `NOT
+/// PROVIDED` status with the number of functions it names.
+fn banner_lines(
+    frame: &dif::PresentationFrame,
+) -> (
+    [PictureLine<'_>; MAX_BANNER_LINES],
+    usize,
+    Option<(&str, u32)>,
+) {
+    let mut lines = [PictureLine {
+        text: "",
+        kind: PictureLineKind::Frozen,
+    }; MAX_BANNER_LINES];
+    let mut line_count = 0usize;
+    let mut not_provided = None;
+    for status in &frame.statuses {
+        let kind = match status.kind {
+            dif::STATUS_FROZEN => PictureLineKind::Frozen,
+            dif::STATUS_TIME_INCONSISTENT => PictureLineKind::TimeInconsistent,
+            dif::STATUS_RECORD_INCOMPLETE => PictureLineKind::Record,
+            dif::STATUS_NET => PictureLineKind::Net,
+            dif::STATUS_NET_ALSO => PictureLineKind::NetAlso,
+            dif::STATUS_PROBE_DEGRADED => PictureLineKind::ProbeDegraded,
+            dif::STATUS_PROBE_SUA => PictureLineKind::ProbeSua,
+            dif::STATUS_FEED => PictureLineKind::Feed,
+            dif::STATUS_NOT_PROVIDED => {
+                not_provided = Some((status.text.as_str(), status.subject.count_ones()));
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(slot) = lines.get_mut(line_count) {
+            *slot = PictureLine {
+                text: status.text.as_str(),
+                kind,
+            };
+            line_count += 1;
+        }
+    }
+    (lines, line_count, not_provided)
+}
+
+/// Orders the tracks that carry a target, takes the block policy of each, places the targets on
+/// this display's map and sets the marks the display itself sets on them. Whether the engine gave
+/// policies at all, and what became of the placing.
+fn place_targets(
+    scope: &mut Replay,
+    scratch: &mut DisplayScratch,
+    frame: &dif::PresentationFrame,
+) -> (bool, ConvertStats) {
+    // The tracks that carry a target, in address order, and the policy of each.
+    scratch.order.clear();
+    scratch.order.extend(
+        frame
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| scope_of(t).is_some())
+            .filter_map(|(at, _)| u32::try_from(at).ok()),
+    );
+    if !scratch
+        .order
+        .is_sorted_by_key(|&at| frame.tracks.get(at as usize).map_or(0, |t| t.key))
+    {
+        scratch
+            .order
+            .sort_by_key(|&at| frame.tracks.get(at as usize).map_or(0, |t| t.key));
+    }
+    scratch.policies.clear();
+    for &at in &scratch.order {
+        if let Some((track, scope)) = frame
+            .tracks
+            .get(at as usize)
+            .and_then(|t| scope_of(t).map(|s| (t, s)))
+        {
+            scratch.policies.push(policy_of(track, scope));
+        }
+    }
+
+    // A full block with no callsign held is no policy at all: the engine published none (a block
+    // policy of the display is bound to a flight). Then the display holds none either.
+    let policies_given = !scratch
+        .policies
+        .iter()
+        .any(|p| p.detail == TrafficBlockDetail::Full && p.flight_callsign.is_none());
+    if !policies_given {
+        scratch.policies.clear();
+    }
+
+    // The coast list the engine published.
+    scope.coast_omitted = coast_from(scope, frame);
+
+    // Places the targets on this display's map.
+    targets_clear(&mut scope.set);
+    scratch.targets.clear();
+    scratch.targets.extend(
+        scratch
+            .order
+            .iter()
+            .filter_map(|&at| frame.tracks.get(at as usize))
+            .filter_map(|t| target_of(frame, t)),
+    );
+    let placed =
+        oa_display::core::place::targets_place(&mut scope.set, &scope.view.proj, &scratch.targets);
+    for flag in [T_CA_INHIBITED, T_R95_CLAMPED] {
+        scratch.marked.clear();
+        scratch.marked.extend(
+            scratch
+                .order
+                .iter()
+                .filter_map(|&at| frame.tracks.get(at as usize))
+                .filter(|t| scope_of(t).is_some_and(|s| s.flags & flag != 0))
+                .map(|t| t.key),
+        );
+        if !scratch.marked.is_empty() {
+            oa_display::core::traffic::targets_mark(&mut scope.set, &scratch.marked, flag);
+        }
+    }
+    let convert = ConvertStats {
+        added: placed.added,
+        off_map: placed.off_map,
+        invalid_position: placed.invalid_position,
+        unprojectable: placed.unprojectable,
+        ..ConvertStats::default()
+    };
+    (policies_given, convert)
+}
+
+/// The inhibition areas the engine published, as outlines with their labels, and how many there
+/// are. Their vertices are gathered into `vertices`.
+fn inhibit_areas<'a>(
+    vertices: &'a mut Vec<(i32, i32)>,
+    frame: &'a dif::PresentationFrame,
+) -> ([PictureInhibit<'a>; dif::INHIBIT_AREAS_MAX], usize) {
+    vertices.clear();
+    let mut spans = [(0usize, 0usize); dif::INHIBIT_AREAS_MAX];
+    let area_count = frame.inhibits.len().min(spans.len());
+    for (area, span) in frame.inhibits.iter().zip(spans.iter_mut()) {
+        let first = vertices.len();
+        let from = usize::try_from(area.first_vertex).unwrap_or(usize::MAX);
+        let points = from
+            .checked_add(usize::from(area.vertex_count))
+            .and_then(|end| frame.inhibit_points.get(from..end))
+            .unwrap_or(&[]);
+        vertices.extend(points.iter().map(|p| (p.lat_e7, p.lon_e7)));
+        *span = (first, vertices.len());
+    }
+    let vertices: &'a Vec<(i32, i32)> = vertices;
+    let mut areas = [PictureInhibit {
+        vertices: &[],
+        label: "",
+    }; dif::INHIBIT_AREAS_MAX];
+    for ((area, span), slot) in frame.inhibits.iter().zip(&spans).zip(areas.iter_mut()) {
+        *slot = PictureInhibit {
+            vertices: vertices.get(span.0..span.1).unwrap_or(&[]),
+            label: area.label.as_str(),
+        };
+    }
+    (areas, area_count)
+}
+
+/// The marks the blocks carry, when there are any.
+fn marks_of(scene: &SceneMarks, time_ns: i64) -> Option<oa_display::core::traffic::BlockMarks<'_>> {
+    (!scene.alerts.is_empty()
+        || !scene.assigned.is_empty()
+        || !scene.ownership.is_empty()
+        || !scene.pointouts.is_empty())
+    .then(|| oa_display::core::traffic::BlockMarks {
+        alerts: &scene.alerts,
+        assigned: &scene.assigned,
+        ownership: &scene.ownership,
+        pointouts: &scene.pointouts,
+        // The session has no acknowledge input: a tag flashes with the frame time for as long as
+        // its alert is open. The altitude tag is solid (acknowledged).
+        flash: flash_at(flash_clock_ns(time_ns)),
+        ..oa_display::core::traffic::BlockMarks::default()
+    })
+}
+
+/// The first reports of aircraft the tracker has not confirmed, at the places the frame gives.
+fn draw_first_reports(scope: &mut Replay, frame: &dif::PresentationFrame) -> Result<u32, String> {
+    append_first_reports_at(
+        &mut scope.list,
+        &scope.view.proj,
+        frame
+            .tracks
+            .iter()
+            .filter(|t| t.doubt & dif::DOUBT_FIRST_REPORT != 0)
+            .map(|t| (t.lat_e7, t.lon_e7)),
+    )
+}
+
+/// One pass of the data block declutter over the targets drawn; the second pass keeps clear of the
+/// text appended after the first. Returns the map labels yielded.
+fn declutter_pass(
+    scope: &mut Replay,
+    symbol_only: &[u32],
+    (blocks, counts, grid): (&mut Vec<BlockGroup>, &mut BlockCounts, &mut BlockGrid),
+    obstacle_start: Option<usize>,
+) -> Result<usize, String> {
+    let mark = crate::stage_clock::enter(crate::stage_clock::Stage::Declutter);
+    let yielded = declutter_blocks(
+        &mut scope.list,
+        &BlockPass {
+            projection: &scope.view.proj,
+            targets: &targets_columns(&scope.set),
+            symbol_only,
+            spans: &scope.spans,
+            obstacle_start,
+            keep_out: scope.furniture_rows,
+        },
+        blocks,
+        counts,
+        grid,
+    );
+    crate::stage_clock::leave(mark);
+    yielded
+}
+
+/// Draws the base of the scope from `frame`: the map, the targets and their blocks, the alert marks,
+/// the conflict connectors and lists, the terrain markers and list, the safety layer, the data age,
+/// the coast list and the first reports; leaves the list as the controls pass starts from it.
+/// An `Err` is an alarm, as for the safety layer.
+pub(super) fn draw_base(
+    parts: DisplayParts<'_>,
+    legacy: LegacyInputs<'_>,
+    frame: &dif::PresentationFrame,
+) -> Result<Drawn, String> {
+    let DisplayParts {
+        scope,
+        traffic_blocks,
+        symbol_only_targets,
+        block_grid,
+        overlay_base,
+        priority_text_start,
+        map_labels_yielded,
+        data_blocks_not_placed,
+        data_blocks_decluttered,
+        first_reports_shown,
+        scene,
+        scratch,
+        sizes,
+        scope_unit,
+        msaw_marker_budget,
+    } = parts;
+    let facts = frame.facts.ok_or("the frame carries no picture facts")?;
+    let time_ns = frame.header.engine_time_ns;
+    let include_surveillance = facts.flags & dif::FACT_SURVEILLANCE != 0;
+
+    let (policies_given, convert) = place_targets(scope, scratch, frame);
+
+    // The marks the blocks carry.
+    scene_from(
+        scene,
+        scratch,
+        frame,
+        include_surveillance,
+        scope_unit,
+        legacy.held_sectors,
+    );
+    let marks = marks_of(scene, time_ns);
+
+    // The safety layer the engine published: the banner lines in its ranking and the areas.
+    let (lines, line_count, not_provided) = banner_lines(frame);
+    let (areas, area_count) = inhibit_areas(&mut scratch.vertices, frame);
+    let inputs = PictureInputs {
+        lines: lines.get(..line_count).unwrap_or(&[]),
+        not_provided,
+        inhibits: areas.get(..area_count).unwrap_or(&[]),
+        policy: policies_given.then_some(&scratch.policies[..]),
+        ownership: legacy.ownership,
+    };
+    let info = replay_build_published(scope, &convert, time_ns, STAMP, &inputs, marks.as_ref())
+        .map_err(err)?;
+    let safety_stats = checked_scope_info(&info, false)?;
+    let displayed = targets_columns(&scope.set);
+    symbol_only_targets.clear();
+    symbol_only_targets.extend(blockless_targets(
+        &displayed,
+        policies_given.then_some(&scratch.policies[..]),
+    ));
+    traffic_blocks.clear();
+    let mut counts = BlockCounts::default();
+    let first_yield = declutter_pass(
+        scope,
+        symbol_only_targets,
+        (traffic_blocks, &mut counts, block_grid),
+        None,
+    );
+    let mut map_labels_yielded_now = first_yield?;
+
+    let overlays_mark = crate::stage_clock::enter(crate::stage_clock::Stage::ScopeOverlays);
+    let appended_text_start = scope.list.texts.x.len();
+    let ca_overlay = draw_conflicts(scope, scratch, frame, sizes, include_surveillance)?;
+    // The data time and its age against the session clock, whether or not surveillance is shown.
+    oa_display::core::safety::build_data_age_with(
+        &mut scope.list,
+        &scope.view.proj,
+        (facts.newest_track_ns != dif::NO_TRACK_TIME).then_some(facts.newest_track_ns),
+        time_ns,
+        facts.frozen_limit_ns,
+        true,
+        sizes,
+    )
+    .map_err(err)?;
+    // The bounded post-placement window covers CA labels, status lines, and alert markers.
+    *priority_text_start = Some(appended_text_start);
+    push_status_band_into(&mut scope.list, &scope.view.proj, sizes)?;
+    let msaw_markers = draw_terrain(
+        scope,
+        frame,
+        &facts,
+        include_surveillance,
+        msaw_marker_budget,
+        sizes,
+    )?;
+    crate::stage_clock::leave(overlays_mark);
+
+    let second_yield = declutter_pass(
+        scope,
+        symbol_only_targets,
+        (traffic_blocks, &mut counts, block_grid),
+        Some(appended_text_start),
+    );
+    let scope_tail_mark = crate::stage_clock::enter(crate::stage_clock::Stage::ScopeTail);
+    map_labels_yielded_now = map_labels_yielded_now
+        .checked_add(second_yield?)
+        .ok_or("map label yield count overflow")?;
+    map_labels_yielded_now = map_labels_yielded_now
+        .checked_add(yield_map_labels_against_appended_text(
+            &mut scope.list,
+            appended_text_start,
+            &mut block_grid.spare_map_rows,
+        )?)
+        .ok_or("map label yield count overflow")?;
+    *map_labels_yielded = map_labels_yielded_now;
+    *data_blocks_not_placed = counts.not_placed;
+    *data_blocks_decluttered = counts.decluttered;
+    if include_surveillance && facts.flags & dif::FACT_FIRST_REPORTS != 0 {
+        *first_reports_shown = draw_first_reports(scope, frame)?;
+    }
+    *overlay_base = Some(capture_overlay_base(&scope.list)?);
+    // After the base is taken: the present-controls pass cuts back to it and marks again.
+    append_unplaced_marks(&mut scope.list, &counts)?;
+    keep_marks(&mut counts, block_grid);
+    crate::stage_clock::leave(scope_tail_mark);
+    Ok(Drawn {
+        ca_overlay,
+        safety_stats,
+        msaw_markers,
+        traffic_stats: info.traffic,
+        displayed: info.convert.added,
+        off_map: info.convert.off_map,
+    })
+}
+
+/// Fills the coast list of the replay from the rows the engine published (list 7); returns the
+/// count the engine's list had no room for. Nothing when the replay draws no furniture.
+fn coast_from(scope: &mut Replay, frame: &dif::PresentationFrame) -> u32 {
+    scope.coast.clear();
+    if !scope.furniture {
+        return 0;
+    }
+    let mut omitted = 0u32;
+    for row in frame.lists.iter().filter(|r| r.list == dif::LIST_COAST) {
+        match row.state {
+            1 | 2 => scope.coast.push(oa_display::core::coast_list::CoastEntry {
+                callsign: row.ident,
+                addr: u32::try_from(row.number).unwrap_or(0),
+                callsign_conflict: row.state == 2,
+                age_s: (row.time_ns >= 0)
+                    .then(|| u32::try_from(row.time_ns / 1_000_000_000).unwrap_or(u32::MAX)),
+            }),
+            3 => omitted = u32::try_from(row.number).unwrap_or(0),
+            _ => {}
+        }
+    }
+    omitted
+}
+
+/// The tags the blocks carry, from the alerts, the policies and the point-outs of the frame.
+fn scene_from(
+    scene: &mut SceneMarks,
+    scratch: &mut DisplayScratch,
+    frame: &dif::PresentationFrame,
+    include_surveillance: bool,
+    scope_unit: Option<[u8; 8]>,
+    held: Option<&[[u8; 8]]>,
+) {
+    if !include_surveillance {
+        scene.alerts.clear();
+        scene.assigned.clear();
+        scene.ownership.clear();
+        scene.pointouts.clear();
+        return;
+    }
+    let conflicts = alerts_of(frame, dif::NET_CONFLICT_ALERT)
+        .filter(|(_, a)| a.ack != dif::ACK_SUPPRESSED)
+        .flat_map(|(_, a)| [(a.key_a, a.grade), (a.key_b, a.grade)]);
+    let terrain = alerts_of(frame, dif::NET_TERRAIN).map(|(_, a)| a.key_a);
+    let deviations = alerts_of(frame, dif::NET_LEVEL_BUST)
+        .map(|(_, a)| (a.key_a, true, a.ack))
+        .chain(alerts_of(frame, dif::NET_ROUTE_CONFORMANCE).map(|(_, a)| (a.key_a, false, a.ack)))
+        .map(|(address, altitude, ack)| {
+            let state = if ack == dif::ACK_ACKNOWLEDGED {
+                AlertState::Acknowledged
+            } else {
+                AlertState::Unacknowledged
+            };
+            BlockAlertMark {
+                address,
+                conflict: AlertState::None,
+                terrain: AlertState::None,
+                altitude: if altitude { state } else { AlertState::None },
+                route: if altitude { AlertState::None } else { state },
+                conflict_grade: 0,
+            }
+        });
+    scene_marks_from(
+        scene,
+        conflicts,
+        terrain,
+        deviations,
+        &scratch.policies,
+        scope_unit,
+    );
+    if let Some(held) = held {
+        held_ownership_marks_into(&mut scene.ownership, held, &scratch.policies);
+    }
+    // The aircraft with a point-out open between this scope's position and another (OA-DSP-141),
+    // from the frame's lists: the sending and the receiving position both see the tag.
+    let ours = |unit: [u8; 8]| match held {
+        Some(held) => held.contains(&unit),
+        None => scope_unit == Some(unit),
+    };
+    scene.pointouts.clear();
+    scene.pointouts.extend(
+        frame
+            .lists
+            .iter()
+            .filter(|r| r.list == dif::LIST_POINTOUT && (ours(r.ident) || ours(r.other)))
+            .map(|r| BlockPointOut {
+                address: u32::try_from(r.number).unwrap_or(0),
+            }),
+    );
+    scene.pointouts.sort_unstable_by_key(|entry| entry.address);
+    scene.pointouts.dedup_by_key(|entry| entry.address);
+}
+
+// ---- the conflict alerts ----
+
+/// The conflict connectors and labels, then the list of every pair: those drawn or not, and those
+/// hidden by a suppression. A pair the display cannot draw (an aircraft with no position here, a
+/// connector that misses the map) is listed before the pairs it ties with, and says why.
+fn draw_conflicts(
+    scope: &mut Replay,
+    scratch: &mut DisplayScratch,
+    frame: &dif::PresentationFrame,
+    sizes: &TextSizes,
+    include_surveillance: bool,
+) -> Result<Option<CaOverlayStats>, String> {
+    if !include_surveillance {
+        return Ok(None);
+    }
+    let proj = &scope.view.proj;
+    let drawn_pairs = alerts_of(frame, dif::NET_CONFLICT_ALERT)
+        .filter(|(_, a)| a.ack != dif::ACK_SUPPRESSED)
+        .map(|(_, a)| CaPairDraw {
+            addr_a: a.key_a,
+            addr_b: a.key_b,
+            doubt: a.doubt != 0,
+            grade: grade_of(a.grade),
+        });
+    let count = alerts_of(frame, dif::NET_CONFLICT_ALERT)
+        .filter(|(_, a)| a.ack != dif::ACK_SUPPRESSED)
+        .count();
+    let mut states = Vec::new();
+    let stats = render_ca_pairs(
+        &mut scope.list,
+        proj,
+        ExactIter::new(drawn_pairs, count),
+        |address| position_of(frame, address).and_then(|(lat, lon)| project(proj, lat, lon)),
+        &mut states,
+        sizes,
+    )?;
+    // What became of each pair, in the order the engine published them.
+    scratch.pairs.clear();
+    let mut next = states.iter();
+    for (at, alert) in alerts_of(frame, dif::NET_CONFLICT_ALERT) {
+        let state = if alert.ack == dif::ACK_SUPPRESSED {
+            CaPairState::Suppressed
+        } else {
+            next.next().copied().unwrap_or(CaPairState::NoPosition)
+        };
+        if let Ok(at) = u32::try_from(at) {
+            scratch.pairs.push((at, state));
+        }
+    }
+    let doubt_solid = {
+        let doubted = scratch
+            .pairs
+            .iter()
+            .filter(|(at, state)| {
+                *state == CaPairState::Drawn
+                    && frame.alerts.get(*at as usize).is_some_and(|a| a.doubt != 0)
+            })
+            .count();
+        u32::try_from(doubted.saturating_sub(CA_DASHED_CONNECTORS))
+            .map_err(|_| "CA doubt count overflow".to_owned())?
+    };
+    // Of pairs alike in the engine's order, the ones that cannot be seen come first. The engine
+    // marks the runs (`tie`); within a run the order is otherwise the engine's.
+    let mut start = 0;
+    while start < scratch.pairs.len() {
+        let mut end = start + 1;
+        while scratch
+            .pairs
+            .get(end)
+            .and_then(|(at, _)| frame.alerts.get(*at as usize))
+            .is_some_and(|a| a.tie != 0)
+        {
+            end += 1;
+        }
+        if let Some(run) = scratch.pairs.get_mut(start..end) {
+            // Stable: the pairs that cannot be drawn keep their order, then the drawn ones.
+            run.sort_by_key(|(_, state)| matches!(state, CaPairState::Drawn));
+        }
+        start = end;
+    }
+    draw_ca_list(
+        &mut scope.list,
+        &scope.view.proj,
+        scratch,
+        frame,
+        doubt_solid,
+        sizes,
+    )?;
+    Ok(Some(stats))
+}
+
+/// An iterator with the length it was told, for the connectors of the pairs that are drawn.
+struct ExactIter<I> {
+    inner: I,
+    left: usize,
+}
+
+impl<I> ExactIter<I> {
+    fn new(inner: I, left: usize) -> Self {
+        Self { inner, left }
+    }
+}
+
+impl<I: Iterator> Iterator for ExactIter<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let item = self.inner.next();
+        if item.is_some() {
+            self.left = self.left.saturating_sub(1);
+        }
+        item
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl<I: Iterator> ExactSizeIterator for ExactIter<I> {}
+
+/// The CA list: a heading `CA <n>` (n the total active pairs, drawn or not) and one row for each
+/// pair, at the top right of the scope below the status band, in the engine's order with the pairs
+/// that cannot be seen first within a run of equals. When the rows run out the heading says
+/// `CA <n> (+<k> NOT LISTED)`. Nothing is drawn for no pairs.
+fn draw_ca_list(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    scratch: &DisplayScratch,
+    frame: &dif::PresentationFrame,
+    doubt_solid: u32,
+    sizes: &TextSizes,
+) -> Result<(), String> {
+    let pitch = alert_list_pitch(sizes.alert_list)?;
+    let total = u32::try_from(scratch.pairs.len()).map_err(|_| "CA list pair count overflow")?;
+    if scratch.pairs.is_empty() {
+        return Ok(());
+    }
+    let listed = scratch.pairs.len().min(CA_LIST_ROWS);
+    let not_listed = u32::try_from(scratch.pairs.len() - listed).map_err(|_| "CA list overflow")?;
+    let heading = if not_listed == 0 {
+        format!("CA {total}")
+    } else {
+        format!("CA {total} (+{not_listed} NOT LISTED)")
+    };
+    let x = (i32::try_from(projection.width).map_err(|_| "scope width")? - CA_LIST_MARGIN_PX) * 16;
+    let top = alert_list_band_top(projection, sizes)? + CA_LIST_MARGIN_PX;
+    let note = (doubt_solid > 0).then(|| format!("CA DOUBT NOT DASHED {doubt_solid}"));
+    let rows = scratch.pairs.iter().take(listed).map(|(at, state)| {
+        let text = frame
+            .alerts
+            .get(*at as usize)
+            .map_or("", |a| a.text.as_str());
+        let tag = match state {
+            // The engine's own row for a suppressed pair already says so.
+            CaPairState::Drawn | CaPairState::Suppressed => "",
+            CaPairState::OffMap => " OFF MAP",
+            CaPairState::NoPosition => " NO POSITION",
+        };
+        format!("{text}{tag}")
+    });
+    for (row, text) in std::iter::once(heading).chain(note).chain(rows).enumerate() {
+        let y = top + i32::try_from(row).map_err(|_| "CA list row")? * pitch;
+        oa_display::core::list::push_text(
+            list,
+            (x, y * 16),
+            sizes.alert_list,
+            oa_display::core::list::ALIGN_RIGHT,
+            oa_display::core::palette::ALERT,
+            CA_LABEL_LAYER,
+            &text,
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+// ---- the terrain alerts ----
+
+/// What the terrain list shows of one alert, and where its marker stands on this display.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    OnMap,
+    OffMap,
+    NoPosition,
+}
+
+/// The terrain markers and the terrain list. `None` unless the engine publishes the terrain net.
+fn draw_terrain(
+    scope: &mut Replay,
+    frame: &dif::PresentationFrame,
+    facts: &dif::PictureFacts,
+    include_surveillance: bool,
+    budget: usize,
+    sizes: &TextSizes,
+) -> Result<Option<MarkerStats>, String> {
+    if !include_surveillance || facts.flags & dif::FACT_TERRAIN == 0 {
+        return Ok(None);
+    }
+    let proj = &scope.view.proj;
+    let mut markers: Vec<(AlertMarker, bool)> = Vec::new();
+    let mut entries: Vec<(&dif::AlertRecord, Place)> = Vec::new();
+    for (_, alert) in alerts_of(frame, dif::NET_TERRAIN) {
+        let position = position_of(frame, alert.key_a);
+        let place = match position {
+            None => Place::NoPosition,
+            Some((lat, lon)) if marker_on_map(proj, lat, lon) => Place::OnMap,
+            Some(_) => Place::OffMap,
+        };
+        markers.push((
+            AlertMarker {
+                address: alert.key_a,
+                lat_e7: position.map_or(NO_POSITION_E7, |p| p.0),
+                lon_e7: position.map_or(NO_POSITION_E7, |p| p.1),
+                state: marker_state(alert.state),
+                position_known: u8::from(position.is_some()),
+                reserved: [0; 2],
+            },
+            alert.doubt != 0,
+        ));
+        entries.push((alert, place));
+    }
+    markers.sort_by_key(|(marker, _)| marker.address);
+    let (markers, doubts): (Vec<_>, Vec<_>) = markers.into_iter().unzip();
+    let stats = oa_display::core::alert_markers::append_alert_markers_with_doubt_with(
+        &mut scope.list,
+        proj,
+        &markers,
+        &doubts,
+        budget,
+        oa_display::core::alert_markers::ProducerRefusalCounts {
+            caution: u64::from(facts.terrain_refused_caution),
+            warning: u64::from(facts.terrain_refused_warning),
+        },
+        sizes,
+    )
+    .map_err(err)?;
+    draw_terrain_list(&mut scope.list, proj, &entries, sizes)?;
+    Ok(Some(stats))
+}
+
+/// The terrain list, at the top left of the scope below the status band: a heading `LA <n>` and one
+/// row per alert. Alerts whose marker cannot be drawn come first, then warnings and protection
+/// losses before cautions, each group in the engine's order, so the rows left off when they run out
+/// (`LA <n> (+<k> NOT LISTED)`) are the least severe alerts that show on the scope.
+fn draw_terrain_list(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    entries: &[(&dif::AlertRecord, Place)],
+    sizes: &TextSizes,
+) -> Result<(), String> {
+    let pitch = alert_list_pitch(sizes.alert_list)?;
+    let total = u32::try_from(entries.len()).map_err(|_| "MSAW list alert count overflow")?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut order: Vec<&(&dif::AlertRecord, Place)> = entries.iter().collect();
+    // Stable: no marker first, then warnings and protection losses before cautions.
+    order.sort_by_key(|(alert, place)| (*place == Place::OnMap, alert.state == dif::MARK_CAUTION));
+    let listed = order.len().min(MSAW_LIST_ROWS);
+    let not_listed = u32::try_from(order.len() - listed).map_err(|_| "MSAW list overflow")?;
+    let heading = if not_listed == 0 {
+        format!("LA {total}")
+    } else {
+        format!("LA {total} (+{not_listed} NOT LISTED)")
+    };
+    let x = CA_LIST_MARGIN_PX * 16;
+    let top = alert_list_band_top(projection, sizes)? + CA_LIST_MARGIN_PX;
+    let rows = order.iter().take(listed).map(|(alert, place)| {
+        let tag = match place {
+            Place::OnMap => "",
+            Place::OffMap => " OFF MAP",
+            Place::NoPosition => " NO POSITION",
+        };
+        format!("{}{tag}", alert.text.as_str())
+    });
+    for (row, text) in std::iter::once(heading).chain(rows).enumerate() {
+        let y = top + i32::try_from(row).map_err(|_| "MSAW list row")? * pitch;
+        oa_display::core::list::push_text(
+            list,
+            (x, y * 16),
+            sizes.alert_list,
+            oa_display::core::list::ALIGN_LEFT,
+            oa_display::core::palette::ALERT,
+            CA_LABEL_LAYER,
+            &text,
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}

@@ -4145,3 +4145,203 @@ fn a_clip_run_ages_a_track_from_its_last_applied_report_not_from_a_refused_one()
     let over = marked_at(&store, T0 + 42 * S);
     assert_eq!((over.0 & age_marks, over.1), (T_MEASUREMENT_OLD, 33));
 }
+
+// REQ: OA-DIF-006
+#[test]
+fn the_targets_before_a_map_are_the_ones_a_map_then_places() {
+    let mut o = output_new(8);
+    push(
+        &mut o,
+        T0,
+        7,
+        ORD,
+        (100.0, 0.0),
+        35_000.0,
+        COV,
+        O_HAS_ALT | O_TICK,
+    );
+    // Two degrees north: a valid position, well off a 30 NM map.
+    push(
+        &mut o,
+        T0,
+        8,
+        (ORD.0 + 20_000_000, ORD.1),
+        (0.0, 0.0),
+        1000.0,
+        COV,
+        O_HAS_ALT,
+    );
+    push(
+        &mut o,
+        T0,
+        9,
+        (ORD.0 + 1_000_000, ORD.1),
+        (0.0, 0.0),
+        2000.0,
+        COV,
+        O_COAST,
+    );
+    // A track that ended an hour ago, and a row that is not a position on the globe.
+    push(&mut o, T0 - 3600 * S, 10, ORD, (0.0, 0.0), 1000.0, COV, 0);
+    push(&mut o, T0, 11, (950_000_000, 0), (0.0, 0.0), 1000.0, COV, 0);
+    let store = store_of(&o);
+    let calls = Callsigns::default();
+
+    let mut unplaced = Vec::new();
+    let st = targets_unplaced_at(&store, &calls, T0, &DEFAULT_CONVERT, &mut unplaced);
+    // Every valid, current position is offered, in address order, off the map or not.
+    assert_eq!(
+        unplaced.iter().map(|t| t.addr).collect::<Vec<_>>(),
+        [7, 8, 9]
+    );
+    assert_eq!(
+        (st.ended, st.invalid_position, st.columns_inconsistent),
+        (1, 1, 0)
+    );
+    assert_eq!((st.added, st.off_map), (0, 0), "placing is the display's");
+
+    // Placing them on a map gives the set the one-step conversion gives, and the same counts.
+    let mut whole = targets_new(8).unwrap();
+    let all = targets_at(&store, &calls, T0, &DEFAULT_CONVERT, &proj(), &mut whole);
+    let mut placed = targets_new(8).unwrap();
+    let stats = oa_display::place::targets_place(&mut placed, &proj(), &unplaced);
+    assert_eq!(placed, whole);
+    assert_eq!((stats.added, stats.off_map), (all.added, all.off_map));
+    assert_eq!(
+        (st.ended, st.invalid_position),
+        (all.ended, all.invalid_position)
+    );
+    assert_eq!(targets_columns(&placed).addr, [7, 9]);
+    assert_eq!(all.off_map, 1);
+}
+
+// REQ: OA-DIF-006
+#[test]
+fn a_published_frame_is_drawn_as_the_frame_the_tables_draw() {
+    use oa_display::safety::{
+        status_lines, BannerInputs, BannerKind, FeedState, FeedStatus, PictureLine,
+        PictureLineKind, ProbeBanner,
+    };
+    use oa_safety::inhibit::inhibits_new;
+    use oa_safety::net::{state_report, state_table_new, NetReport, NETS};
+    use oa_scope_replay::frame::PictureInputs;
+    use oa_scope_replay::frame::{replay_build_prepared, replay_build_published, replay_prepare};
+
+    let mut states = state_table_new(30 * S, S).unwrap();
+    for net in NETS {
+        state_report(&mut states, net, NetReport::Running, T0, T0).unwrap();
+    }
+    let inhibits = inhibits_new();
+    let feeds = [FeedStatus {
+        name: *b"ADSB\0\0\0\0",
+        state: FeedState::Lost { age_ms: 12_000 },
+    }];
+    let inset = oa_display::status_strip::regional_status_plan()
+        .unwrap()
+        .top_inset_px();
+    let at = T0 + 10 * S;
+    let store = synthetic_store();
+    let calls = Callsigns::default();
+
+    // The frame the tables draw.
+    let mut tables = replay_new_with_top_inset(model(), &frame_cfg(), inset).unwrap();
+    let convert = replay_prepare(&mut tables, &store, &calls, at);
+    let info_tables = replay_build_prepared(
+        &mut tables,
+        &convert,
+        at,
+        "STAMP",
+        Some(&ReplaySafety {
+            states: &states,
+            inhibits: &inhibits,
+            feeds: &feeds,
+            newest_track_ns: Some(at),
+            frozen_limit_ns: 5 * S,
+            use_reserved_status_header: true,
+            traffic_block_policies: None,
+            probe: ProbeBanner::default(),
+            ca_inhibited: &[],
+            ca_r95_clamped: &[],
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+    replay_raster(&mut tables).unwrap();
+
+    // The frame drawn from what the engine would publish: the targets before a map, the coast list
+    // and the banner lines.
+    let mut published = replay_new_with_top_inset(model(), &frame_cfg(), inset).unwrap();
+    let mut unplaced = Vec::new();
+    let engine = targets_unplaced_at(&store, &calls, at, &DEFAULT_CONVERT, &mut unplaced);
+    published.coast_omitted = coast_entries_at(
+        &store,
+        &calls,
+        at,
+        &DEFAULT_CONVERT,
+        frame_cfg().max_targets,
+        &mut published.coast,
+    );
+    targets_clear(&mut published.set);
+    let placed =
+        oa_display::place::targets_place(&mut published.set, &published.view.proj, &unplaced);
+    let status = status_lines(
+        &BannerInputs {
+            states: &states,
+            inhibits: &inhibits,
+            now_ns: at,
+            feeds: &feeds,
+            newest_track_ns: Some(at),
+            frozen_limit_ns: 5 * S,
+            probe: ProbeBanner::default(),
+        },
+        true,
+        0,
+        0,
+    );
+    let mut lines = Vec::new();
+    for n in 0..status.len() {
+        let (text, kind) = status.line(n).unwrap();
+        if let BannerKind::Feed(_) = kind {
+            lines.push(PictureLine {
+                text,
+                kind: PictureLineKind::Feed,
+            });
+        }
+    }
+    assert_eq!(lines.len(), 1, "the lost feed is the one line");
+    let stats = oa_scope_replay::rows::ConvertStats {
+        added: placed.added,
+        off_map: placed.off_map,
+        ..Default::default()
+    };
+    let info_published = replay_build_published(
+        &mut published,
+        &stats,
+        at,
+        "STAMP",
+        &PictureInputs {
+            lines: &lines,
+            not_provided: None,
+            inhibits: &[],
+            policy: None,
+            ownership: None,
+        },
+        None,
+    )
+    .unwrap();
+    replay_raster(&mut published).unwrap();
+
+    assert_eq!(
+        (engine.ended, engine.invalid_position),
+        (convert.ended, convert.invalid_position)
+    );
+    assert_eq!(info_published.traffic, info_tables.traffic);
+    assert_eq!(info_published.safety_stats, info_tables.safety_stats);
+    assert_eq!(info_published.coast, info_tables.coast);
+    assert_eq!(published.list.text, tables.list.text);
+    assert_eq!(
+        frame_digest(&published.spec, &published.buf).unwrap(),
+        frame_digest(&tables.spec, &tables.buf).unwrap()
+    );
+}

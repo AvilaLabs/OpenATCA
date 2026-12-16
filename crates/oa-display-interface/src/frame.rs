@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 pub const INTERFACE_MAJOR: u16 = 1;
 /// The interface minor version this crate writes. A frame of a higher minor is read: what this
 /// version does not know is skipped by the rules of the specification.
-pub const INTERFACE_MINOR: u16 = 0;
+pub const INTERFACE_MINOR: u16 = 1;
 
 /// Section tags.
 pub const SECTION_TRACKS: u16 = 1;
@@ -20,10 +20,14 @@ pub const SECTION_STATUS: u16 = 4;
 pub const SECTION_LISTS: u16 = 5;
 pub const SECTION_ENTRIES: u16 = 6;
 pub const SECTION_ROUTES: u16 = 7;
+/// Minor 1: the areas of the inhibitions in force.
+pub const SECTION_INHIBITS: u16 = 8;
+/// Minor 1: the facts of the picture that no record carries.
+pub const SECTION_FACTS: u16 = 9;
 
 /// Whether this version marks the section `tag` required: a display that does not know a required
 /// section refuses the frame. Tracks, alerts, status and entry results are required; flight data,
-/// the lists and the routes are not.
+/// the lists, the routes, the inhibit areas and the facts are not.
 pub const fn section_required(tag: u16) -> bool {
     matches!(
         tag,
@@ -149,6 +153,97 @@ pub struct TrackRecord {
     pub doubt: u32,
     pub r95_mm: u32,
     pub meas_age_ms: u32,
+    /// What the scope draws of the track beyond the fields above (minor 1); `None` for a record
+    /// that carries none, as every record of a 1.0 frame and a first report.
+    pub scope: Option<ScopeTarget>,
+}
+
+/// `ScopeTarget::detail`: the data block shows the flight's full detail.
+pub const DETAIL_FULL: u8 = 0;
+/// The altitude is known but no flight view corroborates the aircraft.
+pub const DETAIL_ALTITUDE_ONLY: u8 = 1;
+/// The aircraft is drawn as a symbol and has no block.
+pub const DETAIL_SYMBOL_ONLY: u8 = 2;
+
+/// `ScopeTarget::ground`: the track's own ground bits stand.
+pub const GROUND_NOT_REPORTED: u8 = 0;
+/// The aircraft is known airborne.
+pub const GROUND_AIRBORNE: u8 = 1;
+/// The aircraft is on the ground.
+pub const GROUND_ON: u8 = 2;
+/// The ground state is not known.
+pub const GROUND_UNKNOWN: u8 = 3;
+
+/// `ScopeTarget::claims`: the address was reported from two places no aircraft could have flown
+/// between.
+pub const CLAIM_ADDRESS: u8 = 1;
+/// Two live addresses carry one usable callsign.
+pub const CLAIM_CALLSIGN: u8 = 2;
+/// A callsign changed and changed back within 60 seconds.
+pub const CLAIM_CS_CHANGED: u8 = 4;
+
+/// `ScopeTarget::held`: the flight view names a callsign.
+pub const HELD_CALLSIGN: u8 = 1;
+/// The flight has one assigned level.
+pub const HELD_ASSIGNED: u8 = 2;
+/// The flight has one interim level.
+pub const HELD_INTERIM: u8 = 4;
+/// The flight view names an owner.
+pub const HELD_OWNER: u8 = 8;
+/// A flight plan claims the aircraft but is not shown (`FP?`).
+pub const HELD_PLAN_DOUBT: u8 = 16;
+
+/// What the scope draws of one track, as the engine states it: the columns of the scope's
+/// target, and the block policy the engine chose for the aircraft. Minor 1.
+///
+/// The columns are in the units the scope draws them in (a track in tenths of a degree, a speed in
+/// tenths of a knot, a radius in metres as a 32-bit float), so a display draws what the engine
+/// computed and does not compute it again. `trail` positions are in the frame's pool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScopeTarget {
+    /// Altitude, feet, or the engine's not-provided value ([`SCOPE_NO_ALT`]).
+    pub alt_ft: i32,
+    pub ident_age_s: u32,
+    /// The 95 percent radius, metres, as the bits of an `f32`; not positive or not a number when
+    /// the engine has none.
+    pub r95_m_bits: u32,
+    /// The callsign as the scope draws it: NUL or space padded, all NUL when absent.
+    pub callsign: [u8; 8],
+    pub track_ddeg: u16,
+    pub gs_dkt: u16,
+    pub reacq_age_s: u16,
+    pub ident: u16,
+    /// The scope's own target flags (the low 16 doubt bits), including the conflict alert
+    /// inhibit and radius-cap marks.
+    pub flags: u16,
+    pub vrate_fpm: i16,
+    pub ident_state: u8,
+    pub meas_age_s: u16,
+    pub trail_len: u8,
+    /// Where the track's trail begins in [`PresentationFrame::trail_points`]; not on the wire.
+    pub first_trail: u32,
+    /// `DETAIL_*`.
+    pub detail: u8,
+    /// `GROUND_*`.
+    pub ground: u8,
+    /// `CLAIM_*` bits.
+    pub claims: u8,
+    /// `HELD_*` bits: which of the four values below the flight view gave.
+    pub held: u8,
+    pub flight_callsign: [u8; 8],
+    pub assigned_ft: i32,
+    pub interim_ft: i32,
+    pub owner: [u8; 8],
+}
+
+/// `ScopeTarget::alt_ft` when the engine states no altitude.
+pub const SCOPE_NO_ALT: i32 = i32::MIN;
+
+/// One position of a track's trail, newest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrailPoint {
+    pub lat_e7: i32,
+    pub lon_e7: i32,
 }
 
 /// `FlightRecord::join`: the plan is not joined to a track.
@@ -238,7 +333,22 @@ pub struct AlertRecord {
     /// runway); 0 for the others.
     pub key_c: u32,
     pub text: Text,
+    /// Minor 1: the alert's own doubt flag (a `?` on its row).
+    pub doubt: u8,
+    /// Minor 1: 1 when this alert is the same as the one before it in its net in every key the
+    /// net orders by, so a display that moves alerts it cannot draw to the front of a run of equals
+    /// keeps the engine's order within the run.
+    pub tie: u8,
+    /// Minor 1: the state of a terrain alert's marker, `MARK_*`; 0 for the other nets.
+    pub state: u8,
 }
+
+/// `AlertRecord::state` of a terrain alert: caution.
+pub const MARK_CAUTION: u8 = 1;
+/// A warning.
+pub const MARK_WARNING: u8 = 2;
+/// Protection lost: the alert ended without clearing.
+pub const MARK_PROTECTION_LOST: u8 = 3;
 
 /// `StatusRecord::kind` values.
 pub const STATUS_FROZEN: u8 = 1;
@@ -368,6 +478,56 @@ pub struct RouteRecord {
     pub point_count: u16,
 }
 
+/// Most vertices an inhibit area has.
+pub const INHIBIT_VERTICES_MAX: usize = 32;
+/// Most inhibit areas a frame holds: the engine's own table of inhibitions.
+pub const INHIBIT_AREAS_MAX: usize = 64;
+
+/// One inhibition in force with an area. Section 8 (minor 1). The vertices are in
+/// [`PresentationFrame::inhibit_points`], `vertex_count` of them from `first_vertex`; on the wire
+/// they follow the record's fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InhibitArea {
+    /// The net the inhibition is on, by the status kinds' `subject` numbering.
+    pub net: u8,
+    /// The start and end of the inhibition, nanoseconds since the Unix epoch; `i64::MAX` when it
+    /// has no end.
+    pub start_ns: i64,
+    pub end_ns: i64,
+    pub first_vertex: u32,
+    pub vertex_count: u8,
+    /// The label the scope writes at the area, with the principal and reason.
+    pub label: Text,
+}
+
+/// `PictureFacts::flags`: the picture is the raw positions of a tracker that failed.
+pub const FACT_RAW_PICTURE: u32 = 1;
+/// The engine published the surveillance picture (it is clear when a mode withholds it).
+pub const FACT_SURVEILLANCE: u32 = 2;
+/// The engine draws first reports of aircraft the tracker has not confirmed.
+pub const FACT_FIRST_REPORTS: u32 = 4;
+/// The profile draws a scope: the coast list and the status area are published.
+pub const FACT_SCOPE: u32 = 8;
+/// The terrain net runs: its frame is published, with or without open alerts.
+pub const FACT_TERRAIN: u32 = 16;
+
+/// `PictureFacts::newest_track_ns` when there has been no track update.
+pub const NO_TRACK_TIME: i64 = i64::MIN;
+
+/// What a picture needs that no record carries. Section 9 (minor 1), one record.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PictureFacts {
+    /// The time of the newest track update, or [`NO_TRACK_TIME`].
+    pub newest_track_ns: i64,
+    /// The age at which the engine judges the picture frozen, nanoseconds.
+    pub frozen_limit_ns: i64,
+    /// `FACT_*` bits.
+    pub flags: u32,
+    /// Terrain alerts the engine's open table refused, by grade.
+    pub terrain_refused_caution: u32,
+    pub terrain_refused_warning: u32,
+}
+
 /// One presentation frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PresentationFrame {
@@ -380,6 +540,11 @@ pub struct PresentationFrame {
     pub entries: Vec<EntryResult>,
     pub routes: Vec<RouteRecord>,
     pub route_points: Vec<RoutePoint>,
+    /// The trail positions of the tracks, newest first, `trail_len` from each `first_trail`.
+    pub trail_points: Vec<TrailPoint>,
+    pub inhibits: Vec<InhibitArea>,
+    pub inhibit_points: Vec<TrailPoint>,
+    pub facts: Option<PictureFacts>,
 }
 
 impl PresentationFrame {
@@ -396,6 +561,10 @@ impl PresentationFrame {
             entries: Vec::with_capacity(c.entries),
             routes: Vec::with_capacity(c.routes),
             route_points: Vec::with_capacity(c.route_points),
+            trail_points: Vec::with_capacity(c.trail_points),
+            inhibits: Vec::with_capacity(c.inhibits),
+            inhibit_points: Vec::with_capacity(c.inhibits.saturating_mul(INHIBIT_VERTICES_MAX)),
+            facts: None,
         }
     }
 
@@ -409,6 +578,10 @@ impl PresentationFrame {
         self.entries.clear();
         self.routes.clear();
         self.route_points.clear();
+        self.trail_points.clear();
+        self.inhibits.clear();
+        self.inhibit_points.clear();
+        self.facts = None;
     }
 }
 
@@ -423,13 +596,15 @@ pub struct Capacity {
     pub entries: usize,
     pub routes: usize,
     pub route_points: usize,
+    pub trail_points: usize,
+    pub inhibits: usize,
 }
 
 impl Capacity {
     /// The most bytes a frame within these counts encodes to: every record at its longest.
     pub const fn max_encoded_len(&self) -> usize {
         crate::wire::HEADER_LEN
-            + 7 * (crate::wire::SECTION_HEADER_LEN + 4)
+            + 9 * (crate::wire::SECTION_HEADER_LEN + 4)
             + self.tracks * crate::wire::TRACK_MAX
             + self.flights * crate::wire::FLIGHT_MAX
             + self.alerts * crate::wire::ALERT_MAX
@@ -438,5 +613,8 @@ impl Capacity {
             + self.entries * crate::wire::ENTRY_MAX
             + self.routes * (crate::wire::RECORD_PREFIX_LEN + crate::wire::ROUTE_FIELDS)
             + self.route_points * crate::wire::ROUTE_POINT_LEN
+            + self.trail_points * crate::wire::TRAIL_POINT_LEN
+            + self.inhibits * crate::wire::INHIBIT_MAX
+            + crate::wire::FACTS_MAX
     }
 }

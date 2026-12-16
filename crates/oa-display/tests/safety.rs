@@ -2450,3 +2450,208 @@ fn an_open_ended_inhibition_is_labelled_with_no_end_not_a_date() {
         format!("{} NO END BY P51: RANGE 3", net_name(NetId::Msaw))
     );
 }
+
+// A published picture is drawn as the tables draw it: the same banner lines in the same ranking,
+// the same inhibition outline and label, the same statistics, to the pixel.
+mod published {
+    use super::*;
+    use oa_display::profile::TEXT_SIZES_TODAY;
+    use oa_display::raster::FrameSpec;
+
+    fn raster(l: &DisplayList) -> String {
+        let spec = FrameSpec {
+            width: 1400,
+            height: 900,
+            stride: 1400 * 4,
+        };
+        let mut buf = vec![0u8; frame_len(&spec)];
+        rasterize(l, &spec, &mut buf).unwrap();
+        format!("{:?}", frame_digest(&spec, &buf).unwrap())
+    }
+
+    /// The scene of a lost feed, a degraded terrain net, an unavailable conflict alert net with
+    /// the other net never configured, and a terrain inhibition over a square.
+    fn busy() -> (StateTable, Box<InhibitTable>, Vec<FeedStatus>) {
+        let (_, mut inh, mut feeds) = well();
+        let mut st = state_table_new(10 * S, 5 * S).unwrap();
+        state_report(&mut st, NetId::ConflictAlert, unavailable_ca(), NOW, NOW).unwrap();
+        state_report(&mut st, NetId::Msaw, degraded_msaw(), NOW, NOW).unwrap();
+        feeds[0].state = FeedState::Lost { age_ms: 60_000 };
+        let mut cfg = inhibit_config_none();
+        cfg.max_duration_ns[net_index(NetId::Msaw)] = Some(3600 * S);
+        cfg.max_start_ahead_ns = Some(3600 * S);
+        cfg.max_extent_e7 = Some(100_000_000);
+        let r = InhibitRequest {
+            net: NetId::Msaw,
+            vertices: &SQUARE,
+            alt_low_ft: 0,
+            alt_high_ft: 3000,
+            start_ns: NOW - 60 * S,
+            end_ns: NOW + 1800 * S,
+            reason: "RANGE 3",
+            author: "SUP J SMITH",
+        };
+        inhibit_create(&mut inh, &cfg, &r, NOW - 60 * S).unwrap();
+        (st, inh, feeds)
+    }
+
+    fn picture_kind(kind: BannerKind) -> Option<PictureLineKind> {
+        Some(match kind {
+            BannerKind::Frozen => PictureLineKind::Frozen,
+            BannerKind::TimeInconsistent => PictureLineKind::TimeInconsistent,
+            BannerKind::Record => PictureLineKind::Record,
+            BannerKind::Net(_) => PictureLineKind::Net,
+            BannerKind::NetAlso(_) => PictureLineKind::NetAlso,
+            BannerKind::ProbeDegraded => PictureLineKind::ProbeDegraded,
+            BannerKind::ProbeSua => PictureLineKind::ProbeSua,
+            BannerKind::Feed(_) => PictureLineKind::Feed,
+            BannerKind::InhibitionAreas | BannerKind::Layout => return None,
+        })
+    }
+
+    // REQ: OA-DIF-006
+    #[test]
+    fn a_published_picture_is_drawn_as_the_tables_draw_it() {
+        let (st, inh, feeds) = busy();
+        let sc = scene(&st, &inh, &feeds);
+        let inset = oa_display::status_strip::regional_status_plan()
+            .unwrap()
+            .top_inset_px();
+        let proj = projection_new(ORD.0, ORD.1, 20.0, 1400, 900, inset).unwrap();
+        let mut tables = list_new(safety_caps()).unwrap();
+        let stats =
+            build_safety_in_reserved_header_with(&mut tables, &proj, &sc, &TEXT_SIZES_TODAY)
+                .unwrap();
+        assert!(
+            stats.banner_lines >= 2 && stats.inhibitions_drawn == 1,
+            "{stats:?}"
+        );
+
+        // What the engine would publish of the same scene.
+        let status = status_lines(
+            &BannerInputs {
+                states: &st,
+                inhibits: &inh,
+                now_ns: NOW,
+                feeds: &feeds,
+                newest_track_ns: Some(NOW - S),
+                frozen_limit_ns: 5 * S,
+                probe: ProbeBanner::default(),
+            },
+            true,
+            0,
+            0,
+        );
+        let mut lines = Vec::new();
+        for at in 0..status.len() {
+            let (text, kind) = status.line(at).unwrap();
+            if let Some(kind) = picture_kind(kind) {
+                lines.push(PictureLine { text, kind });
+            }
+        }
+        let mut label = oa_display::text::text_new();
+        let mut vertices: Vec<Vec<(i32, i32)>> = Vec::new();
+        let mut labels = Vec::new();
+        for i in inhibits_slice(&inh) {
+            if in_force(i.start_ns, i.end_ns, NOW) {
+                vertices.push(
+                    i.area.lat_e7[..usize::from(i.area.n)]
+                        .iter()
+                        .copied()
+                        .zip(i.area.lon_e7[..usize::from(i.area.n)].iter().copied())
+                        .collect(),
+                );
+                inhibit_label(&mut label, i);
+                labels.push(oa_display::text::text_str(&label).to_owned());
+            }
+        }
+        let areas: Vec<PictureInhibit<'_>> = vertices
+            .iter()
+            .zip(&labels)
+            .map(|(v, l)| PictureInhibit {
+                vertices: v,
+                label: l,
+            })
+            .collect();
+        let np_text = not_provided_text(status.not_provided);
+        let np_count = status.not_provided.count_ones();
+        let picture = PictureSafety {
+            lines: &lines,
+            not_provided: (np_count > 0).then(|| (oa_display::text::text_str(&np_text), np_count)),
+            inhibits: &areas,
+            targets: no_targets(),
+        };
+        let mut published = list_new(safety_caps()).unwrap();
+        let stats_published = build_picture_safety_in_reserved_header_with(
+            &mut published,
+            &proj,
+            &picture,
+            &TEXT_SIZES_TODAY,
+        )
+        .unwrap();
+        assert_eq!(stats_published, stats);
+        assert_eq!(raster(&published), raster(&tables));
+        assert_eq!(texts(&published), texts(&tables));
+    }
+
+    // REQ: OA-DIF-006
+    #[test]
+    fn an_area_the_picture_cannot_place_is_said_on_the_banner_and_not_drawn() {
+        let inset = oa_display::status_strip::regional_status_plan()
+            .unwrap()
+            .top_inset_px();
+        let proj = projection_new(ORD.0, ORD.1, 20.0, 1400, 900, inset).unwrap();
+        let far = [(0, 0), (0, 10_000_000), (10_000_000, 0)];
+        let areas = [
+            PictureInhibit {
+                vertices: &[],
+                label: "NO VERTICES",
+            },
+            PictureInhibit {
+                vertices: &far,
+                label: "FAR",
+            },
+        ];
+        let picture = PictureSafety {
+            lines: &[],
+            not_provided: None,
+            inhibits: &areas,
+            targets: no_targets(),
+        };
+        let mut l = list_new(safety_caps()).unwrap();
+        let stats = build_picture_safety_in_reserved_header_with(
+            &mut l,
+            &proj,
+            &picture,
+            &TEXT_SIZES_TODAY,
+        )
+        .unwrap();
+        assert_eq!(stats.inhibitions_unplaced, 2 - stats.inhibitions_drawn);
+        assert!(stats.inhibitions_unplaced >= 1);
+        assert!(
+            texts(&l).iter().any(|t| t.starts_with("INHIBITION")),
+            "{:?}",
+            texts(&l)
+        );
+    }
+
+    // REQ: OA-DIF-006
+    #[test]
+    fn a_picture_too_short_a_band_is_refused() {
+        let proj = projection_new(ORD.0, ORD.1, 20.0, 1400, 900, LEGEND_STRIP_PX).unwrap();
+        let picture = PictureSafety {
+            lines: &[],
+            not_provided: None,
+            inhibits: &[],
+            targets: no_targets(),
+        };
+        let mut l = list_new(safety_caps()).unwrap();
+        assert!(build_picture_safety_in_reserved_header_with(
+            &mut l,
+            &proj,
+            &picture,
+            &TEXT_SIZES_TODAY
+        )
+        .is_err());
+    }
+}

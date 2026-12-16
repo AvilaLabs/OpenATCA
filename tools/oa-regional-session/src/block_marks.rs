@@ -151,16 +151,37 @@ pub(crate) fn scene_marks_into(
     policies: &[TrafficBlockPolicy],
     scope_unit: Option<[u8; 8]>,
 ) {
+    scene_marks_from(
+        out,
+        conflicts.iter().flat_map(|alert| {
+            let grade = oa_ca::grade::grade_now(alert).rank();
+            [(alert.addr_a, grade), (alert.addr_b, grade)]
+        }),
+        terrain,
+        altitude.iter().copied(),
+        policies,
+        scope_unit,
+    );
+}
+
+/// [`scene_marks_into`] from the aircraft of each conflict alert with the alert's grade (one entry
+/// for each of its two aircraft), and the deviation tags one by one. A display that is given the
+/// alerts as data (the presentation frame) makes its marks with this.
+pub(crate) fn scene_marks_from(
+    out: &mut SceneMarks,
+    conflicts: impl Iterator<Item = (u32, u8)>,
+    terrain: impl Iterator<Item = u32>,
+    altitude: impl Iterator<Item = BlockAlertMark>,
+    policies: &[TrafficBlockPolicy],
+    scope_unit: Option<[u8; 8]>,
+) {
     out.alerts.clear();
-    for alert in conflicts {
+    for (address, grade) in conflicts {
         // An aircraft in two alerts shows the higher grade (OA-DSP-174).
-        let grade = oa_ca::grade::grade_now(alert).rank();
-        for address in [alert.addr_a, alert.addr_b] {
-            mark(&mut out.alerts, address, |entry| {
-                entry.conflict = AlertState::Unacknowledged;
-                entry.conflict_grade = entry.conflict_grade.max(grade);
-            });
-        }
+        mark(&mut out.alerts, address, |entry| {
+            entry.conflict = AlertState::Unacknowledged;
+            entry.conflict_grade = entry.conflict_grade.max(grade);
+        });
     }
     for address in terrain {
         mark(&mut out.alerts, address, |entry| {
