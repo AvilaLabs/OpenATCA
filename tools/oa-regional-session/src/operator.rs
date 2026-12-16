@@ -1332,11 +1332,21 @@ impl SessionRunner {
             match crate::input_log_file::recording_step(state.as_ref(), age, late) {
                 crate::input_log_file::RecordingStep::Accepted => {
                     let done = self.recording.remove(at);
+                    self.runtime.note_console_entry(
+                        done.ordinal,
+                        oa_display_interface::ENTRY_ACCEPTED,
+                        &done.final_text,
+                    );
                     self.show_overlay(&done.final_text, done.ordinal, done.stamp)?;
                 }
                 crate::input_log_file::RecordingStep::Failed => {
                     let done = self.recording.remove(at);
                     let text = crate::input_log_file::recording_failed_text(done.ordinal);
+                    self.runtime.note_console_entry(
+                        done.ordinal,
+                        oa_display_interface::ENTRY_NOT_RECORDED,
+                        &text,
+                    );
                     self.show_overlay(&text, done.ordinal, done.stamp)?;
                 }
                 crate::input_log_file::RecordingStep::Late => {
@@ -1344,6 +1354,11 @@ impl SessionRunner {
                         r.late = true;
                         let (ordinal, stamp) = (r.ordinal, r.stamp);
                         let text = crate::input_log_file::recording_late_text(ordinal);
+                        self.runtime.note_console_entry(
+                            ordinal,
+                            oa_display_interface::ENTRY_RECORDING_LATE,
+                            &text,
+                        );
                         self.show_overlay(&text, ordinal, stamp)?;
                     }
                     at += 1;
@@ -1583,7 +1598,7 @@ impl SessionRunner {
         self.journal_event(format!("REFUSAL\t{ordinal}\t{row}\n"))?;
         self.record_limit_refusal(&row)?;
         if refused.is_power_of_two() {
-            self.refusal_row(&row, ordinal)?;
+            self.refusal_row_noted(&row, ordinal)?;
         }
         Ok(())
     }
@@ -1661,6 +1676,12 @@ impl SessionRunner {
 
     /// Draws `text` on the console row from the redraws kept in reserve. When none is left, or
     /// the scope has no frame yet, the text goes to the terminal and the row keeps its last text.
+    fn refusal_row_noted(&mut self, text: &str, ordinal: u64) -> Result<(), String> {
+        self.runtime
+            .note_console_entry(ordinal, oa_display_interface::ENTRY_REFUSED, text);
+        self.refusal_row(text, ordinal)
+    }
+
     fn refusal_row(&mut self, text: &str, ordinal: u64) -> Result<(), String> {
         let spent = self.console_redraws.used() >= crate::surveillance::MAX_PRESENTATION_UPDATES;
         if self.current_frame.is_some() && !spent {
@@ -1713,7 +1734,7 @@ impl SessionRunner {
         if matches!(action, Action::Quit) && self.journal_closing() {
             if let Some(reason) = self.quit_blocker() {
                 self.journal_event(format!("REFUSAL\t{}\t{reason}\n", self.next_action))?;
-                self.refusal_row(reason, self.next_action)?;
+                self.refusal_row_noted(reason, self.next_action)?;
                 return Ok(false);
             }
         }
@@ -1890,7 +1911,7 @@ impl SessionRunner {
         // An INACTIVE that expired asks the controller to enter the area again: each says so on the
         // console row, from the redraws kept for refusals.
         for line in &frame.sua_expired {
-            self.refusal_row(line, self.next_action)?;
+            self.refusal_row_noted(line, self.next_action)?;
         }
         let selection_note = if frame.controller_dispatches.is_empty() && batch_full_refused == 0 {
             "SELECT then issue command".to_owned()
@@ -3245,6 +3266,8 @@ impl SessionRunner {
     }
 
     fn refusal(&mut self, ordinal: u64, reason: &str) -> Result<(), String> {
+        self.runtime
+            .note_console_entry(ordinal, oa_display_interface::ENTRY_REFUSED, reason);
         operator_journal_push(
             &mut self.journal,
             format!(
@@ -3255,7 +3278,7 @@ impl SessionRunner {
         let ordinary_left = self.console_redraws.used()
             < crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE;
         if self.current_frame.is_some() && ordinary_left {
-            self.update_overlay(reason, ordinal, clock_stamp(self.wall_start)?)?;
+            self.show_row(reason, ordinal, clock_stamp(self.wall_start)?, false)?;
             Ok(())
         } else {
             self.refusal_row(reason, ordinal)
@@ -3271,9 +3294,35 @@ impl SessionRunner {
         ordinal: u64,
         stamp: ClockStamp,
     ) -> Result<(), String> {
+        self.show_row(text, ordinal, stamp, true)
+    }
+
+    /// [`Self::update_overlay`]; `entry` says whether the row is the result of an entry, which the
+    /// presentation frame publishes as recording or accepted (a refusal publishes its own).
+    fn show_row(
+        &mut self,
+        text: &str,
+        ordinal: u64,
+        stamp: ClockStamp,
+        entry: bool,
+    ) -> Result<(), String> {
         let Some(ticket) = self.row_ticket.take() else {
+            if entry {
+                self.runtime.note_console_entry(
+                    ordinal,
+                    oa_display_interface::ENTRY_ACCEPTED,
+                    text,
+                );
+            }
             return self.show_overlay(text, ordinal, stamp);
         };
+        if entry {
+            self.runtime.note_console_entry(
+                ordinal,
+                oa_display_interface::ENTRY_RECORDING,
+                &crate::input_log_file::recording_text(ordinal),
+            );
+        }
         self.recording.push(Recording {
             ticket,
             since: Instant::now(),

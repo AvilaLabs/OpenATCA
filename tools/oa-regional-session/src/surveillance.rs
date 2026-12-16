@@ -446,6 +446,15 @@ pub struct Surveillance {
     frame_index: Option<FrameIndex>,
     /// The callsigns the frame's conflict and terrain lists read, refilled each frame in place.
     names_scratch: CaNames,
+    /// The conflict pairs of the last frame in the order the CA list was drawn, each with what
+    /// became of it on the scope: what the presentation frame publishes as the alert order
+    /// ([`surveillance_ca_listed`]). Refilled by each frame that draws the list.
+    ca_listed: Vec<(oa_ca::Alert, CaPairState)>,
+    /// The frame time `ca_listed` was filled for; none until a frame draws the list.
+    ca_listed_ns: Option<i64>,
+    /// The altitude and route deviation tags of the last frame, as the scope's block marks were
+    /// made from them: the presentation frame's level bust and route conformance alerts.
+    altitude_marks_last: Vec<BlockAlertMark>,
     /// The frame's block tags, assigned altitudes and ownership, refilled each frame in place.
     scene_scratch: SceneMarks,
     overlay_base: Option<OverlayBase>,
@@ -668,6 +677,16 @@ fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
         RUNTIME,
         "frame callsign rows (names_scratch)",
         &s.names_scratch.rows,
+    );
+    rows.vec(
+        RUNTIME,
+        "frame conflict list order (ca_listed)",
+        &s.ca_listed,
+    );
+    rows.vec(
+        RUNTIME,
+        "frame deviation tags (altitude_marks_last)",
+        &s.altitude_marks_last,
     );
     rows.vec(
         RUNTIME,
@@ -1106,6 +1125,9 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         frame_scratch: None,
         frame_index: None,
         names_scratch: CaNames::new(),
+        ca_listed: Vec::with_capacity(source.ca_listed.capacity()),
+        ca_listed_ns: None,
+        altitude_marks_last: Vec::with_capacity(source.altitude_marks_last.capacity()),
         scene_scratch: SceneMarks::default(),
         overlay_base: source.overlay_base,
         presentation: source.presentation.clone(),
@@ -2476,6 +2498,8 @@ impl crate::memory_guard::ReservedTables for Surveillance {
         }
         visit("alerts.items", &mut self.alerts.items);
         visit("events.items", &mut self.events.items);
+        visit("ca_listed", &mut self.ca_listed);
+        visit("altitude_marks_last", &mut self.altitude_marks_last);
         visit("drain.t_ns", &mut self.drain.t_ns);
         visit("drain.addr", &mut self.drain.addr);
         visit("drain.ident", &mut self.drain.ident);
@@ -2746,6 +2770,9 @@ pub fn surveillance_new_with_profile_and_ca(
         frame_scratch: None,
         frame_index: None,
         names_scratch: CaNames::new(),
+        ca_listed: reserved_vec(CA_LISTED_RESERVE),
+        ca_listed_ns: None,
+        altitude_marks_last: reserved_vec(CA_LISTED_RESERVE),
         scene_scratch: SceneMarks::default(),
         overlay_base: None,
         presentation: crate::redraw_window::RedrawWindow::new(),
@@ -4880,7 +4907,7 @@ fn increment_ca_overlay(count: &mut u32) -> Result<(), String> {
 
 /// What became of one active CA pair on the scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CaPairState {
+pub(crate) enum CaPairState {
     /// Connector and label drawn.
     Drawn,
     /// Both aircraft are located but the connector misses the scope.
@@ -4904,7 +4931,7 @@ fn msaw_doubt(flags: u16) -> bool {
 /// Callsigns of the tracks by address, as far as they are current evidence: one row per address,
 /// ascending, so a frame refills the same buffer and a lookup is a binary search.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct CaNames {
+pub(crate) struct CaNames {
     rows: Vec<(u32, [u8; 8])>,
 }
 
@@ -4940,9 +4967,13 @@ impl CaNames {
 
 /// The identity of an aircraft in a CA label or list row: its callsign, else its address in hex.
 fn ca_identity(names: &CaNames, address: u32) -> String {
+    oa_display::core::text::text_str(&ca_identity_label(names, address)).to_owned()
+}
+
+/// [`ca_identity`] without the string.
+fn ca_identity_label(names: &CaNames, address: u32) -> oa_display::core::text::TextBuf {
     let callsign = names.get(&address).copied().unwrap_or([0; 8]);
-    let label = oa_display::core::alert_markers::identity_label(&callsign, address);
-    oa_display::core::text::text_str(&label).to_owned()
+    oa_display::core::alert_markers::identity_label(&callsign, address)
 }
 
 /// The segment `a` to `b` cut where it crosses the pixel row `floor` (in sixteenths), keeping the
@@ -5113,19 +5144,68 @@ struct CaListStats {
 /// One row of the CA list: the grade word, `<A>/<B>`, a `?` when any doubt flag of the alert is set, and why the
 /// pair cannot be seen on the scope, if it cannot.
 fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> String {
+    let mut row = String::new();
+    // Writing to a string cannot fail.
+    let _ = ca_list_row_into(&mut row, alert, state, names);
+    row
+}
+
+/// [`ca_list_row`] written to `out`: the text the list draws and the text the presentation frame
+/// carries for the alert are this function's output.
+pub(crate) fn ca_list_row_into(
+    out: &mut impl core::fmt::Write,
+    alert: &oa_ca::Alert,
+    state: CaPairState,
+    names: &CaNames,
+) -> core::fmt::Result {
     let tag = match state {
         CaPairState::Drawn => "",
         CaPairState::OffMap => " OFF MAP",
         CaPairState::NoPosition => " NO POSITION",
         CaPairState::Suppressed => " SUPPRESSED",
     };
-    format!(
+    write!(
+        out,
         "{:<4} {}/{}{}{tag}",
         oa_ca::grade::grade_now(alert).word(),
-        ca_identity(names, alert.addr_a),
-        ca_identity(names, alert.addr_b),
+        oa_display::core::text::text_str(&ca_identity_label(names, alert.addr_a)),
+        oa_display::core::text::text_str(&ca_identity_label(names, alert.addr_b)),
         if ca_doubt(alert.flags) { "?" } else { "" }
     )
+}
+
+/// Room reserved at start for the pairs of the list order the presentation frame reads.
+const CA_LISTED_RESERVE: usize = 64;
+
+/// An empty vector with room for `n`, a table the memory visitor lists.
+fn reserved_vec<T>(n: usize) -> Vec<T> {
+    Vec::with_capacity(n)
+}
+
+/// The pairs in the order the CA list shows them: the written order (OA-CA-074), grade, then
+/// time to loss, then time open. Stable: of two alerts alike in all three, the pair that cannot
+/// be drawn comes first, then alert order. The list the scope draws and the order the
+/// presentation frame publishes are both this function's answer.
+fn ca_pairs_ordered(pairs: &[(oa_ca::Alert, CaPairState)]) -> Vec<&(oa_ca::Alert, CaPairState)> {
+    let mut order: Vec<&(oa_ca::Alert, CaPairState)> = pairs.iter().collect();
+    order.sort_by(|a, b| ca_pair_cmp(a, b));
+    order
+}
+
+/// [`ca_pairs_ordered`] in place, for a caller that owns the pairs; the same order.
+pub(crate) fn ca_pairs_sort(pairs: &mut [(oa_ca::Alert, CaPairState)]) {
+    pairs.sort_by(ca_pair_cmp);
+}
+
+/// The one comparison of the CA list order: [`oa_ca::grade::list_order_cmp`], then a pair that
+/// cannot be drawn before one that is.
+fn ca_pair_cmp(
+    (a, a_state): &(oa_ca::Alert, CaPairState),
+    (b, b_state): &(oa_ca::Alert, CaPairState),
+) -> core::cmp::Ordering {
+    oa_ca::grade::list_order_cmp(a, b).then_with(|| {
+        matches!(a_state, CaPairState::Drawn).cmp(&matches!(b_state, CaPairState::Drawn))
+    })
 }
 
 /// The CA list: a heading `CA <n>` (n the total active pairs, drawn or not) and one row for each
@@ -5167,14 +5247,7 @@ fn render_ca_list_with(
     if pairs.is_empty() {
         return Ok(CaListStats::default());
     }
-    let mut order: Vec<&(oa_ca::Alert, CaPairState)> = pairs.iter().collect();
-    // The written order (OA-CA-074): grade, then time to loss, then time open. Stable: of two
-    // alerts alike in all three, the pair that cannot be drawn comes first, then alert order.
-    order.sort_by(|(a, a_state), (b, b_state)| {
-        oa_ca::grade::list_order_cmp(a, b).then_with(|| {
-            matches!(a_state, CaPairState::Drawn).cmp(&matches!(b_state, CaPairState::Drawn))
-        })
-    });
+    let order = ca_pairs_ordered(pairs);
     let listed = order.len().min(CA_LIST_ROWS);
     let not_listed = u32::try_from(order.len() - listed).map_err(|_| "CA list overflow")?;
     let heading = if not_listed == 0 {
@@ -6379,6 +6452,7 @@ fn render_ca_overlay_and_list(
     names: &CaNames,
 ) -> Result<Option<CaOverlayStats>, String> {
     if !context.include_surveillance {
+        s.ca_listed_ns = None;
         return Ok(None);
     }
     let mut states = Vec::with_capacity(context.ca_presented.len());
@@ -6398,6 +6472,10 @@ fn render_ca_overlay_and_list(
             .map(|alert| (*alert, CaPairState::Suppressed)),
     );
     let doubt_solid = ca_doubt_solid(&pairs)?;
+    ca_pairs_sort(&mut pairs);
+    s.ca_listed.clear();
+    s.ca_listed.extend_from_slice(&pairs);
+    s.ca_listed_ns = Some(context.time_ns);
     render_ca_list_with(
         &mut s.scope.list,
         &s.scope.view.proj,
@@ -7113,14 +7191,19 @@ fn render_scope_frame(
 fn current_callsigns_into(names: &mut CaNames, s: &Surveillance, tracks: &[ObservedTrack]) {
     names.rows.clear();
     for track in tracks {
-        if let Some(evidence) = s
-            .track_callsigns
-            .get(&track.address)
-            .filter(|evidence| evidence.source_ns == track.newest_source_ns)
-        {
-            names.insert(track.address, evidence.callsign);
+        if let Some(callsign) = current_callsign(s, track) {
+            names.insert(track.address, callsign);
         }
     }
+}
+
+/// The callsign of a track when its evidence is from the track's newest report; older evidence
+/// names no aircraft.
+pub(crate) fn current_callsign(s: &Surveillance, track: &ObservedTrack) -> Option<[u8; 8]> {
+    s.track_callsigns
+        .get(&track.address)
+        .filter(|evidence| evidence.source_ns == track.newest_source_ns)
+        .map(|evidence| evidence.callsign)
 }
 
 fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
@@ -7151,6 +7234,173 @@ fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
         15,
     )
     .map_err(err)
+}
+
+// What the presentation frame reads of the surveillance: the same tables and the same functions
+// the scope is drawn from, read after the frame is made (`crate::presentation`).
+
+/// The standing-status lines of a frame, from the code the drawn banner is built with.
+pub(crate) fn surveillance_status_lines(
+    s: &Surveillance,
+    frame: &SurveillanceFrame,
+) -> oa_display::core::safety::StatusLines {
+    let newest = tracker_newest_update_ns(s.trk());
+    oa_display::core::safety::status_lines(
+        &oa_display::core::safety::BannerInputs {
+            states: &s.states,
+            inhibits: &s.inhibits,
+            now_ns: frame.time_ns,
+            feeds: &frame.feeds,
+            newest_track_ns: (newest != i64::MIN).then_some(newest),
+            frozen_limit_ns: s.profile.frozen_limit_ns,
+            probe: s.probe_banner,
+        },
+        // The session draws its banner in the strip's reserved header.
+        true,
+        0,
+        0,
+    )
+}
+
+/// The conflict pairs of the frame in the order the list shows them, with what became of each on
+/// the scope; `None` unless this frame drew the list.
+pub(crate) fn surveillance_ca_listed(
+    s: &Surveillance,
+    time_ns: i64,
+) -> Option<&[(oa_ca::Alert, CaPairState)]> {
+    (s.ca_listed_ns == Some(time_ns)).then_some(s.ca_listed.as_slice())
+}
+
+/// The conflict pairs of the frame in list order for a frame that did not draw the list: those
+/// shown, the suppressed ones marked so, by the filter and the order the list uses.
+pub(crate) fn surveillance_ca_pairs_into(
+    s: &Surveillance,
+    time_ns: i64,
+    out: &mut Vec<(oa_ca::Alert, CaPairState)>,
+) {
+    out.clear();
+    if s.raw.is_active() {
+        return;
+    }
+    out.extend(
+        ca_open(&s.ca)
+            .iter()
+            .filter(|alert| ca_alert_shown(alert, time_ns))
+            .map(|alert| {
+                let state = if alert.flags & oa_ca::AF_SUPPRESSED != 0 {
+                    CaPairState::Suppressed
+                } else {
+                    CaPairState::Drawn
+                };
+                (*alert, state)
+            }),
+    );
+    ca_pairs_sort(out);
+}
+
+/// The names of the frame's tracks, as the CA list reads them.
+pub(crate) fn surveillance_ca_names<'a>(
+    s: &'a mut Surveillance,
+    tracks: &[ObservedTrack],
+) -> &'a CaNames {
+    let mut names = std::mem::take(&mut s.names_scratch);
+    current_callsigns_into(&mut names, s, tracks);
+    s.names_scratch = names;
+    &s.names_scratch
+}
+
+/// The columns of the targets the scope shows.
+pub(crate) fn surveillance_target_columns(
+    s: &Surveillance,
+) -> oa_display::core::traffic::TargetColumns<'_> {
+    targets_columns(&s.scope.set)
+}
+
+/// The first reports the scope holds for aircraft the tracker has not confirmed: address, position
+/// and source time, in address order. Nothing when the feature is off.
+pub(crate) fn surveillance_first_reports(
+    s: &Surveillance,
+) -> impl Iterator<Item = (u32, i32, i32, i64)> + '_ {
+    s.first_reports
+        .iter()
+        .filter(|_| s.first_reports_enabled)
+        .map(|(address, report)| (*address, report.lat_e7, report.lon_e7, report.source_ns))
+}
+
+/// The addresses, in address order, the conflict alert held to its radius cap in its last cycle.
+pub(crate) fn surveillance_clamped(s: &Surveillance) -> impl Iterator<Item = u32> + '_ {
+    oa_ca::ca_clamped(&s.ca)
+}
+
+/// The tracks coasting, as the scope's coast list has them, and the count it could not hold. `None`
+/// when the profile draws no scope: no list is made.
+pub(crate) fn surveillance_coast(
+    s: &Surveillance,
+) -> Option<(&[oa_display::core::coast_list::CoastEntry], u32)> {
+    s.profile
+        .render_scope
+        .then_some((s.scope.coast.as_slice(), s.scope.coast_omitted))
+}
+
+/// The altitude and route deviation tags of the frame.
+pub(crate) fn surveillance_altitude_marks(s: &Surveillance) -> &[BlockAlertMark] {
+    &s.altitude_marks_last
+}
+
+/// The point-outs open at the frame, as the scope marks them.
+pub(crate) fn surveillance_pointouts(s: &Surveillance) -> &[crate::commands::PendingPointOut] {
+    &s.pointout_pending
+}
+
+/// The inhibitions in force at `now_ns`, as the safety layer draws them.
+pub(crate) fn surveillance_inhibits(s: &Surveillance) -> &InhibitTable {
+    &s.inhibits
+}
+
+/// What the strip says that is not an alert, as the facts the session holds: the log stopped, the
+/// log behind, the alert ends not audited, the point-out ends not recorded and the tracks marked
+/// ISR.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StripFacts {
+    pub log_stopped: Option<u64>,
+    pub log_behind: Option<u32>,
+    pub unaudited: u64,
+    pub pointouts_unrecorded: u64,
+    pub isr: u32,
+}
+
+pub(crate) fn surveillance_strip_facts(s: &Surveillance) -> StripFacts {
+    StripFacts {
+        log_stopped: s.notice_log_stopped,
+        log_behind: s.notice_log_behind,
+        unaudited: s.ended_controls.audit_unwritten(),
+        pointouts_unrecorded: pointouts_unrecorded_here(s),
+        isr: s.notice_isr,
+    }
+}
+
+/// True when the strip carries a capacity or loss notice this frame, so that [`strip_notice_parts`]
+/// is worth asking.
+pub(crate) fn surveillance_has_strip_notices(s: &Surveillance) -> bool {
+    s.data_blocks_not_placed > 0
+        || s.data_blocks_decluttered > 0
+        || s.notice_refused_inputs.is_some()
+        || s.notice_tracks_not_shown > 0
+        || !s.notice_lost_tracks.is_empty()
+}
+
+/// The data-block notice and the track-loss notices of the strip, each as it is drawn.
+pub(crate) fn surveillance_strip_notices(
+    s: &Surveillance,
+) -> Result<(Option<String>, Vec<String>), String> {
+    strip_notice_parts(s)
+}
+
+/// The raw picture's two lines when the frame is drawn as it: the notice and the age line.
+pub(crate) fn surveillance_raw_notice(s: &Surveillance, time_ns: i64) -> Option<String> {
+    s.raw
+        .is_active()
+        .then(|| raw_age_line(s.raw.newest_age_ns(time_ns), s.raw.counts().frame.not_shown))
 }
 
 /// The data-block notice and the track-loss notices the current frame's strip carries, each as it
@@ -7835,7 +8085,7 @@ pub(crate) fn set_refused_input_notice(s: &mut Surveillance, text: Option<String
 
 /// What one active MSAW alert shows on the scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MsawPlace {
+pub(crate) enum MsawPlace {
     /// Marker drawn (budget permitting).
     OnMap,
     /// Located but outside the map area.
@@ -7847,11 +8097,58 @@ enum MsawPlace {
 /// One active MSAW alert as the list shows it.
 // A7.2: cold struct, size guard waived (one per open alert, built once per frame).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct MsawListEntry {
-    address: u32,
-    state: oa_display::core::alert_markers::MarkerState,
-    doubt: bool,
-    place: MsawPlace,
+pub(crate) struct MsawListEntry {
+    pub(crate) address: u32,
+    pub(crate) state: oa_display::core::alert_markers::MarkerState,
+    pub(crate) doubt: bool,
+    pub(crate) place: MsawPlace,
+}
+
+/// The order of the MSAW list: no marker first, then warnings and protection losses before
+/// cautions; a stable sort of the entries in address order. The scope's list and the order the
+/// presentation frame publishes are both this key.
+pub(crate) fn msaw_list_key(entry: &MsawListEntry) -> (bool, bool) {
+    (
+        entry.place == MsawPlace::OnMap,
+        entry.state == oa_display::core::alert_markers::MarkerState::Caution,
+    )
+}
+
+/// What one open MSAW alert is on the list: the marker state, the doubt and the place. The marker
+/// the scope draws and the row the list shows are both made from this.
+fn msaw_list_entry(
+    proj: &oa_display::core::project::Projection,
+    frame: &crate::msaw_bridge::RegionalMsawFrame,
+    alert: &oa_msaw::Alert,
+    position: Option<&ObservedTrack>,
+) -> MsawListEntry {
+    use oa_display::core::alert_markers::MarkerState;
+    let state = if frame.stats.is_none() || alert.end_reason != oa_msaw::END_CLEAR {
+        MarkerState::ProtectionLost
+    } else {
+        match alert.peak {
+            oa_msaw::Grade::Caution => MarkerState::Caution,
+            oa_msaw::Grade::Warning => MarkerState::Warning,
+        }
+    };
+    MsawListEntry {
+        address: alert.addr,
+        state,
+        doubt: msaw_doubt(alert.flags),
+        place: match position {
+            None => MsawPlace::NoPosition,
+            Some(track)
+                if oa_display::core::alert_markers::marker_on_map(
+                    proj,
+                    track.lat_e7,
+                    track.lon_e7,
+                ) =>
+            {
+                MsawPlace::OnMap
+            }
+            Some(_) => MsawPlace::OffMap,
+        },
+    }
 }
 
 fn msaw_state_word(state: oa_display::core::alert_markers::MarkerState) -> &'static str {
@@ -7871,12 +8168,49 @@ fn msaw_list_row(entry: &MsawListEntry, names: &CaNames) -> String {
         ca_identity(names, entry.address),
         msaw_state_word(entry.state),
         if entry.doubt { "?" } else { "" },
-        match entry.place {
-            MsawPlace::OnMap => "",
-            MsawPlace::OffMap => " OFF MAP",
-            MsawPlace::NoPosition => " NO POSITION",
-        }
+        msaw_place_tag(entry.place)
     )
+}
+
+fn msaw_place_tag(place: MsawPlace) -> &'static str {
+    match place {
+        MsawPlace::OnMap => "",
+        MsawPlace::OffMap => " OFF MAP",
+        MsawPlace::NoPosition => " NO POSITION",
+    }
+}
+
+/// [`msaw_list_row`] written to `out`: the text the list draws and the text the presentation frame
+/// carries for the terrain alert are this function's output.
+pub(crate) fn msaw_list_row_into(
+    out: &mut impl core::fmt::Write,
+    entry: &MsawListEntry,
+    names: &CaNames,
+) -> core::fmt::Result {
+    write!(
+        out,
+        "{} {}{}{}",
+        oa_display::core::text::text_str(&ca_identity_label(names, entry.address)),
+        msaw_state_word(entry.state),
+        if entry.doubt { "?" } else { "" },
+        msaw_place_tag(entry.place)
+    )
+}
+
+/// The open terrain alerts of `frame` as the list has them, in the list's order, into `out`.
+pub(crate) fn surveillance_terrain_rows(
+    s: &Surveillance,
+    frame: &crate::msaw_bridge::RegionalMsawFrame,
+    tracks: &[ObservedTrack],
+    out: &mut Vec<MsawListEntry>,
+) {
+    out.clear();
+    for alert in &frame.open {
+        let position = tracks.iter().find(|track| track.address == alert.addr);
+        out.push(msaw_list_entry(&s.scope.view.proj, frame, alert, position));
+    }
+    out.sort_by_key(|entry| entry.address);
+    out.sort_by_key(msaw_list_key);
 }
 
 /// The MSAW list, at the top left of the scope below the status band: a heading `LA <n>` (n the
@@ -7903,19 +8237,13 @@ fn render_msaw_list_with(
     sizes: &TextSizes,
 ) -> Result<CaListStats, String> {
     let pitch = alert_list_pitch(sizes.alert_list)?;
-    use oa_display::core::alert_markers::MarkerState;
     let total = u32::try_from(entries.len()).map_err(|_| "MSAW list alert count overflow")?;
     if entries.is_empty() {
         return Ok(CaListStats::default());
     }
     let mut order: Vec<&MsawListEntry> = entries.iter().collect();
     // Stable: no marker first, then warnings and protection losses before cautions.
-    order.sort_by_key(|entry| {
-        (
-            entry.place == MsawPlace::OnMap,
-            entry.state == MarkerState::Caution,
-        )
-    });
+    order.sort_by_key(|entry| msaw_list_key(entry));
     let listed = order.len().min(MSAW_LIST_ROWS);
     let not_listed = u32::try_from(order.len() - listed).map_err(|_| "MSAW list overflow")?;
     let heading = if not_listed == 0 {
@@ -7960,20 +8288,13 @@ fn append_msaw_markers(
     let Some(frame) = msaw else {
         return Ok(None);
     };
-    use oa_display::core::alert_markers::{AlertMarker, MarkerState, NO_POSITION_E7};
+    use oa_display::core::alert_markers::{AlertMarker, NO_POSITION_E7};
     let mut markers = Vec::with_capacity(frame.open.len());
     let mut entries = Vec::with_capacity(frame.open.len());
     for alert in &frame.open {
         let position = tracks.iter().find(|track| track.address == alert.addr);
-        let state = if frame.stats.is_none() || alert.end_reason != oa_msaw::END_CLEAR {
-            MarkerState::ProtectionLost
-        } else {
-            match alert.peak {
-                oa_msaw::Grade::Caution => MarkerState::Caution,
-                oa_msaw::Grade::Warning => MarkerState::Warning,
-            }
-        };
-        let doubt = msaw_doubt(alert.flags);
+        let entry = msaw_list_entry(&s.scope.view.proj, frame, alert, position);
+        let (state, doubt) = (entry.state, entry.doubt);
         markers.push((
             AlertMarker {
                 address: alert.addr,
@@ -7985,24 +8306,7 @@ fn append_msaw_markers(
             },
             doubt,
         ));
-        entries.push(MsawListEntry {
-            address: alert.addr,
-            state,
-            doubt,
-            place: match position {
-                None => MsawPlace::NoPosition,
-                Some(track)
-                    if oa_display::core::alert_markers::marker_on_map(
-                        &s.scope.view.proj,
-                        track.lat_e7,
-                        track.lon_e7,
-                    ) =>
-                {
-                    MsawPlace::OnMap
-                }
-                Some(_) => MsawPlace::OffMap,
-            },
-        });
+        entries.push(entry);
     }
     markers.sort_by_key(|(marker, _)| marker.address);
     entries.sort_by_key(|entry| entry.address);
@@ -8262,6 +8566,8 @@ fn surveillance_finish_with_policy(
         ca_input_short,
     } = products;
     let msaw_configured = msaw.is_some();
+    s.altitude_marks_last.clear();
+    s.altitude_marks_last.extend_from_slice(&altitude_marks);
     let FrameRender {
         ca_overlay,
         safety_stats,

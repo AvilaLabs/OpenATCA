@@ -33,7 +33,13 @@
     "OA-UI-040",
     "OA-UI-042",
     "OA-UI-044",
-    "OA-UI-043"
+    "OA-UI-043",
+    "OA-DIF-001",
+    "OA-DIF-002",
+    "OA-DIF-003",
+    "OA-DIF-004",
+    "OA-DIF-005",
+    "OA-DIF-006"
   ],
   "source_refs": [
     {
@@ -408,6 +414,166 @@
       "requirement_id": "OA-UI-043",
       "file": "crates/oa-demo-engine/tests/toolbar.rs",
       "test_name": "a_group_dimmed_is_drawn_in_its_dimmer_colour_alone_and_the_alert_colour_is_never_dimmed"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/golden.rs",
+      "test_name": "the_golden_vectors_are_the_bytes_and_digest_the_encoder_writes"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/golden.rs",
+      "test_name": "the_digest_is_sha256_of_the_frame_with_its_digest_field_zero"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "decode_of_encode_is_the_frame_and_encode_of_decode_is_the_bytes"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "a_decode_into_a_used_frame_leaves_nothing_of_the_one_before"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "the_encoded_length_is_within_the_capacity_bound"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "a_buffer_reserved_to_the_bound_is_not_grown_by_encoding"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "every_malformation_is_refused_by_its_named_reason"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "a_bad_record_or_text_or_value_is_refused_by_its_named_reason"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "a_text_with_a_control_byte_or_over_the_limit_is_refused"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "a_grade_above_the_most_urgent_is_refused"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "text_is_printable_ascii_cut_at_the_limit"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "each_update_publishes_a_frame_that_decodes_to_the_update"
+    },
+    {
+      "requirement_id": "OA-DIF-002",
+      "file": "crates/oa-display-interface/tests/golden.rs",
+      "test_name": "the_section_rule_vectors_decode_as_the_specification_says"
+    },
+    {
+      "requirement_id": "OA-DIF-002",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "an_unknown_section_that_is_not_required_is_skipped_and_the_rest_is_read"
+    },
+    {
+      "requirement_id": "OA-DIF-002",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "an_unknown_required_section_is_interface_version_not_supported"
+    },
+    {
+      "requirement_id": "OA-DIF-002",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "a_later_major_version_is_interface_version_not_supported_before_anything_else_is_read"
+    },
+    {
+      "requirement_id": "OA-DIF-002",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "a_later_minor_version_is_read_and_the_bytes_added_to_a_record_are_skipped"
+    },
+    {
+      "requirement_id": "OA-DIF-004",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "a_picture_not_updated_for_the_frozen_limit_is_a_required_frozen_status"
+    },
+    {
+      "requirement_id": "OA-DIF-004",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "every_alert_and_status_is_required_except_the_isr_count"
+    },
+    {
+      "requirement_id": "OA-DIF-005",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "the_alert_order_grade_text_and_marks_are_the_scopes_list_and_marks"
+    },
+    {
+      "requirement_id": "OA-DIF-005",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "the_frozen_decision_of_the_banner_and_of_the_data_age_colour_are_one_function"
+    },
+    {
+      "requirement_id": "OA-DIF-003",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "a_text_has_a_message_number_only_by_exact_identity"
+    },
+    {
+      "requirement_id": "OA-DIF-003",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "the_template_rule_is_exact_at_its_edges"
+    },
+    {
+      "requirement_id": "OA-DIF-003",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "the_texts_sent_without_a_number_over_the_synthetic_load_are_listed"
+    },
+    {
+      "requirement_id": "OA-DIF-004",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "an_alert_is_ranked_within_its_own_net_and_no_order_across_nets_is_imposed"
+    },
+    {
+      "requirement_id": "OA-DIF-005",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/beacon_join_tests.rs",
+      "test_name": "the_presentation_frame_carries_the_join_kind_and_the_held_code"
+    },
+    {
+      "requirement_id": "OA-DIF-006",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "a_track_states_only_what_the_engine_holds_and_marks_the_rest_not_provided"
+    },
+    {
+      "requirement_id": "OA-DIF-006",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "the_radius_cap_doubt_is_the_conflict_alerts_own_list"
+    },
+    {
+      "requirement_id": "OA-DIF-006",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "a_list_the_profile_does_not_make_says_so_and_a_made_one_does_not"
+    },
+    {
+      "requirement_id": "OA-DIF-006",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "an_entry_the_console_made_is_published_once_with_the_state_the_console_gave_it"
+    },
+    {
+      "requirement_id": "OA-DIF-006",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "an_alert_with_no_start_of_its_own_keeps_the_time_of_the_first_frame_that_published_it"
+    },
+    {
+      "requirement_id": "OA-DIF-001",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "a_route_that_names_more_points_than_it_has_is_refused"
     }
   ],
   "proof_refs": []

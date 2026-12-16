@@ -137,6 +137,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-display-interface"
+version = "0.0.1"
+dependencies = [
+ "oa-sha256",
+]
+
+[[package]]
 name = "oa-display-present"
 version = "0.0.1"
 
@@ -321,6 +328,7 @@ dependencies = [
  "oa-ca",
  "oa-deflate",
  "oa-display",
+ "oa-display-interface",
  "oa-display-present",
  "oa-dof",
  "oa-feed",

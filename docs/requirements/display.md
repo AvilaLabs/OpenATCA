@@ -2406,3 +2406,34 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   - **Tests.** `the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit` and
     `the_row_the_label_and_the_block_tags_carry_the_one_grade` (`surveillance.rs`), `crates/oa-display/src/core/eram.rs`
     (`a_graded_banner_...`), `crates/oa-demo-engine/tests/scenario_view.rs`.
+
+## Display interface (oa-display-interface)
+
+- **OA-DIF-001** The engine publishes one presentation frame for each update, in the format of
+  `docs/interface/PRESENTATION_FRAME.md` (row w2-73): little-endian, a 128-byte header (magic `OADF`, major and minor
+  version, length, section count, sequence, engine time, build and adaptation digests, frame digest) and length-prefixed
+  sections with a tag and a required flag. The frame digest is SHA-256 of the frame with its digest field zero. The decoder
+  refuses a malformed frame by a named reason and never draws it. The golden vectors in `docs/interface/vectors/` are the
+  bytes and digests the encoder writes, and a frame survives encode and decode unchanged.
+- **OA-DIF-002** A display skips an unknown section whose required flag is clear and reads the rest. An unknown section
+  whose required flag is set, or a major version other than the one the reader knows, refuses the whole frame as
+  "interface version not supported". A later minor version is read, and bytes added to the end of a record are skipped.
+- **OA-DIF-003** Every text of an alert, status, list row or entry result carries the number of the message of
+  `docs/operations/messages.toml` it is: the text equals the message's text or fits its template exactly, each placeholder
+  one or more characters. A text that only begins with a message, or fits two, carries 0. A number is never made up.
+- **OA-DIF-004** The engine decides the order, grade, marks and status ranking of what the frame carries. An alert has its
+  rank within its own net (no order across nets is imposed), grade and the aircraft it marks; a status has its rank; every alert and standing status the engine raises is marked
+  required, except the count of tracks not eligible for reduced separation. A display may not reorder, merge or drop a
+  required item. A picture not updated for the frozen limit is a required frozen status that carries its message number
+  and next step.
+- **OA-DIF-005** The frame is built from the same code the scope's renderer uses, not a copy of it: the conflict alerts are
+  in the order of `list_order_cmp` with the grade of `grade_now` and the row text of the CA list, the marks are those of
+  `scene_marks_into`, the status lines are those of the banner (`status_lines`), and the frozen decision is the one the
+  data-age colour uses (`picture_state`). A frame is the same whether or not the scope was drawn for the update.
+- **OA-DIF-006** The frame states only what the engine holds. A field with no source in the engine carries its explicit
+  not-provided value (`source_mix` 0xFF, velocity, vertical rate and radius of a first report, an altitude that is not
+  known, the scope's doubt bits and the coast list of a profile that draws no scope, an estimate not held), never a
+  default that reads as a fact. The join kind, held beacon code, RCAP and first-report doubts, route
+  points, estimate, probe and special use airspace alerts, quarantine and coast lists and the states of console entries
+  are filled from the engine. An alert of a net that keeps no start has the engine time of the first update that
+  published it. The list of not-provided fields is in section 7 of `docs/interface/PRESENTATION_FRAME.md`.

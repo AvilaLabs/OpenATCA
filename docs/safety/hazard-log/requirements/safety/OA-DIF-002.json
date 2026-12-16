@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-002",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "A display that draws a frame it does not fully understand, or drops a section it was told is required, would show a picture missing alerts or statuses without saying so; an unsupported version must be refused loudly."
+}

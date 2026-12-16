@@ -1,0 +1,18 @@
+[package]
+name = "oa-display-interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The frame digest (SHA-256 of the encoding with the digest field zeroed); the core module only.
+oa-sha256 = { path = "../oa-sha256" }
+
+[package.metadata.openatca]
+class = "shell"
+role = "product"

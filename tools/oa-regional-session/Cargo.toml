@@ -30,6 +30,8 @@ oa-route-conform = { path = "../../crates/oa-route-conform" }
 oa-ca = { path = "../../crates/oa-ca" }
 # Net availability, input degradation and inhibition state.
 oa-safety = { path = "../../crates/oa-safety" }
+# The presentation frame the session publishes with each update: its types and encoder (row w2-73).
+oa-display-interface = { path = "../../crates/oa-display-interface" }
 # Plain scope inputs, ownership display and raster fingerprints.
 oa-display = { path = "../../crates/oa-display" }
 # Existing tracker-to-scope construction and deterministic rendering.

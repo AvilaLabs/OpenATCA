@@ -1,0 +1,552 @@
+//! The presentation frame the runtime publishes (row w2-73, step 1a).
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::*;
+use crate::runtime::regional_step;
+use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
+use crate::scale_run::{centre_for, new_runtime, profile_for};
+use oa_display_interface as dif;
+
+const SEED: u64 = 20_261_201;
+
+/// Steps `seconds` of the dense synthetic load, the first of them at `from`.
+fn run(render: bool, aircraft: usize, seconds: u32) -> (RegionalRuntime, Vec<RegionalFrame>) {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft,
+        variant: LoadVariant::Dense,
+    });
+    let mut runtime =
+        new_runtime(centre_for(LoadVariant::Dense), profile_for(render), false).expect("runtime");
+    let mut frames = Vec::new();
+    for second in 1..=seconds {
+        let frame = regional_step(&mut runtime, &load.batch(second).expect("batch")).expect("step");
+        frames.push(frame);
+        let (decoded, info) = dif::decode(runtime.presentation_bytes()).expect("decodes");
+        assert_eq!(info.digest, runtime.presentation_digest());
+        assert_eq!(decoded.header.sequence, frames.last().unwrap().sequence);
+    }
+    (runtime, frames)
+}
+
+/// The number of the message of `messages.toml` whose text is exactly `text`.
+fn number_of(table: &MessageTable, text: &str) -> u16 {
+    let at = table
+        .rows
+        .iter()
+        .find(|&&(_, start, len)| table.message(start, len) == text)
+        .map(|row| row.0);
+    at.expect("the text is a message of the table")
+}
+
+// REQ: OA-DIF-003
+#[test]
+fn a_text_has_a_message_number_only_by_exact_identity() {
+    let table = MessageTable::parse(MESSAGES);
+    assert_eq!(table.rows.len(), MESSAGES.matches("[[message]]").count());
+    // A text equal to the message's text is that message.
+    assert_eq!(table.number("ACCEPTED"), 1);
+    let frozen = "PICTURE FROZEN, NO TRACK UPDATE - REPORT TO TECHNICIAN";
+    assert_eq!(table.number(frozen), number_of(&table, frozen));
+    // A text that only starts with a message, or only ends with one, is not that message: the
+    // message numbered for the leading words is not the number of a longer line.
+    assert_eq!(table.number("ACCEPTEDLY"), 0);
+    assert_eq!(table.number("ACCEPTED 2"), 0);
+    assert_eq!(table.number("WARN"), 0);
+    assert_eq!(table.number(""), 0);
+    // The table holds the frozen line with its age as a template: the age fits, and with no age
+    // the line is not that message.
+    assert_eq!(
+        table.number("PICTURE FROZEN - REPORT TO TECHNICIAN, AGE 12.0S"),
+        84
+    );
+    assert_eq!(
+        table.number("PICTURE FROZEN - REPORT TO TECHNICIAN, AGE "),
+        0
+    );
+    // A text that fits a message's template, each placeholder one or more characters, is that
+    // message; with nothing where a placeholder stands it is not.
+    let template = number_of(&table, "NOT SENDABLE: {}");
+    assert_eq!(table.number("NOT SENDABLE: queue full"), template);
+    assert_eq!(table.number("NOT SENDABLE: x"), template);
+    assert_eq!(table.number("NOT SENDABLE: "), 0);
+    // The lines of the banner, whose variable parts are placeholders of their rows.
+    for (text, number) in [
+        ("FEED ADAPT NO MESSAGE SEEN - REPORT TO TECHNICIAN", 70),
+        ("FEED TRACK LOST - REPORT TO TECHNICIAN, AGE 30.1S", 68),
+        ("MSAW UNAVAILABLE: NEVER REPORTED - REPORT TO TECHNICIAN, AGE --", 77),
+        (
+            "CONFLICT ALERT DEGRADED: DEVELOPMENT SETTINGS - REPORT TO TECHNICIAN, WHOLE, COUNT 0, AGE 0S",
+            76,
+        ),
+        ("NOT PROVIDED - REPORT TO TECHNICIAN: AREA PROXIMITY, APPROACH PATH", 97),
+        ("DATA BLOCK +2410 NOT PLACED", 551),
+        ("DATA BLOCK +5 DECLUTTERED", 552),
+        ("ADV  SYN00102/SYN00956", 553),
+        ("CAUT SYN00055/SYN01435? OFF MAP", 554),
+        ("WARN SYN00121/SYN01215?", 555),
+        ("UAL123 CAUTION", 556),
+        ("UAL123 WARNING? NO POSITION", 557),
+    ] {
+        assert_eq!(table.number(text), number, "{text}");
+    }
+    let two = number_of(&table, "HOLD LIST NOT SHOWN: {}");
+    assert_eq!(table.number("HOLD LIST NOT SHOWN: SECTOR PLAN"), two);
+    assert_eq!(table.number("HOLD LIST NOT SHOWN:"), 0);
+}
+
+// REQ: OA-DIF-003
+#[test]
+fn the_template_rule_is_exact_at_its_edges() {
+    assert!(fits("a {} b", "a x b"));
+    assert!(fits("a {} b", "a xyz b"));
+    assert!(!fits("a {} b", "a  b"));
+    assert!(!fits("a {} b", "a x b!"));
+    assert!(!fits("a {} b", "!a x b"));
+    assert!(fits("{} of {} done", "3 of 4 done"));
+    assert!(!fits("{} of {} done", "3 of  done"));
+    assert!(!fits("{} of {} done", "3 off 4 done"));
+    // A template with next to nothing of its own words fits no text.
+    assert!(!fits("{}", "anything"));
+    assert!(!fits("{}x{}", "axb"));
+    // A placeholder written with a question mark may be empty.
+    assert!(fits("{a} CAUTION{t?}", "AB12 CAUTION"));
+    assert!(fits("{a} CAUTION{t?}", "AB12 CAUTION? OFF MAP"));
+    assert!(!fits("{a} CAUTION{t?}", " CAUTION"));
+    assert!(!fits("{a} CAUTION{t}", "AB12 CAUTION"));
+    assert!(fits("exact", "exact"));
+    assert!(!fits("exact", "exact "));
+}
+
+/// The texts of a frame that carry no message number, over the alerts, statuses, lists and
+/// entries.
+fn unnumbered(frame: &PresentationFrame, out: &mut std::collections::BTreeSet<String>) {
+    let texts = frame
+        .alerts
+        .iter()
+        .map(|a| (a.msg, a.text, "alert"))
+        .chain(frame.statuses.iter().map(|s| (s.msg, s.text, "status")))
+        .chain(frame.lists.iter().map(|l| (l.msg, l.text, "list")))
+        .chain(frame.entries.iter().map(|e| (e.msg, e.text, "entry")));
+    for (msg, text, kind) in texts {
+        if msg == 0 && !text.is_empty() {
+            out.insert(format!("{kind}: {}", text.as_str()));
+        }
+    }
+    // The conflict and terrain rows are the engine's own words with identities in them: one
+    // entry for each grade word and tag, not one for each pair.
+    out.retain(|t| !t.starts_with("alert: "));
+    for a in &frame.alerts {
+        if a.msg == 0 && !a.text.is_empty() {
+            let word = a.text.as_str().split_whitespace().next().unwrap_or("");
+            let tag = a
+                .text
+                .as_str()
+                .rsplit_once(' ')
+                .map_or("", |(_, tail)| tail);
+            let tag = tag
+                .strip_prefix("OFF")
+                .or_else(|| tag.strip_prefix("NO"))
+                .or_else(|| tag.strip_prefix("SUPPRESSED"))
+                .map_or("", |_| " (with a place or suppressed tag)");
+            out.insert(format!(
+                "alert, net {} row: {word} <identity>[/<identity>][?]{tag}",
+                a.net
+            ));
+        }
+    }
+}
+
+// REQ: OA-DIF-003
+#[test]
+fn the_texts_sent_without_a_number_over_the_synthetic_load_are_listed() {
+    let mut zero = std::collections::BTreeSet::new();
+    let (drawn, _) = run(true, 2500, 25);
+    unnumbered(drawn.presentation_frame().unwrap(), &mut zero);
+    let (silent, _) = run(false, 300, 8);
+    unnumbered(silent.presentation_frame().unwrap(), &mut zero);
+    // A picture that stopped updating, and the console's entries.
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft: 30,
+        variant: LoadVariant::Dense,
+    });
+    let mut stopped =
+        new_runtime(centre_for(LoadVariant::Dense), profile_for(false), false).expect("runtime");
+    for second in 1..=4 {
+        regional_step(&mut stopped, &load.batch(second).unwrap()).unwrap();
+    }
+    let mut tick = crate::runtime::regional_clock_tick(&load.batch(4).unwrap());
+    tick.receipt_ns += 30 * 1_000_000_000;
+    regional_step(&mut stopped, &tick).unwrap();
+    unnumbered(stopped.presentation_frame().unwrap(), &mut zero);
+    println!("TEXTS SENT WITH MESSAGE NUMBER 0:");
+    for text in &zero {
+        println!("  {text}");
+    }
+    // Every numbered text is exactly the text of its message or fits its template.
+    let table = MessageTable::parse(MESSAGES);
+    let frame = drawn.presentation_frame().unwrap();
+    for status in &frame.statuses {
+        assert_eq!(status.msg, table.number(status.text.as_str()));
+    }
+    for alert in &frame.alerts {
+        assert_eq!(alert.msg, table.number(alert.text.as_str()));
+    }
+    // The conflict list rows are rows of the table by their grade word.
+    assert!(!zero.iter().any(|t| t.starts_with("alert, net 0 row")));
+}
+
+// REQ: OA-DIF-001
+#[test]
+fn each_update_publishes_a_frame_that_decodes_to_the_update() {
+    let (runtime, frames) = run(false, 60, 6);
+    let last = frames.last().unwrap();
+    let frame = runtime.presentation_frame().expect("a frame");
+    assert_eq!(frame.header.engine_time_ns, last.surveillance.time_ns);
+    assert_eq!(frame.header.sequence, last.sequence);
+    assert_eq!(frame.header.adaptation, runtime.adaptation_sha256);
+    // The tracks, then the first reports of aircraft not yet confirmed.
+    let confirmed = last.surveillance.tracks.len();
+    assert!(frame.tracks.len() >= confirmed);
+    assert!(frame
+        .tracks
+        .iter()
+        .skip(confirmed)
+        .all(|t| t.doubt & dif::DOUBT_FIRST_REPORT != 0));
+    assert!(!frame.tracks.is_empty());
+    for (record, track) in frame.tracks.iter().zip(&last.surveillance.tracks) {
+        assert_eq!(record.key, track.address);
+        assert_eq!((record.lat_e7, record.lon_e7), (track.lat_e7, track.lon_e7));
+    }
+    // The bytes are the frame, and the digest in the header is that of the bytes.
+    let bytes = runtime.presentation_bytes();
+    assert_eq!(dif::decode(bytes).unwrap().0, *frame);
+    assert_eq!(
+        dif::frame_digest(bytes),
+        Some(runtime.presentation_digest())
+    );
+    assert_eq!(runtime.presentation_clipped_texts(), 0);
+}
+
+// REQ: OA-DIF-005
+#[test]
+fn the_alert_order_grade_text_and_marks_are_the_scopes_list_and_marks() {
+    // The dense load puts aircraft in conflict. The runtime that draws the list and the one that
+    // does not publish the same alerts in the same order, by the same function.
+    let (drawn, frames) = run(true, 2500, 25);
+    let (silent, _) = run(false, 2500, 25);
+    let conflicts = |r: &RegionalRuntime| -> Vec<(u32, u32, u8, String)> {
+        r.presentation_frame()
+            .unwrap()
+            .alerts
+            .iter()
+            .filter(|a| a.net == dif::NET_CONFLICT_ALERT)
+            .map(|a| (a.key_a, a.key_b, a.grade, a.text.as_str().to_owned()))
+            .collect()
+    };
+    let published = conflicts(&drawn);
+    assert!(!published.is_empty(), "the load makes a conflict alert");
+    assert_eq!(published, conflicts(&silent));
+    // The list order is the written order: the higher grade first, then the sooner loss.
+    let open = &frames.last().unwrap().surveillance.ca_open;
+    let mut expected: Vec<_> = open.iter().map(|a| (*a, CaPairState::Drawn)).collect();
+    surv::ca_pairs_sort(&mut expected);
+    let keys: Vec<(u32, u32)> = published.iter().map(|(a, b, _, _)| (*a, *b)).collect();
+    let expected_keys: Vec<(u32, u32)> = expected
+        .iter()
+        .filter(|(alert, _)| alert.flags & oa_ca::AF_SUPPRESSED == 0)
+        .map(|(alert, _)| (alert.addr_a, alert.addr_b))
+        .collect();
+    assert_eq!(keys, expected_keys);
+    for (alert, _) in &expected {
+        let row = drawn
+            .presentation_frame()
+            .unwrap()
+            .alerts
+            .iter()
+            .find(|a| a.key_a == alert.addr_a && a.key_b == alert.addr_b)
+            .expect("published");
+        assert_eq!(row.grade, oa_ca::grade::grade_now(alert).rank());
+        assert!(row
+            .text
+            .as_str()
+            .starts_with(oa_ca::grade::grade_now(alert).word()));
+        assert_eq!(row.flags, dif::FLAG_REQUIRED);
+        // The aircraft the alert marks are the ones the scope's block marks tag.
+        assert_eq!((row.mark_a, row.mark_b), (alert.addr_a, alert.addr_b));
+    }
+    for (rank, row) in drawn
+        .presentation_frame()
+        .unwrap()
+        .alerts
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(usize::from(row.rank), rank);
+    }
+}
+
+// REQ: OA-DIF-004
+#[test]
+fn a_picture_not_updated_for_the_frozen_limit_is_a_required_frozen_status() {
+    use oa_display::core::safety::data_age_alert;
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft: 30,
+        variant: LoadVariant::Dense,
+    });
+    let mut runtime =
+        new_runtime(centre_for(LoadVariant::Dense), profile_for(false), false).expect("runtime");
+    let mut last = None;
+    for second in 1..=4 {
+        last = Some(regional_step(&mut runtime, &load.batch(second).unwrap()).unwrap());
+    }
+    let fresh = runtime.presentation_frame().unwrap();
+    assert!(fresh.statuses.iter().all(|s| s.kind != dif::STATUS_FROZEN));
+    // A clock tick far past the limit: no track update since.
+    let mut tick = crate::runtime::regional_clock_tick(&load.batch(4).unwrap());
+    tick.receipt_ns += 30 * 1_000_000_000;
+    let frame = regional_step(&mut runtime, &tick).unwrap();
+    let published = runtime.presentation_frame().unwrap();
+    let frozen: Vec<_> = published
+        .statuses
+        .iter()
+        .filter(|s| s.kind == dif::STATUS_FROZEN)
+        .collect();
+    assert_eq!(frozen.len(), 1);
+    assert_eq!(frozen[0].flags, dif::FLAG_REQUIRED);
+    assert_eq!(frozen[0].next_step, dif::STEP_REPORT_TO_TECHNICIAN);
+    // The age is the template's placeholder: MSG-084.
+    assert_eq!(frozen[0].msg, 84);
+    assert!(frozen[0].text.as_str().starts_with("PICTURE FROZEN"));
+    // The same decision as the data-age colour on the scope.
+    let (newest, limit) = (
+        last.unwrap().surveillance.time_ns,
+        crate::surveillance::DEFAULT_FROZEN_LIMIT_NS,
+    );
+    assert!(data_age_alert(
+        Some(newest),
+        frame.surveillance.time_ns,
+        limit
+    ));
+    // The statuses stand in the engine's ranking: rank is the place.
+    for (rank, s) in published.statuses.iter().enumerate() {
+        assert_eq!(usize::from(s.rank), rank);
+    }
+}
+
+// REQ: OA-DIF-004
+#[test]
+fn every_alert_and_status_is_required_except_the_isr_count() {
+    let (runtime, _) = run(true, 2500, 25);
+    let frame = runtime.presentation_frame().unwrap();
+    assert!(frame.alerts.iter().all(|a| a.flags == dif::FLAG_REQUIRED));
+    assert!(frame
+        .statuses
+        .iter()
+        .all(|s| s.flags == dif::FLAG_REQUIRED || s.kind == dif::STATUS_ISR));
+}
+
+// REQ: OA-DIF-005
+#[test]
+fn the_frozen_decision_of_the_banner_and_of_the_data_age_colour_are_one_function() {
+    use oa_display::core::safety::{data_age_alert, picture_state, PictureState};
+    let limit = 5_000_000_000;
+    for (newest, now) in [
+        (None, 10),
+        (Some(100), 99),
+        (Some(0), limit - 1),
+        (Some(0), limit),
+        (Some(0), limit + 1),
+    ] {
+        assert_eq!(
+            data_age_alert(newest, now, limit),
+            picture_state(newest, now, limit) != PictureState::Fresh
+        );
+    }
+}
+
+// REQ: OA-DIF-006
+#[test]
+fn a_track_states_only_what_the_engine_holds_and_marks_the_rest_not_provided() {
+    let (drawn, _) = run(true, 300, 2);
+    let frame = drawn.presentation_frame().unwrap();
+    assert!(!frame.tracks.is_empty());
+    let mut firsts = 0;
+    for t in &frame.tracks {
+        // The tracker keeps no per-track source set.
+        assert_eq!(t.source_mix, dif::SOURCE_MIX_NOT_PROVIDED);
+        // An assigned level is flight data: a track's altitude is reported or not provided.
+        assert!(t.altitude_kind <= dif::ALT_REPORTED);
+        // No altitude is no altitude, and no rate: never a zero.
+        if t.altitude_kind == dif::ALT_UNKNOWN {
+            assert_eq!(t.altitude_ft, dif::NO_ALTITUDE);
+            assert_eq!(t.vertical_rate_fpm, dif::NOT_PROVIDED_I32);
+        }
+        // A drawn scope gave the scope's own flags.
+        assert_eq!(t.doubt & dif::DOUBT_SCOPE_BITS_NOT_PROVIDED, 0);
+        if t.doubt & dif::DOUBT_FIRST_REPORT != 0 {
+            firsts += 1;
+            assert_eq!(
+                (t.east_mmps, t.north_mmps, t.vertical_rate_fpm, t.r95_mm),
+                (
+                    dif::NOT_PROVIDED_I32,
+                    dif::NOT_PROVIDED_I32,
+                    dif::NOT_PROVIDED_I32,
+                    dif::R95_NOT_PROVIDED
+                )
+            );
+            assert_eq!(t.altitude_kind, dif::ALT_UNKNOWN);
+        }
+    }
+    assert!(
+        firsts > 0,
+        "the first seconds of the load hold first reports"
+    );
+    // A profile that draws no scope says the scope's bits were not made.
+    let (silent, _) = run(false, 300, 3);
+    let frame = silent.presentation_frame().unwrap();
+    assert!(frame
+        .tracks
+        .iter()
+        .filter(|t| t.doubt & dif::DOUBT_FIRST_REPORT == 0)
+        .all(|t| t.doubt & dif::DOUBT_SCOPE_BITS_NOT_PROVIDED != 0));
+}
+
+// REQ: OA-DIF-006
+#[test]
+fn the_radius_cap_doubt_is_the_conflict_alerts_own_list() {
+    let (runtime, _) = run(true, 2500, 25);
+    let clamped: Vec<u32> = surv::surveillance_clamped(&runtime.surveillance).collect();
+    let frame = runtime.presentation_frame().unwrap();
+    for t in &frame.tracks {
+        assert_eq!(
+            t.doubt & dif::DOUBT_RCAP != 0,
+            clamped.binary_search(&t.key).is_ok(),
+            "track {}",
+            t.key
+        );
+    }
+}
+
+// REQ: OA-DIF-004
+#[test]
+fn an_alert_is_ranked_within_its_own_net_and_no_order_across_nets_is_imposed() {
+    let (runtime, _) = run(true, 2500, 25);
+    let frame = runtime.presentation_frame().unwrap();
+    let mut next = std::collections::BTreeMap::new();
+    for a in &frame.alerts {
+        let n = next.entry(a.net).or_insert(0u16);
+        assert_eq!(a.rank, *n, "net {}", a.net);
+        *n += 1;
+    }
+    assert!(next.contains_key(&dif::NET_CONFLICT_ALERT));
+}
+
+// REQ: OA-DIF-006
+#[test]
+fn a_list_the_profile_does_not_make_says_so_and_a_made_one_does_not() {
+    let (drawn, _) = run(true, 300, 6);
+    let coast = |r: &RegionalRuntime| -> Vec<u8> {
+        r.presentation_frame()
+            .unwrap()
+            .lists
+            .iter()
+            .filter(|l| l.list == dif::LIST_COAST)
+            .map(|l| l.state)
+            .collect()
+    };
+    assert!(!coast(&drawn).contains(&dif::LIST_STATE_NOT_PROVIDED));
+    let (silent, _) = run(false, 300, 6);
+    assert_eq!(coast(&silent), vec![dif::LIST_STATE_NOT_PROVIDED]);
+}
+
+// REQ: OA-DIF-006
+#[test]
+fn an_entry_the_console_made_is_published_once_with_the_state_the_console_gave_it() {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft: 30,
+        variant: LoadVariant::Dense,
+    });
+    let mut runtime =
+        new_runtime(centre_for(LoadVariant::Dense), profile_for(false), false).expect("runtime");
+    regional_step(&mut runtime, &load.batch(1).unwrap()).unwrap();
+    let late = "COMMAND 7 RECORDING LATE, OVER 10 S, NOT ACCEPTED";
+    runtime.note_console_entry(7, dif::ENTRY_RECORDING_LATE, late);
+    runtime.note_console_entry(
+        8,
+        dif::ENTRY_NOT_RECORDED,
+        "COMMAND 8 NOT RECORDED, NOT ACCEPTED: LOG FAILED",
+    );
+    regional_step(&mut runtime, &load.batch(2).unwrap()).unwrap();
+    let entries = &runtime.presentation_frame().unwrap().entries;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        (entries[0].entry_seq, entries[0].channel, entries[0].state),
+        (7, dif::ENTRY_CHANNEL_CONSOLE, dif::ENTRY_RECORDING_LATE)
+    );
+    assert_eq!(entries[0].text.as_str(), late);
+    assert_eq!(entries[1].state, dif::ENTRY_NOT_RECORDED);
+    regional_step(&mut runtime, &load.batch(3).unwrap()).unwrap();
+    assert!(runtime.presentation_frame().unwrap().entries.is_empty());
+}
+
+// REQ: OA-DIF-006
+#[test]
+fn an_alert_with_no_start_of_its_own_keeps_the_time_of_the_first_frame_that_published_it() {
+    let mut book = StartBook::new();
+    book.begin();
+    assert_eq!(book.start(2, 10, 20, 0, 1_000), 1_000);
+    assert_eq!(book.start(2, 11, 20, 0, 1_000), 1_000);
+    book.finish();
+    book.begin();
+    // Next frame: the first alert is still open, the second is gone and a third is new.
+    assert_eq!(book.start(2, 10, 20, 0, 2_000), 1_000);
+    assert_eq!(book.start(2, 12, 20, 0, 2_000), 2_000);
+    book.finish();
+    book.begin();
+    // An alert that was gone for a frame starts again.
+    assert_eq!(book.start(2, 11, 20, 0, 3_000), 3_000);
+    assert_eq!(book.start(2, 10, 20, 0, 3_000), 1_000);
+    // A different third key is a different alert.
+    assert_eq!(book.start(2, 10, 20, 5, 3_000), 3_000);
+}
+
+/// The cost of one assembly on the synthetic load, against the cost of the whole update. Run with
+/// `--ignored --nocapture` in release; it prints, it asserts only that a frame is made.
+#[test]
+#[ignore = "timing report"]
+fn assembly_cost_against_the_update() {
+    for aircraft in [500, 2500] {
+        let load = ScaleLoad::new(LoadSpec {
+            seed: SEED,
+            aircraft,
+            variant: LoadVariant::Dense,
+        });
+        let mut runtime =
+            new_runtime(centre_for(LoadVariant::Dense), profile_for(true), false).expect("runtime");
+        let (mut step_ns, mut assemble_ns, mut bytes, mut n) = (0u128, 0u128, 0usize, 0u128);
+        for second in 1..=60u32 {
+            let batch = load.batch(second).expect("batch");
+            let at = std::time::Instant::now();
+            let frame = regional_step(&mut runtime, &batch).expect("step");
+            let took = at.elapsed().as_nanos();
+            let at = std::time::Instant::now();
+            runtime.assemble_presentation(&frame).expect("assembles");
+            let again = at.elapsed().as_nanos();
+            if second > 20 {
+                step_ns += took;
+                assemble_ns += again;
+                bytes = runtime.presentation_bytes().len();
+                n += 1;
+            }
+        }
+        println!(
+            "aircraft {aircraft}: update {} us (includes one assembly), extra assembly {} us, frame {bytes} bytes",
+            step_ns / n / 1000,
+            assemble_ns / n / 1000
+        );
+    }
+}

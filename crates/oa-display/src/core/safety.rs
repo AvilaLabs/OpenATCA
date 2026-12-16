@@ -635,12 +635,52 @@ fn px(n: i32) -> i32 {
 // A7.2: cold struct, size guard waived (one per frame, on the stack).
 struct Banner {
     lines: [TextBuf; MAX_BANNER_LINES],
+    kinds: [BannerKind; MAX_BANNER_LINES],
     n: usize,
 }
 
-fn banner_add(b: &mut Banner, tb: &TextBuf, st: &mut SafetyStats) {
-    if let Some(slot) = b.lines.get_mut(b.n) {
+/// What a line of the banner is about: the engine's ranking of the standing statuses is the order
+/// of the lines, and the kind says what each one is, so a display that is not this one's picture
+/// can key on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BannerKind {
+    /// The picture is frozen.
+    Frozen,
+    /// The newest update is dated after now.
+    TimeInconsistent,
+    /// The safety record has lost something.
+    Record,
+    /// A net that is not plainly running.
+    Net(NetId),
+    /// The other degradations of a net.
+    NetAlso(NetId),
+    /// The conflict probe left pairs unevaluated.
+    ProbeDegraded,
+    /// Special-use volumes not loaded or held inactive.
+    ProbeSua,
+    /// A feed that is not live; the index into the feeds given.
+    Feed(u8),
+    /// Inhibition areas that could not be drawn.
+    InhibitionAreas,
+    /// A line only the drawn picture has: states left out for room, targets under the banner,
+    /// a display error.
+    Layout,
+}
+
+impl Banner {
+    fn new() -> Self {
+        Banner {
+            lines: [text_new(); MAX_BANNER_LINES],
+            kinds: [BannerKind::Layout; MAX_BANNER_LINES],
+            n: 0,
+        }
+    }
+}
+
+fn banner_add(b: &mut Banner, tb: &TextBuf, kind: BannerKind, st: &mut SafetyStats) {
+    if let Some((slot, k)) = b.lines.get_mut(b.n).zip(b.kinds.get_mut(b.n)) {
         *slot = *tb;
+        *k = kind;
         b.n += 1;
         if text_clipped(tb) {
             st.text_clipped += 1;
@@ -649,14 +689,16 @@ fn banner_add(b: &mut Banner, tb: &TextBuf, st: &mut SafetyStats) {
 }
 
 /// Inserts `tb` at line `at` (or at the end), shifting the rest down.
-fn banner_insert(b: &mut Banner, at: usize, tb: &TextBuf, st: &mut SafetyStats) {
+fn banner_insert(b: &mut Banner, at: usize, tb: &TextBuf, kind: BannerKind, st: &mut SafetyStats) {
     if b.n >= MAX_BANNER_LINES {
         return;
     }
     let at = usize::min(at, b.n);
     b.lines.copy_within(at..b.n, at + 1);
-    if let Some(slot) = b.lines.get_mut(at) {
+    b.kinds.copy_within(at..b.n, at + 1);
+    if let Some((slot, k)) = b.lines.get_mut(at).zip(b.kinds.get_mut(at)) {
         *slot = *tb;
+        *k = kind;
         b.n += 1;
         if text_clipped(tb) {
             st.text_clipped += 1;
@@ -690,7 +732,12 @@ fn net_rank(s: &NetStatus) -> u8 {
 /// The net lines for every net that is not plainly running, most severe class first and in net
 /// order within a class. Returns the bit set (by [`net_index`]) of the functions not provided,
 /// which take no row.
-fn collect_nets(b: &mut Banner, tb: &mut TextBuf, s: &SafetyScene<'_>, st: &mut SafetyStats) -> u8 {
+fn collect_nets(
+    b: &mut Banner,
+    tb: &mut TextBuf,
+    s: &BannerInputs<'_>,
+    st: &mut SafetyStats,
+) -> u8 {
     let statuses = net_statuses(s.states, s.inhibits, s.now_ns);
     let mut missing = 0u8;
     for ns in statuses.iter().filter(|ns| is_not_provided(ns)) {
@@ -702,10 +749,10 @@ fn collect_nets(b: &mut Banner, tb: &mut TextBuf, s: &SafetyScene<'_>, st: &mut 
             .filter(|ns| status_needs_banner(ns) && !is_not_provided(ns) && net_rank(ns) == rank)
         {
             net_line(tb, ns);
-            banner_add(b, tb, st);
+            banner_add(b, tb, BannerKind::Net(ns.net), st);
             st.nets_shown += 1;
             if net_also_line(tb, ns) {
-                banner_add(b, tb, st);
+                banner_add(b, tb, BannerKind::NetAlso(ns.net), st);
             }
         }
     }
@@ -882,7 +929,35 @@ pub fn data_age_line(b: &mut TextBuf, data_ns: Option<i64>, now_ns: i64) {
 /// True when the data age is in the alert colour: no update at all, an update dated after now,
 /// or an age at or over the frozen limit (one nanosecond under it is not).
 pub fn data_age_alert(data_ns: Option<i64>, now_ns: i64, frozen_limit_ns: i64) -> bool {
-    data_ns.is_none_or(|t| t > now_ns || now_ns.saturating_sub(t) >= frozen_limit_ns)
+    picture_state(data_ns, now_ns, frozen_limit_ns) != PictureState::Fresh
+}
+
+/// Whether the picture is current: the one decision the banner's frozen line, the data-age
+/// colour and the presentation frame's frozen status all read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureState {
+    /// The newest track update is under the limit old.
+    Fresh,
+    /// The newest update is at least the limit old (one nanosecond under it is not), or there has
+    /// been none; `age_ns` is its age, `None` for none.
+    Frozen { age_ns: Option<i64> },
+    /// The newest update is dated after now: the clock or the data is wrong, never "fresh".
+    TimeInconsistent,
+}
+
+/// The state of the picture at `now_ns` given the time of the newest track update.
+pub fn picture_state(newest_ns: Option<i64>, now_ns: i64, frozen_limit_ns: i64) -> PictureState {
+    match newest_ns {
+        Some(t) if t > now_ns => PictureState::TimeInconsistent,
+        newest => {
+            let age = newest.map(|t| now_ns.saturating_sub(t));
+            if age.is_none_or(|a| a >= frozen_limit_ns) {
+                PictureState::Frozen { age_ns: age }
+            } else {
+                PictureState::Fresh
+            }
+        }
+    }
 }
 
 /// Draws the data time and its age against the session clock: at the right of the strip's
@@ -1197,7 +1272,7 @@ fn banner_draw(
         let hidden = b.n - (fit - 1);
         b.n = fit - 1;
         more_states_line(tb, u32::try_from(hidden).unwrap_or(u32::MAX));
-        banner_add(b, tb, st);
+        banner_add(b, tb, BannerKind::Layout, st);
         st.banner_hidden = u32::try_from(hidden).unwrap_or(u32::MAX);
     }
     if b.n == 0 {
@@ -1214,7 +1289,7 @@ fn banner_draw(
     );
     if under > 0 && b.n < fit {
         targets_under_line(tb, under);
-        banner_add(b, tb, st);
+        banner_add(b, tb, BannerKind::Layout, st);
         st.targets_under_banner = targets_under(targets, proj, box_of(b.n, widest(b), layout));
     } else {
         st.targets_under_banner = under_as_is;
@@ -1257,7 +1332,7 @@ fn banner_draw(
 
 /// The line for the losses the safety record has suffered: events, suppressions, expiries waiting,
 /// refused reports and clipped texts. Empty (and false) when there are none.
-fn record_line(tb: &mut TextBuf, s: &SafetyScene<'_>, clipped: u32) -> bool {
+fn record_line(tb: &mut TextBuf, s: &BannerInputs<'_>, clipped: u32) -> bool {
     record_line_counts(
         tb,
         events_overflow(s.inhibits),
@@ -1560,6 +1635,167 @@ fn error_code(e: &DisplayError) -> u64 {
     }
 }
 
+/// What the standing-status lines read: the safety scene without the targets, which only the
+/// drawn picture needs.
+// A7.2: cold struct, size guard waived (one per frame).
+#[derive(Clone, Copy, Debug)]
+pub struct BannerInputs<'a> {
+    pub states: &'a StateTable,
+    pub inhibits: &'a InhibitTable,
+    pub now_ns: i64,
+    pub feeds: &'a [FeedStatus],
+    pub newest_track_ns: Option<i64>,
+    pub frozen_limit_ns: i64,
+    pub probe: ProbeBanner,
+}
+
+impl SafetyScene<'_> {
+    /// The part of the scene the status lines read.
+    pub fn inputs(&self) -> BannerInputs<'_> {
+        BannerInputs {
+            states: self.states,
+            inhibits: self.inhibits,
+            now_ns: self.now_ns,
+            feeds: self.feeds,
+            newest_track_ns: self.newest_track_ns,
+            frozen_limit_ns: self.frozen_limit_ns,
+            probe: self.probe,
+        }
+    }
+}
+
+/// The standing-status lines of a frame in the engine's order, with what each is and the
+/// accounting the build keeps. The lines the drawn picture adds for want of room (states left
+/// out, targets under the banner) are not here: they are facts of one display.
+// A7.2: cold struct, size guard waived (one per frame, on the stack).
+#[derive(Clone, Copy)]
+pub struct StatusLines {
+    lines: [TextBuf; MAX_BANNER_LINES],
+    kinds: [BannerKind; MAX_BANNER_LINES],
+    n: usize,
+    /// The bit set (by net index) of the functions not provided, which take no line but are
+    /// named by [`not_provided_text`].
+    pub not_provided: u8,
+    pub stats: SafetyStats,
+}
+
+impl StatusLines {
+    /// Lines in the banner.
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    /// True when every net runs, every feed is live and the picture is fresh.
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// Line `index`: its text and what it is.
+    pub fn line(&self, index: usize) -> Option<(&str, BannerKind)> {
+        if index >= self.n {
+            return None;
+        }
+        Some((text_str(self.lines.get(index)?), *self.kinds.get(index)?))
+    }
+}
+
+/// The lines the safety banner starts from, with the same code the drawn banner is built from.
+/// `unplaced` is the inhibition areas the picture could not place and `clipped` the texts it cut,
+/// both facts of the drawn picture, and 0 where none is drawn. `reserved_header` is the layout
+/// that keeps a lost feed ahead of the notices of nets that were never configured.
+pub fn status_lines(
+    inp: &BannerInputs<'_>,
+    reserved_header: bool,
+    unplaced: u32,
+    clipped: u32,
+) -> StatusLines {
+    let mut stats = SafetyStats {
+        inhibitions_unplaced: unplaced,
+        text_clipped: clipped,
+        ..SafetyStats::default()
+    };
+    let mut b = Banner::new();
+    let mut tb = text_new();
+    let not_provided = collect_banner(&mut b, &mut tb, inp, &mut stats, reserved_header);
+    StatusLines {
+        lines: b.lines,
+        kinds: b.kinds,
+        n: b.n,
+        not_provided,
+        stats,
+    }
+}
+
+/// The text of the `NOT PROVIDED` status for the functions in `missing` (empty when none).
+pub fn not_provided_text(missing: u8) -> TextBuf {
+    let mut tb = text_new();
+    if missing != 0 {
+        not_provided_line(&mut tb, missing);
+    }
+    tb
+}
+
+/// Collects the banner's lines in priority order: the picture, the record, the nets, the probe,
+/// the feeds and the areas not drawn. Returns the functions not provided. `st` carries in the
+/// areas not placed and the texts cut, and out what the lines found.
+fn collect_banner(
+    b: &mut Banner,
+    tb: &mut TextBuf,
+    s: &BannerInputs<'_>,
+    st: &mut SafetyStats,
+    reserved_header: bool,
+) -> u8 {
+    match picture_state(s.newest_track_ns, s.now_ns, s.frozen_limit_ns) {
+        PictureState::TimeInconsistent => {
+            picture_time_inconsistent_line(tb);
+            banner_add(b, tb, BannerKind::TimeInconsistent, st);
+            st.time_inconsistent = true;
+        }
+        PictureState::Frozen { age_ns } => {
+            frozen_line(tb, age_ns);
+            banner_add(b, tb, BannerKind::Frozen, st);
+            st.frozen = true;
+        }
+        PictureState::Fresh => {}
+    }
+    let picture_lines = b.n;
+    let not_provided = collect_nets(b, tb, s, st);
+    if probe_degraded_line(tb, &s.probe) {
+        banner_add(b, tb, BannerKind::ProbeDegraded, st);
+        st.probe_lines += 1;
+    }
+    if probe_sua_line(tb, &s.probe) {
+        banner_add(b, tb, BannerKind::ProbeSua, st);
+        st.probe_lines += 1;
+    }
+    let mut promoted_lost_feed = false;
+    for (index, f) in s.feeds.iter().enumerate() {
+        if f.state != FeedState::Live {
+            feed_line(tb, f);
+            let kind = BannerKind::Feed(u8::try_from(index).unwrap_or(u8::MAX));
+            if reserved_header && !promoted_lost_feed && matches!(f.state, FeedState::Lost { .. }) {
+                // A collapsed preview keeps an actual feed loss ahead of unconfigured-net notices.
+                banner_insert(b, picture_lines, tb, kind, st);
+                promoted_lost_feed = true;
+            } else {
+                banner_add(b, tb, kind, st);
+            }
+            st.feeds_shown += 1;
+        }
+    }
+    if st.inhibitions_unplaced > 0 {
+        inhibition_areas_line(tb, st.inhibitions_unplaced);
+        banner_add(b, tb, BannerKind::InhibitionAreas, st);
+    }
+    // The record line comes last in the build (it counts the clips of every other line) and goes
+    // second in the banner.
+    if record_line(tb, s, st.text_clipped) {
+        banner_insert(b, picture_lines, tb, BannerKind::Record, st);
+        st.record_incomplete = true;
+    }
+    not_provided
+}
+
 fn build_inner(
     l: &mut DisplayList,
     proj: &Projection,
@@ -1644,61 +1880,8 @@ fn build_inner(
     }
 
     // The banner lines, in priority order: the picture, the record, nets, feeds, unplaced areas.
-    let mut b = Banner {
-        lines: [text_new(); MAX_BANNER_LINES],
-        n: 0,
-    };
-    match s.newest_track_ns {
-        // A track update dated after now is never "fresh": the clock or the data is wrong.
-        Some(t) if t > s.now_ns => {
-            picture_time_inconsistent_line(&mut tb);
-            banner_add(&mut b, &tb, stats);
-            stats.time_inconsistent = true;
-        }
-        newest => {
-            let age = newest.map(|t| s.now_ns.saturating_sub(t));
-            // An age equal to the limit is frozen; one nanosecond under it is not.
-            if age.is_none_or(|a| a >= s.frozen_limit_ns) {
-                frozen_line(&mut tb, age);
-                banner_add(&mut b, &tb, stats);
-                stats.frozen = true;
-            }
-        }
-    }
-    let picture_lines = b.n;
-    let not_provided = collect_nets(&mut b, &mut tb, s, stats);
-    if probe_degraded_line(&mut tb, &s.probe) {
-        banner_add(&mut b, &tb, stats);
-        stats.probe_lines += 1;
-    }
-    if probe_sua_line(&mut tb, &s.probe) {
-        banner_add(&mut b, &tb, stats);
-        stats.probe_lines += 1;
-    }
-    let mut promoted_lost_feed = false;
-    for f in s.feeds {
-        if f.state != FeedState::Live {
-            feed_line(&mut tb, f);
-            if reserved_header && !promoted_lost_feed && matches!(f.state, FeedState::Lost { .. }) {
-                // A collapsed preview keeps an actual feed loss ahead of unconfigured-net notices.
-                banner_insert(&mut b, picture_lines, &tb, stats);
-                promoted_lost_feed = true;
-            } else {
-                banner_add(&mut b, &tb, stats);
-            }
-            stats.feeds_shown += 1;
-        }
-    }
-    if stats.inhibitions_unplaced > 0 {
-        inhibition_areas_line(&mut tb, stats.inhibitions_unplaced);
-        banner_add(&mut b, &tb, stats);
-    }
-    // The record line comes last in the build (it counts the clips of every other line) and goes
-    // second in the banner.
-    if record_line(&mut tb, s, stats.text_clipped) {
-        banner_insert(&mut b, picture_lines, &tb, stats);
-        stats.record_incomplete = true;
-    }
+    let mut b = Banner::new();
+    let not_provided = collect_banner(&mut b, &mut tb, &s.inputs(), stats, reserved_header);
     draw_not_provided(l, proj, &mut tb, not_provided, stats, view)?;
     banner_draw(l, proj, &mut b, &mut tb, s.targets, stats, view)
 }
@@ -1887,15 +2070,12 @@ fn build_safety_with_header_placement(
             if !l.faulted {
                 let mut st = SafetyStats::default();
                 let mut tb = text_new();
-                let mut b = Banner {
-                    lines: [text_new(); MAX_BANNER_LINES],
-                    n: 0,
-                };
-                let not_provided = collect_nets(&mut b, &mut tb, s, &mut st);
+                let mut b = Banner::new();
+                let not_provided = collect_nets(&mut b, &mut tb, &s.inputs(), &mut st);
                 // Best effort, like the banner: the functions not provided stay named.
                 let _ = draw_not_provided(l, proj, &mut tb, not_provided, &mut st, view);
                 safety_display_error_line(&mut tb, &e);
-                banner_insert(&mut b, 0, &tb, &mut st);
+                banner_insert(&mut b, 0, &tb, BannerKind::Layout, &mut st);
                 // Best effort: a failure here leaves the list faulted, which the caller sees.
                 let _ = banner_draw(l, proj, &mut b, &mut tb, s.targets, &mut st, view);
             }

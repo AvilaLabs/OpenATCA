@@ -34,6 +34,10 @@ use std::time::Instant;
 
 use crate::stage_clock::{self, Stage};
 
+// The presentation frame the runtime publishes with each update (row w2-73).
+#[path = "presentation.rs"]
+mod presentation;
+
 const DEFAULT_SESSION_NAMESPACE: u16 = 1;
 const QUARANTINE_CLOCK_DOMAIN_ID: u32 = 1;
 /// C7 budget for one full-key search through the bounded (at most 8192-key) sorted view ledger.
@@ -635,6 +639,9 @@ pub struct RegionalRuntime {
     /// many in all.
     pending_row_first: Option<String>,
     pending_row_count: u64,
+    /// The presentation frame of the last update (row w2-73): derived from the update, never read
+    /// back by it, and not part of a checkpoint. Created by the first update.
+    presentation: Option<Box<presentation::Presentation>>,
 }
 
 /// The flight the ownership line follows: its gufi, the identity the data block shows it by, and
@@ -888,6 +895,9 @@ impl RegionalRuntime {
         rows.vec(RUNTIME, "runtime.observed", &self.observed);
         rows.vec(RUNTIME, "runtime.known_flights", &self.known_flights);
         rows.string(RUNTIME, "runtime.console_text", &self.console_text);
+        if let Some(p) = self.presentation.as_deref() {
+            p.memory_rows(rows);
+        }
         rows.fixed(
             RUNTIME,
             "runtime.quarantine_queue (inline array)",
@@ -952,6 +962,7 @@ impl RegionalRuntime {
             rejected_rows_unlisted: self.rejected_rows_unlisted,
             pending_row_first: self.pending_row_first.clone(),
             pending_row_count: self.pending_row_count,
+            presentation: None,
             profile: self.profile,
             cutoff_budget: self.cutoff_budget,
             selected_mode: self.selected_mode,
@@ -4212,6 +4223,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         rejected_rows_unlisted: 0,
         pending_row_first: None,
         pending_row_count: 0,
+        presentation: None,
         interaction: oa_display::interaction::interaction_new(),
         entry_audit: None,
         entry_stamp: crate::entry_audit::Stamp::default(),
@@ -5721,6 +5733,7 @@ fn apply_cutoff(
             );
             frame.phase_candidates_dropped = totals.dropped;
             frame.cutoff_audit = executed.audit;
+            runtime.assemble_presentation(&frame)?;
             Ok(Some(frame))
         }
         None => Ok(None),
@@ -9957,10 +9970,11 @@ mod memory_guard_tests {
         // aircraft (OA-CA-078): one u32 for each of the 16 track slots. Another 512 for the assigned
         // beacon code and its stamp (OA-FLT-083): the same 16 flight slots, each 32 bytes larger (816
         // to 848). The join's lists are reserved with the frame buffers at the first cutoff, so they
-        // are in neither count.
+        // are in neither count. Another 7,424 for the two lists the presentation frame reads, 64
+        // slots each (row w2-73): the conflict pairs in list order and the altitude marks.
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_617_184, 64, 8_617_120)
+            (8_624_608, 64, 8_624_544)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -10020,7 +10034,8 @@ mod memory_guard_tests {
         // 256 bytes more for the liveness stamp: 16 flight slots of 16 bytes (OA-REG-002). Another 64
         // for the conflict alert's list of untracked aircraft: 16 track slots of 4 bytes (OA-CA-078).
         // Another 512 for the beacon code and its stamp: 16 flight slots of 32 bytes (OA-FLT-083).
-        assert_eq!((reserved, prefaulted), (9_067_616, 9_067_552));
+        // Another 7,424 for the presentation frame's two lists (row w2-73).
+        assert_eq!((reserved, prefaulted), (9_075_040, 9_074_976));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="

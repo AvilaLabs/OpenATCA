@@ -834,6 +834,7 @@ technician = false
 [[message]]
 id = "MSG-064"
 text = " CLOCK MISMATCH - REPORT TO TECHNICIAN"
+template = "FEED {name} CLOCK MISMATCH - REPORT TO TECHNICIAN"
 condition = "a feed's clock disagrees with the picture's"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -848,6 +849,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-065"
 text = " COVERAGE LIMITED - REPORT TO TECHNICIAN"
+template = "FEED {name} COVERAGE LIMITED - REPORT TO TECHNICIAN"
 condition = "a feed covers less than the picture"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -862,6 +864,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-066"
 text = " DISCONNECTED - REPORT TO TECHNICIAN"
+template = "FEED {name} DISCONNECTED - REPORT TO TECHNICIAN"
 condition = "a feed is disconnected"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -876,6 +879,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-067"
 text = " HEALTH INCONSISTENT - REPORT TO TECHNICIAN"
+template = "FEED {name} HEALTH INCONSISTENT - REPORT TO TECHNICIAN"
 condition = "a feed's health report contradicts itself"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -890,6 +894,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-068"
 text = " LOST - REPORT TO TECHNICIAN, AGE "
+template = "FEED {name} LOST - REPORT TO TECHNICIAN, AGE {age}"
 condition = "a feed has sent nothing for longer than its limit"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -904,6 +909,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-069"
 text = " LOST >49D - REPORT TO TECHNICIAN"
+template = "FEED {name} LOST >49D - REPORT TO TECHNICIAN"
 condition = "a feed has been lost for more than 49 days"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -918,6 +924,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-070"
 text = " NO MESSAGE SEEN - REPORT TO TECHNICIAN"
+template = "FEED {name} NO MESSAGE SEEN - REPORT TO TECHNICIAN"
 condition = "a feed has never sent a message"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -932,6 +939,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-071"
 text = " SLOW - REPORT TO TECHNICIAN, AGE "
+template = "FEED {name} SLOW - REPORT TO TECHNICIAN, AGE {age}"
 condition = "a feed is slower than its limit"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -946,6 +954,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-072"
 text = " SLOW >49D - REPORT TO TECHNICIAN"
+template = "FEED {name} SLOW >49D - REPORT TO TECHNICIAN"
 condition = "a feed has been slow for more than 49 days"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -960,6 +969,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-073"
 text = " REJECTED - REPORT TO TECHNICIAN, COUNT "
+template = "FEED {name} REJECTED - REPORT TO TECHNICIAN, COUNT {count}"
 condition = "a feed's input is rejected"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -974,6 +984,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-074"
 text = "REG SUSPECT - REPORT TO TECHNICIAN, "
+template = "REG SUSPECT - REPORT TO TECHNICIAN, {name} {events}"
 condition = "a radar's registration is suspect"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -988,6 +999,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-075"
 text = "REG NOT CONVERGING - REPORT TO TECHNICIAN, "
+template = "REG NOT CONVERGING - REPORT TO TECHNICIAN, {name} {events}"
 condition = "a radar's registration does not converge"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1002,6 +1014,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-076"
 text = " DEGRADED: "
+template = "{net} DEGRADED: {detail}"
 condition = "a safety net is degraded"
 next_action = "the reason that follows names the technician"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1016,6 +1029,7 @@ why = "the line this text is part of always carries REPORT TO TECHNICIAN in its 
 [[message]]
 id = "MSG-077"
 text = " UNAVAILABLE: "
+template = "{net} UNAVAILABLE: {detail}"
 condition = "a safety net is unavailable"
 next_action = "the reason that follows names the technician"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1030,6 +1044,7 @@ why = "the line this text is part of always carries REPORT TO TECHNICIAN in its 
 [[message]]
 id = "MSG-078"
 text = " INHIBITED: "
+template = "{net} INHIBITED: {detail}"
 condition = "a safety net is inhibited on purpose"
 next_action = "none: not a failure"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1056,6 +1071,7 @@ technician = false
 [[message]]
 id = "MSG-080"
 text = "CA ACTIVE, "
+template = "CA ACTIVE, {count} ALERT{s?}"
 condition = "the conflict alert status line, running"
 next_action = "none: not a failure"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1069,6 +1085,7 @@ technician = false
 [[message]]
 id = "MSG-081"
 text = "CA DEGRADED - REPORT TO TECHNICIAN, "
+template = "CA DEGRADED - REPORT TO TECHNICIAN, {count} ALERT{s?}"
 condition = "the conflict alert status line, degraded"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1083,6 +1100,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-082"
 text = "CA INHIBITED, "
+template = "CA INHIBITED, {count} ALERT{s?}"
 condition = "the conflict alert status line, inhibited on purpose"
 next_action = "none: not a failure"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1109,6 +1127,7 @@ technician = false
 [[message]]
 id = "MSG-083"
 text = "CA UNAVAILABLE - REPORT TO TECHNICIAN, "
+template = "CA UNAVAILABLE - REPORT TO TECHNICIAN, {count} ALERT{s?}"
 condition = "the conflict alert status line, unavailable"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1123,6 +1142,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-084"
 text = "PICTURE FROZEN - REPORT TO TECHNICIAN, AGE "
+template = "PICTURE FROZEN - REPORT TO TECHNICIAN, AGE {age}"
 condition = "no track update within the freeze limit"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1165,6 +1185,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-087"
 text = "SAFETY RECORD INCOMPLETE - REPORT TO TECHNICIAN:"
+template = "SAFETY RECORD INCOMPLETE - REPORT TO TECHNICIAN:{counts}"
 condition = "the safety record lost events, suppressions or states"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1179,6 +1200,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-088"
 text = "INHIBITION AREAS NOT DRAWN - REPORT TO TECHNICIAN: "
+template = "INHIBITION AREAS NOT DRAWN - REPORT TO TECHNICIAN: {count}"
 condition = "inhibition areas do not fit the picture"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1193,6 +1215,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-089"
 text = "TARGETS UNDER BANNER - REPORT TO TECHNICIAN: "
+template = "TARGETS UNDER BANNER - REPORT TO TECHNICIAN: {count}"
 condition = "targets lie under the banner"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1221,6 +1244,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-091"
 text = "PROBE DEGRADED - REPORT TO TECHNICIAN: "
+template = "PROBE DEGRADED - REPORT TO TECHNICIAN: {count} PAIR{s?} NOT EVALUATED"
 condition = "the conflict probe left pairs unevaluated"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1276,6 +1300,7 @@ technician = false
 [[message]]
 id = "MSG-095"
 text = "SAFETY DISPLAY ERROR - REPORT TO TECHNICIAN: "
+template = "SAFETY DISPLAY ERROR - REPORT TO TECHNICIAN: {code}"
 condition = "the safety display could not be built"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -1318,6 +1343,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-097"
 text = "NOT PROVIDED - REPORT TO TECHNICIAN: "
+template = "NOT PROVIDED - REPORT TO TECHNICIAN: {functions}"
 condition = "this build provides none of the named functions"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
@@ -6866,6 +6892,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 [[message]]
 id = "MSG-511"
 text = "REG NOTICES +"
+template = "REG NOTICES +{radars} MORE RADARS - REPORT TO TECHNICIAN"
 condition = "more radars have registration notices than the scope has room for"
 next_action = "the ending of the line carries the step"
 source = "crates/oa-display/src/core/safety.rs"
@@ -7201,6 +7228,102 @@ next_action = "the text names the role needed"
 source = "tools/oa-regional-session/src/alert_control.rs"
 failure = true
 in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-551"
+text = "DATA BLOCK +{count} NOT PLACED"
+condition = "data blocks are left off the scope for want of room"
+next_action = "none: not a failure"
+source = "crates/oa-display/src/core/status_strip.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-552"
+text = "DATA BLOCK +{count} DECLUTTERED"
+condition = "data blocks are placed shortened"
+next_action = "none: not a failure"
+source = "crates/oa-display/src/core/status_strip.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-553"
+text = "ADV"
+template = "ADV {first}/{second}"
+condition = "a conflict alert row of the list: the grade word, the two aircraft, a ? when any doubt is set and a tag when the pair is not drawn"
+next_action = "none: not a failure"
+source = "crates/oa-ca/src/grade.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-554"
+text = "CAUT"
+template = "CAUT {first}/{second}"
+condition = "a conflict alert row of the list: the grade word, the two aircraft, a ? when any doubt is set and a tag when the pair is not drawn"
+next_action = "none: not a failure"
+source = "crates/oa-ca/src/grade.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-555"
+text = "WARN"
+template = "WARN {first}/{second}"
+condition = "a conflict alert row of the list: the grade word, the two aircraft, a ? when any doubt is set and a tag when the pair is not drawn"
+next_action = "none: not a failure"
+source = "crates/oa-ca/src/grade.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-556"
+text = "CAUTION"
+template = "{aircraft} CAUTION{tail?}"
+condition = "a terrain alert row of the list: the aircraft, this state word, a ? when any doubt is set and a tag when the alert cannot be marked"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/surveillance.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-557"
+text = "WARNING"
+template = "{aircraft} WARNING{tail?}"
+condition = "a terrain alert row of the list: the aircraft, this state word, a ? when any doubt is set and a tag when the alert cannot be marked"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/surveillance.rs"
+failure = false
+in_text = false
 changed = false
 no_action = false
 held = false

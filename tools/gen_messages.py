@@ -41,6 +41,11 @@ KINDS = {
     # A literal alone on its line: the arms of a function that gives a reason as text. Only prose of three
     # words or more, with no tab, newline or leading brace, counts.
     "bare": re.compile(r'^\s*(?:[(\w_,\s)]*=>\s*)?"([^"\\\t\n{][^"\\\t\n]*\s[^"\\\t\n]*\s[^"\\\t\n]*)"(?:\.[a-z_]+\(\))?[,;)]*\s*$', re.M),
+    # A counted notice: the words before and after a number, one text with the number as `{count}`.
+    "counted": re.compile(r'\bcounted_notice\(\s*"([^"]*)",\s*\w+,\s*"([^"]*)"\s*\)'),
+    # The word that starts a row of the conflict list, and the state words of the terrain list.
+    "grade_word": re.compile(r'\bGrade::\w+\s*=>\s*"(ADV|CAUT|WARN)"'),
+    "msaw_word": re.compile(r'\bMarkerState::\w+\s*=>\s*"(CAUTION|WARNING)"'),
     "limit": re.compile(r'"((?:ACTION LIMIT|PRESENTATION WINDOW FULL|JOURNAL FULL)[^"]*)"'),
 }
 
@@ -53,11 +58,13 @@ SOURCES = {
     D + "console.rs": ("err",),
     D + "ctl_tools.rs": ("err",),
     D + "safety.rs": ("push", "arm", "const"),
-    D + "status_strip.rs": ("arm",),
+    D + "status_strip.rs": ("arm", "counted"),
+    "crates/oa-ca/src/grade.rs": ("grade_word",),
     D + "status_area.rs": ("arm",),
     D + "ownership.rs": ("push",),
     D + "traffic.rs": ("push", "const"),
     "crates/oa-safety/src/net.rs": ("arm",),
+    S + "surveillance.rs": ("msaw_word",),
     S + "operator.rs": ("refusal", "err", "ok_or", "notice", "limit", "bare", "const"),
     S + "operator_journal.rs": ("err", "ok_or"),
     S + "entry_audit.rs": ("const",),
@@ -108,6 +115,8 @@ def literals(root):
         for kind in kinds:
             for match in KINDS[kind].finditer(body):
                 text = re.sub(r"\\\n\s*", "", match.group(1))
+                if kind == "counted":
+                    text = match.group(1) + "{count}" + match.group(2)
                 found.setdefault((source, text), kind)
     return found
 
@@ -118,6 +127,19 @@ def load(root):
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise MessageError(f"cannot read {TABLE}: {error}") from error
     return data.get("message", []), data.get("label", [])
+
+
+def template_problems(where, text, template):
+    """A template is the words of the row's text with a `{name}` where the engine puts a variable part
+    (`{name?}` when it may be empty): the words are the row's, none are added or changed."""
+    if not isinstance(template, str) or not template.strip():
+        return [f"{where}: template must be a text"]
+    pieces = re.split(r"\{[^{}]*\}", template)
+    if len(pieces) < 2:
+        return [f"{where}: a template has a {{name}} placeholder"]
+    if not any(text.strip() in piece for piece in pieces):
+        return [f"{where}: the words of the row's text are not in its template"]
+    return []
 
 
 def check(root, rows, labels):
@@ -138,6 +160,9 @@ def check(root, rows, labels):
         if row["id"] in seen_ids:
             problems.append(f"{where}: id is repeated")
         seen_ids.add(row["id"])
+        template = row.get("template")
+        if template is not None:
+            problems.extend(template_problems(where, row["text"], template))
         key = (row["source"], row["text"])
         if key in seen_keys:
             problems.append(f"{where}: text is repeated in {row['source']}")
@@ -208,7 +233,7 @@ def render(rows):
     ]
     for r in rows:
         lines.append(
-            f"| {r['id']} | `{cell(r['text'])}` | {cell(r['condition'])} | {cell(r['next_action'])}{' (held: ' + cell(r['why']) + ')' if r['held'] else ''} | `{r['source']}` |"
+            f"| {r['id']} | `{cell(r.get('template', r['text']))}` | {cell(r['condition'])} | {cell(r['next_action'])}{' (held: ' + cell(r['why']) + ')' if r['held'] else ''} | `{r['source']}` |"
         )
     return "\n".join(lines) + "\n"
 

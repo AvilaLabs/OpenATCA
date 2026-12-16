@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-006",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If a field the engine does not hold were sent as a default, a display would draw it as a fact: a zero altitude, a zero velocity or an empty coast list would read as true and a controller could act on it."
+}

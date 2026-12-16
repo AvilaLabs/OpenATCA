@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-549 texts, 507 of them failures or refusals: 138 already named a next action, 359 changed to name one (202 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+556 texts, 507 of them failures or refusals: 138 already named a next action, 359 changed to name one (202 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -72,42 +72,42 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-061 | `SEP needs two different targets` | SEP has the same target twice | the text says what to give | `crates/oa-display/src/core/ctl_tools.rs` |
 | MSG-062 | `SEP table full (4 readouts): CLEAR SEP first` | a fifth SEP readout is asked for | the text says to CLEAR SEP | `crates/oa-display/src/core/ctl_tools.rs` |
 | MSG-063 | `TRAIL must be 0 to 10` | TRAIL is outside its range | the text gives the range | `crates/oa-display/src/core/ctl_tools.rs` |
-| MSG-064 | ` CLOCK MISMATCH - REPORT TO TECHNICIAN` | a feed's clock disagrees with the picture's | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-065 | ` COVERAGE LIMITED - REPORT TO TECHNICIAN` | a feed covers less than the picture | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-066 | ` DISCONNECTED - REPORT TO TECHNICIAN` | a feed is disconnected | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-067 | ` HEALTH INCONSISTENT - REPORT TO TECHNICIAN` | a feed's health report contradicts itself | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-068 | ` LOST - REPORT TO TECHNICIAN, AGE ` | a feed has sent nothing for longer than its limit | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-069 | ` LOST >49D - REPORT TO TECHNICIAN` | a feed has been lost for more than 49 days | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-070 | ` NO MESSAGE SEEN - REPORT TO TECHNICIAN` | a feed has never sent a message | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-071 | ` SLOW - REPORT TO TECHNICIAN, AGE ` | a feed is slower than its limit | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-072 | ` SLOW >49D - REPORT TO TECHNICIAN` | a feed has been slow for more than 49 days | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-073 | ` REJECTED - REPORT TO TECHNICIAN, COUNT ` | a feed's input is rejected | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-074 | `REG SUSPECT - REPORT TO TECHNICIAN, ` | a radar's registration is suspect | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-075 | `REG NOT CONVERGING - REPORT TO TECHNICIAN, ` | a radar's registration does not converge | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-076 | ` DEGRADED: ` | a safety net is degraded | the reason that follows names the technician | `crates/oa-display/src/core/safety.rs` |
-| MSG-077 | ` UNAVAILABLE: ` | a safety net is unavailable | the reason that follows names the technician | `crates/oa-display/src/core/safety.rs` |
-| MSG-078 | ` INHIBITED: ` | a safety net is inhibited on purpose | none: not a failure | `crates/oa-display/src/core/safety.rs` |
+| MSG-064 | `FEED {name} CLOCK MISMATCH - REPORT TO TECHNICIAN` | a feed's clock disagrees with the picture's | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-065 | `FEED {name} COVERAGE LIMITED - REPORT TO TECHNICIAN` | a feed covers less than the picture | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-066 | `FEED {name} DISCONNECTED - REPORT TO TECHNICIAN` | a feed is disconnected | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-067 | `FEED {name} HEALTH INCONSISTENT - REPORT TO TECHNICIAN` | a feed's health report contradicts itself | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-068 | `FEED {name} LOST - REPORT TO TECHNICIAN, AGE {age}` | a feed has sent nothing for longer than its limit | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-069 | `FEED {name} LOST >49D - REPORT TO TECHNICIAN` | a feed has been lost for more than 49 days | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-070 | `FEED {name} NO MESSAGE SEEN - REPORT TO TECHNICIAN` | a feed has never sent a message | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-071 | `FEED {name} SLOW - REPORT TO TECHNICIAN, AGE {age}` | a feed is slower than its limit | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-072 | `FEED {name} SLOW >49D - REPORT TO TECHNICIAN` | a feed has been slow for more than 49 days | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-073 | `FEED {name} REJECTED - REPORT TO TECHNICIAN, COUNT {count}` | a feed's input is rejected | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-074 | `REG SUSPECT - REPORT TO TECHNICIAN, {name} {events}` | a radar's registration is suspect | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-075 | `REG NOT CONVERGING - REPORT TO TECHNICIAN, {name} {events}` | a radar's registration does not converge | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-076 | `{net} DEGRADED: {detail}` | a safety net is degraded | the reason that follows names the technician | `crates/oa-display/src/core/safety.rs` |
+| MSG-077 | `{net} UNAVAILABLE: {detail}` | a safety net is unavailable | the reason that follows names the technician | `crates/oa-display/src/core/safety.rs` |
+| MSG-078 | `{net} INHIBITED: {detail}` | a safety net is inhibited on purpose | none: not a failure | `crates/oa-display/src/core/safety.rs` |
 | MSG-079 | ` RUNNING` | a safety net runs | none: not a failure | `crates/oa-display/src/core/safety.rs` |
-| MSG-080 | `CA ACTIVE, ` | the conflict alert status line, running | none: not a failure | `crates/oa-display/src/core/safety.rs` |
-| MSG-081 | `CA DEGRADED - REPORT TO TECHNICIAN, ` | the conflict alert status line, degraded | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-082 | `CA INHIBITED, ` | the conflict alert status line, inhibited on purpose | none: not a failure | `crates/oa-display/src/core/safety.rs` |
+| MSG-080 | `CA ACTIVE, {count} ALERT{s?}` | the conflict alert status line, running | none: not a failure | `crates/oa-display/src/core/safety.rs` |
+| MSG-081 | `CA DEGRADED - REPORT TO TECHNICIAN, {count} ALERT{s?}` | the conflict alert status line, degraded | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-082 | `CA INHIBITED, {count} ALERT{s?}` | the conflict alert status line, inhibited on purpose | none: not a failure | `crates/oa-display/src/core/safety.rs` |
 | MSG-514 | `CA STARTING` | the conflict alert status line, before the net's first scan has completed | none: not a failure, the line becomes CA ACTIVE when the first scan completes | `crates/oa-display/src/core/safety.rs` |
-| MSG-083 | `CA UNAVAILABLE - REPORT TO TECHNICIAN, ` | the conflict alert status line, unavailable | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-084 | `PICTURE FROZEN - REPORT TO TECHNICIAN, AGE ` | no track update within the freeze limit | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-083 | `CA UNAVAILABLE - REPORT TO TECHNICIAN, {count} ALERT{s?}` | the conflict alert status line, unavailable | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-084 | `PICTURE FROZEN - REPORT TO TECHNICIAN, AGE {age}` | no track update within the freeze limit | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-085 | `PICTURE FROZEN, NO TRACK UPDATE - REPORT TO TECHNICIAN` | the picture froze with no track update ever seen | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-086 | `PICTURE TIME INCONSISTENT - REPORT TO TECHNICIAN` | the picture's times contradict each other | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-087 | `SAFETY RECORD INCOMPLETE - REPORT TO TECHNICIAN:` | the safety record lost events, suppressions or states | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-088 | `INHIBITION AREAS NOT DRAWN - REPORT TO TECHNICIAN: ` | inhibition areas do not fit the picture | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-089 | `TARGETS UNDER BANNER - REPORT TO TECHNICIAN: ` | targets lie under the banner | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-087 | `SAFETY RECORD INCOMPLETE - REPORT TO TECHNICIAN:{counts}` | the safety record lost events, suppressions or states | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-088 | `INHIBITION AREAS NOT DRAWN - REPORT TO TECHNICIAN: {count}` | inhibition areas do not fit the picture | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-089 | `TARGETS UNDER BANNER - REPORT TO TECHNICIAN: {count}` | targets lie under the banner | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-090 | ` MORE STATES NOT SHOWN - REPORT TO TECHNICIAN` | the banner has no room for the last states | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-091 | `PROBE DEGRADED - REPORT TO TECHNICIAN: ` | the conflict probe left pairs unevaluated | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-091 | `PROBE DEGRADED - REPORT TO TECHNICIAN: {count} PAIR{s?} NOT EVALUATED` | the conflict probe left pairs unevaluated | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-092 | `PROBE: SUA` | special-use volumes are not loaded or held inactive | the not-loaded part of the line names the technician | `crates/oa-display/src/core/safety.rs` |
 | MSG-093 | ` NOT LOADED - REPORT TO TECHNICIAN (` | special-use volumes were not loaded | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-094 | ` INACTIVE (` | special-use areas are held inactive | none: not a failure | `crates/oa-display/src/core/safety.rs` |
-| MSG-095 | `SAFETY DISPLAY ERROR - REPORT TO TECHNICIAN: ` | the safety display could not be built | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-095 | `SAFETY DISPLAY ERROR - REPORT TO TECHNICIAN: {code}` | the safety display could not be built | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-096 | `SURVEILLANCE LOST` | no surveillance reaches the picture | the line directly under the word carries the step | `crates/oa-display/src/core/safety.rs` |
 | MSG-513 | `REPORT TO TECHNICIAN` | no surveillance reaches the picture (the line under the SURVEILLANCE LOST word) | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-097 | `NOT PROVIDED - REPORT TO TECHNICIAN: ` | this build provides none of the named functions | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-097 | `NOT PROVIDED - REPORT TO TECHNICIAN: {functions}` | this build provides none of the named functions | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-098 | `MODE FLIGHT DATA ONLY \| FUSION OFF` | the scope shows flight data without surveillance | none: not a failure | `crates/oa-display/src/core/status_strip.rs` |
 | MSG-099 | `MODE SURVEILLANCE \| FUSION OFF` | the scope shows surveillance without fusion | none: not a failure | `crates/oa-display/src/core/status_strip.rs` |
 | MSG-100 | `MODE FLIGHT DATA ONLY \| SURVEILLANCE LOST \| FUSION OFF - REPORT TO TECHNICIAN` | the scope shows flight data only because surveillance is lost | REPORT TO TECHNICIAN | `crates/oa-display/src/core/status_strip.rs` |
@@ -521,7 +521,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-508 | `the relief offered at unit {} is to {}, not {}; enter ACCEPT RELIEF {} {}` | ACCEPT RELIEF names a controller other than the one offered the relief | enter ACCEPT RELIEF with the offered controller | `crates/oa-relief/src/core/signin.rs` |
 | MSG-509 | `the relief offered at unit {} timed out; enter RELIEF {} {} again` | ACCEPT RELIEF is entered after the offer's five minutes | enter RELIEF again | `crates/oa-relief/src/core/signin.rs` |
 | MSG-510 | `TERRAIN NOT LOADED - REPORT TO TECHNICIAN` | terrain tiles were not loaded: refused at setup or needed by an aircraft and missing (the standing notice carries the number of tiles) | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-511 | `REG NOTICES +` | more radars have registration notices than the scope has room for | the ending of the line carries the step | `crates/oa-display/src/core/safety.rs` |
+| MSG-511 | `REG NOTICES +{radars} MORE RADARS - REPORT TO TECHNICIAN` | more radars have registration notices than the scope has room for | the ending of the line carries the step | `crates/oa-display/src/core/safety.rs` |
 | MSG-512 | ` MORE RADARS - REPORT TO TECHNICIAN` | more radars have registration notices than the scope has room for | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-515 | `{verb} takes unit 1 to {positions}` | the unit of a sign-in entry is not one of the positions of a demo of more than two | the text gives the units | `crates/oa-relief/src/core/signin.rs` |
 | MSG-516 | `the position must be unit 1 or 2` | the unit of a sign-in entry is not 1 or 2 | the text gives the units | `crates/oa-relief/src/core/signin.rs` |
@@ -547,6 +547,13 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-548 | `the aircraft inhibit table is full; REPORT TO TECHNICIAN` | the table of aircraft inhibits has no room (a capacity fault) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/alert_control.rs` |
 | MSG-549 | `the facility policy sets a duration limit on this net; REPORT TO TECHNICIAN` | a terrain inhibit has no end but the policy sets a limit on the net (a configuration gap) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/alert_control.rs` |
 | MSG-550 | `only the facility manager (configure role) may inhibit all terrain warning; role is {role:?}` | a principal without the configure role inhibits the whole terrain warning function | the text names the role needed | `tools/oa-regional-session/src/alert_control.rs` |
+| MSG-551 | `DATA BLOCK +{count} NOT PLACED` | data blocks are left off the scope for want of room | none: not a failure | `crates/oa-display/src/core/status_strip.rs` |
+| MSG-552 | `DATA BLOCK +{count} DECLUTTERED` | data blocks are placed shortened | none: not a failure | `crates/oa-display/src/core/status_strip.rs` |
+| MSG-553 | `ADV {first}/{second}` | a conflict alert row of the list: the grade word, the two aircraft, a ? when any doubt is set and a tag when the pair is not drawn | none: not a failure | `crates/oa-ca/src/grade.rs` |
+| MSG-554 | `CAUT {first}/{second}` | a conflict alert row of the list: the grade word, the two aircraft, a ? when any doubt is set and a tag when the pair is not drawn | none: not a failure | `crates/oa-ca/src/grade.rs` |
+| MSG-555 | `WARN {first}/{second}` | a conflict alert row of the list: the grade word, the two aircraft, a ? when any doubt is set and a tag when the pair is not drawn | none: not a failure | `crates/oa-ca/src/grade.rs` |
+| MSG-556 | `{aircraft} CAUTION{tail?}` | a terrain alert row of the list: the aircraft, this state word, a ? when any doubt is set and a tag when the alert cannot be marked | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |
+| MSG-557 | `{aircraft} WARNING{tail?}` | a terrain alert row of the list: the aircraft, this state word, a ? when any doubt is set and a tag when the alert cannot be marked | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |
 | MSG-532 | `audit chain stopped; a failed write could not be rolled back; REPORT TO TECHNICIAN` | an append after one whose rollback failed: the log could not be cut back to its last whole record, so it holds a partial or extra record and no later entry is taken; each refused entry is counted as lost | REPORT TO TECHNICIAN | `crates/oa-audit-log/src/shell/mod.rs` |
 | MSG-533 | `audit chain bookkeeping is full; REPORT TO TECHNICIAN` | the session writes more audit files than its loss bookkeeping can hold and every one has entries lost that are not yet on its chain; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
 | MSG-534 | `audit chain path is relative or holds .. where nothing exists yet; REPORT TO TECHNICIAN` | the audit file's path is relative or has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |

@@ -33,6 +33,7 @@ members = [
     "crates/oa-display",
     "crates/oa-workstation",
     "crates/oa-display-present",
+    "crates/oa-display-interface",
     "crates/oa-track-core",
     "crates/oa-demo-engine",
     "crates/oa-pilot-sim",

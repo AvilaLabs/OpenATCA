@@ -1,0 +1,442 @@
+//! The presentation frame as plain data: the header and the six sections of
+//! `docs/interface/PRESENTATION_FRAME.md`. Nothing here decides anything; the engine fills it and
+//! a display reads it.
+
+use crate::text::Text;
+use alloc::vec::Vec;
+
+/// The interface major version this crate writes and reads. A frame of another major version is
+/// refused whole.
+pub const INTERFACE_MAJOR: u16 = 1;
+/// The interface minor version this crate writes. A frame of a higher minor is read: what this
+/// version does not know is skipped by the rules of the specification.
+pub const INTERFACE_MINOR: u16 = 0;
+
+/// Section tags.
+pub const SECTION_TRACKS: u16 = 1;
+pub const SECTION_FLIGHTS: u16 = 2;
+pub const SECTION_ALERTS: u16 = 3;
+pub const SECTION_STATUS: u16 = 4;
+pub const SECTION_LISTS: u16 = 5;
+pub const SECTION_ENTRIES: u16 = 6;
+pub const SECTION_ROUTES: u16 = 7;
+
+/// Whether this version marks the section `tag` required: a display that does not know a required
+/// section refuses the frame. Tracks, alerts, status and entry results are required; flight data,
+/// the lists and the routes are not.
+pub const fn section_required(tag: u16) -> bool {
+    matches!(
+        tag,
+        SECTION_TRACKS | SECTION_ALERTS | SECTION_STATUS | SECTION_ENTRIES
+    )
+}
+
+/// Frame header fields the engine states; the lengths, the section count and the digest are
+/// written by the encoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub major: u16,
+    pub minor: u16,
+    /// SHA-256 of the engine build text.
+    pub build_id: [u8; 32],
+    /// SHA-256 of the adaptation the engine runs on.
+    pub adaptation: [u8; 32],
+    /// The engine's update number: one more for each frame.
+    pub sequence: u64,
+    /// The engine time of the update, nanoseconds since the Unix epoch.
+    pub engine_time_ns: i64,
+}
+
+impl Default for Header {
+    fn default() -> Self {
+        Self {
+            major: INTERFACE_MAJOR,
+            minor: INTERFACE_MINOR,
+            build_id: [0; 32],
+            adaptation: [0; 32],
+            sequence: 0,
+            engine_time_ns: 0,
+        }
+    }
+}
+
+/// `TrackRecord::key_kind`: the key is an aircraft address.
+pub const KEY_ADDRESS: u8 = 0;
+/// `TrackRecord::key_kind`: the key is a radar handle, with no confirmed address.
+pub const KEY_RADAR_HANDLE: u8 = 1;
+
+/// `TrackRecord::altitude_kind`: no altitude is known.
+pub const ALT_UNKNOWN: u8 = 0;
+/// `TrackRecord::altitude_kind`: the aircraft reported it.
+pub const ALT_REPORTED: u8 = 1;
+
+/// `TrackRecord::beacon_state`: the track holds no code.
+pub const BEACON_NONE: u8 = 0;
+/// A code given within the engine's code age limit, with no disagreement between sources.
+pub const BEACON_CURRENT: u8 = 1;
+/// A code last given longer ago than the limit.
+pub const BEACON_STALE: u8 = 2;
+/// Two sources gave codes at odds at one time: no code is held as known.
+pub const BEACON_CONFLICT: u8 = 3;
+
+/// `TrackRecord::source_mix` when the engine does not state which sources built the track: the
+/// tracker keeps no per-track source set.
+pub const SOURCE_MIX_NOT_PROVIDED: u8 = 0xFF;
+/// `TrackRecord::east_mmps`, `north_mmps` and `vertical_rate_fpm` when the engine states none (a
+/// first report has no velocity; a track with no altitude has no rate).
+pub const NOT_PROVIDED_I32: i32 = i32::MIN;
+/// `TrackRecord::r95_mm` when the engine states none (a first report has no radius).
+pub const R95_NOT_PROVIDED: u32 = u32::MAX;
+
+/// `TrackRecord::beacon_code` when the track has none: the code is four octal digits, so this
+/// value is no code.
+pub const NO_BEACON_CODE: u16 = 0xFFFF;
+/// `TrackRecord::meas_age_ms` when the age is not known.
+pub const AGE_UNKNOWN: u32 = u32::MAX;
+
+/// `TrackRecord::doubt` bits. Bits 0 to 15 are the scope's own target flags, bit for bit, so the
+/// scope and the frame say the same of a track; the engine sets each from what it holds.
+pub const DOUBT_COAST: u32 = 1 << 0;
+pub const DOUBT_UNCERTAIN: u32 = 1 << 1;
+/// Two callsigns were heard for the address at one instant.
+pub const DOUBT_CALLSIGN_CONFLICT: u32 = 1 << 2;
+pub const DOUBT_RADAR_DISAGREES: u32 = 1 << 3;
+pub const DOUBT_MOVE_UNCONFIRMED: u32 = 1 << 4;
+pub const DOUBT_IDENTITY_UNCONFIRMED: u32 = 1 << 5;
+pub const DOUBT_LOW_QUALITY: u32 = 1 << 6;
+pub const DOUBT_ON_GROUND: u32 = 1 << 7;
+pub const DOUBT_GROUND_UNKNOWN: u32 = 1 << 8;
+pub const DOUBT_FLIGHT_PLAN: u32 = 1 << 9;
+pub const DOUBT_MEASUREMENT_OLD: u32 = 1 << 10;
+pub const DOUBT_MEASUREMENT_AGE_UNKNOWN: u32 = 1 << 11;
+pub const DOUBT_CA_INHIBITED: u32 = 1 << 12;
+pub const DOUBT_DUPLICATE_CODE: u32 = 1 << 13;
+/// Two sources gave codes at odds: the track may be two aircraft (the scope's `T_TWO_AIRCRAFT`).
+pub const DOUBT_TWO_AIRCRAFT: u32 = 1 << 14;
+/// The conflict alert held the track's 95 percent radius to its cap (the scope's `RCAP`).
+pub const DOUBT_RCAP: u32 = 1 << 15;
+/// The track was reacquired after a gap.
+pub const DOUBT_REACQUIRED: u32 = 1 << 16;
+/// The tracker's radar fusion split the track between radars.
+pub const DOUBT_RADARS_SPLIT: u32 = 1 << 17;
+/// The record is a first report: an aircraft the tracker has not yet confirmed.
+pub const DOUBT_FIRST_REPORT: u32 = 1 << 18;
+/// The bits of 7, 8, 9, 12 and 13 (ground, flight plan, CA inhibited, duplicate code) and 2 (callsign
+/// conflict) are the scope's, which a profile that draws no scope does not make: the engine did
+/// not state them for this track.
+pub const DOUBT_SCOPE_BITS_NOT_PROVIDED: u32 = 1 << 31;
+
+/// One displayed track. Section 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrackRecord {
+    pub key: u32,
+    pub key_kind: u8,
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    /// [`NO_ALTITUDE`] when altitude_kind is [`ALT_UNKNOWN`].
+    pub altitude_ft: i32,
+    pub altitude_kind: u8,
+    pub east_mmps: i32,
+    pub north_mmps: i32,
+    pub vertical_rate_fpm: i32,
+    /// The callsign, padded with spaces; all spaces when none is known.
+    pub callsign: [u8; 8],
+    pub beacon_code: u16,
+    /// The beacon code's state as the scope's data block reads it.
+    pub beacon_state: u8,
+    /// Bit set of the sources the track was built from; 0 when the engine does not say.
+    pub source_mix: u8,
+    pub doubt: u32,
+    pub r95_mm: u32,
+    pub meas_age_ms: u32,
+}
+
+/// `FlightRecord::join`: the plan is not joined to a track.
+pub const JOIN_NONE: u8 = 0;
+/// The plan is joined by the aircraft address.
+pub const JOIN_ADDRESS: u8 = 1;
+/// The plan is joined by an assigned beacon code the position check confirmed.
+pub const JOIN_CODE_CONFIRMED: u8 = 2;
+/// The plan is joined by an assigned beacon code not yet confirmed.
+pub const JOIN_CODE_UNCONFIRMED: u8 = 3;
+
+/// `FlightRecord::altitude` value when no altitude is stated.
+pub const NO_ALTITUDE: i32 = i32::MIN;
+
+/// One flight with its plan data. Section 2. Its route and estimate are in section 7.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlightRecord {
+    /// The address of the track the flight is joined to, 0 for none.
+    pub key: u32,
+    pub gufi: [u8; 16],
+    pub callsign: [u8; 8],
+    pub join: u8,
+    pub plan_state: u8,
+    pub assigned_ft: i32,
+    pub interim_ft: i32,
+    pub departure: [u8; 12],
+    pub destination: [u8; 12],
+    pub owner: [u8; 8],
+    pub handoff_state: u8,
+    pub handoff_from: [u8; 8],
+    pub handoff_to: [u8; 8],
+    pub handoff_accepted_by: [u8; 8],
+    /// 1 when a point-out is open for the flight.
+    pub pointout: u8,
+    /// The flight view's own doubt bits: a set bit means that field is known to be unknown.
+    pub doubt: u8,
+}
+
+/// `AlertRecord::net` values.
+pub const NET_CONFLICT_ALERT: u8 = 0;
+pub const NET_TERRAIN: u8 = 1;
+pub const NET_MODE_C_INTRUDER: u8 = 2;
+pub const NET_CONFLICT_PROBE: u8 = 3;
+pub const NET_LEVEL_BUST: u8 = 4;
+pub const NET_ROUTE_CONFORMANCE: u8 = 5;
+pub const NET_FINAL_MONITOR: u8 = 6;
+pub const NET_WAKE_CUE: u8 = 7;
+pub const NET_CONVERGING_RUNWAY: u8 = 8;
+pub const NET_SPECIAL_USE_AIRSPACE: u8 = 9;
+
+/// `AlertRecord::ack`: not acknowledged.
+pub const ACK_UNACKNOWLEDGED: u8 = 0;
+/// Acknowledged by a controller.
+pub const ACK_ACKNOWLEDGED: u8 = 1;
+/// Suppressed by a controller: still open, still in the list.
+pub const ACK_SUPPRESSED: u8 = 2;
+
+/// `AlertRecord::flags`, `StatusRecord::flags`: the engine marks the item required, and a
+/// display may not drop, merge or reorder it.
+pub const FLAG_REQUIRED: u8 = 1;
+
+/// `AlertRecord::margin` when there is no time to loss or margin to state.
+pub const NO_MARGIN: i32 = i32::MIN;
+
+/// One open alert. Section 3.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AlertRecord {
+    pub net: u8,
+    /// With `key_b`, `net` and `start_ns`: the alert's identity, which holds for its whole life.
+    pub key_a: u32,
+    pub key_b: u32,
+    pub start_ns: i64,
+    /// 0 for a net without grades, else 1 (least) to 3 (most urgent).
+    pub grade: u8,
+    pub ack: u8,
+    pub flags: u8,
+    /// The place of the alert in the engine's one order, 0 first.
+    pub rank: u16,
+    /// The aircraft the alert marks on the scope, 0 for none.
+    pub mark_a: u32,
+    pub mark_b: u32,
+    /// Time to loss, or the margin the net states; the unit is the net's (the specification).
+    pub margin: i32,
+    /// The message number of the text, 0 when the text has none.
+    pub msg: u16,
+    /// The third part of the identity for the nets that need one (the final monitor's second
+    /// runway); 0 for the others.
+    pub key_c: u32,
+    pub text: Text,
+}
+
+/// `StatusRecord::kind` values.
+pub const STATUS_FROZEN: u8 = 1;
+pub const STATUS_TIME_INCONSISTENT: u8 = 2;
+pub const STATUS_RECORD_INCOMPLETE: u8 = 3;
+pub const STATUS_NET: u8 = 4;
+pub const STATUS_NET_ALSO: u8 = 5;
+pub const STATUS_PROBE_DEGRADED: u8 = 6;
+pub const STATUS_PROBE_SUA: u8 = 7;
+pub const STATUS_FEED: u8 = 8;
+pub const STATUS_SURVEILLANCE_LOST: u8 = 9;
+pub const STATUS_RAW_FALLBACK: u8 = 10;
+pub const STATUS_LOG_STOPPED: u8 = 11;
+pub const STATUS_LOG_BEHIND: u8 = 12;
+pub const STATUS_INHIBIT: u8 = 13;
+pub const STATUS_CAPACITY: u8 = 14;
+pub const STATUS_NOT_PROVIDED: u8 = 15;
+pub const STATUS_ALERT_END_NOT_AUDITED: u8 = 16;
+pub const STATUS_POINTOUT_NOT_RECORDED: u8 = 17;
+pub const STATUS_MODE: u8 = 18;
+pub const STATUS_ISR: u8 = 19;
+
+/// `StatusRecord::next_step`: the text states no next step.
+pub const STEP_NONE: u8 = 0;
+/// The controller reports to the technician.
+pub const STEP_REPORT_TO_TECHNICIAN: u8 = 1;
+
+/// One standing status. Section 4.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatusRecord {
+    /// The place in the engine's ranking of the statuses, 0 first.
+    pub rank: u16,
+    pub kind: u8,
+    /// Which net, feed or notice of the kind this is.
+    pub subject: u8,
+    pub flags: u8,
+    pub next_step: u8,
+    pub msg: u16,
+    pub text: Text,
+}
+
+/// `ListRow::state` when the engine does not provide the list in this run (the list has no source
+/// in the profile): the one row of the list says so, and no other row of it follows.
+pub const LIST_STATE_NOT_PROVIDED: u8 = 0xFF;
+
+/// `ListRow::list` values.
+pub const LIST_HOLD: u8 = 1;
+pub const LIST_SECTOR: u8 = 2;
+pub const LIST_SIGN_IN: u8 = 3;
+pub const LIST_SUA: u8 = 4;
+pub const LIST_POINTOUT: u8 = 5;
+pub const LIST_QUARANTINED: u8 = 6;
+pub const LIST_COAST: u8 = 7;
+
+/// One row of one list. Section 5. What `ident`, `other`, `state`, `time_ns` and `number` mean
+/// depends on `list`; the specification gives each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListRow {
+    pub list: u8,
+    pub state: u8,
+    pub ident: [u8; 8],
+    pub other: [u8; 8],
+    pub time_ns: i64,
+    pub number: i32,
+    pub msg: u16,
+    pub text: Text,
+}
+
+/// `EntryResult::state` values.
+pub const ENTRY_RECORDING: u8 = 0;
+pub const ENTRY_ACCEPTED: u8 = 1;
+pub const ENTRY_REFUSED: u8 = 2;
+pub const ENTRY_EXPIRED: u8 = 3;
+pub const ENTRY_UNDONE: u8 = 4;
+pub const ENTRY_RECORDING_LATE: u8 = 5;
+pub const ENTRY_NOT_RECORDED: u8 = 6;
+
+/// `EntryResult::channel`: an entry made on the scope, numbered by the interaction layer.
+pub const ENTRY_CHANNEL_SCOPE: u8 = 0;
+/// An entry made on the operator console, numbered by the console's command ordinal.
+pub const ENTRY_CHANNEL_CONSOLE: u8 = 1;
+
+/// What became of one controller entry. Section 6.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntryResult {
+    /// The entry's number within its channel.
+    pub entry_seq: u64,
+    pub channel: u8,
+    pub state: u8,
+    pub next_step: u8,
+    pub msg: u16,
+    pub text: Text,
+}
+
+/// `RouteRecord::eta_state`: the engine states no estimate.
+pub const ETA_NOT_PROVIDED: u8 = 0;
+/// The estimate is stated.
+pub const ETA_STATED: u8 = 1;
+/// The estimate is stated by a degraded model (the engine's own `Degraded` availability).
+pub const ETA_DEGRADED: u8 = 2;
+
+/// One point of a route as the engine holds it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoutePoint {
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    /// The fix name, ASCII, zero padded.
+    pub ident: [u8; 8],
+}
+
+/// The route and estimate of one flight. Section 7. The points are in
+/// [`PresentationFrame::route_points`], `point_count` of them from `first_point`; on the wire they
+/// follow the record's fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RouteRecord {
+    /// The address of the flight's plan, 0 for none.
+    pub key: u32,
+    pub gufi: [u8; 16],
+    pub eta_state: u8,
+    /// The estimate, nanoseconds since the Unix epoch; 0 when eta_state is [`ETA_NOT_PROVIDED`].
+    pub eta_ns: i64,
+    /// The fix the estimate is for, ASCII, zero padded.
+    pub eta_fix: [u8; 8],
+    /// The points the route has; more than `point_count` when the frame holds a part of it.
+    pub total_points: u16,
+    pub first_point: u32,
+    pub point_count: u16,
+}
+
+/// One presentation frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PresentationFrame {
+    pub header: Header,
+    pub tracks: Vec<TrackRecord>,
+    pub flights: Vec<FlightRecord>,
+    pub alerts: Vec<AlertRecord>,
+    pub statuses: Vec<StatusRecord>,
+    pub lists: Vec<ListRow>,
+    pub entries: Vec<EntryResult>,
+    pub routes: Vec<RouteRecord>,
+    pub route_points: Vec<RoutePoint>,
+}
+
+impl PresentationFrame {
+    /// An empty frame with room for the given record counts, so a frame built into it allocates
+    /// nothing while it stays within them.
+    pub fn with_capacity(c: Capacity) -> Self {
+        Self {
+            header: Header::default(),
+            tracks: Vec::with_capacity(c.tracks),
+            flights: Vec::with_capacity(c.flights),
+            alerts: Vec::with_capacity(c.alerts),
+            statuses: Vec::with_capacity(c.statuses),
+            lists: Vec::with_capacity(c.lists),
+            entries: Vec::with_capacity(c.entries),
+            routes: Vec::with_capacity(c.routes),
+            route_points: Vec::with_capacity(c.route_points),
+        }
+    }
+
+    /// Empties every section and keeps its room.
+    pub fn clear(&mut self) {
+        self.tracks.clear();
+        self.flights.clear();
+        self.alerts.clear();
+        self.statuses.clear();
+        self.lists.clear();
+        self.entries.clear();
+        self.routes.clear();
+        self.route_points.clear();
+    }
+}
+
+/// Record counts a frame is given room for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capacity {
+    pub tracks: usize,
+    pub flights: usize,
+    pub alerts: usize,
+    pub statuses: usize,
+    pub lists: usize,
+    pub entries: usize,
+    pub routes: usize,
+    pub route_points: usize,
+}
+
+impl Capacity {
+    /// The most bytes a frame within these counts encodes to: every record at its longest.
+    pub const fn max_encoded_len(&self) -> usize {
+        crate::wire::HEADER_LEN
+            + 7 * (crate::wire::SECTION_HEADER_LEN + 4)
+            + self.tracks * crate::wire::TRACK_MAX
+            + self.flights * crate::wire::FLIGHT_MAX
+            + self.alerts * crate::wire::ALERT_MAX
+            + self.statuses * crate::wire::STATUS_MAX
+            + self.lists * crate::wire::LIST_MAX
+            + self.entries * crate::wire::ENTRY_MAX
+            + self.routes * (crate::wire::RECORD_PREFIX_LEN + crate::wire::ROUTE_FIELDS)
+            + self.route_points * crate::wire::ROUTE_POINT_LEN
+    }
+}

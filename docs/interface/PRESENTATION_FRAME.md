@@ -1,0 +1,340 @@
+# The presentation frame
+
+Version 1.0. This is the whole interface between the OpenATCA engine and a display. The engine
+sends one frame for each update. A display reads it and draws it. The engine has already decided
+everything the controller must see: which alerts are open, their order and grade, which aircraft
+they mark, which standing statuses apply and in what rank, and every text with its message
+number. A display decides only how to draw these. It may not reorder, merge, hide or reword
+anything marked required.
+
+The reference code is the crate `oa-display-interface` (encoder and decoder). This document is
+the authority; the crate follows it. The test vectors in `docs/interface/vectors/` are frames a
+display can use to check its own reader.
+
+## 1. Conventions
+
+- All integers are little-endian. `u8`, `u16`, `u32`, `u64` are unsigned; `i32`, `i64` are two's
+  complement.
+- Positions are degrees times 10^7 (`lat_e7`, `lon_e7`). Altitudes are feet. Speeds are
+  millimetres per second (`east_mmps`, `north_mmps`); vertical rate is feet per minute. Times are
+  nanoseconds since the Unix epoch (UTC).
+- A value the engine does not hold is never sent as a default that reads as a fact. Each field
+  that can be unknown has its own not-provided value, named where the field is defined and
+  gathered in section 7. A display shows such a field as not provided.
+- A fixed text field (callsign, identifiers) is ASCII padded with spaces to its width, or with
+  zero bytes where the field says so.
+- A text is one length byte (0 to 192) followed by that many printable ASCII bytes (0x20 to
+  0x7E). A decoder refuses a text with any other byte or a longer length.
+- A frame is complete in itself. A display draws the newest valid frame; it keeps no state the
+  frame does not give it. It does not interpolate or fill a gap.
+
+## 2. Frame layout
+
+A frame is a 128-byte header followed by sections.
+
+### 2.1 Header
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 4 | magic | the bytes `OADF` |
+| 4 | 2 | major | interface major version, 1 |
+| 6 | 2 | minor | interface minor version, 0 |
+| 8 | 4 | frame_len | length of the whole frame in bytes, header included |
+| 12 | 4 | section_count | number of sections that follow |
+| 16 | 8 | sequence | the engine's update number; one more each frame |
+| 24 | 8 | engine_time_ns | the engine time of the update (i64) |
+| 32 | 32 | build_id | SHA-256 of the engine build text |
+| 64 | 32 | adaptation | SHA-256 of the adaptation the engine runs on |
+| 96 | 32 | digest | SHA-256 of the whole frame with these 32 bytes taken as zero |
+
+A display computes the digest the same way and refuses the frame if it differs.
+
+### 2.2 Section
+
+Each section starts with an 8-byte section header.
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 2 | tag | which section (below) |
+| 2 | 2 | flags | bit 0: the section is required; other bits are 0 |
+| 4 | 4 | body_len | bytes after this header |
+
+The body is a `u32` record count, then the records. Each record is a `u16` length followed by
+that many bytes. A reader takes the fields it knows from the start of the record and skips any
+bytes after them (a later minor version may add fields at the end). A record shorter than the
+fields of its version is refused.
+
+Sections come in strictly ascending tag order, one of each tag, so a frame from this version has
+all seven, in this order. Counts of zero are written as a section with count 0.
+
+| Tag | Section | Required |
+|---|---|---|
+| 1 | tracks | yes |
+| 2 | flight data | no |
+| 3 | alerts | yes |
+| 4 | status | yes |
+| 5 | lists | no |
+| 6 | entry results | yes |
+| 7 | routes | no |
+
+## 3. Records
+
+Offsets are from the start of the record, after its two-byte length. A text field is shown as
+`text` and takes 1 + its length bytes, at the end of the record.
+
+### 3.1 Track (section 1), 54 bytes
+
+| Off | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 4 | key | aircraft address, or the radar handle when key_kind is 1 |
+| 4 | 1 | key_kind | 0 address, 1 radar handle (no confirmed address): a key from 0x40000000 up |
+| 5 | 4 | lat_e7 | i32 |
+| 9 | 4 | lon_e7 | i32 |
+| 13 | 4 | altitude_ft | i32; i32 minimum (not provided) when altitude_kind is 0 |
+| 17 | 1 | altitude_kind | 0 unknown, 1 reported. An assigned level is never put here: it is in the flight record only |
+| 18 | 4 | east_mmps | i32; i32 minimum when not provided (first report) |
+| 22 | 4 | north_mmps | i32; same |
+| 26 | 4 | vertical_rate_fpm | i32; i32 minimum when not provided |
+| 30 | 8 | callsign | ASCII, space padded; all spaces if none |
+| 38 | 2 | beacon_code | the four octal digits as a number; 0xFFFF when none |
+| 40 | 1 | beacon_state | 0 none held, 1 current, 2 stale, 3 two sources disagree (no code is sent) |
+| 41 | 1 | source_mix | 0xFF: not provided (the tracker keeps no per-track source set) |
+| 42 | 4 | doubt | doubt bits (below) |
+| 46 | 4 | r95_mm | 95 percent position radius, millimetres; 0xFFFFFFFF when not provided (first report) |
+| 50 | 4 | meas_age_ms | age of the newest measurement; 0xFFFFFFFF if unknown |
+
+Doubt bits 0 to 14 are the scope's own target flags, one for one, in this order: 0 coasting, 1
+uncertain, 2 callsign conflict, 3 radar disagrees, 4 move unconfirmed, 5 identity unconfirmed, 6
+low quality, 7 on the ground, 8 ground state unknown, 9 flight plan doubt, 10 measurement old, 11
+measurement age unknown, 12 conflict alert inhibited, 13 duplicate code, 14 two aircraft
+possible. Then 15 RCAP (the position radius is held to its cap), 16 reacquired, 17 radars split,
+18 first report. Bit 31 says bits 0 to 14 were not made for this frame (a profile that draws no
+scope); the other bits are then the tracker's own. A set bit says the engine doubts that fact; a
+display shows doubt and does not clear it.
+
+A first report is an aircraft the tracker has not confirmed. It is sent after the confirmed tracks
+with bit 18 set, its position and the age of the report, a blank callsign and no beacon code, and
+its velocity, vertical rate and radius not provided.
+
+### 3.2 Flight (section 2), 97 bytes
+
+| Off | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 4 | key | key of the joined track (the address, or for a code join the track's key), 0 for none |
+| 4 | 16 | gufi | the flight's unique identifier, 16 bytes |
+| 20 | 8 | callsign | space padded |
+| 28 | 1 | join | 0 none, 1 by address, 2 by assigned beacon code with the position check confirming it, 3 by code not (yet) confirmed |
+| 29 | 1 | plan_state | the flight plan state number |
+| 30 | 4 | assigned_ft | i32; 0x80000000 (i32 minimum) when not stated |
+| 34 | 4 | interim_ft | same |
+| 38 | 12 | departure | ASCII, zero padded |
+| 50 | 12 | destination | ASCII, zero padded |
+| 62 | 8 | owner | the controlling unit, zero padded; zeros when not stated |
+| 70 | 1 | handoff_state | the hand-off state number |
+| 71 | 8 | handoff_from | unit, zero padded |
+| 79 | 8 | handoff_to | unit |
+| 87 | 8 | handoff_accepted_by | unit |
+| 95 | 1 | pointout | 1 when a point-out is open for the flight |
+| 96 | 1 | doubt | the flight view's own doubt bits: a set bit means that field is known to be unknown |
+
+A join by address is one the plan states and exactly one track answers. A join by code is the
+engine's own (OA-FLT-083, OA-FLT-084); a code join the position check has not confirmed is sent as 3.
+
+### 3.3 Alert (section 3), 40 bytes plus text
+
+| Off | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 1 | net | 0 conflict alert, 1 terrain, 2 mode C intruder, 3 conflict probe, 4 level bust, 5 route conformance, 6 final monitor, 7 wake cue, 8 converging runway, 9 special use airspace |
+| 1 | 4 | key_a | with key_b, key_c, net and start_ns, the alert's identity for its whole life |
+| 5 | 4 | key_b | second aircraft, runway or area index, by net; 0 when none |
+| 9 | 8 | start_ns | i64; the start of the alert (below) |
+| 17 | 1 | grade | 0 net without grades; else 1 advisory, 2 caution, 3 warning |
+| 18 | 1 | ack | 0 not acknowledged, 1 acknowledged, 2 suppressed (still open, still listed) |
+| 19 | 1 | flags | bit 0 required |
+| 20 | 2 | rank | place among the alerts of the same net, 0 first |
+| 22 | 4 | mark_a | the aircraft the alert marks on the scope; 0 for none |
+| 26 | 4 | mark_b | same |
+| 30 | 4 | margin | i32; unit is the net's; i32 minimum when none |
+| 34 | 2 | msg | message number of the text; 0 when it has none |
+| 36 | 4 | key_c | third part of the identity: the second runway of a final monitor pair; 0 otherwise |
+| 40 | text | text | the alert text |
+
+Rank is per net. The engine ranks each net's alerts among themselves and imposes no order across
+nets: a display that lists nets together orders them as its own design says, and may group them
+for drawing only if every alert stays visible. The records are written net by net in the order of
+the nets' numbers for conflict alert, terrain, final monitor, mode C intruder, level bust, route
+conformance, wake cue, converging runway, conflict probe, special use airspace; that is the order
+of the records and says nothing of urgency. Within a net:
+
+- conflict alert: the order of the conflict list on the scope: higher grade first, then sooner
+  time to loss, then longer open, and ties by alert order.
+- terrain: the order of the terrain list on the scope: an alert whose marker is not drawn first,
+  then warnings and protection-lost before cautions, then by aircraft address.
+- final monitor: soonest to the runway entry first, then address.
+- mode C intruder, level bust, route conformance, wake cue, converging runway: by the aircraft
+  address (the controlled aircraft first for mode C).
+- conflict probe and special use airspace: shortest time to loss first, those with none last, then
+  by address. Only predicted losses and predicted losses with an unknown schedule are sent.
+
+Start. Conflict alert and terrain carry the engine's own start. The other nets keep none, so
+start_ns is the engine time of the first update that published the alert, and stays the same for
+as long as the alert stays open from update to update; an alert that is absent from one update and
+back in the next starts again. A final monitor alert has no start of its own and is the same.
+
+Identity by net. Conflict alert, mode C: the two aircraft. Probe: the two aircraft. Special use
+airspace: key_a is the aircraft, key_b the area index and the text the area's designation. Final
+monitor: key_a the aircraft, key_b and key_c the two runway ids, the text `<end>/<end>`, the end
+names of the pair. Level bust and route conformance: the aircraft. Wake cue: follower, leader.
+Converging runway: aircraft and pair.
+
+Margin units: conflict alert, tenths of a second to loss; terrain, feet (negative below the
+required clearance); final monitor, tenths of a second to runway entry; conflict probe and special
+use airspace, tenths of a second to loss; mode C intruder, metres of predicted miss; wake cue,
+metres of separation over the required value (negative when short). Other nets leave it at the
+minimum.
+
+Text: the conflict alert net carries the conflict list row (grade word, the two identities, `?`
+when any doubt is set, and `OFF MAP`, `NO POSITION` or `SUPPRESSED`); terrain carries the terrain
+list row of the scope; the final monitor and special use airspace nets carry the text stated
+above. Other alerts carry an empty text. These rows state aircraft identities and so are not
+messages of the table (msg 0).
+
+### 3.4 Status (section 4), 8 bytes plus text
+
+| Off | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 2 | rank | place in the engine's ranking of the standing statuses, 0 first |
+| 2 | 1 | kind | below |
+| 3 | 1 | subject | which net, feed or notice of the kind; 0 when none |
+| 4 | 1 | flags | bit 0 required |
+| 5 | 1 | next_step | 0 none, 1 report to the technician |
+| 6 | 2 | msg | message number of the text; 0 when none |
+| 8 | text | text | the status text |
+
+Kinds: 1 picture frozen, 2 time inconsistent, 3 record incomplete, 4 net unavailable, 5 net also
+unavailable, 6 probe degraded, 7 probe SUA, 8 feed, 9 surveillance lost, 10 raw fallback, 11 log
+stopped, 12 log behind, 13 inhibit in force, 14 capacity notice, 15 not provided, 16 alert end
+not audited, 17 point-out not recorded, 18 mode, 19 count of tracks not eligible for reduced
+separation (not required). Statuses appear in rank order; a display draws them in that order and
+may not drop a required one. A frozen status means the picture is not being updated: a display
+must show it however its other layers look.
+
+### 3.5 List row (section 5), 32 bytes plus text
+
+| Off | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 1 | list | 1 holds, 2 sectors, 3 sign-in, 4 special use areas, 5 point-outs, 6 quarantined flights, 7 coast list |
+| 1 | 1 | state | the row's state, by list |
+| 2 | 8 | ident | by list, zero padded |
+| 10 | 8 | other | by list |
+| 18 | 8 | time_ns | i64; 0 when none |
+| 26 | 4 | number | i32, by list |
+| 30 | 2 | msg | message number; 0 when none |
+| 32 | text | text | the row's text |
+
+Per list: point-outs, `ident` is the from unit, `other` the to unit, `number` the aircraft
+address. Sign-in, `ident` is the holder of the position, `number` the unit (1 or 2). Special use
+areas, `ident` is the area id, `state` the area status, `time_ns` the end of a hold, text the
+id and status word. Holds and sectors, `number` is the row index (the sector heading is state 0),
+and the text is the engine's line. Quarantined, list 6: one row for each of the three inputs (`FLTDATA`, `SURVEIL`, `ADAPT` in
+`ident`) that holds items for manual handling, state 1, `other` the reason bits of the oldest
+waiting item as a u64, `time_ns` when it was completed and `number` how many items wait. Only the
+oldest waiting item of each input is readable. Coast list, list 7: one row for each aircraft on
+the scope's coast list, `ident` its callsign, `number` its address, `time_ns` its age in
+nanoseconds from whole seconds (-1 when the age is not known), state 1 or 2 when its callsign is
+in conflict; and a row with state 3 and `number` the count of aircraft the list had no room for.
+When the profile draws no scope there is no coast list, and the frame holds one row, list 7, state
+0xFF (not provided).
+
+### 3.6 Entry result (section 6), 13 bytes plus text
+
+| Off | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 8 | entry_seq | the entry's sequence number, within its channel |
+| 8 | 1 | channel | 0 scope entry, 1 operator console entry: the two number their entries separately |
+| 9 | 1 | state | 0 recording, 1 accepted, 2 refused, 3 expired, 4 undone, 5 recording late, 6 not recorded |
+| 10 | 1 | next_step | 0 none, 1 report to the technician |
+| 11 | 2 | msg | message number of the text; 0 when none |
+| 13 | text | text | the console text |
+
+An entry result is sent in the frame in which its state changes and is not repeated. A scope entry
+is sent as recording, accepted, refused or expired. A console entry is sent as recording when it
+waits for its record, then as accepted, recording late or not recorded when the record is
+decided; or as accepted or refused at once.
+
+### 3.7 Route (section 7, optional), 41 bytes plus 16 for each point
+
+| Off | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 4 | key | address of the flight, 0 when it has none |
+| 4 | 16 | gufi | the flight |
+| 20 | 1 | eta_state | 0 not provided, 1 estimate stated, 2 estimate degraded |
+| 21 | 8 | eta_ns | i64; the estimate at the fix; 0 when eta_state is 0 |
+| 29 | 8 | eta_fix | the fix of the estimate, zero padded |
+| 37 | 2 | total_points | points in the route as the engine holds it |
+| 39 | 2 | point_count | points sent after the record's fields; at most total_points |
+
+then point_count points of 16 bytes: lat_e7 (i32), lon_e7 (i32), ident (8 bytes, zero padded),
+the route as it is drawn. A route cut to the frame's room says so by point_count under
+total_points; a decoder refuses point_count over total_points.
+
+## 4. Message numbers
+
+Each text of an alert, status, list row or entry result carries the number of a message in
+`docs/operations/messages.toml` only by exact identity. The text equals the message's text, or
+fits its template. A row of the table that has a `template` is matched by it, otherwise by its
+text. In a template each `{name}` stands for one or more characters of the text and `{name?}` for
+none or more; the words between are found in order, the first at the very start and the last at
+the very end. A template of fewer than four characters of its own words fits nothing. A text that
+fits two messages of different numbers carries 0. A text that only starts with a message, or only
+contains one, carries 0. A display shows the text and treats 0 as "no number"; it does not invent
+one. The words of a message are the table's; a template only marks where the engine puts a
+variable part (an age, a feed name, a count, an aircraft).
+
+Texts that still carry 0 are those with no row: the terrain row whose state word is `LOST` (its
+word ends other lines, so no template can be told apart from them), the final monitor and special
+use airspace alert texts, and the engine's own list lines (holds, sectors, special use areas).
+
+## 5. Versioning and what a display does with an unknown section
+
+- A frame whose major version is not 1 is refused whole with "interface version not supported".
+  This is checked before anything else but the magic and the length of the header.
+- A higher minor version is read. Records may have more bytes at the end; skip them.
+- A section whose tag a display does not know: if its flags bit 0 is set, the frame is refused
+  with "interface version not supported"; if not, the display skips the section by its length.
+- A frame is refused, with the reason named, for: too short (shorter than a header), bad magic,
+  length not equal to frame_len, digest mismatch, section count not equal to the header's,
+  truncated section header, section running past the frame, sections out of order or repeated,
+  a count that cannot fit its body, a record running past its section, a record shorter than its
+  fields, trailing bytes in a section, bad text, or a value outside its range (key_kind above 1,
+  altitude_kind above 1, grade above 3, a route's point_count over its total_points).
+- A refused frame is never drawn. A display that has no valid frame within its own time limit
+  shows its own "no picture" state.
+
+## 6. Test vectors
+
+`docs/interface/vectors/` holds each vector as a `.hex` file of 32 bytes per line, and a
+`.digest` file of the expected digest.
+
+| Vector | What it checks |
+|---|---|
+| `empty` | the seven sections with no records |
+| `one_track_one_flight` | a track, a flight and a route with two points |
+| `alerts_status_lists_entries` | one record in each of the other sections, with texts |
+| `unknown_optional_section` | a section with an unknown tag and flags 0: skip it |
+| `unknown_required_section` | an unknown tag with bit 0 set: refuse as version not supported |
+
+## 7. Not yet provided
+
+These are marked in the frame as not provided; none is sent as a default.
+
+- `source_mix` of a track: 0xFF. The tracker keeps no per-track set of sources.
+- Velocity, vertical rate and radius of a first report: i32 minimum, and 0xFFFFFFFF.
+- Vertical rate of a track with no altitude: i32 minimum.
+- Doubt bits 0 to 14 when the profile draws no scope: bit 31.
+- The coast list when the profile draws no scope: one row, state 0xFF.
+- Quarantined items after the oldest of each input: not readable from the engine, not sent; the
+  `number` of the row says how many wait.
+- An estimate the engine does not hold: eta_state 0.
+- A start the engine does not keep is the first update that published the alert (section 3.3).
+  The quarantine reason bits of `other` are the engine's own reason bits of the item.

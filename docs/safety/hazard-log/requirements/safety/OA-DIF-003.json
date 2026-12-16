@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-003",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "A text without its message number cannot be traced to the approved wording, so a display or a record could carry an alert or status text no one approved."
+}

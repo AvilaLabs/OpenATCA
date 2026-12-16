@@ -1,0 +1,253 @@
+//! The encoder: a [`PresentationFrame`] to the bytes of the specification.
+
+use crate::frame::{
+    section_required, PresentationFrame, SECTION_ALERTS, SECTION_ENTRIES, SECTION_FLIGHTS,
+    SECTION_LISTS, SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS,
+};
+use crate::text::Text;
+use crate::wire::{DIGEST_AT, HEADER_LEN, MAGIC};
+use alloc::vec::Vec;
+use oa_sha256::core::sha256::Sha256;
+
+/// Why a frame was not encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncodeError {
+    /// The encoding would not fit the 32-bit length of the header or of a section.
+    FrameTooLarge,
+}
+
+impl EncodeError {
+    /// The reason as a name.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            EncodeError::FrameTooLarge => "frame_too_large",
+        }
+    }
+}
+
+fn put_u16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn put_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn put_i32(out: &mut Vec<u8>, v: i32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn put_u64(out: &mut Vec<u8>, v: u64) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn put_i64(out: &mut Vec<u8>, v: i64) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn put_text(out: &mut Vec<u8>, text: &Text) {
+    // A text is at most 192 bytes, so its length is one byte.
+    out.push(u8::try_from(text.len()).unwrap_or(u8::MAX));
+    out.extend_from_slice(text.as_bytes());
+}
+
+/// Overwrites the four bytes at `at` with `v`; `at` was written by this encoder, so it is in range.
+fn patch(out: &mut [u8], at: usize, bytes: &[u8]) {
+    if let Some(slot) = out.get_mut(at..at + bytes.len()) {
+        slot.copy_from_slice(bytes);
+    }
+}
+
+/// One record: a length prefix, then what `fields` writes.
+fn record(out: &mut Vec<u8>, fields: impl FnOnce(&mut Vec<u8>)) -> Result<(), EncodeError> {
+    let at = out.len();
+    put_u16(out, 0);
+    fields(out);
+    let len = out.len() - at - 2;
+    let len = u16::try_from(len).map_err(|_| EncodeError::FrameTooLarge)?;
+    patch(out, at, &len.to_le_bytes());
+    Ok(())
+}
+
+/// One section: its header, a count, and what `records` writes.
+fn section(
+    out: &mut Vec<u8>,
+    tag: u16,
+    count: usize,
+    records: impl FnOnce(&mut Vec<u8>) -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
+    let at = out.len();
+    put_u16(out, tag);
+    put_u16(out, u16::from(section_required(tag)));
+    put_u32(out, 0);
+    put_u32(
+        out,
+        u32::try_from(count).map_err(|_| EncodeError::FrameTooLarge)?,
+    );
+    records(out)?;
+    let body = out.len() - at - 8;
+    let body = u32::try_from(body).map_err(|_| EncodeError::FrameTooLarge)?;
+    patch(out, at + 4, &body.to_le_bytes());
+    Ok(())
+}
+
+/// The digest of an encoded frame: SHA-256 of its bytes with the 32 bytes of the digest field
+/// taken as zero. `None` when `bytes` is shorter than a header.
+pub fn frame_digest(bytes: &[u8]) -> Option<[u8; 32]> {
+    let head = bytes.get(..DIGEST_AT)?;
+    let tail = bytes.get(HEADER_LEN..)?;
+    let mut hash = Sha256::new();
+    // The length of a frame is far under the hasher's limit, so none of these can fail.
+    let _ = hash.update(head);
+    let _ = hash.update(&[0u8; 32]);
+    let _ = hash.update(tail);
+    Some(hash.finalize())
+}
+
+/// Encodes `frame` into `out` (emptied first). `out` is grown only when it is too small, so a
+/// buffer reserved to [`crate::Capacity::max_encoded_len`] is never grown. Returns the frame's
+/// digest, which is also written into the header.
+pub fn encode(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<[u8; 32], EncodeError> {
+    out.clear();
+    let h = &frame.header;
+    out.extend_from_slice(&MAGIC);
+    put_u16(out, h.major);
+    put_u16(out, h.minor);
+    put_u32(out, 0);
+    put_u32(out, 7);
+    put_u64(out, h.sequence);
+    put_i64(out, h.engine_time_ns);
+    out.extend_from_slice(&h.build_id);
+    out.extend_from_slice(&h.adaptation);
+    out.extend_from_slice(&[0u8; 32]);
+    section(out, SECTION_TRACKS, frame.tracks.len(), |out| {
+        frame.tracks.iter().try_for_each(|t| {
+            record(out, |out| {
+                put_u32(out, t.key);
+                out.push(t.key_kind);
+                put_i32(out, t.lat_e7);
+                put_i32(out, t.lon_e7);
+                put_i32(out, t.altitude_ft);
+                out.push(t.altitude_kind);
+                put_i32(out, t.east_mmps);
+                put_i32(out, t.north_mmps);
+                put_i32(out, t.vertical_rate_fpm);
+                out.extend_from_slice(&t.callsign);
+                put_u16(out, t.beacon_code);
+                out.push(t.beacon_state);
+                out.push(t.source_mix);
+                put_u32(out, t.doubt);
+                put_u32(out, t.r95_mm);
+                put_u32(out, t.meas_age_ms);
+            })
+        })
+    })?;
+    section(out, SECTION_FLIGHTS, frame.flights.len(), |out| {
+        frame.flights.iter().try_for_each(|f| {
+            record(out, |out| {
+                put_u32(out, f.key);
+                out.extend_from_slice(&f.gufi);
+                out.extend_from_slice(&f.callsign);
+                out.push(f.join);
+                out.push(f.plan_state);
+                put_i32(out, f.assigned_ft);
+                put_i32(out, f.interim_ft);
+                out.extend_from_slice(&f.departure);
+                out.extend_from_slice(&f.destination);
+                out.extend_from_slice(&f.owner);
+                out.push(f.handoff_state);
+                out.extend_from_slice(&f.handoff_from);
+                out.extend_from_slice(&f.handoff_to);
+                out.extend_from_slice(&f.handoff_accepted_by);
+                out.push(f.pointout);
+                out.push(f.doubt);
+            })
+        })
+    })?;
+    section(out, SECTION_ALERTS, frame.alerts.len(), |out| {
+        frame.alerts.iter().try_for_each(|a| {
+            record(out, |out| {
+                out.push(a.net);
+                put_u32(out, a.key_a);
+                put_u32(out, a.key_b);
+                put_i64(out, a.start_ns);
+                out.push(a.grade);
+                out.push(a.ack);
+                out.push(a.flags);
+                put_u16(out, a.rank);
+                put_u32(out, a.mark_a);
+                put_u32(out, a.mark_b);
+                put_i32(out, a.margin);
+                put_u16(out, a.msg);
+                put_u32(out, a.key_c);
+                put_text(out, &a.text);
+            })
+        })
+    })?;
+    section(out, SECTION_STATUS, frame.statuses.len(), |out| {
+        frame.statuses.iter().try_for_each(|s| {
+            record(out, |out| {
+                put_u16(out, s.rank);
+                out.push(s.kind);
+                out.push(s.subject);
+                out.push(s.flags);
+                out.push(s.next_step);
+                put_u16(out, s.msg);
+                put_text(out, &s.text);
+            })
+        })
+    })?;
+    section(out, SECTION_LISTS, frame.lists.len(), |out| {
+        frame.lists.iter().try_for_each(|l| {
+            record(out, |out| {
+                out.push(l.list);
+                out.push(l.state);
+                out.extend_from_slice(&l.ident);
+                out.extend_from_slice(&l.other);
+                put_i64(out, l.time_ns);
+                put_i32(out, l.number);
+                put_u16(out, l.msg);
+                put_text(out, &l.text);
+            })
+        })
+    })?;
+    section(out, SECTION_ENTRIES, frame.entries.len(), |out| {
+        frame.entries.iter().try_for_each(|e| {
+            record(out, |out| {
+                put_u64(out, e.entry_seq);
+                out.push(e.channel);
+                out.push(e.state);
+                out.push(e.next_step);
+                put_u16(out, e.msg);
+                put_text(out, &e.text);
+            })
+        })
+    })?;
+    section(out, SECTION_ROUTES, frame.routes.len(), |out| {
+        frame.routes.iter().try_for_each(|r| {
+            record(out, |out| {
+                put_u32(out, r.key);
+                out.extend_from_slice(&r.gufi);
+                out.push(r.eta_state);
+                put_i64(out, r.eta_ns);
+                out.extend_from_slice(&r.eta_fix);
+                put_u16(out, r.total_points);
+                let first = usize::try_from(r.first_point).unwrap_or(usize::MAX);
+                let last = first.saturating_add(usize::from(r.point_count));
+                let points = frame.route_points.get(first..last).unwrap_or(&[]);
+                // A record that names points the frame does not hold carries none.
+                put_u16(out, u16::try_from(points.len()).unwrap_or(0));
+                for p in points {
+                    put_i32(out, p.lat_e7);
+                    put_i32(out, p.lon_e7);
+                    out.extend_from_slice(&p.ident);
+                }
+            })
+        })
+    })?;
+    let total = u32::try_from(out.len()).map_err(|_| EncodeError::FrameTooLarge)?;
+    patch(out, 8, &total.to_le_bytes());
+    let digest = frame_digest(out).ok_or(EncodeError::FrameTooLarge)?;
+    patch(out, DIGEST_AT, &digest);
+    Ok(digest)
+}

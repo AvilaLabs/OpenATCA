@@ -219,3 +219,41 @@ fn a_track_has_a_plan_when_the_table_claims_its_address_or_a_code_joins_it() {
     assert!(!track_has_plan(&[3, 7], &join, 5));
     assert!(!track_has_plan(&[], &join, 7));
 }
+
+// The frame says how the plan is joined, and the code the track holds; both follow the cutoffs.
+// REQ: OA-DIF-005
+#[test]
+fn the_presentation_frame_carries_the_join_kind_and_the_held_code() {
+    let mut runtime = runtime_with_centre(*b"ZAU\0");
+    let mut seen = Vec::new();
+    for cutoff in scenario() {
+        regional_step(&mut runtime, &cutoff).expect("cutoff");
+        let frame = runtime.presentation_frame().expect("a frame");
+        let track = frame.tracks.iter().find(|t| t.key == AIRCRAFT);
+        let flight = frame.flights.first();
+        seen.push((
+            track.map(|t| (t.beacon_code, t.beacon_state)),
+            flight.map(|f| (f.join, f.key)),
+        ));
+    }
+    let current = oa_display_interface::BEACON_CURRENT;
+    // The plan joins by code from the second cutoff; whether the position check confirms it, the
+    // join is a code join and is never stated as an address join.
+    let (_, join) = seen.get(1).copied().unwrap();
+    let (kind, key) = join.expect("the plan is in the frame");
+    assert!(
+        kind == oa_display_interface::JOIN_CODE_CONFIRMED
+            || kind == oa_display_interface::JOIN_CODE_UNCONFIRMED,
+        "{kind}"
+    );
+    assert_eq!(key, AIRCRAFT);
+    assert_eq!(seen.get(1).unwrap().0, Some((0o4123, current)));
+    // The aircraft squawks another code at the third cutoff: the join and the key are gone.
+    let (_, join) = seen.get(2).copied().unwrap();
+    assert_eq!(join.map(|j| j.0), Some(oa_display_interface::JOIN_NONE));
+    assert_eq!(seen.get(2).unwrap().0, Some((0o5555, current)));
+    // Over the stale bound the code is held but says it is old.
+    let stale = seen.last().unwrap().0.unwrap();
+    assert_eq!(stale.0, 0o4123);
+    assert_eq!(stale.1, oa_display_interface::BEACON_STALE);
+}
