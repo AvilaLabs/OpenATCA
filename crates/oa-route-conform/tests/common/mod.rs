@@ -53,6 +53,7 @@ pub fn input<'a>(t_s: i64, pos: LatLon, route: &'a [LatLon]) -> Input<'a> {
         route,
         route_version: 1,
         route_doubtful: false,
+        after_vectors: &[],
     }
 }
 

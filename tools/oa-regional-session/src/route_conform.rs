@@ -23,7 +23,7 @@
 //!   a setup where it does not is refused by name ([`SetupRefusal::GapBelowPeriod`]).
 //!
 //! Memory: one [`Slot`] (about 64 bytes) for each track the profile allows, one candidate entry
-//! (24 bytes) for each, and one route scratch of 256 points (4 KiB), all reserved when the
+//! (24 bytes) for each, and one route scratch of 256 points (4 KiB) and its 256 flags, all reserved when the
 //! feature is enabled. Work for each cutoff: one pass over the tracks, a sort of the candidates,
 //! and at most `work_cap` library updates (each at most [`oa_route_conform::max_solutions`]
 //! geodesic solutions) plus one constant-cost update for each unassociated track.
@@ -33,7 +33,7 @@ use crate::route::{
     flight_key, route_history_expired, route_refusal_blocks, RouteRevision, RouteStore,
 };
 use crate::surveillance::ObservedTrack;
-use oa_airspace::core::route::RouteFailure;
+use oa_airspace::core::route::{RouteFailure, CONNECTED_AFTER_VECTORS};
 use oa_display::core::text::{text_new, text_str};
 use oa_display::core::traffic::{ident_text, AlertState, BlockAlertMark, TrafficBlockPolicy};
 use oa_route_conform::{
@@ -47,7 +47,7 @@ use std::collections::BTreeMap;
 pub const SCRATCH_POINTS: usize = 256;
 
 /// The number of [`Reason`] values; see [`reason_index`].
-pub const REASONS: usize = 11;
+pub const REASONS: usize = 12;
 
 /// Frames are one second apart, the unit the round-robin period is counted in.
 const CUTOFF_NS: i64 = 1_000_000_000;
@@ -143,6 +143,17 @@ pub trait RouteSource {
     fn associated(&mut self, address: u32) -> bool;
     /// The flight's cleared route, written into `scratch`.
     fn route(&mut self, address: u32, scratch: &mut Vec<LatLon>) -> RouteAssoc;
+    /// As [`RouteSource::route`], and for each point of the route in `scratch` whether the
+    /// segment into it follows an open or vector procedure leg (OA-FLT-085). A source that does
+    /// not know leaves `after_vectors` empty, which judges every segment.
+    fn route_with_vectors(
+        &mut self,
+        address: u32,
+        scratch: &mut Vec<LatLon>,
+        _after_vectors: &mut Vec<bool>,
+    ) -> RouteAssoc {
+        self.route(address, scratch)
+    }
 }
 
 /// The flight's cleared route from the route store at `cutoff_ms`, written into `scratch`.
@@ -157,6 +168,19 @@ pub fn lookup_route(
     view: &SharedFlightView,
     cutoff_ms: i64,
     scratch: &mut Vec<LatLon>,
+) -> RouteAssoc {
+    lookup_route_with_vectors(store, view, cutoff_ms, scratch, None)
+}
+
+/// As [`lookup_route`]; with `after_vectors` also writes, for each point written, whether the
+/// route's `connected` column marks it as following an open or vector leg
+/// ([`CONNECTED_AFTER_VECTORS`]).
+pub fn lookup_route_with_vectors(
+    store: &RouteStore,
+    view: &SharedFlightView,
+    cutoff_ms: i64,
+    scratch: &mut Vec<LatLon>,
+    mut after_vectors: Option<&mut Vec<bool>>,
 ) -> RouteAssoc {
     let key = flight_key(view);
     if !matches!(route_history_expired(store, key, cutoff_ms), Ok(false)) {
@@ -199,11 +223,25 @@ pub fn lookup_route(
     }
     let route = &revision.converted;
     let count = usize::from(route.len);
-    for (lat, lon) in route.lat_e7.iter().zip(&route.lon_e7).take(count) {
+    for (at, (lat, lon)) in route
+        .lat_e7
+        .iter()
+        .zip(&route.lon_e7)
+        .take(count)
+        .enumerate()
+    {
         match LatLon::new(f64::from(*lat) / 1e7, f64::from(*lon) / 1e7) {
-            Ok(point) if scratch.len() < SCRATCH_POINTS => scratch.push(point),
+            Ok(point) if scratch.len() < SCRATCH_POINTS => {
+                scratch.push(point);
+                if let Some(flags) = after_vectors.as_deref_mut() {
+                    flags.push(route.connected.get(at) == Some(&CONNECTED_AFTER_VECTORS));
+                }
+            }
             _ => {
                 scratch.clear();
+                if let Some(flags) = after_vectors.as_deref_mut() {
+                    flags.clear();
+                }
                 return RouteAssoc::Doubtful;
             }
         }
@@ -376,6 +414,8 @@ pub struct RouteConform {
     slots: BTreeMap<u32, Slot>,
     candidates: Vec<(u64, u32, usize)>,
     scratch: Vec<LatLon>,
+    /// The scratch route's flags: the segment into each point follows an open or vector leg.
+    after_vectors: Vec<bool>,
     cutoff: u64,
     last: CutoffWork,
     status: RouteStatus,
@@ -393,6 +433,28 @@ pub struct RouteConform {
     put_off_total: u64,
     /// Tracks the slot table had no room for.
     table_full: u64,
+    /// The first alerts raised, for a report (see [`RaisedNote`]).
+    raised_notes: Vec<RaisedNote>,
+}
+
+/// The most raised alerts the session keeps a note of.
+pub const RAISED_NOTES: usize = 24;
+
+/// What one raised alert was raised on, kept for a report to diagnose it (the first
+/// [`RAISED_NOTES`] of a session). Nothing here reaches a frame or a decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RaisedNote {
+    /// The cutoff the alert was raised on, counted from 1.
+    pub cutoff: u64,
+    pub address: u32,
+    /// The track position the update that raised it measured.
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    /// The distance to the route in metres, rounded.
+    pub distance_m: u32,
+    /// The route: each point's position in 1e-7 degrees and whether a vector or open leg stands
+    /// before it.
+    pub route: Vec<(i32, i32, bool)>,
 }
 
 /// What the route conformance decided over the whole session, by kind of decision.
@@ -424,6 +486,7 @@ pub fn reason_index(reason: Reason) -> usize {
         Reason::DuplicateTime => 8,
         Reason::GapTooLong => 9,
         Reason::GeometryFailed => 10,
+        Reason::InVectors => 11,
     }
 }
 
@@ -443,6 +506,7 @@ impl RouteConform {
             slots: BTreeMap::new(),
             candidates: Vec::with_capacity(max_tracks),
             scratch: Vec::with_capacity(SCRATCH_POINTS),
+            after_vectors: Vec::with_capacity(SCRATCH_POINTS),
             cutoff: 0,
             last: CutoffWork::default(),
             status: RouteStatus::default(),
@@ -453,6 +517,7 @@ impl RouteConform {
             refused_too_long: 0,
             put_off_total: 0,
             table_full: 0,
+            raised_notes: Vec::new(),
         })
     }
 
@@ -494,6 +559,11 @@ impl RouteConform {
         self.table_full
     }
 
+    /// The first alerts raised, at most [`RAISED_NOTES`], in the order raised.
+    pub fn raised_notes(&self) -> &[RaisedNote] {
+        &self.raised_notes
+    }
+
     /// The bytes reserved: the slot table's entries at their most, the candidate list and the
     /// scratch.
     pub fn reserved_bytes(&self) -> usize {
@@ -510,6 +580,7 @@ impl RouteConform {
                     .capacity()
                     .saturating_mul(core::mem::size_of::<LatLon>()),
             )
+            .saturating_add(self.after_vectors.capacity())
     }
 
     /// What the strip says of the newest cutoff.
@@ -550,6 +621,7 @@ impl RouteConform {
             route,
             route_version: version,
             route_doubtful: doubtful,
+            after_vectors: if doubtful { &[] } else { &self.after_vectors },
         };
         let Some(slot) = self.slots.get_mut(&track.address) else {
             return Ok(());
@@ -565,6 +637,27 @@ impl RouteConform {
         if update.raised && !slot.alert {
             slot.raised_turn = self.cutoff;
             self.totals.raised = self.totals.raised.saturating_add(1);
+            if self.raised_notes.len() < RAISED_NOTES {
+                self.raised_notes.push(RaisedNote {
+                    cutoff: self.cutoff,
+                    address: track.address,
+                    lat_e7: track.lat_e7,
+                    lon_e7: track.lon_e7,
+                    distance_m: update.distance_m.map_or(0, |d| d.round() as u32),
+                    route: self
+                        .scratch
+                        .iter()
+                        .enumerate()
+                        .map(|(at, point)| {
+                            (
+                                (point.lat() * 1e7).round() as i32,
+                                (point.lon() * 1e7).round() as i32,
+                                self.after_vectors.get(at) == Some(&true),
+                            )
+                        })
+                        .collect(),
+                });
+            }
         }
         match update.ended {
             Some(AlertEnd::Cleared) => {
@@ -656,7 +749,9 @@ impl RouteConform {
                 continue;
             };
             self.scratch.clear();
-            let assoc = source.route(address, &mut self.scratch);
+            self.after_vectors.clear();
+            let assoc =
+                source.route_with_vectors(address, &mut self.scratch, &mut self.after_vectors);
             if self.scratch.len() > MAX_ROUTE_POINTS && matches!(assoc, RouteAssoc::Route { .. }) {
                 self.refused_too_long = self.refused_too_long.saturating_add(1);
             }
@@ -1102,9 +1197,11 @@ mod tests {
     fn reserved_bytes_cover_the_slots_candidates_and_scratch() {
         let c = RouteConform::new(setup(), 10).unwrap();
         let slot = core::mem::size_of::<Slot>() + 4;
-        let floor = 10 * slot + 10 * 24 + SCRATCH_POINTS * core::mem::size_of::<LatLon>();
+        let floor =
+            10 * slot + 10 * 24 + SCRATCH_POINTS * core::mem::size_of::<LatLon>() + SCRATCH_POINTS;
         assert!(c.reserved_bytes() >= floor);
-        assert_eq!(reason_index(Reason::GeometryFailed), REASONS - 1);
+        assert_eq!(reason_index(Reason::GeometryFailed), REASONS - 2);
+        assert_eq!(reason_index(Reason::InVectors), REASONS - 1);
     }
 
     // REQ: OA-FLT-062
@@ -1247,3 +1344,7 @@ mod tests {
 #[cfg(test)]
 #[path = "route_conform_seventh_tests.rs"]
 mod seventh_tests;
+
+#[cfg(test)]
+#[path = "route_conform_vectors_tests.rs"]
+mod vectors_tests;

@@ -141,8 +141,18 @@ pub enum RouteSource {
 /// The `class` column of a converted point that is a filed coordinate and no model row.
 pub const COORDINATE_POINT_CLASS: u8 = 0;
 
-/// Successful output is struct-of-arrays, caller-owned, and fixed capacity. `connected[i]`
-/// means the previous point is joined by an explicitly supported coded path.
+/// A `connected` value: the previous point is joined by an explicitly supported coded path.
+pub const CONNECTED_JOINED: u8 = 1;
+/// A `connected` value: the point is joined to nothing before it, and an open or vector leg
+/// (ARINC 424 section 5.21: FA, FC, FD, FM, HM; CA, CD, CI, CR, VA, VD, VI, VM, VR) ends the
+/// route before it, so the aircraft may be flown anywhere between the two points. Route
+/// conformance makes no lateral judgement in that segment (OA-RTE-016). A point joined to
+/// nothing for any other reason (a route start, IF, CF, an arc, a hold) holds 0.
+pub const CONNECTED_AFTER_VECTORS: u8 = 2;
+
+/// Successful output is struct-of-arrays, caller-owned, and fixed capacity. `connected[i]` is
+/// [`CONNECTED_JOINED`] when the previous point is joined by an explicitly supported coded path,
+/// [`CONNECTED_AFTER_VECTORS`] when an open or vector leg stands before the point, else 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct ConvertedRoute {
@@ -350,7 +360,7 @@ fn append_point(
     gps_mea: i32,
     mea_dir: u8,
     gps_mea_dir: u8,
-    connected: bool,
+    connected: u8,
 ) -> Result<(), RouteFailure> {
     let i = usize::from(out.len);
     if i >= MAX_ROUTE_POINTS {
@@ -403,7 +413,7 @@ fn append_point(
     *out.gps_mea_ft.get_mut(i).ok_or(RouteFailure::PointLimit)? = gps_mea;
     *out.mea_dir.get_mut(i).ok_or(RouteFailure::PointLimit)? = mea_dir;
     *out.gps_mea_dir.get_mut(i).ok_or(RouteFailure::PointLimit)? = gps_mea_dir;
-    *out.connected.get_mut(i).ok_or(RouteFailure::PointLimit)? = u8::from(connected);
+    *out.connected.get_mut(i).ok_or(RouteFailure::PointLimit)? = connected;
     out.len = out.len.checked_add(1).ok_or(RouteFailure::PointLimit)?;
     Ok(())
 }
@@ -649,7 +659,12 @@ pub fn convert_route(m: &Model, plan: &RoutePlan, out: &mut ConvertedRoute) -> R
         if usize::from(out.len) > before {
             if pending_gap {
                 if let Some(joined) = out.connected.get_mut(before) {
-                    *joined = 0;
+                    // Nothing before the first point of a route is open.
+                    *joined = if before > 0 {
+                        CONNECTED_AFTER_VECTORS
+                    } else {
+                        0
+                    };
                 }
             }
             pending_gap = false;
@@ -712,7 +727,7 @@ fn convert_fix(
         model::ALT_NONE,
         model::compass::NONE,
         model::compass::NONE,
-        direct && out.len > 0,
+        u8::from(direct && out.len > 0),
     )?;
     Ok(())
 }
@@ -998,7 +1013,7 @@ fn convert_airway(
             model::ALT_NONE,
             model::compass::NONE,
             model::compass::NONE,
-            false,
+            0,
         )?;
     }
     for n in 0..count {
@@ -1044,7 +1059,7 @@ fn convert_airway(
         if point == PointIx::NONE {
             return Err(RouteFailure::BorderCrossing);
         }
-        let connected = out.len > 0;
+        let connected = u8::from(out.len > 0);
         append_point(
             out,
             m,
@@ -1242,7 +1257,13 @@ fn convert_procedure(
             // no second point: the earlier one stays, as it was joined.
             repeats = out.len > 0 && at_last_point(out, m, point)?;
             if !repeats {
-                let connected = out.len > 0 && shape.joined && !open && !joins_here;
+                let connected = if out.len == 0 || joins_here {
+                    0
+                } else if open {
+                    CONNECTED_AFTER_VECTORS
+                } else {
+                    u8::from(shape.joined)
+                };
                 append_point(
                     out,
                     m,

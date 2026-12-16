@@ -70,7 +70,8 @@
     "OA-FLT-058",
     "OA-FLT-059",
     "OA-FLT-061",
-    "OA-FLT-062"
+    "OA-FLT-062",
+    "OA-FLT-085"
   ],
   "source_refs": [
     {
@@ -678,6 +679,51 @@
       "requirement_id": "OA-FLT-062",
       "file": "tools/oa-regional-session/tests/route_replay.rs",
       "test_name": "a_replay_checked_against_a_run_with_another_limit_or_none_names_where_it_differs"
+    },
+    {
+      "requirement_id": "OA-FLT-085",
+      "file": "crates/oa-route-conform/tests/vectors.rs",
+      "test_name": "a_track_vectored_20_nm_off_the_line_inside_the_segment_is_not_judged"
+    },
+    {
+      "requirement_id": "OA-FLT-085",
+      "file": "crates/oa-route-conform/tests/vectors.rs",
+      "test_name": "the_end_point_is_still_inside_and_just_after_it_the_track_is_judged_again"
+    },
+    {
+      "requirement_id": "OA-FLT-085",
+      "file": "crates/oa-route-conform/tests/vectors.rs",
+      "test_name": "the_entry_is_the_segment_start_and_just_before_it_is_judged"
+    },
+    {
+      "requirement_id": "OA-FLT-085",
+      "file": "crates/oa-route-conform/tests/vectors.rs",
+      "test_name": "the_limit_after_the_gap_is_exact"
+    },
+    {
+      "requirement_id": "OA-FLT-085",
+      "file": "crates/oa-route-conform/tests/vectors.rs",
+      "test_name": "a_track_nearest_the_leg_after_the_segment_at_20_nm_is_never_flagged"
+    },
+    {
+      "requirement_id": "OA-FLT-085",
+      "file": "crates/oa-route-conform/tests/vectors.rs",
+      "test_name": "a_raised_alert_stays_raised_through_the_segment_and_ends_after_it"
+    },
+    {
+      "requirement_id": "OA-FLT-085",
+      "file": "tools/oa-regional-session/src/route_conform_vectors_tests.rs",
+      "test_name": "a_track_vectored_20_nm_off_inside_the_segment_raises_nothing_and_is_counted_as_not_judged"
+    },
+    {
+      "requirement_id": "OA-FLT-085",
+      "file": "tools/oa-regional-session/src/route_conform_vectors_tests.rs",
+      "test_name": "the_track_is_judged_again_once_back_within_the_limit_past_the_end_point"
+    },
+    {
+      "requirement_id": "OA-FLT-085",
+      "file": "tools/oa-regional-session/src/active_leg.rs",
+      "test_name": "a_flight_on_a_leg_that_follows_vectors_has_no_leg"
     }
   ],
   "proof_refs": []

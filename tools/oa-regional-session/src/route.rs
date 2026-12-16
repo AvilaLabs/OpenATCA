@@ -8,7 +8,7 @@ use crate::surveillance::ObservedTrack;
 use oa_airspace::core::model::{self, Model};
 use oa_airspace::core::route::{
     convert_route, empty_converted_route, ConvertedRoute, RouteFailure, RouteReport, RouteSource,
-    RouteStep,
+    RouteStep, CONNECTED_AFTER_VECTORS, CONNECTED_JOINED,
 };
 use oa_airspace::shell::route_parse::parse_route_steps;
 use oa_flight::trajectory::{self as t, AltitudeConstraintKind as A, SpeedConstraintKind as S};
@@ -1279,6 +1279,17 @@ fn flight_view_in_cutoff(view: &SharedFlightView, cutoff_ms: i64) -> bool {
     .all(|stamp| stamp_in_cutoff(*stamp, cutoff_ms))
 }
 
+/// For each point of a converted route, whether an open or vector procedure leg stands before
+/// it (route conformance reads the same marks, OA-FLT-085).
+pub fn after_vectors_of(route: &ConvertedRoute) -> Vec<bool> {
+    route
+        .connected
+        .iter()
+        .take(usize::from(route.len))
+        .map(|joined| *joined == CONNECTED_AFTER_VECTORS)
+        .collect()
+}
+
 pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, &'static str> {
     let n = usize::from(route.len);
     if n > t::MAX_ROUTE_POINTS {
@@ -1307,9 +1318,11 @@ pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, &
         {
             return Err("converted route has an unknown source code");
         }
-        if connected > 1 {
+        if connected > CONNECTED_AFTER_VECTORS {
             return Err("converted route has invalid connected flag");
         }
+        // A point after an open or vector leg is joined to nothing, as 0 is: a vectors gap.
+        let connected = u8::from(connected == CONNECTED_JOINED);
         if (source_is_direct_fix || source_is_airway) && path_term != model::path_term::NONE {
             return Err("non-procedure route point has a procedure path term");
         }
@@ -1900,6 +1913,7 @@ pub(crate) fn prepare_route_issue_with_leg(
                 f64::from(observed.r95_mm) / 1000.0,
                 d.limit_m,
                 held,
+                &after_vectors_of(&revision.converted),
             )?;
             derived_leg = Some((payload, next));
             Some(t::ActiveRouteCursor {
@@ -2766,6 +2780,33 @@ mod static_refusal_fence_tests {
             geometry(RouteSource::Procedure, PATH_IF),
             Err("procedure leg of this kind cannot claim a connected incoming path")
         );
+    }
+
+    // REQ: OA-RTE-016
+    #[test]
+    fn a_point_after_an_open_or_vector_leg_is_a_vectors_gap_and_a_value_past_it_is_refused() {
+        // Derivation: `connected` 2 is unjoined like 0, so the geometry is the gap, for any
+        // procedure leg kind; 3 is no value of the column.
+        let geometry = |term: u8, connected: u8| {
+            let route = two_point_route(RouteSource::Procedure as u8, term, connected);
+            trajectory_points(&route).map(|points| points.get(1).map(|point| point.geometry))
+        };
+        for term in [4, 7, 18] {
+            assert_eq!(
+                geometry(term, CONNECTED_AFTER_VECTORS),
+                Ok(Some(t::PathGeometry::VectorsGap)),
+                "{term}"
+            );
+        }
+        assert_eq!(
+            geometry(18, 3),
+            Err("converted route has invalid connected flag")
+        );
+        let mut route = two_point_route(RouteSource::Procedure as u8, 18, 1);
+        route.connected[1] = CONNECTED_AFTER_VECTORS;
+        assert_eq!(after_vectors_of(&route), [false, true]);
+        route.len = 1;
+        assert_eq!(after_vectors_of(&route), [false]);
     }
 
     // REQ: OA-RTE-015

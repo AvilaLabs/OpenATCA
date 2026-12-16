@@ -5353,6 +5353,14 @@ pub(crate) fn route_conform_totals(
     s.route_conform.as_ref().map(|route| route.totals())
 }
 
+/// The first alerts the route conformance raised, empty when it is off.
+pub(crate) fn route_conform_raised(s: &Surveillance) -> Vec<crate::route_conform::RaisedNote> {
+    s.route_conform
+        .as_ref()
+        .map(|route| route.raised_notes().to_vec())
+        .unwrap_or_default()
+}
+
 /// The tracks that hold an altitude-conformance memory, which is the set the level bust alert
 /// judges: a track has one only when its flight has an assigned or interim altitude.
 pub(crate) fn alt_conform_tracks(s: &Surveillance) -> usize {

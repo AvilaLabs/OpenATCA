@@ -1280,6 +1280,8 @@ pub fn run_whole_nas_events_marked(
         route_text: crate::whole_nas_plans::RouteTextReport {
             counts: runtime.nas_route_counts().clone(),
             conform: regional_route_conform_totals(runtime).unwrap_or_default(),
+            vector_routes: runtime.route_vector_segments(),
+            raised: oa_regional_session::runtime::regional_route_conform_raised(runtime),
             association: oa_regional_session::runtime::regional_association_tally(runtime)?,
             texts: runtime.nas_route_texts().cloned().unwrap_or_default(),
         },

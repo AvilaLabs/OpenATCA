@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-085",
+  "function": "route_conformance",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: a straight line through a segment the route has no path for (it follows an open or vector procedure leg) is no corridor, so an aircraft on radar vectors there would be flagged off route falsely, and a flag that is raised too often is ignored. Route conformance makes no lateral judgement from the segment's start until the track passes the segment's end point; each such update is reported as not judged by name and never as no alert, a raised alert stays raised, no position or path is invented for the gap, level conformance and the plan position check are untouched."
+}

@@ -140,6 +140,10 @@ impl PlanTally {
 pub struct RouteTextReport {
     pub counts: oa_regional_session::nas_route_stage::NasRouteCounts,
     pub conform: oa_regional_session::route_conform::ConformTotals,
+    /// The converted routes held at the end of the run, and how many hold a segment after vectors.
+    pub vector_routes: (u64, u64),
+    /// The first alerts the route conformance raised, to diagnose them.
+    pub raised: Vec<oa_regional_session::route_conform::RaisedNote>,
     /// The distinct flights counted at each gate of the association and of the probe.
     pub association: Option<oa_regional_session::probe_cycle::ProbeTally>,
     /// The route texts put to the resolver by GUFI, kept only to diagnose a plan (empty otherwise).
@@ -562,11 +566,54 @@ pub fn route_text_lines(r: &RouteTextReport) -> String {
         t.ended_route_changed,
     ));
     out.push_str(&format!(
-        "route conformance not judged, by reason: no route {}, one point {}, doubtful {}, position unknown {}, r95 unknown {}, before first point {}, past last point {}, time backwards {}, duplicate time {}, gap too long {}, geometry {}\n",
+        "route conformance not judged, by reason: no route {}, one point {}, doubtful {}, position unknown {}, r95 unknown {}, before first point {}, past last point {}, time backwards {}, duplicate time {}, gap too long {}, geometry {}, in a segment after vectors {}\n",
         t.not_judged[0], t.not_judged[1], t.not_judged[2], t.not_judged[3], t.not_judged[4],
         t.not_judged[5], t.not_judged[6], t.not_judged[7], t.not_judged[8], t.not_judged[9],
-        t.not_judged[10],
+        t.not_judged[10], t.not_judged[11],
     ));
+    out.push_str(&format!(
+        "converted routes held at the end {}, of them holding a segment that follows an open or vector leg (OA-FLT-085) {}\n",
+        r.vector_routes.0, r.vector_routes.1
+    ));
+    out.push_str(&raised_lines(&r.conform, &r.raised));
+    out
+}
+
+/// The first alerts the route conformance raised, each with the track, its distance and the route
+/// (`*` marks a point that follows an open or vector leg), to diagnose them.
+fn raised_lines(
+    t: &oa_regional_session::route_conform::ConformTotals,
+    notes: &[oa_regional_session::route_conform::RaisedNote],
+) -> String {
+    let degrees = |v: i32| f64::from(v) / 1e7;
+    let mut out = format!(
+        "route conformance alerts raised {}, noted {}:\n",
+        t.raised,
+        notes.len()
+    );
+    for note in notes {
+        let route: Vec<String> = note
+            .route
+            .iter()
+            .map(|(lat, lon, vectors)| {
+                format!(
+                    "{}({:.3},{:.3})",
+                    if *vectors { "*" } else { "" },
+                    degrees(*lat),
+                    degrees(*lon)
+                )
+            })
+            .collect();
+        out.push_str(&format!(
+            "  cutoff {} track {:06x} at ({:.3}, {:.3}), {:.1} NM from the route: {}\n",
+            note.cutoff,
+            note.address,
+            degrees(note.lat_e7),
+            degrees(note.lon_e7),
+            f64::from(note.distance_m) / 1852.0,
+            route.join(" "),
+        ));
+    }
     out
 }
 

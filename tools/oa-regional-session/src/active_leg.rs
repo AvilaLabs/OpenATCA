@@ -9,6 +9,8 @@
 //!   would not judge (behind the first point, beyond the last) or would call off route (its
 //!   distance less its 95 percent radius over the lateral limit) has no leg: the cursor stays
 //!   missing and the predictor answers `ActiveLegUnknown`. Never a guess.
+//! * A flight on a leg that follows an open or vector procedure leg (`after_vectors`, as route
+//!   conformance reads it, OA-FLT-085) has no leg either: the route has no path there.
 //! * The next fix is the end of that leg; a flight nearest a point of the route is read as on the
 //!   leg that begins at it.
 //! * Hold. A flight keeps the leg it was given the last cycle (same route text) while the track is
@@ -39,13 +41,16 @@ fn route_of(points: &[RoutePoint]) -> Option<Vec<LatLon>> {
 
 /// The index of the point the flight is flying to, or `None` when it has no leg (see the module).
 /// `held` is the index given the last cycle for the same route; `limit_m` is the lateral limit of
-/// the route conformance and `r95_m` the track's own 95 percent radius.
+/// the route conformance and `r95_m` the track's own 95 percent radius. `after_vectors` holds a
+/// flag for each point that the segment into it follows an open or vector leg; empty or short
+/// means none.
 pub fn next_fix_index(
     points: &[RoutePoint],
     position: LatLon,
     r95_m: f64,
     limit_m: f64,
     held: Option<NextIndex>,
+    after_vectors: &[bool],
 ) -> Option<NextIndex> {
     let route = route_of(points)?;
     let ell = oa_geo::wgs84();
@@ -57,7 +62,7 @@ pub fn next_fix_index(
     // Candidate `2 j` is point j, `2 i + 1` the inside of leg i; the leg that holds it ends at
     // the next point.
     let next = near.candidate / 2 + 1;
-    if next >= route.len() {
+    if next >= route.len() || after_vectors.get(next) == Some(&true) {
         return None;
     }
     if let Some(held) = held.filter(|h| *h != next && (1..route.len()).contains(h)) {
@@ -66,6 +71,7 @@ pub fn next_fix_index(
             // Not past its end (candidate 2 of the two points), still along, not off route, and
             // not clearly farther than the nearest leg.
             if own.place == Place::Along
+                && after_vectors.get(held) != Some(&true)
                 && own.candidate != 2
                 && classify(own.distance_m, r95_m, limit_m) != Evidence::Outside
                 && own.distance_m <= near.distance_m + LEG_HOLD_MARGIN_M
@@ -132,16 +138,16 @@ mod tests {
     fn a_track_inside_a_leg_is_given_the_end_of_that_leg() {
         let r = route();
         assert_eq!(
-            next_fix_index(&r, at(0.0, 0.5), 100.0, LIMIT, None),
+            next_fix_index(&r, at(0.0, 0.5), 100.0, LIMIT, None, &[]),
             Some(1)
         );
         assert_eq!(
-            next_fix_index(&r, at(0.0, 1.5), 100.0, LIMIT, None),
+            next_fix_index(&r, at(0.0, 1.5), 100.0, LIMIT, None, &[]),
             Some(2)
         );
         // A track 3 km north of the second leg is still within the limit.
         assert_eq!(
-            next_fix_index(&r, at(0.027, 2.5), 100.0, LIMIT, None),
+            next_fix_index(&r, at(0.027, 2.5), 100.0, LIMIT, None, &[]),
             Some(3)
         );
     }
@@ -151,26 +157,38 @@ mod tests {
     fn no_leg_for_a_track_conformance_would_not_judge_or_would_call_off_route() {
         let r = route();
         // Behind the first point and beyond the last: not judged by the conformance, no leg.
-        assert_eq!(next_fix_index(&r, at(0.0, -0.5), 100.0, LIMIT, None), None);
-        assert_eq!(next_fix_index(&r, at(0.0, 3.5), 100.0, LIMIT, None), None);
+        assert_eq!(
+            next_fix_index(&r, at(0.0, -0.5), 100.0, LIMIT, None, &[]),
+            None
+        );
+        assert_eq!(
+            next_fix_index(&r, at(0.0, 3.5), 100.0, LIMIT, None, &[]),
+            None
+        );
         // 20 km off the route with a 100 m radius: outside the limit, no leg.
-        assert_eq!(next_fix_index(&r, at(0.18, 1.5), 100.0, LIMIT, None), None);
+        assert_eq!(
+            next_fix_index(&r, at(0.18, 1.5), 100.0, LIMIT, None, &[]),
+            None
+        );
         // The same distance with a radius that covers it is not outside: it gets the leg.
         assert_eq!(
-            next_fix_index(&r, at(0.18, 1.5), 16_000.0, LIMIT, None),
+            next_fix_index(&r, at(0.18, 1.5), 16_000.0, LIMIT, None, &[]),
             Some(2)
         );
         // One point, none, and more points than the library takes: no leg.
         assert_eq!(
-            next_fix_index(&r[..1], at(0.0, 0.0), 100.0, LIMIT, None),
+            next_fix_index(&r[..1], at(0.0, 0.0), 100.0, LIMIT, None, &[]),
             None
         );
-        assert_eq!(next_fix_index(&[], at(0.0, 0.0), 100.0, LIMIT, None), None);
+        assert_eq!(
+            next_fix_index(&[], at(0.0, 0.0), 100.0, LIMIT, None, &[]),
+            None
+        );
         let long: Vec<RoutePoint> = (0..=MAX_ROUTE_POINTS as i32)
             .map(|i| point(i % 4))
             .collect();
         assert_eq!(
-            next_fix_index(&long, at(0.0, 0.5), 100.0, LIMIT, None),
+            next_fix_index(&long, at(0.0, 0.5), 100.0, LIMIT, None, &[]),
             None
         );
     }
@@ -182,7 +200,7 @@ mod tests {
     fn a_track_at_a_point_is_on_the_leg_that_begins_there() {
         let r = route();
         assert_eq!(
-            next_fix_index(&r, at(0.0, 1.0), 100.0, LIMIT, None),
+            next_fix_index(&r, at(0.0, 1.0), 100.0, LIMIT, None, &[]),
             Some(2)
         );
     }
@@ -202,41 +220,86 @@ mod tests {
         r[3].lon_e7 = 20_000_000;
         // Inside the first leg, 800 m north of it (nearer the first leg): held 1 is next 1.
         assert_eq!(
-            next_fix_index(&r, at(0.0072, 0.5), 100.0, LIMIT, Some(1)),
+            next_fix_index(&r, at(0.0072, 0.5), 100.0, LIMIT, Some(1), &[]),
             Some(1)
         );
         // Held leg 1 (next fix 2 is the leg from point 1 to 2) while the track is on leg 0 but
         // within the margin of leg 1's start: 700 m before the turn, 700 m off leg 1.
         let near_turn = at(0.0, 0.99370);
         assert_eq!(
-            next_fix_index(&r, near_turn, 100.0, LIMIT, Some(2)),
+            next_fix_index(&r, near_turn, 100.0, LIMIT, Some(2), &[]),
             Some(2)
         );
         // The same track with no held leg is given the leg it is on.
-        assert_eq!(next_fix_index(&r, near_turn, 100.0, LIMIT, None), Some(1));
+        assert_eq!(
+            next_fix_index(&r, near_turn, 100.0, LIMIT, None, &[]),
+            Some(1)
+        );
         // Far from the held leg (2): the nearest is given.
         assert_eq!(
-            next_fix_index(&r, at(0.0, 0.5), 100.0, LIMIT, Some(2)),
+            next_fix_index(&r, at(0.0, 0.5), 100.0, LIMIT, Some(2), &[]),
             Some(1)
         );
         // Past the end of the held leg 1 (at its end point, 111 m off it, well inside the margin):
         // the next leg is given, and far past it the same.
         assert_eq!(
-            next_fix_index(&r, at(0.001, 1.0), 100.0, LIMIT, Some(1)),
+            next_fix_index(&r, at(0.001, 1.0), 100.0, LIMIT, Some(1), &[]),
             Some(2)
         );
         assert_eq!(
-            next_fix_index(&r, at(0.5, 1.0), 100.0, LIMIT, Some(1)),
+            next_fix_index(&r, at(0.5, 1.0), 100.0, LIMIT, Some(1), &[]),
             Some(2)
         );
         // A held index outside the route is ignored.
         assert_eq!(
-            next_fix_index(&r, at(0.0, 0.5), 100.0, LIMIT, Some(9)),
+            next_fix_index(&r, at(0.0, 0.5), 100.0, LIMIT, Some(9), &[]),
             Some(1)
         );
         assert_eq!(
-            next_fix_index(&r, at(0.0, 0.5), 100.0, LIMIT, Some(0)),
+            next_fix_index(&r, at(0.0, 0.5), 100.0, LIMIT, Some(0), &[]),
             Some(1)
+        );
+    }
+
+    // Derivation: the route of four points on the equator; the leg from point 1 to point 2
+    // follows a vector leg (point 2 is flagged), so a track on it has no leg, as the route
+    // conformance does not judge it. The legs before and after it are given as ever, and a held
+    // leg that is flagged is not kept.
+    // REQ: OA-FLT-085
+    #[test]
+    fn a_flight_on_a_leg_that_follows_vectors_has_no_leg() {
+        let r = route();
+        let flags = [false, false, true, false];
+        assert_eq!(
+            next_fix_index(&r, at(0.0, 1.5), 100.0, LIMIT, None, &flags),
+            None
+        );
+        assert_eq!(
+            next_fix_index(&r, at(0.0, 0.5), 100.0, LIMIT, None, &flags),
+            Some(1)
+        );
+        assert_eq!(
+            next_fix_index(&r, at(0.0, 2.5), 100.0, LIMIT, None, &flags),
+            Some(3)
+        );
+        assert_eq!(
+            next_fix_index(&r, at(0.0, 1.5), 100.0, LIMIT, Some(2), &flags),
+            None
+        );
+        // Held on the leg before it, nearest the flagged one just past the turn: not kept.
+        assert_eq!(
+            next_fix_index(&r, at(0.0, 1.0005), 100.0, LIMIT, Some(1), &flags),
+            None
+        );
+        assert_eq!(
+            next_fix_index(&r, at(0.0, 1.5), 100.0, LIMIT, None, &[]),
+            Some(2)
+        );
+        // Nearest the leg after the segment but 20 NM off, as route conformance keeps such a
+        // track in the segment: off route, so no leg either.
+        assert_eq!(
+            next_fix_index(&r, at(0.3331, 2.5), 100.0, LIMIT, None, &flags),
+            None
         );
     }
 
@@ -257,7 +320,7 @@ mod tests {
         let mut held = None;
         let mut answers = Vec::new();
         for track in [at(0.5, 1.0), at(0.0, 0.99370), at(0.0, 0.5)] {
-            held = next_fix_index(&r, track, 100.0, LIMIT, held);
+            held = next_fix_index(&r, track, 100.0, LIMIT, held, &[]);
             answers.push(held);
         }
         assert_eq!(answers, [Some(2), Some(2), Some(1)]);

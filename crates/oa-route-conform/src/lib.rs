@@ -16,6 +16,14 @@
 //! * There are three results, never two: [`Verdict::NoAlert`], [`Verdict::OffRoute`] and
 //!   [`Verdict::NotJudged`] with a named [`Reason`]. A `NotJudged` update never clears a raised
 //!   alert: [`Update::raised`] keeps it, and the reason is shown beside it.
+//! * A segment that follows an open or vector procedure leg is not judged laterally
+//!   ([`Input::after_vectors`]): the route has no path there, so a straight line through it is no
+//!   corridor. A track is in such a segment from the first update nearest it until an update
+//!   nearest a leg beyond the segment's end point and back within the limit of the route there
+//!   (a vectored track wide of the line is often nearest the next leg before it has passed the
+//!   point); each update in between is
+//!   [`Verdict::NotJudged`] with [`Reason::InVectors`], never "no alert". The position and the
+//!   path across the gap are never invented (OA-FLT-085).
 //! * Nothing here suppresses or alters any safety alert. The output is advice to the display.
 //!
 //! No FAA value is written here. The lateral limit, the number of updates to raise and to clear,
@@ -104,6 +112,10 @@ pub struct Input<'a> {
     pub route_version: u64,
     /// The caller doubts the route (for example it is not the one last cleared).
     pub route_doubtful: bool,
+    /// One flag for each route point, true where the segment into that point follows an open or
+    /// vector procedure leg, so the route has no path between the two points. Empty, or a point
+    /// beyond the end of the slice, means false. The flag of the first point is not read.
+    pub after_vectors: &'a [bool],
 }
 
 /// What the evidence of one judged update says.
@@ -142,6 +154,10 @@ pub enum Reason {
     GapTooLong,
     /// A geodesic solution failed (not expected for any valid points).
     GeometryFailed,
+    /// The track is in a segment the route has no path for (it follows an open or vector
+    /// procedure leg) and has not yet passed the segment's end point. Level conformance is not
+    /// affected.
+    InVectors,
 }
 
 /// What one update decided.
@@ -199,6 +215,9 @@ pub struct ConformMem {
     raised: bool,
     off_run: u8,
     on_run: u8,
+    /// The index of the end point of the vectored segment the track is in; 0 for none (a
+    /// segment into point 0 does not exist).
+    vectors_to: u8,
     out_of_order: u32,
     refused: u32,
 }
@@ -217,6 +236,15 @@ impl ConformMem {
     /// An alert is raised.
     pub const fn raised(&self) -> bool {
         self.raised
+    }
+
+    /// The index of the end point of the vectored segment the track is in, if it is in one.
+    pub const fn in_vectors_to(&self) -> Option<u8> {
+        if self.vectors_to == 0 {
+            None
+        } else {
+            Some(self.vectors_to)
+        }
     }
 
     fn restart_count(&mut self) {
@@ -243,6 +271,32 @@ pub fn classify(distance_m: f64, r95_m: f64, limit_m: f64) -> Evidence {
 pub struct RouteConformer {
     policy: Policy,
     ell: Ellipsoid,
+}
+
+/// Whether the track is in a vectored segment, updating `mem`'s segment. `candidate` is the
+/// nearest candidate of the route ([`Nearest::candidate`]): `2 j` is point `j` and `2 i + 1` the
+/// inside of leg `i`. A track nearest a point or the inside of a leg is on the leg that begins
+/// there, whose end point is the next. It enters a segment the first time that leg is one that
+/// follows vectors, and leaves it only when the nearest candidate is beyond the segment's end
+/// point `k`, that is over `2 k` (at the point itself it is still in the segment), and the
+/// track is not `outside` the limit of the route there: being nearest the next leg is not having
+/// passed the point.
+fn in_vectors(
+    mem: &mut ConformMem,
+    after_vectors: &[bool],
+    candidate: usize,
+    outside: bool,
+) -> bool {
+    if mem.vectors_to != 0 && candidate > 2 * usize::from(mem.vectors_to) && !outside {
+        mem.vectors_to = 0;
+    }
+    if mem.vectors_to == 0 {
+        let end = candidate / 2 + 1;
+        if after_vectors.get(end) == Some(&true) {
+            mem.vectors_to = u8::try_from(end).unwrap_or(0);
+        }
+    }
+    mem.vectors_to != 0
 }
 
 fn not_judged(raised: bool, ended: Option<AlertEnd>, reason: Reason) -> Update {
@@ -291,7 +345,7 @@ impl RouteConformer {
     }
 
     /// The nearest point of the route and its distance, or the reason there is none.
-    fn measure(&self, input: &Input<'_>) -> Result<(Nearest, f64), Reason> {
+    fn measure(&self, input: &Input<'_>, mem: &mut ConformMem) -> Result<(Nearest, f64), Reason> {
         if input.route.is_empty() {
             return Err(Reason::NoRoute);
         }
@@ -313,8 +367,19 @@ impl RouteConformer {
         };
         match near.place {
             Place::BeforeStart => Err(Reason::BeforeFirstPoint),
-            Place::PastEnd => Err(Reason::PastLastPoint),
-            Place::Along => Ok((near, r95)),
+            Place::PastEnd => {
+                mem.vectors_to = 0;
+                Err(Reason::PastLastPoint)
+            }
+            Place::Along => {
+                let outside = classify(near.distance_m, r95, self.policy.lateral_limit_m)
+                    == Evidence::Outside;
+                if in_vectors(mem, input.after_vectors, near.candidate, outside) {
+                    Err(Reason::InVectors)
+                } else {
+                    Ok((near, r95))
+                }
+            }
         }
     }
 
@@ -350,8 +415,11 @@ impl RouteConformer {
     /// An update not later than the last accepted one changes nothing but the out-of-order
     /// count. A new route version restarts the judgement and, if an alert was raised, reports
     /// its end as [`AlertEnd::RouteChanged`]. Any update that is not judged restarts the
-    /// consecutive counts and leaves a raised alert raised. A route over [`MAX_ROUTE_POINTS`]
-    /// is refused and changes nothing but the refusal count.
+    /// consecutive counts and leaves a raised alert raised; so does a track in a vectored
+    /// segment, which it leaves only when nearest a leg beyond the segment's end point and not
+    /// outside the limit of the route there (a track whose updates are never nearest the leg that
+    /// starts the segment is never marked as in it). A route over [`MAX_ROUTE_POINTS`] is
+    /// refused and changes nothing but the refusal count.
     pub fn update(&self, mem: &mut ConformMem, input: &Input<'_>) -> Result<Update, UpdateError> {
         if input.route.len() > MAX_ROUTE_POINTS {
             mem.refused = mem.refused.saturating_add(1);
@@ -372,6 +440,7 @@ impl RouteConformer {
                 ended = Some(AlertEnd::RouteChanged);
             }
             mem.raised = false;
+            mem.vectors_to = 0;
             mem.restart_count();
         }
         mem.version = input.route_version;
@@ -384,7 +453,7 @@ impl RouteConformer {
             mem.restart_count();
             return Ok(not_judged(mem.raised, ended, Reason::GapTooLong));
         }
-        let (near, r95) = match self.measure(input) {
+        let (near, r95) = match self.measure(input, mem) {
             Ok(m) => m,
             Err(reason) => {
                 mem.restart_count();
@@ -432,6 +501,7 @@ mod tests {
             route,
             route_version: 1,
             route_doubtful: false,
+            after_vectors: &[],
         }
     }
 

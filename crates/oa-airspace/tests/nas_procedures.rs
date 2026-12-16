@@ -72,6 +72,8 @@ const RF: u8 = 17;
 const TF: u8 = 18;
 const VA: u8 = 19;
 const VM: u8 = 22;
+/// `CONNECTED_AFTER_VECTORS` of the converted route.
+const AFTER_VECTORS: u8 = oa_airspace::core::route::CONNECTED_AFTER_VECTORS;
 
 /// One leg: its terminator and its fix (`None` for a leg that ends at no fix).
 type Leg = (u8, Option<&'static str>);
@@ -339,12 +341,12 @@ fn a_vector_leg_makes_no_fix_and_leaves_the_next_point_unjoined() {
     let ok = ok.unwrap();
     let route = &ok.resolved.route;
     assert_eq!(idents(&m, route), ["S1", "S3"]);
-    assert_eq!(&route.connected[..2], &[0, 0]);
+    assert_eq!(&route.connected[..2], &[0, AFTER_VECTORS]);
     assert_eq!(&route.path_term[..2], &[IF, DF]);
     let after = resolve_nas_route(&m, "KAAA.SID4..Z1.KBBB", Some(9000), &[]).unwrap();
     let route = &after.resolved.route;
     assert_eq!(idents(&m, route), ["S1", "S2", "Z1"]);
-    assert_eq!(&route.connected[..3], &[0, 1, 0]);
+    assert_eq!(&route.connected[..3], &[0, 1, AFTER_VECTORS]);
 }
 
 // REQ: OA-RTE-015
@@ -378,7 +380,72 @@ fn each_leg_kind_that_names_a_fix_keeps_it_and_one_that_names_none_makes_none() 
     let route = &ok.resolved.route;
     assert_eq!(idents(&m, route), ["Z1", "C1", "C2", "C3", "R1"]);
     assert_eq!(&route.path_term[1..5], &[IF, CF, RF, TF]);
-    assert_eq!(&route.connected[1..5], &[0, 0, 0, 0]);
+    assert_eq!(&route.connected[1..5], &[0, 0, 0, AFTER_VECTORS]);
+}
+
+// REQ: OA-RTE-016
+#[test]
+fn a_point_after_an_open_or_vector_leg_is_marked_so_and_any_other_unjoined_point_is_not() {
+    // Derivation: ARINC 424 section 5.21 terminators. FA, FC, FD, FM and HM end open at a fix
+    // and CA, CD, CI, CR, VA, VD, VI, VM and VR end at no position; the point after either is
+    // marked `CONNECTED_AFTER_VECTORS`, whatever its own leg kind. CF, AF, RF, HA, HF and PI end
+    // at a fix and are joined to nothing, with a TF after them joined: marked 1, never 2.
+    let code = |name: &str| {
+        u8::try_from(
+            model::path_term::NAMES
+                .iter()
+                .position(|n| *n == name)
+                .unwrap()
+                + 1,
+        )
+        .unwrap()
+    };
+    let sid = model::proc_kind::SID;
+    let run = |legs: Vec<Leg>| {
+        let mut m = procedures_world();
+        procedure(&mut m, "KAAA", sid, "SID9", &[(b'5', "", legs)]);
+        let ok = resolve_nas_route(&m, "KAAA.SID9.KBBB", Some(9000), &[]).unwrap();
+        ok.resolved.route.connected[..usize::from(ok.resolved.route.len)].to_vec()
+    };
+    for name in ["CA", "CD", "CI", "CR", "VA", "VD", "VI", "VM", "VR"] {
+        let term = code(name);
+        assert_eq!(
+            run(vec![(IF, Some("S1")), (term, None), (TF, Some("S2"))]),
+            [0, AFTER_VECTORS],
+            "{name} then TF"
+        );
+        assert_eq!(
+            run(vec![(IF, Some("S1")), (term, None), (CF, Some("S2"))]),
+            [0, AFTER_VECTORS],
+            "{name} then CF"
+        );
+    }
+    for name in ["FA", "FC", "FD", "FM", "HM"] {
+        let term = code(name);
+        assert_eq!(
+            run(vec![(IF, Some("S1")), (term, Some("S2")), (TF, Some("S3"))]),
+            [0, 0, AFTER_VECTORS],
+            "{name} then TF"
+        );
+    }
+    for name in ["CF", "AF", "RF", "HA", "HF", "PI"] {
+        let term = code(name);
+        assert_eq!(
+            run(vec![(IF, Some("S1")), (term, Some("S2")), (TF, Some("S3"))]),
+            [0, 0, 1],
+            "{name} then TF"
+        );
+    }
+    // The mark ends with the point: the one after is joined again.
+    assert_eq!(
+        run(vec![
+            (IF, Some("S1")),
+            (VM, None),
+            (TF, Some("S2")),
+            (TF, Some("S3"))
+        ]),
+        [0, AFTER_VECTORS, 1]
+    );
 }
 
 // REQ: OA-RTE-014

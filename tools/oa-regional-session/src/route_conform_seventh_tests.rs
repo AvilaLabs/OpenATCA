@@ -7,7 +7,7 @@ use super::*;
 use crate::flight::{EffectiveClearance, SharedAltitude};
 use crate::route::{route_commit_stage, route_store_new, RouteStage};
 
-fn view() -> SharedFlightView {
+pub(super) fn view() -> SharedFlightView {
     let none = SharedAltitude {
         form: oa_flight::ALT_NONE,
         reserved_form: [0; 3],
@@ -54,7 +54,7 @@ fn view() -> SharedFlightView {
     }
 }
 
-fn stored_route(
+pub(super) fn stored_route(
     view: &SharedFlightView,
     source_ms: i64,
     text: u8,

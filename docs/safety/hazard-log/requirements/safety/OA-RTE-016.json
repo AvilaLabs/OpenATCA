@@ -1,0 +1,6 @@
+{
+  "id": "OA-RTE-016",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: a point of a converted route that follows an open or vector procedure leg is marked (connected 2), distinct from a point unjoined for another reason, so that route conformance can tell a segment with no path from a defined course; the mark is unjoined for the trajectory and changes no other column."
+}

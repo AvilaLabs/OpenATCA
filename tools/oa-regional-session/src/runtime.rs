@@ -323,6 +323,24 @@ impl crate::route_conform::RouteSource for RuntimeRoutes<'_> {
             None => crate::route_conform::RouteAssoc::NoRoute,
         }
     }
+
+    fn route_with_vectors(
+        &mut self,
+        address: u32,
+        scratch: &mut Vec<oa_route_conform::LatLon>,
+        after_vectors: &mut Vec<bool>,
+    ) -> crate::route_conform::RouteAssoc {
+        match self.view(address) {
+            Some(view) => crate::route_conform::lookup_route_with_vectors(
+                self.store,
+                &view,
+                self.cutoff_ms,
+                scratch,
+                Some(after_vectors),
+            ),
+            None => crate::route_conform::RouteAssoc::NoRoute,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -803,6 +821,19 @@ impl RegionalRuntime {
     /// The route texts kept, by GUFI, with their source times (milliseconds).
     pub fn nas_route_texts(&self) -> Option<&std::collections::BTreeMap<u128, Vec<(i64, String)>>> {
         self.nas_routes.kept.as_ref()
+    }
+
+    /// The converted routes the store holds and how many of them hold a segment that follows an
+    /// open or vector leg (OA-FLT-085); a report's count.
+    pub fn route_vector_segments(&self) -> (u64, u64) {
+        let resolved = self.routes.revisions.iter().filter(|revision| {
+            revision.report.failure == oa_airspace::core::route::RouteFailure::None
+        });
+        let held = resolved.clone().count();
+        let with = resolved
+            .filter(|revision| route::after_vectors_of(&revision.converted).contains(&true))
+            .count();
+        (held as u64, with as u64)
     }
 
     pub fn nas_route_counts(&self) -> &crate::nas_route_stage::NasRouteCounts {
@@ -6202,7 +6233,14 @@ pub fn regional_route_conform_last(
     surveillance::route_conform_last(&runtime.surveillance)
 }
 
-/// What the route conformance decided over the session, by kind, `None` when it is off.
+/// The first alerts the route conformance raised, empty when it is off (a report's diagnosis).
+pub fn regional_route_conform_raised(
+    runtime: &RegionalRuntime,
+) -> Vec<crate::route_conform::RaisedNote> {
+    surveillance::route_conform_raised(&runtime.surveillance)
+}
+
+/// What the route conformance decided over the session, by kind of decision.
 pub fn regional_route_conform_totals(
     runtime: &RegionalRuntime,
 ) -> Option<crate::route_conform::ConformTotals> {

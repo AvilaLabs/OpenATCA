@@ -92,6 +92,7 @@
     "OA-RTE-011",
     "OA-RTE-014",
     "OA-RTE-015",
+    "OA-RTE-016",
     "OA-ADAPT-004",
     "OA-DEMO-001",
     "OA-ASP-079",
@@ -521,6 +522,16 @@
       "requirement_id": "OA-RTE-015",
       "file": "crates/oa-airspace/tests/nas_procedures.rs",
       "test_name": "a_vector_leg_makes_no_fix_and_leaves_the_next_point_unjoined"
+    },
+    {
+      "requirement_id": "OA-RTE-016",
+      "file": "crates/oa-airspace/tests/nas_procedures.rs",
+      "test_name": "a_point_after_an_open_or_vector_leg_is_marked_so_and_any_other_unjoined_point_is_not"
+    },
+    {
+      "requirement_id": "OA-RTE-016",
+      "file": "tools/oa-regional-session/src/route.rs",
+      "test_name": "a_point_after_an_open_or_vector_leg_is_a_vectors_gap_and_a_value_past_it_is_refused"
     },
     {
       "requirement_id": "OA-ADAPT-004",

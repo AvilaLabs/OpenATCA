@@ -735,3 +735,34 @@ limit, the refusal and cancel, the one-open-per-position rule, the 64-record boo
     far from it not; a level the plan does not state is not; a confirmed join that leaves the corridor or whose level stops
     fitting is unconfirmed at the next cutoff and counted; an address join is unaffected; a pick the address refused is
     measured and never drawn; the live run, the replay of its log and a second runtime agree; the reserved size is constant).
+- **OA-FLT-085** Route conformance (OA-FLT-059, OA-FLT-062) makes no lateral judgement of a track while it is in a
+  vectored segment: the stretch of the route from the point before an open or vector procedure leg to the next point the
+  route names, where the route has no path (OA-RTE-016; ARINC 424 section 5.21 names the leg kinds). A straight line
+  through such a segment is no corridor, so an aircraft on radar vectors there is neither on the route nor off it.
+  - **The segment.** A point whose converted route marks it as following an open or vector leg
+    (`CONNECTED_AFTER_VECTORS`) is the end of a segment that begins at the point before it. A track is in the segment from
+    the first update whose nearest point of the route is on the leg that begins at the segment's start point (a track at
+    that point is read as on the leg that begins there, as the active leg is, `active_leg.rs`). It leaves the segment only
+    when its nearest candidate is beyond the segment's end point and the track is back within the lateral limit of the
+    route there (its distance less its radius not over the limit): at the end point itself it is still in the segment, and
+    a vectored track wide of the line, nearest the leg after the segment but outside the limit, has not rejoined and stays
+    in it. The update on which it leaves is judged as normal. A vectored track that wanders nearer an earlier leg stays in
+    the segment too. A track whose updates are never nearest the leg that starts the segment is never marked as in it
+    (a very short segment can be crossed between two updates). A point unjoined for another reason (a route's first
+    point, IF, CF, AF, RF, HA, HF, PI) marks no segment: CF and the legs like it are defined courses and the straight line
+    is a fair corridor for them.
+  - **What is said.** Each update in the segment is `NotJudged` with the reason `InVectors`, counted by that reason
+    (`in a segment after vectors` in the whole-NAS report) and shown as no judgement, never as no alert. No distance is
+    given and no position or path is invented for the gap. Counts of consecutive updates restart, as for any update not
+    judged. A raised alert stays raised through the segment and ends only as OA-FLT-059 says, after the end point. A
+    changed route forgets the segment.
+  - **What is not changed.** Level conformance (OA-DSP-118) is a separate check and goes on throughout. The plan position
+    check of code joins (OA-FLT-084) is unchanged: a vectored track stays unconfirmed where it is outside the corridor. The
+    active leg of a flight with no source cursor (OA-REG-073) has no leg in the segment, as conformance does not judge it.
+    The limit, the counts and the gap of a run are the settings of OA-FLT-062 and are not touched.
+  - **Memory.** One byte of the library's memory for each track (it fits the padding of the record, so the record is no
+    larger) and one scratch of 256 flags for the session.
+  - **Verification.** `crates/oa-route-conform/tests/vectors.rs` (the entry, the inside, the end point, an instant past
+    it, the limit after it, a raised alert, a changed route, short and absent flags, the last point, two segments);
+    `tools/oa-regional-session/src/route_conform_vectors_tests.rs` (the session's lookup of the flags and its decisions
+    through and after the segment); `active_leg.rs` (no leg in the segment).
