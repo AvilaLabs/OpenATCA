@@ -125,8 +125,8 @@ use crate::shell::tracker::{
 use crate::shell::tracker::{tracker_latch_radar_for_test, tracker_predict_if_altitude};
 use crate::types::{
     output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
-    TrackOutput, TrackerConfig, TrackerStats, M_CORROBORATED, NONE_I32, NO_ADDR, NO_IDENT,
-    NO_IDENT_NS, O_HAS_ALT, TIME_LIMIT_NS,
+    TrackOutput, TrackerConfig, TrackerStats, MAX_AIRCRAFT_ADDRESS, M_CORROBORATED, NONE_I32,
+    NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT, TIME_LIMIT_NS,
 };
 
 /// Association rule of the run: exact global nearest neighbour, or the plain nearest neighbour
@@ -1175,6 +1175,9 @@ pub struct Fusion {
     scratch: TrackOutput,
     /// Newest bucket processed; `i64::MIN` before the first.
     done_bucket: i64,
+    /// The record of what was applied, for the ADS-B position check; `None` unless a caller turned
+    /// it on ([`fusion_enable_check_events`]).
+    check_events: Option<Box<check_events::CheckEvents>>,
 }
 
 /// A fusion layer over `sites`. Refuses an invalid site or configuration (E5).
@@ -1420,6 +1423,7 @@ fn fusion_new_profile(
         track_rec_max: MAX_TRACK_RECS,
         scratch: output_new(SCRATCH_ROWS),
         done_bucket: i64::MIN,
+        check_events: None,
     };
     fusion.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(&fusion);
     Ok(fusion)
@@ -1499,6 +1503,7 @@ pub fn fusion_prefault(f: &mut Fusion) -> (usize, usize) {
     touch_spare(&mut log.last_ns, &mut acc);
     touch_spare(&mut log.updates, &mut acc);
     touch_spare(&mut log.reason, &mut acc);
+    check_events::prefault(f, &mut acc);
     acc
 }
 
@@ -4472,6 +4477,7 @@ fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &
         dj.how.saturating_add(HOW_UNAPPLIED)
     };
     log_assign(f, p.time_ns, dj.key, p.label, radar as u16, how);
+    check_events::note_plot_assigned(f, dj.key, radar, how, p);
     note_plot_scan(f, dj.key, radar, p.time_ns);
     refresh_expected(f, dj.key, p.time_ns);
     note_plot_code(f, dj.key, radar, p);
@@ -4622,12 +4628,13 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             // held, refused, deferred or mismatched, an addressed one, or one with a nearest track.
             let when = if dj.kind == D_APPLY {
                 Some((dj.m.toa_ns, 1))
-            } else if split_on
+            } else if (split_on
                 && (dj.kind != D_UNASSIGNED
                     || dj.key != NO_ADDR
                     || rs_plots
                         .get(j)
-                        .is_some_and(|p| use_address && p.addr != NO_ADDR))
+                        .is_some_and(|p| use_address && p.addr != NO_ADDR)))
+                || check_events::wants_mismatch(f, dj, rs_plots.get(j))
             {
                 rs_plots.get(j).map(|p| (p.time_ns, 2))
             } else {
@@ -4661,6 +4668,9 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                     ..*m
                 };
                 let m = if backed { &backed_m } else { m };
+                // Every report that reaches the tracker is recorded, taken or not: a report the
+                // tracker refuses as a jump is the evidence the check most needs.
+                check_events::note_adsb_applied(f, m);
                 let mark = tracker_report_mark(tracker_stats(&f.tracker));
                 let before = tracker_stats(&f.tracker).applied;
                 addr_adopt::apply_report(f, m, out);
@@ -4686,7 +4696,10 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 continue;
             };
             if e.src == 2 {
-                note_rejected_plot(f, &dj, e.radar, &p);
+                check_events::note_mismatched_plot(f, &dj, e.radar, &p);
+                if split_on {
+                    note_rejected_plot(f, &dj, e.radar, &p);
+                }
             } else if drill_drops(f) {
                 f.stats.plots_drill_dropped += 1;
             } else {
@@ -12525,6 +12538,11 @@ mod tests {
     }
 }
 
+mod check_events;
+pub use check_events::{
+    fusion_check_events, fusion_check_events_bytes, fusion_check_events_lost,
+    fusion_clear_check_events, fusion_enable_check_events, CheckEvent,
+};
 mod addr_adopt;
 pub use addr_adopt::{
     fusion_addr_adopt_bytes, fusion_adoptions, fusion_clear_adoptions, fusion_set_addr_adopt,
@@ -12532,6 +12550,8 @@ pub use addr_adopt::{
 };
 #[cfg(test)]
 mod addr_adopt_tests;
+#[cfg(test)]
+mod check_events_tests;
 #[cfg(test)]
 mod ledger_tests;
 #[cfg(test)]

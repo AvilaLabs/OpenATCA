@@ -411,6 +411,9 @@ pub struct Surveillance {
     fusion: Option<Box<crate::radar_fusion::SessionRadar>>,
     /// The audit record of the key changes the fusion made (OA-REG-100); empty without one.
     key_renames: key_rename::KeyRenames,
+    /// The ADS-B position check and the interference areas (OA-REG-105 to 107); made with the
+    /// fusion and `None` without it, and then nothing reads or draws it.
+    adsb_check: Option<Box<crate::adsb_check::AdsbCheck>>,
     drain: TrackOutput,
     scope: Replay,
     ca: oa_ca::CaState,
@@ -705,6 +708,25 @@ fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
     );
 }
 
+/// The row of the ADS-B position check's tables and of the fusion's record for it (OA-REG-105).
+fn adsb_check_memory_row(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
+    let Some(check) = &s.adsb_check else {
+        return;
+    };
+    let reserved = (check.reserved_bytes()
+        + s.fusion
+            .as_ref()
+            .map_or(0, |radar| radar.check_events_bytes())) as u64;
+    rows.counted(
+        crate::scale_memory::RUNTIME,
+        "ADS-B position check tables",
+        crate::scale_memory::Bytes {
+            reserved,
+            used: reserved,
+        },
+    );
+}
+
 /// Reads the size of every buffer of the surveillance, for the scale tool's memory report. Read
 /// only; nothing in the session uses it. The scope's target set, scene index and scratch are
 /// private to their crates and come as address and length only.
@@ -724,6 +746,7 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
             },
         );
     }
+    adsb_check_memory_row(s, rows);
     let c = oa_ca::ca_buffers(&s.ca);
     rows.vec(RUNTIME, "CA grid cell tables", c.lon_cells);
     rows.vec(RUNTIME, "CA grid cell tables", c.first_cell);
@@ -1097,6 +1120,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
     Ok(Surveillance {
         fusion: None,
         key_renames: key_rename::KeyRenames::default(),
+        adsb_check: None,
         tracker: oa_track::tracker_checkpoint(&source.tracker)
             .ok_or("tracker transaction checkpoint allocation refused")?,
         drain: oa_track::output_checkpoint(&source.drain)
@@ -2496,6 +2520,11 @@ impl crate::memory_guard::ReservedTables for Surveillance {
         if let Some(radar) = self.fusion.as_mut() {
             visit("fusion", &mut radar.memory_table());
         }
+        if let Some(check) = self.adsb_check.as_mut() {
+            let (held, flagged) = check.tables_mut();
+            visit("adsb_check.held", held);
+            visit("adsb_check.flagged", flagged);
+        }
         visit("alerts.items", &mut self.alerts.items);
         visit("events.items", &mut self.events.items);
         visit("ca_listed", &mut self.ca_listed);
@@ -2604,7 +2633,54 @@ pub fn surveillance_attach_radar(
     let mut radar = radar;
     s.key_renames = key_rename::KeyRenames::with_room()?;
     radar.altitude_scratch = Vec::with_capacity(s.profile.max_drain_rows);
+    // The position check (OA-REG-105): the fusion records what it applies and the check compares
+    // the ADS-B reports with the plots. Its areas are drawn as outlines, whose rows are reserved
+    // now, once, in a profile that draws.
+    radar.enable_check_events(crate::adsb_check::EVENT_ROOM);
+    s.adsb_check = Some(Box::new(crate::adsb_check::AdsbCheck::new(
+        radar.check_sites(),
+    )));
+    if s.profile.render_scope {
+        let areas = crate::interference::MAX_AREAS;
+        let caps = oa_display::traffic::caps_add(
+            &s.scope.list.caps,
+            &oa_display::core::sua_outline::sua_caps(areas, areas * 4),
+        )
+        .map_err(err)?;
+        s.scope.list = oa_display::list::list_new(caps).map_err(err)?;
+        oa_scope_replay::frame::replay_fit_raster_scratch(&mut s.scope).map_err(err)?;
+    }
     s.fusion = Some(Box::new(radar));
+    Ok(())
+}
+
+/// What the position check publishes on this frame (OA-REG-105 to 107): the counts, the aircraft
+/// that carry the doubt mark and the interference areas. `None` without radar fusion.
+pub fn surveillance_adsb_check(s: &Surveillance) -> Option<crate::adsb_check::AdsbCheckFrame> {
+    s.adsb_check
+        .as_deref()
+        .map(crate::adsb_check::AdsbCheck::frame)
+}
+
+/// Draws the outline of every interference area, under the traffic (OA-REG-107). Nothing without
+/// the check or an area.
+fn append_interference_outlines(s: &mut Surveillance) -> Result<(), String> {
+    let Some(check) = s.adsb_check.as_deref() else {
+        return Ok(());
+    };
+    if !s.profile.render_scope {
+        return Ok(());
+    }
+    for area in check.areas() {
+        if let Some(corners) = area.corners() {
+            oa_display::core::sua_outline::append_interference_outline(
+                &mut s.scope.list,
+                &s.scope.view.proj,
+                &corners,
+            )
+            .map_err(err)?;
+        }
+    }
     Ok(())
 }
 
@@ -2680,6 +2756,7 @@ pub fn surveillance_new_with_profile_and_ca(
         tracker,
         fusion: None,
         key_renames: key_rename::KeyRenames::default(),
+        adsb_check: None,
         drain: output_new(profile.max_drain_rows),
         scope,
         ca,
@@ -5472,6 +5549,15 @@ fn build_current_frame_rows(
         key_rename::apply_key_renames(s, time_ns);
         note_radar_altitude_evidence(s);
     }
+    if let (Some(radar), Some(check)) = (s.fusion.as_mut(), s.adsb_check.as_mut()) {
+        // What the fusion applied in this advance goes to the position check, in the order and at
+        // the times it was applied (OA-REG-105).
+        let (events, lost) = radar.check_events();
+        radar.give_registrations(check);
+        check.feed(events, lost);
+        radar.clear_check_events();
+        check.advance(time_ns);
+    }
     if let Some(before) = s.outage_tracks.take() {
         let dropped = before
             .iter()
@@ -6299,6 +6385,12 @@ fn run_frame_products(
                     policy.ground =
                         ground_for_block(&s.ground_transitions, track.address, context.time_ns);
                     policy.identity_claims = s.identity.claims(track.address, context.time_ns);
+                    if s.adsb_check
+                        .as_deref()
+                        .is_some_and(|check| check.is_doubtful(track.address))
+                    {
+                        policy.identity_claims |= oa_display::core::traffic::MARK_POSITION_DOUBT;
+                    }
                     policies.push(policy);
                 }
                 policies.sort_unstable_by_key(|policy| policy.address);
@@ -11563,6 +11655,7 @@ fn surveillance_present_controls_inner(
     #[cfg(test)]
     force_data_blocks(s);
     append_sua_outlines(s)?;
+    append_interference_outlines(s)?;
     append_crda_ghosts(s)?;
     append_wake_cues(s)?;
     append_data_block_notice(s)?;
@@ -12230,6 +12323,7 @@ mod tests {
     };
     use crate::track_counts::NotShownBasis;
 
+    mod adsb_check_tests;
     mod flood_notice_tests;
     mod flood_raw_tests;
     mod frame_index_tests;

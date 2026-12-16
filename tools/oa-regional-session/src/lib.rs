@@ -9,6 +9,7 @@
 //! ```
 
 mod active_leg;
+pub mod adsb_check;
 pub mod alert_control;
 mod block_grid;
 mod block_marks;
@@ -72,6 +73,7 @@ mod input_log_state_tests;
 mod input_log_stream_tests;
 #[cfg(test)]
 mod input_log_tests;
+pub mod interference;
 pub mod liveview;
 #[cfg(test)]
 mod liveview_tests;

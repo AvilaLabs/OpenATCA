@@ -47,7 +47,7 @@ pub struct RunResult {
     pub adoptions: Vec<oa_track::fusion::AdoptRecord>,
 }
 
-fn adsb_measurement(r: &AdsReport) -> Option<Measurement> {
+pub(crate) fn adsb_measurement(r: &AdsReport) -> Option<Measurement> {
     let var = (ADSB_SIGMA_M * ADSB_SIGMA_M) as f32;
     Some(Measurement {
         toa_ns: r.time_ns,
@@ -125,11 +125,16 @@ pub fn network_fusion(sites: &[RadarSite]) -> Result<Fusion, FusionError> {
 /// assignment log on, which is only a record. The tracker settings are those of
 /// [`network_fusion`], so the table sizes do not differ between the two engines.
 pub fn session_fusion(sites: &[RadarSite]) -> Result<Fusion, FusionError> {
+    session_fusion_with(sites, false)
+}
+
+/// [`session_fusion`] with registration on or off, as the session's `--radar-registration`.
+pub fn session_fusion_with(sites: &[RadarSite], registration: bool) -> Result<Fusion, FusionError> {
     let list: Vec<RadarSite> = sites.iter().map(session_site).collect();
     let mut base = DEFAULT_CONFIG;
     base.out_capacity = STEP_OUT_ROWS;
     base.max_tracks = MAX_TRACKS;
-    let mut cfg = session_fusion_config(&base, &list, false);
+    let mut cfg = session_fusion_config(&base, &list, registration);
     cfg.log_assign = true;
     fusion_new_network(&cfg, &list)
 }

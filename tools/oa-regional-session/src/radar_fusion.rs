@@ -30,11 +30,12 @@ use oa_display::core::safety::FeedStatus;
 use oa_scope_replay::adapt::registration_notice;
 use oa_track::cat048::{cat048_to_plots, SensorPlot, SessionWindow};
 use oa_track::fusion::{
-    fusion_adoptions, fusion_adsb, fusion_adsb_unaccounted, fusion_advance, fusion_clear_adoptions,
-    fusion_config, fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor,
-    fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt, fusion_set_apply_drill,
-    fusion_stats, fusion_tracker, fusion_tracker_config, fusion_tracker_log_clear, AdoptRecord,
-    Fusion, FusionConfig,
+    fusion_adoptions, fusion_adsb, fusion_adsb_unaccounted, fusion_advance, fusion_check_events,
+    fusion_check_events_lost, fusion_clear_adoptions, fusion_clear_check_events, fusion_config,
+    fusion_enable_check_events, fusion_network_owned_bytes, fusion_new_network,
+    fusion_plots_for_sensor, fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt,
+    fusion_set_apply_drill, fusion_stats, fusion_tracker, fusion_tracker_config,
+    fusion_tracker_log_clear, AdoptRecord, CheckEvent, Fusion, FusionConfig,
 };
 use oa_track::radar::RadarSite;
 use oa_track::{Measurement, TrackOutput, Tracker, TrackerConfig};
@@ -243,6 +244,59 @@ impl SessionRadar {
     /// Empties the record of key changes; the session reads it every frame, so it never fills.
     pub fn clear_adoptions(&mut self) {
         fusion_clear_adoptions(&mut self.fusion);
+    }
+
+    /// Turns on the fusion's record of what it applies, with room for `capacity` events
+    /// (OA-TRK-452), for the ADS-B position check. Once, before the first frame.
+    pub fn enable_check_events(&mut self, capacity: usize) {
+        fusion_enable_check_events(&mut self.fusion, capacity);
+    }
+
+    /// What the fusion applied since the record was cleared, oldest first, and the events it had
+    /// no room for since it was turned on.
+    pub fn check_events(&self) -> (&[CheckEvent], u64) {
+        (
+            fusion_check_events(&self.fusion),
+            fusion_check_events_lost(&self.fusion),
+        )
+    }
+
+    /// Empties the record of what the fusion applied.
+    pub fn clear_check_events(&mut self) {
+        fusion_clear_check_events(&mut self.fusion);
+    }
+
+    /// Radar `radar`'s registration as the ADS-B position check uses it: `Some` only when the run
+    /// applies registration and the estimate is established (`crate::adsb_check::site_bias`).
+    pub fn check_registration(&self, radar: usize) -> Option<crate::adsb_check::SiteBias> {
+        if !self.options.registration {
+            return None;
+        }
+        let (state, _) = fusion_registration(&self.fusion, radar)?;
+        crate::adsb_check::site_bias(state)
+    }
+
+    /// Gives the check every radar's registration for this step.
+    pub fn give_registrations(&self, check: &mut crate::adsb_check::AdsbCheck) {
+        for radar in 0..self.site_count() {
+            check.set_registration(radar, self.check_registration(radar));
+        }
+    }
+
+    /// Bytes the record reserves; they are not in [`SessionRadar::owned_bytes`], so the fusion's
+    /// own figure does not move with the check.
+    pub fn check_events_bytes(&self) -> usize {
+        oa_track::fusion::fusion_check_events_bytes(&self.fusion)
+    }
+
+    /// How many radars the fusion has.
+    pub fn site_count(&self) -> usize {
+        self.sites.rows().len()
+    }
+
+    /// The sites as the fusion has them, in the order of its source ordinals.
+    pub fn check_sites(&self) -> Vec<RadarSite> {
+        self.sites.fusion_sites()
     }
 
     /// Empties the tracker's log of ended tracks.

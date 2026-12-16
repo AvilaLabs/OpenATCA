@@ -1506,6 +1506,10 @@ pub struct RegionalFrame {
     pub final_monitor: crate::final_monitor::RegionalFinalMonitorFrame,
     /// What the console says of each special use area INACTIVE that expired on this frame.
     pub sua_expired: Vec<String>,
+    /// The ADS-B position check: its counts, the aircraft that carry the doubt mark and the
+    /// interference areas (OA-REG-105 to 107). `Some` only in a run with radar fusion, and kept
+    /// out of the evidence text, so a run without fusion prints what it always did.
+    pub adsb_check: Option<crate::adsb_check::AdsbCheckFrame>,
 }
 
 impl RegionalFrame {
@@ -1555,6 +1559,8 @@ impl core::fmt::Debug for RegionalFrame {
             nam_notices: _,
             nam_notices_overwritten: _,
             nam_abi_refused_after_transfer: _,
+            // Published beside the evidence text, as the probe's list is (OA-REG-105).
+            adsb_check: _,
         } = self;
         let mut out = f.debug_struct("RegionalFrame");
         out.field("sequence", sequence)
@@ -5467,6 +5473,7 @@ fn execute(
         },
         final_monitor: runtime.final_monitor_display.checkpoint()?,
         sua_expired,
+        adsb_check: surveillance::surveillance_adsb_check(&runtime.surveillance),
     };
     stage_clock::leave(assembly_mark);
     Ok(ExecutedCutoff {

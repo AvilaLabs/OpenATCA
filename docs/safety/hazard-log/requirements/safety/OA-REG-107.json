@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-107",
+  "function": "adsb_position_radar_comparison",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "An area that is never published, or one that never clears, would hide a region of false positions or hold a warning on a region that is clear."
+}

@@ -6,6 +6,7 @@
 //! ppb-run score   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--calibrate] [--only withheld|included]
 //! ppb-run card LIST
 //! ppb-run card-session LIST
+//! ppb-run adsb-check LIST [NAME] [--registration] [--quick]
 //! ppb-run card-diff BEFORE AFTER
 //! ppb-run incident FILE --ads NAME[,NAME] (--aircraft CALLSIGN|0xADDR [--with CALLSIGN|0xADDR] | --event TIME)
 //!                  [--from TIME] [--to TIME] [--h-nm 3] [--v-ft 1000] [--pre-min 12] [--post-min 5] [--window-min 5]
@@ -22,6 +23,7 @@
 //! the radar plots alone and again with the ADS-B reports added, and prints each scored. The data
 //! files are read, never copied; the report quotes no row.
 
+use oa_ppb::adsb_check_run;
 use oa_ppb::card;
 use oa_ppb::incident_cmd;
 use oa_ppb::inspect::{counts_report, sites_report};
@@ -86,6 +88,33 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("usage: ppb-run card-diff BEFORE AFTER".into());
         };
         print!("{}", card::diff(&read_text(x)?, &read_text(y)?));
+        return Ok(());
+    }
+    if cmd == "adsb-check" {
+        let list = args.get(1).ok_or("usage: ppb-run adsb-check LIST [NAME]")?;
+        for e in card::parse_list(&read_text(list)?)? {
+            if args
+                .get(2)
+                .is_some_and(|n| !n.starts_with("--") && *n != e.name)
+            {
+                continue;
+            }
+            let opts = Options {
+                ads_sensors: e.ads.split(',').map(str::to_owned).collect(),
+                ..Options::default()
+            };
+            let file = oa_sealed::open(Path::new(&e.path))?;
+            let cap = read_capture(&mut BufReader::with_capacity(1 << 20, file), &opts)?;
+            let map = PlaneMap::fit(cap.header.ref_lat_deg, cap.header.ref_lon_deg, &cap.plane)
+                .ok_or("plane map fit failed")?;
+            let fits = fit_sites(&cap, &map);
+            let registration = args.iter().any(|a| a == "--registration");
+            let quick = args.iter().any(|a| a == "--quick");
+            print!(
+                "{}",
+                adsb_check_run::measure(&e.name, &cap, &fits, registration, quick)?
+            );
+        }
         return Ok(());
     }
     if cmd == "card" || cmd == "card-session" {

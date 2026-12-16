@@ -33,6 +33,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-adsb-check"
+version = "0.0.1"
+dependencies = [
+ "oa-geo",
+ "oa-ieee",
+ "oa-math",
+]
+
+[[package]]
 name = "oa-adsb-model"
 version = "0.0.1"
 dependencies = [
@@ -290,6 +299,7 @@ version = "0.0.1"
 dependencies = [
  "oa-adapt",
  "oa-adsb",
+ "oa-adsb-check",
  "oa-airspace",
  "oa-arinc424",
  "oa-asterix",

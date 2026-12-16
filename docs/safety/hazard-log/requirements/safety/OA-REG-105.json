@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-105",
+  "function": "adsb_position_radar_comparison",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "A check that reads a placeholder, drops a result without a count or changes a track would hide a false ADS-B position or make the record disagree with the session."
+}

@@ -876,13 +876,16 @@ fn the_543_site_fusion_reserves_a_bounded_amount_once() {
     };
     let off = measure(543, false);
     let on = measure(543, true);
-    // Exact, so that a change of the reservation is seen: the figures of the design row.
-    assert_eq!(off, 67_336_429);
+    // Exact, so that a change of the reservation is seen: the figures of the design row. Each is 8
+    // bytes more than before the ADS-B position check (OA-TRK-452): the pointer of the fusion's
+    // record of what it applied, which the record's own table (reported with the check) is not
+    // part of.
+    assert_eq!(off, 67_336_437);
     assert_eq!(
         check_reserved_limit(off, FUSION_543_OFF_LIMIT_BYTES),
         Ok(())
     );
-    assert_eq!(on, 432_036_949);
+    assert_eq!(on, 432_036_957);
     assert!(measure(2, false) < measure(2, true));
     // 544 is the network profile's limit and attaches; one site more is refused by name.
     measure(544, false);

@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-106",
+  "function": "adsb_position_radar_comparison",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "A suspect that is not marked on the scope, or a mark that changes the track, would leave a controller with a false position unwarned or alter the picture."
+}

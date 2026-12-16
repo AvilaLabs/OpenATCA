@@ -588,3 +588,100 @@ fn the_replacement_choice_does_not_depend_on_the_order_of_the_calls() {
         first = Some(now);
     }
 }
+
+/// One pair for `addr` at `time`, 5 km out in range (`far`) or on the aircraft, compared and then
+/// recorded as `judge` says (or not at all).
+fn judged<const N: usize>(
+    t: &mut CheckTable<N>,
+    addr: u32,
+    time: u64,
+    far: bool,
+    c: &Config,
+    judge: impl FnOnce(&Residual) -> Option<bool>,
+) -> Result<(Residual, Option<bool>), Refusal> {
+    let rep = Report {
+        address: addr,
+        time_ns: time,
+        ..report_north()
+    };
+    let plot = Plot {
+        time_ns: time,
+        range_m: if far {
+            NORTH_RANGE + 5000.0
+        } else {
+            NORTH_RANGE
+        },
+        ..plot_north()
+    };
+    let result = t.compare(&rep, &plot, c)?;
+    let outside = judge(&result);
+    if let Some(outside) = outside {
+        t.record(addr, time, outside, c)?;
+    }
+    Ok((result, outside))
+}
+
+// A result the caller judges as not to be recorded changes nothing: no entry, no count of
+// acceptance, and the verdict is what the recorded results say. The verdict rule is the same.
+// REQ: OA-TRK-427
+#[test]
+fn a_result_the_caller_does_not_record_leaves_no_trace() {
+    let c = config();
+    let mut t = CheckTable::<4>::new();
+    let (res, got) = judged(&mut t, 7, T0, true, &c, |_| None).unwrap();
+    assert!(!res.inside());
+    assert_eq!(got, None);
+    assert_eq!((t.len(), t.counts().accepted), (0, 0));
+    assert_eq!(t.state(7, T0, &c), None);
+    // Recorded as outside, `bad_needed` times: suspect; the judge sees the residual.
+    for k in 0..u64::from(c.bad_needed) {
+        let (_, got) = judged(&mut t, 7, T0 + k * SEC, false, &c, |r| {
+            assert!(r.inside());
+            Some(true)
+        })
+        .unwrap();
+        assert_eq!(got, Some(true));
+    }
+    assert_eq!(
+        t.state(7, T0 + 10 * SEC, &c),
+        Some(State::Suspect),
+        "the caller's judgement, not the bound, is what counts"
+    );
+    // Not recording leaves the window as it was.
+    judged(&mut t, 7, T0 + 11 * SEC, false, &c, |_| None).unwrap();
+    assert_eq!(t.state(7, T0 + 12 * SEC, &c), Some(State::Suspect));
+    assert_eq!(t.counts().accepted, u32::from(c.bad_needed));
+}
+
+// `observe` is `compare` then `record` of what the bound says.
+// REQ: OA-TRK-427
+#[test]
+fn observe_is_compare_then_record_of_what_the_bound_says() {
+    let c = config();
+    let (mut a, mut b) = (CheckTable::<4>::new(), CheckTable::<4>::new());
+    for k in 0..6u64 {
+        let far = k % 2 == 0;
+        let x = obs(&mut a, 3, T0 + k * SEC, !far, &c).unwrap();
+        let (y, got) = judged(&mut b, 3, T0 + k * SEC, far, &c, |r| Some(!r.inside())).unwrap();
+        assert_eq!(x, y);
+        assert_eq!(got, Some(!x.inside()));
+    }
+    assert_eq!(a.counts(), b.counts());
+    assert_eq!(a.state(3, T0 + 9 * SEC, &c), b.state(3, T0 + 9 * SEC, &c));
+}
+
+// A refused pair is counted by `compare` as `observe` counts it and leaves nothing to record.
+// REQ: OA-TRK-426
+#[test]
+fn compare_counts_a_refused_pair_and_records_nothing() {
+    let c = config();
+    let mut t = CheckTable::<4>::new();
+    let rep = Report {
+        radius_95_m: None,
+        ..report_north()
+    };
+    let r = t.compare(&rep, &plot_north(), &c);
+    assert_eq!(r, Err(Refusal::RadiusMissing));
+    assert_eq!(t.len(), 0);
+    assert_eq!(t.counts().count(Refusal::RadiusMissing), 1);
+}

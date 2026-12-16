@@ -3,6 +3,7 @@
 //! radar fusion on their plots. The format is in `docs/PPB_FORMAT.md`. Shell (B1): the data
 //! files stay outside the repository and are only ever read.
 
+pub mod adsb_check_run;
 pub mod calendar;
 pub mod card;
 pub mod header;

@@ -57,7 +57,11 @@
     "OA-TRK-425",
     "OA-TRK-426",
     "OA-TRK-427",
-    "OA-TRK-428"
+    "OA-TRK-428",
+    "OA-REG-105",
+    "OA-REG-106",
+    "OA-REG-107",
+    "OA-TRK-452"
   ],
   "source_refs": [
     {
@@ -470,6 +474,266 @@
       "requirement_id": "OA-TRK-428",
       "file": "crates/oa-adsb-check/tests/table.rs",
       "test_name": "a_full_table_gives_way_to_a_clean_stale_entry_then_to_the_oldest_stale_suspect"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_full_table_of_reports_counts_the_aircraft_it_cannot_hold"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_plot_that_cannot_be_placed_is_counted_apart"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_plot_with_no_report_in_the_window_is_counted_so"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_report_ends_compared_or_with_no_plot_in_the_window"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_report_gets_its_radius_from_its_sigma_and_never_from_a_default"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_suspect_stays_through_silence_and_new_results_clear_it"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "an_honest_aircraft_is_checked_and_not_flagged"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "another_refusal_is_counted_by_its_reason"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "four_results_outside_make_an_aircraft_suspect_and_not_three"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "the_radar_errors_are_the_sourced_session_profile"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "the_same_events_give_the_same_frame"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "the_tables_are_reserved_at_start_and_do_not_grow"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs",
+      "test_name": "a_session_without_radar_fusion_has_no_check"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs",
+      "test_name": "an_aircraft_whose_reports_agree_with_the_radar_is_checked_and_not_marked"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs",
+      "test_name": "reports_far_from_the_radar_make_the_aircraft_suspect_and_the_block_says_so"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs",
+      "test_name": "the_memory_rows_list_the_check_only_with_fusion"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs",
+      "test_name": "the_same_inputs_give_the_same_results"
+    },
+    {
+      "requirement_id": "OA-REG-106",
+      "file": "crates/oa-display/tests/traffic.rs",
+      "test_name": "the_policy_raises_pos_at_every_block_level_after_the_claims"
+    },
+    {
+      "requirement_id": "OA-REG-106",
+      "file": "tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs",
+      "test_name": "reports_far_from_the_radar_make_the_aircraft_suspect_and_the_block_says_so"
+    },
+    {
+      "requirement_id": "OA-REG-106",
+      "file": "tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs",
+      "test_name": "the_mark_is_in_the_picture_only_from_the_frame_that_raises_it"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "crates/oa-display/src/core/sua_outline.rs",
+      "test_name": "an_interference_outline_is_a_closed_polyline_in_its_own_colour_and_width"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "integrity_drops_make_an_area_when_three_aircraft_lose_it_together"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "three_suspects_near_one_place_make_a_disagreement_area"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/interference.rs",
+      "test_name": "a_cell_that_is_not_an_area_gives_way_when_the_table_is_full"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/interference.rs",
+      "test_name": "a_later_event_keeps_the_area_and_the_count_is_the_peak"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/interference.rs",
+      "test_name": "an_area_begins_at_three_distinct_aircraft_inside_the_window"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/interference.rs",
+      "test_name": "an_area_clears_after_ten_quiet_minutes"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/interference.rs",
+      "test_name": "corners_are_the_cell_edges"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/interference.rs",
+      "test_name": "kinds_and_cells_are_counted_apart"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/interference.rs",
+      "test_name": "the_cell_is_half_a_degree_and_floors_toward_the_south_west"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/interference.rs",
+      "test_name": "the_same_events_give_the_same_areas"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/interference.rs",
+      "test_name": "the_tables_are_bounded_and_overflow_is_counted"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/interference.rs",
+      "test_name": "the_window_is_five_minutes_and_includes_its_edge"
+    },
+    {
+      "requirement_id": "OA-REG-107",
+      "file": "tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs",
+      "test_name": "three_suspect_aircraft_near_one_place_make_an_area_the_scope_outlines"
+    },
+    {
+      "requirement_id": "OA-TRK-452",
+      "file": "crates/oa-track/src/shell/fusion/check_events_tests.rs",
+      "test_name": "a_radar_only_plot_is_not_recorded"
+    },
+    {
+      "requirement_id": "OA-TRK-452",
+      "file": "crates/oa-track/src/shell/fusion/check_events_tests.rs",
+      "test_name": "an_addressed_plot_refused_as_too_far_is_recorded_as_not_taken"
+    },
+    {
+      "requirement_id": "OA-TRK-452",
+      "file": "crates/oa-track/src/shell/fusion/check_events_tests.rs",
+      "test_name": "an_event_past_the_room_is_counted_and_clearing_keeps_the_room"
+    },
+    {
+      "requirement_id": "OA-TRK-452",
+      "file": "crates/oa-track/src/shell/fusion/check_events_tests.rs",
+      "test_name": "recording_changes_nothing_the_fusion_does"
+    },
+    {
+      "requirement_id": "OA-TRK-452",
+      "file": "crates/oa-track/src/shell/fusion/check_events_tests.rs",
+      "test_name": "reports_and_assigned_plots_are_recorded_in_the_order_applied"
+    },
+    {
+      "requirement_id": "OA-TRK-452",
+      "file": "crates/oa-track/src/shell/fusion/check_events_tests.rs",
+      "test_name": "the_record_is_off_until_asked_for"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_spoof_displaced_against_three_radars_is_a_suspect"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_single_biased_radar_is_not_a_suspect"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "two_radars_with_opposite_biases_are_not_a_suspect"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_registered_single_radar_with_a_displaced_report_is_a_suspect"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_registered_radars_plots_are_corrected_and_bounded_by_its_estimate"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "two_radars_confirm_each_other_only_within_the_pair_window"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_registration_is_used_only_when_it_is_established"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/adsb_check.rs",
+      "test_name": "a_third_radar_that_agrees_with_the_report_vetoes_two_that_do_not"
+    },
+    {
+      "requirement_id": "OA-REG-105",
+      "file": "tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs",
+      "test_name": "a_session_with_one_radar_never_marks_an_aircraft"
+    },
+    {
+      "requirement_id": "OA-TRK-427",
+      "file": "crates/oa-adsb-check/tests/table.rs",
+      "test_name": "a_result_the_caller_does_not_record_leaves_no_trace"
+    },
+    {
+      "requirement_id": "OA-TRK-427",
+      "file": "crates/oa-adsb-check/tests/table.rs",
+      "test_name": "observe_is_compare_then_record_of_what_the_bound_says"
+    },
+    {
+      "requirement_id": "OA-TRK-426",
+      "file": "crates/oa-adsb-check/tests/table.rs",
+      "test_name": "compare_counts_a_refused_pair_and_records_nothing"
     }
   ],
   "proof_refs": [

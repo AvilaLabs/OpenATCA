@@ -715,6 +715,125 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `tools/oa-regional-session/src/surveillance/key_rename.rs` and
     `tools/oa-regional-session/src/input_log_radar_tests.rs`.
 
+- **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
+  same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
+  no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not
+  exist (no frame field, log record, bundle member or memory row of any existing run moves).
+  - **Feed.** The fusion records each ADS-B report that reaches its tracker, taken or not, and each radar plot it
+    assigns to an address-keyed track, in the order and at the time it applies them (OA-TRK-452); the session reads
+    the record each frame after the fusion has advanced, feeds it to the check and empties it. A plot of a radar-only
+    key has no report to compare and is not fed. A plot the fusion's own gate refused as too far from the track its
+    Mode S address names is fed as an assignment the tracker did not take: that is the case the check is for.
+  - **Compare.** A plot is compared with the newest report of its address, carried to the plot's time by the report's
+    velocity, if the two are within 3 s (0.5 s for a report with no velocity). Radar errors are the session's sourced
+    profile, taken from the fusion's own site list (`radar_fusion`: range 70 m and azimuth 0.08 degree,
+    EUROCONTROL 1997 MSSR as quoted in NLR-CR-2004-472 section 7.1 Table 4). The radar site table's
+    `PLACEHOLDER_SIGMA_*` values are not used by this path: they feed only the CAT048 decoder's site table
+    (`RadarSiteTable`), and the fusion's sites come from `RadarSites::fusion_sites()`. The sites' bias bounds are 0,
+    since no sourced residual bound exists, except for a radar whose registration is established (below): a
+    radar with an azimuth offset shows as disagreement to that radar alone, and that alone makes no suspect. A report's 95 % radius is its position sigma times
+    2.4477; a report with no stated accuracy (the session's `UNKNOWN` sigma, 378.307 m) has no radius and is refused,
+    never read as a figure.
+  - **What counts as outside.** A radar's own azimuth or range offset looks like a displaced report to that radar
+    alone, while a spoofed or faulty position is displaced the same way against every radar. A result outside its
+    bound is therefore recorded as outside, and so counts toward a suspect, only if (a) another radar's result within
+    15 s was also outside and the two displacement vectors (plot less report, east and north, the slant range taken
+    to the ground by the elevation) agree within 4 sigmas of their combined radar noise and twice the report's
+    variance, so that one displaced position explains both, or (b) the radar's registration is applied and
+    established by the estimator's own figures (used, not suspect, not stuck, range sigma at most 10 m and azimuth
+    sigma at most 0.02 degree: `REG_RATE_ARM_SIGMA_M` and `REG_RATE_ARM_SIGMA_AZ_DEG`), the plot is corrected by the
+    estimate, and the bound holds 4 sigmas of the estimate's uncertainty. Any other outside result is recorded as
+    nothing (it neither counts toward a suspect nor clears one) and is counted as `unconfirmed_single_radar` (no other
+    radar's displacement within 15 s) or `radars_inconsistent` (another radar's displacement does not agree). An
+    aircraft one radar covers is therefore never a suspect without registration. The 15 s and the figures are ours.
+    `aircraft_with_two_radars` over `aircraft_with_results` is the coverage the rule needs.
+  - **Outcomes.** Every plot fed ends in exactly one of `checked` (recorded: inside, or outside and confirmed;
+    `checked_outside` is the confirmed ones, `confirmed_by_radars` plus `confirmed_by_registration`),
+    `unconfirmed_single_radar`, `radars_inconsistent`, `no_report_in_window` (no report held, or too old), `refused`
+    (by the library, counted again by its reason in `library`) or `not_comparable` (a radar the site list does not
+    have, or a negative time); every
+    report ends in one of `reports_compared`, `reports_no_plot_in_window` (replaced or aged out with no plot),
+    `reports_not_held` (the table of 12,288 aircraft was full or the time negative) or is still `reports_held`.
+    Both sums are identities that the tests assert. `events_lost` counts what the fusion's record of 32,768 had no
+    room for.
+  - **Thresholds** (ours, none sourced; fixed before the first measurement and not tuned to it). Gate 4 sigmas of the
+    root sum square of the radar and report errors, in range and azimuth separately; the newest 8 results, 4 outside
+    make a suspect (OA-TRK-427); no result for 60 s makes a stale suspect; a stated radius over 18,520 m (the
+    NACp 1 bound) is not a position figure. Reasons are in `adsb_check.rs`.
+  - **Published.** `RegionalFrame::adsb_check` (`AdsbCheckFrame`): the counts, the library's refusal counts, the
+    numbers of suspects and stale suspects, the addresses in doubt (ascending), the interference areas and their
+    overflow (OA-REG-107). It is kept out of the frame's `Debug` text beside `conflict_probe`, so no existing
+    evidence digest moves. It is a function of the fusion's inputs alone (no clock, no file), so a replay of the
+    input log gives the same frames.
+  - **Memory.** Tables are reserved when the radar is attached: the verdict table and the held reports (12,288
+    aircraft each), the flagged list, the area tables and the fusion's record, listed as `ADS-B position check
+    tables`. The fusion's own `owned_bytes` grows by 8 bytes (the record's pointer) and no more; the two pins of
+    `the_543_site_fusion_reserves_a_bounded_amount_once` moved from 67,336,429 and 432,036,949 to 67,336,437 and
+    432,036,957 for that reason.
+  - **What the report carries.** The session's ADS-B reports carry no NIC, NACp or NUCp as fields: their accuracy
+    enters as one position sigma and one low-quality flag (NACp under 8, NIC under 7, SIL under 3, version under 2, or
+    any unknown). Integrity loss is that flag going from clear to set between two reports of one aircraft within
+    60 s (`integrity_drops`).
+  - **Limits.** A plot the fusion assigns by gate (`HOW_ASSOC`) was chosen for being near the report's track, so it
+    tends to agree; the plots that carry the Mode S address are independent of position, and the check cannot tell the
+    two apart in its counts. A report with no velocity can be compared only with a plot within 0.5 s. An
+    aircraft that one radar alone covers, or whose other radars do not agree, is never a suspect without an
+    established registration; the coverage of the two-radar rule is in the measurement.
+  - **Measurement** (public NTSB STARS recordings A, B and D of the card list, not sealed; `ppb-run adsb-check`
+    drives the session's fusion and this check a second at a time; the ADS-B reports of these files carry no velocity,
+    no accuracy and a position quantised to 1 arc second, so each is given the 20 m sigma that `oa-ppb` already gives
+    them). The first rule, which counted every result outside one radar's bound, made 3 suspects on D, all false: the
+    plots of different radars disagreed with one report in opposite directions (+140 m and -649 m, 0.2 s apart), which
+    is per-radar azimuth offset. The rule above gives, with the thresholds unchanged: D, registration off, 135,183 plots
+    fed, 55,789 checked of which 12 confirmed outside, 494 `unconfirmed_single_radar`, 7 `radars_inconsistent`, 78,893
+    with no report, 0 suspects, 0 areas; D, registration on, 179,633 fed, 73,511 checked of which 109 confirmed outside,
+    2,009 and 158 unconfirmed and inconsistent, 0 suspects; A, 52,406 fed, 17,567 checked, 0 outside, 85 unconfirmed, 5
+    refused (altitude out of range), 0 suspects; B, 84,706 fed, 35,085 checked, 0 outside, 47 unconfirmed, 0 suspects. With
+    the first form of the second-radar rule, which did not ask the other radars to agree, D with registration on made
+    one false suspect (two far radars agreed with each other against a near radar that saw the opposite), which is why
+    the others' results are asked to agree too. Coverage of the two-radar rule, aircraft with results from two radars
+    within 15 s over aircraft with a result: D 200 of 212 (94.3 %, 205 of 212 with registration on), A 167 of 223
+    (74.9 %), B 236 of 277 (85.2 %). Registration did not establish for any radar of D in this drive (every radar still
+    `used 0`, sigma 75 m and 0.12 degree): the file's reports carry the stand-in 20 m sigma, which the registration does
+    not take as a high-integrity reference, so rule (b) is shown by the synthetic tests only. No real fault is in these
+    recordings, so detection of one is shown by the synthetic tests (a spoof against 3 radars is a suspect; a single biased
+    radar, two radars of opposite bias, and two radars against a third that agrees with the report are not; a
+    registered single radar with a displaced report is). Cost: the check's own work was 5.7 to 40 microseconds a
+    second-step; the whole second-step with the record and check on was inside the spread of the same step without them on
+    a loaded machine (first measurement: A 5.44 and 5.87 ms without, 6.01 with; D 27.2 and 26.4 without, 25.2 with).
+  - **Tests.** `tools/oa-regional-session/src/adsb_check.rs` (the engine) and
+    `tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs` (the session).
+- **OA-REG-106** An aircraft the check calls suspect or stale suspect (OA-REG-105) is marked on the scope. The engine
+  decides (`AdsbCheck::is_doubtful`, from the verdict table: `Suspect` and `StaleSuspect`, which only new results
+  clear) and the display draws: the traffic block policy's `identity_claims` byte carries `MARK_POSITION_DOUBT` (8)
+  and the block shows the tag `POS?` after the flag tags and the identity claims, at every block level, alone on a
+  symbol-only block (OA-DSP-173 draws the claims the same way). It is a policy bit and not a bit of the target's
+  flags because all sixteen `T_*` bits are in use and a seventeenth would widen every target and move the memory rows;
+  `T_RADAR_DISAGREES` (`RADAR?`) is the tracker's own mark with another cause and is not reused. The mark changes
+  nothing else about the block or the track. The tag is row `TAG_POSITION_DOUBT` of the tag table (kind `check`).
+  - **For the presentation frame.** A per-track field `position_doubt` (true when the address is in
+    `AdsbCheckFrame::doubt`) and the list `areas` with each cell's corners (`Area::corners`); the reference display
+    draws both.
+  - **Tests.** `crates/oa-display/tests/traffic.rs`, `crates/oa-display/tests/tag_table.rs` and
+    `tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs`.
+- **OA-REG-107** Where several aircraft fail the check or lose position integrity close together in space and time,
+  the session publishes the area and the reference scope outlines it (`tools/oa-regional-session/src/interference.rs`).
+  Every value is ours, no standard gives one. The grid is fixed cells of 0.5 degree of latitude and longitude (about 30
+  NM north-south), wide enough that one terminal area's aircraft fall in one or two cells and narrow enough to say
+  where. An area begins when at least 3 distinct aircraft have an event of one kind in a cell inside 300 s (3, so that one aircraft with a bad
+  transponder, or two with one fault, do not; 300 s, longer than the 40 to 100 s the check needs to call an aircraft
+  suspect, so aircraft that fail one after the other still meet) and clears after 600 s with no event in the cell (twice the
+  window). The kinds are `Disagreement` (an outside result of an aircraft that is suspect) and `Integrity` (a drop of
+  the low-quality flag, OA-REG-105). Each area is published as its cell, its aircraft count (the most inside one
+  window, at most 16), the time of its first and its newest event and its kind, and is drawn as the cell's outline
+  in the dim ink on the airspace outline layer. 128 cells are tracked and 32 areas listed; what does not fit is counted
+  (`areas_unlisted`, `grid.cells_full`). An outline is drawn with the controls, as the special-use outlines are, and
+  its list rows are reserved when the radar is attached. A source that straddles a cell edge is split between two
+  cells and may show neither (a limit). Measured on recordings A, B and D (OA-REG-105): no area, since no cell had
+  three suspect aircraft and the files carry no integrity.
+  - **Tests.** `tools/oa-regional-session/src/interference.rs`, `crates/oa-display/src/core/sua_outline.rs` and
+    `tools/oa-regional-session/src/surveillance/tests/adsb_check_tests.rs`.
+
 ## Recorded-day streaming (oa-regional-session)
 
 - **OA-REG-081** A session frame makes a bounded number of allocator calls after warm-up, and the address

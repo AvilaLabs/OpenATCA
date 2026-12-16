@@ -17,5 +17,5 @@ oa-math = { path = "../oa-math" }
 
 [package.metadata.openatca]
 class = "core"
-# role: compares reported ADS-B positions with radar plots; nothing links it into a program.
-role = "measurement"
+# role: compares reported ADS-B positions with radar plots for the regional session's doubt mark.
+role = "product"

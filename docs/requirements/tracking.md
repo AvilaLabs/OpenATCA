@@ -1200,7 +1200,8 @@
 
 ### ADS-B position against radar plots (oa-adsb-check)
 
-This check is a library. No product binary runs it yet, and it never removes or changes a report.
+This check is a library, and it never removes or changes a report. The regional session runs it with radar
+fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is OA-TRK-452).
 
 - **OA-TRK-425** A reported position is carried to the time of one radar plot by its reported velocity, and the slant
   range and azimuth the plot's site would measure of it are predicted on WGS-84. The result gives each difference
@@ -1218,9 +1219,26 @@ This check is a library. No product binary runs it yet, and it never removes or 
   caller's limit a suspect is shown as a stale suspect, and any other aircraft as stale. A registered aircraft with
   no result is unchecked, not in agreement. The listing is in order of address and does not depend on the order in
   which aircraft were added.
+  `CheckTable::compare` is the first half of `observe` (the residual of a pair, a refused pair counted as before,
+  nothing recorded) and `CheckTable::record` the second (one result, outside or inside, for an address and a time; a
+  full table refuses a new address as before). `observe` is `compare` then `record` of what the bound says. A
+  caller that knows more than the pair may judge the result itself and record it or not; a result never recorded
+  is not counted accepted and does not make the address known. The verdict rule over the recorded results is
+  unchanged. The regional session uses the two so that one radar's own offset is not recorded as a displaced report
+  (OA-REG-105).
+
 - **OA-TRK-428** A full table makes room for a new aircraft by replacing the oldest stale entry that is not suspect,
   or if there is none the oldest stale suspect, which is counted. The lower address goes first in a tie. A suspect
   that is not stale is never replaced: with nothing else to replace, the new aircraft is refused and counted.
+- **OA-TRK-452** A fusion with the record turned on (`fusion_enable_check_events`, off by default) copies what it
+  applies into one table reserved at that time: each ADS-B report that reaches the tracker, taken or not, and each
+  radar plot assigned to an address-keyed track (`HOW_HARD` or `HOW_ASSOC`, with `HOW_UNAPPLIED` added when the
+  tracker did not take it, which includes an addressed plot the fusion's own gate refused as too far from the track),
+  in the order and at the time the fusion applies them. A plot of a radar-only track is not recorded. The caller
+  empties the table after each advance; an event with no room is counted (`fusion_check_events_lost`). The record
+  reads and changes no decision, counter or output row of the fusion, and its table is not part of
+  `network_fusion_owned_bytes`. The fusion adds one pointer for it. The consumer is the regional session's ADS-B
+  position check (OA-REG-105).
 - **OA-TRK-429** `O_CODE_CONFLICT` (512) marks every row of a radar-only track on which two radars each have a
   run of at least 3 consecutive applied plots with one valid discrete Mode A code, the codes differ, and
   the runs overlap for at least the sum of the two radars' scan periods. It clears after 3 consecutive applied

@@ -1557,8 +1557,9 @@ pub struct TrafficBlockPolicy {
     pub ground: TrafficGround,
     /// A flight plan claims this aircraft but is not shown: tag `FP?` at every detail level.
     pub flight_plan_in_doubt: bool,
-    /// The identity claims against this aircraft ([`CLAIM_ADDRESS`], [`CLAIM_CALLSIGN`]): tags
-    /// `ADR?` and `CS2?` at every detail level, after the tags of the flags.
+    /// The identity claims against this aircraft ([`CLAIM_ADDRESS`], [`CLAIM_CALLSIGN`]) and the
+    /// position doubt ([`MARK_POSITION_DOUBT`]): tags `ADR?`, `CS2?` and `POS?` at every detail
+    /// level, after the tags of the flags.
     pub identity_claims: u8,
     /// The flight's assigned altitude, feet, when it has one single level: the reference of the
     /// altitude conformance check, never drawn by the block itself.
@@ -1580,6 +1581,13 @@ pub const CLAIM_CALLSIGN: u8 = 2;
 /// A callsign changed and changed back within 60 s (OA-TRK-448): the block shows the address and
 /// the tag `CS?` of the callsign conflict ([`T_CS_CONFLICT`]), which [`policy_flags`] raises.
 pub const CLAIM_CS_CHANGED: u8 = 4;
+
+/// The aircraft's reported position is in doubt: radar plots assigned to it keep falling outside
+/// where its ADS-B reports put it (the session's check, OA-REG-105 and OA-REG-106); tag `POS?`.
+/// Carried in the same byte as the identity claims, and for the same reason: the sixteen bits of
+/// [`Target::flags`] are all in use. The engine decides it and the display draws it; it changes no
+/// position and no association, and is not an alert.
+pub const MARK_POSITION_DOUBT: u8 = 8;
 
 /// Both ground bits (128 and 256); a test checks it against the two flags.
 const GROUND_FLAGS: u16 = 0b1_1000_0000;
@@ -2241,9 +2249,14 @@ pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, meas_age_s: u16, r95_unknown
     tags_text(b, flags & DOUBT_FLAGS, meas_age_s, false, r95_unknown);
 }
 
-/// Adds the tags of the identity claims to the tag row in `b`, space separated.
+/// Adds the tags of the identity claims and of the position doubt ([`MARK_POSITION_DOUBT`]) to the
+/// tag row in `b`, space separated.
 pub fn claim_tags_text(b: &mut TextBuf, claims: u8) {
-    for (bit, tag) in [(CLAIM_ADDRESS, "ADR?"), (CLAIM_CALLSIGN, "CS2?")] {
+    for (bit, tag) in [
+        (CLAIM_ADDRESS, "ADR?"),
+        (CLAIM_CALLSIGN, "CS2?"),
+        (MARK_POSITION_DOUBT, "POS?"),
+    ] {
         if claims & bit != 0 {
             if !text_is_empty(b) {
                 text_push_char(b, b' ');
@@ -2255,11 +2268,12 @@ pub fn claim_tags_text(b: &mut TextBuf, claims: u8) {
 
 /// True when the tag line of a block has anything to say: [`doubt_tags_present`] or an identity claim.
 pub fn doubt_or_claim_present(flags: u16, claims: u8) -> bool {
-    doubt_tags_present(flags) || claims & CLAIM_ADDRESS != 0 || claims & CLAIM_CALLSIGN != 0
+    doubt_tags_present(flags)
+        || claims & (CLAIM_ADDRESS | CLAIM_CALLSIGN | MARK_POSITION_DOUBT) != 0
 }
 
 /// The tags [`tags_text`] can write, in its order, then the point-out tag the block adds.
-const TAG_WORDS: [&str; 20] = [
+const TAG_WORDS: [&str; 21] = [
     "CST",
     "OLD?",
     "UNC",
@@ -2279,6 +2293,7 @@ const TAG_WORDS: [&str; 20] = [
     "REACQ",
     "ADR?",
     "CS2?",
+    "POS?",
     POINT_OUT_TAG,
 ];
 
@@ -2442,6 +2457,13 @@ pub const TAG_CLAIM_CALLSIGN: TagDoc = TagDoc {
     means: "The aircraft's callsign is claimed from two places; shown for 60 s.",
     req: "OA-DSP-173",
 };
+pub const TAG_POSITION_DOUBT: TagDoc = TagDoc {
+    tag: "POS?",
+    kind: "check",
+    bit: 0,
+    means: "Radar plots of the aircraft keep falling outside where its ADS-B reports put it; the track is kept and neither source is declared correct.",
+    req: "OA-REG-106",
+};
 pub const TAG_POINT_OUT: TagDoc = TagDoc {
     tag: "PO",
     kind: "coordination",
@@ -2493,7 +2515,7 @@ pub const TAG_RTE: TagDoc = TagDoc {
 };
 /// Every tag of a data block: the state tags in the order [`tags_text`] writes them, then the
 /// identity claims, the point-out tag and the alert tags.
-pub const TAG_DOCS: [TagDoc; 27] = [
+pub const TAG_DOCS: [TagDoc; 28] = [
     TAG_CST,
     TAG_OLD,
     TAG_OLD_UNKNOWN,
@@ -2514,6 +2536,7 @@ pub const TAG_DOCS: [TagDoc; 27] = [
     TAG_REACQUIRED,
     TAG_CLAIM_ADDRESS,
     TAG_CLAIM_CALLSIGN,
+    TAG_POSITION_DOUBT,
     TAG_POINT_OUT,
     TAG_CA,
     TAG_CA_BANG,

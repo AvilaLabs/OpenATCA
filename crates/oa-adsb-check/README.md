@@ -3,7 +3,8 @@
 Compares an aircraft's reported ADS-B position with radar plots of it (tracker row w4-15, first
 slice). It is a core crate (`no_std`, no `unsafe`, no I/O, no allocation after construction),
 classes B1 and B7 of `docs/RULESET.md`. The caller passes plain values in; this crate reads
-nothing. No product binary runs it.
+nothing. The regional session runs it with radar fusion on (`tools/oa-regional-session`,
+`adsb_check.rs`, OA-REG-105), which gives it every value and keeps its own counts.
 
 - `residual` carries a reported position to the time of one plot by its reported velocity (a
   tangent-plane step; a report with no velocity must be within `stationary_age_ns` of the plot),

@@ -54,6 +54,38 @@ pub fn append_sua_outline(
     proj: &Projection,
     ring: &[(i32, i32)],
 ) -> Result<SuaStats, DisplayError> {
+    append_ring(l, proj, ring, (SUA_COLOUR, SUA_LAYER, SUA_WIDTH))
+}
+
+/// The palette entry of the outline of an interference area (OA-REG-107): the dim ink of the
+/// map's secondary text, so it is seen and is not an alert's red.
+pub const INTERFERENCE_COLOUR: u8 = palette::DIM_TEXT;
+/// The width of an interference outline, pixels: twice an airspace outline's, so the two differ
+/// where they cross.
+pub const INTERFERENCE_WIDTH: u8 = 2;
+
+/// Draws one closed outline of an interference area, on the layer and with the counting of
+/// [`append_sua_outline`], in [`INTERFERENCE_COLOUR`] at [`INTERFERENCE_WIDTH`]. Nothing else is
+/// drawn for the area: no name, no fill, nothing is clickable.
+pub fn append_interference_outline(
+    l: &mut DisplayList,
+    proj: &Projection,
+    ring: &[(i32, i32)],
+) -> Result<SuaStats, DisplayError> {
+    append_ring(
+        l,
+        proj,
+        ring,
+        (INTERFERENCE_COLOUR, SUA_LAYER, INTERFERENCE_WIDTH),
+    )
+}
+
+fn append_ring(
+    l: &mut DisplayList,
+    proj: &Projection,
+    ring: &[(i32, i32)],
+    (colour, layer, width): (u8, u8, u8),
+) -> Result<SuaStats, DisplayError> {
     let mut stats = SuaStats::default();
     let (w, h) = (i64::from(proj.width) * 16, i64::from(proj.height) * 16);
     let top = i64::from(proj.top_inset) * 16;
@@ -80,7 +112,7 @@ pub fn append_sua_outline(
             stats.off_picture = 1;
             return Ok(stats);
         }
-        begin_polyline_w(l, SUA_COLOUR, SUA_LAYER, SUA_WIDTH)?;
+        begin_polyline_w(l, colour, layer, width)?;
         for &(lat, lon) in ring.iter().chain(ring.first()) {
             if let Some((x, y)) = project(proj, lat, lon) {
                 push_vertex(l, x, y)?;
@@ -313,5 +345,23 @@ mod tests {
                 off_picture: 0
             }
         );
+    }
+
+    // An interference outline is one closed polyline in its own colour and width, on the same
+    // layer, with the same counts; the airspace outline is unchanged.
+    // REQ: OA-REG-107
+    #[test]
+    fn an_interference_outline_is_a_closed_polyline_in_its_own_colour_and_width() {
+        let p = proj();
+        let ring = square(419_786_000, -879_048_000);
+        let mut l = list_new(sua_caps(2, 2 * (ring.len() + 1))).unwrap();
+        let sua = append_sua_outline(&mut l, &p, &ring).unwrap();
+        let area = append_interference_outline(&mut l, &p, &ring).unwrap();
+        assert_eq!((sua.drawn, area.drawn), (1, 1));
+        assert_eq!(l.polylines.colour, [SUA_COLOUR, INTERFERENCE_COLOUR]);
+        assert_eq!(l.polylines.width, [SUA_WIDTH, INTERFERENCE_WIDTH]);
+        assert_eq!(l.polylines.layer, [SUA_LAYER, SUA_LAYER]);
+        assert_eq!(l.polylines.len, [ring.len() as u32 + 1; 2]);
+        assert_ne!(INTERFERENCE_COLOUR, SUA_COLOUR);
     }
 }

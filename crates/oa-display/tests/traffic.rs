@@ -2057,12 +2057,67 @@ fn the_policy_raises_adr_and_cs2_at_every_block_level_after_the_flag_tags() {
     let (l, _) = draw_with_claims(t, TrafficBlockDetail::SymbolOnly, ground, false, 0);
     assert!(block_lines(&l).is_empty());
     // A bit that is no claim draws nothing.
-    let (l, _) = draw_with_claims(t, TrafficBlockDetail::SymbolOnly, ground, false, 8);
+    let (l, _) = draw_with_claims(t, TrafficBlockDetail::SymbolOnly, ground, false, 16);
     assert!(block_lines(&l).is_empty());
     assert!(doubt_or_claim_present(0, CLAIM_ADDRESS));
     assert!(doubt_or_claim_present(0, CLAIM_CALLSIGN));
     assert!(!doubt_or_claim_present(0, 0));
     assert!(doubt_or_claim_present(T_LOW_QUALITY, 0));
+}
+
+// `POS?` comes from the same byte (OA-REG-106): after the flag tags and the claims, at every block
+// level, alone on a symbol-only block, and it is a doubt tag, so a symbol-only block that has it is
+// not left blockless.
+// Derivation: a full block with `ID? LQ` and the doubt shows `ID? LQ POS?`; with both claims too,
+// `ID? LQ ADR? CS2? POS?`; the altitude-only block the same row; the symbol-only block just `POS?`.
+// REQ: OA-REG-106
+#[test]
+fn the_policy_raises_pos_at_every_block_level_after_the_claims() {
+    let mut t = measured(1);
+    t.flags = T_IDENTITY_UNCONFIRMED | T_LOW_QUALITY;
+    let ground = TrafficGround::NotReported;
+    for (claims, row) in [
+        (MARK_POSITION_DOUBT, "ID? LQ POS?"),
+        (
+            CLAIM_ADDRESS | CLAIM_CALLSIGN | MARK_POSITION_DOUBT,
+            "ID? LQ ADR? CS2? POS?",
+        ),
+    ] {
+        let (l, _) = draw_with_claims(t, TrafficBlockDetail::Full, ground, false, claims);
+        assert_eq!(block_lines(&l)[2], row, "full {claims}");
+        let (l, _) = draw_with_claims(t, TrafficBlockDetail::AltitudeOnly, ground, false, claims);
+        assert_eq!(block_lines(&l)[1], row, "altitude only {claims}");
+        assert!(is_tag_line(row));
+    }
+    t.flags = 0;
+    t.alt_ft = NO_ALT;
+    t.vrate_fpm = NO_VRATE;
+    let (l, _) = draw_with_claims(
+        t,
+        TrafficBlockDetail::SymbolOnly,
+        ground,
+        false,
+        MARK_POSITION_DOUBT,
+    );
+    assert_eq!(block_lines(&l), ["POS?"]);
+    assert!(doubt_or_claim_present(0, MARK_POSITION_DOUBT));
+    // The mark is no flag: the policy's flags are the target's own.
+    let policy = TrafficBlockPolicy {
+        address: 1,
+        detail: TrafficBlockDetail::Full,
+        flight_callsign: None,
+        ground,
+        flight_plan_in_doubt: false,
+        identity_claims: MARK_POSITION_DOUBT,
+        assigned_ft: None,
+        interim_ft: None,
+        owner_unit: None,
+    };
+    assert_eq!(policy_flags(T_COAST, &policy), T_COAST);
+    assert_eq!(
+        MARK_POSITION_DOUBT & (CLAIM_ADDRESS | CLAIM_CALLSIGN | CLAIM_CS_CHANGED),
+        0
+    );
 }
 
 // A callsign that changed back (`CLAIM_CS_CHANGED`) raises the callsign-conflict bit through

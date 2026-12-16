@@ -127,6 +127,14 @@ fn each_state_tag_of_the_table_is_drawn_from_its_condition_and_in_the_table_orde
     let mut b = text_new();
     claim_tags_text(&mut b, CLAIM_CALLSIGN);
     assert_eq!(text_str(&b), TAG_CLAIM_CALLSIGN.tag);
+    let mut b = text_new();
+    claim_tags_text(&mut b, MARK_POSITION_DOUBT);
+    assert_eq!(text_str(&b), TAG_POSITION_DOUBT.tag);
+    assert_eq!(
+        (TAG_POSITION_DOUBT.kind, TAG_POSITION_DOUBT.bit),
+        ("check", 0)
+    );
+    assert_eq!(TAG_DOCS.iter().filter(|r| r.kind == "check").count(), 1);
     assert_eq!(POINT_OUT_TAG, TAG_POINT_OUT.tag);
     // A table of distinct words.
     let mut all_tags: Vec<&str> = TAG_DOCS.iter().map(|r| r.tag).collect();

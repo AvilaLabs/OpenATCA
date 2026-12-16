@@ -737,14 +737,37 @@ impl<const N: usize> CheckTable<N> {
         plot: &Plot,
         config: &Config,
     ) -> Result<Residual, Refusal> {
-        let result = match residual(report, plot, config) {
-            Ok(r) => r,
-            Err(reason) => {
-                self.counts.refuse(reason);
-                return Err(reason);
-            }
-        };
-        let index = match self.slot_for(report.address, plot.time_ns, config) {
+        let result = self.compare(report, plot, config)?;
+        self.record(report.address, plot.time_ns, !result.inside(), config)?;
+        Ok(result)
+    }
+
+    /// The first half of [`CheckTable::observe`]: the [`Residual`] of a pair, with nothing recorded.
+    /// A refused pair is counted as for `observe`. A caller that knows more than the pair (a
+    /// second radar's plot, say) judges the result itself and records it, or not, with
+    /// [`CheckTable::record`]: one radar's own bias looks like a displaced report.
+    pub fn compare(
+        &mut self,
+        report: &Report,
+        plot: &Plot,
+        config: &Config,
+    ) -> Result<Residual, Refusal> {
+        residual(report, plot, config).inspect_err(|&reason| self.counts.refuse(reason))
+    }
+
+    /// The second half of [`CheckTable::observe`]: records a result for `address` at `time_ns`,
+    /// outside its bound (`true`) or inside (`false`). The verdict rule over the recorded results is
+    /// the same however they got here; a result never recorded is not counted accepted and does not
+    /// make the address known. A new address in a full table is refused with
+    /// [`Refusal::TableFull`] and counted.
+    pub fn record(
+        &mut self,
+        address: u32,
+        time_ns: u64,
+        outside: bool,
+        config: &Config,
+    ) -> Result<(), Refusal> {
+        let index = match self.slot_for(address, time_ns, config) {
             Ok(i) => i,
             Err(reason) => {
                 self.counts.refuse(reason);
@@ -752,14 +775,14 @@ impl<const N: usize> CheckTable<N> {
             }
         };
         if let Some(slot) = self.slots.get_mut(index) {
-            slot.bits = history::push(slot.bits, !result.inside());
+            slot.bits = history::push(slot.bits, outside);
             slot.held = history::grow(slot.held);
-            if let Ordering::Greater = plot.time_ns.cmp(&slot.last_ns) {
-                slot.last_ns = plot.time_ns;
+            if let Ordering::Greater = time_ns.cmp(&slot.last_ns) {
+                slot.last_ns = time_ns;
             }
         }
         self.counts.accept();
-        Ok(result)
+        Ok(())
     }
 
     /// Adds an aircraft that has no result yet, as [`State::Unchecked`] from `now_ns`. An address

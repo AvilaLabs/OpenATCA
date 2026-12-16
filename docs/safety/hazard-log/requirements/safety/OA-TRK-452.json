@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-452",
+  "function": "adsb_position_radar_comparison",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "A record that changes what the fusion applies, or drops an event without a count, would make the check disagree with the picture it describes."
+}
