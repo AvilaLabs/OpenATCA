@@ -19,6 +19,11 @@ oa-deflate = { path = "../../crates/oa-deflate" }
 oa-sealed = { path = "../../crates/oa-sealed" }
 oa-sha256 = { path = "../../crates/oa-sha256" }
 oa-math = { path = "../../crates/oa-math" }
+# The shadow comparison (row w5-03): the SFDPS decoder, the ADS-B clip and the replay's decoder limits.
+oa-fixm = { path = "../../crates/oa-fixm" }
+oa-adsb = { path = "../../crates/oa-adsb" }
+oa-replay = { path = "../../crates/oa-replay" }
+oa-flight = { path = "../../crates/oa-flight" }
 
 [package.metadata.openatca]
 class = "shell"

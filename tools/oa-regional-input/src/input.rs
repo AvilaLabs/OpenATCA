@@ -176,6 +176,19 @@ pub enum FlightOperation {
         altitude_ft: i32,
     },
     ClearAssignedAltitude,
+    /// An assigned altitude of a form that is not one altitude: VFR on top plus (`a_ft`), VFR (no
+    /// altitude) or a block (`a_ft` to `b_ft`), as the `ALT_*` codes of the flight table (row w5-03).
+    AssignAltitudeForm {
+        form: u8,
+        a_ft: i32,
+        b_ft: i32,
+    },
+    /// An altitude of a form the input has no operation for (an altitude at a fix, an interim
+    /// altitude of any form but one altitude): it is read as no altitude and marked in doubt, never
+    /// given a value (row w5-03).
+    AltitudeFormNotCarried {
+        interim: bool,
+    },
     SetInterimAltitude {
         altitude_ft: Option<i32>,
     },
@@ -184,6 +197,13 @@ pub enum FlightOperation {
     },
     /// SFDPS controlling-unit code and sector as distinct padded source fields.
     SetOwnerParts {
+        unit_code: [u8; 4],
+        sector_code: [u8; 4],
+    },
+    /// The controlling unit of the session's own centre's copy of a flight in the recorded SFDPS
+    /// feed, as the unit code and sector code of the feed. The feed stands for what controllers did,
+    /// so it sets the owner without a take (row w5-03); the console's changes keep the take rule.
+    SetOwnerFromFeed {
         unit_code: [u8; 4],
         sector_code: [u8; 4],
     },
@@ -717,6 +737,25 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
             altitude_ft: parse_i32(part(parts, 10)?)?,
         },
         "UNASSIGNED" if parts.len() == 10 => FlightOperation::ClearAssignedAltitude,
+        "ASSIGNED_FORM" if parts.len() == 13 => FlightOperation::AssignAltitudeForm {
+            form: match part(parts, 10)?.parse::<u8>() {
+                Ok(
+                    form @ (oa_flight::ALT_VFR_ON_TOP_PLUS
+                    | oa_flight::ALT_VFR
+                    | oa_flight::ALT_BLOCK),
+                ) => form,
+                _ => return Err(InputError::InvalidInteger),
+            },
+            a_ft: parse_i32(part(parts, 11)?)?,
+            b_ft: parse_i32(part(parts, 12)?)?,
+        },
+        "NOT_CARRIED" if parts.len() == 11 => FlightOperation::AltitudeFormNotCarried {
+            interim: match part(parts, 10)? {
+                "ASSIGNED" => false,
+                "INTERIM" => true,
+                _ => return Err(InputError::InvalidOperation),
+            },
+        },
         "INTERIM" if parts.len() == 11 => FlightOperation::SetInterimAltitude {
             altitude_ft: option_i32(part(parts, 10)?)?,
         },
@@ -724,6 +763,13 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
             unit: field::<8>(part(parts, 10)?)?,
         },
         "OWNER_PARTS" if parts.len() == 12 => FlightOperation::SetOwnerParts {
+            unit_code: unit_code_field(part(parts, 10)?)?,
+            sector_code: match part(parts, 11)? {
+                "-" => [0; 4],
+                text => alphanumeric_field::<4>(text)?,
+            },
+        },
+        "OWNER_FEED" if parts.len() == 12 => FlightOperation::SetOwnerFromFeed {
             unit_code: unit_code_field(part(parts, 10)?)?,
             sector_code: match part(parts, 11)? {
                 "-" => [0; 4],
@@ -780,7 +826,10 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
         },
         "HO_RETRACT" if parts.len() == 11 => FlightOperation::Handoff {
             operation: HandoffOperation::Retract,
-            unit: field::<8>(part(parts, 10)?)?,
+            unit: match part(parts, 10)? {
+                "-" => [0; 8],
+                text => field::<8>(text)?,
+            },
         },
         "HO_FAIL" if parts.len() == 11 => FlightOperation::Handoff {
             operation: HandoffOperation::Fail,

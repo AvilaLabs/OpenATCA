@@ -691,6 +691,11 @@ pub struct WholeNasRun {
     pub plans: Option<crate::whole_nas_plans::PlanCounts>,
     /// What became of the NAS route texts and what the route conformance decided on them.
     pub route_text: crate::whole_nas_plans::RouteTextReport,
+    /// The flight driver's accounting at the end of the run (row w5-03).
+    pub flights: Option<oa_regional_session::flight::FlightDriverReport>,
+    /// Controlling units of another centre's copy of a flight, which the run drops with the copy
+    /// (OA-FLT-073): counted, not applied.
+    pub other_copy_owner_changes: u64,
 }
 
 /// The holder of the rows of what a whole-NAS run keeps beside the runtime, in the memory series.
@@ -1277,6 +1282,10 @@ pub fn run_whole_nas_events_marked(
         safety_sha256: stepper.safety,
         track_bytes,
         plans: None,
+        other_copy_owner_changes: 0,
+        flights: Some(oa_regional_session::runtime::regional_flight_report(
+            runtime,
+        )),
         route_text: crate::whole_nas_plans::RouteTextReport {
             counts: runtime.nas_route_counts().clone(),
             conform: regional_route_conform_totals(runtime).unwrap_or_default(),
@@ -1286,6 +1295,45 @@ pub fn run_whole_nas_events_marked(
             texts: runtime.nas_route_texts().cloned().unwrap_or_default(),
         },
     })
+}
+
+/// The flight driver's accounting as report lines: the counts the driver keeps for the events it
+/// was given, and every operation and reason the flight table refused at least once.
+fn flight_driver_lines(
+    run: &WholeNasRun,
+    f: &oa_regional_session::flight::FlightDriverReport,
+) -> String {
+    let a = &f.adapter;
+    let mut out = format!(
+        "flight driver: events seen {}, flight events {}, operations {}, applied {}, unchanged {}, flights held {}\n  refused by the adapter {} (owner change needs a take {}, accepting unit not the offered one {}, taking unit {}, failing unit {}, offer with no owner {}), feed owner changes applied {}, altitude forms not carried {}, invalid timestamps {}, source mismatch {}, event order {}, timestamp precision {}\n",
+        a.events_seen, a.flight_events, f.operations, f.applied, f.unchanged, f.flights,
+        a.adapter_refusals, a.owner_change_requires_take, a.accepting_unit_mismatches,
+        a.taking_unit_mismatches, a.failing_unit_mismatches, a.offers_without_owner,
+        a.feed_owner_changes,
+        a.altitude_forms_not_carried,
+        a.invalid_timestamps, a.source_mismatch_refusals, a.event_order_refusals,
+        a.timestamp_precision_refusals
+    );
+    let mut parts = Vec::new();
+    for (i, n) in f.refused_by_operation_reason.iter().enumerate() {
+        if *n > 0 {
+            let op = oa_flight::OP_NAMES
+                .get(i / oa_flight::R_COUNT)
+                .copied()
+                .unwrap_or("?");
+            let why = oa_flight::R_NAMES
+                .get(i % oa_flight::R_COUNT)
+                .copied()
+                .unwrap_or("?");
+            parts.push(format!("{op}: {why} {n}"));
+        }
+    }
+    out.push_str(&format!("  refused by the table: {}\n", parts.join("; ")));
+    out.push_str(&format!(
+        "  controlling units of other centres' copies of a flight, counted and not applied: {}\n",
+        run.other_copy_owner_changes
+    ));
+    out
 }
 
 /// [`run_whole_nas_events`] over a clip file read through the importer's normalizer.
@@ -1361,6 +1409,7 @@ pub fn run_whole_nas_days_with_plans(
         (CENTRE, FLIGHT_CENTRE_ZAU)
     };
     let tally = std::cell::RefCell::new(crate::whole_nas_plans::PlanTally::default());
+    let other_owner = std::cell::Cell::new(0u64);
     let mut run = run_whole_nas_events_marked(config, |sink, input_end| {
         let days = u64::try_from(clips.len()).unwrap_or(u64::MAX);
         stream_normalized_events_days_marked(
@@ -1369,7 +1418,16 @@ pub fn run_whole_nas_days_with_plans(
             centre,
             days,
             |mut event, _provenance, texts| {
+                let owner_change = matches!(
+                    event.kind,
+                    crate::input::EventKind::Flight(
+                        crate::input::FlightOperation::SetOwnerFromFeed { .. }
+                    )
+                );
                 if !keep_own_flight(&mut event, flight_centre, centre) {
+                    if owner_change {
+                        other_owner.set(other_owner.get().saturating_add(1));
+                    }
                     return Ok(());
                 }
                 if !sfdps.is_empty() {
@@ -1384,6 +1442,7 @@ pub fn run_whole_nas_days_with_plans(
     if !sfdps.is_empty() {
         run.plans = Some(tally.into_inner().counts());
     }
+    run.other_copy_owner_changes = other_owner.get();
     Ok(run)
 }
 
@@ -1807,6 +1866,9 @@ pub fn report(run: &WholeNasRun, limits: &Limits) -> String {
     if let Some(plans) = &run.plans {
         out.push_str(&crate::whole_nas_plans::plan_lines(plans));
         out.push_str(&crate::whole_nas_plans::route_text_lines(&run.route_text));
+        if let Some(f) = &run.flights {
+            out.push_str(&flight_driver_lines(run, f));
+        }
     }
     out.push_str(&run.airspace.lines());
     for (text, updates) in &run.warnings {
@@ -2112,6 +2174,8 @@ mod tests {
             commands: None,
             safety_sha256: [0; 32],
             track_bytes: 0,
+            flights: None,
+            other_copy_owner_changes: 0,
             plans: None,
             route_text: crate::whole_nas_plans::RouteTextReport::default(),
         }

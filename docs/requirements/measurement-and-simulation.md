@@ -1055,3 +1055,66 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   2026, laptop core: 10,000 aircraft at 112.6 ms p99, killed for memory at 12,000). Not covered: the real recorded
   hour on one core, drawing the scope, and the count of facilities one node carries, which follows from each
   facility's share of the national load.
+
+- **OA-MEAS-006** `regional-scale-load --whole-nas --record DIR --grade-files` also writes `DIR/flights.tsv` (row w5-03,
+  `docs/design/SHADOW_COMPARISON.md`): a line with the update's time in Unix ns for each flight of the session's flight
+  table the first time the table shows it, and again each time one of these fields changes: GUFI, Mode S address, centre,
+  callsign, plan state, assigned altitude (form and two values), interim altitude, owner unit and sector, handoff state
+  with its from, to and accepting units, and the doubt bits. The file is read from the frame the session already makes;
+  nothing is added to the table or to any frame, and no pinned digest moves. A run with SFDPS plans also prints the flight
+  driver's own accounting (events seen, applied, refused by the adapter by reason, refused by the table by operation and
+  reason), read from the driver. Test
+  `a_flight_is_written_when_first_seen_and_again_only_when_a_compared_field_changes`.
+
+- **OA-MEAS-007** The shadow comparison (`shadow-compare`, `tools/oa-fresh-day`) gives every difference one class of a
+  closed list, and a difference that no class accounts for is `unexplained`. The classes are about the input data and
+  the known limits of the session, never about its results. Of the reference record: a track that is coasting, a track
+  starting or ending (`new` or `drop`) whose velocity and altitude are both exactly zero (no measurement), a STARS
+  assigned altitude of 0 (none assigned), and a speed more than 20 kt from the aircraft's own ADS-B ground speed while
+  ours is within 20 kt of it (same aircraft by address, or by the nearest track with no contradicting track angle), and a track angle more than 15 degrees from the aircraft's own ADS-B track while ours is within 15 degrees of it and the speeds agree (same aircraft by address only: a record set against the nearest track has no aircraft of its own, and the arbiter would be ours by construction). Of the input: the aircraft on the ground, no ADS-B report
+  of the aircraft within 10 s, a hole in the clip, a VFR code 1200 aircraft (STARS tracks few of them), a position in a
+  1 degree cell and 5,000 ft altitude band that holds fewer than 100 reference records, a flight of
+  another centre (the session keeps only its own), a callsign not in the SFDPS capture, a feed message older than one already received, a field the decoder refused, an event whose
+  offer was before the run began, an offer in another centre's copy of the flight, a plan that carries no Mode S address in the feed, and an altitude form that is not
+  compared. Of the session's own rules, each with the driver's count of refusals as evidence in the report: an
+  handoff failure, which the input has no normalized form for, so that the row is refused whole (OA-FLT-073; an
+  altitude of any form and a handoff retraction no longer refuse their row, row w5-03),
+  an acceptance by a unit other than the one offered to, and a plan completed, cancelled or dropped on first sight. A class is added only by an amendment of the page that names why it is about the input or a known limit.
+  Every figure prints what was compared, what agreed, each class's count and the unexplained count. Tests: the class
+  order and names, a gross difference's class (ground, coasting before ground, a track starting or ending with zero velocity and altitude), an address the session never tracked
+  (no ADS-B against unexplained), our tracks found in the reference (by address, by gate, class by code, cover by altitude band),
+  another centre's flight counted apart and a flight the session lacks as a difference, an acceptance with no offer in
+  the run, an acceptance by another unit than the offered one, a handoff failure as the refused-row class and a retraction as none, a flight that ended on first sight at the sample, and an angle-only difference settled by the aircraft's own ADS-B track (by address; the arbiter's side counted).
+
+- **OA-MEAS-008** Each figure of the shadow comparison says on what basis it was made. `independent`: the reference is
+  not an input of the session (STDDS records with `adsb` false against our tracks; the STARS association of a plan
+  to an address and the STARS assigned altitude against the session's flight data; our tracks found in the STDDS
+  records). `consistency check, not evidence`: the reference is an input of the session, or nothing in the feed says it
+  is not (SFDPS flight data, SFDPS handoff events, SFDPS positions, STDDS records with `adsb` true). Agreement is
+  reported as evidence only for the first kind. An output neither feed publishes (conflict alert, MSAW and the like;
+  handoff events in STDDS, which carries a handoff type but no event) is a figure that says `not published in the feed; cannot be compared
+  (HOLE)` with the evidence, and no proxy is made for it. The STARS plan is joined to an ERAM flight by the SFDPS GUFI
+  it carries (`enhancedData/sfdpsGufi`, the `FDPS_GUFI` of the SFDPS flight) before the callsign, and who holds the
+  track (`flightPlan/cps`, the centre `C` or a terminal position symbol) is set against our owner as an independent
+  figure. Tests: `a_reference_with_no_independence_flag_gives_one_consistency_figure`,
+  `the_report_names_the_basis_and_a_hole_says_what_is_missing`, the SFDPS flight-data and handoff figures, the STARS
+  join and altitude figure.
+
+- **OA-MEAS-009** The values the shadow comparison uses are fixed in code (`tools/oa-fresh-day/src/shadow.rs`) and are
+  not changed after a run's figures are seen: an ADS-B report within 10 s of a record counts as the session's input
+  for it; our flight record is read 5 s after an SFDPS message and a later message of the flight inside those 5 s
+  supersedes the sample; the first 120 s of a run are not compared; one sample of each of our tracks a minute is looked
+  for in the reference, found by a record of its address within 30 s or by a record inside the 1 NM gate; a 1 degree cell
+  is covered by radar at an altitude band of 5,000 ft with 100 records or more over the run; an ADS-B ground speed within 5 s of a record is its arbiter. The gate and the gross-difference limits are those of
+  `docs/design/FRESH_DAY.md`. All of them are ours (the page says why for each). Tests:
+  `near_finds_a_time_inside_the_margin_and_not_one_a_millisecond_outside`,
+  `a_hole_in_the_clip_is_a_gap_only_over_twenty_seconds_and_only_between_reports`,
+  `a_message_followed_by_another_inside_the_lag_and_one_older_than_a_received_one_are_not_samples`.
+
+- **OA-MEAS-010** The recordings the shadow comparison and `feed-census` read are opened through the sealed guard, chosen
+  by the start time in their names and cut to a half-open window of receive time: a recording whose successor starts at
+  or before the window, or that starts at or after its end, is not opened, and a frame outside the window is not parsed.
+  `feed-census` prints element and field names, counts and the values of small code fields, and no callsign, address,
+  position or time of any message. Tests: `a_recording_name_gives_its_start_time_and_a_name_with_none_gives_none`,
+  `the_window_is_half_open`, `the_root_of_a_message_is_its_first_element_without_prefix`,
+  `a_tally_keeps_forty_values_and_counts_the_rest_apart`.

@@ -1326,8 +1326,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     in eight bytes, a zero between the parts) is not, so every acceptance and take-control was refused, and the whole row
     with it; an offer and an update were unsupported. An offer (event INITIATION), an update, an acceptance and a take-control
     now map to the handoff operation of the flight table with the receiving or accepting unit, checked as the controlling
-    unit is (a unit code and a sector code). A retraction and a failure name no unit and the engine refuses one that does not
-    name the offering unit; a requested altitude has no normalized form: it stays unsupported and counted per kind in
+    unit is (a unit code and a sector code). A failure names no unit and the engine refuses one that does not
+    name the offering unit (a retraction is applied, row w5-03, OA-FLT-073); a requested altitude has no normalized form: it stays unsupported and counted per kind in
     `sfdps_unsupported_operations`, but no longer refuses its row (ours, OA-FLT-073: the row's filed-route item carries the
     simple requested altitude, and a row refused whole lost its route text).
   - **The SFDPS route reaches the runtime (row w2-51, OA-FLT-073).** The route of flight is the element

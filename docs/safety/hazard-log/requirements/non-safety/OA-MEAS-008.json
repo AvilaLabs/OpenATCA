@@ -1,0 +1,6 @@
+{
+  "id": "OA-MEAS-008",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "The labelling of each shadow-comparison figure as independent or a consistency check, and of outputs the feeds do not publish as holes, is a reporting rule of an offline measurement tool; it changes no product code or output and has no runtime aircraft-state or operator-output path.",
+  "register_clause": "Each figure of the shadow comparison says whether its reference is independent of the session's inputs or a consistency check, and an output neither feed publishes is a figure that says it cannot be compared, with its evidence and no proxy."
+}

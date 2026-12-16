@@ -12,6 +12,13 @@
 //!   the smallest predicted horizontal miss in metres, the smallest predicted vertical miss in
 //!   feet and the midpoint of the pair in 1e-7 degree.
 //!
+//! * `flights.tsv` (row w5-03, the shadow comparison): a line each time one flight of the
+//!   session's flight table changes in a field the comparison with SFDPS reads: the time in Unix
+//!   ns, the flight's GUFI, the Mode S address it holds, the centre, the callsign, the plan state,
+//!   the assigned and interim altitude (form and feet), the owner unit, the handoff state with its
+//!   units, and the doubt bits. A flight is written when first seen, so a flight that never
+//!   changes is one line. The table the session shows is read as it is; nothing is added to it.
+//!
 //! The terrain, final-monitor and Mode C alerts are not in `alerts.tsv` yet: the day runs
 //! terrain warning without terrain, and the others have no real adaptation values.
 //!
@@ -22,7 +29,9 @@ use crate::runtime::RegionalFrame;
 use crate::scale_memory::{Bytes, Rows};
 use crate::whole_nas_writer::{lock, RecordWriter};
 use oa_deflate::GzipWriter;
+use oa_regional_session::flight::SharedFlightView;
 use oa_regional_session::step_io::stall_point;
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -31,11 +40,15 @@ use std::sync::{Arc, Mutex};
 /// The header of `alerts.tsv`.
 pub const ALERTS_HEADER: &str = "state\taddr_a\taddr_b\tstart_ns\tend_ns\tpeak_ns\tttl_first_s\tttl_peak_s\th_now_peak_m\tmin_h_miss_m\tmin_v_miss_ft\tlat_e7\tlon_e7\n";
 
+/// The header of `flights.tsv`.
+pub const FLIGHTS_HEADER: &str = "time_ns\tgufi\taddr\tcentre\tcallsign\tplan_state\tassigned_form\tassigned_a_ft\tassigned_b_ft\tinterim_form\tinterim_a_ft\towner\thandoff_state\thandoff_from\thandoff_to\thandoff_accepted_by\tdoubt\n";
+
 /// The grader's files, as the record writer holds them. A7.2: cold struct.
 struct Files {
     dir: PathBuf,
     gz: Option<(GzipWriter, File, u32)>,
     alerts: File,
+    flights: File,
     /// Compressed bytes written to the track files.
     track_bytes: u64,
 }
@@ -49,6 +62,8 @@ pub struct DayRecorder {
     /// The buffer of a block already written, for the next one.
     spare: Arc<Mutex<Vec<u8>>>,
     last_open: Vec<oa_ca::Alert>,
+    /// For each flight of the table the hash of the fields of its last `flights.tsv` line.
+    flights_seen: HashMap<u128, u64>,
     /// The bytes a track compressor holds, which never change; 0 before the first update.
     compressor: u64,
 }
@@ -65,6 +80,16 @@ impl DayRecorder {
             "run",
             "recorder open alerts (DayRecorder.last_open)",
             &self.last_open,
+        );
+        let held = (self.flights_seen.capacity() as u64)
+            .saturating_mul((std::mem::size_of::<u128>() + std::mem::size_of::<u64>() + 1) as u64);
+        rows.counted(
+            "run",
+            "recorder flight fields seen (DayRecorder.flights_seen)",
+            Bytes {
+                reserved: held,
+                used: held,
+            },
         );
         rows.counted(
             "run",
@@ -87,6 +112,67 @@ fn create(path: &Path) -> Result<File, String> {
         .map_err(|e| format!("create {}: {e}", path.display()))
 }
 
+/// A zero padded code as text; a byte that is not printable ASCII is shown as `?`.
+fn code(bytes: &[u8]) -> String {
+    let n = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    bytes
+        .get(..n)
+        .unwrap_or(&[])
+        .iter()
+        .map(|b| {
+            if b.is_ascii_graphic() {
+                char::from(*b)
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+/// A unit and sector value (four bytes of unit, four of sector) as `UNIT/SECTOR`.
+fn unit_sector(bytes: &[u8; 8]) -> String {
+    format!(
+        "{}/{}",
+        code(bytes.get(..4).unwrap_or(&[])),
+        code(bytes.get(4..).unwrap_or(&[]))
+    )
+}
+
+/// The fields of a flight a `flights.tsv` line carries, after the time, with no line end.
+fn flight_fields(v: &SharedFlightView) -> String {
+    let address = if v.address == 0 {
+        "-".to_string()
+    } else {
+        format!("{:06X}", v.address)
+    };
+    let fields = [
+        format!("{:032x}", v.gufi),
+        address,
+        code(&v.centre),
+        code(&v.callsign),
+        v.plan_state.to_string(),
+        v.assigned.form.to_string(),
+        v.assigned.a_ft.to_string(),
+        v.assigned.b_ft.to_string(),
+        v.interim.form.to_string(),
+        v.interim.a_ft.to_string(),
+        unit_sector(&v.owner_unit),
+        v.handoff_state.to_string(),
+        unit_sector(&v.handoff_from),
+        unit_sector(&v.handoff_to),
+        unit_sector(&v.handoff_accepted_by),
+        v.doubt.to_string(),
+    ];
+    fields.join("\t")
+}
+
+/// FNV-1a of a text: the identity of the fields a flight was last written with.
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 fn alert_line(state: &str, a: &oa_ca::Alert) -> String {
     format!(
         "{state}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
@@ -107,7 +193,13 @@ fn alert_line(state: &str, a: &oa_ca::Alert) -> String {
 
 impl Files {
     /// Writes the block of one update, in the track file of `hour`, and the alerts it closed.
-    fn update(&mut self, hour: u32, block: &[u8], closed: &str) -> Result<(), String> {
+    fn update(
+        &mut self,
+        hour: u32,
+        block: &[u8],
+        closed: &str,
+        flights: &str,
+    ) -> Result<(), String> {
         if self.gz.as_ref().is_none_or(|(_, _, h)| *h != hour) {
             self.close_hour()?;
             stall_point(&self.dir, "tracks-create");
@@ -139,6 +231,12 @@ impl Files {
                 .write_all(closed.as_bytes())
                 .map_err(|e| format!("alerts.tsv: {e}"))?;
         }
+        if !flights.is_empty() {
+            stall_point(&self.dir, "flights-write");
+            self.flights
+                .write_all(flights.as_bytes())
+                .map_err(|e| format!("flights.tsv: {e}"))?;
+        }
         Ok(())
     }
 
@@ -165,7 +263,10 @@ impl Files {
             .map_err(|e| format!("alerts.tsv: {e}"))?;
         self.alerts
             .sync_all()
-            .map_err(|e| format!("alerts.tsv: {e}"))
+            .map_err(|e| format!("alerts.tsv: {e}"))?;
+        self.flights
+            .sync_all()
+            .map_err(|e| format!("flights.tsv: {e}"))
     }
 }
 
@@ -176,19 +277,38 @@ impl DayRecorder {
         alerts
             .write_all(ALERTS_HEADER.as_bytes())
             .map_err(|e| format!("alerts.tsv: {e}"))?;
+        let mut flights = create(&dir.join("flights.tsv"))?;
+        flights
+            .write_all(FLIGHTS_HEADER.as_bytes())
+            .map_err(|e| format!("flights.tsv: {e}"))?;
         Ok(Self {
             files: Arc::new(Mutex::new(Files {
                 dir: dir.to_path_buf(),
                 gz: None,
                 alerts,
+                flights,
                 track_bytes: 0,
             })),
             hour: hour.max(1),
             block: Vec::new(),
             spare: Arc::new(Mutex::new(Vec::new())),
             last_open: Vec::new(),
+            flights_seen: HashMap::new(),
             compressor: 0,
         })
+    }
+
+    /// The `flights.tsv` lines of the flights that are new or changed in this update's table.
+    fn changed_flights(&mut self, time_ns: i64, views: &[SharedFlightView]) -> String {
+        let mut text = String::new();
+        for v in views {
+            let fields = flight_fields(v);
+            let h = fnv(&fields);
+            if self.flights_seen.insert(v.gufi, h) != Some(h) {
+                text.push_str(&format!("{time_ns}\t{fields}\n"));
+            }
+        }
+        text
     }
 
     /// Hands the writer update `index` and the alerts it closed.
@@ -230,11 +350,12 @@ impl DayRecorder {
             closed.push_str(&alert_line("closed", a));
         }
         self.last_open.clone_from(&s.ca_open);
+        let flights = self.changed_flights(s.time_ns, &frame.flight_data);
         let block = std::mem::replace(&mut self.block, std::mem::take(&mut lock(&self.spare)));
         let (files, spare) = (Arc::clone(&self.files), Arc::clone(&self.spare));
         let hour = index / self.hour;
         writer.send(move || {
-            lock(&files).update(hour, &block, &closed)?;
+            lock(&files).update(hour, &block, &closed, &flights)?;
             *lock(&spare) = block;
             Ok(())
         })
@@ -324,5 +445,75 @@ mod tests {
             "{alerts}"
         );
         assert_ne!(thread.unwrap(), std::thread::current().id());
+    }
+
+    fn view(gufi: u128, owner: [u8; 8]) -> SharedFlightView {
+        use oa_regional_session::flight::{EffectiveClearance, SharedAltitude};
+        let alt = |a_ft| SharedAltitude {
+            form: oa_flight::ALT_SIMPLE,
+            reserved_form: [0; 3],
+            a_ft,
+            b_ft: 0,
+        };
+        SharedFlightView {
+            gufi,
+            address: 0xabc001,
+            centre: *b"ZJX\0",
+            plan_id: [0; 12],
+            plan_state: oa_flight::ST_ACTIVE,
+            reserved_after_plan_state: [0; 3],
+            plan_stamp: oa_flight::Stamp::default(),
+            assigned: alt(35_000),
+            reserved_after_assigned: [0; 4],
+            assigned_stamp: oa_flight::Stamp::default(),
+            interim: alt(0),
+            reserved_after_interim: [0; 4],
+            interim_stamp: oa_flight::Stamp::default(),
+            effective_clearance: EffectiveClearance {
+                kind: oa_flight::ALT_NONE,
+                reserved_before_altitude: [0; 3],
+                altitude_ft: 0,
+                supported_as_single_level: false,
+                reserved_after_supported: [0; 3],
+            },
+            callsign: *b"TST123\0\0",
+            departure: [0; 12],
+            arrival: [0; 12],
+            reserved_before_identity_stamp: [0; 4],
+            identity_stamp: oa_flight::Stamp::default(),
+            address_stamp: oa_flight::Stamp::default(),
+            owner_unit: owner,
+            owner_stamp: oa_flight::Stamp::default(),
+            handoff_state: oa_flight::HO_NONE,
+            handoff_from: [0; 8],
+            handoff_to: [0; 8],
+            handoff_accepted_by: [0; 8],
+            reserved_before_handoff_stamp: [0; 7],
+            handoff_stamp: oa_flight::Stamp::default(),
+            doubt: 0,
+            reserved_tail: [0; 7],
+        }
+    }
+
+    // A flight is written the first time the table shows it and again only when a field the
+    // comparison reads changes: a second look at an unchanged flight writes nothing, a new owner
+    // writes one line, and a second flight is its own line.
+    // REQ: OA-MEAS-006
+    #[test]
+    fn a_flight_is_written_when_first_seen_and_again_only_when_a_compared_field_changes() {
+        let dir = std::env::temp_dir().join(format!("oa-recorder-flights-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut recorder = DayRecorder::start(&dir, 4).unwrap();
+        let a = view(1, *b"ZJX\x0031\0\0");
+        let first = recorder.changed_flights(10, &[a]);
+        assert_eq!(first.lines().count(), 1, "{first}");
+        assert!(first.starts_with("10\t00000000000000000000000000000001\tABC001\tZJX\tTST123\t2\t"));
+        assert_eq!(recorder.changed_flights(11, &[a]), "");
+        let moved = view(1, *b"ZTL\x0022\0\0");
+        let second = recorder.changed_flights(12, &[moved, view(2, [0; 8])]);
+        assert_eq!(second.lines().count(), 2, "{second}");
+        assert!(second.contains("\tZTL/22\t"), "{second}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

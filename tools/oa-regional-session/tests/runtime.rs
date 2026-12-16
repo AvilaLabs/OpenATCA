@@ -1023,6 +1023,9 @@ fn ambiguous_route_is_quarantined_and_following_healthy_item_commits() {
     );
 }
 
+// Derivation: the refusal here is of an owner row of the plain form (`OWNER`), the path of an entry:
+// it keeps the take rule. The controlling unit of the recorded SFDPS feed is another operation
+// (`OWNER_FEED`) and is applied (row w5-03, `a_feed_owner_change_is_applied_and_counted_...`).
 // REQ: OA-REG-018
 #[test]
 fn staged_flight_adapter_refusal_does_not_advance_or_block_following_operation() {
@@ -1777,13 +1780,15 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
     // Re-recorded (10 Dec 2026, row w3-03) for the font's `!`: these frames draw a graded `CA!` tag, which was the crossed
     // box. The first five values move (both columns); unknown_flight draws none and is unchanged. Cut proof: with the `!`
     // glyph removed from `font.rs` the values before this change come back exactly (checked).
+    // Re-recorded (row w5-03) for the two flight-statistics counters the frame text prints (`feed_owner_changes`,
+    // `altitude_forms_not_carried`): the first value of each row moves; the rendered column does not.
     let expected: [&str; 6] = [
-        "baseline d934398a03ce61e90ae40e8afd08e448e590da5f201960eb7eaaa64823fc47a8 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "opt_in efc76ee08482efd8d2c029979a6e9d5ce402c74b828296b828ad656178a9c7f5 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "mismatched_key 7fe06859a82a4b60f1b1a2cf1788f845c4db25aaac152254427422ffdb552f88 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "duplicate a21127abc9944029dff06913905bad58358953de3b3addd70b3e721dee59e16b 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "plan_changed a8955e5c0b7518e61aa1873e158aa3bb203eeb58da66f6bd4d96c25432848228 3042088ae882673d1dd55a36493f70366665c810fbffd061bb20e0ffc3011d6e",
-        "unknown_flight 54cc14bb136e1f7bfc03721821eb108a32580cca72bacbf0ddad214642ffaee3 a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
+        "baseline 36ad8ce5c1c5dff3d59b0d1b85bd1a196bb82cfa17b7ab92121d912460647be2 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "opt_in d889ab98c3aa76aecdebc9d9bfaef34f6b774703fe1ee74d3066fbebf6833fda 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "mismatched_key 8269cd61bb63c8aad6f6aef22cd0c62ddec55e8572039a1e6024bc5f46a57606 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "duplicate 50d0e953d29e28ed2b9b7942c0686511303017c91307c90b67df013a937e9572 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
+        "plan_changed 8f9c0cdf4b8439382f62726ffd3ccd73e58afeba37042dae0b3ab689522d088b 3042088ae882673d1dd55a36493f70366665c810fbffd061bb20e0ffc3011d6e",
+        "unknown_flight dc8097402e0658fa035b5c37599362a8c1b25a329e57de2c01d90f5b7350350f a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
 }

@@ -5,11 +5,11 @@
 use oa_flight::{
     flight_get, flight_is_live, flights_apply, flights_claiming_address, flights_len, flights_new,
     flights_remove, flights_sharing_tfms, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable,
-    Outcome, Stamp, ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_HANDOFF, DOUBT_OWNER,
-    HO_ACCEPTED, HO_NONE, HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL,
-    OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
-    OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER,
-    OP_SET_PLAN, OP_TYPE, REM_RETIRED, R_COUNT, ST_ACTIVE, ST_PROPOSED,
+    Outcome, Stamp, ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_ASSIGNED, DOUBT_HANDOFF,
+    DOUBT_INTERIM, DOUBT_OWNER, HO_ACCEPTED, HO_NONE, HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN,
+    OP_BEACON, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT,
+    OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM,
+    OP_LIVE, OP_OWNER, OP_SET_PLAN, OP_TYPE, REM_RETIRED, R_COUNT, ST_ACTIVE, ST_PROPOSED,
 };
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
@@ -83,6 +83,10 @@ pub struct FlightDriverStats {
     pub anonymous_address_queries: u64,
     pub output_capacity_refusals: u64,
     pub owner_change_requires_take: u64,
+    /// Controlling units of the feed that changed a held owner (applied with no take).
+    pub feed_owner_changes: u64,
+    /// Altitudes of a form with no operation, read as no altitude and marked in doubt.
+    pub altitude_forms_not_carried: u64,
     pub accepting_unit_mismatches: u64,
     pub taking_unit_mismatches: u64,
     pub offers_without_owner: u64,
@@ -231,6 +235,17 @@ pub fn flight_stage_order(
     Ok(())
 }
 
+/// Whether setting the owner of `flight` to `unit` is refused for want of a take: the flight has
+/// an owner other than `unit`, and no handoff the change completes. An owner change that names the
+/// unit a handoff of the flight was accepted by, or was offered to, is the end of that handoff
+/// (the flight table completes it), not an unannounced change of owner.
+fn owner_change_refused(flight: oa_flight::Flight, unit: [u8; 8]) -> bool {
+    flight.owner != [0; 8]
+        && flight.owner != unit
+        && !((flight.ho_state == HO_ACCEPTED && flight.ho_accepted_by == unit)
+            || (flight.ho_state == HO_OFFERED && flight.ho_to == unit))
+}
+
 /// Predicts adapter-level state-dependent refusals without advancing receipt/order state.
 pub fn flight_stage_adapter_refusal(
     driver: &FlightDriver,
@@ -249,7 +264,7 @@ pub fn flight_stage_adapter_refusal(
     let existing = flight_get(&driver.table, &key);
     match operation {
         FlightOperation::SetOwner { unit }
-            if existing.is_some_and(|flight| flight.owner != [0; 8] && flight.owner != unit) =>
+            if existing.is_some_and(|flight| owner_change_refused(flight, unit)) =>
         {
             Some(AdapterRefusal::OwnerChangeRequiresTake)
         }
@@ -257,21 +272,15 @@ pub fn flight_stage_adapter_refusal(
             unit_code,
             sector_code,
         } if existing.is_some_and(|flight| {
-            flight.owner != [0; 8] && flight.owner != pack_owner_parts(unit_code, sector_code)
+            owner_change_refused(flight, pack_owner_parts(unit_code, sector_code))
         }) =>
         {
             Some(AdapterRefusal::OwnerChangeRequiresTake)
         }
         FlightOperation::SetOwnerByKey { unit, .. }
-            if existing.is_some_and(|flight| flight.owner != [0; 8] && flight.owner != unit) =>
+            if existing.is_some_and(|flight| owner_change_refused(flight, unit)) =>
         {
             Some(AdapterRefusal::OwnerChangeRequiresTake)
-        }
-        FlightOperation::Handoff {
-            operation: HandoffOperation::Update,
-            unit,
-        } if existing.is_some_and(|flight| flight.ho_state != HO_NONE && flight.ho_to != unit) => {
-            Some(AdapterRefusal::AcceptingUnitIsNotOfferedTarget)
         }
         FlightOperation::Handoff {
             operation: HandoffOperation::Offer,
@@ -315,7 +324,7 @@ pub fn flight_stage_adapter_refusal(
             Some(AdapterRefusal::OfferRequiresCurrentOwner)
         }
         FlightOperation::HandoffByKey {
-            operation: HandoffOperation::Update | HandoffOperation::Accept | HandoffOperation::Take,
+            operation: HandoffOperation::Accept | HandoffOperation::Take,
             to_unit,
             ..
         } if existing
@@ -887,6 +896,31 @@ fn flight_apply_validated_event(
             None,
             None,
         ),
+        FlightOperation::AssignAltitudeForm { form, a_ft, b_ft } => (
+            OP_ASSIGN,
+            0,
+            [0; 12],
+            Some(Alt { form, a_ft, b_ft }),
+            [0; 8],
+            [0; 8],
+            None,
+            None,
+        ),
+        // Read as no altitude (the cleared form); the doubt bit that says why follows below.
+        FlightOperation::AltitudeFormNotCarried { interim } => (
+            if interim { OP_INTERIM } else { OP_ASSIGN },
+            0,
+            [0; 12],
+            Some(Alt {
+                form: ALT_NIL,
+                a_ft: 0,
+                b_ft: 0,
+            }),
+            [0; 8],
+            [0; 8],
+            None,
+            None,
+        ),
         FlightOperation::SetInterimAltitude { altitude_ft } => (
             OP_INTERIM,
             0,
@@ -913,13 +947,25 @@ fn flight_apply_validated_event(
             sector_code,
         } => {
             let unit = pack_owner_parts(unit_code, sector_code);
-            if existing.is_some_and(|flight| flight.owner != [0; 8] && flight.owner != unit) {
+            if existing.is_some_and(|flight| owner_change_refused(flight, unit)) {
                 return record_adapter_refusal(driver, AdapterRefusal::OwnerChangeRequiresTake);
             }
             (OP_OWNER, 0, [0; 12], None, unit, [0; 8], None, None)
         }
-        FlightOperation::SetOwner { unit } | FlightOperation::SetOwnerByKey { unit, .. } => {
+        // The feed's controlling unit stands for what the controllers did: it sets the owner with
+        // no take, and a change of a held owner is counted (row w5-03).
+        FlightOperation::SetOwnerFromFeed {
+            unit_code,
+            sector_code,
+        } => {
+            let unit = pack_owner_parts(unit_code, sector_code);
             if existing.is_some_and(|flight| flight.owner != [0; 8] && flight.owner != unit) {
+                driver.stats.feed_owner_changes = driver.stats.feed_owner_changes.saturating_add(1);
+            }
+            (OP_OWNER, 0, [0; 12], None, unit, [0; 8], None, None)
+        }
+        FlightOperation::SetOwner { unit } | FlightOperation::SetOwnerByKey { unit, .. } => {
+            if existing.is_some_and(|flight| owner_change_refused(flight, unit)) {
                 return record_adapter_refusal(driver, AdapterRefusal::OwnerChangeRequiresTake);
             }
             (OP_OWNER, 0, [0; 12], None, unit, [0; 8], None, None)
@@ -1097,6 +1143,24 @@ fn flight_apply_validated_event(
         op.arr = arr;
     }
     let result = flights_apply(&mut driver.table, &op);
+    if let FlightOperation::AltitudeFormNotCarried { interim } = operation {
+        let mut doubt = op_new(
+            OP_DOUBT,
+            op.key,
+            event.centre,
+            source_ms,
+            receipt_ms,
+            event.source_message_id.unwrap_or(event.sequence),
+        );
+        doubt.doubt = if interim {
+            DOUBT_INTERIM
+        } else {
+            DOUBT_ASSIGNED
+        };
+        flights_apply(&mut driver.table, &doubt);
+        driver.stats.altitude_forms_not_carried =
+            driver.stats.altitude_forms_not_carried.saturating_add(1);
+    }
     assign_beacon_code(driver, &op.key);
     FlightApplyOutcome {
         operation: Some(result),
@@ -2604,5 +2668,349 @@ mod bank_tests {
         assert_eq!(address_flight_active(&d, address + 1), None);
         apply(&mut d, FlightOperation::Complete);
         assert_eq!(address_flight_active(&d, address), Some(false), "completed");
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use crate::input::Identity;
+
+    const GUFI: u128 = 7;
+
+    fn driver() -> FlightDriver {
+        flight_driver_new(FlightDriverConfig {
+            flight_capacity: 8,
+            refusal_log_capacity: 8,
+            conflict_log_capacity: 8,
+        })
+        .expect("bounded driver config is valid")
+    }
+
+    fn apply(d: &mut FlightDriver, at: &mut i64, operation: FlightOperation) {
+        *at += 1_000;
+        let event = NormalizedEvent {
+            source_message_id: None,
+            receipt_ns: *at * 1_000_000,
+            input_receipt_ns: *at * 1_000_000,
+            source_ns: *at * 1_000_000,
+            sequence: u64::try_from(*at).unwrap_or(0),
+            source: SourceKind::Flight,
+            identity: Identity {
+                flight_gufi: GUFI,
+                aircraft_address: 0x00ad_0001,
+            },
+            centre: *b"ZAU1",
+            kind: EventKind::Flight(operation),
+        };
+        flight_apply_event(d, &event).expect("whole-millisecond stamps");
+    }
+
+    fn held(d: &FlightDriver) -> oa_flight::Flight {
+        flight_get(&d.table, &key_gufi(GUFI)).expect("the flight is held")
+    }
+
+    // Derivation: the feed names the unit that holds a flight in `controllingUnit`; after a
+    // handoff was accepted by a unit, that unit becoming the controlling unit is the end of the
+    // handoff, which the flight table completes. An owner change with no handoff naming the unit
+    // still needs a take. Row w5-03: before this, every such completion was refused and the
+    // handoff stayed accepted for good.
+    // REQ: OA-FLT-018
+    #[test]
+    fn an_owner_change_naming_the_unit_a_handoff_was_accepted_by_completes_it_and_any_other_is_refused(
+    ) {
+        let (a, b, c) = (
+            *b"ZJX\0" as [u8; 4],
+            *b"ZTL\0" as [u8; 4],
+            *b"ZMA\0" as [u8; 4],
+        );
+        let unit = |code: [u8; 4], sector: [u8; 2]| {
+            [code[0], code[1], code[2], 0, sector[0], sector[1], 0, 0]
+        };
+        let mut d = driver();
+        let mut at = 1_000;
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetPlan {
+                plan_id: *b"PLAN00000001",
+                status: 2,
+            },
+        );
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetOwner {
+                unit: unit(a, *b"12"),
+            },
+        );
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::Handoff {
+                operation: HandoffOperation::Offer,
+                unit: unit(b, *b"34"),
+            },
+        );
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::Handoff {
+                operation: HandoffOperation::Accept,
+                unit: unit(b, *b"34"),
+            },
+        );
+        assert_eq!(held(&d).ho_state, HO_ACCEPTED);
+        // A unit the handoff does not name: refused, the handoff stays.
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetOwner {
+                unit: unit(c, *b"56"),
+            },
+        );
+        assert_eq!(d.stats.owner_change_requires_take, 1);
+        assert_eq!(held(&d).owner, unit(a, *b"12"));
+        // The unit that accepted: applied, and the handoff is over.
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetOwner {
+                unit: unit(b, *b"34"),
+            },
+        );
+        assert_eq!(d.stats.owner_change_requires_take, 1);
+        let flight = held(&d);
+        assert_eq!(flight.owner, unit(b, *b"34"));
+        assert_eq!(flight.ho_state, HO_NONE);
+        // With no handoff pending, a change is refused as before.
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetOwner {
+                unit: unit(c, *b"56"),
+            },
+        );
+        assert_eq!(d.stats.owner_change_requires_take, 2);
+        assert_eq!(held(&d).owner, unit(b, *b"34"));
+    }
+
+    // Derivation: an update of a handoff names a new receiving unit; that is what it is for. The
+    // driver refused every update whose unit was not the one offered to, so no update could change
+    // the target (the offer to a unit's sector 00 stayed there when the feed named a sector).
+    // Row w5-03. An acceptance still has to name the unit offered to.
+    // REQ: OA-FLT-018
+    #[test]
+    fn an_update_changes_the_unit_offered_to_and_an_acceptance_must_name_it() {
+        let unit = |code: &[u8; 3], sector: &[u8; 2]| {
+            [code[0], code[1], code[2], 0, sector[0], sector[1], 0, 0]
+        };
+        let mut d = driver();
+        let mut at = 1_000;
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetPlan {
+                plan_id: *b"PLAN00000001",
+                status: 2,
+            },
+        );
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetOwner {
+                unit: unit(b"ZJX", b"12"),
+            },
+        );
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::Handoff {
+                operation: HandoffOperation::Offer,
+                unit: unit(b"SSS", b"00"),
+            },
+        );
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::Handoff {
+                operation: HandoffOperation::Update,
+                unit: unit(b"SSS", b"1N"),
+            },
+        );
+        assert_eq!(d.stats.accepting_unit_mismatches, 0);
+        assert_eq!(held(&d).ho_to, unit(b"SSS", b"1N"));
+        // An acceptance by the unit first offered to is no longer the one offered to.
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::Handoff {
+                operation: HandoffOperation::Accept,
+                unit: unit(b"SSS", b"00"),
+            },
+        );
+        assert_eq!(d.stats.accepting_unit_mismatches, 1);
+        assert_eq!(held(&d).ho_state, HO_OFFERED);
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::Handoff {
+                operation: HandoffOperation::Accept,
+                unit: unit(b"SSS", b"1N"),
+            },
+        );
+        assert_eq!(held(&d).ho_state, HO_ACCEPTED);
+    }
+
+    // Derivation: the controlling unit of the recorded feed stands for what controllers did, so
+    // it sets the owner with no take and the change of a held owner is counted; the same change
+    // as a plain owner operation (the path of an entry) keeps the take rule. Row w5-03.
+    // REQ: OA-FLT-018
+    #[test]
+    fn a_feed_owner_change_is_applied_and_counted_and_the_same_change_by_the_other_path_is_refused()
+    {
+        let mut d = driver();
+        let mut at = 1_000;
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetPlan {
+                plan_id: *b"PLAN00000001",
+                status: 2,
+            },
+        );
+        let feed = |sector: &[u8; 4]| FlightOperation::SetOwnerFromFeed {
+            unit_code: *b"ZJX\0",
+            sector_code: *sector,
+        };
+        // The first unit is no change of a held owner.
+        apply(&mut d, &mut at, feed(b"12\0\0"));
+        assert_eq!(d.stats.feed_owner_changes, 0);
+        apply(&mut d, &mut at, feed(b"34\0\0"));
+        assert_eq!(d.stats.feed_owner_changes, 1);
+        assert_eq!(d.stats.owner_change_requires_take, 0);
+        assert_eq!(held(&d).owner, [b'Z', b'J', b'X', 0, b'3', b'4', 0, 0]);
+        // An owner operation of the other path to another unit is refused.
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetOwnerParts {
+                unit_code: *b"ZJX\0",
+                sector_code: *b"56\0\0",
+            },
+        );
+        assert_eq!(d.stats.owner_change_requires_take, 1);
+        assert_eq!(held(&d).owner, [b'Z', b'J', b'X', 0, b'3', b'4', 0, 0]);
+    }
+
+    // Derivation: a block or VFR altitude is held in the form of the flight table; an altitude
+    // whose form has no operation is read as no altitude (the cleared form, never a value) and
+    // the assigned field is marked in doubt. Row w5-03.
+    // REQ: OA-FLT-073
+    #[test]
+    fn an_altitude_form_is_held_as_it_is_or_marked_not_carried_and_never_given_a_value() {
+        let mut d = driver();
+        let mut at = 1_000;
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetPlan {
+                plan_id: *b"PLAN00000001",
+                status: 2,
+            },
+        );
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::AssignAltitude {
+                altitude_ft: 35_000,
+            },
+        );
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::AssignAltitudeForm {
+                form: oa_flight::ALT_BLOCK,
+                a_ft: 10_000,
+                b_ft: 14_000,
+            },
+        );
+        let flight = held(&d);
+        assert_eq!(
+            (
+                flight.assigned.form,
+                flight.assigned.a_ft,
+                flight.assigned.b_ft
+            ),
+            (oa_flight::ALT_BLOCK, 10_000, 14_000)
+        );
+        assert_eq!(flight.doubt & DOUBT_ASSIGNED, 0);
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::AltitudeFormNotCarried { interim: false },
+        );
+        let flight = held(&d);
+        assert_eq!(flight.assigned.form, ALT_NIL);
+        assert_eq!(flight.assigned.a_ft, 0);
+        assert_ne!(flight.doubt & DOUBT_ASSIGNED, 0);
+        assert_eq!(flight.doubt & DOUBT_INTERIM, 0);
+        assert_eq!(d.stats.altitude_forms_not_carried, 1);
+        // A later altitude of one value ends the doubt.
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::AssignAltitude {
+                altitude_ft: 24_000,
+            },
+        );
+        assert_eq!(held(&d).doubt & DOUBT_ASSIGNED, 0);
+    }
+
+    // Derivation: a retraction ends the handoff pending whichever unit it was offered to.
+    // REQ: OA-FLT-073
+    #[test]
+    fn a_retraction_with_no_unit_ends_the_handoff_pending() {
+        let unit = |code: &[u8; 3], sector: &[u8; 2]| {
+            [code[0], code[1], code[2], 0, sector[0], sector[1], 0, 0]
+        };
+        let mut d = driver();
+        let mut at = 1_000;
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetPlan {
+                plan_id: *b"PLAN00000001",
+                status: 2,
+            },
+        );
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::SetOwner {
+                unit: unit(b"ZJX", b"12"),
+            },
+        );
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::Handoff {
+                operation: HandoffOperation::Offer,
+                unit: unit(b"ZTL", b"34"),
+            },
+        );
+        assert_eq!(held(&d).ho_state, HO_OFFERED);
+        apply(
+            &mut d,
+            &mut at,
+            FlightOperation::Handoff {
+                operation: HandoffOperation::Retract,
+                unit: [0; 8],
+            },
+        );
+        assert_eq!(held(&d).ho_state, HO_NONE);
+        assert_eq!(d.stats.failing_unit_mismatches, 0);
     }
 }

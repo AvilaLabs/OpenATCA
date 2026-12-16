@@ -1,0 +1,6 @@
+{
+  "id": "OA-MEAS-010",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "Reading recorded feeds through the sealed guard and printing field counts is an offline measurement tool behaviour; it changes no product code or output and has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The recordings the shadow comparison and feed-census read are opened through the sealed guard, chosen by start time in their names and cut to a half-open window of receive time, and feed-census prints names, counts and small code values only."
+}

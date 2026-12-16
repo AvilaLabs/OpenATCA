@@ -274,9 +274,13 @@ dependencies = [
 name = "oa-fresh-day"
 version = "0.0.1"
 dependencies = [
+ "oa-adsb",
  "oa-deflate",
  "oa-feed",
+ "oa-fixm",
+ "oa-flight",
  "oa-math",
+ "oa-replay",
  "oa-sealed",
  "oa-sha256",
  "oa-stdds",

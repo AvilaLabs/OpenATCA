@@ -1,0 +1,6 @@
+{
+  "id": "OA-MEAS-006",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "The whole-NAS recorder of the measurement harness also writes the session's flight table to flights.tsv for the offline shadow comparison. It reads frames the session already makes, changes no product code, frame or digest, and has no runtime aircraft-state or operator-output path.",
+  "register_clause": "`regional-scale-load --whole-nas --record DIR --grade-files` also writes `DIR/flights.tsv`, a line for each flight of the session's flight table the first time it shows and again each time a compared field changes, read from the frame the session already makes."
+}

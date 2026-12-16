@@ -157,6 +157,9 @@ fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
 // table gained 13 slots (the operation count 21 to 22). With the last 13 values of that one array left out of the text
 // the digests of the row above are reproduced (checked); only the evidence digests move, the log and the audit chain
 // do not.
+// Re-recorded again for the feed owner change and the altitude form not carried (row w5-03): the frame text prints the
+// flight statistics, which gained two counters (`feed_owner_changes`, `altitude_forms_not_carried`); only the evidence
+// digests move, and the log and the audit chain do not (checked).
 // REQ: OA-REG-097
 #[test]
 fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_moved() {
@@ -166,7 +169,7 @@ fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_mo
         owned(&[
             audit,
             ("run.log", "c30bcd7739b862cb"),
-            ("run.log.evidence", "0f87a0cb169ef4ab"),
+            ("run.log.evidence", "ac050ed085262915"),
         ])
     );
     assert_eq!(
@@ -174,8 +177,8 @@ fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_mo
         owned(&[
             audit,
             ("evidence-000005.gz", "458c5a203299dd32"),
-            ("evidence-000006.gz", "c8c9ddd143cd37fb"),
-            ("evidence-000007.gz", "99a75b2c74ccd30e"),
+            ("evidence-000006.gz", "32fb00ac2282cb53"),
+            ("evidence-000007.gz", "d3557622fb114ccd"),
             ("log-000005.gz", "c4a301db77b1ff05"),
             ("log-000006.gz", "89630f65057ab43c"),
             ("log-000007.gz", "6bc165f39bfc9c74"),

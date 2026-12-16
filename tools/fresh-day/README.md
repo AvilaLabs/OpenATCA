@@ -51,3 +51,20 @@ alone, a failed folder is moved aside), and names a station count other than 314
 The SFDPS capture runs beside the STDDS one as the user unit `openatca-sfdps` (scripts `run-sfdps.sh` and
 `prune-sfdps.sh` next to the STDDS ones in `scds/stdds-bin`): one folder `scds/sfdps-day-YYYYMMDD` per UTC day, the three
 newest kept, stopped by the hourly prune below 40 GB free. None of this goes to GitHub.
+
+## Shadow comparison (local only)
+
+Row w5-03, `docs/design/SHADOW_COMPARISON.md`. `feed-census (--stdds DIR | --sfdps DIR) --from UNIX_S --to UNIX_S` prints
+which elements and fields a feed carries in a window (counts and code values only, no callsign, address or time).
+A shadow run is a recorded session hour and then the comparison:
+
+    regional-scale-load --whole-nas --daily --clip CLIP --snapshot SNAP --sfdps FILE.oaf.gz \
+        --receive-window START,END --record RUN --grade-files
+    shadow-compare --run RUN --adsb CLIP [--stdds-capture DIR | --stdds-extract DIR] [--sfdps DIR] --out NEW
+
+`RUN` must exist before the run (the record writes `tracks-HHHH.bin.gz`, `alerts.tsv` and `flights.tsv` there). `NEW` must
+not exist; it gets `report.txt` (a figure per output, each labelled independent or consistency check) and
+`differences.tsv` (every difference with its class). Both read recordings only through the sealed guard. The output
+holds FAA data (callsigns, addresses) and stays outside the repository. `--trace GUFI,GUFI` prints the SFDPS messages and
+our lines of those flights and stops.
+

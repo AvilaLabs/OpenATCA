@@ -4309,6 +4309,12 @@ fn regional_new_with_source_identity_and_checkpoint(
     })
 }
 
+/// The flight driver's own accounting: what it was given, applied and refused, by operation and
+/// reason. Read only.
+pub fn regional_flight_report(runtime: &RegionalRuntime) -> crate::flight::FlightDriverReport {
+    crate::flight::flight_driver_report(&runtime.flights)
+}
+
 /// Cutoff items refused so far because their receipt group was already full of admitted items.
 pub fn regional_over_budget_refusals(runtime: &RegionalRuntime) -> u64 {
     runtime.over_budget_refusals

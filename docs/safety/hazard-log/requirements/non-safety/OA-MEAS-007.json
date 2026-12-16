@@ -1,0 +1,6 @@
+{
+  "id": "OA-MEAS-007",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "The closed list of difference classes is part of an offline measurement tool that grades recorded sessions against recorded legacy feeds; it changes no product code or output and has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The shadow comparison gives every difference one class of a closed list about the input data and the known limits of the session, never about its results, and a difference no class accounts for is unexplained."
+}

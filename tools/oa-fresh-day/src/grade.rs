@@ -19,7 +19,7 @@ pub const SPEED_KT: f64 = 20.0;
 pub const TRACK_DEG: f64 = 15.0;
 pub const TRACK_MIN_KT: f64 = 50.0;
 pub const FL180_FT: i32 = 18_000;
-const MMPS_PER_KT: f64 = 514.444;
+pub const MMPS_PER_KT: f64 = 514.444;
 
 /// One of our tracks at one update. A7.2: cold struct.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +84,18 @@ pub struct Diff {
     pub altitude_ft: Option<i32>,
 }
 
+/// The ground speeds, reference then ours, in knots; none when the record has no velocity.
+pub fn speeds_kt(r: &Track, own: &Own) -> Option<(f64, f64)> {
+    let (x, y) = (r.vx_e2?, r.vy_e2?);
+    let theirs = speed_track(f64::from(x) * 0.01, f64::from(y) * 0.01).0;
+    let ours = speed_track(
+        f64::from(own.east_mmps) / MMPS_PER_KT,
+        f64::from(own.north_mmps) / MMPS_PER_KT,
+    )
+    .0;
+    Some((theirs, ours))
+}
+
 /// The difference of STDDS record `r` from our track `own` at its time.
 pub fn compare(r: &Track, own: &Own) -> Diff {
     let position_nm = distance_nm((r.lat_e7, r.lon_e7), (own.lat_e7, own.lon_e7));
@@ -132,6 +144,7 @@ pub fn percentile(sorted: &[f64], p: usize) -> f64 {
 /// The two states of one address across the update before and the update at or after a time.
 #[derive(Clone, Copy)]
 struct Pair {
+    addr: u32,
     prev: Own,
     next: Own,
 }
@@ -166,11 +179,38 @@ pub struct Totals {
 /// The most gross differences kept in the list.
 pub const MAX_LISTED: usize = 5_000;
 
+/// What became of one record in coverage, for a caller that explains the differences (the
+/// shadow comparison, docs/design/SHADOW_COMPARISON.md). A7.2: cold struct.
+#[derive(Clone, Copy, Debug)]
+pub enum Outcome<'a> {
+    /// No track of ours to set it against; `by_address` is true when the record names an address.
+    Unmatched { record: &'a Track, by_address: bool },
+    /// Set against our track at the record's time.
+    Matched {
+        record: &'a Track,
+        own: Own,
+        diff: Diff,
+        by_address: bool,
+        /// The address of the track of ours the record was set against.
+        ours_addr: u32,
+        gross: bool,
+    },
+}
+
 /// Grades `records` (any order) against `frames`: for each update the time in ns and the tracks
 /// of that update with their addresses, in time order.
 pub fn grade(
     records: &mut [Track],
     frames: impl IntoIterator<Item = (i64, Vec<(u32, Own)>)>,
+) -> Totals {
+    grade_with(records, frames, &mut |_| {})
+}
+
+/// [`grade`], telling `observer` the outcome of every record in coverage as it is graded.
+pub fn grade_with(
+    records: &mut [Track],
+    frames: impl IntoIterator<Item = (i64, Vec<(u32, Own)>)>,
+    observer: &mut dyn FnMut(Outcome<'_>),
 ) -> Totals {
     let mut totals = Totals::default();
     records.sort_unstable_by_key(|r| r.time_ms);
@@ -188,6 +228,7 @@ pub fn grade(
             live.insert(
                 *addr,
                 Pair {
+                    addr: *addr,
                     prev: prev.unwrap_or(*own),
                     next: *own,
                 },
@@ -205,14 +246,20 @@ pub fn grade(
                 continue;
             }
             totals.in_coverage += 1;
-            grade_one(&mut totals, r, t_ns, &live);
+            grade_one(&mut totals, r, t_ns, &live, observer);
         }
         previous = Some(frame.0);
     }
     totals
 }
 
-fn grade_one(totals: &mut Totals, r: &Track, t_ns: i64, live: &HashMap<u32, Pair>) {
+fn grade_one(
+    totals: &mut Totals,
+    r: &Track,
+    t_ns: i64,
+    live: &HashMap<u32, Pair>,
+    observer: &mut dyn FnMut(Outcome<'_>),
+) {
     let address = r.addr.filter(|a| *a != 0);
     let (pair, how_address) = match address {
         // A record with an address is ours only if our session has a track of that address.
@@ -234,6 +281,10 @@ fn grade_one(totals: &mut Totals, r: &Track, t_ns: i64, live: &HashMap<u32, Pair
     };
     let Some(pair) = pair else {
         totals.unmatched += 1;
+        observer(Outcome::Unmatched {
+            record: r,
+            by_address: how_address,
+        });
         return;
     };
     if how_address {
@@ -269,6 +320,14 @@ fn grade_one(totals: &mut Totals, r: &Track, t_ns: i64, live: &HashMap<u32, Pair
             }
         }
     }
+    observer(Outcome::Matched {
+        record: r,
+        own,
+        diff: d,
+        by_address: how_address,
+        ours_addr: pair.addr,
+        gross: gross(&d),
+    });
     if gross(&d) {
         totals.gross += 1;
         if totals.differences.len() < MAX_LISTED {

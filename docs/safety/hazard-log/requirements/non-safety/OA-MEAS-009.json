@@ -1,0 +1,6 @@
+{
+  "id": "OA-MEAS-009",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "The fixed margins of the shadow comparison are parameters of an offline measurement tool that grades recorded sessions; they change no product code or output and have no runtime aircraft-state or operator-output path.",
+  "register_clause": "The values the shadow comparison uses are fixed in code and are not changed after a run's figures are seen: the ADS-B margin, the lag, the warm-up, the sampling, the find window, the cover threshold and the altitude ceiling percentile."
+}

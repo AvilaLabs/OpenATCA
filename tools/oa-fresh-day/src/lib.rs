@@ -3,8 +3,14 @@
 //!
 //! [`stdds_extract`] makes the compact copy of one day's STDDS TAIS tracks inside the ZJX box, the
 //! reference the daily grade is made against, and checks it. [`tracks_file`] reads the track files of a
-//! replay, and [`grade`] sets our tracks against the STDDS ones.
+//! replay, and [`grade`] sets our tracks against the STDDS ones. The shadow row (w5-03,
+//! docs/design/SHADOW_COMPARISON.md) adds [`feeds`] (the recorded feeds, read for comparison),
+//! [`census`] (what each feed carries) and [`shadow`] (the comparison per output, over the same
+//! grader).
 
+pub mod census;
+pub mod feeds;
 pub mod grade;
+pub mod shadow;
 pub mod stdds_extract;
 pub mod tracks_file;

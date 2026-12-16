@@ -3102,15 +3102,31 @@ fn normalized_flight_operation(
             altitude_ft: alt.a_ft,
         },
         OP_ASSIGN if alt.form == ALT_NIL => FlightOperation::ClearAssignedAltitude,
+        // The forms the flight table holds as they are; any other form (at a fix, which the
+        // normalized row cannot name the fix of) is marked not carried, not given a value.
+        OP_ASSIGN
+            if matches!(
+                alt.form,
+                oa_flight::ALT_VFR_ON_TOP_PLUS | oa_flight::ALT_VFR | oa_flight::ALT_BLOCK
+            ) =>
+        {
+            FlightOperation::AssignAltitudeForm {
+                form: alt.form,
+                a_ft: alt.a_ft,
+                b_ft: alt.b_ft,
+            }
+        }
+        OP_ASSIGN => FlightOperation::AltitudeFormNotCarried { interim: false },
         OP_INTERIM if alt.form == ALT_SIMPLE => FlightOperation::SetInterimAltitude {
             altitude_ft: Some(alt.a_ft),
         },
         OP_INTERIM if alt.form == ALT_NIL => {
             FlightOperation::SetInterimAltitude { altitude_ft: None }
         }
+        OP_INTERIM => FlightOperation::AltitudeFormNotCarried { interim: true },
         OP_OWNER if valid_padded_unit_parts(&unit_a) => {
             let (unit_code, sector_code) = split_unit_parts(&unit_a)?;
-            FlightOperation::SetOwnerParts {
+            FlightOperation::SetOwnerFromFeed {
                 unit_code,
                 sector_code,
             }
@@ -3157,6 +3173,11 @@ fn normalized_flight_operation(
         OP_HO_TAKE if valid_handoff_unit(&unit_b) => FlightOperation::Handoff {
             operation: HandoffOperation::Take,
             unit: unit_b,
+        },
+        // A retraction names no unit and ends the handoff pending, whichever it is.
+        oa_flight::OP_HO_RETRACT => FlightOperation::Handoff {
+            operation: HandoffOperation::Retract,
+            unit: [0; 8],
         },
         // Every other kind has no normalized operation: a retraction or a failure names no unit,
         // and the engine refuses one that does not name the offering unit; a request has no
@@ -3451,6 +3472,32 @@ fn append_gufi_filed_route(
     Ok(())
 }
 
+/// Writes an owner-by-parts row of `name`: the unit code, then the sector code or `-`.
+fn write_owner_parts(
+    out: &mut String,
+    name: &str,
+    unit_code: [u8; 4],
+    sector_code: [u8; 4],
+) -> Result<core::fmt::Result, AdapterError> {
+    use core::fmt::Write;
+    if !valid_padded_unit_code(&unit_code)
+        || (sector_code != [0; 4] && !valid_padded_code(&sector_code))
+    {
+        return Err(AdapterError::InvalidField);
+    }
+    let sector = if sector_code == [0; 4] {
+        "-".to_owned()
+    } else {
+        ascii_trimmed(&sector_code)?
+    };
+    Ok(write!(
+        out,
+        "\t{name}\t{}\t{}",
+        ascii_trimmed(&unit_code)?,
+        sector
+    ))
+}
+
 fn append_recorded_event_payload(
     out: &mut String,
     event: &NormalizedEvent,
@@ -3512,6 +3559,14 @@ fn append_recorded_event_payload(
                     write!(out, "\tASSIGNED\t{altitude_ft}")
                 }
                 FlightOperation::ClearAssignedAltitude => write!(out, "\tUNASSIGNED"),
+                FlightOperation::AssignAltitudeForm { form, a_ft, b_ft } => {
+                    write!(out, "\tASSIGNED_FORM\t{form}\t{a_ft}\t{b_ft}")
+                }
+                FlightOperation::AltitudeFormNotCarried { interim } => write!(
+                    out,
+                    "\tNOT_CARRIED\t{}",
+                    if interim { "INTERIM" } else { "ASSIGNED" }
+                ),
                 FlightOperation::SetInterimAltitude { altitude_ft } => write!(
                     out,
                     "\tINTERIM\t{}",
@@ -3523,24 +3578,11 @@ fn append_recorded_event_payload(
                 FlightOperation::SetOwnerParts {
                     unit_code,
                     sector_code,
-                } => {
-                    if !valid_padded_unit_code(&unit_code)
-                        || (sector_code != [0; 4] && !valid_padded_code(&sector_code))
-                    {
-                        return Err(AdapterError::InvalidField);
-                    }
-                    let sector = if sector_code == [0; 4] {
-                        "-".to_owned()
-                    } else {
-                        ascii_trimmed(&sector_code)?
-                    };
-                    write!(
-                        out,
-                        "\tOWNER_PARTS\t{}\t{}",
-                        ascii_trimmed(&unit_code)?,
-                        sector
-                    )
-                }
+                } => write_owner_parts(out, "OWNER_PARTS", unit_code, sector_code)?,
+                FlightOperation::SetOwnerFromFeed {
+                    unit_code,
+                    sector_code,
+                } => write_owner_parts(out, "OWNER_FEED", unit_code, sector_code)?,
                 FlightOperation::SetAddress => write!(out, "\tADDRESS"),
                 FlightOperation::Live => write!(out, "\tLIVE"),
                 FlightOperation::SetAircraftType { code } => {
@@ -3592,7 +3634,12 @@ fn append_recorded_event_payload(
                         HandoffOperation::Retract => "HO_RETRACT",
                         HandoffOperation::Fail => "HO_FAIL",
                     };
-                    write!(out, "\t{name}\t{}", ascii_trimmed(&unit)?)
+                    // A retraction names no unit.
+                    if operation == HandoffOperation::Retract && unit == [0; 8] {
+                        write!(out, "\t{name}\t-")
+                    } else {
+                        write!(out, "\t{name}\t{}", ascii_trimmed(&unit)?)
+                    }
                 }
                 FlightOperation::HandoffByKey { .. } => {
                     return Err(AdapterError::UnsupportedEvent);
@@ -3927,14 +3974,16 @@ mod tests {
         assert_eq!(with.counts.unbound_flight_updates, unbound as u64);
     }
 
-    // Derivation: a handoff retraction has no normalized operation, so its row is refused whole
-    // for a route or altitude it cannot qualify, once, and put in quarantine under that reason.
+    // Derivation: a handoff failure names no unit and has no normalized operation, so its row is
+    // refused whole for a route or altitude it cannot qualify, once, and put in quarantine under
+    // that reason. An altitude form and a retraction no longer are such operations (row w5-03,
+    // the tests below): the rest of their row is applied.
     // REQ: OA-FLT-073
     #[test]
     fn a_row_with_an_operation_that_has_no_normalized_form_is_quarantined_for_its_route_or_altitude(
     ) {
-        let retraction = r#"<enRoute><boundaryCrossings><handoff event="RETRACTION"/></boundaryCrossings></enRoute>"#;
-        let refused = adapt_sfdps_message("KAAA..FIXA..KBBB", retraction);
+        let failure = r#"<enRoute><boundaryCrossings><handoff event="FAILURE"/></boundaryCrossings></enRoute>"#;
+        let refused = adapt_sfdps_message("KAAA..FIXA..KBBB", failure);
         assert_eq!(refused.counts.sfdps_rows_refused, 1);
         assert_eq!(refused.quarantine.len(), 1);
         assert_eq!(
@@ -3942,6 +3991,90 @@ mod tests {
             REASON_ALTITUDE_ROUTE_INVALID
         );
         assert!(filed_routes(&refused).is_empty());
+    }
+
+    // Derivation: an assigned altitude of the VFR on top plus form is carried in the form the
+    // flight table holds, and the rest of its row (the plan, the owner) is applied: the row is not
+    // refused. An altitude at a fix, which the normalized row cannot name the fix of, is marked
+    // not carried and never given a value.
+    // REQ: OA-FLT-073
+    #[test]
+    fn a_row_with_an_altitude_form_is_applied_and_the_altitude_is_carried_or_marked_not_carried() {
+        use crate::input::FlightOperation;
+        let vfr = r#"<assignedAltitude><vfrPlus uom="FEET">5500.0</vfrPlus></assignedAltitude>"#;
+        let adapted = adapt_sfdps_message("KAAA..FIXA..KBBB", vfr);
+        assert_eq!(adapted.counts.sfdps_rows_refused, 0);
+        assert!(adapted.quarantine.is_empty());
+        let kinds: Vec<FlightOperation> = adapted
+            .events
+            .iter()
+            .filter_map(|event| match event.kind {
+                EventKind::Flight(op) => Some(op),
+                _ => None,
+            })
+            .collect();
+        assert!(kinds.iter().any(|op| matches!(
+            op,
+            FlightOperation::AssignAltitudeForm {
+                form: oa_flight::ALT_VFR_ON_TOP_PLUS,
+                a_ft: 5500,
+                ..
+            }
+        )));
+        assert!(kinds
+            .iter()
+            .any(|op| matches!(op, FlightOperation::SetOwnerFromFeed { .. })));
+        // The new operations survive the OA-RS text, with the not-carried one by its field.
+        let mut events: Vec<NormalizedEvent> = adapted
+            .events
+            .iter()
+            .copied()
+            .filter(|event| event.source == SourceKind::Flight)
+            .collect();
+        let mut marked = events[0];
+        marked.kind = EventKind::Flight(FlightOperation::AltitudeFormNotCarried { interim: true });
+        events.push(marked);
+        let rows = serialize_recorded_events(&events).unwrap();
+        assert!(rows.contains("ASSIGNED_FORM\t2\t5500\t"));
+        assert!(rows.contains("NOT_CARRIED\tINTERIM"));
+        let reparsed: Vec<NormalizedEvent> = rows
+            .split_terminator('\n')
+            .skip(1)
+            .map(|row| crate::input::parse_event_line(row).unwrap())
+            .collect();
+        assert_eq!(reparsed, events);
+    }
+
+    // Derivation: a handoff retraction names no unit and ends the handoff pending, so it maps to
+    // a retraction with no unit and its row is applied, not refused.
+    // REQ: OA-FLT-073
+    #[test]
+    fn a_handoff_retraction_is_applied_as_a_retraction_and_its_row_is_kept() {
+        use crate::input::{FlightOperation, HandoffOperation};
+        let retraction = r#"<enRoute><boundaryCrossings><handoff event="RETRACTION"/></boundaryCrossings></enRoute>"#;
+        let adapted = adapt_sfdps_message("KAAA..FIXA..KBBB", retraction);
+        assert_eq!(adapted.counts.sfdps_rows_refused, 0);
+        assert!(adapted.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Flight(FlightOperation::Handoff {
+                operation: HandoffOperation::Retract,
+                unit: [0, 0, 0, 0, 0, 0, 0, 0]
+            })
+        )));
+        // The row survives the OA-RS text, with the retraction's unit as `-`.
+        let flight_events: Vec<NormalizedEvent> = adapted
+            .events
+            .iter()
+            .copied()
+            .filter(|event| event.source == SourceKind::Flight)
+            .collect();
+        let rows = serialize_recorded_events(&flight_events).unwrap();
+        assert!(rows.contains("HO_RETRACT\t-"));
+        let mut reparsed = Vec::new();
+        for row in rows.split_terminator('\n').skip(1) {
+            reparsed.push(crate::input::parse_event_line(row).unwrap());
+        }
+        assert_eq!(reparsed, flight_events);
     }
 
     // Derivation: the OA-RS row of a GUFI-only filed route is its plan (or `-`), its meter fix (or
@@ -4399,7 +4532,43 @@ mod tests {
             aircraft_type: [0; 4],
             beacon: 0,
         });
-        assert_eq!(block, None);
+        assert_eq!(
+            block,
+            Some((
+                FlightOperation::AssignAltitudeForm {
+                    form: oa_flight::ALT_BLOCK,
+                    a_ft: 10_000,
+                    b_ft: 14_000
+                },
+                0
+            ))
+        );
+        let at_fix = normalized_flight_operation(NormalizedFlightOperationInput {
+            kind: OP_ASSIGN,
+            alt: Alt {
+                form: oa_flight::ALT_AT_FIX,
+                a_ft: 10_000,
+                b_ft: 12_000,
+            },
+            plan_id: [0; 12],
+            state: 0,
+            unit_a: [0; 8],
+            unit_b: [0; 8],
+            address: 0,
+            callsign: [0; 8],
+            dep: [0; 12],
+            arr: [0; 12],
+            doubt: 0,
+            aircraft_type: [0; 4],
+            beacon: 0,
+        });
+        assert_eq!(
+            at_fix,
+            Some((
+                FlightOperation::AltitudeFormNotCarried { interim: false },
+                0
+            ))
+        );
         let initiation = normalized_flight_operation(NormalizedFlightOperationInput {
             kind: OP_HO_INITIATE,
             alt: Alt::default(),
@@ -4478,16 +4647,25 @@ mod tests {
             broken[5] = 0;
             assert_eq!(normalized_flight_operation(input(kind, broken)), None);
         }
-        // Derivation: a retraction, a failure and a request have no normalized operation, with a
-        // unit named or not, so each gives `None` and the adapter then counts the kind as
-        // unsupported (a request no longer refuses its row; the other two still do).
-        for kind in [
-            oa_flight::OP_HO_RETRACT,
-            oa_flight::OP_HO_FAIL,
-            oa_flight::OP_REQUEST,
-        ] {
+        // Derivation: a failure and a request have no normalized operation, with a unit named or
+        // not, so each gives `None` and the adapter then counts the kind as unsupported (a request
+        // no longer refuses its row; a failure still does). A retraction names no unit and maps to
+        // a retraction whatever unit the row carries (row w5-03).
+        for kind in [oa_flight::OP_HO_FAIL, oa_flight::OP_REQUEST] {
             assert_eq!(normalized_flight_operation(input(kind, with_sector)), None);
             assert_eq!(normalized_flight_operation(input(kind, [0; 8])), None);
+        }
+        for unit in [with_sector, [0; 8]] {
+            assert_eq!(
+                normalized_flight_operation(input(oa_flight::OP_HO_RETRACT, unit)),
+                Some((
+                    FlightOperation::Handoff {
+                        operation: HandoffOperation::Retract,
+                        unit: [0; 8]
+                    },
+                    0
+                ))
+            );
         }
     }
 
@@ -4617,7 +4795,7 @@ mod tests {
         assert!(adapted.events.iter().any(|event| {
             matches!(
                 event.kind,
-                EventKind::Flight(crate::input::FlightOperation::SetOwnerParts {
+                EventKind::Flight(crate::input::FlightOperation::SetOwnerFromFeed {
                     unit_code,
                     sector_code
                 }) if unit_code == *b"ZXX\0" && sector_code == *b"03\0\0"

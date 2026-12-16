@@ -64,7 +64,13 @@
 - **OA-FLT-018** A controlling unit the FAA gives as unknown makes no owner operation, a handoff `receivingUnit` with no event
   makes no handoff operation, and a handoff event missing a unit it needs makes none; each is counted, and the owner or handoff is marked in
   doubt (OA-FLT-045). The handoff events
-  make their own operations: offer, update, acceptance, retraction, failure and taking control.
+  make their own operations: offer, update, acceptance, retraction, failure and taking control. The session's flight driver
+  refuses an owner operation of an entry or a plain row (`SetOwner`, `SetOwnerParts`) that differs from the flight's owner
+  unless a handoff of the flight names that unit (accepted by it, or offered to it): that change is the end of the handoff
+  and the flight table completes it. The controlling unit of the recorded SFDPS feed (`SetOwnerFromFeed`, source mark
+  "feed", row w5-03) stands for what controllers did and sets the owner with no take; a change of a held owner is counted
+  (`feed_owner_changes`) and the operation is in the input log, so replay gives the same table. A whole-NAS run keeps only
+  the session's own centre's copy of a flight, and counts the controlling units of other centres' copies it drops.
 - **OA-FLT-019** A replay reads SFDPS recordings in receive order into the record, counts the lag of every message (received
   minus stamped), skips frames before the window and ends at the first frame after it, and announces each operation's
   availability time to the caller before applying it, so a question asked as of a time sees only what had aged in.
@@ -483,6 +489,15 @@ wording therefore stay ours, and a source found in one of those documents replac
     common route and the transition the neighbouring filed element names, the runway transition only when the runway is known,
     a revision of a procedure the cycle does not hold refused by name, and a leg that ends at no fix of the data making no point
     and leaving the next point not joined. A filed first or last fix that ends several procedures is that fix and chooses none.
+  - **A row with an operation the normalizer has no form for** (row w5-03). A row is refused whole, once, and put in
+    quarantine under the altitude-or-route reason only for an operation with no normalized form that the table cannot
+    hold: a handoff failure. An assigned altitude of the VFR on top plus, VFR or block form is carried in the form the
+    flight table holds (`AssignAltitudeForm`); an assigned altitude at a fix, which the normalized row cannot name the fix
+    of, and an interim altitude of any form but one altitude, are marked not carried (`AltitudeFormNotCarried`): the
+    field is read as no altitude (the cleared form, never a value) and marked in doubt, and the rest of the row is
+    applied. A handoff retraction is applied as a retraction (it names no unit). Before this, any such operation refused
+    its row and the flight lost its plan, owner and handoff. Tests `a_row_with_an_altitude_form_is_applied_and_the_altitude_is_carried_or_marked_not_carried`,
+    `a_handoff_retraction_is_applied_as_a_retraction_and_its_row_is_kept`, `an_altitude_form_is_held_as_it_is_or_marked_not_carried_and_never_given_a_value`.
   - **A name with several candidates and no route context** takes the candidate nearest the previous resolved point (the
     departure airport for the first) by geodesic distance (WGS84, `oa-geo`), and the choice, its token, candidate count and
     distance are returned as evidence; two candidates whose distances differ by under 1 NM (1,852 m) refuse the route as

@@ -182,6 +182,9 @@ fn op_slot(op: &FlightOperation) -> usize {
         FlightOperation::SetAircraftType { .. } => 18,
         FlightOperation::Live => 19,
         FlightOperation::SetBeacon { .. } => 20,
+        FlightOperation::AssignAltitudeForm { .. } => 21,
+        FlightOperation::AltitudeFormNotCarried { .. } => 22,
+        FlightOperation::SetOwnerFromFeed { .. } => 23,
     }
 }
 
@@ -251,6 +254,29 @@ fn flight_ops() -> Vec<(FlightOperation, Vec<u8>)> {
             },
             key_b(B::default().u8(12)).raw(&seq::<8>(90)).done(),
         ),
+        (
+            FlightOperation::AssignAltitudeForm {
+                form: 4,
+                a_ft: 10_000,
+                b_ft: 14_000,
+            },
+            B::default().u8(21).u8(4).i32(10_000).i32(14_000).done(),
+        ),
+        (
+            FlightOperation::AltitudeFormNotCarried { interim: true },
+            vec![22, 1],
+        ),
+        (
+            FlightOperation::SetOwnerFromFeed {
+                unit_code: seq(170),
+                sector_code: seq(180),
+            },
+            B::default()
+                .u8(23)
+                .raw(&seq::<4>(170))
+                .raw(&seq::<4>(180))
+                .done(),
+        ),
         (FlightOperation::SetAddress, vec![13]),
         (FlightOperation::Live, vec![19]),
         (
@@ -316,7 +342,7 @@ fn every_flight_operation_and_handoff_operation_has_its_exact_bytes() {
         rows.iter()
             .map(|(op, _)| op_slot(op))
             .collect::<BTreeSet<_>>(),
-        (0..21).collect()
+        (0..24).collect()
     );
     for (op, bytes) in &rows {
         let framed = B::default().u8(3).raw(bytes).done();
@@ -671,9 +697,9 @@ fn unknown_tags_and_bad_flags_are_refused_with_their_names() {
         CodecError::UnknownTag("event kind", 9),
     );
     refuses(
-        &at(&[3, 21]),
+        &at(&[3, 24]),
         decode_event,
-        CodecError::UnknownTag("flight operation", 21),
+        CodecError::UnknownTag("flight operation", 24),
     );
     refuses(
         &at(&[3, 16, 6]),

@@ -267,6 +267,24 @@ fn encode_flight_op(enc: &mut Enc, op: &FlightOperation) {
             enc.raw(&unit_code);
             enc.raw(&sector_code);
         }
+        FlightOperation::AssignAltitudeForm { form, a_ft, b_ft } => {
+            enc.u8(21);
+            enc.u8(form);
+            enc.i32(a_ft);
+            enc.i32(b_ft);
+        }
+        FlightOperation::AltitudeFormNotCarried { interim } => {
+            enc.u8(22);
+            enc.bool(interim);
+        }
+        FlightOperation::SetOwnerFromFeed {
+            unit_code,
+            sector_code,
+        } => {
+            enc.u8(23);
+            enc.raw(&unit_code);
+            enc.raw(&sector_code);
+        }
         FlightOperation::SetOwnerByKey { key, unit } => {
             enc.u8(12);
             encode_key(enc, &key);
@@ -345,6 +363,18 @@ fn decode_flight_op(dec: &mut Dec<'_>) -> Result<FlightOperation, CodecError> {
         },
         10 => FlightOperation::SetOwner { unit: dec.arr()? },
         11 => FlightOperation::SetOwnerParts {
+            unit_code: dec.arr()?,
+            sector_code: dec.arr()?,
+        },
+        21 => FlightOperation::AssignAltitudeForm {
+            form: dec.u8()?,
+            a_ft: dec.i32()?,
+            b_ft: dec.i32()?,
+        },
+        22 => FlightOperation::AltitudeFormNotCarried {
+            interim: dec.bool()?,
+        },
+        23 => FlightOperation::SetOwnerFromFeed {
             unit_code: dec.arr()?,
             sector_code: dec.arr()?,
         },
