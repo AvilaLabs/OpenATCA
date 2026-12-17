@@ -307,10 +307,76 @@ fn the_rows_a_report_states_are_read_and_not_acted_on() {
     let mut report = dif::decode_report(&rig.report(10_000_000)).expect("a report");
     report.rows.clear();
     report.rows_stated = false;
+    report.text = None;
     report.rows.clear();
     let mut bytes = Vec::new();
     dif::encode_report(&report, &mut bytes).expect("encodes");
     assert!(rig.accept(&bytes).is_ok());
+}
+
+// Derivation: the floors are 240 tenths of a minute for text read quickly (24 minutes) and 160 for
+// the rest (16 minutes). Each case is one frame answered by one report: at the floor is not under
+// it, one tenth under is, a class with no text drawn (0) is not, both classes under make one
+// count not two, and a report of minor 1, which states no text, is taken and is not counted as
+// stated. The reference display's own report (24.0 and 16.8) is at or over both floors.
+// REQ: OA-DIF-030
+#[test]
+fn a_frame_drawn_with_text_under_a_floor_is_counted_once_and_a_report_that_states_none_is_not() {
+    let mut rig = Rig::new(60);
+    // (quick, other, counted under the floor), `None` for a report that states no text.
+    let cases = [
+        (Some((240, 160)), false),
+        (Some((239, 160)), true),
+        (Some((240, 159)), true),
+        (Some((239, 159)), true),
+        (Some((0, 0)), false),
+        (Some((0, 159)), true),
+        (Some((239, 0)), true),
+        (Some((u16::MAX, u16::MAX)), false),
+        (None, false),
+    ];
+    let (mut stated, mut under) = (0u64, 0u64);
+    for (case, counted) in cases {
+        rig.step();
+        let mut report = dif::decode_report(&rig.report(10_000_000)).expect("a report");
+        // The reference display states its text at the floors or over them.
+        let text = report.text.expect("the reference display states its text");
+        assert!(
+            text.quick_tenths >= 240 && text.other_tenths >= 160,
+            "{text:?}"
+        );
+        report.text = case.map(|(quick_tenths, other_tenths)| dif::ReportText {
+            quick_tenths,
+            other_tenths,
+        });
+        let mut bytes = Vec::new();
+        dif::encode_report(&report, &mut bytes).expect("encodes");
+        assert!(rig.accept(&bytes).is_ok(), "{case:?}");
+        stated += u64::from(case.is_some());
+        under += u64::from(counted);
+        let counts = rig.runtime.display_report_counts();
+        assert_eq!(
+            (counts.text_stated, counts.text_below_floor_frames),
+            (stated, under),
+            "{case:?}"
+        );
+    }
+    // A report that is refused counts nothing: the frame was answered, so this is a repeat.
+    let before = rig.runtime.display_report_counts();
+    let mut report = dif::decode_report(&rig.report(10_000_000)).expect("a report");
+    report.text = Some(dif::ReportText {
+        quick_tenths: 1,
+        other_tenths: 1,
+    });
+    let mut bytes = Vec::new();
+    dif::encode_report(&report, &mut bytes).expect("encodes");
+    assert_eq!(rig.accept(&bytes), Err(Refusal::Repeated));
+    let after = rig.runtime.display_report_counts();
+    assert_eq!(after.text_stated, before.text_stated);
+    assert_eq!(
+        after.text_below_floor_frames,
+        before.text_below_floor_frames
+    );
 }
 
 // REQ: OA-DIF-016

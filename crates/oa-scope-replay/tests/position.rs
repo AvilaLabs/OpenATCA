@@ -114,13 +114,14 @@ fn ranges_are_checked_by_name_and_sizes_follow_the_profile() {
     let mut b = settings(250, 600);
     b.brightness_pct = Some(65);
     assert!(position_sizes(&b).unwrap_err().contains("BelowFloor(65)"));
-    // 350 um at 500 mm is the reference profile: today's block size, and the safety rows of the
-    // strip rise from 8 to the 10 px the quick-read minimum needs.
+    // 350 um at 500 mm is the reference profile: today's block size, and the strip's safety rows,
+    // which were raised from 8 to the 10 px the quick-read minimum needs (OA-DIF-030) and so are
+    // today's size already.
     let reference = position_sizes(&settings(350, 500)).unwrap();
     assert_eq!(reference.block, TEXT_SIZES_TODAY.block);
     assert_eq!(
         (reference.strip_safety, TEXT_SIZES_TODAY.strip_safety),
-        (10, 8)
+        (10, 10)
     );
     // 250 um at 600 mm needs 17 px for the quick-read rows (600 * 7000 / 1000 / 250 = 16.8).
     let sizes = position_sizes(&settings(250, 600)).unwrap();
@@ -162,7 +163,7 @@ fn a_frame_that_cannot_hold_the_rows_is_refused_with_the_row_and_the_largest_siz
     assert!(check_position_fit(&TEXT_SIZES_TODAY, STRIP, today.width_px, today.height_px).is_ok());
 }
 
-// The old 800 x 600 frame (the session's own is 962 x 600 now) is under the legend strip's 912 px
+// The old 800 x 600 frame (the session's own is 1200 x 604 now) is under the legend strip's 912 px
 // at today's own sizes, so a profile is refused there with that said; at 3840 x 2160 the 17 px profile fits.
 // REQ: OA-DSP-127
 #[test]
@@ -173,14 +174,14 @@ fn the_800_by_600_frame_does_not_hold_even_todays_sizes_and_3840_by_2160_holds_1
         e,
         "position profile does not fit the frame: the legend strip needs 912 x 104 px and the frame is 800 x 600 px; not even today's sizes fit this frame"
     );
-    // The status strip needs 962 px at today's sizes and grows with the text size, so a 1280 px
+    // The status strip needs 1200 px at today's sizes and grows with the text size, so a 1280 px
     // frame holds only today's 10 px (it held 13 px when the strip needed 778).
     let e = check_position_fit(&sizes, STRIP, 1280, 768).unwrap_err();
     assert!(
         e.ends_with("the largest data block size that fits is 10 px"),
         "{e}"
     );
-    // At 17 px the strip needs 962 px scaled to the size, 2033 px: a 1920 px frame holds 16 px, and
+    // At 17 px the strip needs 1200 px scaled to the size, 2033 px: a 1920 px frame holds 16 px, and
     // the 3840 x 2160 frame of the real screens holds the 17 px profile.
     let e = check_position_fit(&sizes, STRIP, 1920, 1080).unwrap_err();
     assert!(

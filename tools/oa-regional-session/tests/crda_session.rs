@@ -257,15 +257,15 @@ fn changed(a: &Path, b: &Path, n: usize) -> Vec<(usize, usize)> {
 /// An accuracy group the tracker takes as a good position: the aircraft's ghost can be kept.
 const GOOD_POSITION: &str = "\tACCURACY\t3000\t-\t0\tOK";
 
-/// Where the ghost and its tag are in the 962 by 600 frame (found by looking at the frame): the
-/// 800 px frame's box, 425 to 575, moved 81 px right with the scope's centre.
+/// Where the ghost and its tag are in the 1200 by 604 frame (found by looking at the frame): the
+/// 800 px frame's box, 425 to 575, moved 200 px right and 4 px down with the scope's centre.
 fn in_ghost_box(&(x, y): &(usize, usize)) -> bool {
-    (506..=656).contains(&x) && (410..=440).contains(&y)
+    (625..=775).contains(&x) && (414..=444).contains(&y)
 }
 
 /// The track-loss row's lines.
 fn on_row(&(_, y): &(usize, usize)) -> bool {
-    (240..=253).contains(&y)
+    (244..=257).contains(&y)
 }
 
 // A ghost is drawn when the aircraft is inside, with everything else of the frame the same as the
@@ -290,7 +290,7 @@ fn a_ghost_is_drawn_and_nothing_else_of_the_frame_changes() {
     // config does not have.
     assert!(diff
         .iter()
-        .any(|&(x, y)| (506..=656).contains(&x) && (410..=440).contains(&y)));
+        .any(|&(x, y)| (625..=775).contains(&x) && (414..=444).contains(&y)));
     // The config's own digest is the only other record of the log.
     for dir in [&on, &off] {
         let _ = std::fs::remove_dir_all(dir);
@@ -385,19 +385,19 @@ fn a_ghost_off_the_picture_is_counted_when_its_aircraft_is_on_it() {
     let inset = oa_display::status_strip::regional_status_plan()
         .unwrap()
         .top_inset_px();
-    let proj = projection_new(410_000_000, -870_000_000, 180.0, 962, 600, inset).unwrap();
+    let proj = projection_new(410_000_000, -870_000_000, 180.0, 1200, 604, inset).unwrap();
     let x_of = |lon_e7: i32| project(&proj, 413_000_000, lon_e7).unwrap().0;
-    // The aircraft's longitude: the first (in steps of 0.001 degree) whose x is 959 px or more.
+    // The aircraft's longitude: the first (in steps of 0.001 degree) whose x is 1,197 px or more.
     let aircraft_lon = (-870_000_000..-700_000_000)
         .step_by(10_000)
-        .find(|lon| x_of(*lon) >= 959 * 16)
+        .find(|lon| x_of(*lon) >= 1197 * 16)
         .unwrap();
     assert!(
-        x_of(aircraft_lon) < 962 * 16,
+        x_of(aircraft_lon) < 1200 * 16,
         "the aircraft is on the picture"
     );
     let ghost_lon = aircraft_lon + 1_200_000;
-    assert!(x_of(ghost_lon) > 962 * 16, "its ghost is outside it");
+    assert!(x_of(ghost_lon) > 1200 * 16, "its ghost is outside it");
     // Approach A's reference point is 300 m (36,000 in 1e-7 degree) west of the aircraft.
     let a_lon = aircraft_lon - 36_000;
     let file = format!(
@@ -420,8 +420,8 @@ fn a_ghost_off_the_picture_is_counted_when_its_aircraft_is_on_it() {
     );
     // The aircraft itself is drawn in both.
     let (w, _, px) = pixels(&off, 6);
-    let right_edge =
-        (0..600).any(|y| (942..962).any(|x| px[(y * w + x) * 3..(y * w + x) * 3 + 3] != px[0..3]));
+    let right_edge = (0..604)
+        .any(|y| (1180..1200).any(|x| px[(y * w + x) * 3..(y * w + x) * 3 + 3] != px[0..3]));
     assert!(right_edge, "the aircraft is at the picture's right edge");
     for dir in [&on, &off] {
         let _ = std::fs::remove_dir_all(dir);

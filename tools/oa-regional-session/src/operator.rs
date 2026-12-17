@@ -200,8 +200,8 @@ pub struct ConsoleOptions {
     pub controllers: Option<PathBuf>,
     /// The file the controllers' scope preferences are kept in; needs the registry.
     pub preferences: Option<PathBuf>,
-    /// The scope's size in pixels (`--scope-size WxH`), 962x600 to the display's own; none is the
-    /// display's own size on a device and 962x600 elsewhere (OA-REG-089).
+    /// The scope's size in pixels (`--scope-size WxH`), 1200x604 to the display's own; none is the
+    /// display's own size on a device and 1200x604 elsewhere (OA-REG-089).
     pub scope: Option<(u32, u32)>,
     /// `--scalar-sha256`: hash the frames on the portable rounds, not the SHA extensions, for a run
     /// compared against one on them (OA-SHA-005). It covers the frame digests only: every other
@@ -424,7 +424,7 @@ pub const MIN_SCOPE_SIZE: (u32, u32) = (FRAME_WIDTH, FRAME_HEIGHT);
 /// The most pixels a scope has on a side.
 pub const MAX_SCOPE_SIDE: u32 = 8192;
 
-/// `WxH` as the scope size, 962x600 at least and 8192 a side at most.
+/// `WxH` as the scope size, 1200x604 at least and 8192 a side at most.
 fn parse_scope_size(text: &str) -> Result<(u32, u32), String> {
     let size = text
         .split_once('x')
@@ -445,13 +445,13 @@ fn parse_scope_size(text: &str) -> Result<(u32, u32), String> {
 
 /// The size the console draws its scope at on a display of `native` pixels: the display's own,
 /// at most [`MAX_SCOPE_SIDE`] a side, or the `requested` one when it is given and fits. Refused
-/// when the display is smaller than the 962x600 minimum or the request is.
+/// when the display is smaller than the 1200x604 minimum or the request is.
 pub fn console_scope_size(
     requested: Option<(u32, u32)>,
     native: (u32, u32),
 ) -> Result<(u32, u32), String> {
     if native.0 < MIN_SCOPE_SIZE.0 || native.1 < MIN_SCOPE_SIZE.1 {
-        return Err("selected KMS mode is smaller than the 962x600 minimum scope; choose a larger display mode".into());
+        return Err("selected KMS mode is smaller than the 1200x604 minimum scope; choose a larger display mode".into());
     }
     let own = (native.0.min(MAX_SCOPE_SIDE), native.1.min(MAX_SCOPE_SIDE));
     let Some(want) = requested else {
@@ -459,7 +459,7 @@ pub fn console_scope_size(
     };
     if want.0 < MIN_SCOPE_SIZE.0 || want.1 < MIN_SCOPE_SIZE.1 {
         return Err(
-            "requested scope size is smaller than the 962x600 minimum; give 962x600 or larger"
+            "requested scope size is smaller than the 1200x604 minimum; give 1200x604 or larger"
                 .into(),
         );
     }
@@ -3681,7 +3681,7 @@ struct Loaded<'a> {
     sua: Option<&'a crate::sua::SuaConfig>,
     terrain_volumes: Option<&'a crate::terrain_volumes::TerrainVolumesConfig>,
     signin: Option<&'a SignInSetup>,
-    /// The scope's size when it is not the 962x600 default.
+    /// The scope's size when it is not the 1200x604 default.
     scope: Option<(u32, u32)>,
 }
 
@@ -5525,28 +5525,28 @@ mod entry_console_tests {
         }
     }
 
-    // The scope size: 962x600 at least, 8192 a side at most, `WxH` and nothing else.
+    // The scope size: 1200x604 at least, 8192 a side at most, `WxH` and nothing else.
     // REQ: OA-REG-089
     #[test]
-    fn a_scope_size_is_width_x_height_from_962x600_to_8192_a_side() {
-        assert_eq!(parse_scope_size("962x600"), Ok((962, 600)));
+    fn a_scope_size_is_width_x_height_from_1200x604_to_8192_a_side() {
+        assert_eq!(parse_scope_size("1200x604"), Ok((1200, 604)));
         assert_eq!(parse_scope_size("8192x8192"), Ok((8192, 8192)));
         assert_eq!(parse_scope_size("3840x2160"), Ok((3840, 2160)));
         for bad in [
-            "961x600",
-            "962x599",
-            "8193x600",
-            "962x8193",
+            "1199x604",
+            "1200x603",
+            "8193x604",
+            "1200x8193",
             "0x0",
-            "962",
-            "x600",
-            "962x",
-            "962x600x1",
-            "962X600",
-            "-962x600",
-            "962x-600",
-            " 962x600",
-            "962x600 ",
+            "1200",
+            "x604",
+            "1200x",
+            "1200x604x1",
+            "1200X604",
+            "-1200x604",
+            "1200x-604",
+            " 1200x604",
+            "1200x604 ",
             "",
             "axb",
         ] {
@@ -5580,16 +5580,16 @@ mod entry_console_tests {
         let after = option(&["--scope-size", "1920x1080", "--scalar-sha256"]).unwrap();
         assert!(after.scalar_sha256 && after.scope == Some((1920, 1080)));
         assert!(option(&["--scalar-sha256", "--scalar-sha256"]).is_err());
-        assert!(option(&["--scope-size", "962x600", "--scope-size", "962x600"]).is_err());
+        assert!(option(&["--scope-size", "1200x604", "--scope-size", "1200x604"]).is_err());
     }
 
     // The console's scope size on a display: its own size, 8192 a side at most, the smaller
-    // chosen size when it fits, and 962x600 at least.
+    // chosen size when it fits, and 1200x604 at least.
     // REQ: OA-REG-089
     #[test]
     fn the_console_draws_its_scope_at_the_display_size_within_the_minimum_and_maximum() {
-        assert_eq!(console_scope_size(None, (962, 600)), Ok((962, 600)));
-        // The old 800 x 600 minimum is refused now: the strip needs 962 px.
+        assert_eq!(console_scope_size(None, (1200, 604)), Ok((1200, 604)));
+        // The old 800 x 600 minimum is refused now: the strip needs 1,200 px.
         assert!(console_scope_size(None, (800, 600)).is_err());
         assert_eq!(console_scope_size(None, (1920, 1080)), Ok((1920, 1080)));
         assert_eq!(console_scope_size(None, (3840, 2160)), Ok((3840, 2160)));
@@ -5599,13 +5599,13 @@ mod entry_console_tests {
             console_scope_size(None, (10_000, 700 + 100)),
             Ok((8192, 800))
         );
-        assert!(console_scope_size(None, (961, 600)).is_err());
-        assert!(console_scope_size(None, (962, 599)).is_err());
-        assert!(console_scope_size(Some((962, 600)), (961, 1080)).is_err());
+        assert!(console_scope_size(None, (1199, 604)).is_err());
+        assert!(console_scope_size(None, (1200, 603)).is_err());
+        assert!(console_scope_size(Some((1200, 604)), (1199, 1080)).is_err());
         // A chosen size is kept when it fits, at the minimum and at the display's own size.
         assert_eq!(
-            console_scope_size(Some((962, 600)), (3840, 2160)),
-            Ok((962, 600))
+            console_scope_size(Some((1200, 604)), (3840, 2160)),
+            Ok((1200, 604))
         );
         assert_eq!(
             console_scope_size(Some((3840, 2160)), (3840, 2160)),
@@ -5616,8 +5616,8 @@ mod entry_console_tests {
             Ok((8192, 8192))
         );
         // And refused when it is smaller than the minimum or larger than the display.
-        assert!(console_scope_size(Some((961, 600)), (1920, 1080)).is_err());
-        assert!(console_scope_size(Some((962, 599)), (1920, 1080)).is_err());
+        assert!(console_scope_size(Some((1199, 604)), (1920, 1080)).is_err());
+        assert!(console_scope_size(Some((1200, 603)), (1920, 1080)).is_err());
         assert!(console_scope_size(Some((1921, 1080)), (1920, 1080)).is_err());
         assert!(console_scope_size(Some((1920, 1081)), (1920, 1080)).is_err());
         assert!(console_scope_size(Some((8193, 600)), (9000, 9000)).is_err());
@@ -5692,8 +5692,8 @@ mod entry_console_tests {
     #[test]
     fn the_scope_is_drawn_at_the_chosen_size_and_the_default_is_unchanged() {
         let default = first_frame_ppm("default", None);
-        assert!(default.starts_with(b"P6\n962 600\n255\n"));
-        assert_eq!(first_frame_ppm("min", Some((962, 600))), default);
+        assert!(default.starts_with(b"P6\n1200 604\n255\n"));
+        assert_eq!(first_frame_ppm("min", Some((1200, 604))), default);
         let big = first_frame_ppm("big", Some((1920, 1080)));
         assert!(big.starts_with(b"P6\n1920 1080\n255\n"));
         assert_eq!(big.len(), b"P6\n1920 1080\n255\n".len() + 1920 * 1080 * 3);
@@ -5727,7 +5727,7 @@ mod entry_console_tests {
             Some(&log),
             None,
             Loaded {
-                scope: Some((1024, 768)),
+                scope: Some((1280, 768)),
                 ..Loaded::default()
             },
         )
@@ -5750,14 +5750,14 @@ mod entry_console_tests {
             )
         };
         assert_eq!(
-            replay(Some((1024, 768))),
+            replay(Some((1280, 768))),
             Ok(format!(
                 "replay matches live evidence: {} records",
                 summary.records
             ))
         );
         assert!(replay(None).is_err());
-        assert!(replay(Some((1024, 769))).is_err());
+        assert!(replay(Some((1280, 769))).is_err());
         let _ = fs::remove_dir_all(output);
     }
 

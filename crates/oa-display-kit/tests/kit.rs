@@ -127,6 +127,9 @@ struct Fake {
     latency_ns: i64,
     sleep_ms: u64,
     rows: Rows,
+    /// The smallest text the report states, in tenths of an arc minute (quick, other); a report of
+    /// minor 0 states none whatever this says.
+    text: Option<(u16, u16)>,
     refusal: Refusal,
     /// The request the display builds for an entry: the entry itself, another, bytes that are not
     /// a request, or none (it cannot be driven).
@@ -143,6 +146,7 @@ impl Fake {
             latency_ns: 2_000_000,
             sleep_ms: 0,
             rows: Rows::InOrder,
+            text: Some((240, 168)),
             refusal: Refusal::Says("INTERFACE VERSION NOT SUPPORTED"),
             entry: 0,
         }
@@ -234,6 +238,12 @@ impl DisplayUnderTest for Fake {
             } else {
                 all
             },
+            text: self.text.filter(|_| self.rows != Rows::Unstated).map(
+                |(quick_tenths, other_tenths)| dif::ReportText {
+                    quick_tenths,
+                    other_tenths,
+                },
+            ),
         };
         let mut out = Vec::new();
         dif::encode_report(&report, &mut out).unwrap();
@@ -339,6 +349,7 @@ fn an_honest_display_fails_no_check_and_the_gaps_are_named_not_checkable() {
         "frame_digest",
         "visible_time",
         "list_order",
+        "text_size",
         "entries_well_formed",
         "unknown_required_section",
     ] {
@@ -518,6 +529,55 @@ fn rows_out_of_the_published_order_fail_and_a_tie_may_swap() {
     assert!(of(&v, "list_order").reason.contains("minor version 0"));
 }
 
+// Derivation: the floors are 24.0 and 16.0 arc minutes, 240 and 160 tenths. At them, and with a
+// class stated as 0 (no text of it drawn), the check passes; one tenth under either class fails
+// and names the class and the size; both classes stated 0 in every frame is not checkable, and so
+// is a report of minor 0 or 1, which states no text.
+// REQ: OA-DIF-031
+#[test]
+fn text_under_the_minimum_angle_is_a_fail_and_a_report_that_states_none_is_not_checkable() {
+    let one = vec![step(bytes_of(&frame()))];
+    let with = |text: Option<(u16, u16)>, rows: Rows| {
+        verdicts(
+            &mut Fake {
+                text,
+                rows,
+                ..Fake::honest()
+            },
+            one.clone(),
+        )
+    };
+    for ok in [(240, 160), (240, 0), (0, 160), (65_535, 65_535)] {
+        let v = with(Some(ok), Rows::InOrder);
+        assert_only_fails(&v, &[]);
+        assert_eq!(of(&v, "text_size").status, Status::Pass, "{ok:?}");
+    }
+    for bad in [(239, 160), (240, 159), (1, 1)] {
+        let v = with(Some(bad), Rows::InOrder);
+        assert_only_fails(&v, &["text_size"]);
+        assert!(
+            of(&v, "text_size").notes[0].contains("arc minutes, under"),
+            "{bad:?}"
+        );
+    }
+    let v = with(Some((239, 160)), Rows::InOrder);
+    assert!(of(&v, "text_size").notes[0]
+        .contains("smallest read quickly text is stated as 23.9 arc minutes, under 24.0"));
+    let v = with(Some((240, 159)), Rows::InOrder);
+    assert!(of(&v, "text_size").notes[0]
+        .contains("smallest other text is stated as 15.9 arc minutes, under 16.0"));
+    // Nothing stated, or no text drawn in any frame: not checkable, each with its reason.
+    let v = with(None, Rows::InOrder);
+    assert_only_fails(&v, &[]);
+    assert_eq!(of(&v, "text_size").status, Status::NotCheckable);
+    assert!(of(&v, "text_size").reason.contains("minor version 0 or 1"));
+    let v = with(Some((240, 168)), Rows::Unstated);
+    assert_eq!(of(&v, "text_size").status, Status::NotCheckable);
+    let v = with(Some((0, 0)), Rows::InOrder);
+    assert_eq!(of(&v, "text_size").status, Status::NotCheckable);
+    assert!(of(&v, "text_size").reason.contains("no size was seen"));
+}
+
 // REQ: OA-DIF-020
 #[test]
 fn an_unknown_required_section_must_be_refused_with_the_version_message_and_not_drawn() {
@@ -661,6 +721,6 @@ fn the_output_says_what_the_kit_cannot_do_first_and_one_line_for_each_check() {
     // A failure is followed by the example that names it.
     assert!(text.contains("    s / f.hex: required alert of net 0 at place 0 is not reported"));
     assert!(text.trim_end().ends_with("not checkable"));
-    assert_eq!(v.len(), 11);
+    assert_eq!(v.len(), 12);
     assert!(v.iter().all(|v| !v.reason.is_empty()));
 }

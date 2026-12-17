@@ -135,7 +135,7 @@ fn a_profile_changes_the_pixels_and_no_profile_is_todays_frames() {
     }
 }
 
-// The session's own 962 x 600 frame is under the strip's width at the profile's sizes: a profile there is
+// The session's own 1200 x 604 frame is under the strip's width at the profile's sizes: a profile there is
 // refused at startup with the row, and without a profile the run is as before.
 // REQ: OA-DSP-127
 #[test]
@@ -151,7 +151,7 @@ fn a_profile_on_the_default_frame_is_refused_by_name_and_no_profile_still_runs()
     .unwrap_err();
     assert!(
         error.contains(
-            "the regional status strip needs 2033 x 411 px and the frame is 962 x 600 px"
+            "the regional status strip needs 2033 x 411 px and the frame is 1200 x 604 px"
         ),
         "{error}"
     );

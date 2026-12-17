@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-030",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-005",
+  "rationale": "If a display built by another maker drew text under the visual angle the standard sets for the position's viewing distance and the engine were not told, a controller could misread or miss a data block, an alert row or a status that is present, and nothing would tell a technician that the position's text was too small."
+}

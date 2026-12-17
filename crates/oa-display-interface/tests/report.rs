@@ -65,6 +65,7 @@ fn random_report(seed: u64) -> PresentationReport {
         items,
         rows_stated: r.below(2) == 0,
         rows: Vec::new(),
+        text: None,
     };
     if report.rows_stated {
         report.rows = (0..r.below(30))
@@ -73,6 +74,12 @@ fn random_report(seed: u64) -> PresentationReport {
                 index: r.word() as u16,
             })
             .collect();
+        if r.below(3) == 0 {
+            report.text = Some(ReportText {
+                quick_tenths: r.word() as u16,
+                other_tenths: r.word() as u16,
+            });
+        }
     }
     report
 }
@@ -90,7 +97,10 @@ fn decode_of_encode_is_the_report_and_encode_of_decode_is_the_bytes() {
         };
         assert_eq!(
             bytes.len(),
-            REPORT_HEADER_LEN + REPORT_ITEM_LEN * report.items.len() + rows
+            REPORT_HEADER_LEN
+                + REPORT_ITEM_LEN * report.items.len()
+                + rows
+                + report.text.map_or(0, |_| REPORT_TEXT_LEN)
         );
         assert_eq!(&bytes[..4], b"OAPR");
         assert_eq!(
@@ -125,6 +135,19 @@ fn good() -> PresentationReport {
         ],
         rows_stated: false,
         rows: Vec::new(),
+        text: None,
+    }
+}
+
+/// `good_rows()` as a report of minor 2, which states the smallest text drawn: 24.0 minutes for the
+/// text read quickly and 16.8 for the rest.
+fn good_text() -> PresentationReport {
+    PresentationReport {
+        text: Some(ReportText {
+            quick_tenths: 240,
+            other_tenths: 168,
+        }),
+        ..good_rows()
     }
 }
 
@@ -222,16 +245,22 @@ fn a_malformed_report_is_refused_by_its_named_reason() {
 // REQ: OA-DIF-013
 #[test]
 fn a_higher_minor_version_is_read_and_its_extra_bytes_are_skipped() {
-    // Minor 2 holds the rows of minor 1, then bytes this version does not know.
-    let mut b = bytes_of(&good_rows());
-    b[6] = 2;
+    // Minor 3 holds the rows of minor 1 and the text sizes of minor 2, then bytes this version
+    // does not know.
+    let mut b = bytes_of(&good_text());
+    b[6] = 3;
     b.extend_from_slice(&[0xEE; 5]);
     let len = b.len() as u32;
     b[8..12].copy_from_slice(&len.to_le_bytes());
-    assert_eq!(decode_report(&b).unwrap(), good_rows());
-    // The same extra bytes in a minor 1 report are refused, and in a minor 0 report.
-    b[6] = 1;
+    assert_eq!(decode_report(&b).unwrap(), good_text());
+    // The same extra bytes in a minor 2 report are refused, and in a minor 1 and a minor 0 report.
+    b[6] = 2;
     assert_eq!(decode_report(&b), Err(ReportError::TrailingBytes));
+    let mut rows = bytes_of(&good_rows());
+    rows.extend_from_slice(&[0xEE; 5]);
+    let len = rows.len() as u32;
+    rows[8..12].copy_from_slice(&len.to_le_bytes());
+    assert_eq!(decode_report(&rows), Err(ReportError::TrailingBytes));
     let mut a = bytes_of(&good());
     a.extend_from_slice(&[0xEE; 5]);
     let len = a.len() as u32;
@@ -244,6 +273,58 @@ fn a_higher_minor_version_is_read_and_its_extra_bytes_are_skipped() {
     none.rows.clear();
     let back = decode_report(&bytes_of(&none)).unwrap();
     assert!(back.rows_stated && back.rows.is_empty());
+}
+
+// Derivation: a report of minor 2 is a report of minor 1 and four bytes, the smallest text of the
+// two classes in tenths of an arc minute (240 and 168 here: 24.0 and 16.8 minutes), so the bytes
+// after the rows are 0xF0 0x00 0xA8 0x00. A reader of minor 0 or 1 reads what it knows of it
+// (the reports of those minors are read as before, and state no text).
+// REQ: OA-DIF-030
+#[test]
+fn a_report_of_minor_2_states_the_smallest_text_and_minor_0_and_1_state_none() {
+    use ReportError as E;
+    let report = good_text();
+    let bytes = bytes_of(&report);
+    assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), REPORT_MINOR_TEXT);
+    assert_eq!(&bytes[bytes.len() - 4..], &[0xF0, 0x00, 0xA8, 0x00]);
+    assert_eq!(bytes.len(), bytes_of(&good_rows()).len() + REPORT_TEXT_LEN);
+    assert_eq!(decode_report(&bytes).unwrap(), report);
+    // The reports of minor 0 and 1 are read as before and state no text.
+    assert_eq!(decode_report(&bytes_of(&good())).unwrap().text, None);
+    assert_eq!(decode_report(&bytes_of(&good_rows())).unwrap().text, None);
+    // Minor 2 with no room for the sizes: the rows end the bytes, or only part of the sizes follow.
+    let rows_end = bytes.len() - REPORT_TEXT_LEN;
+    for keep in [rows_end, rows_end + 1, rows_end + 3] {
+        let mut short = bytes[..keep].to_vec();
+        short[8..12].copy_from_slice(&(keep as u32).to_le_bytes());
+        assert_eq!(decode_report(&short), Err(E::TextTruncated), "{keep}");
+    }
+    // A report that states text and not its rows is refused on writing, by the same reason.
+    let mut no_rows = good();
+    no_rows.text = good_text().text;
+    assert_eq!(
+        encode_report(&no_rows, &mut Vec::new()),
+        Err(E::TextTruncated)
+    );
+    // The longest report: the most items and rows and the sizes, which is the limit.
+    let mut longest = good_rows();
+    longest.items = (0..REPORT_ITEMS_MAX as u16)
+        .map(|i| item(ITEM_ALERT, 0, i, OUTCOME_PRESENTED, REASON_NONE))
+        .collect();
+    longest.rows = (0..REPORT_ROWS_MAX as u16)
+        .map(|index| ReportRow {
+            list: ROW_LIST_TERRAIN,
+            index,
+        })
+        .collect();
+    longest.text = good_text().text;
+    let bytes = bytes_of(&longest);
+    assert_eq!(bytes.len(), REPORT_MAX_LEN);
+    assert_eq!(decode_report(&bytes).unwrap(), longest);
+    // A class the display drew no text of is 0, and is read as it was written.
+    let mut zero = good_text();
+    zero.text = Some(ReportText::default());
+    assert_eq!(decode_report(&bytes_of(&zero)).unwrap(), zero);
 }
 
 // REQ: OA-DIF-019
@@ -382,7 +463,15 @@ fn vectors() -> Vec<(&'static str, &'static str, PresentationReport)> {
     // The same report of minor 1, with the rows of the conflict list and the terrain list.
     let mut rows = good_rows();
     rows.display_seq = 10;
+    // The same report of minor 2, which also states the smallest text drawn.
+    let mut text = good_text();
+    text.display_seq = 11;
     vec![
+        (
+            "text_stated",
+            "the report of rows_listed as minor 2: the smallest text drawn, 24.0 arc minutes for the text read quickly and 16.8 for the rest, display sequence 11 (minor 2)",
+            text,
+        ),
         (
             "rows_listed",
             "a conflict alert and a status presented, the rows of the conflict list (alerts 0 and 2) and the terrain list (alert 5), display sequence 10 (minor 1)",

@@ -222,10 +222,10 @@ pub const fn tracker_log_capacity(max_tracks: usize, drain_rows: usize) -> usize
 pub const RECORDED_HOUR_EXPECTED_INTERVAL_NS: i64 = 10 * SECOND_NS;
 pub const RECORDED_HOUR_INIT_INTERVAL_NS: i64 = 30 * SECOND_NS;
 pub const RECORDED_HOUR_DROP_AFTER_NS: i64 = 120 * SECOND_NS;
-/// The default scope frame and the console's smallest scope: the strip's minimum width, 6 + 119 * 8 + 4 = 962, where 119 is
+/// The default scope frame and the console's smallest scope: the strip's minimum width, 6 + 119 * 10 + 4 = 1200, where 119 is
 /// the characters of the widest banner line.
-pub const FRAME_WIDTH: u32 = 962;
-pub const FRAME_HEIGHT: u32 = 600;
+pub const FRAME_WIDTH: u32 = 1200;
+pub const FRAME_HEIGHT: u32 = 604;
 pub const REVIEW_FRAME_WIDTH: u32 = 1_600;
 pub const REVIEW_FRAME_HEIGHT: u32 = 1_200;
 /// C7: control redraws over the entire offline session, including ordinary completed frames.
@@ -6908,6 +6908,7 @@ pub(crate) fn surveillance_build_report(
             scratch: &s.display_scratch,
             on_map,
             blockless: &s.symbol_only_targets,
+            sizes: &TEXT_SIZES_TODAY,
         },
         id,
     );
@@ -18303,7 +18304,7 @@ mod tests {
     fn a_position_profile_is_applied_before_the_first_frame_and_refused_by_name_otherwise(
     ) -> Result<(), String> {
         use oa_scope_replay::position::{check_position_fit, position_sizes, PositionSettings};
-        // The session's own 962 x 600 frame is under the strip's width at the 17 px profile (2033
+        // The session's own 1200 x 604 frame is under the strip's width at the 17 px profile (2033
         // px), so the profile is applied on a 3840 x 2160 frame.
         let big = SurveillanceProfile {
             frame_width: 3840,
@@ -18357,16 +18358,16 @@ mod tests {
             (s.sizes, s.profile.brightness_pct),
             (TEXT_SIZES_TODAY, None)
         );
-        // The default 962 x 600 frame is refused for any profile, naming the row.
+        // The default 1200 x 604 frame is refused a profile whose rows it cannot hold, naming the row.
         let mut small = surveillance_new_with_profile(
             test_model(),
             test_config(100.0),
             DEFAULT_SURVEILLANCE_PROFILE,
         )?;
-        let e = surveillance_set_position(&mut small, &at(350, 500, None)).unwrap_err();
+        let e = surveillance_set_position(&mut small, &wide).unwrap_err();
         assert!(
             e.contains(
-                "the regional status strip needs 1200 x 360 px and the frame is 962 x 600 px"
+                "the regional status strip needs 2033 x 411 px and the frame is 1200 x 604 px"
             ),
             "{e}"
         );
@@ -18672,10 +18673,10 @@ mod tests {
         let row = (0..s.scope.list.texts.x.len())
             .find(|&row| text_at(&s.scope.list, row) == "SURVEILLANCE LOST")
             .expect("the large notice is drawn");
-        // At least three times the 7 px mode row; centred across the 962 px frame (x = 481 px) and
+        // At least three times the 7 px mode row; centred across the 1200 px frame (x = 600 px) and
         // in the scope area between the strip inset and the bottom edge.
         assert!(s.scope.list.texts.size[row] >= 21);
-        assert_eq!(s.scope.list.texts.x[row], 481 * 16);
+        assert_eq!(s.scope.list.texts.x[row], 600 * 16);
         let proj = &s.scope.view.proj;
         let middle = i32::try_from((proj.top_inset + proj.height) / 2).unwrap();
         let half = i32::from(s.scope.list.texts.size[row]) / 2;
@@ -19730,8 +19731,8 @@ mod tests {
             assert_eq!(hits.len(), 1, "{text} drawn once");
             hits[0].bounds.y0
         };
-        assert_eq!(top_of("DATA BLOCK +2 NOT PLACED"), 226);
-        assert_eq!(top_of(joined), 240);
+        assert_eq!(top_of("DATA BLOCK +2 NOT PLACED"), 230);
+        assert_eq!(top_of(joined), 244);
         assert_eq!(drawn_colour(&s, joined), Some(oa_display::palette::ALERT));
         let warnings = surveillance_current_warnings(&s).unwrap();
         assert!(warnings.iter().any(|w| w == "DATA BLOCK +2 NOT PLACED"));

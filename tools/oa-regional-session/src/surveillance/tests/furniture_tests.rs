@@ -9,7 +9,7 @@ use oa_display::core::status_area::{
     build_status_area_at, StatusAreaInputs, SurveillanceState, STATUS_ROWS,
 };
 
-const WIDTHS: [(u32, u32); 3] = [(962, 600), (1600, 1200), (1920, 1080)];
+const WIDTHS: [(u32, u32); 3] = [(1200, 604), (1600, 1200), (1920, 1080)];
 
 fn furniture_profile(width: u32, height: u32) -> SurveillanceProfile {
     SurveillanceProfile {
@@ -168,7 +168,7 @@ fn the_furniture_stands_clear_of_every_other_row_with_every_list_full() {
                     .iter()
                     .any(|&r| in_list(i, r) && in_list(j, r));
                 // The lost notice is placed clear of the list rows by their ink, the padded bounds
-                // less their 2 px margin (`append_lost_notice`): at 962 px its padded box touches
+                // less their 2 px margin (`append_lost_notice`): at 1200 px its padded box touches
                 // the CA list's by 1 px with the ink 3 px apart.
                 let ink = |r: Rect| (r.0 + 2, r.1 + 2, r.2 - 2, r.3 - 2);
                 let is_notice = |row: usize| {
@@ -230,7 +230,7 @@ fn lost_word_and_rows(d: &Drawn) -> (Rect, Rect, Vec<(String, Rect)>) {
 // edge is 8 + 36 * 8 = 296 px (ink 294) in from the right edge, so below a frame about 1156 px
 // wide the centred 24 px word (17 characters, 408 px, 204 either side of the centre) would stand
 // over the row's left end. The word goes below the status rows instead, by their ink. At every
-// accepted width from 962 to 1200 and height from 600 to 900, with the CA list at its 8 rows and
+// accepted width from 1200 to 1438 and height from 604 to 904, with the CA list at its 8 rows and
 // doubt note, the MSAW list at 8 rows, the longest coast list and the status area at SURV FAILED,
 // no row of any of them has ink that meets the word's. A frame that holds the furniture holds the
 // word below it, because `furniture_min_height_px` keeps the room.
@@ -241,8 +241,8 @@ fn lost_word_and_rows(d: &Drawn) -> (Rect, Rect, Vec<(String, Rect)>) {
 fn the_lost_word_is_ink_clear_of_the_status_area_the_coast_list_and_both_alert_lists() {
     let mut moved = 0;
     let mut checked = 0;
-    for width in (962..=1200).step_by(2) {
-        for height in (600..=900).step_by(10) {
+    for width in (1200..=1438).step_by(2) {
+        for height in (604..=904).step_by(10) {
             let s = session_at(width, height).expect("a frame that holds the furniture");
             let d = draw_all(&s, 12, 12);
             let (word, step, others) = lost_word_and_rows(&d);
@@ -274,31 +274,8 @@ fn the_lost_word_is_ink_clear_of_the_status_area_the_coast_list_and_both_alert_l
         }
     }
     assert_eq!(checked, 120 * 31, "every frame of the sweep was checked");
-    // Both cases are in the sweep: frames where the word stays centred and where it was moved.
-    assert!(moved > 0 && moved < checked, "{moved} of {checked} moved");
-}
-
-// Derivation: where the status rows reach under the centred word, the word is placed at the
-// lowest covered row's padded bottom plus 2 px (`b.y1 + 2` in `append_lost_notice`). The row's ink
-// ends 2 px above its padded bottom and the word's ink starts at its anchor, 2 px under its padded
-// top, so the ink gap is 2 + 2 = 4 px. At 1024 x 768 the centred word is over the status rows.
-// REQ: OA-DSP-124
-#[test]
-fn the_word_moved_below_the_status_rows_stands_four_px_under_their_ink() {
-    let s = session_at(1024, 768).expect("session");
-    let d = draw_all(&s, 12, 12);
-    let (word, _, others) = lost_word_and_rows(&d);
-    let status_ink_bottom = others
-        .iter()
-        .filter(|(_, ink)| ink.2 > word.0 && ink.0 < word.2)
-        .map(|(_, ink)| ink.3)
-        .max()
-        .expect("a row stands where the centred word would");
-    assert_eq!(
-        word.1 - status_ink_bottom,
-        4,
-        "ink gap {word:?} {status_ink_bottom}"
-    );
+    // From the 1200 px floor up no row reaches under the word, so it stays centred in every frame.
+    assert_eq!(moved, 0, "{moved} of {checked} moved");
 }
 
 // Derivation: the step line stands directly under the word as one unit with it: its top is the
@@ -308,7 +285,7 @@ fn the_word_moved_below_the_status_rows_stands_four_px_under_their_ink() {
 // REQ: OA-DSP-124
 #[test]
 fn the_step_line_stands_under_the_word_at_a_pinned_gap_on_the_same_centre() {
-    let s = session_at(962, 600).expect("session");
+    let s = session_at(1200, 604).expect("session");
     let d = draw_all(&s, 12, 12);
     let rows = bounds_of(&d.list);
     let row_of = |text: &str| {
@@ -328,47 +305,38 @@ fn the_step_line_stands_under_the_word_at_a_pinned_gap_on_the_same_centre() {
     assert!(disjoint(w, t));
 }
 
-// Derivation: at 962 x 600 the word stands centred between the CA list's last row (its heading,
-// doubt note and 8 rows) and the status area, and its padded box touches or overlaps the box of
-// each row it passes while the ink is apart: a row's ink ends 2 px inside its padded box and the
-// word's starts 2 px inside its own, so boxes that overlap by 1 px have ink 3 px apart. The rule
-// is that the word keeps clear by ink (OA-DSP-124), and the gap measured here is 3 px, on x, at
-// the one pair whose padded boxes overlap: the word's left end (279 px) and the end of the MSAW or
-// CA list row beside it (280 px).
-// The CA list rows now begin with the grade word (five more characters, OA-CA-074), so a full CA list
-// reaches the word and the word moves below it (the next test); the 3 px case is the MSAW list's, whose rows
-// are as wide as they were.
-// Mutation killed: make `append_lost_notice` keep clear by padded bounds (the word then moves,
-// and the 3 px is lost), or by less than the ink.
+// Derivation: the status area's rows (36 characters of 7 px) reach in under the centred word only on a
+// frame narrower than about 1156 px, so at the strip's 1200 px floor no row's padded box meets the word's:
+// the word stands centred between the CA list and the status area with nothing to keep clear of
+// sideways. (At the old 962 px floor one MSAW or CA row overlapped it by a padded pixel, ink 3 px apart.)
+// Mutation killed: let a row of the lists or status area reach the word's padded box at the floor.
 // REQ: OA-DSP-124
 #[test]
-fn at_962_by_600_the_word_and_a_row_overlap_by_padded_box_and_stand_three_px_apart_by_ink() {
-    let s = session_at(962, 600).expect("session");
+fn at_1200_by_604_no_row_meets_the_centred_word() {
+    let s = session_at(1200, 604).expect("session");
     let d = draw_all(&s, 0, 12);
     let rows = bounds_of(&d.list);
     let word = (0..rows.len())
         .find(|&row| text_at(&d.list, row) == "SURVEILLANCE LOST")
         .expect("the notice is drawn");
-    let mut gaps = Vec::new();
     for row in d.ca.0..d.status.1 {
-        if text_at(&d.list, row).is_empty() || disjoint(rows[row], rows[word]) {
+        if text_at(&d.list, row).is_empty() {
             continue;
         }
-        let (a, b) = (ink_of(rows[row]), ink_of(rows[word]));
-        // The gap between the nearer edges on the axis they are apart on.
-        let gap = (a.0 - b.2).max(b.0 - a.2).max(a.1 - b.3).max(b.1 - a.3);
-        gaps.push((text_at(&d.list, row).to_owned(), gap));
+        assert!(
+            disjoint(rows[row], rows[word]),
+            "{:?}",
+            text_at(&d.list, row)
+        );
     }
-    assert_eq!(gaps.len(), 1, "{gaps:?}");
-    assert_eq!(gaps[0].1, 3, "{gaps:?}");
 }
 
-// With a full CA list at 962 x 600 the grade word makes its rows reach the word, so the word moves below the
-// list and keeps clear of every row by ink.
+// With a full CA list at 1200 x 604 every row of the lists and status area is clear of the word by ink (at the old 962 px
+// floor the grade word made the rows reach the word, so it moved below the list).
 // REQ: OA-DSP-124, OA-CA-074
 #[test]
-fn at_962_by_600_a_full_ca_list_moves_the_word_below_it_clear_by_ink() {
-    let s = session_at(962, 600).expect("session");
+fn at_1200_by_604_a_full_ca_list_is_clear_of_the_word_by_ink() {
+    let s = session_at(1200, 604).expect("session");
     let d = draw_all(&s, 12, 12);
     let rows = bounds_of(&d.list);
     let word = (0..rows.len())
@@ -390,7 +358,7 @@ fn at_962_by_600_a_full_ca_list_moves_the_word_below_it_clear_by_ink() {
 // REQ: OA-DSP-108, OA-DSP-109
 #[test]
 fn the_furniture_does_not_move_when_an_alert_appears() {
-    let s = session_at(962, 600).expect("session");
+    let s = session_at(1200, 604).expect("session");
     let positions = |d: &Drawn| -> Vec<(i32, i32)> {
         (d.coast.0..d.status.1)
             .map(|row| (d.list.texts.x[row], d.list.texts.y[row]))
@@ -445,15 +413,15 @@ fn a_frame_one_pixel_under_the_limit_is_refused_by_name_and_the_limit_itself_sta
     assert_eq!(furniture_min_width_px(layout), 704);
     // Rows end at the coast list's last: top inset + 8 + 144 (MSAW list) + 4 + 10 * 14.
     let least_height = top + 8 + 144 + 4 + 140 + 22 + 2;
-    assert_eq!(least_height, 600);
-    assert_eq!(furniture_min_height_px(layout), 600);
+    assert_eq!(least_height, 604);
+    assert_eq!(furniture_min_height_px(layout), 604);
     // The word with its step line is a unit 24 + 7 + 12 = 43 px high; below the status rows it
-    // needs the rows' end 536 + 2 + 2 + 43 + 2 = 585, under the 600 the footer needs, so the
-    // least height stays 600.
+    // needs the rows' end 540 + 2 + 2 + 43 + 2 = 589, under the 604 the footer needs, so the
+    // least height stays 604.
     assert_eq!(layout.lost_unit_px, 43);
     assert_eq!(
         layout.status_bottom_px + 2 + 2 + layout.lost_unit_px + 2,
-        585
+        589
     );
     // Each list's own end. Coast list: top inset + 8 + 144 + 4 + 10 rows of 14. Status area: top
     // inset + 8 + 160 (heading, doubt note and 8 rows of 16) + 4 + 6 rows of 14.
@@ -461,30 +429,30 @@ fn a_frame_one_pixel_under_the_limit_is_refused_by_name_and_the_limit_itself_sta
     assert_eq!(layout.coast_bottom_px, top + 8 + 144 + 4 + 140);
     assert_eq!(layout.status_bottom_px, top + 8 + 160 + 4 + 84);
     // Width: one under refuses, naming the notice, the pixels needed and given; the limit starts.
-    // The strip itself needs 962 px, so a session is refused for width before the furniture can
+    // The strip itself needs 1200 px, so a session is refused for width before the furniture can
     // be; the check of the furniture's own width is made on the check itself.
-    let refusal = furniture_fits(layout, 1, 703, 600).expect_err("703 px wide is refused");
+    let refusal = furniture_fits(layout, 1, 703, 604).expect_err("703 px wide is refused");
     assert!(refusal.contains("frame width"), "{refusal}");
     assert!(refusal.contains("need 704 px"), "{refusal}");
     assert!(refusal.contains("frame gives 703 px"), "{refusal}");
-    assert_eq!(furniture_fits(layout, 1, 704, 600), Ok(()));
+    assert_eq!(furniture_fits(layout, 1, 704, 604), Ok(()));
     assert!(
-        session_at(961, 600).is_err(),
+        session_at(1199, 604).is_err(),
         "the strip's own width floor holds"
     );
     // Height.
-    let refusal = session_at(962, 599).err().expect("599 px high is refused");
+    let refusal = session_at(1200, 603).err().expect("603 px high is refused");
     assert!(refusal.contains("frame height"), "{refusal}");
-    assert!(refusal.contains("need 600 px"), "{refusal}");
-    assert!(refusal.contains("frame gives 599 px"), "{refusal}");
-    assert!(session_at(962, 600).is_ok());
-    assert!(furniture_fits(layout, 1, 962, 599).is_err());
-    assert_eq!(furniture_fits(layout, 1, 962, 600), Ok(()));
+    assert!(refusal.contains("need 604 px"), "{refusal}");
+    assert!(refusal.contains("frame gives 603 px"), "{refusal}");
+    assert!(session_at(1200, 604).is_ok());
+    assert!(furniture_fits(layout, 1, 1200, 603).is_err());
+    assert_eq!(furniture_fits(layout, 1, 1200, 604), Ok(()));
     // The track limit itself fits; one over and two over do not.
     let most = oa_display::core::status_area::STATUS_AREA_MAX_TRACKS;
-    assert_eq!(furniture_fits(layout, most, 962, 600), Ok(()));
+    assert_eq!(furniture_fits(layout, most, 1200, 604), Ok(()));
     for over in [1, 2] {
-        let refusal = furniture_fits(layout, most + over, 962, 600).expect_err("over the limit");
+        let refusal = furniture_fits(layout, most + over, 1200, 604).expect_err("over the limit");
         assert!(
             refusal.contains(&format!("do not fit {} tracks", most + over)),
             "{refusal}"
@@ -503,7 +471,7 @@ fn a_frame_one_pixel_under_the_limit_is_refused_by_name_and_the_limit_itself_sta
         )
         .is_ok()
     };
-    assert!(plain(962, 599));
+    assert!(plain(1200, 603));
     // Tracks past what the rows' widths were sized for are refused too.
     let many = surveillance_new_with_profile(
         test_model(),
@@ -517,7 +485,7 @@ fn a_frame_one_pixel_under_the_limit_is_refused_by_name_and_the_limit_itself_sta
 }
 
 // Derivation: both aircraft of a conflict stand where the coast list's rows are drawn (a point 60
-// px from the left edge, 40 px below the list's first row, 962 px wide). Their blocks cannot stand
+// px from the left edge, 40 px below the list's first row, 1200 px wide). Their blocks cannot stand
 // on the list, so the pass moves them clear of its rows; the alert tag `CA` is still shown on the
 // frame it flashes on (two tags counted and two `CA` rows drawn), and no drawn row overlaps the
 // tags, whatever else moved.
@@ -526,7 +494,7 @@ fn a_frame_one_pixel_under_the_limit_is_refused_by_name_and_the_limit_itself_sta
 // REQ: OA-DSP-101, OA-DSP-108
 #[test]
 fn an_alert_tag_over_the_furniture_is_still_shown_and_clear_of_it() {
-    let mut s = session_at(962, 600).expect("session");
+    let mut s = session_at(1200, 604).expect("session");
     let proj = s.scope.view.proj;
     let layout = furniture_layout(proj.top_inset);
     let (lat, lon) =

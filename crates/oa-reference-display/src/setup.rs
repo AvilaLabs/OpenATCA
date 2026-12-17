@@ -181,7 +181,7 @@ pub const fn interaction_lines(profile: &ScopeProfile) -> usize {
 }
 
 /// Pixels between the reserved area of an alert list and the furniture below it. The rows' padded
-/// bounds already clear each other by 2 px, and the operator frame (962 by 600) has no pixel to spare.
+/// bounds already clear each other by 2 px, and the operator frame (1200 by 604) has no pixel to spare.
 pub const FURNITURE_GAP_PX: i32 = 4;
 
 /// The pitch the furniture layout stands on if the alert list's pitch cannot be had: `i32::MAX / 64`
@@ -232,7 +232,7 @@ pub fn furniture_layout_with(top_inset_px: u32, sizes: &TextSizes) -> FurnitureL
 }
 
 /// The radar rectangle is at least this tall, pixels, for the alert lists to be given a band of
-/// their own: the height it has at 962 x 600 today. A frame that would leave less keeps the lists
+/// their own: the height it has at 1200 x 604 today. A frame that would leave less keeps the lists
 /// drawn over the radar picture as they were (OA-DSP-129).
 pub const ALERT_BAND_MIN_RADAR_PX: u32 = 320;
 

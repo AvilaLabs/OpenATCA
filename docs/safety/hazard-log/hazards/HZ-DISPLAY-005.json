@@ -1,0 +1,52 @@
+{
+  "id": "HZ-DISPLAY-005",
+  "function": "traffic_and_safety_status_display",
+  "cause": "A display built by another maker, or the reference display, draws text under the visual angle FAA-HF-STD-010A 5.6.3 sets for the position's viewing distance (24 arc minutes for text read quickly, 16 for all other text) and the engine is not told: the engine cannot see a pixel, so the size is known only if the display states it. Held down by: the presentation report of minor 2, in which the display states the angle of the smallest text it drew, for each of the two classes; a count in the engine of the frames drawn with text under a floor; and a conformance kit check that fails a display that states text under a floor. A display that states a larger angle than it draws defeats all three; no check but a measurement at the screen finds that.",
+  "effect": "A controller may misread or miss a data block, an alert row or a status that is present on the scope.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "Text too small to read can contribute to a missed warning or a loss of separation, as a hidden alert can; probability and facility classification remain open.",
+  "mitigation_requirement_ids": [
+    "OA-DIF-030",
+    "OA-DIF-031"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-030 and OA-DIF-031"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-DIF-030",
+      "file": "crates/oa-display-interface/tests/report.rs",
+      "test_name": "a_report_of_minor_2_states_the_smallest_text_and_minor_0_and_1_state_none"
+    },
+    {
+      "requirement_id": "OA-DIF-030",
+      "file": "crates/oa-display/tests/profile.rs",
+      "test_name": "the_angle_of_a_size_in_tenths_of_a_minute_is_the_arc_tangent_to_a_tenth"
+    },
+    {
+      "requirement_id": "OA-DIF-030",
+      "file": "crates/oa-display/tests/profile.rs",
+      "test_name": "the_smallest_size_of_a_class_is_the_smallest_of_the_styles_held_to_it"
+    },
+    {
+      "requirement_id": "OA-DIF-030",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "the_report_states_the_smallest_text_the_display_drew"
+    },
+    {
+      "requirement_id": "OA-DIF-030",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "a_frame_drawn_with_text_under_a_floor_is_counted_once_and_a_report_that_states_none_is_not"
+    },
+    {
+      "requirement_id": "OA-DIF-031",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "text_under_the_minimum_angle_is_a_fail_and_a_report_that_states_none_is_not_checkable"
+    }
+  ],
+  "proof_refs": []
+}

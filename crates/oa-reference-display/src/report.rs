@@ -12,6 +12,7 @@
 use crate::declutter::{CaPairState, CA_LIST_ROWS, MSAW_LIST_ROWS};
 use crate::scope::DisplayScratch;
 use oa_display::core::alert_markers::NO_POSITION_E7;
+use oa_display::core::profile::{angle_tenths, TextClass, TextSizes, DEFAULT_PROFILE};
 use oa_display::core::safety::MAX_BANNER_LINES;
 use oa_display_interface as dif;
 use oa_display_interface::{PresentationReport, ReportItem};
@@ -36,6 +37,19 @@ pub struct Placed<'a> {
     pub on_map: &'a [u32],
     /// The addresses of the targets drawn with no data block.
     pub blockless: &'a [u32],
+    /// The text sizes the display drew at, pixels.
+    pub sizes: &'a TextSizes,
+}
+
+/// The smallest text the display drew, as the angle it subtends at [`DEFAULT_PROFILE`] (350 um
+/// pixels seen from 500 mm, at which today's sizes meet their classes; no real display is claimed). A display with a viewing setup of its own states its own: the pitch and the
+/// distance are the display's to know.
+pub fn text_stated(sizes: &TextSizes) -> dif::ReportText {
+    let angle = |class| angle_tenths(&DEFAULT_PROFILE, sizes.smallest(class));
+    dif::ReportText {
+        quick_tenths: angle(TextClass::ReadQuickly),
+        other_tenths: angle(TextClass::Other),
+    }
 }
 
 /// The reason an item is not presented, or `Ok` when it is.
@@ -357,4 +371,5 @@ pub fn build_report(
         out.items.push(item);
     }
     list_rows(out, frame, placed.scratch);
+    out.text = Some(text_stated(placed.sizes));
 }

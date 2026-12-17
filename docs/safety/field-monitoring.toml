@@ -192,12 +192,14 @@ id = "HZ-DISPLAY-002"
   target = "Any cut legend is an alarm."
   basis = "requirement"
   source = "OA-DSP-034"
-  [[hazard.gap]]
-  missing = "Text too small or too dim for the viewing distance."
-  counter = "text_below_floor_frames"
-  counts = "Frames drawn with any text row under the configured minimum height in pixels, or under the configured contrast, one count per frame."
-  hole = "FIELD-MON-DISPLAY-LEGIBILITY"
-  next = "The indicator moves to the display-interface conformance kit, row w2-73: the controller display is each user's to build (Connor, 13 Dec), so this product holds no configured text minimum to count against. No such minimum exists in crates/oa-display today."
+  [[hazard.indicator]]
+  means = "Reports in which the display states the smallest text it drew (report minor 2), and of those the frames drawn with text under a floor: under 24.0 arc minutes for text read quickly or under 16.0 for all other text, one count for each report taken. The size is the display's own statement from its pixel pitch and viewing distance, since the engine cannot see a pixel; a display that states a larger angle than it draws defeats the count. Contrast is not carried by the report and is not counted."
+  names = ["text_stated", "text_below_floor_frames"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/display_report.rs"
+  target = "Any `text_below_floor_frames` is an alarm: a position drew text under the standard's minimum angle. `text_stated` against the reports taken is the share of reports that state a size; a display that stops stating it (a fall to 0 with reports still taken) is read as a display that no longer says."
+  basis = "requirement"
+  source = "OA-DIF-030"
 
 [[hazard]]
 id = "HZ-DISPLAY-003"
@@ -232,6 +234,17 @@ id = "HZ-DISPLAY-004"
   basis = "ours"
   why = "No requirement states a rate; the bound is the queue's configured depth and a display's own pace is not known until a display is built."
   next = "Read the counts against the first display built on the stream and set the figure from its pace."
+
+[[hazard]]
+id = "HZ-DISPLAY-005"
+  [[hazard.indicator]]
+  means = "Reports in which the display states the smallest text it drew (report minor 2), and of those the frames drawn with text under a floor: under 24.0 arc minutes for text read quickly or under 16.0 for all other text, one count for each report taken. The size is the display's own statement from its pixel pitch and viewing distance, since the engine cannot see a pixel; a display that states a larger angle than it draws defeats the count."
+  names = ["text_stated", "text_below_floor_frames"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/display_report.rs"
+  target = "Any `text_below_floor_frames` is an alarm: a position drew text under the standard's minimum angle. `text_stated` against the reports taken is the share of reports that state a size; a display that stops stating it (a fall to 0 with reports still taken) is read as a display that no longer says."
+  basis = "requirement"
+  source = "OA-DIF-030"
 
 [[hazard]]
 id = "HZ-ENTRY-001"
@@ -397,12 +410,15 @@ id = "HZ-GEOMETRY-001"
   target = "The second number of the pair is always 0; any other value is an alarm. The check runs only when enabled (off in a product build), so it is a test and replay indicator and not an in-service one."
   basis = "code"
   source = "the doc comment of the `shadow_checked` field of the tracker (\"the ones where the first track found differed (always 0)\"); no requirement states it"
-  [[hazard.gap]]
-  missing = "A coordinate, distance or projection accepted with an incorrect result, which no refusal counter sees."
-  counter = "geometry_cross_check_disagree"
-  counts = "Results that differ between the primary computation and an independent one (the dissimilar-thread proposal of PROGRAM_SAFETY_PLAN.md), one count per result."
-  hole = "FIELD-MON-GEOMETRY-CROSS-CHECK"
-  next = "Counter built with the dissimilar second thread, row w5-01. No second computation runs today: the dissimilar thread is a design proposal only (docs/safety/PROGRAM_SAFETY_PLAN.md:104-107 and :197)."
+  [[hazard.indicator]]
+  means = "Tracks present in both the session's picture and the dissimilar backup's in a joined second, and of those the ones whose two positions are more than the gate (1 NM unless the run gives another) apart, one count for each track and second. This is agreement of two trackers, not the correctness of a coordinate: they differ in smoothing, lag and gating, so a count says the two disagree and not which is wrong, and a position wrong by less than the gate, or wrong alike in both, is not seen."
+  names = ["both", "pos_far"]
+  kind = "field"
+  file = "tools/oa-dis-compare/src/compare.rs"
+  target = "Both counts are in the wall-second line of the live comparison; `pos_far` against `both` is the rate to read, alarmed against the first field quarter, and a rise in it when `both` is steady is read with the session's and the thread's logs for the aircraft named in the run's summary. No figure yet."
+  basis = "ours"
+  why = "OA-DIS-034 defines the counts and sets no rate; the real hours compared so far give the rate of one input, not of service, and the backup is not yet in service."
+  next = "Set the figure from the first quarter of live comparisons, from the rate of `pos_far` to `both` of a quiet day."
 
 [[hazard]]
 id = "HZ-MSAW-001"
@@ -638,11 +654,14 @@ id = "HZ-WAKE-001"
   target = "Any nonzero count for the aircraft type operation is counted and listed, and the type held is left as it was."
   basis = "requirement"
   source = "OA-FLT-072"
-  [[hazard.gap]]
-  missing = "Pairs on final shown with no wake cue because a type is missing or not in the table."
-  counter = "wake_cue_not_drawn_by_reason"
-  counts = "Pairs on final the in-trail check could not give a wake spacing for, one count per reason (no type, type not in the table, no wake minimum)."
-  hole = "FIELD-MON-WAKE-CUE"
+  [[hazard.indicator]]
+  means = "Pairs on final the in-trail check could not give a wake spacing for, counted for each frame and each reason: no type, type not in the table, no wake minimum, and the position, capacity and library reasons. Each is a pair with no cue; the track-loss row says them by name with their count when any is not zero."
+  names = ["not_checked"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/wake_session.rs"
+  target = "Any nonzero count for `NoType`, `TypeNotInTable` or `NoWakeMinimum` is a pair on final shown with no wake cue for want of a type or a table entry, and is an alarm; the position, capacity and library reasons are read against the first field quarter. The counts are those of the frame and are not summed over a run."
+  basis = "requirement"
+  source = "OA-DSP-158"
 
 [[hazard]]
 id = "HZ-SURV-IDENT-001"

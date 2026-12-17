@@ -123,6 +123,60 @@ fn joined_seconds_are_compared() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+// Derivation: four seconds of one track, the session's 0, 1,000, 2,000 and 1,000 m east of the
+// simple thread's (104 in 1e-7 degree of longitude is 1.0015 m at 30 N, so each stated distance is
+// right to 0.2 per cent). The gate is 1 NM, 1,852 m: 1,001 m is 851 m inside it and 2,003 m is 151
+// m outside, so one second in four is over it: `pos_far` 1 of `both` 4. The wall-second line, sent a
+// second after the first poll, carries those running counts, and a later one carries them unchanged
+// when no new second is joined.
+// REQ: OA-DIS-034
+#[test]
+fn the_wall_second_line_carries_the_running_count_of_positions_over_the_gate() {
+    let d = setup("far");
+    let mut tracks = File::create(d.join("tracks-0000.bin.gz")).unwrap();
+    let mut gz = GzipWriter::new(1);
+    let mut open = File::create(d.join("open-alerts.tsv")).unwrap();
+    let mut simple = File::create(d.join("simple.dis")).unwrap();
+    simple.write_all(b"DIS2 dis-thread 0.1.0\n").unwrap();
+    for (i, metres) in [0i32, 1_000, 2_000, 1_000].into_iter().enumerate() {
+        let lon = -820_000_000 + metres * 104;
+        gz.write::<std::io::Error>(&block(i as u32, lon), &mut |b| tracks.write_all(b))
+            .unwrap();
+        gz.flush::<std::io::Error>(&mut |b| tracks.write_all(b))
+            .unwrap();
+        writeln!(
+            open,
+            "{i}\t{}\t0",
+            (1_800_000_000 + i as i64) * 1_000_000_000
+        )
+        .unwrap();
+        simple
+            .write_all(cycle(i as i64, -820_000_000, "ok", false).as_bytes())
+            .unwrap();
+    }
+    let t0 = Instant::now();
+    let mut live = live(&d, 30, t0);
+    let mut lines = Vec::new();
+    live.poll(t0, 1_000, &mut lines);
+    assert_eq!(lines.iter().filter(|l| l.starts_with("R\t")).count(), 4);
+    assert!(lines.iter().all(|l| !l.starts_with("W\t")), "{lines:#?}");
+    lines.clear();
+    live.poll(t0 + Duration::from_secs(1), 2_000, &mut lines);
+    let w: Vec<&String> = lines.iter().filter(|l| l.starts_with("W\t")).collect();
+    assert_eq!(w.len(), 1, "{lines:#?}");
+    assert!(w[0].ends_with("\tboth=4\tpos_far=1"), "{}", w[0]);
+    lines.clear();
+    live.poll(t0 + Duration::from_secs(2), 3_000, &mut lines);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("W\t") && l.ends_with("\tboth=4\tpos_far=1")),
+        "{lines:#?}"
+    );
+    assert_eq!(live.totals().sum.pos_far, 1);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 // Derivation: the session's output stops after update 1 and the simple thread keeps writing cycles,
 // healthy. Polls at 1 s and 2 s after the last update do not mark; the poll at 3 s (the stale
 // limit) does, once: the X line carries the age (3,000 ms), the input time of the session's last

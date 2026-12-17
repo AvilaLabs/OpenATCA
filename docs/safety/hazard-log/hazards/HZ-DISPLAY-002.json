@@ -642,7 +642,7 @@
     {
       "requirement_id": "OA-REG-089",
       "file": "tools/oa-regional-session/src/operator.rs",
-      "test_name": "a_scope_size_is_width_x_height_from_962x600_to_8192_a_side"
+      "test_name": "a_scope_size_is_width_x_height_from_1200x604_to_8192_a_side"
     },
     {
       "requirement_id": "OA-REG-089",

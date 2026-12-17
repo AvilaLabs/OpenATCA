@@ -1,6 +1,6 @@
 # The presentation report
 
-Version 1.1 (1.0 is read as before; 1.1 adds the rows of the lists the display shows, section 2.2). This is how a display tells the OpenATCA engine what it showed of a frame. The engine
+Version 1.2 (1.0 and 1.1 are read as before; 1.1 adds the rows of the lists the display shows, section 2.2, and 1.2 the smallest text the display drew, section 2.3). This is how a display tells the OpenATCA engine what it showed of a frame. The engine
 sends a presentation frame (`PRESENTATION_FRAME.md`); the display draws it and answers with one
 report for each frame. The engine cannot see a screen. The report is the display's statement of
 which required alerts and statuses are on it, and it is the only way the engine learns that a
@@ -27,8 +27,8 @@ A report is a 66-byte fixed part and the items.
 |---|---|---|---|
 | 0 | 4 | magic | the bytes `OAPR` |
 | 4 | 2 | major | 1 |
-| 6 | 2 | minor | 0, or 1 when the report states its list rows (section 2.2) |
-| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, and in minor 1 two more and 3 for each row; at most 15,426 in minor 0 and 16,196 in minor 1 |
+| 6 | 2 | minor | 0, 1 when the report states its list rows (section 2.2), or 2 when it also states the smallest text it drew (section 2.3) |
+| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, and in minor 1 two more and 3 for each row, and in minor 2 four more; at most 15,426 in minor 0, 16,196 in minor 1 and 16,200 in minor 2 |
 | 12 | 8 | display_seq | the display's own number of this report; one more each report |
 | 20 | 4 | position | the position the display is: a unit number, 0 for none |
 | 24 | 32 | frame_digest | the digest in the header of the frame the report answers |
@@ -90,6 +90,24 @@ does not act on them; a conformance check reads them to see that a display keeps
 list (`PRESENTATION_FRAME.md`, section 3.3), and a display may put the alerts of one run of ties (the
 `tie` byte of section 3.9) in either order.
 
+### 2.3 Smallest text drawn (minor 2)
+
+A report of minor 2 has, after its rows (a report that states text states its rows, possibly none), 4 bytes: two
+`u16`, the smallest text the display drew in the frame, each as the angle the text subtends at the position's viewing
+distance, in tenths of an arc minute.
+
+| Offset after the rows | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 2 | quick | the smallest text read quickly (data blocks and alert rows); 0 when the display drew none |
+| 2 | 2 | other | the smallest of all other text; 0 when the display drew none |
+
+The engine cannot see a pixel or know the display's pixel pitch or how far the controller sits, so the angle is the
+display's own statement, worked out from the pitch and the distance the position was set up for. The floors are 24.0 arc
+minutes (240) for the text read quickly and 16.0 (160) for all other text (FAA-HF-STD-010A 5.6.3.2 and 5.6.3.1). The
+engine counts the frames drawn with either class stated under its floor and acts on nothing else; the conformance kit
+fails them (`CONFORMANCE_KIT.md`). A display that states a larger angle than it draws defeats both. A report of minor 0 or
+1 states no text, and a reader cannot tell that from a display that did not say.
+
 ## 3. Required items
 
 The items of a report are the required items of the frame it answers, each once, in the order of
@@ -122,9 +140,10 @@ does not list exactly those items is refused by the engine (section 5).
 ## 4. Versioning and refusal
 
 - A report whose major version is not 1 is refused with `report_version_not_supported`.
-- A report of minor 1 is read with its rows. A report of a higher minor version is read: the items
-  and rows are those of minor 1 and any bytes after them are skipped. In a report of minor 0 bytes
-  after the items are refused, and in a report of minor 1 bytes after the rows.
+- A report of minor 1 is read with its rows, and one of minor 2 with its rows and its text sizes. A report of a
+  higher minor version is read: the items, rows and text sizes are those of minor 2 and any bytes after them are
+  skipped. In a report of minor 0 bytes after the items are refused, in a report of minor 1 bytes after the rows, and
+  in a report of minor 2 bytes after the text sizes.
 - A report is refused, with the reason named, for: shorter than the fixed part
   (`report_too_short`), wrong magic (`report_bad_magic`), a length that is not the bytes given or
   is over the limit (`report_length_mismatch`), an item count over the limit or items that do not
@@ -132,9 +151,10 @@ does not list exactly those items is refused by the engine (section 5).
   (`report_bad_section`), an outcome that is neither 1 nor 2 (`report_bad_outcome`), a presented
   item with a reason or a not presented item whose reason is not 1 to 4 (`report_bad_reason`),
   items not in strictly ascending order of section, then index (`report_items_out_of_order`), and
-  bytes after the items in minor 0 and after the rows in minor 1 (`report_trailing_bytes`), a
+  bytes after the items in minor 0, after the rows in minor 1 and after the text sizes in minor 2 (`report_trailing_bytes`), a
   report of minor 1 with no room for its row count, a count over 256 or rows that do not fit the
-  bytes (`report_rows_truncated`), and a row whose list is neither 1 nor 2 (`report_bad_row_list`).
+  bytes (`report_rows_truncated`), a row whose list is neither 1 nor 2 (`report_bad_row_list`), and a report of minor 2 with no room for its text sizes
+  (`report_text_truncated`).
 
 ## 5. What the engine does
 
@@ -152,6 +172,8 @@ The engine takes every report through one entry point, whatever display sent it.
    late: it is read and its items counted, but it is not a good report.
 4. **The count.** Each required item not presented is counted under its reason: off the visible
    area, list full, hidden under an allowed rule, not drawn.
+5. **The text.** A report of minor 2 is counted as stating its text, and counted once more when either class is
+   stated under its floor (section 2.3), whatever its time.
 
 A good report is one that passes steps 1 to 3 and is on time.
 
@@ -201,6 +223,12 @@ sent. An item is presented when:
   (off the visible area when the row was cut short of them), an inhibition the outline and label of its area, and
   the mode, the loss of surveillance and the not-provided notice their own rows.
 
+The reference display states its text (minor 2) against 350 micrometre pixels seen from 500 mm, the scope's default
+profile: 24.1 arc minutes for the 10 pixel data block and strip safety row, the smallest text it draws that is read quickly,
+and 16.8 for the 7 pixel rows of the strip, the smallest of the rest. The safety row of the status strip was raised from 8
+to 10 pixels (its row pitch from 12 to 14) to meet FAA-HF-STD-010A 5.6.3.2: at 500 mm 8 pixels is 19.3 minutes, under the
+24.0 floor. That widens the strip's minimum frame to 1,200 pixels and its least height to 604.
+
 The reference display states its rows (minor 1): the conflict list's rows as it drew them, the first
 rows of the list in its order, and the terrain list's rows in the order it draws them (the alerts whose
 marker is not on the map first, then warnings and protection losses before cautions, each group in the
@@ -226,6 +254,7 @@ reports every alert not drawn.
 | `not_presented_reasons` | one item for each of the four reasons |
 | `no_items` | a frame with no required item |
 | `rows_listed` | minor 1: an alert and a status presented, with the rows of the conflict list and the terrain list |
+| `text_stated` | minor 2: the same, and the smallest text drawn, 24.0 and 16.8 arc minutes |
 | `refused_bad_magic` | refused: `report_bad_magic` |
 | `refused_major_two` | refused: `report_version_not_supported` |
 | `refused_bad_reason` | refused: `report_bad_reason` |

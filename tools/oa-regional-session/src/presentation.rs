@@ -320,7 +320,8 @@ impl Presentation {
                 dif::REPORT_HEADER_LEN
                     + (ALERT_ROOM + STATUS_ROOM) * dif::REPORT_ITEM_LEN
                     + 2
-                    + REPORT_ROW_ROOM * dif::REPORT_ROW_LEN,
+                    + REPORT_ROW_ROOM * dif::REPORT_ROW_LEN
+                    + dif::REPORT_TEXT_LEN,
             ),
             report_seq: 0,
         }

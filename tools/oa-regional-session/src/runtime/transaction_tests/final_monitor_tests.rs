@@ -772,7 +772,7 @@ fn real_traffic_at_kord_gives_no_false_alert_and_reports_every_stale_gap() {
 // REQ: OA-RWY-030, OA-RWY-017, OA-DSP-085
 #[test]
 fn final_monitor_text_is_an_obstacle_to_data_blocks_and_unplaced_blocks_are_counted() {
-    unplaced_blocks_scene(962, 356, false);
+    unplaced_blocks_scene(1200, 360, false);
 }
 
 // The same scene on canvases that hold the coast list and the status area, with both drawn: the
@@ -784,7 +784,7 @@ fn the_unplaced_blocks_scene_holds_with_the_furniture_on_at_every_width() {
     // 700 px high at the least width: at 600 a data block of this scene is placed over the stamp
     // line at the foot of the frame, with the furniture off as well (the stamp is not an obstacle
     // to the placer), which is a finding recorded apart from the furniture.
-    for (width, height) in [(962, 700), (1600, 1200), (1920, 1080)] {
+    for (width, height) in [(1200, 704), (1600, 1200), (1920, 1080)] {
         unplaced_blocks_scene(width, height, true);
     }
 }
@@ -993,6 +993,10 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // Re-recorded (16 Dec 2026, OA-TRK-453): the frames' debug text, which the digest covers, now holds the flag a track carries
 // while its speed is not known (the first reports of a position-only track). The 300th frame's hash is unchanged, and the
 // digest is now 20b2c3b9...ae31 (was c82238a5...1159). The excerpt's ground reports also set the flag on the track they hold (OA-TRK-454), and a track that comes back after a gap carries it until measured again (OA-TRK-453).
+// Re-recorded (17 Dec 2026) for the status-strip safety row 8 -> 10 px for legibility (OA-DIF-030), frame 1200 x 604: the 300th frame's hash is now 94ad6545...2c57 and the output digest
+// 854033eb...c012. Checked by dumping all 300 frames on the base and on this change: the only differences are the frame hashes,
+// the display counts of the wider scope (drawn, off_map, displayed, leader_lines, ownership_unknown_tracks, altitude_only_blocks,
+// coasting, uncertain, shown) and the count in the `DATA BLOCK +n NOT PLACED` notice; every track, alert, receipt and counter is identical.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -1000,10 +1004,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "4c9e449f68ed24b2a7dffbe790b5e7d75ec591a1910764e6db9466bcdf3d0303"
+        "94ad6545f13317ac136e010ad2aa19cf8af0ac5a6c1b832833f209b065ba2c57"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "20b2c3b98774f57874bd47085726f101784a5d342d4c5def41bd31b5710dae31"
+        "854033ebca0f9953b3eafd32e9e50fb782227e4d05141c21c46e17dde4e9c012"
     );
 }

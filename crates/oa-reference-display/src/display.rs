@@ -120,6 +120,7 @@ impl Display {
                 scratch: &self.scratch,
                 on_map,
                 blockless: &self.symbol_only_targets,
+                sizes: &self.sizes,
             },
             id,
         );

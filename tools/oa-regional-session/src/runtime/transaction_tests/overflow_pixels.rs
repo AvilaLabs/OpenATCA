@@ -52,7 +52,7 @@ pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, ex
         .unwrap()
         .row(oa_display::status_strip::StatusStripRow::Safety(0))
         .unwrap();
-    assert_eq!(placement.size(), 8);
+    assert_eq!(placement.size(), 10);
     let planned = placement.bounds_for(expected).unwrap();
     assert_eq!(
         (row.bounds.x0, row.bounds.x1, row.bounds.y0),
@@ -77,7 +77,7 @@ pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, ex
     // The banner's right border is based on glyph width, which is slightly inside the
     // conservative padded character-cell box. Reproduce that deliberate border too.
     let glyph_width = i32::try_from(
-        i64::from(oa_display::core::font::text_width_units(expected.len())) * 8
+        i64::from(oa_display::core::font::text_width_units(expected.len())) * 10
             / i64::from(oa_display::core::font::CAP_HEIGHT),
     )
     .unwrap();
@@ -93,7 +93,7 @@ pub(super) fn assert_safety_text_pixels(session: &surveillance::Surveillance, ex
     oa_display::list::push_text(
         &mut reference,
         (placement.x_px() * 16, placement.y_px() * 16),
-        8,
+        10,
         oa_display::core::list::ALIGN_LEFT,
         oa_display::palette::ALERT,
         placement.layer(),

@@ -38,7 +38,7 @@ fn overflow_count(rows: &[surveillance::SurveillanceTextRow], text: &str) -> usi
 #[test]
 fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
     const FROZEN: &str = "PICTURE FROZEN, NO TRACK UPDATE - REPORT TO TECHNICIAN";
-    const WHOLE_PROFILE_WIDTH: u32 = 962;
+    const WHOLE_PROFILE_WIDTH: u32 = 1200;
     const MAX_SAFETY_ROW: &str = "CONFLICT ALERT DEGRADED: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64";
     let max_safety_bounds = oa_display::core::status_strip::regional_status_plan()
         .unwrap()
@@ -48,11 +48,11 @@ fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
         .unwrap();
     // INH is bounded by the real 64-entry inhibition table; this is the longest reachable row.
     assert_eq!(MAX_SAFETY_ROW.chars().count(), 119);
-    assert_eq!(6 + 119 * 8 + 4, WHOLE_PROFILE_WIDTH);
+    assert_eq!(6 + 119 * 10 + 4, WHOLE_PROFILE_WIDTH);
     assert_eq!(max_safety_bounds.x1, WHOLE_PROFILE_WIDTH as i32);
     let mut profile = overflow_profile(2).surveillance;
     profile.frame_width = WHOLE_PROFILE_WIDTH;
-    profile.frame_height = 356;
+    profile.frame_height = 360;
     profile.max_presentation_updates = 1;
     let required = oa_display::core::status_strip::regional_strip_minimum_width(
         oa_display::core::status_strip::RegionalStripProfile {
@@ -80,7 +80,7 @@ fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
     .expect("one pixel below the complete strip width is refused");
     assert_eq!(
         error,
-        "rendered regional strip requires width 962 px; profile width is 961"
+        "rendered regional strip requires width 1200 px; profile width is 1199"
     );
 
     let mut session = surveillance::surveillance_new_with_profile(
@@ -138,13 +138,13 @@ fn empty_first_scan_safety_text_fits_the_whole_profile_floor() {
 // REQ: OA-REG-019, OA-DSP-078
 #[test]
 fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
-    const WHOLE_PROFILE_WIDTH: u32 = 962;
+    const WHOLE_PROFILE_WIDTH: u32 = 1200;
     const DEGRADED: &str =
         "CONFLICT ALERT DEGRADED: BUDGET EXCEEDED - REPORT TO TECHNICIAN, WHOLE, COUNT 1, AGE 0S";
     let mut profile = overflow_profile(2);
     profile.surveillance.max_ca_work_per_frame = 1;
     profile.surveillance.frame_width = WHOLE_PROFILE_WIDTH;
-    profile.surveillance.frame_height = 356;
+    profile.surveillance.frame_height = 360;
     let required = oa_display::core::status_strip::regional_strip_minimum_width(
         oa_display::core::status_strip::RegionalStripProfile {
             max_data_blocks: profile.surveillance.max_tracks,
@@ -174,7 +174,7 @@ fn regional_runtime_first_fit_renders_real_ca_budget_degradation() {
     .expect("one pixel below the complete strip width is refused");
     assert_eq!(
         error,
-        "rendered regional strip requires width 962 px; profile width is 961"
+        "rendered regional strip requires width 1200 px; profile width is 1199"
     );
 
     let mut runtime = regional_new_with_profile(
@@ -500,8 +500,8 @@ fn mixed_grade_open_table_refusal_is_disclosed_by_runtime_notice() {
 
 // The smallest rendered canvas: the 280 px strip (the 244 px of the earlier alert rows plus the
 // 36 px of the final-monitor heading and overflow rows) plus the 76 px selection reserve.
-const COMPACT_WIDTH: u32 = 962;
-const COMPACT_HEIGHT: u32 = 356;
+const COMPACT_WIDTH: u32 = 1200;
+const COMPACT_HEIGHT: u32 = 360;
 // The shortened block's lowest row would meet the bottom caption at the minimum height, so the
 // declutter scene uses a canvas 36 px taller, as it did above the previous minimum.
 const DECLUTTER_HEIGHT: u32 = 392;
@@ -882,7 +882,7 @@ fn a_block_that_fits_only_shortened_is_counted_decluttered_and_drops_the_extra_r
     let runtime = &scene.runtime;
 
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
-    // The two 480 px candidates lie outside the 962 px frame, so their markers are off the map and
+    // The two 480 px candidates lie outside the 1200 px frame, so their markers are off the map and
     // counted as such; the other four are drawn.
     assert_eq!(rows.iter().filter(|row| row.text == "W").count(), 8);
     assert!(rows.iter().any(|row| row.text.contains(" OFF 2 ")));
@@ -1010,9 +1010,10 @@ fn spatial_low_altitude_batch(receipt_ns: i64, first_address: u32, count: usize)
     }
 }
 
-/// The band the alert lists take under the status strip on a frame this tall (172 px at size 10):
-/// the frames below are that much taller than the radar rectangles they were tuned for.
-const ALERT_BAND_AT_10_PX: u32 = 172;
+/// The band the alert lists take under the status strip on a frame this tall (172 px at size 10),
+/// and the 4 px the strip grew by when its safety rows went from 8 to 10 px (OA-DIF-030): the frames
+/// below are that much taller than the radar rectangles they were tuned for.
+const ALERT_BAND_AT_10_PX: u32 = 172 + 4;
 
 fn composed_overflow_runtime(frame_height: u32) -> RegionalRuntime {
     const TRACKS: usize = 130;

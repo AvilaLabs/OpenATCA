@@ -127,7 +127,8 @@ on GitHub on 17 Dec (landing 3845300).
 here. The SPARK thread ran the real hour on the development laptop (x86-64) in about 14 s, 3,600 cycles; the
 arm64 CI runner reports a wall time for the vectors, which is not a worst-case time and not the
 evaluation hardware. The frozen deadline of the evaluation platform stays open until a worst-case time is
-measured on that hardware.
+measured on that hardware. Decided 17 Dec 2026: no ARM board is bought for now, so this stays a
+recorded hole.
 
 ### Later increment: Ada/SPARK on ARM64 (the platform and the separate repository)
 

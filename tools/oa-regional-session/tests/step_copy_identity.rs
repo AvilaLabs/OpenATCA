@@ -51,6 +51,9 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // the full frame text of every frame on the base and on this change: only the frame hashes differ; every
 // track, alert, receipt, counter and warning is identical. The MSAW fixtures never show the notice and
 // are unchanged.
+// Every frame and pixel digest was re-recorded again (17 Dec 2026) for the status-strip safety row 8 -> 10 px for legibility (OA-DIF-030), frame 1200 x 604. Checked by dumping the full frame text of
+// every frame of the synthetic session and the synthetic MSAW session on the base and on this change: the only field that differs
+// is the picture's own hash (`frame_sha256`); every track, alert, receipt, counter and warning is identical.
 // The rows for the default profile were re-recorded on 3 Dec for the 12,288-track default.
 // Against the 32-track profile, two things moved and nothing else: the quarantine item id (the
 // receipt cutoff limit is its stride, so 9 * 256 became 9 * 8192) and `provenance_sha256` of the
@@ -79,27 +82,27 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // All frame digests and the two CLI frame-line digests were re-recorded again (row w5-03) for the two flight-statistics
 // counters the frame text prints (`feed_owner_changes`, `altitude_forms_not_carried`); every pixel digest and the image
 // digest of every CLI frame line are unchanged.
-const DEFAULT_FRAMES: &str = "df93678a0f2cf8f848d054627ff611c3c4a194c3c52c153aa591b4e467c33db8";
+const DEFAULT_FRAMES: &str = "9d6aed8b7df343b79921f94092496a5ff36f04eda2d37fd7b1e0175207e6bb70";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
 // that line the old value c2896995...5e99 comes back.
 const SMALL_DEFAULT_FRAMES: &str =
-    "376a6046cbd62eb5e3d891515c9bb1277204b30728b5dcb56d2938c8501dd1f0";
+    "0e230cc126d80e3bbd2096d6a0f8e0ef2016d6944480f8c8cca493f7ef72198c";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
 // that line the old value 8c431cc0...5730 comes back.
-const SMALL_MSAW_FRAMES: &str = "b83e9109fb0d5303563f8dcf26c74393445e258e2d666258e57e787d31bb8f81";
-const DEFAULT_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
+const SMALL_MSAW_FRAMES: &str = "df2f8e942b5d348e1bf3196bc0fcc195981acc3c07eb898f6389c5c451b60f9c";
+const DEFAULT_PIXELS: &str = "8a70410400536954df08053f48e3d82f4411cf33e21ab06503859e7e5bd9d33c";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
 // that line the old value c2896995...5e99 comes back.
-const PEAK_FRAMES: &str = "376a6046cbd62eb5e3d891515c9bb1277204b30728b5dcb56d2938c8501dd1f0";
-const PEAK_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
+const PEAK_FRAMES: &str = "0e230cc126d80e3bbd2096d6a0f8e0ef2016d6944480f8c8cca493f7ef72198c";
+const PEAK_PIXELS: &str = "8a70410400536954df08053f48e3d82f4411cf33e21ab06503859e7e5bd9d33c";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
 // that line the old value a26bdb8a...92f4 comes back.
-const HOUR_FRAMES: &str = "df93678a0f2cf8f848d054627ff611c3c4a194c3c52c153aa591b4e467c33db8";
-const HOUR_PIXELS: &str = "eeb3a342f17b1b338af1c72242ff333870587c7c1cf02d5e4333baa91614347f";
+const HOUR_FRAMES: &str = "9d6aed8b7df343b79921f94092496a5ff36f04eda2d37fd7b1e0175207e6bb70";
+const HOUR_PIXELS: &str = "8a70410400536954df08053f48e3d82f4411cf33e21ab06503859e7e5bd9d33c";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
 // that line the old value 680f6f4c...50ee comes back.
-const MSAW_FRAMES: &str = "8307ad843bf9b844b1b778e5a21424a81fa8bdde6af73fe4d970c95a9194e271";
-const MSAW_PIXELS: &str = "a427442ea6bcaaa8633af89de74b146a3e7f0ef67b8afe4f5687b2d0da252ade";
+const MSAW_FRAMES: &str = "ac67c5c8df0dbdfc4330b00d154c59a058f3ab974a497c35ef92600e40d022ed";
+const MSAW_PIXELS: &str = "2ef347540e3adc1d1743032b5a856027eaaeb212955a69cc0d38c89007b855cf";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame report the CLI writes prints `open_evicted: 0` in each
 // frame's conflict-alert counters, and the digest takes the report. With that one line cut from the
 // report the old values come back exactly (checked): 21bfe557...90bf (session) and c196f6f5...6e09 (msaw).
@@ -113,9 +116,9 @@ const MSAW_PIXELS: &str = "a427442ea6bcaaa8633af89de74b146a3e7f0ef67b8afe4f5687b
 // c9bd8bf50af889611ba40a6187020afa52da6f19c65b8b07dfb4b74b17abe7cb (msaw). The five frame digests above are
 // unchanged: their text is taken without the last 26 values of the array.
 const CLI_SESSION_FRAME_LINES: &str =
-    "4e9ded17a4e68c9ab8b4bb7ef5008a282e85244a400bd20c9c18a7e08035e8f1";
+    "96273b2cc78c7b0b17760007184efbfa9edf89293df44592334c0c22850085b9";
 const CLI_MSAW_FRAME_LINES: &str =
-    "e12a230da234462cf9bd478a63d655e4afcfe3d1662ea4271f34185324b810db";
+    "dc5466277c15fb573fafb41865a380ebe137e89fd428ec422916a762e96fa8ac";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

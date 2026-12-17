@@ -96,7 +96,7 @@ fn fixture_with(preset: Option<&str>, width: u32, height: u32) -> Fixture {
 }
 
 fn fixture() -> Fixture {
-    fixture_with(Some(PRESET), 962, 600)
+    fixture_with(Some(PRESET), 1200, 604)
 }
 
 /// A stationary report of aircraft `k` at 20,000 ft. Aircraft 2p and 2p+1 stand together, and
@@ -632,7 +632,7 @@ fn a_command_the_facility_policy_refuses_is_refused_with_its_reason_and_audited_
 #[test]
 fn the_preset_policy_decides_what_the_session_accepts() {
     let narrow = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=5000000000\nallow_military_group_suppression=false\n";
-    let mut f = fixture_with(Some(narrow), 962, 600);
+    let mut f = fixture_with(Some(narrow), 1200, 604);
     warm(&mut f.runtime);
     let refused = |f: &mut Fixture, request| {
         regional_alert_control(&mut f.runtime, &mut f.audit, &command(51, 5, request))
@@ -654,7 +654,7 @@ fn the_preset_policy_decides_what_the_session_accepts() {
     let ok = control(&mut f, &command(51, 5, pair_request(0, 5)));
     assert_eq!(ok.end_ns, 10 * S);
 
-    let mut dev = fixture_with(None, 962, 600);
+    let mut dev = fixture_with(None, 1200, 604);
     warm(&mut dev.runtime);
     let refusal = regional_alert_control(
         &mut dev.runtime,
@@ -798,9 +798,9 @@ fn spent_controls_do_not_fill_the_tables_in_a_long_session() {
 // Derivation: the strip text appears on the mode row, right-aligned, while a control is in force
 // or ended in the last minute, and is at most `NOTICE_MAX_CHARS` characters. The longest it can
 // be, 144 suppressions (128 pair and 16 group), 64 inhibits and 64 ended, is 40 characters; on the
-// 962 px minimum width the mode row's longest possible text (its 77-character reservation) ends at
-// 8 + 77 * 7 + 2 = 549 px, and the notice starts at 962 - 8 - 40 * 7 = 674 px, so the two
-// never meet. The strict helper then finds no overlap among every row actually drawn on a 962 px
+// 1200 px minimum width the mode row's longest possible text (its 77-character reservation) ends at
+// 8 + 77 * 7 + 2 = 549 px, and the notice starts at 1200 - 8 - 40 * 7 = 912 px, so the two
+// never meet. The strict helper then finds no overlap among every row actually drawn on a 1200 px
 // frame holding a suppression and an inhibit at once.
 // REQ: OA-CA-060, OA-DSP-097
 #[test]
@@ -829,7 +829,7 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
     assert_eq!(mode_right, 549);
     assert!(mode_row.bounds_for(&"W".repeat(78)).is_err());
     let notice_left = oa_display::core::font::text_block_bounds_px(
-        ((962 - 8) * 16, mode_row.y_px() * 16),
+        ((1200 - 8) * 16, mode_row.y_px() * 16),
         mode_row.size(),
         oa_display::core::list::ALIGN_RIGHT,
         longest.len(),
@@ -837,11 +837,11 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
         mode_row.pitch_px(),
     )
     .x0;
-    assert_eq!(notice_left, 962 - 8 - 40 * 7);
-    assert_eq!(notice_left, 674);
+    assert_eq!(notice_left, 1200 - 8 - 40 * 7);
+    assert_eq!(notice_left, 912);
     assert!(mode_right < notice_left, "{mode_right} {notice_left}");
 
-    let mut f = fixture_with(Some(PRESET), 962, 600);
+    let mut f = fixture_with(Some(PRESET), 1200, 604);
     warm(&mut f.runtime);
     control(&mut f, &command(51, 5, pair_request(1, 30)));
     control(&mut f, &command(51, 5, area_request(30)));
@@ -866,7 +866,7 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
         notice.bounds
     );
     // Anchored 8 px in from the edge (770), the padded bounds end 4 px past the anchor.
-    assert_eq!(notice.bounds.x1, 962 - 8 + 4);
+    assert_eq!(notice.bounds.x1, 1200 - 8 + 4);
     assert_eq!(notice.bounds.y0, mode.bounds.y0);
     assert_eq!(
         surveillance::surveillance_text_colour(&f.runtime.surveillance, &notice.text),
@@ -1008,7 +1008,7 @@ fn chained() -> Fixture {
 }
 
 fn chained_with(preset: &str) -> Fixture {
-    let mut f = fixture_with(Some(preset), 962, 600);
+    let mut f = fixture_with(Some(preset), 1200, 604);
     regional_set_entry_audit(
         &mut f.runtime,
         AlertControlAudit {

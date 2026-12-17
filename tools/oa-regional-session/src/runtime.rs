@@ -8959,7 +8959,7 @@ mod transaction_tests {
             .unwrap();
             if second == 3 {
                 assert_eq!(frame.surveillance.tracks.len(), 33);
-                assert_eq!(regional_pixels(&engine).unwrap().len(), 962 * 600 * 4);
+                assert_eq!(regional_pixels(&engine).unwrap().len(), 1200 * 604 * 4);
             }
         }
     }
@@ -9100,25 +9100,25 @@ mod transaction_tests {
     // REQ: OA-REG-019, OA-DSP-078
     #[test]
     fn rendered_profile_uses_shared_selection_height_and_first_fit_is_interactive() {
-        for height in [300, 355] {
+        for height in [300, 359] {
             let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
             profile.surveillance.frame_height = height;
             let error = try_runtime_with_profile(profile)
                 .err()
                 .expect("short rendered profile must refuse before accepting input");
             assert!(
-                error.contains("rendered selection requires frame height 356 px"),
+                error.contains("rendered selection requires frame height 360 px"),
                 "height {height} must refuse for the selection-height limit; got: {error}"
             );
         }
 
-        // Independent geometry oracle: 280 px plan inset + 34 px padded two-line block
-        // (two 15 px lines plus 4 px vertical padding) + 42 px bottom notice reserve = 356 px.
+        // Independent geometry oracle: 284 px plan inset + 34 px padded two-line block
+        // (two 15 px lines plus 4 px vertical padding) + 42 px bottom notice reserve = 360 px.
         // This does not derive the expected edge from the admission helper.
         let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
-        profile.surveillance.frame_height = 356;
+        profile.surveillance.frame_height = 360;
         let mut runtime = try_runtime_with_profile(profile)
-            .expect("first independently calculated 356 px fit is admitted");
+            .expect("first independently calculated 360 px fit is admitted");
         let frame = seed_low_altitude_population(&mut runtime);
         assert!(frame.surveillance.raster_rendered);
         let target = frame
@@ -9170,7 +9170,7 @@ mod transaction_tests {
     // REQ: OA-UI-022
     #[test]
     fn the_line_names_what_the_record_lacks_and_the_flight_it_no_longer_holds() {
-        let (mut runtime, identity) = followed_runtime(356);
+        let (mut runtime, identity) = followed_runtime(360);
         // The seeded flight has a callsign and no owner stated.
         assert_eq!(
             own_line(&runtime).as_deref(),
@@ -9227,7 +9227,7 @@ mod transaction_tests {
     // REQ: OA-UI-022
     #[test]
     fn a_stale_offer_shows_only_on_the_flight_it_was_made_for() {
-        let (mut runtime, identity) = followed_runtime(356);
+        let (mut runtime, identity) = followed_runtime(360);
         set_owner(&mut runtime, identity.gufi, "SECTOR1");
         let mine = u128::from_be_bytes(identity.gufi);
         let to = *b"SECTOR2\0";
@@ -9256,7 +9256,7 @@ mod transaction_tests {
     #[test]
     fn the_ownership_line_never_overlaps_the_selection_marker_at_minimum_and_default_sizes() {
         let default_height = DEFAULT_REGIONAL_RUN_PROFILE.surveillance.frame_height;
-        for height in [356, default_height] {
+        for height in [360, default_height] {
             let (mut runtime, identity) = followed_runtime(height);
             set_owner(&mut runtime, identity.gufi, "SECTOR1");
             let target = runtime
@@ -9292,7 +9292,7 @@ mod transaction_tests {
     fn msaw_family_fits_the_profile_edge_and_refuses_the_next_row() {
         let mut edge_profile = SMALL_EDGE_TEST_PROFILE;
         edge_profile.surveillance.max_tracks = 32;
-        edge_profile.surveillance.frame_width = 962;
+        edge_profile.surveillance.frame_width = 1200;
         let mut edge_runtime = try_runtime_with_profile(edge_profile)
             .expect("renderer-derived width edge admits the alert family");
         let edge_service = crate::msaw_bridge::regional_msaw_synthetic_for_profile(

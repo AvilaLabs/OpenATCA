@@ -130,6 +130,10 @@ pub struct ReportCounts {
     /// Conflict alerts not presented, by their grade (0 ungraded, 1 advisory, 2 caution, 3 warning).
     pub conflict_by_grade: [u64; 4],
     pub statuses_by_kind: [u64; 32],
+    /// Reports taken that state the smallest text drawn (minor 2), and of those the frames drawn
+    /// with text under a floor, one count per report (OA-DIF-030).
+    pub text_stated: u64,
+    pub text_below_floor_frames: u64,
 }
 
 /// The engine's account of the reports of one display.
@@ -184,6 +188,8 @@ impl ReportMonitor {
                 alerts_by_net: [0; 16],
                 conflict_by_grade: [0; 4],
                 statuses_by_kind: [0; 32],
+                text_stated: 0,
+                text_below_floor_frames: 0,
             },
         }
     }
@@ -308,6 +314,17 @@ impl ReportMonitor {
         }
         self.armed = true;
         self.counts.taken = self.counts.taken.saturating_add(1);
+        if let Some(text) = report.text {
+            self.counts.text_stated = self.counts.text_stated.saturating_add(1);
+            // A class of which no text was drawn is stated as 0 and is not under a floor.
+            let under = |tenths: u16, floor: u16| tenths != 0 && tenths < floor;
+            if under(text.quick_tenths, dif::TEXT_FLOOR_QUICK_TENTHS)
+                || under(text.other_tenths, dif::TEXT_FLOOR_OTHER_TENTHS)
+            {
+                self.counts.text_below_floor_frames =
+                    self.counts.text_below_floor_frames.saturating_add(1);
+            }
+        }
         let on_time = report.visible_ns.saturating_sub(sent.time_ns) <= RESPONSE_LIMIT_NS;
         let mut by_reason = [0u32; dif::REASONS];
         let mut severe = [0u32; dif::REASONS];

@@ -498,6 +498,65 @@ fn list_order(recording: &Recording) -> Verdict {
     )
 }
 
+fn text_size(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "text_size",
+        "the smallest text drawn subtends at least 24 arc minutes (read quickly) and 16 (other)",
+    );
+    let (mut frames, mut unstated, mut classes) = (0usize, 0usize, 0usize);
+    for a in answered(recording) {
+        let Some(report) = &a.report else { continue };
+        let Some(text) = report.text else {
+            unstated += 1;
+            continue;
+        };
+        frames += 1;
+        for (name, tenths, floor) in [
+            (
+                "read quickly",
+                text.quick_tenths,
+                dif::TEXT_FLOOR_QUICK_TENTHS,
+            ),
+            ("other", text.other_tenths, dif::TEXT_FLOOR_OTHER_TENTHS),
+        ] {
+            // A class the display drew no text of is stated as 0.
+            if tenths == 0 {
+                continue;
+            }
+            classes += 1;
+            if tenths < floor {
+                b.fail(
+                    a.run,
+                    format!(
+                        "the smallest {name} text is stated as {}.{} arc minutes, under {}.{}",
+                        tenths / 10,
+                        tenths % 10,
+                        floor / 10,
+                        floor % 10
+                    ),
+                );
+            }
+        }
+    }
+    if frames == 0 {
+        let why = if unstated > 0 {
+            "the reports are of minor version 0 or 1 and state no text size"
+        } else {
+            "no frame was answered by a report that reads"
+        };
+        return b.not_checkable(why.into());
+    }
+    if b.failures == 0 && classes == 0 {
+        return b.not_checkable(format!(
+            "the display stated no text drawn in {frames} frames, so no size was seen"
+        ));
+    }
+    b.verdict(
+        format!("the smallest text of {classes} classes in {frames} frames is at or over its minimum angle"),
+        "frames drawn with text under the minimum angle the display itself states",
+    )
+}
+
 fn message_keys(recording: &Recording) -> Verdict {
     let b = Builder::new(
         "message_keys",
@@ -663,6 +722,7 @@ pub fn evaluate(recording: &Recording) -> Vec<Verdict> {
         frame_digest(recording),
         visible_time(recording),
         list_order(recording),
+        text_size(recording),
         message_keys(recording),
         entries_well_formed(recording),
         entry_states_shown(recording),

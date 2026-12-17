@@ -891,8 +891,9 @@ frame of their feed has been fed (as the ADS-B table is).
   fit within the profile's minimum width.
 - **OA-DSP-097** Track-loss notices (`TRACKS NOT SHOWN`, `ALERT TRACK LOST`, `DATA BLOCK +<m>
   DECLUTTERED`) have their own strip row below the notice row, so no notice shares a row with
-  `NOT PROVIDED` or the data age. The row holds 119 characters, which fits the strip's 962-pixel
-  minimum width. The strip reserves the top 244 rows.
+  `NOT PROVIDED` or the data age. The row holds 119 characters, which fits the strip's 1,200-pixel
+  minimum width (at its 8 px size the row ends at 962 px). The strip reserves the top 284 rows (280 until the safety row
+  was raised from 8 to 10 px, OA-DIF-030).
 - **OA-DSP-098** A target whose flight plan is not shown although one claims it carries the tag
   `FP?`: two or more flights claim the address, the plan's identity does not match, or the lookup
   was refused. A target with no plan, a matched plan that is shown, or a matched plan that is not
@@ -1120,9 +1121,9 @@ frame of their feed has been fed (as the ADS-B table is).
   lowest such row, and again below any row it then reaches. The rows never move.
   - **Overlap rule.** A row is stood where the notice would be drawn when the ink of the row and of the notice overlap.
     The ink of a text row is its padded bounds less their 2 px margin on each side, so the padded boxes of the notice
-    and a row may touch or overlap while their ink stays apart. At 962 x 600 the notice's box touches the conflict list's
-    by 1 px with the ink 3 px apart. The status area's rows are 36 characters wide and reach in under the centred notice
-    on a frame narrower than about 1156 px, so the notice goes below them, and the least frame height keeps room for it
+    and a row may touch or overlap while their ink stays apart. Before the strip's minimum frame was 1,200 px wide (OA-DIF-030) the notice's box touched the conflict list's
+    by 1 px with the ink 3 px apart at 962 x 600. The status area's rows are 36 characters wide and reach in under the centred notice
+    on a frame narrower than about 1156 px, which the session no longer takes; where such a frame is drawn the notice goes below them, and the least frame height keeps room for it
     there (the status rows' end, 2 px, 2 px of padding, the unit's height and 2 px).
   - **Step line.** The notice is two lines drawn as one unit: the `SURVEILLANCE LOST` word at 24 px, unchanged, and
     `REPORT TO TECHNICIAN` directly under it at the banner's 12 px, centred on the same column, in the same alert
@@ -1134,7 +1135,7 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Refused entries.** A QUIT the console cannot honour is refused on the console row with its reason, and the session
     goes on. The same holds for the other limits of the console (OA-REG-082).
   - **Check.** Tests list every overlap of text, boxes and alert rings of different owners in worst-case frames from
-    962 x 600 to 1920 x 1080. No other text covers an alert in them.
+    1200 x 604 to 1920 x 1080. No other text covers an alert in them.
   - **Open.** A data block can be drawn over the stamp line, and an alert mark can stand under an alert list row. The
     first needs a change to two pinned pictures, so it waits for the owner.
 - **OA-DSP-125** The strip says when a hold needs the controller: on the track-loss row, after the `ALT` and `RTE` lines, in the
@@ -1191,7 +1192,7 @@ frame of their feed has been fed (as the ADS-B table is).
     stamp line, the raw display and the controller-tool and interaction rows) stay at today's sizes and are named here.
   - **Log.** The session's input log carries the profile as record 25, once before the first cutoff, so a replay gives the
     same frames.
-  - **Command line.** `--position-profile FILE` and `--frame-size WxH` (the session's own 962 x 600 frame when absent).
+  - **Command line.** `--position-profile FILE` and `--frame-size WxH` (the session's own 1200 x 604 frame when absent).
     A profile on a frame that cannot hold its rows is refused before the first frame. The position is applied through
     the log record when the run has a log; a replay takes it from the log and is given the same `--frame-size`.
   - **Open.** Only the stamp line stays at today's size; the alert lists, the pair label and the coast list follow the profile (OA-DSP-129).
@@ -1221,7 +1222,7 @@ frame of their feed has been fed (as the ADS-B table is).
     overlapped by an alert list, the notice, the stamp line or the status area. Entries and their order do not change
     with the size.
   - **Band.** When the radar rectangle left under the band would be at least 320 px tall (the height it has at
-    962 x 600 today), the two alert lists stand in a band of their own under the status strip, and the band is part of the
+    1200 x 604 today), the two alert lists stand in a band of their own under the status strip, and the band is part of the
     scope's top inset: the radar rectangle, its centre and its range begin under it, so no list row stands on traffic
     and no traffic element is drawn in the band. The band is reserved whether or not a list has rows, so the picture
     does not move when an alert opens. Its height is the list margin (8 px), the ten rows of the longer list at the row
@@ -1235,7 +1236,7 @@ frame of their feed has been fed (as the ADS-B table is).
     the terrain list's heading and eight rows), with its width (two columns of 38 characters) and height. The coast
     list, full (ten rows), has a row kind of its own, last in the check, with its width (8 px and 14 characters) and the
     bottom of its tenth row under the strip. A frame that cannot hold them is refused at startup, naming the row, instead of a list being cut at run time. At today's sizes the
-    962 x 600 frame holds the lists; the frame as a whole still fails first on the legend strip, as before.
+    1200 x 604 frame holds the lists; the frame as a whole still fails first on the legend strip, as before.
   - **Same rows.** The same alerts are listed in the same order at every size; nothing is dropped or cut for the size.
   - **Open.** Only the stamp line stays at 12 px.
 
@@ -2580,3 +2581,21 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
 - **OA-DIF-029** The reference display built from an adaptation as bytes and a plain description of the scope
   (`oa_reference_display::display::Display`) draws and reports each frame of the kit's scenarios as the display hosted in the
   session's scope state does: the same report items and the same list rows.
+- **OA-DIF-030** A report of minor 2 states, after the rows of minor 1, the smallest text the display drew in the frame:
+  for the text read quickly (data blocks and alert rows) and for all other text, the angle it subtends at the position's
+  viewing distance in tenths of an arc minute, 0 for a class the display drew no text of. A report that states them states
+  its rows, possibly none. A report of minor 0 or 1 is read as before and states no text; a report of minor 2 is refused by
+  a named reason for sizes that do not fit its bytes or bytes after them, and a higher minor is read as minor 2 with its
+  extra bytes skipped. The floors are 24.0 arc minutes for text read quickly and 16.0 for all other text
+  (FAA-HF-STD-010A 5.6.3.2 and 5.6.3.1). The engine counts the reports taken that state the sizes (`text_stated`) and, of
+  those, the frames drawn with text under a floor (`text_below_floor_frames`), one count for each report taken, whatever
+  its time, and acts on nothing else. The engine cannot see a pixel: the angle is the display's own statement from its
+  pixel pitch and the viewing distance it was set up for, so a display that states a larger angle than it draws defeats
+  the count. The reference display states its sizes against 350 um pixels seen from 500 mm (the scope's default profile). Its
+  smallest text read quickly was the 8 px safety row of the status strip, 19.3 minutes there, under the floor, so the row
+  was raised to 10 px (24.1 minutes, with its pitch from 12 to 14 px), which widens the strip's minimum frame from 962 to
+  1,200 px and raises the frame's least height from 600 to 604 px; the session's default frame is 1200 x 604.
+- **OA-DIF-031** The conformance kit's check `text_size` reads the sizes of the reports of minor 2 and fails a frame in
+  which either class is stated under its floor (OA-DIF-030), naming the class and the size; a class stated as 0 is not
+  checked, and a run whose reports are of minor 0 or 1, or state no text in any frame, is not checkable and says why. The
+  kit's floors are the interface crate's, which the engine counts against.

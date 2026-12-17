@@ -124,6 +124,108 @@ fn the_default_profile_keeps_every_size_the_scope_draws_today() {
     assert_eq!(block_style(&DEFAULT_PROFILE, BASE_STYLE), Ok(BASE_STYLE));
 }
 
+// Derivation: 10 px at 350 um and 500 mm is 3,500 um, which is 7,000 parts per million of the
+// distance, 24.06 arc minutes (3,437.7 minutes to the radian), so 241 tenths rounded; 7 px is 2,450 um, 4,900
+// ppm, 16.84 minutes, so 168 tenths. The arc tangent gives the same to under a tenth of a tenth at
+// these sizes, which the loop asserts at several profiles.
+// REQ: OA-DIF-030
+#[test]
+fn the_angle_of_a_size_in_tenths_of_a_minute_is_the_arc_tangent_to_a_tenth() {
+    let p = prof(350, 500);
+    assert_eq!(angle_tenths(&p, 10), 241);
+    assert_eq!(angle_tenths(&p, 7), 168);
+    assert_eq!(angle_tenths(&p, 0), 0);
+    for (pitch, dist) in [
+        (250u16, 600u16),
+        (350, 500),
+        (150, 900),
+        (500, 1200),
+        (50, 300),
+    ] {
+        let p = prof(pitch, dist);
+        for px in 5..=30u8 {
+            let want = arcmin(u32::from(px), pitch, dist) * 10.0;
+            let got = f64::from(angle_tenths(&p, px));
+            assert!(
+                (got - want).abs() <= 0.6,
+                "{pitch} {dist} {px}: {got} {want}"
+            );
+        }
+    }
+    // The largest a profile and a byte give, 255 px of 1,000 um at 300 mm (850,000 ppm), fits the field.
+    assert_eq!(angle_tenths(&prof(1000, 300), 255), 29_220);
+}
+
+// Derivation: every style is given 20 px and one is lowered at a time; the class of the style
+// then holds the lowered size as its smallest and the other class holds 20, so each of the twenty
+// styles is in the class `text_sizes` holds it to (eight read quickly, twelve other).
+// REQ: OA-DIF-030
+#[test]
+fn the_smallest_size_of_a_class_is_the_smallest_of_the_styles_held_to_it() {
+    let t = TEXT_SIZES_TODAY;
+    // The safety row of the status strip was 8 px, 5,600 ppm at the default profile's 500 mm, 19.3
+    // minutes against 24; it is 10 px now (OA-DIF-030), so every style meets its class there.
+    assert_eq!(t.smallest(TextClass::ReadQuickly), 10);
+    assert_eq!(t.smallest(TextClass::Other), 7);
+    let d = DEFAULT_PROFILE;
+    assert_eq!(angle_tenths(&d, 8), 193);
+    assert!(
+        u32::from(t.smallest(TextClass::ReadQuickly)) >= required_px(&d, TextClass::ReadQuickly)
+    );
+    assert!(u32::from(t.smallest(TextClass::Other)) >= required_px(&d, TextClass::Other));
+    // Raising one style of a class over the rest moves nothing; lowering it moves its class only.
+    let lowered = |edit: &dyn Fn(&mut TextSizes)| {
+        let mut x = TextSizes {
+            block: 20,
+            traffic_notice: 20,
+            banner: 20,
+            safety_label: 20,
+            note: 20,
+            strip_note: 20,
+            surveillance_lost: 20,
+            ca_status: 20,
+            map_label: 20,
+            legend: 20,
+            hidden_legend: 20,
+            ownership: 20,
+            status_area: 20,
+            strip_mode: 20,
+            strip_alert: 20,
+            strip_safety: 20,
+            strip_notice: 20,
+            alert_list: 20,
+            pair_label: 20,
+            coast_list: 20,
+        };
+        edit(&mut x);
+        (
+            x.smallest(TextClass::ReadQuickly),
+            x.smallest(TextClass::Other),
+        )
+    };
+    assert_eq!(lowered(&|_| {}), (20, 20));
+    assert_eq!(lowered(&|x| x.block = 3), (3, 20));
+    assert_eq!(lowered(&|x| x.banner = 4), (4, 20));
+    assert_eq!(lowered(&|x| x.surveillance_lost = 5), (5, 20));
+    assert_eq!(lowered(&|x| x.ca_status = 6), (6, 20));
+    assert_eq!(lowered(&|x| x.strip_safety = 7), (7, 20));
+    assert_eq!(lowered(&|x| x.alert_list = 8), (8, 20));
+    assert_eq!(lowered(&|x| x.pair_label = 9), (9, 20));
+    assert_eq!(lowered(&|x| x.coast_list = 10), (10, 20));
+    assert_eq!(lowered(&|x| x.traffic_notice = 3), (20, 3));
+    assert_eq!(lowered(&|x| x.safety_label = 4), (20, 4));
+    assert_eq!(lowered(&|x| x.note = 5), (20, 5));
+    assert_eq!(lowered(&|x| x.strip_note = 6), (20, 6));
+    assert_eq!(lowered(&|x| x.map_label = 7), (20, 7));
+    assert_eq!(lowered(&|x| x.legend = 8), (20, 8));
+    assert_eq!(lowered(&|x| x.hidden_legend = 9), (20, 9));
+    assert_eq!(lowered(&|x| x.ownership = 10), (20, 10));
+    assert_eq!(lowered(&|x| x.status_area = 11), (20, 11));
+    assert_eq!(lowered(&|x| x.strip_mode = 12), (20, 12));
+    assert_eq!(lowered(&|x| x.strip_alert = 13), (20, 13));
+    assert_eq!(lowered(&|x| x.strip_notice = 14), (20, 14));
+}
+
 #[test]
 fn a_size_is_raised_to_the_need_never_lowered_and_refused_above_255() {
     let x = prof(250, 600);
@@ -699,22 +801,19 @@ fn with_no_profile_every_size_is_todays_constant_by_number() {
             t.strip_safety,
             t.strip_notice,
         ],
-        [10, 12, 12, 10, 12, 7, 24, 12, 12, 12, 9, 10, 10, 7, 10, 8, 8]
+        [10, 12, 12, 10, 12, 7, 24, 12, 12, 12, 9, 10, 10, 7, 10, 10, 8]
     );
 }
 
+// Derivation: the safety row of the status strip was 8 px, which at the default profile is 19.3
+// arc minutes against the 24 the quick class holds it to (OA-DIF-030); it is 10 px now, so the
+// default profile raises no size: every size it gives is today's.
 // REQ: OA-DSP-122
 #[test]
-fn with_the_default_profile_only_the_strip_safety_row_changes() {
-    let none = text_sizes(None).unwrap();
-    let def = text_sizes(Some(&DEFAULT_PROFILE)).unwrap();
-    assert_eq!(def.strip_safety, 10, "read quickly: 10 px at the default");
+fn the_default_profile_raises_no_size_because_every_size_already_meets_its_class() {
     assert_eq!(
-        TextSizes {
-            strip_safety: 8,
-            ..def
-        },
-        none
+        text_sizes(Some(&DEFAULT_PROFILE)).unwrap(),
+        text_sizes(None).unwrap()
     );
 }
 
@@ -825,7 +924,7 @@ fn the_strip_row_pitches_are_todays_at_todays_sizes_and_follow_at_17_px() {
     let pitch = |p: &oa_display::status_strip::RegionalStatusPlan, r| p.row(r).unwrap().pitch_px();
     assert_eq!(pitch(&today, R::Mode), 14);
     assert_eq!(pitch(&today, R::MsawHeading), 14);
-    assert_eq!(pitch(&today, R::Safety(0)), 12);
+    assert_eq!(pitch(&today, R::Safety(0)), 14);
     assert_eq!(pitch(&today, R::DataBlockOmitted), 10);
     assert_eq!(pitch(&today, R::TrackLoss), 10);
     assert_eq!(pitch(&today, R::Console(0)), 9);

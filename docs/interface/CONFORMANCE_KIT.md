@@ -122,6 +122,7 @@ A failure is followed by the examples that name it (the scenario, the frame, the
 | `frame_digest` | the report names the frame the kit sent, by its digest | pass |
 | `visible_time` | the frame is visible within 250 ms of being handed over, at the 95th percentile of the frames played: by the kit's own clock around `present`, and by the times the reports state | pass |
 | `list_order` | the rows of each list keep the published order | pass |
+| `text_size` | the smallest text drawn subtends at least 24.0 arc minutes (read quickly) and 16.0 (other), as the display states it | pass |
 | `message_keys` | every text shown is keyed by its message number | not checkable |
 | `entries_well_formed` | the request the display builds is well formed and is the entry the kit made, and so is every request in a reply | pass |
 | `entry_states_shown` | the display shows each entry's state | not checkable |
@@ -135,6 +136,14 @@ exception is a run of ties: an alert with the `tie` byte set ties with the one b
 display may put either first. A row that is not an alert of its list, an alert shown twice, and an
 alert that has a row and is also reported list full are failures. A display that writes a report of minor
 0 states no rows, and the check says it is not checkable.
+
+**Text size.** A report of minor 2 states the smallest text the display drew, for the text read quickly and for all
+other text, as the angle at the position's viewing distance in tenths of an arc minute
+(`PRESENTATION_REPORT.md`, section 2.3). The floors are 24.0 and 16.0 arc minutes (FAA-HF-STD-010A 5.6.3.2 and 5.6.3.1),
+the same the engine counts against. A frame in which either class is stated under its floor is a failure, and the
+example names the class and the size. A class stated as 0 is not checked. The figure is the display's own: the kit
+cannot see a pixel, so it cannot tell a display that states a larger angle than it draws. A display that writes a report
+of minor 0 or 1, or states no text in any frame, is not checkable, and the check says so.
 
 **The time.** The kit reads its own clock before it calls `present` and after, so the time is of the
 whole call, and it compares the time the report states (`visible_ns` against the frame's

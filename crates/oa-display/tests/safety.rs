@@ -132,11 +132,11 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
     )
     .unwrap();
     assert_eq!(stats.banner_lines, 2);
-    // Independent geometry: safety rows are anchored at 160px and 176px; the 8px font has
-    // 12px pitch and 2px padding, so the reserved box spans y=158px through y=189px inclusive.
+    // Independent geometry: safety rows are anchored at 160px and 178px; the 10px font has
+    // 14px pitch and 2px padding, so the reserved box spans y=158px through y=193px inclusive.
     // Display-list coordinates use sixteenths of a pixel.
     assert_eq!(exact.rects.y0.as_slice(), &[158 * 16]);
-    assert_eq!(exact.rects.y1.as_slice(), &[189 * 16]);
+    assert_eq!(exact.rects.y1.as_slice(), &[193 * 16]);
     assert_eq!(
         exact.texts.y,
         [
@@ -160,7 +160,7 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
     .unwrap();
     assert_eq!(stats.banner_lines, 2);
     assert_eq!(longer_band.rects.y0.as_slice(), &[158 * 16]);
-    assert_eq!(longer_band.rects.y1.as_slice(), &[189 * 16]);
+    assert_eq!(longer_band.rects.y1.as_slice(), &[193 * 16]);
 
     let mut short = list_new(safety_caps()).unwrap();
     let before = short.clone();
@@ -175,7 +175,7 @@ fn reserved_safety_band_accepts_its_exact_two_row_minimum_only() {
     assert_eq!(short, before);
 }
 
-// The 962px shared value is a conservative formatter envelope, not an observed producer maximum.
+// The 1,200 px shared value is a conservative formatter envelope, not an observed producer maximum.
 // This CA report uses the longest legal reason and maximum formatter fields through public APIs.
 // REQ: OA-DSP-078
 #[test]
@@ -229,14 +229,14 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         .unwrap()
         .bounds_for(expected)
         .unwrap();
-    // Independent fixed-cell geometry: x=8, 119 cells at 8px, and 2px right padding.
-    assert_eq!((bounds.x0, bounds.x1), (6, 962));
+    // Independent fixed-cell geometry: x=8, 119 cells at 10px, and 2px right padding.
+    assert_eq!((bounds.x0, bounds.x1), (6, 1200));
     let feeds: [FeedStatus; 0] = [];
-    let projection = projection_new(ORD.0, ORD.1, 20.0, 962, 600, plan.top_inset_px()).unwrap();
+    let projection = projection_new(ORD.0, ORD.1, 20.0, 1200, 600, plan.top_inset_px()).unwrap();
     let spec = FrameSpec {
-        width: 962,
+        width: 1200,
         height: 600,
-        stride: 962 * 4,
+        stride: 1200 * 4,
     };
     for (newest_track_ns, slot, expected_lines) in
         [(Some(NOW - S), 0usize, 1u32), (None, 1usize, 2u32)]
@@ -265,10 +265,10 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         assert_eq!(list.texts.x[index], 8 * 16);
         assert_eq!(
             list.texts.y[index],
-            if slot == 0 { 160 * 16 } else { 176 * 16 }
+            if slot == 0 { 160 * 16 } else { 178 * 16 }
         );
-        assert_eq!(list.texts.size[index], 8);
-        assert_eq!(row.bounds_for(&rendered[index]).unwrap().x1, 962);
+        assert_eq!(list.texts.size[index], 10);
+        assert_eq!(row.bounds_for(&rendered[index]).unwrap().x1, 1200);
 
         let mut pixels = vec![0; frame_len(&spec)];
         rasterize(&list, &spec, &mut pixels).unwrap();
@@ -285,7 +285,7 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
         push_text(
             &mut text_only,
             (8 * 16, row.y_px() * 16),
-            8,
+            10,
             ALIGN_LEFT,
             pal::ALERT,
             LAYER_BANNER,
@@ -302,7 +302,7 @@ fn longest_lawful_degraded_row_fits_both_reserved_safety_placements() {
             "pixel crop must exclude the lower outline"
         );
         // Compare the last glyph cell within the outline-free row pitch.
-        let glyph_start = 8 + (rendered[index].chars().count() - 1) * 8;
+        let glyph_start = 8 + (rendered[index].chars().count() - 1) * 10;
         let border_x = usize::try_from(list.rects.x1[0] / 16).unwrap();
         assert!(
             glyph_start + 6 < border_x,
@@ -382,14 +382,14 @@ fn reserved_banner_keeps_first_lost_feed_visible_before_its_overflow_summary() {
         ]
     );
     assert_eq!(list.texts.x, [8 * 16, 8 * 16]);
-    assert_eq!(list.texts.y, [160 * 16, 176 * 16]);
+    assert_eq!(list.texts.y, [160 * 16, 178 * 16]);
     assert_eq!(list.rects.x0, [6 * 16]);
     assert_eq!(list.rects.y0, [158 * 16]);
     // The widest line, `FEED FLIGHT LOST - REPORT TO TECHNICIAN, AGE 2.0S`, is 49 characters:
-    // 8 + 49 * 8 - 1 = 399.
-    assert_eq!(list.rects.x1, [399 * 16]);
-    // Second row176 + line pitch12 + padding2 - inclusive edge1 =189px.
-    assert_eq!(list.rects.y1, [189 * 16]);
+    // 8 + 49 * 10 - 2 = 496 (the last glyph's advance has its own side gap).
+    assert_eq!(list.rects.x1, [496 * 16]);
+    // Second row178 + line pitch14 + padding2 - inclusive edge1 =193px.
+    assert_eq!(list.rects.y1, [193 * 16]);
 
     // Raster output retains the independently pinned banner border and opaque interior.
     let spec = FrameSpec {

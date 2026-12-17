@@ -15,9 +15,21 @@ use alloc::vec::Vec;
 pub const REPORT_MAGIC: [u8; 4] = *b"OAPR";
 /// The report major version this crate writes and reads.
 pub const REPORT_MAJOR: u16 = 1;
-/// The report minor version this crate writes when the report states its list rows; a higher minor
-/// is read and its extra bytes after the rows are skipped. A report of minor 0 has the items only.
+/// The report minor version this crate writes when the report states its list rows; a report of
+/// minor 0 has the items only.
 pub const REPORT_MINOR: u16 = 1;
+/// The report minor version of a report that also states the smallest text it drew (section 2.3
+/// of the specification); a higher minor is read and its extra bytes after the text are skipped.
+pub const REPORT_MINOR_TEXT: u16 = 2;
+/// Bytes of the text sizes (minor 2): two `u16`.
+pub const REPORT_TEXT_LEN: usize = 4;
+/// The smallest angle, in tenths of an arc minute, that text read quickly (data blocks and alert
+/// rows) may subtend at the viewing distance of the position: 24 minutes, FAA-HF-STD-010A 5.6.3.2.
+/// The engine counts a report that states less (OA-DIF-030) and the conformance kit fails one;
+/// neither can see a pixel, so the figure compared is the display's own statement.
+pub const TEXT_FLOOR_QUICK_TENTHS: u16 = 240;
+/// The same for all other text: 16 minutes, FAA-HF-STD-010A 5.6.3.1.
+pub const TEXT_FLOOR_OTHER_TENTHS: u16 = 160;
 /// Bytes of the fixed part: magic, versions, length, display sequence, position, frame digest,
 /// time visible and item count.
 pub const REPORT_HEADER_LEN: usize = 66;
@@ -30,8 +42,11 @@ pub const REPORT_ROW_LEN: usize = 3;
 /// Most list rows a report may hold (minor 1): more than the lists of a display have room for.
 pub const REPORT_ROWS_MAX: usize = 256;
 /// Most bytes a report may hold.
-pub const REPORT_MAX_LEN: usize =
-    REPORT_HEADER_LEN + REPORT_ITEMS_MAX * REPORT_ITEM_LEN + 2 + REPORT_ROWS_MAX * REPORT_ROW_LEN;
+pub const REPORT_MAX_LEN: usize = REPORT_HEADER_LEN
+    + REPORT_ITEMS_MAX * REPORT_ITEM_LEN
+    + 2
+    + REPORT_ROWS_MAX * REPORT_ROW_LEN
+    + REPORT_TEXT_LEN;
 
 /// `ReportRow::list`: the conflict list, which holds the conflict pairs and then the mode C
 /// intruder pairs.
@@ -92,6 +107,18 @@ pub struct ReportRow {
     pub index: u16,
 }
 
+/// The smallest text a display drew in the frame, as the angle it subtends at the viewing distance
+/// of the position, in tenths of an arc minute (minor 2). The display works the angle out from its
+/// own pixel pitch and the distance it was set up for; the engine takes the figure as stated.
+/// A class the display drew no text of is 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReportText {
+    /// Text read quickly: data blocks and alert rows.
+    pub quick_tenths: u16,
+    /// All other text.
+    pub other_tenths: u16,
+}
+
 /// One presentation report.
 // A7.2: cold struct, one per frame, reserved at start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -111,6 +138,10 @@ pub struct PresentationReport {
     /// The rows of the lists the display shows, each list top row first, the conflict list before
     /// the terrain list. Empty unless `rows_stated`.
     pub rows: Vec<ReportRow>,
+    /// The smallest text the display drew (minor 2). `None` in a report of minor 0 or 1, which
+    /// states none: a reader is told the display did not say. A report that states it states its
+    /// rows (possibly none), as minor 2 holds minor 1's.
+    pub text: Option<ReportText>,
 }
 
 /// Why a report was refused, on writing or on reading.
@@ -134,13 +165,17 @@ pub enum ReportError {
     BadReason { reason: u8 },
     /// Items not in strictly ascending order of section, then index.
     ItemsOutOfOrder,
-    /// Bytes after the items in a report of minor version 0, or after the rows in minor 1.
+    /// Bytes after the items in a report of minor version 0, after the rows in minor 1, or after the
+    /// text sizes in minor 2.
     TrailingBytes,
     /// A report of minor 1 or more with no room for its row count, a row count over the limit, or
     /// rows that do not fit the bytes.
     RowsTruncated,
     /// A row whose list is neither [`ROW_LIST_CONFLICT`] nor [`ROW_LIST_TERRAIN`].
     BadRowList { list: u8 },
+    /// A report of minor 2 or more with no room for its text sizes, or a report that states text
+    /// sizes without stating its rows.
+    TextTruncated,
 }
 
 impl ReportError {
@@ -159,6 +194,7 @@ impl ReportError {
             ReportError::TrailingBytes => "report_trailing_bytes",
             ReportError::RowsTruncated => "report_rows_truncated",
             ReportError::BadRowList { .. } => "report_bad_row_list",
+            ReportError::TextTruncated => "report_text_truncated",
         }
     }
 }
@@ -195,6 +231,9 @@ pub fn check_report(report: &PresentationReport) -> Result<(), ReportError> {
     if report.rows.len() > REPORT_ROWS_MAX {
         return Err(ReportError::RowsTruncated);
     }
+    if report.text.is_some() && !report.rows_stated {
+        return Err(ReportError::TextTruncated);
+    }
     for row in &report.rows {
         if row.list != ROW_LIST_CONFLICT && row.list != ROW_LIST_TERRAIN {
             return Err(ReportError::BadRowList { list: row.list });
@@ -210,11 +249,20 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
     let start = out.len();
     out.extend_from_slice(&REPORT_MAGIC);
     out.extend_from_slice(&REPORT_MAJOR.to_le_bytes());
-    let minor = if report.rows_stated { REPORT_MINOR } else { 0 };
+    let minor = if report.text.is_some() {
+        REPORT_MINOR_TEXT
+    } else if report.rows_stated {
+        REPORT_MINOR
+    } else {
+        0
+    };
     out.extend_from_slice(&minor.to_le_bytes());
     let mut len = REPORT_HEADER_LEN + report.items.len() * REPORT_ITEM_LEN;
     if report.rows_stated {
         len += 2 + report.rows.len() * REPORT_ROW_LEN;
+    }
+    if report.text.is_some() {
+        len += REPORT_TEXT_LEN;
     }
     out.extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
     out.extend_from_slice(&report.display_seq.to_le_bytes());
@@ -248,6 +296,10 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
             out.push(row.list);
             out.extend_from_slice(&row.index.to_le_bytes());
         }
+    }
+    if let Some(text) = &report.text {
+        out.extend_from_slice(&text.quick_tenths.to_le_bytes());
+        out.extend_from_slice(&text.other_tenths.to_le_bytes());
     }
     debug_assert_eq!(out.len() - start, len);
     Ok(())
@@ -286,6 +338,7 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
     out.items.clear();
     out.rows.clear();
     out.rows_stated = false;
+    out.text = None;
     if bytes.len() < REPORT_HEADER_LEN {
         return Err(E::TooShort);
     }
@@ -341,6 +394,15 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
         if rows_end != bytes.len() && minor == 1 {
             return Err(E::TrailingBytes);
         }
+        if minor >= REPORT_MINOR_TEXT {
+            let text_end = rows_end + REPORT_TEXT_LEN;
+            if text_end > bytes.len() {
+                return Err(E::TextTruncated);
+            }
+            if text_end != bytes.len() && minor == REPORT_MINOR_TEXT {
+                return Err(E::TrailingBytes);
+            }
+        }
         out.rows_stated = true;
         for _ in 0..count {
             let row = (|| {
@@ -351,6 +413,12 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
             })()
             .ok_or(E::RowsTruncated)?;
             out.rows.push(row);
+        }
+        if minor >= REPORT_MINOR_TEXT {
+            out.text = Some(ReportText {
+                quick_tenths: r.u16().ok_or(E::TextTruncated)?,
+                other_tenths: r.u16().ok_or(E::TextTruncated)?,
+            });
         }
     }
     check_report(out)

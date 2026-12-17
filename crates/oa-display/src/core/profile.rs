@@ -52,7 +52,8 @@ pub enum ProfileError {
 }
 
 /// The reference profile: 350 um at 500 mm, at which the scope's existing sizes already meet
-/// their minimums (10 px is 24.07 arc minutes, 7 px is 16.8). No real display is claimed.
+/// their minimums (10 px is 24.07 arc minutes, 7 px is 16.8). The safety row of the status strip was
+/// 8 px until it was raised to 10 to meet the quick minimum (OA-DIF-030). No real display is claimed.
 pub const DEFAULT_PROFILE: PositionProfile = PositionProfile {
     pitch_um: 350,
     distance_mm: 500,
@@ -158,6 +159,56 @@ pub struct TextSizes {
     pub pair_label: u8,
     /// The rows of the coast list; read quickly.
     pub coast_list: u8,
+}
+
+impl TextSizes {
+    /// The smallest size, pixels, among the styles held to `class`: the classes of [`text_sizes`].
+    pub fn smallest(&self, class: TextClass) -> u8 {
+        let quick = [
+            self.block,
+            self.banner,
+            self.surveillance_lost,
+            self.ca_status,
+            self.strip_safety,
+            self.alert_list,
+            self.pair_label,
+            self.coast_list,
+        ];
+        let other = [
+            self.traffic_notice,
+            self.safety_label,
+            self.note,
+            self.strip_note,
+            self.map_label,
+            self.legend,
+            self.hidden_legend,
+            self.ownership,
+            self.status_area,
+            self.strip_mode,
+            self.strip_alert,
+            self.strip_notice,
+        ];
+        let sizes: &[u8] = match class {
+            TextClass::ReadQuickly => &quick,
+            TextClass::Other => &other,
+        };
+        sizes.iter().copied().min().unwrap_or(0)
+    }
+}
+
+/// Arc minutes times ten per part per million of twice the tangent of half the angle: 3,437.747
+/// arc minutes to the radian, over 1e6, times ten, rounded to 0.034377.
+const TENTHS_PER_PPM_E6: u64 = 34_377;
+
+/// The angle a glyph of `px` pixels subtends at the profile's viewing distance, in tenths of an
+/// arc minute, rounded to the nearest (the most a profile and a byte give is 29,220, so it fits). The same small-angle step as
+/// [`QUICK_PPM`] and [`OTHER_PPM`] (twice the tangent of half the angle taken as the angle), which
+/// at the 16 to 24 minutes the minimums are is exact to a millionth.
+pub fn angle_tenths(p: &PositionProfile, px: u8) -> u16 {
+    // height_um * 1000 / distance_mm is the same ppm the minimums are given in.
+    let ppm = u64::from(px) * u64::from(p.pitch_um) * 1000 / u64::from(p.distance_mm);
+    let tenths = (ppm * TENTHS_PER_PPM_E6 + 500_000) / 1_000_000;
+    u16::try_from(tenths).unwrap_or(u16::MAX)
 }
 
 /// A pitch or an anchor offset that follows its text size: `base + (size - base_size) * 7 / 6`

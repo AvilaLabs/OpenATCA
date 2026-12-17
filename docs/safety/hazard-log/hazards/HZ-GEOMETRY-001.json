@@ -76,7 +76,8 @@
     "OA-MATH-039",
     "OA-RWY-014",
     "OA-DSP-120",
-    "OA-FLT-060"
+    "OA-FLT-060",
+    "OA-DIS-034"
   ],
   "source_refs": [
     {
@@ -86,6 +87,10 @@
     {
       "document": "docs/requirements/safety-nets.md",
       "locator": "OA-RWY-014"
+    },
+    {
+      "document": "docs/requirements/dissimilar.md",
+      "locator": "OA-DIS-034"
     }
   ],
   "verification_refs": [
@@ -433,6 +438,11 @@
       "requirement_id": "OA-FLT-060",
       "file": "crates/oa-route-conform/tests/geometry.rs",
       "test_name": "seeded_sweep_of_2500_cases_against_the_sampling_reference"
+    },
+    {
+      "requirement_id": "OA-DIS-034",
+      "file": "tools/oa-dis-compare/tests/live.rs",
+      "test_name": "the_wall_second_line_carries_the_running_count_of_positions_over_the_gate"
     }
   ],
   "proof_refs": [

@@ -40,4 +40,5 @@ PresentationReport {
     items: [],
     rows_stated: false,
     rows: [],
+    text: None,
 }

@@ -160,6 +160,8 @@ fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
 // Re-recorded again for the feed owner change and the altitude form not carried (row w5-03): the frame text prints the
 // flight statistics, which gained two counters (`feed_owner_changes`, `altitude_forms_not_carried`); only the evidence
 // digests move, and the log and the audit chain do not (checked).
+// Re-recorded again (17 Dec 2026) for the status-strip safety row 8 -> 10 px for legibility (OA-DIF-030), frame 1200 x 604: the evidence digests hash the picture, which moves; the log and the audit chain
+// do not (checked).
 // REQ: OA-REG-097
 #[test]
 fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_moved() {
@@ -169,7 +171,7 @@ fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_mo
         owned(&[
             audit,
             ("run.log", "c30bcd7739b862cb"),
-            ("run.log.evidence", "ac050ed085262915"),
+            ("run.log.evidence", "e4b48c28e82edf4d"),
         ])
     );
     assert_eq!(
@@ -177,8 +179,8 @@ fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_mo
         owned(&[
             audit,
             ("evidence-000005.gz", "458c5a203299dd32"),
-            ("evidence-000006.gz", "32fb00ac2282cb53"),
-            ("evidence-000007.gz", "d3557622fb114ccd"),
+            ("evidence-000006.gz", "c5d18533716cc7c4"),
+            ("evidence-000007.gz", "d41729412ce689d6"),
             ("log-000005.gz", "c4a301db77b1ff05"),
             ("log-000006.gz", "89630f65057ab43c"),
             ("log-000007.gz", "6bc165f39bfc9c74"),

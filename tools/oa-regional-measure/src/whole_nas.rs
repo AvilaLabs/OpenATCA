@@ -2362,7 +2362,7 @@ mod tests {
             airports,
             ["SYN1", "SYN1", "SYN2", "SYN2", "SYN3", "SYN3", "SYN4", "SYN4"]
         );
-        let (runtime, local) = whole_nas_runtime((962, 600), None, false, None).unwrap();
+        let (runtime, local) = whole_nas_runtime((1200, 604), None, false, None).unwrap();
         assert!(local.is_none());
         assert!(!crate::runtime::regional_final_monitor_settings_text(&runtime).is_empty());
     }
@@ -2685,7 +2685,7 @@ mod tests {
         let config = WholeNasConfig {
             from_s: 1,
             to_s: Some(4),
-            size: (962, 600),
+            size: (1200, 604),
             progress: false,
             msaw_inputs: None,
             memory: false,
@@ -2720,8 +2720,8 @@ mod tests {
     #[test]
     fn a_manifest_that_cannot_be_read_fails_the_runtime_and_none_keeps_the_synthetic_terrain() {
         let missing = Path::new("/nonexistent/whole-nas-msaw-inputs.tsv");
-        assert!(whole_nas_runtime((962, 600), Some((missing, 0)), false, None).is_err());
-        assert!(whole_nas_runtime((962, 600), None, false, None).is_ok());
+        assert!(whole_nas_runtime((1200, 604), Some((missing, 0)), false, None).is_err());
+        assert!(whole_nas_runtime((1200, 604), None, false, None).is_ok());
     }
 
     // Mutation killed: giving up the scope's cached background must not change one pixel. The
@@ -2731,7 +2731,7 @@ mod tests {
     fn giving_up_the_scope_background_cache_leaves_every_frame_digest_unchanged() {
         let run = |keep| {
             let config = WholeNasConfig {
-                size: (962, 600),
+                size: (1200, 604),
                 keep_background_cache: keep,
                 ..WholeNasConfig::default()
             };
@@ -2767,20 +2767,20 @@ mod tests {
     // REQ: OA-REG-097
     #[test]
     fn the_scope_background_is_one_frame_while_kept_and_nothing_once_released() {
-        let (kept, _) = whole_nas_runtime((962, 600), None, true, None).unwrap();
+        let (kept, _) = whole_nas_runtime((1200, 604), None, true, None).unwrap();
         assert_eq!(
             crate::runtime::regional_scope_background_bytes(&kept),
-            962 * 4 * 600
+            1200 * 4 * 604
         );
-        let (released, _) = whole_nas_runtime((1000, 700), None, false, None).unwrap();
+        let (released, _) = whole_nas_runtime((1200, 704), None, false, None).unwrap();
         assert_eq!(
             crate::runtime::regional_scope_background_bytes(&released),
             0
         );
-        let (also_kept, _) = whole_nas_runtime((1000, 700), None, true, None).unwrap();
+        let (also_kept, _) = whole_nas_runtime((1200, 704), None, true, None).unwrap();
         assert_eq!(
             crate::runtime::regional_scope_background_bytes(&also_kept),
-            1000 * 4 * 700
+            1200 * 4 * 704
         );
     }
 
@@ -2790,15 +2790,15 @@ mod tests {
     // REQ: OA-REG-097
     #[test]
     fn the_region_redraw_has_room_while_the_background_is_kept_and_none_once_given_up() {
-        let (kept, _) = whole_nas_runtime((962, 600), None, true, None).unwrap();
+        let (kept, _) = whole_nas_runtime((1200, 604), None, true, None).unwrap();
         assert!(crate::runtime::regional_region_redraw_room(&kept).0 > 100_000);
         assert!(crate::runtime::regional_region_redraw_room(&kept).1 > 0);
-        let (released, _) = whole_nas_runtime((962, 600), None, false, None).unwrap();
+        let (released, _) = whole_nas_runtime((1200, 604), None, false, None).unwrap();
         assert_eq!(
             crate::runtime::regional_region_redraw_room(&released),
             (0, 0)
         );
-        let (mut later, _) = whole_nas_runtime((962, 600), None, true, None).unwrap();
+        let (mut later, _) = whole_nas_runtime((1200, 604), None, true, None).unwrap();
         regional_release_scope_background(&mut later).unwrap();
         assert_eq!(crate::runtime::regional_region_redraw_room(&later), (0, 0));
         step_seconds(&mut later, &[1, 2]);
@@ -2811,11 +2811,11 @@ mod tests {
     // REQ: OA-REG-097
     #[test]
     fn a_released_background_draws_the_same_frames_before_and_after_a_view_change() {
-        let (mut kept, _) = whole_nas_runtime((962, 600), None, true, None).unwrap();
-        let (mut released, _) = whole_nas_runtime((962, 600), None, true, None).unwrap();
+        let (mut kept, _) = whole_nas_runtime((1200, 604), None, true, None).unwrap();
+        let (mut released, _) = whole_nas_runtime((1200, 604), None, true, None).unwrap();
         assert_eq!(
             crate::runtime::regional_scope_background_bytes(&released),
-            962 * 4 * 600
+            1200 * 4 * 604
         );
         regional_release_scope_background(&mut released).unwrap();
         assert_eq!(
@@ -2841,7 +2841,7 @@ mod tests {
         );
         assert_eq!(
             crate::runtime::regional_scope_background_bytes(&kept),
-            962 * 4 * 600
+            1200 * 4 * 604
         );
     }
 
@@ -2866,11 +2866,11 @@ mod tests {
     #[test]
     fn the_run_chain_follows_its_feed_and_is_the_chain_of_the_frames_it_drew() {
         let config = WholeNasConfig {
-            size: (962, 600),
+            size: (1200, 604),
             ..WholeNasConfig::default()
         };
         let run = run_whole_nas_events(&config, feed_seconds(&[1, 2, 3])).unwrap();
-        let (mut runtime, _) = whole_nas_runtime((962, 600), None, false, None).unwrap();
+        let (mut runtime, _) = whole_nas_runtime((1200, 604), None, false, None).unwrap();
         let by_hand = step_seconds(&mut runtime, &[1, 2, 3])
             .iter()
             .fold([0u8; 32], |chain, digest| chain_frame(&chain, digest));
@@ -2952,7 +2952,7 @@ mod tests {
             )
             .unwrap();
             let config = WholeNasConfig {
-                size: (962, 600),
+                size: (1200, 604),
                 msaw_inputs: Some(manifest),
                 ..WholeNasConfig::default()
             };
@@ -3111,7 +3111,7 @@ mod tests {
     // REQ: OA-REG-097
     #[test]
     fn the_level_bust_memory_is_exactly_empty_without_flight_plans() {
-        let (mut runtime, _) = whole_nas_runtime((962, 600), None, false, None).unwrap();
+        let (mut runtime, _) = whole_nas_runtime((1200, 604), None, false, None).unwrap();
         assert_eq!(regional_level_bust_tracks(&runtime), 0);
         step_seconds(&mut runtime, &[1, 2]);
         assert_eq!(regional_level_bust_tracks(&runtime), 0);
@@ -3123,7 +3123,7 @@ mod tests {
     #[test]
     fn the_terrain_warning_digest_is_of_its_decisions_and_the_same_for_the_same_feed() {
         let config = WholeNasConfig {
-            size: (962, 600),
+            size: (1200, 604),
             ..WholeNasConfig::default()
         };
         let a = run_whole_nas_events(&config, feed_seconds(&[1, 2, 3])).unwrap();

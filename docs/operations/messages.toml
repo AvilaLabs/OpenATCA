@@ -2758,9 +2758,9 @@ technician = false
 
 [[message]]
 id = "MSG-203"
-text = "requested scope size is smaller than the 962x600 minimum; give 962x600 or larger"
-condition = "--scope-size is under 962x600"
-next_action = "give 962x600 or larger"
+text = "requested scope size is smaller than the 1200x604 minimum; give 1200x604 or larger"
+condition = "--scope-size is under 1200x604"
+next_action = "give 1200x604 or larger"
 source = "tools/oa-regional-session/src/operator.rs"
 failure = true
 in_text = false
@@ -2810,8 +2810,8 @@ technician = false
 
 [[message]]
 id = "MSG-207"
-text = "selected KMS mode is smaller than the 962x600 minimum scope; choose a larger display mode"
-condition = "the display mode chosen is under 962x600"
+text = "selected KMS mode is smaller than the 1200x604 minimum scope; choose a larger display mode"
+condition = "the display mode chosen is under 1200x604"
 next_action = "choose a larger display mode"
 source = "tools/oa-regional-session/src/operator.rs"
 failure = true

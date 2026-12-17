@@ -213,11 +213,11 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-200 | `recording exceeds 16 MiB; use a shorter recording` | a recording is over 16 MiB | use a shorter recording | `tools/oa-regional-session/src/operator.rs` |
 | MSG-201 | `recording ordinal overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-202 | `requested scope size is larger than the display; give a smaller --scope-size` | --scope-size is larger than the display | give a smaller --scope-size | `tools/oa-regional-session/src/operator.rs` |
-| MSG-203 | `requested scope size is smaller than the 962x600 minimum; give 962x600 or larger` | --scope-size is under 962x600 | give 962x600 or larger | `tools/oa-regional-session/src/operator.rs` |
+| MSG-203 | `requested scope size is smaller than the 1200x604 minimum; give 1200x604 or larger` | --scope-size is under 1200x604 | give 1200x604 or larger | `tools/oa-regional-session/src/operator.rs` |
 | MSG-204 | `script contains no actions; put at least one action in it` | a script file holds no action | put at least one action in it | `tools/oa-regional-session/src/operator.rs` |
 | MSG-205 | `script exceeds 4096 actions; shorten the script` | a script has more than 4,096 actions | shorten the script | `tools/oa-regional-session/src/operator.rs` |
 | MSG-206 | `script exceeds 64 KiB; shorten the script` | a script is over 64 KiB | shorten the script | `tools/oa-regional-session/src/operator.rs` |
-| MSG-207 | `selected KMS mode is smaller than the 962x600 minimum scope; choose a larger display mode` | the display mode chosen is under 962x600 | choose a larger display mode | `tools/oa-regional-session/src/operator.rs` |
+| MSG-207 | `selected KMS mode is smaller than the 1200x604 minimum scope; choose a larger display mode` | the display mode chosen is under 1200x604 | choose a larger display mode | `tools/oa-regional-session/src/operator.rs` |
 | MSG-208 | `selection address is duplicated in the current view; REPORT TO TECHNICIAN` | two flights carry the selected address in one view | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-209 | `selection address is not in the current controller view; check the id` | SELECT names an address that is not in the view | check the id | `tools/oa-regional-session/src/operator.rs` |
 | MSG-210 | `selection requires one positively bound full identity and current generation; SELECT a bound flight` | the address is a raw track or its identity is not bound | SELECT a bound flight | `tools/oa-regional-session/src/operator.rs` |

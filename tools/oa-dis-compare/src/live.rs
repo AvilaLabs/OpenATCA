@@ -105,7 +105,9 @@ impl Live {
 
     /// One round of reading and comparing. Appends report lines to `out`: `M` for each session
     /// update, `S` for each simple cycle, `R` for each joined second, `X` for the mark, `W` once a
-    /// wall second.
+    /// wall second. `W` carries the running counts of compared tracks (`both`) and of those whose
+    /// two positions differ by more than the gate (`pos_far`), one for each track and second
+    /// (OA-DIS-034).
     pub fn poll(&mut self, now: Instant, wall_ms: i64, out: &mut Vec<String>) {
         if let Err(e) = self.read(now, wall_ms, out) {
             self.error.get_or_insert(e);
@@ -254,8 +256,9 @@ impl Live {
                     i64::try_from(now.duration_since(w).as_millis()).unwrap_or(i64::MAX)
                 })
             };
+            let sum = &self.totals.sum;
             out.push(format!(
-                "W\twall_ms={}\tsource={}\tmain_age_ms={}\tsimple_age_ms={}",
+                "W\twall_ms={}\tsource={}\tmain_age_ms={}\tsimple_age_ms={}\tboth={}\tpos_far={}",
                 wall_ms,
                 if self.source == Source::Main {
                     "main"
@@ -263,7 +266,9 @@ impl Live {
                     "simple"
                 },
                 age(self.main_last_wall),
-                age(self.simple_last_wall)
+                age(self.simple_last_wall),
+                sum.both,
+                sum.pos_far
             ));
         }
     }

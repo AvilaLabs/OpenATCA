@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-034",
+  "function": "surveillance_tracking_and_conflict_alert_common_mode",
+  "hazard_id": "HZ-GEOMETRY-001",
+  "rationale": "Engineering safety candidate: this register clause makes the live comparison of the second, simple tracker with the session's tracks a running count in service; without it a position the session accepted with an incorrect result, which no refusal counter sees, could differ from the second tracker's for a whole shift and nothing would say so. It counts disagreement beyond the gate, not correctness: a position wrong by less than the gate, or wrong alike in both trackers, is not seen."
+}

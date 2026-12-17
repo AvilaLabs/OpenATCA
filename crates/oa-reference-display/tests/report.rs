@@ -4,6 +4,7 @@
 //! place for is not drawn, and a status the track-loss row was cut short of is off the visible area.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_display_interface as dif;
 use oa_display_interface::{PresentationFrame, PresentationReport};
 use oa_reference_display::declutter::{CaPairState, CA_LIST_ROWS};
@@ -62,6 +63,7 @@ fn report_of(
             scratch,
             on_map,
             blockless,
+            sizes: &TEXT_SIZES_TODAY,
         },
         &id(),
     );
@@ -326,4 +328,48 @@ fn the_report_states_the_rows_of_each_list_in_the_order_they_are_drawn() {
     // A display that drew no list states no rows, not a missing block.
     let none = report_of(&frame(), &DisplayScratch::new(0, false), &[], &[]);
     assert!(none.rows_stated && none.rows.is_empty());
+}
+
+// Derivation: the reference display draws at today's sizes, whose smallest read-quickly style is
+// 10 px (the safety row of the status strip was raised from 8 to meet FAA-HF-STD-010A 5.6.3.2) and
+// whose smallest other style is the 7 px strip row; at 350 um and 500 mm 10 px is 3,500 um, 7,000
+// ppm, 24.06 minutes (241 tenths) and 7 px is 4,900 ppm, 16.84 (168). A display whose smallest
+// quick style were 8 px and smallest other 5 px states 19.25 (193) and 12.03 (120), as it is and
+// not as the floor would want.
+// REQ: OA-DIF-030
+#[test]
+fn the_report_states_the_smallest_text_the_display_drew() {
+    let (f, scratch) = (frame(), DisplayScratch::new(0, false));
+    let report = report_of(&f, &scratch, &[], &[]);
+    assert_eq!(
+        report.text,
+        Some(dif::ReportText {
+            quick_tenths: 241,
+            other_tenths: 168
+        })
+    );
+    let small = TextSizes {
+        strip_safety: 8,
+        status_area: 5,
+        ..TEXT_SIZES_TODAY
+    };
+    let mut out = PresentationReport::default();
+    build_report(
+        &mut out,
+        &f,
+        &Placed {
+            scratch: &scratch,
+            on_map: &[],
+            blockless: &[],
+            sizes: &small,
+        },
+        &id(),
+    );
+    assert_eq!(
+        out.text,
+        Some(dif::ReportText {
+            quick_tenths: 193,
+            other_tenths: 120
+        })
+    );
 }

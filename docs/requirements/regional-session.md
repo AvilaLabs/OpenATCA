@@ -601,8 +601,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   size, at most 8,192 pixels a side, and at least 962x600: a display smaller than 962x600 is refused, as before.
   `--scope-size WxH` (962x600 to 8,192 a side) draws a smaller scope, which is centred and the rest of the display
   cleared; a size larger than the display is refused. A display of more than 64 MiB of pixels is still refused by
-  the native frame limit. Headless runs (`--script`, `--replay-log`), the tests and the session default stay at 962x600
-  unless `--scope-size` is given, and with no size the frames are the 962-wide default (OA-REG-102). A log written
+  the native frame limit. Headless runs (`--script`, `--replay-log`), the tests and the session default stay at 1200x604
+  unless `--scope-size` is given, and with no size the frames are the 1200-wide default (OA-REG-102; it was 962 until the strip's safety row was raised from 8 to 10 px, OA-DIF-030). A log written
   at a size replays to the same evidence only at that size, so a replay is given the size its run had.
   - **Layout.** The status rows, the key row, the alert list band and the corner notices are laid out by the display
     library for the frame's width and height. The pictures at 1,920x1,080, 2,048x2,048 and 3,840x2,160 show each
@@ -1817,12 +1817,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   A text either says its next action (`in_text`), was changed to say it (`changed`), needs none (`no_action`, the
   refusal is the answer) or is held with why (`held`). Where the right action is a facility procedure we do not know,
   the text ends `REPORT TO TECHNICIAN` and the row says why. A refusal reason of the display is `REFUSED: <reason> -
-  <next action>`, and its longest is drawn on the 962 by 600 scope, the smallest the console takes.
+  <next action>`, and its longest is drawn on the 1200 by 604 scope, the smallest the console takes.
   - **Banner lines.** The banner lines of the safety display (feeds, nets and their reasons, frozen picture, record,
     probe, display error), the surveillance state words of the status area, the surveillance-lost mode label and the
     target notices say ` - REPORT TO TECHNICIAN`. The extra 23 characters make the widest line, `CONFLICT ALERT
     DEGRADED: SUPPRESSION LOG FULL - REPORT TO TECHNICIAN, AREA 999999+, COUNT 999999+, AGE 999999+S, INH 64`, 119
-    characters, so the reserved header width is 6 + 119 * 8 + 4 = 962 px (it was 778 px), which two tests pin
+    characters, so the reserved header width is 6 + 119 * 10 + 4 = 1200 px (it was 962 px with the 8 px row, and 778 px before the added words), which two tests pin
     (`the_reserved_header_is_as_wide_as_the_widest_banner_line`,
     `profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets`). The real R-position screens
     are 3840 px wide, so the minimum profile width is not a limit there.

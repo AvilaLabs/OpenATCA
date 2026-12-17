@@ -3,7 +3,7 @@
 //! the evidence main recorded, byte for byte.
 //!
 //! The fixture in `tests/fixtures/main-console/` was written by the session of origin/main at
-//! db7d677 from `script.txt` over the synthetic recording, with the
+//! db7d677 (the evidence's frame line is re-recorded, see `EVIDENCE_SHA256`) from `script.txt` over the synthetic recording, with the
 //! sector configuration `sectors.cfg` and the hold limits of `limits()`; no recorded data is in it.
 //! The console rows main printed for it were:
 //!
@@ -28,8 +28,12 @@ use std::path::PathBuf;
 
 /// SHA-256 of the log file main wrote.
 const LOG_SHA256: &str = "300111789e27296a4b99ec7cb9617c238b142639c46338e07a687634656ee310";
-/// SHA-256 of the evidence file main wrote beside it: one line per record, the final state.
-const EVIDENCE_SHA256: &str = "7715f27fe2697132ccb651ff139828acd95469a17e08a5ea96366306ee22bfa4";
+/// SHA-256 of the evidence file beside it: one line per record, the final state. The log is byte for
+/// byte the one main wrote. Of main's evidence, the frame record's picture and state hashes and the control
+/// records' chain hashes that follow from them differ, re-recorded (17 Dec 2026, OA-DIF-030) for the status strip's safety rows going from
+/// 8 to 10 px, which changes every picture; the record kinds, order and the log itself are main's, and
+/// the replay reached every other field of every record unchanged. Main's file hashed to 7715f27f...22bfa4.
+const EVIDENCE_SHA256: &str = "817ded2fb65145a9396316d0600492893d3749c6e6a1f65069a741d3b9cc3bab";
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

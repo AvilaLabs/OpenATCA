@@ -1782,13 +1782,15 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
     // glyph removed from `font.rs` the values before this change come back exactly (checked).
     // Re-recorded (row w5-03) for the two flight-statistics counters the frame text prints (`feed_owner_changes`,
     // `altitude_forms_not_carried`): the first value of each row moves; the rendered column does not.
+    // Re-recorded (17 Dec 2026, OA-DIF-030): status-strip safety row 8 -> 10 px, frame 1200 x 604. Both columns move: the
+    // frame text prints the picture's hash and the display counts of the wider scope.
     let expected: [&str; 6] = [
-        "baseline 36ad8ce5c1c5dff3d59b0d1b85bd1a196bb82cfa17b7ab92121d912460647be2 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "opt_in d889ab98c3aa76aecdebc9d9bfaef34f6b774703fe1ee74d3066fbebf6833fda 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "mismatched_key 8269cd61bb63c8aad6f6aef22cd0c62ddec55e8572039a1e6024bc5f46a57606 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "duplicate 50d0e953d29e28ed2b9b7942c0686511303017c91307c90b67df013a937e9572 7fd7df33ffb3fd58b580bbb0cf591a098c5be5723b2d24a61e26f7453ace0f30",
-        "plan_changed 8f9c0cdf4b8439382f62726ffd3ccd73e58afeba37042dae0b3ab689522d088b 3042088ae882673d1dd55a36493f70366665c810fbffd061bb20e0ffc3011d6e",
-        "unknown_flight dc8097402e0658fa035b5c37599362a8c1b25a329e57de2c01d90f5b7350350f a18dcdb6b0e613b4bf8162abe098f62f372aad0a2355b44cedcad4b7737fb80c",
+        "baseline 4e862cff06a8b435a01ba7f273be49bfcebd35fd8110ca25840f1b75a886230e cad83b229d1512084b4202add8d545713bcdd69b6048bc3d04871bcb6410b805",
+        "opt_in 399274a3d0d180d4751c3789db1075356143004f5b967201f1fb02fe097ef7a6 cad83b229d1512084b4202add8d545713bcdd69b6048bc3d04871bcb6410b805",
+        "mismatched_key 7f0709ecd072e9f2339bf153fc9901da518f8fbca8f227ee947da74b9178ed4e cad83b229d1512084b4202add8d545713bcdd69b6048bc3d04871bcb6410b805",
+        "duplicate 44a4cc945990b6ce817580bca04241f3ac537793d1bb6dbc9accca7f40d08f03 cad83b229d1512084b4202add8d545713bcdd69b6048bc3d04871bcb6410b805",
+        "plan_changed ab43ee95e6151733ffc7ed9aeb08d0d6253cc14f8e57b8355dfe43b8fc1207ec 8e3eec0c09b418c90501c2d883a97960d1587005cd2fe6905a66bf1f1018e508",
+        "unknown_flight 1f4990d1d0bdedfd0c038ba9005bbd0ddf78da82cc4e501d1947ca242b897006 72b728a6f441674afecab786f7b00d5ab9b7e9885ae360d7dec301b104c4620b",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
 }

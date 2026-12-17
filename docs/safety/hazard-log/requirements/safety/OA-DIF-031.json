@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-031",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-005",
+  "rationale": "If the kit did not read the text size a display states, a display that draws text under the minimum angle and says so would be called conformant."
+}

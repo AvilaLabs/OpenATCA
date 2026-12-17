@@ -180,7 +180,7 @@ fn changed(a: &Path, b: &Path, n: usize) -> Vec<(usize, usize)> {
 
 /// The track-loss row's lines.
 fn on_row(&(_, y): &(usize, usize)) -> bool {
-    (240..=253).contains(&y)
+    (244..=257).contains(&y)
 }
 
 // With the config, the digest of the file is the log's first record and the run's settings name

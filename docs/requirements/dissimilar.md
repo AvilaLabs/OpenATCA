@@ -137,3 +137,10 @@ certified or independently developed system.
 - **OA-DIS-020** The session writes the pairs open at each update to `open-alerts.tsv` only when run
   with `--open-alerts` (which needs `--grade-files`); by default it writes no such file and the
   session's output is unchanged.
+- **OA-DIS-034** The live comparator carries, in the line it writes each wall second, the running count of tracks
+  compared (`both`: an address present in the session's picture and in the simple thread's in a joined second) and of those
+  whose two positions are more than the gate apart (`pos_far`; 1 NM unless the run gives another), one count for each track
+  and second. This is the field indicator of the geometry hazard that the dissimilar thread gives. It states less than
+  "a coordinate accepted with an incorrect result": the two trackers differ in smoothing, lag and gating, so a count over
+  the gate does not say which side is wrong, and a position wrong by less than the gate, or wrong the same way in both,
+  is not seen.

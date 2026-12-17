@@ -307,7 +307,7 @@ fn the_kit_through_the_stream_gives_the_verdicts_it_gives_in_process_and_no_fram
     assert_eq!(run.dropped(), 0);
     assert!(run
         .through_stream
-        .contains("9 passed, 0 failed, 2 not checkable"));
+        .contains("10 passed, 0 failed, 2 not checkable"));
     // 21 frames handed over, all presented through the stream.
     assert_eq!(run.presented, 21);
 }

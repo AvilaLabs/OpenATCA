@@ -2687,18 +2687,18 @@ mod banner_tests {
     }
 
     // The reserved header is as wide as the widest line the banner can show, the 119-character
-    // degraded net line at x=8, size=8 with the renderer's padding, and no narrower: it is the
+    // degraded net line at x=8, size=10 with the renderer's padding, and no narrower: it is the
     // maximum itself, and no probe line passes it. The line is `CONFLICT ALERT` (14), ` DEGRADED: `
     // (11), `SUPPRESSION LOG FULL - REPORT TO TECHNICIAN` (43), `, AREA 999999+` (14), `, COUNT
     // 999999+` (15), `, AGE 999999+S` (14) and `, INH 64` (8), so its padded right edge is
-    // 6 + 119 * 8 + 4 = 962.
+    // 6 + 119 * 10 + 4 = 1200.
     // REQ: OA-REG-073
     #[test]
     fn the_reserved_header_is_as_wide_as_the_widest_banner_line() {
         let plan = crate::core::status_strip::regional_status_plan().unwrap();
         let width = reserved_header_maximum_width(&plan).unwrap();
-        assert_eq!(width, 6 + 119 * 8 + 4);
-        assert_eq!(width, 962);
+        assert_eq!(width, 6 + 119 * 10 + 4);
+        assert_eq!(width, 1200);
         // The widest real line, built from the formatter, is 119 characters and its right edge is
         // the width itself on both safety rows; its 120-character neighbour would pass it.
         let longest = NetStatus {
@@ -2722,9 +2722,9 @@ mod banner_tests {
         for slot in 0..2 {
             let row = plan.row(StatusStripRow::Safety(slot)).unwrap();
             assert_eq!(reserved_text_right(row, &line).unwrap(), width);
-            assert_eq!(row.bounds_for(text_str(&line)).unwrap().x1, 962);
+            assert_eq!(row.bounds_for(text_str(&line)).unwrap().x1, 1200);
             let longer = format!("{}X", text_str(&line));
-            assert_eq!(row.bounds_for(&longer).unwrap().x1, 962 + 8);
+            assert_eq!(row.bounds_for(&longer).unwrap().x1, 1200 + 10);
         }
         let widest = ProbeBanner {
             pairs_not_evaluated: u32::MAX,

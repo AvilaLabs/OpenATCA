@@ -1366,6 +1366,8 @@ fn sha_hex(bytes: &[u8]) -> String {
 // The frames of a run with the config in each state. A frame without the config is the frame
 // the run was; with it only the cue's pixels differ (the status row stays empty), and each state
 // is its own picture. The frames' digests are pinned (the new pins of the wake cue).
+// Re-recorded (17 Dec 2026) for the status-strip safety row 8 -> 10 px for legibility (OA-DIF-030), frame 1200 x 604; the
+// pictures move, the cue is drawn as before.
 // REQ: OA-DSP-157, OA-DSP-158
 #[test]
 fn the_frame_of_each_state_is_drawn_and_pinned() {
@@ -1403,9 +1405,9 @@ fn the_frame_of_each_state_is_drawn_and_pinned() {
     // state no velocity, so the track-loss row also says `PREDICTION NO VELOCITY 1` (OA-DSP-158);
     // that row text is the only change from the earlier pins, and the cue drawing is the same.
     let want = [
-        "8f65ca6cf8ac85088f9f971f60175e11806e3884aafa82d51c8921f0fe9699fe",
-        "f8ccacc83ee838d2641cf83870e27d0a949eed700f712d0ef49583a4c6eb4b65",
-        "a2442d42b3d3120d62358e07ea995816e222062eba391753f532ae3ec41e2227",
+        "23826c0fb5bff6f2463729e217ddeb5b15cf7054849c93a850ec2bdc54847e5b",
+        "b2aa421e1f950bb2b3e4937c0e18785eaf01f22284c06afb1e87f15e135d984b",
+        "0358c13011a4fa3d55f675df8dfd45b3b04f168d1ec4f30392407f4ea62f0d09",
     ];
     for ((got, _), pin) in digests.iter().zip(want) {
         assert_eq!(got, pin);
@@ -1430,7 +1432,7 @@ fn a_pair_with_no_type_has_no_cue_and_the_row_says_so() {
     assert_ne!(on_pixels, off_pixels, "the row is drawn");
     assert_eq!(
         sha_hex(&on_pixels),
-        "f5c28f75f8a9c6968c68efc296c4a32c60396eaa86d6f2b3b83afac607026fea"
+        "dd088f6da15bfc8c9db355f49a91dab8a9aac8255a0e67447c885a0a84a7b3bd"
     );
 }
 

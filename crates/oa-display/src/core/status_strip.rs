@@ -17,10 +17,10 @@ const STRIP_X_PX: i32 = 8;
 const STRIP_LAYER: u8 = 15;
 pub const MODE_ROW_SIZE: u8 = 7;
 pub const ALERT_ROW_SIZE: u8 = 10;
-pub const SAFETY_ROW_SIZE: u8 = 8;
+pub const SAFETY_ROW_SIZE: u8 = 10;
 pub const DATA_BLOCK_NOTICE_SIZE: u8 = 8;
 const STRIP_ROW_PITCH_PX: u32 = 14;
-const SAFETY_ROW_PITCH_PX: u32 = 12;
+const SAFETY_ROW_PITCH_PX: u32 = 14;
 const NOTICE_ROW_PITCH_PX: u32 = 10;
 const CONSOLE_ROW_PITCH_PX: u32 = 9;
 /// Characters the mode row holds: the longest label, `MODE FLIGHT DATA ONLY | SURVEILLANCE LOST |
@@ -38,8 +38,8 @@ const OVERFLOW_ROW_MAX_CHARS: usize = "MSAW +".len()
     + MAX_DECIMAL_U64_DIGITS
     + " WARNING)".len();
 const DATA_BLOCK_NOTICE_MAX_CHARS: usize = 64;
-/// Characters the track-loss row holds: its padded right edge, 6 + 119 * 8 + 4, is the 962-pixel
-/// width the reserved header already needs (its longest banner line, `CONFLICT ALERT DEGRADED:
+/// Characters the track-loss row holds: its padded right edge, 6 + 119 * 8 + 4 = 962, is inside the
+/// 1,200-pixel width the reserved header needs (6 + 119 * 10 + 4) (its longest banner line, `CONFLICT ALERT DEGRADED:
 /// SUPPRESSION LOG FULL - REPORT TO TECHNICIAN, AREA 999999+, COUNT 999999+, AGE 999999+S, INH
 /// 64`, is 119 characters), so the row never widens the frame.
 const TRACK_LOSS_MAX_CHARS: usize = 119;
@@ -645,14 +645,14 @@ mod tests {
             msaw_marker_budget: None,
             final_monitor_marker_budget: None,
         };
-        // Independently measured from the 119-character degraded net line at x=8, size=8, with
+        // Independently measured from the 119-character degraded net line at x=8, size=10, with
         // the renderer's two-pixel font padding: `CONFLICT ALERT` (14) + ` DEGRADED: ` (11) +
         // `SUPPRESSION LOG FULL - REPORT TO TECHNICIAN` (43) + `, AREA 999999+` (14) + `, COUNT
         // 999999+` (15) + `, AGE 999999+S` (14) + `, INH 64` (8). Inhibition count is bounded
         // by its table.
         assert_eq!(14 + 11 + 43 + 14 + 15 + 14 + 8, 119);
-        let safety_right_edge_px = 6 + 119 * 8 + 4;
-        assert_eq!(safety_right_edge_px, 962);
+        let safety_right_edge_px = 6 + 119 * 10 + 4;
+        assert_eq!(safety_right_edge_px, 1200);
         assert_eq!(
             regional_strip_minimum_width(profile).unwrap(),
             safety_right_edge_px
@@ -667,9 +667,9 @@ mod tests {
             ..profile
         };
         // The retained final-family budget conservatively probes a 77-character heading
-        // envelope at size10: x8 + 770px + 2px padding, 780 px, which the 962 px safety floor
+        // envelope at size10: x8 + 770px + 2px padding, 780 px, which the 1,200 px safety floor
         // already covers, so the floor stays the width.
-        assert_eq!(regional_strip_minimum_width(maximum_final).unwrap(), 962);
+        assert_eq!(regional_strip_minimum_width(maximum_final).unwrap(), 1200);
         let mixed = RegionalStripProfile {
             msaw_marker_budget: Some(3),
             final_monitor_marker_budget: Some(5),
@@ -677,7 +677,7 @@ mod tests {
         };
         let requirements = regional_strip_requirements(mixed).unwrap();
         // These small budgets keep all heading counts to one digit. Even the exact u64 MSAW
-        // overflow row is narrower than the independently measured 962px safety envelope.
+        // overflow row is narrower than the independently measured 1,200 px safety envelope.
         assert_eq!(requirements.minimum_width_px(), safety_right_edge_px);
         let msaw = requirements
             .msaw_budget()
@@ -731,10 +731,10 @@ mod tests {
     // line and the data age, so nothing else may be written there). The longest the session writes
     // is "TRACKS NOT SHOWN 4294967295" (27) + " | " (3) + "ALERT TRACK LOST ABCDEF12 +7" (28)
     // + " | " (3) + "DATA BLOCK +1048576 DECLUTTERED" (31, at most one block per target) = 92
-    // characters; the row holds 119, so its padded right edge is at most 6 + 119 * 8 + 4 = 962, the
-    // profile's minimum width. A 120th character is refused. The row is 14 pixels below the
-    // data-block row (anchors 228 and 242): that row's padded bottom and this row's padded top are
-    // both 240, so the two do not overlap.
+    // characters; the row holds 119, so its padded right edge is at most 6 + 119 * 8 + 4 = 962, inside the
+    // profile's minimum width of 1,200. A 120th character is refused. The row is 14 pixels below the
+    // data-block row (anchors 232 and 246): that row's padded bottom and this row's padded top are
+    // both 244, so the two do not overlap.
     // REQ: OA-DSP-096
     #[test]
     fn the_track_loss_row_holds_the_longest_session_notices_below_the_data_block_row() {
@@ -758,8 +758,8 @@ mod tests {
         assert_eq!(row.reserved_bounds().x1, 962);
         assert_eq!(row.colour(), palette::ALERT);
         let above = plan.row(StatusStripRow::DataBlockOmitted).unwrap();
-        assert_eq!(above.reserved_bounds().y1, 240);
-        assert_eq!(row.reserved_bounds().y0, 240);
+        assert_eq!(above.reserved_bounds().y1, 244);
+        assert_eq!(row.reserved_bounds().y0, 244);
         assert_eq!(above.max_chars(), 64);
     }
 
@@ -799,11 +799,11 @@ mod tests {
                 128,
                 palette::ALERT,
             ),
-            (StatusStripRow::Safety(0), 160, 8, 12, 128, palette::ALERT),
-            (StatusStripRow::Safety(1), 176, 8, 12, 128, palette::ALERT),
+            (StatusStripRow::Safety(0), 160, 10, 14, 128, palette::ALERT),
+            (StatusStripRow::Safety(1), 178, 10, 14, 128, palette::ALERT),
             (
                 StatusStripRow::MsawOverflow,
-                192,
+                196,
                 10,
                 14,
                 67,
@@ -811,7 +811,7 @@ mod tests {
             ),
             (
                 StatusStripRow::FinalOverflow,
-                210,
+                214,
                 10,
                 14,
                 72,
@@ -819,15 +819,15 @@ mod tests {
             ),
             (
                 StatusStripRow::DataBlockOmitted,
-                228,
+                232,
                 8,
                 10,
                 64,
                 palette::ALERT,
             ),
-            (StatusStripRow::TrackLoss, 242, 8, 10, 119, palette::ALERT),
-            (StatusStripRow::Console(0), 256, 7, 9, 64, palette::TEXT),
-            (StatusStripRow::Console(1), 269, 7, 9, 64, palette::TEXT),
+            (StatusStripRow::TrackLoss, 246, 8, 10, 119, palette::ALERT),
+            (StatusStripRow::Console(0), 260, 7, 9, 64, palette::TEXT),
+            (StatusStripRow::Console(1), 273, 7, 9, 64, palette::TEXT),
         ];
         let mut bottoms = 0i32;
         for (index, (row_kind, anchor, size, pitch, chars, colour)) in rows.iter().enumerate() {
@@ -971,7 +971,7 @@ mod tests {
             let mut list = list_new(caps).unwrap();
             append_regional_operator_rows(&mut list, &plan, mode, &console).unwrap();
             assert_eq!(list.texts.x, [128, 128, 128]);
-            assert_eq!(list.texts.y, [1696, 4096, 4304]);
+            assert_eq!(list.texts.y, [1696, 4160, 4368]);
             assert_eq!(list.texts.size, [7, 7, 7]);
             assert_eq!(list.texts.align, [0, 0, 0]);
             for (row, expected) in [expected_mode, first.as_str(), second.as_str()]

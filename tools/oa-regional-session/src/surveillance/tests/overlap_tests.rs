@@ -10,13 +10,12 @@ use oa_display::core::coast_list::{build_coast_list_at_with, CoastEntry};
 use oa_display::core::palette;
 
 /// The sizes the session accepts with the furniture on: the strip's own floor, which is the
-/// operator frame, and larger ones. The three between 962 and 1156 px wide are those where the
-/// status area's rows reach in under the centred `SURVEILLANCE LOST` word.
-const SIZES: [(u32, u32); 7] = [
-    (962, 600),
-    (1024, 768),
-    (1100, 800),
-    (1152, 864),
+/// operator frame, and larger ones. The status area's rows reach in under the centred `SURVEILLANCE
+/// LOST` word only on a frame narrower than about 1156 px, which the 1200 px floor now excludes
+/// (it was the three sizes between 962 and 1156 px wide).
+const SIZES: [(u32, u32); 5] = [
+    (1200, 604),
+    (1200, 768),
     (1280, 1024),
     (1600, 1200),
     (1920, 1080),
@@ -518,12 +517,13 @@ fn no_data_block_is_drawn_over_the_stamp_line() {
 }
 
 /// The top of the lost-surveillance notice's row after the CA list is drawn with `pairs` pairs on
-/// a frame `w` by `h`. A frame under the session's 962 px minimum is the 962 px session's scope
-/// with its width cut to `w`, to reach the placement a narrower scope would have.
+/// a frame `w` by `h`. A frame under the session's 1200 px minimum is the 1200 px session's scope
+/// with its width cut to `w` and its height to `h`, to reach the placement a narrower scope would have.
 fn lost_notice_top(w: u32, h: u32, pairs: usize) -> i32 {
-    let s = session_at(w.max(962), h).expect("session");
+    let s = session_at(w.max(1200), h.max(604)).expect("session");
     let mut proj = s.scope.view.proj;
     proj.width = w;
+    proj.height = h;
     let mut list = oa_display::core::list::list_new(oa_display::core::list::ListCaps {
         lines: 0,
         rects: 0,
@@ -558,19 +558,18 @@ fn lost_notice_top(w: u32, h: u32, pairs: usize) -> i32 {
 // REQ: OA-DSP-124
 #[test]
 fn the_lost_notice_moves_below_a_full_alert_list_and_stays_centred_for_a_shorter_one() {
-    assert_eq!(lost_notice_top(800, 600, 0), 428);
-    assert_eq!(lost_notice_top(800, 600, 7), 428);
-    assert_eq!(lost_notice_top(800, 600, 8), 448);
-    // At the session's 962 px minimum the 408 px notice (17 characters of 24 px) starts at 277
-    // and the list's rows end 280 px from the left, so their ink (2 px in from each padded box)
-    // is 3 px apart and the notice stays centred over even a full list.
-    // The rows now begin with the grade word, five characters wider (OA-CA-074), so at 962 px a full list
-    // reaches the notice and it moves below the list as it does at 800.
-    assert_eq!(lost_notice_top(962, 600, 8), 448);
-    assert_eq!(lost_notice_top(962, 600, 7), 428);
+    assert_eq!(lost_notice_top(800, 600, 0), 430);
+    assert_eq!(lost_notice_top(800, 600, 7), 436);
+    assert_eq!(lost_notice_top(800, 600, 8), 452);
+    // Four px of the 800 px frame's 7-pair case move too, as the strip is 4 px taller (OA-DIF-030). At
+    // the session's 1200 px minimum the 408 px notice (17 characters of 24 px) starts at 396 and the
+    // list's rows end well left of it, so the notice stays centred over even a full list; the
+    // moved-below case belongs to frames narrower than the session takes.
+    assert_eq!(lost_notice_top(1200, 604, 8), 432);
+    assert_eq!(lost_notice_top(1200, 604, 7), 432);
     // A frame as wide and tall as 1920 by 1080 has the lists in their own band (172 px at size 10)
     // above the radar picture, so the notice is centred in the picture under it and never moves.
-    assert_eq!(lost_notice_top(1920, 1080, 8), (280 + 172 + 1080) / 2 - 12);
+    assert_eq!(lost_notice_top(1920, 1080, 8), (284 + 172 + 1080) / 2 - 12);
 }
 
 /// The reference position (10 px data blocks) and the 17 px one the quick-read minimum needs at
