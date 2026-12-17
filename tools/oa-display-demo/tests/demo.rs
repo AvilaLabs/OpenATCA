@@ -224,7 +224,8 @@ impl Page {
     }
 
     fn hear(&mut self) -> String {
-        let (opcode, payload) = read_frame_unmasked(&mut self.stream).unwrap();
+        let (opcode, payload) = read_frame_unmasked(&mut self.stream)
+            .unwrap_or_else(|e| panic!("the bridge sent the page nothing within 30 s: {e}"));
         assert_eq!(opcode, Opcode::Text);
         String::from_utf8(payload).unwrap()
     }

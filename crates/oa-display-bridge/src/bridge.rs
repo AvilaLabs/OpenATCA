@@ -170,20 +170,22 @@ fn page_session(
             let arrived = Instant::now();
             match display.draw(&frame) {
                 Ok(drawn) => {
-                    send_text(
-                        &shared,
-                        &frame_json(&drawn, skipped, &lock(&shared.pending)),
-                    )?;
-                    let mut pending = lock(&shared.pending);
-                    if pending.len() >= PENDING_MAX {
-                        pending.pop_front();
+                    // The frame is waiting for its report before the page is sent it: a page
+                    // that answers at once must find it, or its report is dropped unanswered.
+                    let json = frame_json(&drawn, skipped, &lock(&shared.pending));
+                    {
+                        let mut pending = lock(&shared.pending);
+                        if pending.len() >= PENDING_MAX {
+                            pending.pop_front();
+                        }
+                        pending.push_back(Pending {
+                            sequence: drawn.frame.header.sequence,
+                            arrived,
+                            engine_time_ns: drawn.frame.header.engine_time_ns,
+                            report: drawn.report,
+                        });
                     }
-                    pending.push_back(Pending {
-                        sequence: drawn.frame.header.sequence,
-                        arrived,
-                        engine_time_ns: drawn.frame.header.engine_time_ns,
-                        report: drawn.report,
-                    });
+                    send_text(&shared, &json)?;
                 }
                 Err(_) => {
                     let words = dif::decode(&frame)
