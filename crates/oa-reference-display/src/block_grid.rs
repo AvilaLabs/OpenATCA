@@ -11,7 +11,7 @@
 //! by a candidate that reaches it. The storage is sized once, from the session's track capacity,
 //! and cleared for each pass; a pass that needs more is an error, not a skipped test.
 
-use crate::declutter::overlap_area;
+use crate::declutter::{overlap_area, BlockGroup};
 use oa_display::core::font::TextBounds;
 
 /// Side of a grid cell, in canvas pixels.
@@ -144,6 +144,10 @@ pub struct BlockGrid {
     /// with the same symbols and view (the table was kept).
     pub prev_masks: Vec<PlaceMask>,
     pub spare_masks: Vec<PlaceMask>,
+    /// The block groups of the last pass, and the cache it replaced, kept so the next pass fills
+    /// the same two buffers.
+    pub spare_groups: Vec<BlockGroup>,
+    pub spare_updated: Vec<BlockGroup>,
     /// The symbols of the unplaced blocks that held a tag, as the pass left them; the next pass
     /// refills the same buffer.
     pub spare_marks: Vec<(i32, i32)>,
@@ -263,6 +267,20 @@ fn sweep_row(row: &mut [i32], count: &mut [i32], previous: &[i32]) -> i32 {
 }
 
 impl BlockGrid {
+    /// The buffer the cache the pass before replaced, emptied, with room for `rows`.
+    pub fn take_updated_groups(&mut self, rows: usize) -> Vec<BlockGroup> {
+        let mut groups = std::mem::take(&mut self.spare_updated);
+        groups.clear();
+        groups.reserve(rows);
+        groups
+    }
+
+    /// Keeps the pass's two group buffers for the next pass to fill.
+    pub fn keep_groups(&mut self, groups: Vec<BlockGroup>, replaced: Vec<BlockGroup>) {
+        self.spare_groups = groups;
+        self.spare_updated = replaced;
+    }
+
     /// An index for a scope `width` by `height` pixels and up to `max_tracks` targets, with room
     /// for `text_entries` listings of warning text and map labels.
     pub fn new(
@@ -320,6 +338,8 @@ impl BlockGrid {
             spare_placed: Vec::new(),
             prev_masks: Vec::new(),
             spare_masks: Vec::new(),
+            spare_groups: Vec::new(),
+            spare_updated: Vec::new(),
             spare_marks: Vec::new(),
             spare_symbols: Vec::new(),
             spare_leaders: Vec::new(),

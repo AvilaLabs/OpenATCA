@@ -1899,7 +1899,15 @@ fn flush_normalized_group(
         &crate::input::RouteTexts,
     ) -> Result<(), String>,
 ) -> Result<(), String> {
-    pending.sort_by_key(|(event, _)| (event.source, event.sequence));
+    // A group already in order is left as it is: the stable sort takes a buffer of half the
+    // group each time, a block the size of the group's events, for no change.
+    let key = |item: &(
+        crate::input::NormalizedEvent,
+        crate::recordings::EventProvenance,
+    )| (item.0.source, item.0.sequence);
+    if !pending.is_sorted_by_key(key) {
+        pending.sort_by_key(key);
+    }
     gate.push_group(pending, &mut |event, origin, _| {
         sequencer.emit(event, origin, visit)
     })

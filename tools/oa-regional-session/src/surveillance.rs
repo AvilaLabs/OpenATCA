@@ -444,6 +444,11 @@ pub struct Surveillance {
     /// The frame's row buffers, kept between frames so each frame reuses them instead of
     /// allocating and freeing them; `None` until the first frame, and after a frame that failed.
     frame_scratch: Option<FrameScratch>,
+    /// The track and flag rows of the frame before, handed back by its reader
+    /// ([`surveillance_reclaim`]) and refilled in place by the next frame.
+    spare_rows: SpareRows,
+    /// The frame's traffic block policies, kept between frames and refilled in place.
+    policy_buffer: Vec<oa_display::core::traffic::TrafficBlockPolicy>,
     /// The frame's address index buffers, kept like `frame_scratch`.
     frame_index: Option<FrameIndex>,
     /// The callsigns the frame's conflict and terrain lists read, refilled each frame in place.
@@ -691,6 +696,21 @@ fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
         RUNTIME,
         "frame callsign rows (names_scratch)",
         &s.names_scratch.rows,
+    );
+    rows.vec(
+        RUNTIME,
+        "frame track rows handed back (spare_tracks)",
+        &s.spare_rows.tracks,
+    );
+    rows.vec(
+        RUNTIME,
+        "frame flag rows handed back (spare_flags)",
+        &s.spare_rows.flags,
+    );
+    rows.vec(
+        RUNTIME,
+        "frame traffic block policies (policy_buffer)",
+        &s.policy_buffer,
     );
     rows.vec(
         RUNTIME,
@@ -1187,6 +1207,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         completed: source.completed,
         failed: source.failed,
         frame_scratch: None,
+        policy_buffer: Vec::new(),
+        spare_rows: SpareRows::default(),
         frame_index: None,
         names_scratch: CaNames::new(),
         ca_listed: Vec::with_capacity(source.ca_listed.capacity()),
@@ -2953,6 +2975,8 @@ pub fn surveillance_new_with_profile_and_ca(
         completed: true,
         failed: false,
         frame_scratch: None,
+        policy_buffer: Vec::new(),
+        spare_rows: SpareRows::default(),
         frame_index: None,
         names_scratch: CaNames::new(),
         ca_listed: reserved_vec(CA_LISTED_RESERVE),
@@ -5439,8 +5463,8 @@ fn build_current_frame_rows(
         live_now,
         snapshot,
         ca_rows,
-        tracks: Vec::with_capacity(index.latest.len()),
-        flags: Vec::with_capacity(index.latest.len()),
+        tracks: spare_rows(&mut s.spare_rows.tracks, index.latest.len()),
+        flags: spare_rows(&mut s.spare_rows.flags, index.latest.len()),
         msaw_rows,
         msaw_altitude_source_unknown: 0,
         ca_rate_unknown_rows: 0,
@@ -5481,6 +5505,35 @@ fn build_current_frame_rows(
     s.frame_index = Some(index);
     settle_first_reports(s, time_ns, &prepared.live_now);
     Ok(prepared)
+}
+
+/// The track and flag rows a frame handed back. A7.2: cold struct; one per session.
+#[derive(Default)]
+struct SpareRows {
+    tracks: Vec<ObservedTrack>,
+    flags: Vec<u16>,
+}
+
+/// The spare buffer in `spare`, emptied, with room for `rows`; the buffer a frame handed back is
+/// the one the next frame fills, so a frame allocates no block of its rows' size.
+fn spare_rows<T>(spare: &mut Vec<T>, rows: usize) -> Vec<T> {
+    let mut buffer = std::mem::take(spare);
+    buffer.clear();
+    buffer.reserve_exact(rows);
+    buffer
+}
+
+/// Takes back the track and flag rows of a frame its reader has finished with, for the next frame
+/// to fill: the larger of the two buffers of each kind is kept.
+pub fn surveillance_reclaim(s: &mut Surveillance, frame: &mut SurveillanceFrame) {
+    let tracks = std::mem::take(&mut frame.tracks);
+    if tracks.capacity() > s.spare_rows.tracks.capacity() {
+        s.spare_rows.tracks = tracks;
+    }
+    let flags = std::mem::take(&mut frame.flags);
+    if flags.capacity() > s.spare_rows.flags.capacity() {
+        s.spare_rows.flags = flags;
+    }
 }
 
 /// The text of the drill's unbuildable output.
@@ -6167,7 +6220,9 @@ fn run_frame_products(
     let traffic_block_policies = if context.include_surveillance {
         match context.policy_for_track.as_deref_mut() {
             Some(select) => {
-                let mut policies = Vec::with_capacity(context.tracks.len());
+                let mut policies = std::mem::take(&mut s.policy_buffer);
+                policies.clear();
+                policies.reserve(context.tracks.len());
                 for track in context.tracks {
                     let evidence = s
                         .track_callsigns
@@ -8149,6 +8204,10 @@ fn surveillance_finish_with_policy(
             msaw: msaw.as_ref(),
         },
     )?;
+    if let Some(mut policies) = traffic_block_policies {
+        policies.clear();
+        s.policy_buffer = policies;
+    }
     // Every open conflict, suppressed or not: a suppressed one is still a conflict.
     let alerting: Vec<u32> = ca_open(&s.ca)
         .iter()

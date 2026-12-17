@@ -737,6 +737,9 @@ struct Stepper<'a> {
     /// When the update before finished its bookkeeping: the feed's time is counted from here.
     mark: Instant,
     started: Instant,
+    /// The events of the cutoff just stepped, emptied: the ticker takes the room back for the
+    /// next cutoff's events, instead of growing a new list each second.
+    spare_events: Vec<NormalizedEvent>,
 }
 
 impl Stepper<'_> {
@@ -1043,10 +1046,13 @@ impl Stepper<'_> {
             };
             writer.after_update(runtime, self.stats.count(), &row, &mut self.writer)?;
         }
+        crate::runtime::regional_reclaim(runtime, frame);
         if Series::due(index) {
             self.write_series(index)?;
         }
         self.write_hourly(false)?;
+        self.spare_events = batch.events;
+        self.spare_events.clear();
         self.mark = Instant::now();
         Ok(())
     }
@@ -1176,6 +1182,7 @@ pub fn run_whole_nas_events_marked(
         hourly_written: 0,
         mark: Instant::now(),
         started,
+        spare_events: Vec::new(),
     };
     let mut ticker = Ticker::default();
     // When the last event reached the ticker and when the input was read to its end: the time
@@ -1197,6 +1204,7 @@ pub fn run_whole_nas_events_marked(
             let stepped = ticker.push_with_text(event, texts, &mut |ns, events, route_text| {
                 stepper.step(ns, events, route_text)
             });
+            ticker.recycle(std::mem::take(&mut stepper.spare_events));
             last_event.set(Instant::now());
             stepped
         },

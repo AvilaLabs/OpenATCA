@@ -249,6 +249,16 @@ impl Ticker {
         Ok(())
     }
 
+    /// Takes back the room of a cutoff's events once stepped, for the next cutoff's events: the
+    /// events held so far move into it, when its room is larger than the ticker's own.
+    pub fn recycle(&mut self, mut spare: Vec<NormalizedEvent>) {
+        if self.pending.capacity() < spare.capacity() {
+            spare.clear();
+            spare.append(&mut self.pending);
+            self.pending = spare;
+        }
+    }
+
     /// Closes the last cutoff.
     pub fn finish(
         &mut self,
@@ -441,6 +451,8 @@ struct Stepper<'a> {
     sampler: Option<MemorySampler>,
     heap: Option<HeapSampler>,
     audit: Option<TagAudit>,
+    /// The events of the cutoff just stepped, emptied, for the ticker to take back.
+    spare_events: Vec<NormalizedEvent>,
 }
 
 /// The recorded reports so far and what the drawn frames have been checked for.
@@ -492,6 +504,8 @@ impl Stepper<'_> {
             &mut self.totals.previous_rows,
         )
         .map_err(|text| format!("second {second}: {text}"))?;
+        self.spare_events = batch.events;
+        self.spare_events.clear();
         if progress_due(self.config.progress, index) {
             eprintln!(
                 "second {second} wall {:.0} s tracks {} events {} step {:.0} ms rss {} MiB ca_open {}",
@@ -533,6 +547,7 @@ impl Stepper<'_> {
                 .frame(frame.surveillance.time_ns, &drawn, &leaders, &tag.book);
         }
         let busiest = self.record(&frame, sample, second);
+        crate::runtime::regional_reclaim(&mut self.runtime, frame);
         self.snapshots(second, index, busiest)
     }
 
@@ -634,12 +649,15 @@ pub fn run_clip_events_with_text(
             sampler.stage("after the runtime is built");
             sampler
         }),
+        spare_events: Vec::new(),
     };
     let mut ticker = Ticker::default();
     let fed = feed(&mut |event, texts| {
-        ticker.push_with_text(event, texts, &mut |ns, events, route_text| {
+        let stepped = ticker.push_with_text(event, texts, &mut |ns, events, route_text| {
             stepper.step(ns, events, route_text)
-        })
+        });
+        ticker.recycle(std::mem::take(&mut stepper.spare_events));
+        stepped
     });
     let (summary, complete) = match fed {
         Ok(summary) => (summary, true),
@@ -1112,6 +1130,31 @@ mod tests {
             collect(&[3]).unwrap(),
             vec![(3 * SECOND_NS, events_at(3).len())]
         );
+    }
+
+    // REQ: OA-REG-069
+    #[test]
+    fn a_recycled_list_keeps_its_room_and_the_events_held() {
+        let mut ticker = Ticker::default();
+        let mut sizes = Vec::new();
+        let mut step = |_: i64, events: Vec<NormalizedEvent>, _: crate::input::RouteTexts| {
+            sizes.push(events.len());
+            Ok(())
+        };
+        let mut spare = Vec::with_capacity(4096);
+        for event in events_at(1) {
+            ticker.push(event, &mut step).unwrap();
+        }
+        // The first event of the next second closes the first and is held while the room returns.
+        let next = events_at(2);
+        ticker.push(next[0], &mut step).unwrap();
+        ticker.recycle(std::mem::take(&mut spare));
+        for event in &next[1..] {
+            ticker.push(*event, &mut step).unwrap();
+        }
+        ticker.finish(&mut step).unwrap();
+        assert_eq!(sizes, vec![events_at(1).len(), next.len()]);
+        assert!(ticker.pending.capacity() >= 4096 || ticker.pending.is_empty());
     }
 
     // REQ: OA-REG-069

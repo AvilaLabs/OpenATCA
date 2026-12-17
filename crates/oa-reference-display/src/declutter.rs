@@ -1521,7 +1521,25 @@ pub fn collect_block_groups(
     symbol_only: &[u32],
     spans: &BlockSpans,
 ) -> Result<Vec<BlockGroup>, String> {
-    let mut groups = Vec::with_capacity(targets.addr.len());
+    let mut groups = Vec::new();
+    collect_block_groups_into(list, projection, (targets, symbol_only, spans), &mut groups)?;
+    Ok(groups)
+}
+
+/// `collect_block_groups` into `groups`, emptied first, so a pass refills the buffer the pass
+/// before it left.
+pub fn collect_block_groups_into(
+    list: &DisplayList,
+    projection: &Projection,
+    (targets, symbol_only, spans): (
+        &oa_display::core::traffic::TargetColumns<'_>,
+        &[u32],
+        &BlockSpans,
+    ),
+    groups: &mut Vec<BlockGroup>,
+) -> Result<(), String> {
+    groups.clear();
+    groups.reserve(targets.addr.len());
     for (source, &address) in targets.addr.iter().enumerate() {
         let lat = *targets
             .lat_e7
@@ -1568,14 +1586,17 @@ pub fn collect_block_groups(
         });
     }
     groups.sort_unstable_by_key(|group| group.address);
-    Ok(groups)
+    Ok(())
 }
 
+/// The cached `groups` with their bounds read again from the list, into `refreshed`, emptied first.
 pub fn refresh_block_groups(
     list: &mut DisplayList,
     groups: &[BlockGroup],
-) -> Result<Vec<BlockGroup>, String> {
-    let mut refreshed = Vec::with_capacity(groups.len());
+    refreshed: &mut Vec<BlockGroup>,
+) -> Result<(), String> {
+    refreshed.clear();
+    refreshed.reserve(groups.len());
     for group in groups {
         let (start, end) = block_group_text_span(group)?;
         if start >= end || end > list.texts.x.len() || end - start > group.original_lengths.len() {
@@ -1617,7 +1638,7 @@ pub fn refresh_block_groups(
             ..*group
         });
     }
-    Ok(refreshed)
+    Ok(())
 }
 
 pub fn restore_block_group_lengths(
@@ -2511,6 +2532,24 @@ pub fn list_leader_line(
     line
 }
 
+/// The pass's block groups into `groups`: collected from the list when none are cached, else the
+/// cached ones with their bounds read again.
+fn load_block_groups(
+    list: &mut DisplayList,
+    pass: &BlockPass<'_>,
+    cached_groups: &[BlockGroup],
+    grid: &mut BlockGrid,
+) -> Result<Vec<BlockGroup>, String> {
+    let mut groups = std::mem::take(&mut grid.spare_groups);
+    if cached_groups.is_empty() {
+        let targets = (pass.targets, pass.symbol_only, pass.spans);
+        collect_block_groups_into(list, pass.projection, targets, &mut groups)?;
+    } else {
+        refresh_block_groups(list, cached_groups, &mut groups)?;
+    }
+    Ok(groups)
+}
+
 pub fn declutter_blocks(
     list: &mut DisplayList,
     pass: &BlockPass<'_>,
@@ -2519,11 +2558,7 @@ pub fn declutter_blocks(
     grid: &mut BlockGrid,
 ) -> Result<usize, String> {
     let projection = pass.projection;
-    let groups = if cached_groups.is_empty() {
-        collect_block_groups(list, projection, pass.targets, pass.symbol_only, pass.spans)?
-    } else {
-        refresh_block_groups(list, cached_groups)?
-    };
+    let mut groups = load_block_groups(list, pass, cached_groups, grid)?;
     #[cfg(any(test, feature = "test-support"))]
     let symbols: Vec<_> = groups.iter().map(|group| group.center).collect();
     let (priority_obstacles, mut map_rows, symbol_boxes, symbols_kept) =
@@ -2548,13 +2583,13 @@ pub fn declutter_blocks(
     let mut masks = std::mem::take(&mut grid.spare_masks);
     masks.clear();
     masks.reserve(groups.len());
-    let mut updated_groups = Vec::with_capacity(groups.len());
+    let mut updated_groups = grid.take_updated_groups(groups.len());
     let mut yielded = 0usize;
     let mut leaders = LeaderRows::from_spare(grid, cached_groups.is_empty());
     begin_counts(counts, grid);
     #[cfg(any(test, feature = "test-support"))]
     let mut grid_dead_reused = 0usize;
-    for (index, group) in groups.into_iter().enumerate() {
+    for (index, group) in groups.drain(..).enumerate() {
         let taken_by;
         let choice = {
             let scene = GridScene {
@@ -2667,7 +2702,7 @@ pub fn declutter_blocks(
     grid.spare_map_rows = map_rows;
     grid.spare_symbols = symbol_boxes;
     let updated_groups_len = updated_groups.len();
-    *cached_groups = updated_groups;
+    grid.keep_groups(groups, std::mem::replace(cached_groups, updated_groups));
     grid.spare_placed = std::mem::replace(&mut grid.prev_placed, placed);
     grid.spare_masks = std::mem::replace(&mut grid.prev_masks, masks);
     pass_counts.groups = u32::try_from(updated_groups_len).unwrap_or(u32::MAX);

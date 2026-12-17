@@ -625,6 +625,9 @@ pub struct RegionalRuntime {
     /// The event buffer of the prepared cutoff, kept between steps so each step reuses it; empty
     /// until the first step, and after a step that failed.
     cutoff_events: Vec<crate::input::NormalizedEvent>,
+    /// The flight rows and controller views of the frame before, handed back by its reader
+    /// ([`regional_reclaim`]) and refilled in place by the next frame.
+    spare_frame: SpareFrame,
     /// The offer an operator entry made this cutoff that was refused as stale, for the ownership
     /// line; replaced or cleared by the next cutoff.
     stale_offer: Option<StaleOffer>,
@@ -985,6 +988,7 @@ impl RegionalRuntime {
             final_monitor_display: self.final_monitor_display.checkpoint()?,
             over_budget_refusals: self.over_budget_refusals,
             cutoff_events: Vec::new(),
+            spare_frame: SpareFrame::default(),
             stale_offer: self.stale_offer,
             ownership_flight: self.ownership_flight,
         })
@@ -4289,6 +4293,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         final_monitor_display: crate::final_monitor::RegionalFinalMonitorFrame::not_configured(),
         over_budget_refusals: 0,
         cutoff_events: Vec::new(),
+        spare_frame: SpareFrame::default(),
         stale_offer: None,
         ownership_flight: None,
     })
@@ -4474,7 +4479,8 @@ fn execute(
     let mut frame_started = false;
     let mut order_cursor = flight::flight_order_cursor(&runtime.flights);
     let mut flight_operations = Vec::with_capacity(budget.limit().min(batch.events.len()));
-    let mut controller_dispatches = Vec::with_capacity(budget.limit().min(batch.events.len()));
+    // Only controller commands add to it, a few of a cutoff's rows: it grows as they come.
+    let mut controller_dispatches = Vec::new();
     let mut prepared = PreparedCutoff::with_buffer(
         batch.receipt_ns,
         batch.source_clock_regressions,
@@ -5141,7 +5147,9 @@ fn execute(
     }
     // One row per exported track, and the count is known: the table is exactly that long, not the
     // profile's track capacity.
-    let mut flights = Vec::with_capacity(surveillance.tracks.len());
+    let mut flights = std::mem::take(&mut runtime.spare_frame.flights);
+    flights.clear();
+    flights.reserve(surveillance.tracks.len());
     // One profile per flight with a matched envelope, so the offered rows bound the table.
     let mut vertical_profiles = VerticalProfileTable::with_capacity(
         performance.map_or(0, |rows| rows.len().min(runtime.profile.max_flights)),
@@ -5478,7 +5486,7 @@ fn execute(
         conflict_probe,
         flight_report: flight::flight_driver_report(&runtime.flights),
         refused_legacy_route_events: runtime.routes.rejected_legacy_routes,
-        controller_views: runtime.views.clone(),
+        controller_views: views_copy(&mut runtime.spare_frame.views, &runtime.views),
         controller_dispatches,
         controller_outcome: oa_display::interaction::command_outcome(&runtime.interaction),
         controller_selection_kind: oa_display::interaction::selection_kind(&runtime.interaction),
@@ -5547,6 +5555,43 @@ pub fn regional_inject_output_failure(runtime: &mut RegionalRuntime, on: bool) {
 /// raw picture, OA-DSP-146).
 pub fn regional_inject_tracker_failure(runtime: &mut RegionalRuntime, on: bool) {
     surveillance::surveillance_inject_tracker_failure(&mut runtime.surveillance, on);
+}
+
+/// The flight rows and controller views a frame handed back. A7.2: cold struct; one per runtime.
+#[derive(Default)]
+struct SpareFrame {
+    flights: Vec<FlightEvidence>,
+    views: Vec<oa_display::interaction::TargetView>,
+}
+
+/// A copy of `views` in the buffer a frame handed back, when it left one.
+fn views_copy(
+    spare: &mut Vec<oa_display::interaction::TargetView>,
+    views: &[oa_display::interaction::TargetView],
+) -> Vec<oa_display::interaction::TargetView> {
+    let mut copy = std::mem::take(spare);
+    copy.clear();
+    copy.extend_from_slice(views);
+    copy
+}
+
+/// Takes back the large buffers of a frame its reader has finished with, so the next frame fills
+/// them instead of allocating blocks of the same size: its flight rows, controller views, and the
+/// surveillance frame's track and flag rows. A frame not handed back costs only those allocations.
+pub fn regional_reclaim(runtime: &mut RegionalRuntime, frame: RegionalFrame) {
+    let RegionalFrame {
+        flights,
+        controller_views,
+        mut surveillance,
+        ..
+    } = frame;
+    if flights.capacity() > runtime.spare_frame.flights.capacity() {
+        runtime.spare_frame.flights = flights;
+    }
+    if controller_views.capacity() > runtime.spare_frame.views.capacity() {
+        runtime.spare_frame.views = controller_views;
+    }
+    surveillance::surveillance_reclaim(&mut runtime.surveillance, &mut surveillance);
 }
 
 /// The raw picture's state: whether the last frame was drawn as it, the counts and the log of the
