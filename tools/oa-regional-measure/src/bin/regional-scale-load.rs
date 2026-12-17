@@ -639,6 +639,8 @@ fn recovery_modes(args: &Args, started: std::time::Instant) -> Option<ExitCode> 
 }
 
 fn main() -> ExitCode {
+    // The allocator setting comes before anything of size is allocated (OA-REG-064).
+    oa_malloc_tune::fix_large_block_threshold();
     let process_started = std::time::Instant::now();
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,

@@ -1515,6 +1515,33 @@ fn finish_recorded_adaptation(
 pub(crate) fn decode_ordered_adsb_frame(
     frame: &RecordedFrame,
 ) -> Result<DecodedAdsbFrameRows, AdapterError> {
+    decode_ordered_adsb_frame_into(frame, &mut AdsbDecodeScratch::default())
+}
+
+/// The buffers one archive frame is decoded through, kept between frames by the stream so each
+/// frame fills the room the last left. A7.2: cold struct; one per stream.
+#[derive(Default)]
+pub(crate) struct AdsbDecodeScratch {
+    reports: oa_adsb::Reports,
+    /// The rows of the frame last decoded, handed back by [`AdsbDecodeScratch::keep_rows`].
+    rows: Vec<DecodedAdsbRow>,
+}
+
+impl AdsbDecodeScratch {
+    /// Takes back the rows buffer of a frame whose rows have been read, emptied.
+    pub(crate) fn keep_rows(&mut self, mut rows: Vec<DecodedAdsbRow>) {
+        rows.clear();
+        if rows.capacity() > self.rows.capacity() {
+            self.rows = rows;
+        }
+    }
+}
+
+/// [`decode_ordered_adsb_frame`] through `scratch`.
+pub(crate) fn decode_ordered_adsb_frame_into(
+    frame: &RecordedFrame,
+    scratch: &mut AdsbDecodeScratch,
+) -> Result<DecodedAdsbFrameRows, AdapterError> {
     if frame.source != RecordingSource::Adsb || frame.kind != oa_feed::Kind::Message {
         return Err(AdapterError::InvalidField);
     }
@@ -1526,12 +1553,11 @@ pub(crate) fn decode_ordered_adsb_frame(
     if declared_rows > oa_adsb::MAX_ROWS_PER_FRAME.max(oa_adsb::LEGACY_MAX_ROWS) {
         return Err(AdapterError::WorkBudget);
     }
-    let mut reports = Reports::default();
+    let reports = &mut scratch.reports;
+    oa_adsb::reports_clear(reports);
+    // Dropped rows are rare, so the list grows as they come and does not reserve the frame's rows.
     let mut dropped_ordinals = Vec::new();
-    dropped_ordinals
-        .try_reserve_exact(declared_rows)
-        .map_err(|_| AdapterError::AllocationRefused)?;
-    let decoded = decode_payload_lenient_with_dropped(&frame.payload, &mut reports, |ordinal| {
+    let decoded = decode_payload_lenient_with_dropped(&frame.payload, reports, |ordinal| {
         dropped_ordinals.push(ordinal)
     })
     .map_err(|_| AdapterError::InvalidField)?;
@@ -1539,7 +1565,8 @@ pub(crate) fn decode_ordered_adsb_frame(
         return Err(AdapterError::WorkBudget);
     }
     let source_time_regressions = has_source_time_regression(&reports.time_ns);
-    let mut rows = Vec::new();
+    let mut rows = std::mem::take(&mut scratch.rows);
+    rows.clear();
     rows.try_reserve_exact(decoded.kept)
         .map_err(|_| AdapterError::AllocationRefused)?;
     let metadata = DecodedAdsbFrameMetadata {
@@ -1559,8 +1586,7 @@ pub(crate) fn decode_ordered_adsb_frame(
             dropped_cursor += 1;
             continue;
         }
-        let row =
-            reports_row(&reports, ordinal - dropped_cursor).ok_or(AdapterError::WorkBudget)?;
+        let row = reports_row(reports, ordinal - dropped_cursor).ok_or(AdapterError::WorkBudget)?;
         rows.push(DecodedAdsbRow {
             row,
             source_ordinal: ordinal,

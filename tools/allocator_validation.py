@@ -17,6 +17,8 @@ WEB_ABI = Path("tools/oa-web-demo")
 PRESENTATION_SOURCES = {"src/lib.rs", "src/linux.rs"}
 SHA_NI = Path("crates/oa-sha256-ni")
 SHA_NI_SOURCES = {"src/lib.rs", "src/shani.rs"}
+MALLOC_TUNE = Path("crates/oa-malloc-tune")
+MALLOC_TUNE_SOURCES = {"src/lib.rs", "src/glibc.rs"}
 CORE_FFI = Path("crates/openatca-core-ffi")
 CORE_FFI_DEPS = {
     "oa-geo": "../oa-geo", "oa-ieee": "../oa-ieee",
@@ -429,20 +431,23 @@ def _member_manifests(root: Path, workspace: dict) -> tuple[list[Path], list[str
     return sorted(members), errors
 
 
-def _sha_ni_exception_errors(root: Path, members: list[Path]) -> list[str]:
-    """Check the one exact product package allowed to hold the SHA-extension rounds (unsafe)."""
+def _unsafe_module_exception_errors(
+    root: Path, members: list[Path], crate_dir: Path, name: str, sources_expected: set[str],
+    module: str, dependencies_expected: set[str],
+) -> list[str]:
+    """Check one exact product package allowed to hold unsafe in one private module."""
     errors: list[str] = []
-    expected_manifest = (root / SHA_NI / "Cargo.toml").resolve()
+    expected_manifest = (root / crate_dir / "Cargo.toml").resolve()
     named: list[Path] = []
     for manifest in members:
         data, _ = _read_toml(manifest)
         package = data.get("package", {})
-        if isinstance(package, dict) and package.get("name") == "oa-sha256-ni":
+        if isinstance(package, dict) and package.get("name") == name:
             named.append(manifest)
     if not named:
         return errors
     if named != [expected_manifest]:
-        return ["oa-sha256-ni may exist only at crates/oa-sha256-ni/Cargo.toml"]
+        return [f"{name} may exist only at {crate_dir.as_posix()}/Cargo.toml"]
     data, problem = _read_toml(expected_manifest)
     if problem:
         return [problem]
@@ -450,48 +455,62 @@ def _sha_ni_exception_errors(root: Path, members: list[Path]) -> list[str]:
     for key in ("version", "edition", "license", "rust-version", "authors"):
         value = package.get(key) if isinstance(package, dict) else None
         if not isinstance(value, dict) or value.get("workspace") is not True:
-            errors.append(f"oa-sha256-ni package.{key} must inherit workspace.package")
+            errors.append(f"{name} package.{key} must inherit workspace.package")
     metadata = package.get("metadata", {}) if isinstance(package, dict) else {}
     openatca = metadata.get("openatca", {}) if isinstance(metadata, dict) else {}
     if not isinstance(openatca, dict) or openatca.get("class") != "shell":
-        errors.append("oa-sha256-ni must have package.metadata.openatca.class = shell")
+        errors.append(f"{name} must have package.metadata.openatca.class = shell")
     lint_tables = data.get("lints", {})
     if not isinstance(lint_tables, dict):
         lint_tables = {}
     if lint_tables.get("workspace") is True:
-        errors.append("oa-sha256-ni must not inherit workspace lints (forbid blocks its one private module)")
+        errors.append(f"{name} must not inherit workspace lints (forbid blocks its one private module)")
     if lint_tables.get("rust") != {"unsafe_code": "deny"}:
-        errors.append("oa-sha256-ni must locally deny only the unsafe_code Rust lint")
+        errors.append(f"{name} must locally deny only the unsafe_code Rust lint")
     clippy_lints = lint_tables.get("clippy", {})
     if (not isinstance(clippy_lints, dict)
             or set(clippy_lints) != set(STRICT_RUNTIME_CLIPPY_LINTS)
             or any(clippy_lints.get(name) != "deny" for name in STRICT_RUNTIME_CLIPPY_LINTS)):
-        errors.append("oa-sha256-ni must explicitly deny the four strict workspace Clippy lints")
+        errors.append(f"{name} must explicitly deny the four strict workspace Clippy lints")
     dependencies = data.get("dependencies", {})
-    if (not isinstance(dependencies, dict) or set(dependencies) != {"oa-sha256"}
+    if (not isinstance(dependencies, dict) or set(dependencies) != dependencies_expected
             or any(data.get(section) for section in ("dev-dependencies", "build-dependencies", "target"))):
-        errors.append("oa-sha256-ni may depend only on oa-sha256")
+        errors.append(f"{name} may depend only on {sorted(dependencies_expected)}")
     sources = {str(path.relative_to(expected_manifest.parent)) for path in expected_manifest.parent.joinpath("src").rglob("*.rs")}
-    if sources != SHA_NI_SOURCES:
-        errors.append("oa-sha256-ni source must be exactly src/lib.rs and src/shani.rs")
+    if sources != sources_expected:
+        errors.append(f"{name} source must be exactly {sorted(sources_expected)}")
         return errors
-    # Contents: `unsafe` and its allow live in `shani.rs` and the one allow on `mod shani` alone.
+    # Contents: `unsafe` and its allow live in the one module and the one allow on its module alone.
     src = expected_manifest.parent / "src"
     try:
         lib_text = (src / "lib.rs").read_text(encoding="utf-8")
     except OSError as error:
-        return errors + [f"cannot read oa-sha256-ni/src/lib.rs: {error}"]
+        return errors + [f"cannot read {name}/src/lib.rs: {error}"]
     code = re.sub(r"//[^\n]*", "", lib_text)
     if re.search(r"\bunsafe\b", code):
-        errors.append("oa-sha256-ni: no unsafe token outside src/shani.rs")
+        errors.append(f"{name}: no unsafe token outside its one module")
     allows = re.findall(r"#\[\s*allow\s*\(\s*unsafe_code\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?(\w+\s+\w+)", code)
-    if allows != ["mod shani"]:
-        errors.append("oa-sha256-ni: lib.rs must have exactly one allow(unsafe_code), on `mod shani`")
+    if allows != [f"mod {module}"]:
+        errors.append(f"{name}: lib.rs must have exactly one allow(unsafe_code), on `mod {module}`")
     if len(re.findall(r"allow\s*\(\s*unsafe_code", code)) != 1:
-        errors.append("oa-sha256-ni: lib.rs must have exactly one allow(unsafe_code), on `mod shani`")
+        errors.append(f"{name}: lib.rs must have exactly one allow(unsafe_code), on `mod {module}`")
     if not re.search(r"#!\[\s*deny\s*\(\s*unsafe_code\s*\)\s*\]", code):
-        errors.append("oa-sha256-ni: lib.rs must carry #![deny(unsafe_code)]")
+        errors.append(f"{name}: lib.rs must carry #![deny(unsafe_code)]")
     return errors
+
+
+
+
+def _sha_ni_exception_errors(root: Path, members: list[Path]) -> list[str]:
+    """Check the one exact product package allowed to hold the SHA-extension rounds (unsafe)."""
+    return _unsafe_module_exception_errors(
+        root, members, SHA_NI, "oa-sha256-ni", SHA_NI_SOURCES, "shani", {"oa-sha256"})
+
+
+def _malloc_tune_exception_errors(root: Path, members: list[Path]) -> list[str]:
+    """Check the one exact product package allowed to hold the allocator call (unsafe)."""
+    return _unsafe_module_exception_errors(
+        root, members, MALLOC_TUNE, "oa-malloc-tune", MALLOC_TUNE_SOURCES, "glibc", set())
 
 
 def _presentation_exception_errors(root: Path, members: list[Path]) -> list[str]:
@@ -995,11 +1014,13 @@ def allocation_layout_errors(repo: Path) -> list[str]:
     errors.extend(_core_ffi_exception_errors(root, members))
     errors.extend(_wasm_abi_exception_errors(root, members))
     errors.extend(_sha_ni_exception_errors(root, members))
+    errors.extend(_malloc_tune_exception_errors(root, members))
     errors.extend(_wasm_abi_exception_errors(root, members, WEB_ABI, "oa-web-demo"))
     presentation_manifest = (root / PRESENTATION / "Cargo.toml").resolve()
     core_ffi_manifest = (root / CORE_FFI / "Cargo.toml").resolve()
     wasm_abi_manifest = (root / WASM_ABI / "Cargo.toml").resolve()
     sha_ni_manifest = (root / SHA_NI / "Cargo.toml").resolve()
+    malloc_tune_manifest = (root / MALLOC_TUNE / "Cargo.toml").resolve()
     web_abi_manifest = (root / WEB_ABI / "Cargo.toml").resolve()
     for member in members:
         if not _inside(member, root):
@@ -1008,7 +1029,7 @@ def allocation_layout_errors(repo: Path) -> list[str]:
         member_data, member_problem = _read_toml(member)
         if member_problem:
             errors.append(member_problem)
-        elif member not in {presentation_manifest, core_ffi_manifest, wasm_abi_manifest, sha_ni_manifest, web_abi_manifest} and member_data.get("lints", {}).get("workspace") is not True:
+        elif member not in {presentation_manifest, core_ffi_manifest, wasm_abi_manifest, sha_ni_manifest, malloc_tune_manifest, web_abi_manifest} and member_data.get("lints", {}).get("workspace") is not True:
             errors.append(f"product workspace member must inherit workspace lints: {member}")
     harness_dir = (root / HARNESS).resolve()
     if not _inside(harness_dir, root):

@@ -145,6 +145,8 @@ fn read_line<R: BufRead>(reader: &mut R) -> io::Result<Option<String>> {
 }
 
 fn main() {
+    // The allocator setting comes before anything of size is allocated (OA-REG-064).
+    oa_malloc_tune::fix_large_block_threshold();
     if let Err(error) = run() {
         let _ = writeln!(
             io::stdout().lock(),

@@ -5,6 +5,8 @@
 //! Program class: facility program (the console an operator works at, on a recorded session).
 
 fn main() {
+    // The allocator setting comes before anything of size is allocated (OA-REG-064).
+    oa_malloc_tune::fix_large_block_threshold();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = oa_regional_session::operator::parse_args(&args).and_then(|options| {
         // `--scalar-sha256` puts the frame digests on the portable rounds, for evidence compared

@@ -34,6 +34,7 @@ oa-track = { path = "../../crates/oa-track" }
 oa-flight = { path = "../../crates/oa-flight" }
 oa-regional-input = { path = "../oa-regional-input" }
 oa-sha256-ni = { path = "../../crates/oa-sha256-ni" }
+oa-malloc-tune = { path = "../../crates/oa-malloc-tune" }
 oa-runway = { path = "../../crates/oa-runway" }
 
 [package.metadata.openatca]

@@ -1319,6 +1319,8 @@ struct NormalizedStreamState<F> {
     pending_adsb_frames: HashMap<AdsbFrameKey, PendingAdsbFrameCounts>,
     pending_arrival_order: u64,
     pending_adsb_arrival_order: u64,
+    /// The buffers the archive frames are decoded through, refilled by each frame.
+    decode_scratch: crate::recordings::AdsbDecodeScratch,
     sequencer: StreamSequencer,
     gate: FeedGate,
     quality_cache: oa_track::adsb::AdsbQualityCache,
@@ -1358,6 +1360,7 @@ where
             pending_adsb_frames: HashMap::new(),
             pending_arrival_order: 0,
             pending_adsb_arrival_order: 0,
+            decode_scratch: crate::recordings::AdsbDecodeScratch::default(),
             sequencer: StreamSequencer::default(),
             gate: FeedGate::new(centre),
             quality_cache: oa_track::adsb::AdsbQualityCache::default(),
@@ -1373,7 +1376,10 @@ where
         self.flush_adsb_rows(frame.receipt_ns)?;
         self.flush_to(frame.receipt_ns)?;
         let decoded_archive = if archive_adsb {
-            match crate::recordings::decode_ordered_adsb_frame(&frame) {
+            match crate::recordings::decode_ordered_adsb_frame_into(
+                &frame,
+                &mut self.decode_scratch,
+            ) {
                 Ok(decoded) => Some(decoded),
                 // Preserve the legacy quarantine path for malformed rows and frames.
                 Err(crate::recordings::AdapterError::InvalidField) => {
@@ -1388,7 +1394,7 @@ where
         if let Some(decoded) = decoded_archive {
             let dropped = crate::recordings::account_ordered_adsb_drops(&decoded)
                 .map_err(|error| format!("ADS-B drop accounting refused: {error:?}"))?;
-            let (declared_rows, _, _, rows) = decoded.into_parts();
+            let (declared_rows, _, _, mut rows) = decoded.into_parts();
             self.accumulate_ordered_adsb_frame(&dropped, declared_rows)?;
             if !rows.is_empty() {
                 let pending_rows = self
@@ -1417,7 +1423,7 @@ where
                     return Err("duplicate ADS-B frame accounting identity".into());
                 }
             }
-            for row in rows {
+            for row in rows.drain(..) {
                 self.pending_adsb_rows
                     .try_reserve(1)
                     .map_err(|_| "ADS-B report watermark queue allocation refused")?;
@@ -1429,6 +1435,7 @@ where
                 self.pending_adsb_rows
                     .push(Reverse(PendingAdsbReport { row, arrival_order }));
             }
+            self.decode_scratch.keep_rows(rows);
         } else {
             let mut input_counts = crate::recordings_reader::RecordingCounts::default();
             input_counts.total_frames = 1;

@@ -399,7 +399,8 @@ where
         records: count,
         ..PayloadCounts::default()
     };
-    let mut rows = Vec::with_capacity(count);
+    // `parse_header` has checked the exact length, so every record below is present and a row
+    // is appended as it is read.
     for i in 0..count {
         let at = PAYLOAD_HEADER_LEN + i * rec_len;
         let rec = bytes.get(at..at + rec_len).ok_or(PayloadError::Length)?;
@@ -408,7 +409,8 @@ where
                 c.unknown_source += usize::from(anom & ANOM_SOURCE != 0);
                 c.bad_measurement += usize::from(anom & ANOM_MEASUREMENT != 0);
                 c.reserved_set += usize::from(anom & ANOM_RESERVED != 0);
-                rows.push(row);
+                reports_push(out, &row);
+                c.kept += 1;
             }
             None => {
                 c.dropped += 1;
@@ -419,10 +421,6 @@ where
                 on_dropped(i);
             }
         }
-    }
-    c.kept = rows.len();
-    for row in &rows {
-        reports_push(out, row);
     }
     Ok(c)
 }

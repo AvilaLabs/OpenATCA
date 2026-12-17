@@ -1188,6 +1188,8 @@ fn run() -> Result<Vec<String>, String> {
 }
 
 fn main() {
+    // The allocator setting comes before anything of size is allocated (OA-REG-064).
+    oa_malloc_tune::fix_large_block_threshold();
     match run() {
         Ok(reasons) if reasons.is_empty() => {}
         Ok(reasons) => {

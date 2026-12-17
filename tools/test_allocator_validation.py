@@ -373,6 +373,38 @@ class = "shell"
         write(crate / "src/other.rs", "fn other() {}\n")
 
 
+MALLOC_TUNE_LIB = "#![deny(unsafe_code)]\n#[allow(unsafe_code)]\nmod glibc;\n"
+
+
+def add_malloc_tune_exception(root, *, workspace_lints=False, unsafe_lint="deny", extra_source=False,
+                              lib_source=MALLOC_TUNE_LIB, dependencies=""):
+    manifest = root / "Cargo.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        'members = ["crates/oa-track"]',
+        'members = ["crates/oa-track", "crates/oa-malloc-tune"]'), encoding="utf-8")
+    crate = root / "crates/oa-malloc-tune"
+    lints = ("[lints]\nworkspace = true\n" if workspace_lints else
+             f'[lints.rust]\nunsafe_code = "{unsafe_lint}"\n[lints.clippy]\nunwrap_used = "deny"\n'
+             'expect_used = "deny"\npanic = "deny"\nindexing_slicing = "deny"\n')
+    write(crate / "Cargo.toml", f'''
+[package]
+name = "oa-malloc-tune"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+[package.metadata.openatca]
+class = "shell"
+[dependencies]
+{dependencies}
+{lints}''')
+    write(crate / "src/lib.rs", lib_source)
+    write(crate / "src/glibc.rs", "fn set() {}\n")
+    if extra_source:
+        write(crate / "src/other.rs", "fn other() {}\n")
+
+
 def add_core_ffi_exception(root, *, relative="crates/openatca-core-ffi",
                            name="openatca-core-ffi", unsafe_lint="deny",
                            clippy_lint="deny", workspace_lints=False,
@@ -646,6 +678,28 @@ class AllocatorLayoutTests(unittest.TestCase):
                 root = Path(temp)
                 layout_tree(root)
                 add_sha_ni_exception(root, **case)
+                self.assertTrue(gate.allocation_layout_errors(root))
+
+    def test_malloc_tune_exception_is_exact(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            layout_tree(root)
+            add_malloc_tune_exception(root)
+            self.assertEqual(gate.allocation_layout_errors(root), [])
+        cases = (
+            {"workspace_lints": True},
+            {"unsafe_lint": "warn"},
+            {"extra_source": True},
+            {"dependencies": 'oa-extra = { path = "../oa-extra" }'},
+            {"lib_source": MALLOC_TUNE_LIB + "fn f() { unsafe { } }\n"},
+            {"lib_source": MALLOC_TUNE_LIB + "#[allow(unsafe_code)]\nmod other;\n"},
+            {"lib_source": "#![deny(unsafe_code)]\nmod glibc;\n"},
+        )
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                layout_tree(root)
+                add_malloc_tune_exception(root, **case)
                 self.assertTrue(gate.allocation_layout_errors(root))
 
     def test_core_ffi_exception_rejects_unreviewed_dependency_and_wrong_parser_path(self):

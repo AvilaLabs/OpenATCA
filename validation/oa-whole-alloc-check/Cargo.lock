@@ -221,6 +221,10 @@ name = "oa-json"
 version = "0.0.1"
 
 [[package]]
+name = "oa-malloc-tune"
+version = "0.0.1"
+
+[[package]]
 name = "oa-math"
 version = "0.0.1"
 dependencies = [
@@ -321,6 +325,7 @@ dependencies = [
  "oa-flight",
  "oa-geo",
  "oa-hold",
+ "oa-malloc-tune",
  "oa-msaw",
  "oa-regional-input",
  "oa-regional-session",
@@ -363,6 +368,7 @@ dependencies = [
  "oa-geo",
  "oa-hold",
  "oa-ieee",
+ "oa-malloc-tune",
  "oa-math",
  "oa-msaw",
  "oa-mva",

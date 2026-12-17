@@ -214,6 +214,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Evidence.** On the pinned 10,000-aircraft load, peak resident memory fell from 98,700 KiB to
     52,620 KiB on the GitHub runner, with the scale output and every recorded frame digest
     unchanged.
+  - **Allocator setting.** On Linux with glibc, the session programs (`oa-regional-session`,
+    `oa-regional-console`, `regional-recording-import`, `regional-scale-load` and its recovery
+    worker) fix the large-block threshold at 131,072 bytes (`mallopt`, `M_MMAP_THRESHOLD`) as the
+    first thing in `main`, which also switches off glibc's dynamic raising of it, and keep up to
+    4 MiB of free space at the top of the heap (`M_TRIM_THRESHOLD`) instead of giving it back and
+    faulting it in again. A large block of
+    a frame is then mapped on its own and given back whole when freed, not left in the heap. The
+    call is refused with one line on standard error, and the program goes on. On any other target it
+    does nothing. No frame, digest, log or bundle moves.
 - **OA-REG-065** A recording that carries radar is an `OA-RS 2` file. Its second line binds the
   radar site table by SHA-256 and file name, and each radar row carries a receipt time, the
   sensor's SAC and SIC, and one CAT048 block of one record as the sensor sent it. Before the session

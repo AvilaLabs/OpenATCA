@@ -15,6 +15,7 @@ members = [
     "crates/oa-bundle-sig",
     "crates/oa-sha256",
     "crates/oa-sha256-ni",
+    "crates/oa-malloc-tune",
     "crates/oa-zip",
     "crates/oa-deflate",
     "crates/oa-xml",
