@@ -96,7 +96,8 @@ certified or independently developed system.
   passed on and the bytes skipped are counted, and a payload of another kind or length is counted and
   not read.
 - **OA-DIS-031** The SPARK thread's records of the frozen vectors, with the wall-clock fields removed, are
-  byte-for-byte the same on x86-64 and on arm64, compared in CI by digest. Timing on arm64 (the
+  byte-for-byte the same on x86-64, on arm64, and for the arm64 build run under QEMU on x86-64, compared in
+  CI byte for byte. Timing on arm64 (the
   worst case on error-correcting hardware) is a recorded hole in docs/design/DISSIMILAR_THREAD.md, not a
   claim.
 - **OA-DIS-032** The comparator reads two simple-thread streams against each other

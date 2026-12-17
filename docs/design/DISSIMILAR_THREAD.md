@@ -119,8 +119,9 @@ second.
 
 CI (`dissimilar-spark` in `.github/workflows/ci.yml`) installs the pinned Alire, builds, proves with
 `gnatprove` (any unproved or justified check fails the job), runs the Ada unit tests and the 28 vectors on
-x86-64 and arm64, and compares the SHA-256 of the records of the vectors across the two. It was not run on
-GitHub at the time of writing; the arm64 leg in particular has not run anywhere.
+x86-64 and arm64, and compares the records of the vectors across the two byte for byte; it then runs the
+arm64 build under QEMU on x86-64 and compares those records too. The x86-64 and arm64 legs first passed
+on GitHub on 17 Dec (landing 3845300).
 
 **Recorded hole: worst-case execution time on ARM64 with ECC memory.** Not measured and not attempted
 here. The SPARK thread ran the real hour on the development laptop (x86-64) in about 14 s, 3,600 cycles; the

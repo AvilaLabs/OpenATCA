@@ -571,6 +571,11 @@ jobs:
           start=$(date +%s%N)
           .github/scripts/dissimilar_spark_records.sh "$PWD/dissimilar/spark/bin/dis_spark" "$RUNNER_TEMP/dissimilar-target/release/dis-vectors" "$RUNNER_TEMP/spark-records/vectors.records" | tee "$RUNNER_TEMP/spark-records/vectors.sha256"
           echo "28 vectors in $(( ($(date +%s%N) - start) / 1000000 )) ms on ${{ matrix.runner }} (all vectors, including the input writer; not a worst-case time)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the binaries the QEMU check needs (arm64 thread, x86-64 vector writer)
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" = aarch64 ]; then cp dissimilar/spark/bin/dis_spark "$RUNNER_TEMP/spark-records/dis_spark-aarch64"; fi
+          if [ "$(uname -m)" = x86_64 ]; then cp "$RUNNER_TEMP/dissimilar-target/release/dis-vectors" "$RUNNER_TEMP/spark-records/dis-vectors-x86_64"; fi
       - name: Keep the records (small, one day)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -579,10 +584,10 @@ jobs:
           retention-days: 1
           compression-level: 9
   dissimilar-spark-compare:
-    name: dissimilar SPARK records, x86-64 against arm64
+    name: dissimilar SPARK records, x86-64 against arm64 and arm64 under QEMU
     needs: dissimilar-spark
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -594,6 +599,23 @@ jobs:
           ls -l records/*/
           cmp records/dissimilar-spark-records-ubuntu-latest/vectors.records records/dissimilar-spark-records-ubuntu-24.04-arm/vectors.records
           echo "the two runners' SPARK records are identical: $(cat records/dissimilar-spark-records-ubuntu-latest/vectors.sha256)"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: src
+      - name: The arm64 build under QEMU on x86-64 gives the same records (row w5-01, OA-DIS-031)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-user libc6-arm64-cross libgcc-s1-arm64-cross
+          arm=records/dissimilar-spark-records-ubuntu-24.04-arm
+          x86=records/dissimilar-spark-records-ubuntu-latest
+          chmod +x "$arm/dis_spark-aarch64" "$x86/dis-vectors-x86_64"
+          wrap="$RUNNER_TEMP/dis_spark-qemu"
+          printf '#!/bin/sh\nexec qemu-aarch64 -L /usr/aarch64-linux-gnu "%s" "$@"\n' "$PWD/$arm/dis_spark-aarch64" > "$wrap"
+          chmod +x "$wrap"
+          src/.github/scripts/dissimilar_spark_records.sh "$wrap" "$PWD/$x86/dis-vectors-x86_64" "$RUNNER_TEMP/qemu.records"
+          cmp "$x86/vectors.records" "$RUNNER_TEMP/qemu.records"
+          echo "the arm64 SPARK build under QEMU gives the x86-64 records byte for byte" | tee -a "$GITHUB_STEP_SUMMARY"
   # The release-profile workspace tests, in their own job so the longest step of `check` does not set
   # how long a landing waits. Two legs run in parallel: the slowest packages, and every other package
   # (.github/scripts/test_shard.py holds the one list; its test proves the legs cover the workspace).
