@@ -2,8 +2,7 @@
 //!
 //! Why it exists: the console hashes every frame it draws, and at 3840x2160 that is 33 MB per
 //! digest, which the scalar rounds do in about 130 ms and the SHA extensions in about a fifth of
-//! that (OA-REG-089, the 4K response time). Bitcoin Core keeps hardware paths beside its scalar one
-//! in the same way.
+//! that (OA-REG-089, the 4K response time).
 //!
 //! What bounds it:
 //! - The output is the same bytes as the scalar rounds. `tests/accelerated.rs` and the

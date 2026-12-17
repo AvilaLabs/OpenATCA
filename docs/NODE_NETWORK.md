@@ -193,7 +193,7 @@ Isolation follows the same rule as control: the people responsible decide, infor
 evidence, once at least two peers that agree with each other confirm the mismatch. States are
 never averaged; for a given set of inputs exactly one state is correct.
 
-A node is rebuilt in the manner of Bitcoin Core's assumeutxo: it accepts a snapshot only if the
+A node is rebuilt from a snapshot. It accepts the snapshot only if the
 snapshot's hash matches a peer-countersigned checkpoint at that input position, replays its signed
 input log from there, and runs in shadow until it has matched a set number of consecutive
 checkpoints before it is trusted again.
@@ -453,8 +453,8 @@ incident.
 | Developer or researcher | The recordings they choose: one national day is about 5 to 8 GB |
 
 The national ADS-B figure is measured (1.32 GB for the four peak hours of 17 November 2026,
-about 80 bytes a report); the radar share is estimated until radar is recorded. Unpruned, a node
-would grow far faster than a Bitcoin node does; nothing in the design requires keeping
+about 80 bytes a report); the radar share is estimated until radar is recorded. Unpruned, a node keeping
+every national day would grow by 5 to 8 GB a day; nothing in the design requires keeping
 everything at every node.
 
 ## 13. Deliberately left out
