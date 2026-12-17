@@ -341,7 +341,15 @@ fn a_picture_not_updated_for_the_frozen_limit_is_a_required_frozen_status() {
 fn every_alert_and_status_is_required_except_the_isr_count() {
     let (runtime, _) = run(true, 2500, 25);
     let frame = runtime.presentation_frame().unwrap();
-    assert!(frame.alerts.iter().all(|a| a.flags == dif::FLAG_REQUIRED));
+    // A conflict probe result is a planning aid and is not required (OA-DIF-014).
+    assert!(frame
+        .alerts
+        .iter()
+        .all(|a| if a.net == dif::NET_CONFLICT_PROBE {
+            a.flags == 0
+        } else {
+            a.flags == dif::FLAG_REQUIRED
+        }));
     assert!(frame
         .statuses
         .iter()

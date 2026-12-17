@@ -736,7 +736,8 @@ fn a_console_alert_control_replays_from_the_log_with_its_entry_chain() {
 // the source lends the runtime mutably to `apply_at_once` and `apply` (the console's two ways of
 // applying a logged input, each with the unlogged form the replay uses), to the log's own
 // `defer_digests` and `settle` (which take the digests of frames already drawn and change no
-// state), and to the display-only entry preview.
+// state), to the display-only entry preview and to the display's report of the frame it drew (which
+// numbers and builds the report; the engine takes it through the logged input).
 // REQ: OA-REG-077
 #[test]
 fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
@@ -756,6 +757,9 @@ fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
             "log.settle(&mut self.runtime);",
             "Some(log) => log.apply(&mut self.runtime, input),",
             "None => apply_with(&mut self.runtime, &mut self.side, input),",
+            // The display's report is made from what the draw placed and numbered by the
+            // display; the engine takes it through the logged input.
+            "match crate::runtime::regional_display_report(&mut self.runtime, position, latency) {",
             "&mut self.runtime,",
         ]
     );

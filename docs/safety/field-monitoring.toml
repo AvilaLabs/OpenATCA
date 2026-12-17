@@ -211,6 +211,16 @@ id = "HZ-DISPLAY-003"
   why = "No requirement states a count; the filter's limits are the rule of JO 7110.65BB 5-13-5 and the hidden aircraft are the hazard's own cause."
   next = "Read the count against the traffic of the first facility display and set the figure."
 
+  [[hazard.indicator]]
+  means = "Reports from a display refused, taken late, and required alerts and statuses it reported not presented, counted by reason."
+  names = ["refused", "late", "not_presented"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/display_report.rs"
+  target = "Any required item not presented, by reason, at a position that owns traffic is read with the controller's report; no figure yet."
+  basis = "ours"
+  why = "No FAA or EUROCONTROL source asks a display to report back what it showed, so there is no figure to take; the reference display reports mode C intruder, probe and special use airspace alerts not drawn."
+  next = "Read the counts of the first facility display over the first quarter and set the figures."
+
 [[hazard]]
 id = "HZ-ENTRY-001"
   [[hazard.indicator]]

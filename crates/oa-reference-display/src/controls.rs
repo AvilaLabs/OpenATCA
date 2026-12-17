@@ -113,6 +113,7 @@ pub fn append_ghosts(
     let status = strip_text(frame, dif::STRIP_CRDA);
     scratch.crda_notice = None;
     let ghosts = overlays_of(frame, dif::OVERLAY_GHOST).count();
+    scratch.ghosts_drawn = ghosts.min(MAX_GHOSTS);
     if ghosts == 0 {
         scratch.crda_notice = status.map(str::to_owned);
         return Ok(());
@@ -176,6 +177,7 @@ pub fn append_wake(
     let status = strip_text(frame, dif::STRIP_WAKE);
     scratch.wake_notice = None;
     let cues = overlays_of(frame, dif::OVERLAY_WAKE_CUE).count();
+    scratch.cues_drawn = cues.min(MAX_CUES);
     if cues == 0 {
         scratch.wake_notice = status.map(str::to_owned);
         return Ok(());
@@ -342,6 +344,8 @@ pub fn append_final_monitor(
     let Some(state) = overlays_of(frame, dif::OVERLAY_FINAL_STATE).next() else {
         return Ok(None);
     };
+    scratch.final_drawn = true;
+    scratch.final_budget = budget;
     scratch.final_markers.clear();
     scratch
         .final_markers
@@ -404,6 +408,19 @@ fn push_strip_notice(
     .map_err(err)
 }
 
+/// Draws the track-loss row and keeps the text as it was put there, for the report of what the
+/// display placed.
+fn push_loss_row(
+    scope: &mut Replay,
+    scratch: &mut DisplayScratch,
+    sizes: &TextSizes,
+    text: &str,
+) -> Result<(), String> {
+    scratch.loss_row.clear();
+    scratch.loss_row.push_str(text);
+    push_strip_notice(scope, sizes, StatusStripRow::TrackLoss, text)
+}
+
 /// The controls in force, drawn right-aligned on the strip's mode row, in the alert colour: the
 /// mode label is at most 77 characters from the left margin and the notice at most 40 from the
 /// right, so the two never meet at the 962 px minimum width (checked by the strip test).
@@ -442,7 +459,7 @@ fn statuses_of(
 }
 
 /// The lines that lead the track-loss row, each only when it applies: the stopped input log, the
-/// log behind, the alert ends not on the chain, and the point-out ends not on the chain.
+/// log behind, the alert ends not on the chain and the point-out ends not on the chain.
 fn lead_lines(frame: &dif::PresentationFrame) -> Vec<String> {
     [
         dif::STATUS_LOG_STOPPED,
@@ -506,7 +523,7 @@ pub struct BlockNotices {
 /// from the pieces the frame states and the counts the display made.
 pub fn append_strip_notices(
     scope: &mut Replay,
-    scratch: &DisplayScratch,
+    scratch: &mut DisplayScratch,
     sizes: &TextSizes,
     frame: &dif::PresentationFrame,
     blocks: BlockNotices,
@@ -585,7 +602,7 @@ pub fn append_strip_notices(
             },
             max,
         );
-        return push_strip_notice(scope, sizes, StatusStripRow::TrackLoss, &text);
+        return push_loss_row(scope, scratch, sizes, &text);
     }
     // The route lines that may give way (ended, put off) lead the row, fitted to what the lead
     // lines leave.
@@ -596,7 +613,7 @@ pub fn append_strip_notices(
     loss.splice(0..0, route_lines);
     if !lead.is_empty() || isr.is_some() {
         let text = loss_row_with_lead_lines(&lead, isr, lost, &loss, max);
-        push_strip_notice(scope, sizes, StatusStripRow::TrackLoss, &text)?;
+        push_loss_row(scope, scratch, sizes, &text)?;
     } else if !loss.is_empty() {
         let mut text = loss.join(" | ");
         if statuses_of(frame, dif::STATUS_CAPACITY).any(|s| s.subject == 1) || routed {
@@ -604,7 +621,7 @@ pub fn append_strip_notices(
             // can never push the frame past its bounds.
             text.truncate(max);
         }
-        push_strip_notice(scope, sizes, StatusStripRow::TrackLoss, &text)?;
+        push_loss_row(scope, scratch, sizes, &text)?;
     }
     Ok(())
 }

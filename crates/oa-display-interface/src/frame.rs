@@ -304,6 +304,9 @@ pub const NET_WAKE_CUE: u8 = 7;
 pub const NET_CONVERGING_RUNWAY: u8 = 8;
 pub const NET_SPECIAL_USE_AIRSPACE: u8 = 9;
 
+/// `AlertRecord::grade` of a warning, the highest grade of the nets that grade.
+pub const GRADE_WARNING: u8 = 3;
+
 /// `AlertRecord::ack`: not acknowledged.
 pub const ACK_UNACKNOWLEDGED: u8 = 0;
 /// Acknowledged by a controller.
@@ -380,6 +383,12 @@ pub const STATUS_ALERT_END_NOT_AUDITED: u8 = 16;
 pub const STATUS_POINTOUT_NOT_RECORDED: u8 = 17;
 pub const STATUS_MODE: u8 = 18;
 pub const STATUS_ISR: u8 = 19;
+/// The display has not reported presenting its frames (`PRESENTATION_REPORT.md`, section 6). Written
+/// only while the status stands, so a frame with none is the bytes it always was.
+pub const STATUS_DISPLAY_NOT_PRESENTING: u8 = 20;
+/// The display's last report on time named required items it did not present; the text counts them
+/// by reason. Written only while the status stands.
+pub const STATUS_REQUIRED_NOT_PRESENTED: u8 = 21;
 
 /// `StatusRecord::next_step`: the text states no next step.
 pub const STEP_NONE: u8 = 0;

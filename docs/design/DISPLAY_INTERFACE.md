@@ -110,6 +110,10 @@ DISPLAY NOT PRESENTING status after a stated number of missed frames, and counts
 not presented. Today nothing tells the engine whether the controller can see an alert; with
 several displays built by others, the engine needs to know.
 
+The report is written byte by byte in `docs/interface/PRESENTATION_REPORT.md`. Until the engine has a written list of
+what a controller may hide, nothing required is hidden: the reason exists on the wire and the engine counts it as not
+presented.
+
 This is ours: no FAA or EUROCONTROL source asks a display to report back what it showed. It is
 the check that makes "each user builds their own display" safe to say.
 
@@ -148,7 +152,10 @@ later and goes through the gateway design (w5-08).
    interface.
 2. **Message numbers on the wire,** for every text the frame carries.
 3. **Entries as structured requests,** the reference console building them from typed text.
-4. **Presentation report and the DISPLAY NOT PRESENTING status.**
+4. **Presentation report and the DISPLAY NOT PRESENTING status** (`docs/interface/PRESENTATION_REPORT.md`,
+   OA-DIF-013 to OA-DIF-018): the report is a versioned binary message, the reference display builds it from
+   what it placed, the engine takes it through one entry point and logs it, and a display that reported and
+   stops is named after 4 frames.
 5. **The conformance kit,** run in CI against the reference display.
 6. **Local stream transport,** and the web demo moved onto the interface.
 

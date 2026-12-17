@@ -1,0 +1,205 @@
+# The presentation report
+
+Version 1.0. This is how a display tells the OpenATCA engine what it showed of a frame. The engine
+sends a presentation frame (`PRESENTATION_FRAME.md`); the display draws it and answers with one
+report for each frame. The engine cannot see a screen. The report is the display's statement of
+which required alerts and statuses are on it, and it is the only way the engine learns that a
+controller cannot see one.
+
+The reference code is the crate `oa-display-interface` (`encode_report`, `decode_report`). This
+document is the authority; the crate follows it. The vectors in `docs/interface/vectors/report/`
+are reports a display can check its own writer and reader against.
+
+A report states what the display says it did. A display that lies defeats it. It checks nothing a
+camera at the screen would check.
+
+## 1. Conventions
+
+- All integers are little-endian. `u8`, `u16`, `u32`, `u64` are unsigned; `i64` is two's
+  complement.
+- Times are nanoseconds since the Unix epoch (UTC), on the engine's clock.
+
+## 2. Layout
+
+A report is a 66-byte fixed part and the items.
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 4 | magic | the bytes `OAPR` |
+| 4 | 2 | major | 1 |
+| 6 | 2 | minor | 0 |
+| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, at most 15,426 |
+| 12 | 8 | display_seq | the display's own number of this report; one more each report |
+| 20 | 4 | position | the position the display is: a unit number, 0 for none |
+| 24 | 32 | frame_digest | the digest in the header of the frame the report answers |
+| 56 | 8 | visible_ns | i64; the time the frame became visible: the engine's time of the frame plus what the display took to put it on the screen |
+| 64 | 2 | item_count | number of items that follow, at most 1,024 |
+
+The display identity is `position` and `display_seq`. With more than one display on an engine each
+display keeps its numbers apart from the others' (for example by a range of its own); the engine
+does not check that they rise.
+
+### 2.1 Item
+
+An item is 15 bytes.
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 1 | section | 3 an alert, 4 a status: the frame's section |
+| 1 | 1 | class | the alert's `net`, or the status's `kind` |
+| 2 | 1 | subject | the status's `subject`; 0 for an alert |
+| 3 | 2 | index | the record's place in its section of the frame, 0 first |
+| 5 | 4 | key_a | the alert's `key_a`; 0 for a status |
+| 9 | 4 | key_b | the alert's `key_b`; 0 for a status |
+| 13 | 1 | outcome | 1 presented, 2 not presented |
+| 14 | 1 | reason | 0 when presented; else why not (below) |
+
+The reasons an item is not presented:
+
+| Reason | Name | Meaning |
+|---|---|---|
+| 1 | off the visible area | its place is off the visible area and no row names it |
+| 2 | list full | the list that would show it had no room for it |
+| 3 | hidden under an allowed rule | the controller hid it under a rule the engine allows |
+| 4 | not drawn | the display has no place that draws it, or did not draw it |
+
+An item the display has a place for and drew is presented. A conflict alert whose pair has a row in
+the list is presented whether or not its connector is on the map; the same holds for a terrain
+alert and its list row and marker. An item of a class the display does not draw is not presented,
+reason 4, and is never left out of the report.
+
+The engine allows no hiding in this version: reason 3 is read, counted and, like the others, makes
+the item not presented. The list of what a controller may hide is written when the engine allows
+any.
+
+## 3. Required items
+
+The items of a report are the required items of the frame it answers, each once, in the order of
+the frame: the alerts in the frame's order, then the statuses.
+
+An alert or a status is required when the engine sets bit 0 of its `flags` in the frame
+(`PRESENTATION_FRAME.md`, sections 3.3 and 3.4). The rule the engine follows:
+
+- Every alert of every safety net is required: conflict alert, terrain, mode C intruder, level
+  bust, route conformance, final monitor, wake cue, converging runway and special use airspace.
+- A conflict probe result is not required. It is a planning aid: ERAM lists probe results for the
+  controller who asks for them and does not sound them as an alarm, and a probe result may be
+  cleared by the next cycle before anyone could act on it. The engine publishes it with bit 0 clear,
+  so a display may draw it or not and no report names it.
+- Every status that reports a failure, a limit, a loss or a degraded function is required. The one
+  status that is not is the count of tracks not eligible for reduced separation (kind 19), which
+  states a number and no failure.
+- A status the engine adds is required unless the specification of its kind says not.
+
+Every required item not presented is counted, by reason, by net and by status kind, whatever it is.
+The standing status REQUIRED NOT PRESENTED (section 6) follows severity: it is not raised by a
+conflict alert below the highest grade (warning) that was not presented because the list was full.
+The conflict list is in order of grade, so a full list drops only the least urgent pairs, and its
+heading says how many are not listed (`CA n (+k NOT LISTED)`), so the omission is shown. A warning
+pair not presented, a pair of any other net, and any status not presented raise it.
+
+A display does not decide what is required. It reports every item the frame marks. A report that
+does not list exactly those items is refused by the engine (section 5).
+
+## 4. Versioning and refusal
+
+- A report whose major version is not 1 is refused with `report_version_not_supported`.
+- A report of a higher minor version is read: the items are those of minor 0 and any bytes after
+  them are skipped. In a report of minor 0 bytes after the items are refused.
+- A report is refused, with the reason named, for: shorter than the fixed part
+  (`report_too_short`), wrong magic (`report_bad_magic`), a length that is not the bytes given or
+  is over the limit (`report_length_mismatch`), an item count over the limit or items that do not
+  fit the bytes (`report_items_truncated`), a section that is neither 3 nor 4
+  (`report_bad_section`), an outcome that is neither 1 nor 2 (`report_bad_outcome`), a presented
+  item with a reason or a not presented item whose reason is not 1 to 4 (`report_bad_reason`),
+  items not in strictly ascending order of section, then index (`report_items_out_of_order`), and
+  bytes after the items in minor 0 (`report_trailing_bytes`).
+
+## 5. What the engine does
+
+The engine takes every report through one entry point, whatever display sent it.
+
+1. **The form.** The report is decoded (section 4). A report that is not well formed is refused
+   by its reason and counted; nothing else is made of it.
+2. **The frame.** The engine keeps the digest, time and required item counts of its last 16
+   frames. A report whose `frame_digest` is not one of them names a frame the engine did not send,
+   or sent too long ago: it is refused as `report_frame_unknown` and counted. A second report for
+   a frame already answered is refused as `report_repeated`. A report that does not list the
+   frame's required alerts and statuses, each once, is refused as `report_items_mismatch`.
+3. **The time.** A report is on time when `visible_ns` is no more than 250 ms after the engine's
+   time of the frame, the response limit (`DISPLAY_INTERFACE.md`, conformance kit). A later one is
+   late: it is read and its items counted, but it is not a good report.
+4. **The count.** Each required item not presented is counted under its reason: off the visible
+   area, list full, hidden under an allowed rule, not drawn.
+
+A good report is one that passes steps 1 to 3 and is on time.
+
+The input log holds each report as record kind 41: 8 bytes, little-endian, giving the number of the
+frame the engine matched the report to by its digest (0 for none), then the report's own bytes. The
+number is there because a replay cannot match by digest: the digest of a frame covers the results of
+the entries typed on the console, which a replay does not type again. A replay takes the report for
+the frame the run matched it to, and so raises the same statuses and counts the same items.
+
+## 6. DISPLAY NOT PRESENTING
+
+The engine raises the standing status DISPLAY NOT PRESENTING (frame status kind 20) when 4
+consecutive frames have gone without a good report, and clears it with the first good one. It
+watches only a display that has reported once: a run with no display that reports has no such
+status, and one that reports and then stops is the case it is for. The status is a failure status:
+it is required, ranked with the engine's other statuses, shown on the banner like the other failure statuses (each has a line of its own there, so it never runs out of room on the strip), and carries
+its own message number (`docs/operations/messages.toml`).
+
+The number 4 comes from the frame period and the response limit. The engine updates once a second and a
+display answers inside 250 ms at the 95th percentile, so one frame in twenty may be late without a fault. Four in a
+row by chance is one in 160,000 frames, about once in 44 hours of running; three would be once in two hours. The
+status stands in the frame five seconds after the last good report, the same five seconds as the engine's
+picture-frozen limit, so a display that has stopped is named no later than an engine that has.
+
+While the latest accepted report on time holds required items not presented that raise it (section
+3: not a conflict pair below warning that found the list full), a second standing status (kind 21,
+REQUIRED NOT PRESENTED) carries the counts of those items by reason. It clears
+with the first report on time that holds none.
+
+The two statuses do not raise one another or themselves. An item of kind 20 or 21 reported not
+presented is counted, by its reason and under its kind, and is left out of the items that decide
+kind 21: a status that raised itself whenever it was not presented would hold itself up for good.
+
+## 7. What the reference display reports
+
+The reference display builds its report after the draw from what it placed, not from the frame it was
+sent. An item is presented when:
+
+- a conflict alert has a connector on the map or a row in the conflict list (the list holds the first rows in
+  its order; a pair past them with no connector is list full);
+- a terrain alert has a row in the terrain list or its marker on the map (list full when neither);
+- a level bust or route conformance alert's aircraft is on the display's map and has a data block, which carries
+  the tag (off the visible area when the aircraft is off the map, not drawn when it is a symbol alone);
+- a final monitor alert has its marker among the first the display had room for, at a position it knows;
+- a wake cue alert has its cue, and a converging runway alert its ghost, among those it drew;
+- a banner status has a banner line (the two statuses of this section among them), a status of the strip its words on the track-loss row as it was fitted
+  (off the visible area when the row was cut short of them), an inhibition the outline and label of its area, and
+  the mode, the loss of surveillance and the not-provided notice their own rows.
+
+A mode C intruder alert is presented like a conflict pair: a connector tagged `MCI` between the two
+aircraft and a row in the conflict list, after the conflict pairs, in the frame's order for its own net
+(the row reads `MCI` and the two addresses in hex, since the frame carries no row text for it). The list
+holds the same rows for both, so intruders past the rows are list full. A special use airspace alert is
+presented by the tag `SUA`, our own short text (no ERAM reference names a data block text for it), in
+the red row of tags above the block of the aircraft it is about, after `CA`, `LA`, `ALT` and `RTE`;
+it needs the aircraft on the map with a block, like the level bust tag. A display without a scope
+reports every alert not drawn.
+
+## 8. Vectors
+
+`docs/interface/vectors/report/` holds each vector as a `.hex` file of 32 bytes per line and a
+`.txt` file saying what it holds.
+
+| Vector | What it checks |
+|---|---|
+| `all_presented` | an alert and two statuses, each presented |
+| `not_presented_reasons` | one item for each of the four reasons |
+| `no_items` | a frame with no required item |
+| `refused_bad_magic` | refused: `report_bad_magic` |
+| `refused_major_two` | refused: `report_version_not_supported` |
+| `refused_bad_reason` | refused: `report_bad_reason` |
+| `refused_out_of_order` | refused: `report_items_out_of_order` |

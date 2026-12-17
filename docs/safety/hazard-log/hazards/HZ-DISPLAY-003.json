@@ -1,7 +1,7 @@
 {
   "id": "HZ-DISPLAY-003",
   "function": "traffic_and_safety_status_display",
-  "cause": "The ERAM look or its altitude filter drops, reorders or misdraws a field of a data block, hides an aircraft the position is responsible for, or draws the conflict alert banner without both aircraft or over the traffic, or a click, hover or entry acts on another aircraft than the controller named, or on one the position does not own. The order, grade or sound of a safety-net alert misleads the controller: the most urgent alert is listed below the rows or looks the same as a routine one, a grade is held below what the alert has found or falls while the conflict is still developing, a sound is made for a pair that is moving apart until the controller stops trusting it (NTSB AIR-26-02 reports exactly that at DCA), a sound is lost because the sink failed without notice, or a volume or mute control silences a safety alarm. The grades and their two times are Avila Labs' own values, not an FAA standard; no source gives them.",
+  "cause": "The ERAM look or its altitude filter drops, reorders or misdraws a field of a data block, hides an aircraft the position is responsible for, or draws the conflict alert banner without both aircraft or over the traffic, or a click, hover or entry acts on another aircraft than the controller named, or on one the position does not own. The order, grade or sound of a safety-net alert misleads the controller: the most urgent alert is listed below the rows or looks the same as a routine one, a grade is held below what the alert has found or falls while the conflict is still developing, a sound is made for a pair that is moving apart until the controller stops trusting it (NTSB AIR-26-02 reports exactly that at DCA), a sound is lost because the sink failed without notice, or a volume or mute control silences a safety alarm. The grades and their two times are Avila Labs' own values, not an FAA standard; no source gives them. A display built by another maker, or the reference display, hides a required alert or status from the controller (a full list, a position off the map, a block left as a symbol, an alert of a net it has no place for) or stops presenting frames, and the engine is not told.",
   "effect": "A controller may misread an aircraft's altitude or identity, or not see an aircraft or an alert that is present. The controller may also be slower to notice or to rank a developing loss of separation, or may discount a real alert.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -40,7 +40,13 @@
     "OA-DIF-004",
     "OA-DIF-005",
     "OA-DIF-006",
-    "OA-DIF-007"
+    "OA-DIF-007",
+    "OA-DIF-013",
+    "OA-DIF-014",
+    "OA-DIF-015",
+    "OA-DIF-016",
+    "OA-DIF-017",
+    "OA-DIF-018"
   ],
   "source_refs": [
     {
@@ -58,6 +64,10 @@
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DSP-174"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-013 through OA-DIF-018"
     }
   ],
   "verification_refs": [
@@ -625,6 +635,116 @@
       "requirement_id": "OA-CA-074",
       "file": "crates/oa-ca/tests/ca.rs",
       "test_name": "an_alert_fires_at_the_grade_of_its_first_cycle_and_keeps_it_on_the_next"
+    },
+    {
+      "requirement_id": "OA-DIF-013",
+      "file": "crates/oa-display-interface/tests/report.rs",
+      "test_name": "decode_of_encode_is_the_report_and_encode_of_decode_is_the_bytes"
+    },
+    {
+      "requirement_id": "OA-DIF-013",
+      "file": "crates/oa-display-interface/tests/report.rs",
+      "test_name": "a_malformed_report_is_refused_by_its_named_reason"
+    },
+    {
+      "requirement_id": "OA-DIF-013",
+      "file": "crates/oa-display-interface/tests/report.rs",
+      "test_name": "a_higher_minor_version_is_read_and_its_extra_bytes_are_skipped"
+    },
+    {
+      "requirement_id": "OA-DIF-013",
+      "file": "crates/oa-display-interface/tests/report.rs",
+      "test_name": "no_byte_string_makes_the_decoder_panic"
+    },
+    {
+      "requirement_id": "OA-DIF-013",
+      "file": "crates/oa-display-interface/tests/report.rs",
+      "test_name": "the_golden_vectors_are_the_bytes_the_encoder_writes_and_decode_back"
+    },
+    {
+      "requirement_id": "OA-DIF-013",
+      "file": "crates/oa-display-interface/tests/report.rs",
+      "test_name": "the_refusal_vectors_are_refused_by_the_reason_their_names_give"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "the_conflict_list_past_its_rows_with_no_connector_is_list_full"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "terrain_alerts_are_presented_by_a_row_or_a_marker_and_otherwise_list_full"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "a_tag_on_a_block_needs_the_aircraft_on_the_map_with_a_block_and_the_rest_are_not_drawn"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "a_status_is_presented_by_the_row_that_drew_it_and_only_required_items_are_listed"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "the_banner_has_room_for_its_lines_and_a_display_with_no_scope_draws_no_alert"
+    },
+    {
+      "requirement_id": "OA-DIF-017",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "a_display_that_reports_every_frame_in_time_raises_nothing"
+    },
+    {
+      "requirement_id": "OA-DIF-017",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "a_display_that_stops_reporting_is_named_after_the_limit_and_cleared_by_its_first_good_report"
+    },
+    {
+      "requirement_id": "OA-DIF-018",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "a_required_alert_reported_not_presented_for_a_full_list_is_counted_by_its_reason"
+    },
+    {
+      "requirement_id": "OA-DIF-016",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "a_report_for_a_frame_the_engine_never_sent_is_refused_and_counted"
+    },
+    {
+      "requirement_id": "OA-DIF-016",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "a_report_goes_to_the_log_as_its_bytes_and_a_replay_raises_what_the_run_raised"
+    },
+    {
+      "requirement_id": "OA-DIF-014",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "a_report_lists_the_required_items_of_its_frame_each_once_and_no_others"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "mode_c_intruder_pairs_follow_the_conflict_pairs_in_the_list_and_run_out_of_rows_with_them"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "open_mode_c_intruder_and_special_use_alerts_are_presented_so_nothing_required_stands"
+    },
+    {
+      "requirement_id": "OA-DIF-018",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "open_mode_c_intruder_and_special_use_alerts_are_presented_so_nothing_required_stands"
+    },
+    {
+      "requirement_id": "OA-DIF-018",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "pairs_below_warning_past_the_rows_are_counted_and_do_not_raise_the_status"
+    },
+    {
+      "requirement_id": "OA-DIF-018",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "the_two_statuses_not_presented_are_counted_and_do_not_raise_the_status_again"
     }
   ],
   "proof_refs": []

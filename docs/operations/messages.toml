@@ -7368,6 +7368,35 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-564"
+text = "DISPLAY NOT PRESENTING - REPORT TO TECHNICIAN"
+condition = "a display that reported the frames it drew has gone 4 frames without a report on time that names a frame the engine sent and lists its required items"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/display_report.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is a display that has stopped, is too slow or is not the one the engine sends to, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-565"
+text = " - REPORT TO TECHNICIAN"
+template = "REQUIRED NOT PRESENTED {counts} - REPORT TO TECHNICIAN"
+condition = "the newest report on time from a display says required alerts or statuses of its frame are not on its screen; the counts give the number of each reason"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/display_report.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is a display that cannot show what the engine requires, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
 [[label]]
 source = "crates/oa-display/src/core/interaction.rs"
 text = "NOT SENDABLE: "
@@ -7587,6 +7616,11 @@ why = "the point-out tag of a data block"
 source = "crates/oa-display/src/core/traffic.rs"
 text = "RTE"
 why = "the route tag of a data block"
+
+[[label]]
+source = "crates/oa-display/src/core/traffic.rs"
+text = "SUA"
+why = "the special use airspace tag of a data block"
 
 [[label]]
 source = "crates/oa-safety/src/net.rs"

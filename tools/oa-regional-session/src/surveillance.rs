@@ -6083,6 +6083,7 @@ fn altitude_deviation_marks(
                 // The decision has no acknowledge input: the tag is solid.
                 altitude: AlertState::Acknowledged,
                 route: AlertState::None,
+                sua: AlertState::None,
                 conflict_grade: 0,
             });
         }
@@ -7131,6 +7132,37 @@ fn surveillance_draw_published(
     })
 }
 
+/// Tests: draws a frame the display was given, and drops what the draw found.
+#[cfg(test)]
+pub(crate) fn surveillance_draw_for_report(
+    s: &mut Surveillance,
+    frame: &oa_display_interface::PresentationFrame,
+) -> Result<(), String> {
+    surveillance_draw_published(s, frame).map(|_| ())
+}
+
+/// The report of the display on the draw just made, from what it placed: the conflict and terrain
+/// rows and markers, the targets on its map and their blocks, the markers, ghosts and cues, the
+/// banner lines and the track-loss row (OA-DIF-015). `frame` is the frame it drew.
+pub(crate) fn surveillance_build_report(
+    s: &Surveillance,
+    frame: &oa_display_interface::PresentationFrame,
+    id: &oa_reference_display::report::ReportId,
+    out: &mut oa_display_interface::PresentationReport,
+) {
+    let on_map = targets_columns(&s.scope.set).addr;
+    oa_reference_display::report::build_report(
+        out,
+        frame,
+        &oa_reference_display::report::Placed {
+            scratch: &s.display_scratch,
+            on_map,
+            blockless: &s.symbol_only_targets,
+        },
+        id,
+    );
+}
+
 /// Draws the frame the runtime has just assembled (`frame`, decoded) and gives the frame of the
 /// update what the draw found.
 pub(crate) fn surveillance_draw_frame(
@@ -7475,7 +7507,7 @@ fn append_data_block_notice_over(
     }
     controls::append_strip_notices(
         &mut s.scope,
-        &s.display_scratch,
+        &mut s.display_scratch,
         &s.sizes,
         &frame,
         controls::BlockNotices {
@@ -9219,7 +9251,7 @@ fn surveillance_present_controls_inner(
     controls::append_wake(&mut s.scope, &mut s.display_scratch, frame)?;
     controls::append_strip_notices(
         &mut s.scope,
-        &s.display_scratch,
+        &mut s.display_scratch,
         &s.sizes,
         frame,
         controls::BlockNotices {
@@ -15276,6 +15308,7 @@ mod tests {
             terrain: AlertState::None,
             altitude: AlertState::None,
             route: AlertState::None,
+            sua: AlertState::None,
             conflict_grade: 0,
         }];
         build_traffic_marked(
@@ -15469,6 +15502,7 @@ mod tests {
             terrain: AlertState::None,
             altitude: AlertState::None,
             route: AlertState::None,
+            sua: AlertState::None,
             conflict_grade: 0,
         }];
         build_traffic_marked(

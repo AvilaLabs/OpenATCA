@@ -2523,6 +2523,7 @@ fn mark(address: u32, conflict: AlertState, terrain: AlertState) -> BlockAlertMa
         terrain,
         altitude: AlertState::None,
         route: AlertState::None,
+        sua: AlertState::None,
         conflict_grade: 0,
     }
 }
@@ -2643,6 +2644,7 @@ fn an_altitude_deviation_tag_stands_beside_ca_and_la_and_is_counted() {
         terrain,
         altitude,
         route: AlertState::None,
+        sua: AlertState::None,
         conflict_grade: 0,
     };
     let rows = |m: BlockAlertMark, f: Flash| -> (Vec<String>, u32, u32) {
@@ -3702,6 +3704,7 @@ fn a_list_of_marks_holds_at_most_the_largest_number_of_targets() {
                 terrain: AlertState::None,
                 altitude: AlertState::None,
                 route: AlertState::None,
+                sua: AlertState::None,
                 conflict_grade: 0,
             })
             .collect();
@@ -3971,6 +3974,7 @@ fn ca_la_alt_ci_and_dup_all_show_on_one_block() {
         terrain: on,
         altitude: on,
         route: AlertState::None,
+        sua: AlertState::None,
         conflict_grade: 0,
     }];
     let mut spans = block_spans_new(2);
@@ -4181,6 +4185,7 @@ fn the_rte_tag_follows_alt_and_a_frame_without_it_is_unchanged() {
         terrain: AlertState::None,
         altitude,
         route,
+        sua: AlertState::None,
         conflict_grade: 0,
     };
     let rows = |m: BlockAlertMark, f: Flash| -> (Vec<String>, u32, u32) {

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-014",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the engine did not mark every safety-net alert and every failure status as required, or a report could leave one out, a display could drop an alert and still be found to have shown everything it was asked to show."
+}

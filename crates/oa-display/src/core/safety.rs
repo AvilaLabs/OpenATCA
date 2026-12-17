@@ -109,8 +109,10 @@ pub const MAX_FEEDS: usize = 8;
 pub const FEED_NAME_BYTES: usize = 8;
 /// Banner lines: the picture, the record, the four nets and the line of each net's other
 /// degradations, the conflict probe's two lines, the feeds, the unplaced-areas notice, the targets
-/// under the banner and the "more states" line that replaces a last one.
-pub const MAX_BANNER_LINES: usize = 1 + 1 + 2 * oa_safety::net::NET_COUNT + 2 + MAX_FEEDS + 1 + 1;
+/// under the banner, the "more states" line that replaces a last one, and the two lines of a
+/// display that does not present what it was sent.
+pub const MAX_BANNER_LINES: usize =
+    1 + 1 + 2 * oa_safety::net::NET_COUNT + 2 + MAX_FEEDS + 1 + 1 + 2;
 
 /// Longest a net's "also" line is written before it says how many reasons it left out, bytes: the
 /// 119 characters of the longest net line less the "more" tail (at most nine bytes, ` +13 MORE`),
@@ -1927,6 +1929,8 @@ pub enum PictureLineKind {
     ProbeDegraded,
     ProbeSua,
     Feed,
+    /// DISPLAY NOT PRESENTING or REQUIRED NOT PRESENTED.
+    NotPresenting,
 }
 
 /// One standing-status line of the banner as the engine published it.
@@ -1973,6 +1977,7 @@ fn picture_banner(b: &mut Banner, tb: &mut TextBuf, s: &PictureSafety<'_>, st: &
             PictureLineKind::NetAlso => {}
             PictureLineKind::ProbeDegraded | PictureLineKind::ProbeSua => st.probe_lines += 1,
             PictureLineKind::Feed => st.feeds_shown += 1,
+            PictureLineKind::NotPresenting => {}
         }
     }
 }

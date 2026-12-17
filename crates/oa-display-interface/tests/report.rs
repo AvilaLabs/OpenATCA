@@ -1,0 +1,354 @@
+//! The presentation report: round trip over seeded random reports, every named refusal, and the
+//! golden vectors of docs/interface/vectors/report/.
+//! `OA_BLESS_VECTORS=1 cargo test -p oa-display-interface --test report` rewrites the vector files.
+#![allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+use common::Rng;
+use oa_display_interface::*;
+use std::path::PathBuf;
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/interface/vectors/report")
+}
+
+fn bytes_of(r: &PresentationReport) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_report(r, &mut out).unwrap();
+    out
+}
+
+fn item(section: u8, class: u8, index: u16, outcome: u8, reason: u8) -> ReportItem {
+    ReportItem {
+        section,
+        class,
+        index,
+        outcome,
+        reason,
+        ..ReportItem::default()
+    }
+}
+
+fn random_report(seed: u64) -> PresentationReport {
+    let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut items = Vec::new();
+    for section in [ITEM_ALERT, ITEM_STATUS] {
+        let mut index = r.below(3) as u16;
+        for _ in 0..r.below(40) {
+            let presented = r.below(3) != 0;
+            items.push(ReportItem {
+                section,
+                class: r.word() as u8,
+                subject: r.word() as u8,
+                index,
+                key_a: r.word() as u32,
+                key_b: r.word() as u32,
+                outcome: if presented {
+                    OUTCOME_PRESENTED
+                } else {
+                    OUTCOME_NOT_PRESENTED
+                },
+                reason: if presented {
+                    REASON_NONE
+                } else {
+                    1 + r.below(REASONS as u64) as u8
+                },
+            });
+            index += 1 + r.below(3) as u16;
+        }
+    }
+    PresentationReport {
+        display_seq: r.word(),
+        position: r.word() as u32,
+        frame_digest: r.bytes(),
+        visible_ns: r.word() as i64,
+        items,
+    }
+}
+
+// REQ: OA-DIF-013
+#[test]
+fn decode_of_encode_is_the_report_and_encode_of_decode_is_the_bytes() {
+    for seed in 1..=3_000u64 {
+        let report = random_report(seed);
+        let bytes = bytes_of(&report);
+        assert_eq!(
+            bytes.len(),
+            REPORT_HEADER_LEN + REPORT_ITEM_LEN * report.items.len()
+        );
+        assert_eq!(&bytes[..4], b"OAPR");
+        assert_eq!(
+            u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize,
+            bytes.len()
+        );
+        let back = decode_report(&bytes).unwrap();
+        assert_eq!(back, report, "seed {seed}");
+        assert_eq!(bytes_of(&back), bytes, "seed {seed}");
+    }
+}
+
+fn good() -> PresentationReport {
+    PresentationReport {
+        display_seq: 7,
+        position: 1,
+        frame_digest: [0xD1; 32],
+        visible_ns: 1_800_000_000_100_000_000,
+        items: vec![
+            ReportItem {
+                key_a: 0xA1B2C3,
+                key_b: 0xA1B2C4,
+                ..item(
+                    ITEM_ALERT,
+                    NET_CONFLICT_ALERT,
+                    0,
+                    OUTCOME_PRESENTED,
+                    REASON_NONE,
+                )
+            },
+            item(ITEM_STATUS, STATUS_FEED, 0, OUTCOME_PRESENTED, REASON_NONE),
+        ],
+    }
+}
+
+// REQ: OA-DIF-013
+#[test]
+fn a_malformed_report_is_refused_by_its_named_reason() {
+    use ReportError as E;
+    let bytes = bytes_of(&good());
+    let with = |edit: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = bytes.clone();
+        edit(&mut b);
+        decode_report(&b)
+    };
+    assert_eq!(decode_report(&bytes[..10]), Err(E::TooShort));
+    assert_eq!(decode_report(&bytes[..65]), Err(E::TooShort));
+    assert_eq!(with(&|b| b[0] = b'X'), Err(E::BadMagic));
+    assert_eq!(
+        with(&|b| b[4] = 2),
+        Err(E::VersionNotSupported { found: 2 })
+    );
+    assert_eq!(with(&|b| b[8] += 1), Err(E::LengthMismatch));
+    assert_eq!(with(&|b| b.push(0)), Err(E::LengthMismatch));
+    // A count of three over the bytes of two items.
+    assert_eq!(with(&|b| b[64] = 3), Err(E::ItemsTruncated));
+    // A count of one with the bytes of two: bytes after the items, in minor 0.
+    assert_eq!(with(&|b| b[64] = 1), Err(E::TrailingBytes));
+    assert_eq!(with(&|b| b[66] = 5), Err(E::BadSection { section: 5 }));
+    assert_eq!(with(&|b| b[66 + 13] = 3), Err(E::BadOutcome { outcome: 3 }));
+    assert_eq!(with(&|b| b[66 + 13] = 0), Err(E::BadOutcome { outcome: 0 }));
+    // A presented item with a reason.
+    assert_eq!(with(&|b| b[66 + 14] = 2), Err(E::BadReason { reason: 2 }));
+    // A not presented item with no reason, and with a reason past the four.
+    assert_eq!(
+        with(&|b| b[66 + 13] = OUTCOME_NOT_PRESENTED),
+        Err(E::BadReason { reason: 0 })
+    );
+    assert_eq!(
+        with(&|b| {
+            b[66 + 13] = OUTCOME_NOT_PRESENTED;
+            b[66 + 14] = 5;
+        }),
+        Err(E::BadReason { reason: 5 })
+    );
+    // Two items at the same place, and in the wrong order.
+    assert_eq!(with(&|b| b[66 + 15] = ITEM_ALERT), Err(E::ItemsOutOfOrder));
+    assert_eq!(
+        with(&|b| {
+            b[66 + 3] = 1;
+            b[66 + 15 + 3] = 0;
+            b[66 + 15] = ITEM_ALERT;
+        }),
+        Err(E::ItemsOutOfOrder)
+    );
+    // The same refusals on writing.
+    let mut swapped = good();
+    swapped.items.swap(0, 1);
+    assert_eq!(
+        encode_report(&swapped, &mut Vec::new()),
+        Err(E::ItemsOutOfOrder)
+    );
+    let mut many = good();
+    many.items = (0..=REPORT_ITEMS_MAX as u16)
+        .map(|i| item(ITEM_ALERT, 0, i, OUTCOME_PRESENTED, REASON_NONE))
+        .collect();
+    assert_eq!(
+        encode_report(&many, &mut Vec::new()),
+        Err(E::ItemsTruncated)
+    );
+    many.items.pop();
+    assert!(encode_report(&many, &mut Vec::new()).is_ok());
+}
+
+// REQ: OA-DIF-013
+#[test]
+fn a_higher_minor_version_is_read_and_its_extra_bytes_are_skipped() {
+    let mut b = bytes_of(&good());
+    b[6] = 1;
+    b.extend_from_slice(&[0xEE; 5]);
+    let len = b.len() as u32;
+    b[8..12].copy_from_slice(&len.to_le_bytes());
+    assert_eq!(decode_report(&b).unwrap(), good());
+    // The same extra bytes in a minor 0 report are refused.
+    b[6] = 0;
+    assert_eq!(decode_report(&b), Err(ReportError::TrailingBytes));
+}
+
+// REQ: OA-DIF-013
+#[test]
+fn no_byte_string_makes_the_decoder_panic() {
+    let mut r = Rng(99);
+    let mut scratch = PresentationReport::default();
+    let base = bytes_of(&random_report(5));
+    for _ in 0..4_000 {
+        let mut b = base.clone();
+        for _ in 0..1 + r.below(4) {
+            let at = r.below(b.len() as u64) as usize;
+            b[at] = r.word() as u8;
+        }
+        if r.below(3) == 0 {
+            b.truncate(r.below(b.len() as u64) as usize);
+        }
+        // Any answer is fine; the decoder returns one.
+        let _ = decode_report_into(&b, &mut scratch);
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn read_hex(path: &PathBuf) -> Vec<u8> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let digits: Vec<u8> = text.bytes().filter(u8::is_ascii_hexdigit).collect();
+    digits
+        .chunks(2)
+        .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
+        .collect()
+}
+
+/// The vectors: name, what it holds, the report.
+fn vectors() -> Vec<(&'static str, &'static str, PresentationReport)> {
+    let mut reasons = good();
+    reasons.display_seq = 8;
+    reasons.items = vec![
+        item(
+            ITEM_ALERT,
+            NET_CONFLICT_ALERT,
+            0,
+            OUTCOME_NOT_PRESENTED,
+            REASON_LIST_FULL,
+        ),
+        item(
+            ITEM_ALERT,
+            NET_TERRAIN,
+            1,
+            OUTCOME_NOT_PRESENTED,
+            REASON_OFF_AREA,
+        ),
+        item(
+            ITEM_ALERT,
+            NET_MODE_C_INTRUDER,
+            2,
+            OUTCOME_NOT_PRESENTED,
+            REASON_NOT_DRAWN,
+        ),
+        item(
+            ITEM_STATUS,
+            STATUS_INHIBIT,
+            0,
+            OUTCOME_NOT_PRESENTED,
+            REASON_HIDDEN_ALLOWED,
+        ),
+    ];
+    let mut none = good();
+    none.display_seq = 9;
+    none.items.clear();
+    let mut three = good();
+    three.items.push(ReportItem {
+        subject: 2,
+        ..item(ITEM_STATUS, STATUS_NET, 1, OUTCOME_PRESENTED, REASON_NONE)
+    });
+    vec![
+        (
+            "all_presented",
+            "a conflict alert and two statuses, each presented, display sequence 7",
+            three,
+        ),
+        (
+            "not_presented_reasons",
+            "one required item for each of the four reasons, display sequence 8",
+            reasons,
+        ),
+        (
+            "no_items",
+            "a frame with no required item, display sequence 9",
+            none,
+        ),
+    ]
+}
+
+// REQ: OA-DIF-013
+#[test]
+fn the_golden_vectors_are_the_bytes_the_encoder_writes_and_decode_back() {
+    let bless = std::env::var_os("OA_BLESS_VECTORS").is_some();
+    for (vector, what, report) in vectors() {
+        let bytes = bytes_of(&report);
+        let hex_path = dir().join(format!("{vector}.hex"));
+        let note_path = dir().join(format!("{vector}.txt"));
+        if bless {
+            std::fs::create_dir_all(dir()).unwrap();
+            let lines: String = bytes.chunks(32).map(|c| hex(c) + "\n").collect();
+            std::fs::write(&hex_path, lines).unwrap();
+            std::fs::write(&note_path, format!("{what}\n{report:#?}\n")).unwrap();
+        }
+        let on_disk = read_hex(&hex_path);
+        assert_eq!(on_disk, bytes, "{vector}");
+        assert_eq!(decode_report(&on_disk).unwrap(), report, "{vector}");
+    }
+}
+
+// REQ: OA-DIF-013
+#[test]
+fn the_refusal_vectors_are_refused_by_the_reason_their_names_give() {
+    let bless = std::env::var_os("OA_BLESS_VECTORS").is_some();
+    let base = bytes_of(&good());
+    let mut bad_magic = base.clone();
+    bad_magic[0] = b'X';
+    let mut major_two = base.clone();
+    major_two[4] = 2;
+    let mut bad_reason = base.clone();
+    bad_reason[66 + 14] = 2;
+    let mut out_of_order = base.clone();
+    out_of_order[66 + 15] = ITEM_ALERT;
+    for (vector, bytes, reason) in [
+        ("refused_bad_magic", bad_magic, "report_bad_magic"),
+        (
+            "refused_major_two",
+            major_two,
+            "report_version_not_supported",
+        ),
+        ("refused_bad_reason", bad_reason, "report_bad_reason"),
+        (
+            "refused_out_of_order",
+            out_of_order,
+            "report_items_out_of_order",
+        ),
+    ] {
+        let hex_path = dir().join(format!("{vector}.hex"));
+        if bless {
+            std::fs::create_dir_all(dir()).unwrap();
+            let lines: String = bytes.chunks(32).map(|c| hex(c) + "\n").collect();
+            std::fs::write(&hex_path, lines).unwrap();
+            std::fs::write(
+                dir().join(format!("{vector}.txt")),
+                format!("refused: {reason}\n"),
+            )
+            .unwrap();
+        }
+        let on_disk = read_hex(&hex_path);
+        assert_eq!(on_disk, bytes, "{vector}");
+        assert_eq!(decode_report(&on_disk).unwrap_err().reason(), reason);
+        let note = std::fs::read_to_string(dir().join(format!("{vector}.txt"))).unwrap();
+        assert_eq!(note.trim(), format!("refused: {reason}"));
+    }
+}

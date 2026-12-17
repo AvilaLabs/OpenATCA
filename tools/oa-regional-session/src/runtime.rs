@@ -6016,6 +6016,49 @@ pub fn regional_set_log_behind(runtime: &mut RegionalRuntime, seconds: Option<u3
     runtime.log_behind = seconds;
 }
 
+/// The report of the reference display on the draw just made, as the bytes of
+/// `docs/interface/PRESENTATION_REPORT.md` (OA-DIF-015). `position` is the unit the display is
+/// (0 for none) and `latency_ns` what it took to put the frame on the screen after the engine's
+/// time of it, measured by the caller: the engine's own code reads no clock.
+pub fn regional_display_report(
+    runtime: &mut RegionalRuntime,
+    position: u32,
+    latency_ns: i64,
+) -> Result<(&[u8], u64), String> {
+    runtime.display_report(position, latency_ns)
+}
+
+/// Tests: draws `frame` as the display would and gives the report the display makes of it.
+#[cfg(test)]
+pub(crate) fn regional_draw_and_report(
+    runtime: &mut RegionalRuntime,
+    frame: &oa_display_interface::PresentationFrame,
+    id: &oa_reference_display::report::ReportId,
+) -> Result<oa_display_interface::PresentationReport, String> {
+    surveillance::surveillance_draw_for_report(&mut runtime.surveillance, frame)?;
+    let mut report = oa_display_interface::PresentationReport::default();
+    surveillance::surveillance_build_report(&runtime.surveillance, frame, id, &mut report);
+    Ok(report)
+}
+
+/// The one entry point of the engine for a presentation report, from any display (OA-DIF-016).
+pub fn regional_accept_report(
+    runtime: &mut RegionalRuntime,
+    bytes: &[u8],
+) -> Result<crate::display_report::Taken, crate::display_report::Refusal> {
+    runtime.accept_display_report(bytes)
+}
+
+/// [`regional_accept_report`] for a report already matched to the frame it answers (the number
+/// [`regional_display_report`] gives): what the input log applies, so a replay takes the verdict of the run (OA-DIF-016).
+pub fn regional_accept_report_answering(
+    runtime: &mut RegionalRuntime,
+    answers: u64,
+    bytes: &[u8],
+) -> Result<crate::display_report::Taken, crate::display_report::Refusal> {
+    runtime.accept_display_report_answering(answers, bytes)
+}
+
 /// The seconds the input log is behind the step as of the last cutoff, while raised.
 pub fn regional_log_behind(runtime: &RegionalRuntime) -> Option<u32> {
     runtime.log_behind

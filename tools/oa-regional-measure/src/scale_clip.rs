@@ -54,6 +54,9 @@ pub struct ClipArgs {
     pub snaps: Vec<i64>,
     pub chicago: bool,
     pub tag_audit: TagAuditMode,
+    /// `--report-display`: the reference display reports each frame it draws, as the operator's
+    /// display does, and the run counts what the engine made of the reports; needs `--render`.
+    pub report_display: bool,
     /// The range the scope runs at, whole nautical miles, in place of the view's own.
     pub range_nm: Option<u32>,
     /// The frame width and height in pixels, in place of the profile's own.
@@ -133,6 +136,7 @@ impl ClipArgs {
                 let text = rest.next().ok_or("--inject-output-failure needs FROM,TO")?;
                 self.drill = Some(crate::scale_drill::Drill::parse_output(&text)?);
             }
+            "--report-display" => self.report_display = true,
             "--tag-audit" => self.tag_audit = TagAuditMode::Report,
             "--tag-audit-strict" => self.tag_audit = TagAuditMode::Strict,
             "--view" => match rest.next().as_deref() {
@@ -186,10 +190,12 @@ pub struct ClipConfig {
     pub heap: bool,
     /// Print the stage-time table after the report (`--stages`).
     pub stages: bool,
-    /// The Mode C intruder alert (OA-DSP-134): judged on every frame and reported, drawn nowhere.
+    /// The Mode C intruder alert (OA-DSP-134): judged on every frame and reported; a drawn scope lists and connects an open pair.
     pub mci: Option<crate::mci_session::MciConfig>,
     /// Check every drawn data block against the recorded reports (`--tag-audit`); needs `render`.
     pub tag_audit: TagAuditMode,
+    /// The display reports each frame (`--report-display`); needs `render`.
+    pub report_display: bool,
 }
 
 /// Groups receipt-ordered events into one-second cutoffs and ticks the empty seconds between.
@@ -383,6 +389,9 @@ pub struct ClipRun {
     pub mci: Option<crate::mci_session::MciTotals>,
     /// The tag association audit, when `--tag-audit` asked for it.
     pub tag_audit: Option<TagAuditOutcome>,
+    /// The frames the report statuses stood in and what the engine made of the display's reports,
+    /// when `--report-display` asked for them.
+    pub display_reports: Option<(DisplayTally, crate::display_report::ReportCounts)>,
 }
 
 /// What the tag association audit found. A7.2: cold struct.
@@ -453,6 +462,23 @@ struct Stepper<'a> {
     audit: Option<TagAudit>,
     /// The events of the cutoff just stepped, emptied, for the ticker to take back.
     spare_events: Vec<NormalizedEvent>,
+    /// What the engine made of the display's reports, when the display reports.
+    reports: Option<DisplayTally>,
+}
+
+/// The frames in which the report statuses stood, over a run in which the display reports each
+/// frame it draws. A7.2: cold struct.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisplayTally {
+    pub frames: u64,
+    /// Frames that carried DISPLAY NOT PRESENTING (status kind 20).
+    pub not_presenting: u64,
+    /// Frames that carried REQUIRED NOT PRESENTED (status kind 21).
+    pub required_not_presented: u64,
+    /// Of those, the frames raised by conflict alerts alone, and the frames in which an item of
+    /// another net or a status was also not presented.
+    pub raised_by_conflicts_only: u64,
+    pub raised_with_other_items: u64,
 }
 
 /// The recorded reports so far and what the drawn frames have been checked for.
@@ -546,9 +572,42 @@ impl Stepper<'_> {
             tag.audit
                 .frame(frame.surveillance.time_ns, &drawn, &leaders, &tag.book);
         }
+        self.report_display(sample.step_ns, &frame, second)?;
         let busiest = self.record(&frame, sample, second);
         crate::runtime::regional_reclaim(&mut self.runtime, frame);
         self.snapshots(second, index, busiest)
+    }
+
+    /// The display's report of the frame just drawn, taken by the engine; and whether the report
+    /// statuses stood in the frame. The time the display took is the time of the step, which
+    /// includes the draw.
+    fn report_display(
+        &mut self,
+        step_ns: u64,
+        _frame: &crate::runtime::RegionalFrame,
+        second: i64,
+    ) -> Result<(), String> {
+        let Some(tally) = self.reports.as_mut() else {
+            return Ok(());
+        };
+        let (not_presenting, required_not_presented) = self.runtime.display_report_statuses_stand();
+        tally.frames += 1;
+        tally.not_presenting += u64::from(not_presenting);
+        tally.required_not_presented += u64::from(required_not_presented);
+        if required_not_presented {
+            let (_, other) = self.runtime.display_report_causes();
+            tally.raised_by_conflicts_only += u64::from(other == 0);
+            tally.raised_with_other_items += u64::from(other != 0);
+        }
+        let latency = i64::try_from(step_ns).unwrap_or(i64::MAX);
+        let (bytes, answers) =
+            crate::runtime::regional_display_report(&mut self.runtime, 1, latency)
+                .map(|(b, a)| (b.to_vec(), a))
+                .map_err(|e| format!("second {second}: report: {e}"))?;
+        // The engine takes it through the input-log function, as the operator's does.
+        let _ =
+            crate::runtime::regional_accept_report_answering(&mut self.runtime, answers, &bytes);
+        Ok(())
     }
 
     fn record(
@@ -626,6 +685,11 @@ pub fn run_clip_events_with_text(
     if let Some(nm) = config.range_nm {
         view.range_nm = f64::from(nm);
     }
+    if config.report_display && !config.render {
+        return Err(
+            "--report-display needs --render: the display reports what it drew".to_string(),
+        );
+    }
     if config.tag_audit != TagAuditMode::Off && !config.render {
         return Err("--tag-audit needs --render: the audit reads the drawn blocks".to_string());
     }
@@ -644,6 +708,7 @@ pub fn run_clip_events_with_text(
         started,
         heap: config.heap.then(HeapSampler::new),
         audit: (config.tag_audit != TagAuditMode::Off).then(TagAudit::default),
+        reports: config.report_display.then(DisplayTally::default),
         sampler: config.memory.then(|| {
             let mut sampler = MemorySampler::new();
             sampler.stage("after the runtime is built");
@@ -700,6 +765,9 @@ pub fn run_clip_events_with_text(
         );
     }
     let tag_audit = stepper.audit.take();
+    let display_reports = stepper
+        .reports
+        .map(|tally| (tally, stepper.runtime.display_report_counts()));
     let result = RunResult {
         config: RunConfig {
             load: LoadSpec {
@@ -728,6 +796,7 @@ pub fn run_clip_events_with_text(
         memory,
         heap,
         mci,
+        display_reports,
         tag_audit: tag_audit.map(|t| TagAuditOutcome {
             report: t.audit.report(&t.book),
             total: t.audit.total(),
@@ -975,6 +1044,9 @@ pub fn run_clip_report(
         text.push_str(&crate::scale_stages::stage_table(&run.result));
     }
     append_tag_audit(&mut text, run.tag_audit.as_ref(), config)?;
+    if let Some((tally, counts)) = &run.display_reports {
+        text.push_str(&display_reports_line(tally, counts));
+    }
     if let Some(heap) = &run.heap {
         text.push_str(heap);
     }
@@ -982,6 +1054,31 @@ pub fn run_clip_report(
         text.push_str(&crate::mci_session::report(mci));
     }
     Ok(text)
+}
+
+/// The display's reports over a run: the frames the two report statuses stood in, and what the
+/// engine counted (OA-DIF-016 to OA-DIF-018). The reasons are off area, list full, hidden under an
+/// allowed rule and not drawn, in that order.
+fn display_reports_line(
+    tally: &DisplayTally,
+    counts: &crate::display_report::ReportCounts,
+) -> String {
+    format!(
+        "display reports: {} frames, DISPLAY NOT PRESENTING in {} frames, REQUIRED NOT PRESENTED in {} frames ({} by conflict alerts alone, {} with other items); taken {} on time {} late {} refused {:?} (not well formed, frame unknown, repeated, items mismatch); required items not presented by reason {:?}; alerts by net {:?}; conflict alerts by grade (0 to 3) {:?}; statuses by kind {:?}\n",
+        tally.frames,
+        tally.not_presenting,
+        tally.required_not_presented,
+        tally.raised_by_conflicts_only,
+        tally.raised_with_other_items,
+        counts.taken,
+        counts.on_time,
+        counts.late,
+        counts.refused,
+        counts.not_presented,
+        counts.alerts_by_net,
+        counts.conflict_by_grade,
+        counts.statuses_by_kind
+    )
 }
 
 #[cfg(test)]
@@ -1060,6 +1157,7 @@ mod tests {
             stages: false,
             mci: None,
             tag_audit: TagAuditMode::Off,
+            report_display: false,
         }
     }
 

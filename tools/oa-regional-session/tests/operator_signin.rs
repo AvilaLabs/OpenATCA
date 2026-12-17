@@ -912,12 +912,16 @@ fn without_a_registry_the_log_and_the_journal_are_the_same_bytes_run_to_run() {
         "NEXT\nNEXT\nRELIEF 1 BRAVO\nACCEPT RELIEF 1 BRAVO\nCANCEL RELIEF 1\nBRIEF 1 1\nQUIT\n";
     let first = session(script, &ConsoleFiles::default()).unwrap();
     let second = session(script, &ConsoleFiles::default()).unwrap();
-    // A step record and a clock record carry clock readings, which differ run to run; every other
-    // record is the same bytes, and those are the same size.
+    // A step record and a clock record carry clock readings, which differ run to run, and so does the
+    // time a report says its frame became visible (8 bytes at 64, after the 8 of the frame number it
+    // answers); every other record is the same bytes, and those are the same size.
     let shape = |run: &Run| {
         log_records(&run.log)
             .into_iter()
-            .map(|(kind, body)| {
+            .map(|(kind, mut body)| {
+                if kind == 41 {
+                    body[64..72].fill(0);
+                }
                 if kind == 1 || kind == 8 {
                     (kind, vec![body.len() as u8])
                 } else {

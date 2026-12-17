@@ -1,6 +1,7 @@
 //! The Mode C intruder alert config through the CLI path to a file (OA-DSP-134): off, a run is the
-//! run it was; on, every byte of the run's evidence, frames and journal is the same, because the
-//! alert draws nothing and logs nothing, and the run's settings name the config. The alerts and
+//! run it was; on, every byte of the run's evidence is the same, and so is every file that holds no
+//! picture; the pictures differ by the intruder pair the display lists and connects (OA-DIF-015), and
+//! the run's settings name the config. The alerts and
 //! their reasons are in the unit tests of `mci_session`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -103,8 +104,11 @@ fn run(dir: &Path, mci: Option<MciConfig>) -> PathBuf {
     log
 }
 
-// With the config, the run's evidence and every frame file are those of the run without it, byte
-// for byte (the input log itself carries wall-clock stamps, so it is not compared); only the settings differ, by the config's lines.
+// With the config, the run's evidence is that of the run without it, and so is every file that
+// does not hold a picture, byte for byte (the input log itself carries wall-clock stamps, so it is
+// not compared); only the settings differ, by the config's lines. The pictures differ by the
+// intruder pair the display lists and connects (OA-DIF-015): the frame files, and the journal
+// rows that carry their digests.
 // REQ: OA-DSP-134
 #[test]
 fn a_run_with_the_config_is_the_run_without_it_and_the_settings_name_the_config() {
@@ -112,11 +116,25 @@ fn a_run_with_the_config_is_the_run_without_it_and_the_settings_name_the_config(
     let c = parse_config(FILE.as_bytes()).unwrap();
     let on = run(&on_dir, Some(c));
     let off = run(&off_dir, None);
+    // The evidence names each frame by the digest of its picture, which the pair changes.
+    let without_digests = |path: PathBuf| {
+        String::from_utf8(oa_sealed::read(path).unwrap())
+            .unwrap()
+            .lines()
+            .map(|line| match line.split_once("\tframe\t") {
+                Some((row, rest)) => {
+                    format!("{row}\tframe\t{}", rest.split('\t').next().unwrap_or(""))
+                }
+                None => line.to_owned(),
+            })
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        oa_sealed::read(evidence_path(&on)).unwrap(),
-        oa_sealed::read(evidence_path(&off)).unwrap()
+        without_digests(evidence_path(&on)),
+        without_digests(evidence_path(&off))
     );
     let mut compared = 0;
+    let mut pictures_differ = 0;
     for entry in std::fs::read_dir(off_dir.join("out")).unwrap() {
         let name = entry.unwrap().file_name();
         if name == "settings.tsv" || name == "manifest.tsv" || name == "COMPLETE" {
@@ -124,15 +142,20 @@ fn a_run_with_the_config_is_the_run_without_it_and_the_settings_name_the_config(
         }
         let path = off_dir.join("out").join(&name);
         if path.is_file() {
-            assert_eq!(
-                oa_sealed::read(&path).unwrap(),
-                oa_sealed::read(on_dir.join("out").join(&name)).unwrap(),
-                "{name:?}"
-            );
-            compared += 1;
+            let same = oa_sealed::read(&path).unwrap()
+                == oa_sealed::read(on_dir.join("out").join(&name)).unwrap();
+            let picture = name.to_string_lossy().starts_with("frame")
+                || name.to_string_lossy().contains("journal");
+            if picture {
+                pictures_differ += usize::from(!same);
+            } else {
+                assert!(same, "{name:?}");
+                compared += 1;
+            }
         }
     }
-    assert!(compared >= 6, "{compared} files compared");
+    assert!(pictures_differ > 0, "the pair is drawn");
+    assert!(compared >= 1, "{compared} files compared");
     let settings =
         String::from_utf8(oa_sealed::read(on_dir.join("out").join("settings.tsv")).unwrap())
             .unwrap();
@@ -394,8 +417,8 @@ fn only_this_centres_own_view_controls() {
 }
 
 // The alert reads the tracks in a lowered mode too, with the same pair alerting as in the full
-// mode, the product available in both (the alert is not off for want of rows), and every byte of
-// every frame the run gives is the run's without the alert.
+// mode, the product available in both (the alert is not off for want of rows), and every frame the
+// run gives is the run's without the alert but for the picture, which lists the pair.
 // REQ: OA-DSP-134
 #[test]
 fn the_alert_reads_the_tracks_with_the_automation_mode_lowered() {
@@ -419,9 +442,21 @@ fn the_alert_reads_the_tracks_with_the_automation_mode_lowered() {
         let (off_frame, off) = drive(&rows, 0xabc101, mode, false);
         assert!(off_frame.is_none());
         assert_eq!(on.len(), 6);
+        // The analysis is the frame's without the alert; the picture differs by the pair the
+        // display lists and connects (OA-DIF-015), so its digest is set aside.
+        let masked = |frames: &[oa_regional_session::runtime::RegionalFrame]| {
+            frames
+                .iter()
+                .cloned()
+                .map(|mut f| {
+                    f.surveillance.frame_sha256 = [0; 32];
+                    f
+                })
+                .collect::<Vec<_>>()
+        };
         assert!(
-            on == off,
-            "every frame in {mode:?} is the frame without the alert"
+            masked(&on) == masked(&off),
+            "every frame in {mode:?} is the frame without the alert, but for its picture"
         );
     }
     assert!(high_frames != low_frames, "the two modes do differ");

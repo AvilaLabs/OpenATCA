@@ -67,6 +67,7 @@ SOURCES = {
     S + "surveillance.rs": ("msaw_word",),
     S + "operator.rs": ("refusal", "err", "ok_or", "notice", "limit", "bare", "const"),
     S + "operator_journal.rs": ("err", "ok_or"),
+    S + "display_report.rs": ("const",),
     S + "entry_audit.rs": ("const",),
     "crates/oa-audit-log/src/shell/mod.rs": ("const",),
     S + "commands.rs": ("err", "bare"),

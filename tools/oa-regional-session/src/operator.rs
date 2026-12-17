@@ -25,6 +25,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+/// Bytes reserved for the report of a frame: its fixed part and the items of a frame that holds
+/// the most the presentation frame has room for.
+const REPORT_BUFFER: usize =
+    oa_display_interface::REPORT_HEADER_LEN + oa_display_interface::REPORT_ITEM_LEN * 672;
+
 pub const MAX_RECORDING_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SCRIPT_BYTES: usize = 64 * 1024;
 pub const MAX_SCRIPT_ACTIONS: usize = 4096;
@@ -1213,6 +1218,8 @@ struct SessionRunner {
     /// The most journal bytes and console redraws one entry has used so far. The gate leaves at
     /// least this much room, so an entry that outgrows the assumed bounds widens it for the next.
     entry_peak: (usize, usize),
+    /// The bytes of the report the display made of the last frame, kept to write it to the log.
+    report_buf: Vec<u8>,
     wall_start: Instant,
     input_loss_unresolved: bool,
     /// The refusal record, started at the first limit refusal made with a position set.
@@ -1952,6 +1959,7 @@ impl SessionRunner {
             wall_ms: clocks.wall_ms,
             monotonic_ns: clocks.monotonic_ns,
         };
+        let began = Instant::now();
         let stepped = self.strict(&LogInput::Step { batch, stamp })?;
         let Some(mut frame) = stepped.frame.map(|frame| *frame) else {
             self.next_batch += 1;
@@ -2005,6 +2013,8 @@ impl SessionRunner {
         self.clear_runtime_selection(&format!("FRAME:{}", frame.sequence))?;
         self.reserve_presentation_update()?;
         let digest = self.control(&LogInput::Console(selection_note.clone()))??;
+        // The frame is on the screen: the display reports it (OA-DIF-015, OA-DIF-016).
+        self.report_display(began)?;
         frame.controller_selection_kind = oa_display::interaction::SelectionKind::None;
         frame.controller_selected_address = None;
         frame.controller_selection = None;
@@ -2034,6 +2044,34 @@ impl SessionRunner {
         self.console_redraws.advance_to(frame.sequence);
         self.current_frame = Some(frame);
         Ok(())
+    }
+
+    /// The reference display's report of the frame just drawn, taken through the one entry point
+    /// and written to the input log first. `began` is when the step was taken: what the display took
+    /// to put the frame on the screen is the time since. A report the engine refuses is counted
+    /// there and is not an error of the session.
+    fn report_display(&mut self, began: Instant) -> Result<(), String> {
+        let latency = i64::try_from(began.elapsed().as_nanos()).unwrap_or(i64::MAX);
+        let position = self.actor.unwrap_or(0);
+        let mut bytes = std::mem::take(&mut self.report_buf);
+        bytes.clear();
+        let answers =
+            match crate::runtime::regional_display_report(&mut self.runtime, position, latency) {
+                Ok((made, answers)) => {
+                    bytes.extend_from_slice(made);
+                    answers
+                }
+                Err(reason) => {
+                    self.report_buf = bytes;
+                    return Err(reason);
+                }
+            };
+        let input = LogInput::DisplayReport { answers, bytes };
+        let sent = self.input(&input);
+        if let LogInput::DisplayReport { bytes, .. } = input {
+            self.report_buf = bytes;
+        }
+        sent.map(|_| ())
     }
 
     /// A controller tool entry. Tools are aids: no flight, alert or queue is touched, and a refusal
@@ -3833,6 +3871,7 @@ fn init_runner_with_holds(
         console_redraws: crate::redraw_window::RedrawWindow::new(),
         limits: LimitCounts::default(),
         entry_peak: (0, 0),
+        report_buf: Vec::with_capacity(REPORT_BUFFER),
         wall_start: start,
         input_loss_unresolved: false,
         refusal_audit: None,

@@ -1,0 +1,312 @@
+//! The reference display's presentation report (row w2-73, step 4, OA-DIF-015): after a draw it
+//! says, for each required alert and status of the frame, whether it put the item on the screen
+//! (`docs/interface/PRESENTATION_REPORT.md`). The answer is built from what the draw placed: the
+//! conflict and terrain list rows it drew and the places it had for them, the data blocks it left
+//! as symbols, the targets on its map, the markers, ghosts and cues it drew, the banner lines it
+//! had room for and the track-loss row as it was fitted. Where the engine says something and the
+//! display did not draw it, the report says so; it is never filled in from the frame.
+//!
+//! Class: shell. Nothing here names the engine: the frame is data and the placements are the
+//! display's own.
+
+use crate::declutter::{CaPairState, CA_LIST_ROWS};
+use crate::scope::DisplayScratch;
+use oa_display::core::alert_markers::NO_POSITION_E7;
+use oa_display::core::safety::MAX_BANNER_LINES;
+use oa_display_interface as dif;
+use oa_display_interface::{PresentationReport, ReportItem};
+
+/// The identity a report carries, from the display and the moment it was visible.
+#[derive(Clone, Copy, Debug)]
+pub struct ReportId {
+    /// The digest of the frame the display drew.
+    pub frame_digest: [u8; 32],
+    pub position: u32,
+    /// The display's own number of this report.
+    pub display_seq: u64,
+    /// The time the frame became visible, on the engine's clock.
+    pub visible_ns: i64,
+}
+
+/// What the draw placed that the frame does not say: the display's map and its blocks.
+#[derive(Clone, Copy)]
+pub struct Placed<'a> {
+    pub scratch: &'a DisplayScratch,
+    /// The addresses of the targets on this display's map.
+    pub on_map: &'a [u32],
+    /// The addresses of the targets drawn with no data block.
+    pub blockless: &'a [u32],
+}
+
+/// The reason an item is not presented, or `Ok` when it is.
+type Outcome = Result<(), u8>;
+
+fn has(sorted: bool, list: &[u32], address: u32) -> bool {
+    if sorted {
+        list.binary_search(&address).is_ok()
+    } else {
+        list.contains(&address)
+    }
+}
+
+/// How an alert of the frame was shown: a conflict pair by its connector or its list row, a terrain
+/// alert by its list row or its marker, a level bust or route alert by the tag on its aircraft's
+/// block, a final monitor, wake or converging runway alert by its marker, cue or ghost. A mode C
+/// intruder pair is listed and connected like a conflict pair, and the special use airspace tag stands
+/// on the block like the level bust tag. A net the display has no place for is not drawn.
+fn alert_outcome(
+    frame: &dif::PresentationFrame,
+    placed: &Placed<'_>,
+    index: usize,
+    alert: &dif::AlertRecord,
+    ordinal: usize,
+) -> Outcome {
+    let facts = frame.facts;
+    let drawn = facts.is_some_and(|f| f.flags & dif::FACT_SURVEILLANCE != 0);
+    if !drawn {
+        return Err(dif::REASON_NOT_DRAWN);
+    }
+    let scratch = placed.scratch;
+    let at = u32::try_from(index).unwrap_or(u32::MAX);
+    match alert.net {
+        dif::NET_CONFLICT_ALERT | dif::NET_MODE_C_INTRUDER => {
+            let Some((rank, (_, state))) = scratch
+                .pairs
+                .iter()
+                .enumerate()
+                .find(|(_, (pair, _))| *pair == at)
+            else {
+                return Err(dif::REASON_NOT_DRAWN);
+            };
+            if *state == CaPairState::Drawn || rank < CA_LIST_ROWS {
+                Ok(())
+            } else {
+                Err(dif::REASON_LIST_FULL)
+            }
+        }
+        dif::NET_TERRAIN => match scratch.terrain.iter().find(|(pair, _, _)| *pair == at) {
+            Some((_, listed, on_map)) if *listed || *on_map => Ok(()),
+            Some(_) => Err(dif::REASON_LIST_FULL),
+            None => Err(dif::REASON_NOT_DRAWN),
+        },
+        dif::NET_LEVEL_BUST | dif::NET_ROUTE_CONFORMANCE => {
+            let aircraft = if alert.mark_a != 0 {
+                alert.mark_a
+            } else {
+                alert.key_a
+            };
+            if !has(placed.on_map.is_sorted(), placed.on_map, aircraft) {
+                Err(dif::REASON_OFF_AREA)
+            } else if has(placed.blockless.is_sorted(), placed.blockless, aircraft) {
+                Err(dif::REASON_NOT_DRAWN)
+            } else {
+                Ok(())
+            }
+        }
+        dif::NET_FINAL_MONITOR => {
+            let marker = frame
+                .overlays
+                .iter()
+                .filter(|o| o.kind == dif::OVERLAY_FINAL_MARKER)
+                .enumerate()
+                .find(|(_, o)| o.e == alert.key_a);
+            match marker {
+                None => Err(dif::REASON_NOT_DRAWN),
+                Some(_) if !scratch.final_drawn => Err(dif::REASON_NOT_DRAWN),
+                Some((rank, _)) if rank >= scratch.final_budget => Err(dif::REASON_LIST_FULL),
+                Some((_, o)) if o.a == NO_POSITION_E7 => Err(dif::REASON_OFF_AREA),
+                Some(_) => Ok(()),
+            }
+        }
+        dif::NET_WAKE_CUE => {
+            let cues = frame
+                .overlays
+                .iter()
+                .filter(|o| o.kind == dif::OVERLAY_WAKE_CUE)
+                .count();
+            if ordinal < scratch.cues_drawn {
+                Ok(())
+            } else if ordinal < cues {
+                Err(dif::REASON_LIST_FULL)
+            } else {
+                Err(dif::REASON_NOT_DRAWN)
+            }
+        }
+        dif::NET_CONVERGING_RUNWAY => {
+            let ghost = frame
+                .overlays
+                .iter()
+                .filter(|o| o.kind == dif::OVERLAY_GHOST)
+                .position(|o| o.e == alert.key_a);
+            match ghost {
+                Some(rank) if rank < scratch.ghosts_drawn => Ok(()),
+                Some(_) => Err(dif::REASON_LIST_FULL),
+                None => Err(dif::REASON_NOT_DRAWN),
+            }
+        }
+        // The special use airspace tag stands on the block of the aircraft the alert is about.
+        dif::NET_SPECIAL_USE_AIRSPACE => {
+            let aircraft = if alert.mark_a != 0 {
+                alert.mark_a
+            } else {
+                alert.key_a
+            };
+            if !has(placed.on_map.is_sorted(), placed.on_map, aircraft) {
+                Err(dif::REASON_OFF_AREA)
+            } else if has(placed.blockless.is_sorted(), placed.blockless, aircraft) {
+                Err(dif::REASON_NOT_DRAWN)
+            } else {
+                Ok(())
+            }
+        }
+        // The conflict probe is a planning aid and is not required (it never reaches here).
+        _ => Err(dif::REASON_NOT_DRAWN),
+    }
+}
+
+/// True for the kinds the safety banner draws, one line each.
+const fn banner_kind(kind: u8) -> bool {
+    matches!(
+        kind,
+        dif::STATUS_FROZEN
+            | dif::STATUS_TIME_INCONSISTENT
+            | dif::STATUS_RECORD_INCOMPLETE
+            | dif::STATUS_NET
+            | dif::STATUS_NET_ALSO
+            | dif::STATUS_PROBE_DEGRADED
+            | dif::STATUS_PROBE_SUA
+            | dif::STATUS_FEED
+            | dif::STATUS_DISPLAY_NOT_PRESENTING
+            | dif::STATUS_REQUIRED_NOT_PRESENTED
+    )
+}
+
+/// How a status was shown: a banner kind (the two statuses of a display that does not present
+/// what it was sent among them) by its line, if the banner had room; the mode, the loss of
+/// surveillance and the not-provided notice by their own rows; a raw fallback notice when the raw
+/// picture is drawn; an inhibition by the outline and label of its area; the strip's kinds by the
+/// track-loss row as it was fitted. Any other kind is not drawn.
+fn status_outcome(
+    frame: &dif::PresentationFrame,
+    placed: &Placed<'_>,
+    status: &dif::StatusRecord,
+    banner_slot: usize,
+) -> Outcome {
+    let scratch = placed.scratch;
+    match status.kind {
+        k if banner_kind(k) => {
+            if banner_slot < MAX_BANNER_LINES {
+                Ok(())
+            } else {
+                Err(dif::REASON_LIST_FULL)
+            }
+        }
+        dif::STATUS_NOT_PROVIDED | dif::STATUS_MODE | dif::STATUS_SURVEILLANCE_LOST => Ok(()),
+        dif::STATUS_RAW_FALLBACK => {
+            if frame
+                .facts
+                .is_some_and(|f| f.flags & dif::FACT_RAW_PICTURE != 0)
+            {
+                Ok(())
+            } else {
+                Err(dif::REASON_NOT_DRAWN)
+            }
+        }
+        dif::STATUS_INHIBIT => {
+            let label = status.text.as_str();
+            if frame
+                .inhibits
+                .iter()
+                .take(dif::INHIBIT_AREAS_MAX)
+                .any(|a| a.label.as_str() == label)
+            {
+                Ok(())
+            } else {
+                Err(dif::REASON_NOT_DRAWN)
+            }
+        }
+        dif::STATUS_LOG_STOPPED
+        | dif::STATUS_LOG_BEHIND
+        | dif::STATUS_ALERT_END_NOT_AUDITED
+        | dif::STATUS_POINTOUT_NOT_RECORDED
+        | dif::STATUS_CAPACITY => {
+            if scratch.loss_row.contains(status.text.as_str()) {
+                Ok(())
+            } else if scratch.loss_row.is_empty() {
+                Err(dif::REASON_NOT_DRAWN)
+            } else {
+                // The row is cut at its width: the words are past the edge.
+                Err(dif::REASON_OFF_AREA)
+            }
+        }
+        _ => Err(dif::REASON_NOT_DRAWN),
+    }
+}
+
+fn item_of(section: u8, outcome: Outcome) -> ReportItem {
+    let (outcome, reason) = match outcome {
+        Ok(()) => (dif::OUTCOME_PRESENTED, dif::REASON_NONE),
+        Err(reason) => (dif::OUTCOME_NOT_PRESENTED, reason),
+    };
+    ReportItem {
+        section,
+        outcome,
+        reason,
+        ..ReportItem::default()
+    }
+}
+
+/// Fills `out` with the report of the draw of `frame`: one item for each alert and each status the
+/// frame marks required, in the frame's order, each with what became of it on this display. The
+/// item buffer of `out` is reused.
+pub fn build_report(
+    out: &mut PresentationReport,
+    frame: &dif::PresentationFrame,
+    placed: &Placed<'_>,
+    id: &ReportId,
+) {
+    out.display_seq = id.display_seq;
+    out.position = id.position;
+    out.frame_digest = id.frame_digest;
+    out.visible_ns = id.visible_ns;
+    out.items.clear();
+    // The place of an alert among those of its net, for the nets whose items are matched in order.
+    let mut ordinals = [0usize; 16];
+    for (index, alert) in frame.alerts.iter().enumerate() {
+        let slot = ordinals.get_mut(usize::from(alert.net));
+        let ordinal = slot.as_ref().map_or(0, |n| **n);
+        if let Some(n) = slot {
+            *n += 1;
+        }
+        if alert.flags & dif::FLAG_REQUIRED == 0 {
+            continue;
+        }
+        let mut item = item_of(
+            dif::ITEM_ALERT,
+            alert_outcome(frame, placed, index, alert, ordinal),
+        );
+        item.class = alert.net;
+        item.index = u16::try_from(index).unwrap_or(u16::MAX);
+        item.key_a = alert.key_a;
+        item.key_b = alert.key_b;
+        out.items.push(item);
+    }
+    let mut banner_slot = 0usize;
+    for (index, status) in frame.statuses.iter().enumerate() {
+        let slot = banner_slot;
+        if banner_kind(status.kind) {
+            banner_slot += 1;
+        }
+        if status.flags & dif::FLAG_REQUIRED == 0 {
+            continue;
+        }
+        let mut item = item_of(
+            dif::ITEM_STATUS,
+            status_outcome(frame, placed, status, slot),
+        );
+        item.class = status.kind;
+        item.subject = status.subject;
+        item.index = u16::try_from(index).unwrap_or(u16::MAX);
+        out.items.push(item);
+    }
+}

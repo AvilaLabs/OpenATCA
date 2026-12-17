@@ -1688,6 +1688,9 @@ pub struct BlockAlertMark {
     pub altitude: AlertState,
     /// The route conformance tag (`RTE`), after `ALT`, never in place of any other.
     pub route: AlertState,
+    /// The special use airspace tag (`SUA`), after `RTE`, never in place of any other: the aircraft
+    /// is predicted to enter a volume (OA-DIF-015).
+    pub sua: AlertState,
     /// The grade of the conflict alert on this aircraft, 1 to 3 (`oa_ca::grade::Grade::rank`), or
     /// 0 when it has none: the tag is `CA`, `CA!` or `CA!!` by the grade (OA-CA-074, OA-DSP-174).
     pub conflict_grade: u8,
@@ -2919,6 +2922,10 @@ const ALT_DEVIATION_TAG: &str = "ALT";
 /// own placeholder, as for `ALT`.
 const ROUTE_DEVIATION_TAG: &str = "RTE";
 
+/// The tag of a predicted entry into a special use airspace volume (OA-DIF-015). GUESS: the
+/// repository's ERAM references name no data block text for it; our own short placeholder.
+const SUA_TAG: &str = "SUA";
+
 /// True when `line` is a row of alert tags: one or more of `CA`, `LA`, the altitude tag and the
 /// route tag, as [`alert_tags_text`] writes them, and nothing else.
 pub fn is_alert_tag_line(line: &str) -> bool {
@@ -2926,7 +2933,7 @@ pub fn is_alert_tag_line(line: &str) -> bool {
         && line.split(' ').all(|word| {
             matches!(
                 word,
-                "CA!" | "CA!!" | "CA" | "LA" | ALT_DEVIATION_TAG | ROUTE_DEVIATION_TAG
+                "CA!" | "CA!!" | "CA" | "LA" | ALT_DEVIATION_TAG | ROUTE_DEVIATION_TAG | SUA_TAG
             )
         })
 }
@@ -2951,6 +2958,7 @@ fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash)
         (mark.terrain, "LA"),
         (mark.altitude, ALT_DEVIATION_TAG),
         (mark.route, ROUTE_DEVIATION_TAG),
+        (mark.sua, SUA_TAG),
     ] {
         if shown(state) {
             altitude |= tag == ALT_DEVIATION_TAG;

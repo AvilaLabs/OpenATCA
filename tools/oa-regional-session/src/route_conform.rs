@@ -695,6 +695,7 @@ impl RouteConform {
                 altitude: AlertState::None,
                 // The decision has no acknowledge input: the tag is solid.
                 route: AlertState::Acknowledged,
+                sua: AlertState::None,
                 conflict_grade: 0,
             });
         }

@@ -252,6 +252,16 @@ pub(crate) struct Presentation {
     /// two updates: the ownership line, and the status of the special use areas.
     published_ownership: Option<oa_display::core::ownership::OwnershipLine>,
     published_sua: u64,
+    /// The reports the display made of the frames sent: which frames are answered, and what the
+    /// answers say (OA-DIF-016 to OA-DIF-018).
+    monitor: crate::display_report::ReportMonitor,
+    /// The digest of the frame the monitor was last told of.
+    noted: [u8; 32],
+    /// The report being made, or read: its items are reserved for the most a frame holds.
+    report: dif::PresentationReport,
+    report_bytes: Vec<u8>,
+    /// The display's own number of the last report it made.
+    report_seq: u64,
 }
 
 impl Presentation {
@@ -297,7 +307,36 @@ impl Presentation {
             clipped_texts: 0,
             published_ownership: None,
             published_sua: 0,
+            monitor: crate::display_report::ReportMonitor::new(),
+            noted: [0; 32],
+            report: dif::PresentationReport {
+                items: Vec::with_capacity(ALERT_ROOM + STATUS_ROOM),
+                ..dif::PresentationReport::default()
+            },
+            report_bytes: Vec::with_capacity(
+                dif::REPORT_HEADER_LEN + (ALERT_ROOM + STATUS_ROOM) * dif::REPORT_ITEM_LEN,
+            ),
+            report_seq: 0,
         }
+    }
+
+    /// Tells the monitor of the frame just encoded, once for each digest.
+    fn note_sent(&mut self) {
+        if self.noted == self.digest {
+            return;
+        }
+        self.noted = self.digest;
+        let required = |flags: &mut dyn Iterator<Item = u8>| {
+            u16::try_from(flags.filter(|f| f & dif::FLAG_REQUIRED != 0).count()).unwrap_or(u16::MAX)
+        };
+        let alerts = required(&mut self.frame.alerts.iter().map(|a| a.flags));
+        let statuses = required(&mut self.frame.statuses.iter().map(|s| s.flags));
+        self.monitor.frame_sent(
+            self.digest,
+            self.frame.header.sequence,
+            self.frame.header.engine_time_ns,
+            (alerts, statuses),
+        );
     }
 
     /// The last assembled frame as the display has it: its bytes, decoded.
@@ -309,6 +348,8 @@ impl Presentation {
     pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
         use crate::scale_memory::RUNTIME;
         rows.vec(RUNTIME, "presentation: encoded frame", &self.bytes);
+        rows.vec(RUNTIME, "presentation: report items", &self.report.items);
+        rows.vec(RUNTIME, "presentation: report bytes", &self.report_bytes);
         rows.vec(
             RUNTIME,
             "presentation: trail points",
@@ -398,6 +439,9 @@ impl RegionalRuntime {
             return Err("presentation missing".into());
         };
         let result = assemble(&mut p, self, frame);
+        if result.is_ok() {
+            p.note_sent();
+        }
         self.presentation = Some(p);
         result
     }
@@ -428,8 +472,157 @@ impl RegionalRuntime {
                         .map_err(|e| e.reason().to_owned())
                 })
         };
+        if result.is_ok() {
+            p.note_sent();
+        }
         self.presentation = Some(p);
         result
+    }
+
+    /// The report of the display on the draw just made, as the bytes of
+    /// `docs/interface/PRESENTATION_REPORT.md`, made from what the reference display placed
+    /// (OA-DIF-015). `position` is the unit the display is (0 for none) and `latency_ns` what it
+    /// took to put the frame on the screen after the engine's time of it; the caller measures that.
+    /// The bytes are the runtime's own buffer, which the next report overwrites.
+    pub(crate) fn display_report(
+        &mut self,
+        position: u32,
+        latency_ns: i64,
+    ) -> Result<(&[u8], u64), String> {
+        self.presentation_mut();
+        let Some(mut p) = self.presentation.take() else {
+            return Err("presentation missing".into());
+        };
+        p.report_seq = p.report_seq.saturating_add(1);
+        let id = oa_reference_display::report::ReportId {
+            frame_digest: p.digest,
+            position,
+            display_seq: p.report_seq,
+            visible_ns: p
+                .decoded_frame()
+                .header
+                .engine_time_ns
+                .saturating_add(latency_ns),
+        };
+        // The report's buffer is taken out for the build, and put back: nothing is allocated.
+        let mut report = std::mem::take(&mut p.report);
+        surv::surveillance_build_report(&self.surveillance, p.decoded_frame(), &id, &mut report);
+        p.report_bytes.clear();
+        let made =
+            dif::encode_report(&report, &mut p.report_bytes).map_err(|e| e.reason().to_owned());
+        p.report = report;
+        let answers = p.monitor.answers(&p.digest);
+        self.presentation = Some(p);
+        made?;
+        Ok((self.presentation_bytes_of_report(), answers))
+    }
+
+    fn presentation_bytes_of_report(&self) -> &[u8] {
+        self.presentation
+            .as_deref()
+            .map_or(&[], |p| p.report_bytes.as_slice())
+    }
+
+    /// The one entry point of the engine for a presentation report, from any display (OA-DIF-016):
+    /// the bytes are read, matched to a frame the engine sent and counted. A report that cannot be
+    /// taken is refused by its named reason and counted; what the engine does about reports
+    /// (DISPLAY NOT PRESENTING, the count of items not presented) follows from what it has taken.
+    pub(crate) fn accept_display_report(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<crate::display_report::Taken, crate::display_report::Refusal> {
+        let answers = self.display_report_answers(bytes);
+        self.accept_display_report_answering(answers, bytes)
+    }
+
+    /// The number of the frame the report names by its digest, 0 when the bytes are not a report
+    /// or name none of the frames the engine has sent. It counts nothing.
+    pub(crate) fn display_report_answers(&mut self, bytes: &[u8]) -> u64 {
+        let p = self.presentation_mut();
+        match dif::decode_report_into(bytes, &mut p.report) {
+            Ok(()) => p.monitor.answers(&p.report.frame_digest),
+            Err(_) => 0,
+        }
+    }
+
+    /// Takes a report for the frame the caller has matched it to (`answers`, from
+    /// [`Self::display_report_answers`]). The input log records that number beside the bytes:
+    /// the digest of a frame covers the results of the entries typed on the console, which a
+    /// replay does not make again, so a replay cannot find a frame by its digest and takes the
+    /// verdict the run reached.
+    pub(crate) fn accept_display_report_answering(
+        &mut self,
+        answers: u64,
+        bytes: &[u8],
+    ) -> Result<crate::display_report::Taken, crate::display_report::Refusal> {
+        use crate::display_report::Refusal;
+        let p = self.presentation_mut();
+        let room = p.report.items.capacity();
+        // The count sits in the header: a report with more items than any frame holds names items
+        // the frame does not have.
+        let claimed = bytes
+            .get(64..66)
+            .and_then(|b| <[u8; 2]>::try_from(b).ok())
+            .map(|b| usize::from(u16::from_le_bytes(b)));
+        if claimed.is_some_and(|n| n > room) && bytes.len() >= dif::REPORT_HEADER_LEN {
+            return Err(p.monitor.refuse(Refusal::ItemsMismatch));
+        }
+        if let Err(e) = dif::decode_report_into(bytes, &mut p.report) {
+            return Err(p.monitor.refuse(Refusal::NotWellFormed(e)));
+        }
+        // The frame the engine holds can be checked item by item.
+        let exact = (answers != 0 && answers == p.monitor.newest())
+            .then(|| required_items_match(p.decoded_frame(), &p.report.items));
+        let newest = answers != 0 && answers == p.monitor.newest();
+        let Presentation {
+            monitor,
+            report,
+            frame,
+            ..
+        } = p;
+        // A conflict pair the list had no row for, below the warning grade, is counted but does not
+        // raise REQUIRED NOT PRESENTED: the list is in order of grade, so a full list drops the
+        // least urgent pairs, and its heading says how many are not listed.
+        monitor.take(report, answers, exact, |item| {
+            (newest && item.section == dif::ITEM_ALERT && item.class == dif::NET_CONFLICT_ALERT)
+                .then(|| frame.alerts.get(usize::from(item.index)).map(|a| a.grade))
+                .flatten()
+        })
+    }
+
+    /// Whether DISPLAY NOT PRESENTING and REQUIRED NOT PRESENTED stand in the frame last published.
+    pub fn display_report_statuses_stand(&self) -> (bool, bool) {
+        let stands = |kind: u8| {
+            self.presentation_frame()
+                .is_some_and(|f| f.statuses.iter().any(|s| s.kind == kind))
+        };
+        (
+            stands(dif::STATUS_DISPLAY_NOT_PRESENTING),
+            stands(dif::STATUS_REQUIRED_NOT_PRESENTED),
+        )
+    }
+
+    /// The conflict alerts and the other items that raise REQUIRED NOT PRESENTED in the newest
+    /// report on time.
+    pub fn display_report_causes(&self) -> (u32, u32) {
+        self.presentation
+            .as_deref()
+            .map_or((0, 0), |p| p.monitor.latest_causes())
+    }
+
+    /// What the engine counts of the reports it has taken and refused.
+    pub fn display_report_counts(&self) -> crate::display_report::ReportCounts {
+        self.presentation
+            .as_deref()
+            .map_or_else(Default::default, |p| *p.monitor.counts())
+    }
+
+    /// Frames sent since the newest frame a good report answered, while a display that reports is
+    /// watched: the frame just sent waits for its report and counts.
+    pub fn display_reports_missed(&self) -> u64 {
+        self.presentation
+            .as_deref()
+            .map_or(0, |p| p.monitor.missed())
     }
 
     /// Binds the console's number of an entry to the display sequence of its request, so the
@@ -474,6 +667,41 @@ impl RegionalRuntime {
         set_text(&mut p.clipped_texts, &mut entry.text, text);
         p.console_entries.push(entry);
     }
+}
+
+/// True when `items` are the required alerts and then the required statuses of `frame`, each once,
+/// in the frame's order, and name them as the frame does.
+fn required_items_match(frame: &PresentationFrame, items: &[dif::ReportItem]) -> bool {
+    let alerts = frame
+        .alerts
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.flags & dif::FLAG_REQUIRED != 0)
+        .map(|(at, a)| (dif::ITEM_ALERT, a.net, 0, at, a.key_a, a.key_b));
+    let statuses = frame
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.flags & dif::FLAG_REQUIRED != 0)
+        .map(|(at, s)| (dif::ITEM_STATUS, s.kind, s.subject, at, 0, 0));
+    let mut expected = alerts.chain(statuses);
+    for item in items {
+        let Some((section, class, subject, at, key_a, key_b)) = expected.next() else {
+            return false;
+        };
+        if (
+            item.section,
+            item.class,
+            item.subject,
+            usize::from(item.index),
+            item.key_a,
+            item.key_b,
+        ) != (section, class, subject, at, key_a, key_b)
+        {
+            return false;
+        }
+    }
+    expected.next().is_none()
 }
 
 fn next_step(text: &str) -> u8 {
@@ -1431,6 +1659,8 @@ fn probe_alerts(p: &mut Presentation, frame: &RegionalFrame, now: i64) {
             a.mark_a = own;
             if net == dif::NET_CONFLICT_PROBE {
                 a.mark_b = other;
+                // A planning aid: its results are listed, not alarmed (OA-DIF-014).
+                a.flags &= !dif::FLAG_REQUIRED;
             }
             a.margin = row
                 .time_to_loss_ms
@@ -1594,6 +1824,21 @@ fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &
         for (subject, text) in &surv::surveillance_strip_notices(s) {
             push_status(p, dif::STATUS_CAPACITY, *subject, required, text);
         }
+    }
+    // A display that reported and has stopped, and the required items the last report on time said
+    // it did not show: both stand until a report on time clears them.
+    if p.monitor.not_presenting() {
+        push_status(
+            p,
+            dif::STATUS_DISPLAY_NOT_PRESENTING,
+            0,
+            required,
+            crate::display_report::DISPLAY_NOT_PRESENTING,
+        );
+    }
+    if let Some(counts) = p.monitor.required_not_presented() {
+        let text = crate::display_report::required_not_presented_text(counts);
+        push_status(p, dif::STATUS_REQUIRED_NOT_PRESENTED, 0, required, &text);
     }
     if facts.isr > 0 {
         let isr = surv::isr_text(facts.isr);

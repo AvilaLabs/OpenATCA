@@ -154,7 +154,7 @@ engine's own (OA-FLT-083, OA-FLT-084); a code join the position check has not co
 | 9 | 8 | start_ns | i64; the start of the alert (below) |
 | 17 | 1 | grade | 0 net without grades; else 1 advisory, 2 caution, 3 warning |
 | 18 | 1 | ack | 0 not acknowledged, 1 acknowledged, 2 suppressed (still open, still listed) |
-| 19 | 1 | flags | bit 0 required |
+| 19 | 1 | flags | bit 0 required: every alert but a conflict probe result, which is a planning aid (`PRESENTATION_REPORT.md`, section 3) |
 | 20 | 2 | rank | place among the alerts of the same net, 0 first |
 | 22 | 4 | mark_a | the aircraft the alert marks on the scope; 0 for none |
 | 26 | 4 | mark_b | same |
@@ -221,8 +221,12 @@ Kinds: 1 picture frozen, 2 time inconsistent, 3 record incomplete, 4 net unavail
 unavailable, 6 probe degraded, 7 probe SUA, 8 feed, 9 surveillance lost, 10 raw fallback, 11 log
 stopped, 12 log behind, 13 inhibit in force, 14 capacity notice (subject 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost), 15 not provided, 16 alert end
 not audited, 17 point-out not recorded, 18 mode, 19 count of tracks not eligible for reduced
-separation (not required). Statuses appear in rank order; a display draws them in that order and
-may not drop a required one. A frozen status means the picture is not being updated: a display
+separation (not required), 20 display not presenting, 21 required items not presented. Statuses appear in rank order; a display draws them in that order and
+may not drop a required one. Kinds 20 and 21 are written only
+while they stand, so a frame with neither is the bytes it always was (`PRESENTATION_REPORT.md`, section 6): kind
+20 says a display that reported has stopped reporting what it presents, kind 21 that the newest report on time
+named required items it did not present, and its text counts them by reason. A display that does not know a
+kind shows the text of the status and does not drop it. A frozen status means the picture is not being updated: a display
 must show it however its other layers look.
 
 ### 3.5 List row (section 5), 32 bytes plus text

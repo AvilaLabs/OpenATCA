@@ -228,6 +228,16 @@ pub enum LogInput {
     /// replay reads the entry without the console grammar. It changes no state: the effects of
     /// the entry are the records that follow it.
     EntryRequest(Vec<u8>),
+    /// One presentation report of a display (OA-DIF-016): the bytes of
+    /// `docs/interface/PRESENTATION_REPORT.md`, logged before the engine takes them, so a replay
+    /// takes the same reports at the same places and raises the same statuses. Unlike a request it
+    /// changes the engine's state: what it counts, and DISPLAY NOT PRESENTING. `answers` is the
+    /// number of the frame the engine matched the report to by its digest (0 for none), which a
+    /// replay cannot find again: the digest of a frame covers console entry results.
+    DisplayReport {
+        answers: u64,
+        bytes: Vec<u8>,
+    },
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -458,6 +468,14 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.raw(bytes);
             40
         }
+        LogInput::DisplayReport { answers, bytes } => {
+            if bytes.len() > oa_display_interface::REPORT_MAX_LEN {
+                return Err(CodecError::BadValue("display report length"));
+            }
+            enc.u64(*answers);
+            enc.raw(bytes);
+            41
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -612,6 +630,17 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
                 return Err(CodecError::BadValue("entry request length"));
             }
             LogInput::EntryRequest(dec.rest(len)?.to_vec())
+        }
+        41 => {
+            let answers = dec.u64()?;
+            let len = dec.remaining();
+            if len > oa_display_interface::REPORT_MAX_LEN {
+                return Err(CodecError::BadValue("display report length"));
+            }
+            LogInput::DisplayReport {
+                answers,
+                bytes: dec.rest(len)?.to_vec(),
+            }
         }
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
@@ -1353,6 +1382,16 @@ pub fn apply_with(
                 .map(|r| format!("entry request {} kind {}", r.display_seq, r.kind))
                 .map_err(|e| format!("entry request refused: {}", e.reason())),
         ),
+        LogInput::DisplayReport { answers, bytes } => done_evidence(Ok(
+            match crate::runtime::regional_accept_report_answering(runtime, *answers, bytes) {
+                Ok(taken) => format!(
+                    "display report {} not presented {:?}",
+                    if taken.on_time { "on time" } else { "late" },
+                    taken.not_presented
+                ),
+                Err(refused) => format!("display report refused: {}", refused.reason()),
+            },
+        )),
         LogInput::TerrainVolumes { sha256 } => done_evidence(
             crate::runtime::regional_check_terrain_volumes(runtime, sha256)
                 .map(|()| format!("terrain volumes {}", oa_sha256::to_hex(sha256))),

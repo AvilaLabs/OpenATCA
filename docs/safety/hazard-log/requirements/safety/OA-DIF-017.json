@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-017",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the engine did not raise a status when a display that was reporting stops, a display that has frozen, crashed or fallen behind would leave the controller looking at a picture that is no longer the engine's, with nothing in the engine to say so."
+}

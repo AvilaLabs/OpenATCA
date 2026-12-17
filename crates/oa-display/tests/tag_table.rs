@@ -78,6 +78,7 @@ const NONE: BlockAlertMark = BlockAlertMark {
     terrain: AlertState::None,
     altitude: AlertState::None,
     route: AlertState::None,
+    sua: AlertState::None,
     conflict_grade: 0,
 };
 

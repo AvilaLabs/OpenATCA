@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-015",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the reference display built its report from the frame it was sent and not from what it placed, the report would say every alert is on the screen when a full list, a position off the map or a block left as a symbol had put it out of the controller's sight."
+}

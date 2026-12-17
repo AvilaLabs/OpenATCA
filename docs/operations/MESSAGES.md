@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-562 texts, 513 of them failures or refusals: 144 already named a next action, 359 changed to name one (202 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
+564 texts, 515 of them failures or refusals: 144 already named a next action, 361 changed to name one (204 of them say REPORT TO TECHNICIAN), 10 need none, 0 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -557,6 +557,8 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-561 | `TERRAIN_INHIBIT requires an adapted volume number` | a terrain inhibit names volume 0 or no number | the text says to give the number of an adapted volume | `tools/oa-regional-session/src/ca_console.rs` |
 | MSG-562 | `BRIEF takes a page number from 1` | a relief brief is asked for page 0 or a page that is no number | the text says to give a page from 1 | `crates/oa-relief/src/core/signin.rs` |
 | MSG-563 | `TERRAIN_INHIBIT_AIRCRAFT takes VFR, IFR_CANCELLED or BELOW_MIN_KNOWN` | a terrain inhibit for one aircraft names a case that is none of the three | the text gives the cases | `tools/oa-regional-session/src/ca_console.rs` |
+| MSG-564 | `DISPLAY NOT PRESENTING - REPORT TO TECHNICIAN` | a display that reported the frames it drew has gone 4 frames without a report on time that names a frame the engine sent and lists its required items | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/display_report.rs` |
+| MSG-565 | `REQUIRED NOT PRESENTED {counts} - REPORT TO TECHNICIAN` | the newest report on time from a display says required alerts or statuses of its frame are not on its screen; the counts give the number of each reason | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/display_report.rs` |
 | MSG-532 | `audit chain stopped; a failed write could not be rolled back; REPORT TO TECHNICIAN` | an append after one whose rollback failed: the log could not be cut back to its last whole record, so it holds a partial or extra record and no later entry is taken; each refused entry is counted as lost | REPORT TO TECHNICIAN | `crates/oa-audit-log/src/shell/mod.rs` |
 | MSG-533 | `audit chain bookkeeping is full; REPORT TO TECHNICIAN` | the session writes more audit files than its loss bookkeeping can hold and every one has entries lost that are not yet on its chain; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
 | MSG-534 | `audit chain path is relative or holds .. where nothing exists yet; REPORT TO TECHNICIAN` | the audit file's path is relative or has a .. in a part that does not exist yet, so it has no one form to keep its loss count under; the entry is counted in the entries lost with no gap kept | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |

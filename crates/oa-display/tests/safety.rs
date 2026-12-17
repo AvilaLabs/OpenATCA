@@ -1376,13 +1376,14 @@ fn the_terrain_tiles_notice_shows_with_its_count_and_is_counted_when_the_line_is
 #[test]
 fn the_banner_has_room_for_a_second_line_for_every_net() {
     // Picture 1, record 1, the four nets 4 and their "also" lines 4, the probe's two lines 2,
-    // eight feeds 8, the unplaced areas 1 and the "more states" line 1: 22.
-    assert_eq!(MAX_BANNER_LINES, 22);
-    // One more text than the labels and lines: the `NOT PROVIDED` status line (this is 86 plus 1).
-    assert_eq!(safety_caps().texts, INHIBIT_CAP + 22 + 1);
+    // eight feeds 8, the unplaced areas 1, the "more states" line 1 and the two statuses of a
+    // display that does not present what it was sent 2: 24.
+    assert_eq!(MAX_BANNER_LINES, 24);
+    // One more text than the labels and lines: the `NOT PROVIDED` status line (this is 88 plus 1).
+    assert_eq!(safety_caps().texts, INHIBIT_CAP + 24 + 1);
     // The work bound covers every one of those lines at 128 bytes each, with 64 inhibitions of 32
-    // vertices (33 with the closing one): 64 * 33 + (64 + 22) * 128 = 2112 + 11008.
-    assert_eq!(MAX_SAFETY_WORK, 13_120);
+    // vertices (33 with the closing one): 64 * 33 + (64 + 24) * 128 = 2112 + 11264.
+    assert_eq!(MAX_SAFETY_WORK, 13_376);
     // Every net degraded with another reason beside it, every feed lost and a frozen picture:
     // the whole banner builds without error and counts each net once.
     let (mut states, inhibits, mut feeds) = well();
@@ -1935,15 +1936,16 @@ fn a_degraded_net_is_listed_before_an_inhibited_one_whatever_the_net_order() {
 // REQ: OA-DSP-089
 #[test]
 fn the_safety_text_reservation_is_every_inhibition_label_banner_line_and_the_status_line() {
-    // 64 inhibition labels, 22 banner lines (the picture, the record, two lines for each of the
+    // 64 inhibition labels, 24 banner lines (the picture, the record, two lines for each of the
     // four nets, the probe's two lines, eight feeds, the unplaced areas and the "more states"
-    // line) and the NOT PROVIDED line. The unimplemented functions take no banner row.
+    // line, the two statuses of a display that does not present what it was sent)
+    // and the NOT PROVIDED line. The unimplemented functions take no banner row.
     assert_eq!(
         MAX_BANNER_LINES,
-        1 + 1 + 2 * NET_COUNT + 2 + MAX_FEEDS + 1 + 1
+        1 + 1 + 2 * NET_COUNT + 2 + MAX_FEEDS + 1 + 1 + 2
     );
-    assert_eq!(MAX_BANNER_LINES, 22);
-    assert_eq!(safety_caps().texts, 64 + 22 + 1);
+    assert_eq!(MAX_BANNER_LINES, 24);
+    assert_eq!(safety_caps().texts, 64 + 24 + 1);
 }
 
 fn probe_text(
@@ -2170,9 +2172,9 @@ fn the_probe_lines_sit_between_the_net_lines_and_the_feed_lines() {
 fn the_probe_lines_fit_the_reserved_header_and_the_banner_capacity() {
     assert_eq!(
         MAX_BANNER_LINES,
-        1 + 1 + 2 * NET_COUNT + 2 + MAX_FEEDS + 1 + 1
+        1 + 1 + 2 * NET_COUNT + 2 + MAX_FEEDS + 1 + 1 + 2
     );
-    assert_eq!(MAX_BANNER_LINES, 22);
+    assert_eq!(MAX_BANNER_LINES, 24);
     let widest = ProbeBanner {
         pairs_not_evaluated: u32::MAX,
         sua_not_loaded: u32::MAX,

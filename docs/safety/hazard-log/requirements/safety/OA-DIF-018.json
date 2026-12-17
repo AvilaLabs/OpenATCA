@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-018",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the engine did not count the required alerts and statuses a display says it did not present, a display that cannot show a conflict alert would be accepted by the engine as one that can, and nothing would tell a technician which alerts a position was not shown."
+}

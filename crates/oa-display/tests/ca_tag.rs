@@ -99,6 +99,7 @@ fn an_alert_mark_draws_the_ca_tag_in_the_alert_colour_on_that_block_only() {
         terrain: AlertState::None,
         altitude: AlertState::None,
         route: AlertState::None,
+        sua: AlertState::None,
         conflict_grade: 0,
     }];
     let (marked, stats) = alerted(&mark);
@@ -159,6 +160,7 @@ fn no_text_of_a_frame_with_an_open_ca_alert_draws_a_character_the_font_lacks() {
             terrain: AlertState::Acknowledged,
             altitude: AlertState::Acknowledged,
             route: AlertState::Acknowledged,
+            sua: AlertState::None,
             conflict_grade: grade,
         }];
         let (list, _) = alerted(&mark);

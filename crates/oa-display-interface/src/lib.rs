@@ -19,6 +19,7 @@ mod decode;
 mod encode;
 mod entry;
 mod frame;
+mod report;
 mod text;
 mod wire;
 
@@ -33,5 +34,12 @@ pub use entry::{
     REQUEST_MAX_LEN, REQUEST_MINOR, REQUEST_TEXT_MAX,
 };
 pub use frame::*;
+pub use report::{
+    check_report, decode_report, decode_report_into, encode_report, PresentationReport,
+    ReportError, ReportItem, ITEM_ALERT, ITEM_STATUS, OUTCOME_NOT_PRESENTED, OUTCOME_PRESENTED,
+    REASONS, REASON_HIDDEN_ALLOWED, REASON_LIST_FULL, REASON_NONE, REASON_NOT_DRAWN,
+    REASON_OFF_AREA, REPORT_HEADER_LEN, REPORT_ITEMS_MAX, REPORT_ITEM_LEN, REPORT_MAGIC,
+    REPORT_MAJOR, REPORT_MAX_LEN, REPORT_MINOR,
+};
 pub use text::{Text, TEXT_MAX};
 pub use wire::{HEADER_LEN, MAGIC, SECTION_HEADER_LEN};

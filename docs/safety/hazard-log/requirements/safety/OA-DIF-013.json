@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-013",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If a display's report of what it showed had no fixed form, two displays built by others could say the same thing in different words, or a report with a fault in it could be read as a statement that an alert is on the screen, so the engine could believe a controller can see an alert that is not shown."
+}

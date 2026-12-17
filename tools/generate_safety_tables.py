@@ -19,7 +19,7 @@ OUT = ROOT / "docs/safety/generated"
 # 1,094 requirements/assessments, 1,184 references and 1,094 mitigation links.
 # Caps provide 20-24% growth in bytes/nodes/requirements, 12% more hazards than the 25 of 9 Dec 2026,
 # 35% more references and 34% more bytes per cell. Depth 16 allows ten further
-# nesting levels. Parsing stays within 2 MiB input, 40k nodes, 1.75 MiB text.
+# nesting levels. Parsing stays within 2 MiB input, 48k nodes, 1.75 MiB text.
 # References are bounded per hazard: oa-trace refuses more than 160 verification
 # references on one hazard (MAX_VERIFICATION_REFS_PER_HAZARD), and proof references
 # are allowed 16 per hazard, so the register limit follows from MAX_HAZARDS and
@@ -31,7 +31,8 @@ OUT = ROOT / "docs/safety/generated"
 # conservatively estimated before rendering and capped at 2 MiB.
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_JSON_DEPTH = 16
-MAX_JSON_NODES = 40_000
+# 48,000 from 40,000 on 16 Dec 2026: the register reached 40,059 nodes with OA-DIF-013 to 018.
+MAX_JSON_NODES = 48_000
 MAX_TEXT_CELL_BYTES = 16 * 1024
 MAX_TOTAL_TEXT_BYTES = 1_792 * 1024
 MAX_HAZARDS = 32

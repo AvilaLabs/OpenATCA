@@ -75,6 +75,17 @@ pub struct DisplayScratch {
     /// What the last draw made of the converging runway and wake rows of the strip.
     pub crda_notice: Option<String>,
     pub wake_notice: Option<String>,
+    /// What the last draw made of each terrain alert, for the presentation report: the alert's
+    /// place in the frame, whether its row is in the list and whether its marker is on the map.
+    pub terrain: Vec<(u32, bool, bool)>,
+    /// Whether the last draw drew the final monitor, and how many markers it had room for.
+    pub final_drawn: bool,
+    pub final_budget: usize,
+    /// How many converging runway ghosts and wake cues the last draw drew.
+    pub ghosts_drawn: usize,
+    pub cues_drawn: usize,
+    /// The text the last draw put on the strip's track-loss row, as it fitted.
+    pub loss_row: String,
 }
 
 impl DisplayScratch {
@@ -96,6 +107,12 @@ impl DisplayScratch {
             held_known: false,
             crda_notice: None,
             wake_notice: None,
+            terrain: Vec::with_capacity(if scope { 64 } else { 0 }),
+            final_drawn: false,
+            final_budget: 0,
+            ghosts_drawn: 0,
+            cues_drawn: 0,
+            loss_row: String::with_capacity(if scope { 512 } else { 0 }),
         }
     }
 
@@ -113,6 +130,12 @@ impl DisplayScratch {
             held_known: false,
             crda_notice: None,
             wake_notice: None,
+            terrain: Vec::with_capacity(self.terrain.capacity()),
+            final_drawn: false,
+            final_budget: 0,
+            ghosts_drawn: 0,
+            cues_drawn: 0,
+            loss_row: String::with_capacity(self.loss_row.capacity()),
         }
     }
 }
@@ -235,6 +258,10 @@ fn marker_state(state: u8) -> MarkerState {
 
 /// The tag drawn at the connector of a conflict alert of the grade the engine states: `CA`, `CA!`
 /// or `CA!!`; a grade it does not state is the least.
+/// The tag of a mode C intruder pair, at its connector and in the list. Our own short text: the
+/// ERAM and STARS references name no text for it that this display could check.
+const MCI_TAG: &str = "MCI";
+
 fn tag_of(grade: u8) -> &'static str {
     match grade {
         3 => "CA!!",
@@ -291,6 +318,9 @@ fn banner_lines(
             dif::STATUS_PROBE_DEGRADED => PictureLineKind::ProbeDegraded,
             dif::STATUS_PROBE_SUA => PictureLineKind::ProbeSua,
             dif::STATUS_FEED => PictureLineKind::Feed,
+            dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED => {
+                PictureLineKind::NotPresenting
+            }
             dif::STATUS_NOT_PROVIDED => {
                 not_provided = Some((status.text.as_str(), status.subject.count_ones()));
                 continue;
@@ -522,6 +552,14 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
     // ownership the picture is finished with.
     scratch.crda_notice = None;
     scratch.wake_notice = None;
+    // What the report says of this draw is what this draw placed.
+    scratch.pairs.clear();
+    scratch.terrain.clear();
+    scratch.final_drawn = false;
+    scratch.final_budget = 0;
+    scratch.ghosts_drawn = 0;
+    scratch.cues_drawn = 0;
+    scratch.loss_row.clear();
     scratch.held.clear();
     scratch.held_known = frame
         .overlays
@@ -594,6 +632,7 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
     push_status_band_into(&mut scope.list, &scope.view.proj, sizes)?;
     let msaw_markers = draw_terrain(
         scope,
+        scratch,
         frame,
         &facts,
         include_surveillance,
@@ -710,21 +749,38 @@ fn scene_from(
         .filter(|(_, a)| a.ack != dif::ACK_SUPPRESSED)
         .flat_map(|(_, a)| [(a.key_a, a.grade), (a.key_b, a.grade)]);
     let terrain = alerts_of(frame, dif::NET_TERRAIN).map(|(_, a)| a.key_a);
+    // The tags that follow `CA` and `LA` on a block: the level bust, the route and the special use
+    // airspace alerts, each on the aircraft it is about.
     let deviations = alerts_of(frame, dif::NET_LEVEL_BUST)
-        .map(|(_, a)| (a.key_a, true, a.ack))
-        .chain(alerts_of(frame, dif::NET_ROUTE_CONFORMANCE).map(|(_, a)| (a.key_a, false, a.ack)))
-        .map(|(address, altitude, ack)| {
+        .map(|(_, a)| (a.key_a, dif::NET_LEVEL_BUST, a.ack))
+        .chain(
+            alerts_of(frame, dif::NET_ROUTE_CONFORMANCE)
+                .map(|(_, a)| (a.key_a, dif::NET_ROUTE_CONFORMANCE, a.ack)),
+        )
+        .chain(
+            alerts_of(frame, dif::NET_SPECIAL_USE_AIRSPACE)
+                .map(|(_, a)| (a.key_a, dif::NET_SPECIAL_USE_AIRSPACE, a.ack)),
+        )
+        .map(|(address, net, ack)| {
             let state = if ack == dif::ACK_ACKNOWLEDGED {
                 AlertState::Acknowledged
             } else {
                 AlertState::Unacknowledged
             };
+            let when = |wanted: u8| {
+                if net == wanted {
+                    state
+                } else {
+                    AlertState::None
+                }
+            };
             BlockAlertMark {
                 address,
                 conflict: AlertState::None,
                 terrain: AlertState::None,
-                altitude: if altitude { state } else { AlertState::None },
-                route: if altitude { AlertState::None } else { state },
+                altitude: when(dif::NET_LEVEL_BUST),
+                route: when(dif::NET_ROUTE_CONFORMANCE),
+                sua: when(dif::NET_SPECIAL_USE_AIRSPACE),
                 conflict_grade: 0,
             }
         });
@@ -839,6 +895,41 @@ fn draw_conflicts(
         }
         start = end;
     }
+    // The mode C intruder alerts follow the conflict pairs in the list, in their own order, each with
+    // a connector tagged `MCI` the way a conflict pair has one (OA-DIF-015).
+    let intruders = alerts_of(frame, dif::NET_MODE_C_INTRUDER)
+        .filter(|(_, a)| a.ack != dif::ACK_SUPPRESSED)
+        .map(|(_, a)| CaPairDraw {
+            addr_a: a.key_a,
+            addr_b: a.key_b,
+            doubt: false,
+            tag: MCI_TAG,
+        });
+    let intruder_count = alerts_of(frame, dif::NET_MODE_C_INTRUDER)
+        .filter(|(_, a)| a.ack != dif::ACK_SUPPRESSED)
+        .count();
+    let mut intruder_states = Vec::new();
+    render_ca_pairs(
+        &mut scope.list,
+        &scope.view.proj,
+        ExactIter::new(intruders, intruder_count),
+        |address| {
+            position_of(frame, address).and_then(|(lat, lon)| project(&scope.view.proj, lat, lon))
+        },
+        &mut intruder_states,
+        sizes,
+    )?;
+    let mut next = intruder_states.iter();
+    for (at, alert) in alerts_of(frame, dif::NET_MODE_C_INTRUDER) {
+        let state = if alert.ack == dif::ACK_SUPPRESSED {
+            CaPairState::Suppressed
+        } else {
+            next.next().copied().unwrap_or(CaPairState::NoPosition)
+        };
+        if let Ok(at) = u32::try_from(at) {
+            scratch.pairs.push((at, state));
+        }
+    }
     draw_ca_list(
         &mut scope.list,
         &scope.view.proj,
@@ -893,25 +984,45 @@ fn draw_ca_list(
     sizes: &TextSizes,
 ) -> Result<(), String> {
     let pitch = alert_list_pitch(sizes.alert_list)?;
-    let total = u32::try_from(scratch.pairs.len()).map_err(|_| "CA list pair count overflow")?;
+    let is_intruder = |at: u32| {
+        frame
+            .alerts
+            .get(at as usize)
+            .is_some_and(|a| a.net == dif::NET_MODE_C_INTRUDER)
+    };
+    let intruders = scratch
+        .pairs
+        .iter()
+        .filter(|(at, _)| is_intruder(*at))
+        .count();
+    let total = u32::try_from(scratch.pairs.len() - intruders)
+        .map_err(|_| "CA list pair count overflow")?;
     if scratch.pairs.is_empty() {
         return Ok(());
     }
     let listed = scratch.pairs.len().min(CA_LIST_ROWS);
     let not_listed = u32::try_from(scratch.pairs.len() - listed).map_err(|_| "CA list overflow")?;
-    let heading = if not_listed == 0 {
-        format!("CA {total}")
-    } else {
-        format!("CA {total} (+{not_listed} NOT LISTED)")
-    };
+    let mut heading = format!("CA {total}");
+    if intruders > 0 {
+        heading.push_str(&format!(" MCI {intruders}"));
+    }
+    if not_listed > 0 {
+        heading.push_str(&format!(" (+{not_listed} NOT LISTED)"));
+    }
     let x = (i32::try_from(projection.width).map_err(|_| "scope width")? - CA_LIST_MARGIN_PX) * 16;
     let top = alert_list_band_top(projection, sizes)? + CA_LIST_MARGIN_PX;
     let note = (doubt_solid > 0).then(|| format!("CA DOUBT NOT DASHED {doubt_solid}"));
     let rows = scratch.pairs.iter().take(listed).map(|(at, state)| {
-        let text = frame
-            .alerts
-            .get(*at as usize)
-            .map_or("", |a| a.text.as_str());
+        let alert = frame.alerts.get(*at as usize);
+        // The engine's row for a conflict pair; a mode C intruder pair is written here, from the
+        // two addresses, since the frame carries no row for it.
+        let text = match alert {
+            Some(a) if a.net == dif::NET_MODE_C_INTRUDER => {
+                format!("{MCI_TAG} {:06X} {:06X}", a.key_a, a.key_b)
+            }
+            Some(a) => a.text.as_str().to_owned(),
+            None => String::new(),
+        };
         let tag = match state {
             // The engine's own row for a suppressed pair already says so.
             CaPairState::Drawn | CaPairState::Suppressed => "",
@@ -949,6 +1060,7 @@ enum Place {
 /// The terrain markers and the terrain list. `None` unless the engine publishes the terrain net.
 fn draw_terrain(
     scope: &mut Replay,
+    scratch: &mut DisplayScratch,
     frame: &dif::PresentationFrame,
     facts: &dif::PictureFacts,
     include_surveillance: bool,
@@ -997,7 +1109,40 @@ fn draw_terrain(
     )
     .map_err(err)?;
     draw_terrain_list(&mut scope.list, proj, &entries, sizes)?;
+    note_terrain(scratch, frame, &entries);
     Ok(Some(stats))
+}
+
+/// What the display made of each terrain alert: whether its row is in the list (the list holds the
+/// first rows of the alerts in its own order) and whether its marker is on the map. The place of
+/// a row is counted, not sorted, so no table is made for it.
+fn note_terrain(
+    scratch: &mut DisplayScratch,
+    frame: &dif::PresentationFrame,
+    entries: &[(&dif::AlertRecord, Place)],
+) {
+    let key = |(alert, place): &(&dif::AlertRecord, Place)| {
+        (*place == Place::OnMap, alert.state == dif::MARK_CAUTION)
+    };
+    scratch.terrain.clear();
+    for (at, entry) in entries.iter().enumerate() {
+        // Stable order: the entries before this one that sort no later come first.
+        let rank = entries
+            .iter()
+            .enumerate()
+            .filter(|(other, e)| key(e) < key(entry) || (key(e) == key(entry) && *other < at))
+            .count();
+        let index = frame
+            .alerts
+            .iter()
+            .position(|a| std::ptr::eq(a, entry.0))
+            .and_then(|i| u32::try_from(i).ok());
+        if let Some(index) = index {
+            scratch
+                .terrain
+                .push((index, rank < MSAW_LIST_ROWS, entry.1 == Place::OnMap));
+        }
+    }
 }
 
 /// The terrain list, at the top left of the scope below the status band: a heading `LA <n>` and one

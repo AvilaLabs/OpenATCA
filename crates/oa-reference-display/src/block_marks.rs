@@ -44,6 +44,7 @@ fn mark(rows: &mut Vec<BlockAlertMark>, address: u32, set: impl FnOnce(&mut Bloc
                     terrain: AlertState::None,
                     altitude: AlertState::None,
                     route: AlertState::None,
+                    sua: AlertState::None,
                     conflict_grade: 0,
                 },
             );
@@ -193,6 +194,9 @@ pub fn scene_marks_from(
             if deviation.route != AlertState::None {
                 entry.route = deviation.route;
             }
+            if deviation.sua != AlertState::None {
+                entry.sua = deviation.sua;
+            }
         });
     }
     out.assigned.clear();
@@ -294,6 +298,7 @@ mod tests {
                     } else {
                         AlertState::None
                     },
+                    sua: AlertState::None,
                     conflict_grade: 0,
                 })
                 .collect();
@@ -304,6 +309,7 @@ mod tests {
                 terrain: AlertState::None,
                 altitude: AlertState::None,
                 route: AlertState::None,
+                sua: AlertState::None,
                 conflict_grade: 0,
             };
             for &address in &terrain {
@@ -357,6 +363,7 @@ mod tests {
             terrain: AlertState::None,
             altitude: AlertState::Acknowledged,
             route: AlertState::None,
+            sua: AlertState::None,
             conflict_grade: 0,
         };
         let marks = scene_marks(&[], [9, 7].into_iter(), &[alt], &[], None);

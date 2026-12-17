@@ -1591,6 +1591,7 @@ impl DemoEngine {
                 terrain: state(terrain),
                 altitude: AlertState::None,
                 route: AlertState::None,
+                sua: AlertState::None,
                 conflict_grade: if conflict { grade_of(address) } else { 0 },
             })
             .collect()

@@ -29,6 +29,9 @@ pub mod conflict_probe;
 pub mod crda_session;
 #[cfg(test)]
 mod crda_session_tests;
+pub mod display_report;
+#[cfg(test)]
+mod display_report_tests;
 pub mod durable_sync;
 pub mod entry_audit;
 pub mod entry_request;

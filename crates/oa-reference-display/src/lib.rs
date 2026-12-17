@@ -8,6 +8,7 @@ pub mod block_grid;
 pub mod block_marks;
 pub mod controls;
 pub mod declutter;
+pub mod report;
 pub mod route_status;
 pub mod scope;
 pub mod stage_clock;

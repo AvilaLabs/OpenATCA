@@ -1454,8 +1454,9 @@ frame of their feed has been fed (as the ADS-B table is).
   target: the two are inside caller-supplied horizontal and vertical limits now, or will be within a look-ahead time
   at their own velocities and climb rates. It is a library (`oa-terminal-aids`, `mci`) and an option of the regional
   session (`--mci-config FILE`) that is off unless given: without it nothing is read, held or evaluated and no frame,
-  log or digest byte moves. With it nothing is drawn or logged yet; the alerts and the counts are read from the
-  session and reported.
+  log or digest byte moves. With it nothing is logged; the alerts and the counts are read from the
+  session and reported, and the reference display lists an open pair in the conflict list, after the conflict pairs,
+  with a connector tagged `MCI` (OA-DIF-015); the pictures of a run with the config differ from one without by that.
   - **Source.** The Pilot/Controller Glossary defines the alert as a function that alerts radar controllers to
     existing or pending situations between a tracked target and an untracked target that requires immediate
     attention or action. JO 7110.65 para 5-14-6 has the controller evaluate a CA or MCI alert without delay and
@@ -2483,3 +2484,43 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   move) is one function that the console grammar calls on what it has read from typed text and the entry point calls on
   what a request carries, with the refusal texts and message numbers unchanged, so the two cannot drift apart. A test
   feeds each boundary value through both and requires the same action or the same refusal text.
+- **OA-DIF-013** A display answers each frame with one versioned binary report, written in
+  `docs/interface/PRESENTATION_REPORT.md` byte by byte: a magic, the major and minor version, little-endian, its length,
+  the display's position and its own report number, the digest of the frame drawn, the time the frame became visible,
+  and one item for each required alert and status of the frame with its place in the frame, whether it is presented and,
+  when it is not, why: off the visible area, list full, hidden under an allowed rule, or not drawn. A report of another
+  major version is refused with the version reason; one of a higher minor is read and its extra bytes skipped. A report is
+  refused by a named reason for a bad magic, a length that is not the bytes given, items that do not fit the bytes, a
+  section, outcome or reason the version does not define, items out of order, or bytes after the items in minor 0. The
+  codec is in the crate that names no file, clock or socket; golden vectors are checked in.
+- **OA-DIF-014** The engine marks as required every alert of every safety net but the conflict probe, whose results are a
+  planning aid that is listed and not alarmed, and every status that reports a failure,
+  a limit, a loss or a degraded function; the one status that is not required is the count of tracks not eligible for
+  reduced separation. The items of a report are the required items of its frame, each once, in the frame's order; the
+  engine refuses a report that lists others. Adding the report changes no byte of a frame that has no report status, and
+  no pixel or safety digest.
+- **OA-DIF-015** The reference display builds its report after each draw from what the draw placed, not from the frame:
+  the conflict and terrain list rows it drew and the places it had for them, the targets on its map and the data blocks
+  it left as symbols, the markers, ghosts and cues it drew, the banner lines it had room for, and the track-loss row as it
+  was fitted. An item it has no place for is reported not drawn, never presented. It presents a mode C intruder alert as a
+  conflict pair is presented, a connector tagged `MCI` and a row in the conflict list after the pairs, and a special use
+  airspace alert by the tag `SUA` on the block of its aircraft, so the status REQUIRED NOT PRESENTED does not stand on
+  ordinary traffic. A conflict pair below the warning grade that the list had no row for is counted but does not raise that
+  status: the list is in order of grade, so a full list drops only the least urgent pairs, and its heading, `CA n (+k NOT
+  LISTED)`, shows how many are not listed.
+- **OA-DIF-016** The engine takes every report through one entry point, whatever display sent it: the bytes are read
+  and matched to one of the last 16 frames it sent by digest. A report for a frame it never sent, one repeated, one whose
+  bytes are not a report, and one that does not list the frame's required items are each refused by a named reason and
+  counted. The bytes of each report taken go to the input log as a record of their own before the engine takes them, so
+  a replay takes the same reports at the same places and raises the same statuses.
+- **OA-DIF-017** A display that reported and then goes 4 frames without a report on time (within 250 ms of the engine's
+  time of the frame) raises the standing status DISPLAY NOT PRESENTING in the frame that follows, required, ranked with
+  the other statuses, drawn on the banner like the other failure statuses, carrying its own message number and sending the controller to the technician,
+  through the path the engine's other failure statuses take; the first good report clears it from the next frame. A run
+  in which no display has reported raises none. The 4 follows from one frame a second and the 250 ms limit at the 95th
+  percentile, and the status stands five seconds after the last good report, as the frozen picture does.
+- **OA-DIF-018** The engine counts the required items a display reports not presented, by reason, over the run, and while
+  the newest report on time holds any that raise it (all but a conflict pair below the warning grade that found the list
+  full, and the two statuses of this requirement and the one above, which are counted and never raise a status), a standing
+  status REQUIRED NOT PRESENTED states the count of each reason, with its own message number and the same path as the
+  status above. A status that raised itself when it was not presented would hold itself up for good.
